@@ -186,7 +186,7 @@ export function useKeptPerComputer<A>(
   offline: boolean,
   keepInMemory = true,
 ): A | null {
-  return useKeptRead(kind, environmentId, live, offline, keepInMemory).data;
+  return useKeptRead(kind, environmentId, live, offline, keepInMemory ? "normal" : "disk-only").data;
 }
 
 export function useKeptRead<A>(
@@ -194,7 +194,7 @@ export function useKeptRead<A>(
   environmentId: EnvironmentId | null,
   live: EnvironmentQueryView<A>,
   offline: boolean,
-  keepInMemory = true,
+  retention: "normal" | "disk-only" | "live-only" = "normal",
 ) {
   const registry = useContext(RegistryContext);
   const readable = useComputerReadable(environmentId);
@@ -255,7 +255,7 @@ export function useKeptRead<A>(
       !registry.get(connectionRefusedAtom(environmentId));
     if (!unchanged) return;
     if (pairingAtom && registry.get(pairingAtom) !== pairing) return;
-    if (keepInMemory && settled !== null) {
+    if (retention === "normal" && settled !== null) {
       // A temporary detach does not invalidate a previously bound answer. A
       // new answer without a prepared credential cannot become a cached profile.
       const unbound =
@@ -276,7 +276,7 @@ export function useKeptRead<A>(
       const cached = unbound ? null : settled;
       if (cached !== stored) store(cached);
     }
-    if (answer !== null && !offline) rememberKeptAnswer(registry, environmentId, kind, answer);
+    if (retention !== "live-only" && answer !== null && !offline) rememberKeptAnswer(registry, environmentId, kind, answer);
   }, [
     registry,
     environmentId,
@@ -284,7 +284,7 @@ export function useKeptRead<A>(
     settled,
     answer,
     offline,
-    keepInMemory,
+    retention,
     readEpochAtom,
     readEpoch,
     botComputer,
@@ -307,6 +307,7 @@ export function useKeptRead<A>(
   // A failed query can still expose its previous success through AsyncResult.value.
   if (live.data !== null && (kind !== "bots" || live.error === null))
     return { data: live.data, display: null };
+  if (retention === "live-only") return { data: null, display: null };
   if (offline || live.isDisabled || (live.isPending && live.error === null))
     return { data: stored, display: null };
   // A failed read must not grant actions from an old profile. Only the roster

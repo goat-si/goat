@@ -36,6 +36,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ThreadOpenAsks,
   getGoat2ThreadProjectId,
@@ -403,17 +404,46 @@ export function ensureGoat2BotsSnapshot(
   });
 }
 
+/** Remote profiles belong to this read only. Never merge them into the paired host's bot map. */
+export function readGoat2BotRoster(
+  wire: Goat2Wire,
+  owner: ChannelListBotsInput["expectedPoolOwner"],
+  snapshotWaitMs?: number,
+) {
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    if (!owner || owner.nodeId === hello.environmentId) {
+      yield* ensureGoat2BotsSnapshot(wire, snapshotWaitMs);
+      return getGoat2CachedBots(wire);
+    }
+    const { nodeId } = owner;
+    const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } });
+    if (!Array.isArray(value?.bots)) {
+      return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+    }
+    // Use the runtime's existing machine-scoped identity for history, live streams and input.
+    return value.bots.map((bot): Goat2BotProfile => ({
+      ...bot,
+      sessionThreadId: encodeRemoteMachineThreadId(nodeId, bot.sessionThreadId),
+      ...(bot.chatTabs ? {
+        chatTabs: bot.chatTabs.map((tab) => ({
+          ...tab, threadId: encodeRemoteMachineThreadId(nodeId, tab.threadId),
+        })),
+      } : {}),
+    }));
+  });
+}
+
 export function listGoat2Bots(
   wire: Goat2Wire,
-  _input: ChannelListBotsInput,
+  input: ChannelListBotsInput,
   options?: { readonly snapshotWaitMs?: number },
 ): Effect.Effect<ChannelListBotsResult, ChannelGatewayError> {
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    yield* ensureGoat2BotsSnapshot(wire, options?.snapshotWaitMs);
-    const store = botStoreFor(wire);
+    const bots = yield* readGoat2BotRoster(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
     const projected: Array<V1BotProfile> = [];
-    for (const bot of store.bots.values()) {
+    for (const bot of bots) {
       try {
         projected.push(toV1BotProfile(bot, hello.environmentId));
       } catch {
@@ -690,8 +720,11 @@ export function getGoat2BotStatus(
 ): Effect.Effect<ChannelGetBotStatusResult, ChannelGatewayError> {
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    yield* ensureGoat2BotsSnapshot(wire, options?.snapshotWaitMs);
-    const bot = findTargetBot(wire, input.botId);
+    const owner = input.expectedPoolOwner;
+    const bots = yield* readGoat2BotRoster(wire, owner, options?.snapshotWaitMs);
+    const bot = owner
+      ? bots.find((candidate) => !candidate.archivedAt && candidate.botId === input.botId)
+      : findTargetBot(wire, input.botId);
     if (!bot) return { bot: null, waitingCount: 0 };
     return {
       bot: botRefFor(wire, bot, hello.environmentId),

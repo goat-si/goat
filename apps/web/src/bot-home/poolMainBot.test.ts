@@ -3,10 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotProfile, HostFrame, ThreadCard } from "../host/wire.ts";
 import { botRows, emptyState, type HostState } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { BotChatTestTransport, makeBotCard } from "./botChatTestHarness.tsx";
+import { BotChatTestTransport, connectedClient, makeBotCard } from "./botChatTestHarness.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import { POOL_MAIN_REFRESH_MS, POOL_MAIN_RETRY_MS, createPoolMainReader, poolMainRows, type PoolMain } from "./poolMainBot.ts";
+import {
+  POOL_MAIN_REFRESH_MS, POOL_MAIN_RETRY_MS, botCanSend, botSendTarget, createPoolMainReader,
+  outboxBelongsToBot, poolDraftKey, poolMainReaderFor, poolMainRows, type PoolMain,
+} from "./poolMainBot.ts";
 
 const HOME = { nodeId: "m-home", name: "Home Mac" };
 const OTHER = { nodeId: "m-other", name: "Studio" };
@@ -336,23 +339,57 @@ it("revokes the entire roster on permission loss and does not restore it from a 
   } finally { stop(); client.close(); vi.useRealTimers(); }
 });
 
-it("does not reopen A's retained card after returning from B until a new card arrives", async () => {
-  const { transport, client } = connected();
-  const reader = createPoolMainReader(client);
+it("rebinds a quiet A card only after the new A roster resolves, without reviving the old send or draft", async () => {
+  const card = remoteCard("thr-home-main", HOME);
+  const { transport, client } = connectedClient(card);
+  const reader = poolMainReaderFor(client);
   const stop = reader.subscribe(() => {});
-  const state = travelState();
-  const key = threadKey("thr-home-main", HOME);
+  const key = threadKey(card.id, HOME);
+  const cards = () => client.getSnapshot().state.cards;
+  const publish = (nodeId: string, generation: string) =>
+    emitStatus(transport, { remoteBots: true, poolMain: { nodeId, botId: "goat" }, poolOwner: owner(nodeId, generation) });
   try {
-    const visit = async (machine: typeof HOME, generation: number) => {
-      emitStatus(transport, { remoteBots: true, poolMain: { nodeId: machine.nodeId, botId: "goat" }, poolOwner: owner(machine.nodeId, String(generation)) });
-      answer(transport, generation - 1, { ok: true, bots: hubProfiles });
-      await settle();
-      return poolMainRows(state.cards, reader.get()!);
-    };
-    expect((await visit(HOME, 1))[0]?.card).toBe(state.cards[key]);
-    expect((await visit(OTHER, 2))[0]?.card).toBeNull();
-    expect((await visit(HOME, 3))[0]?.card).toBeNull();
-    const fresh = remoteCard("thr-home-main", HOME, { cardSeq: 4 });
-    expect(poolMainRows({ ...state.cards, [key]: fresh }, reader.get()!)[0]?.card).toBe(fresh);
+    publish(HOME.nodeId, "1");
+    answer(transport, 0, { ok: true, bots: hubProfiles });
+    await settle();
+    const original = poolMainRows(cards(), reader.get()!)[0]!;
+    expect(original.card).toBe(card);
+    expect(botCanSend(client, original)).toBe(true);
+
+    publish(OTHER.nodeId, "2");
+    publish(HOME.nodeId, "3");
+    answer(transport, 1, { ok: true, bots: hubProfiles });
+    await settle();
+    expect(reader.snapshot()).toBe("waiting");
+    expect(botCanSend(client, original)).toBe(false);
+    const sub = transport.sent.find((frame) => frame.type === "subscribe_cards")!;
+    transport.emit({ type: "card_changed", subId: sub.subId, card: { ...card } });
+    expect(cards()[key]).toBe(card);
+
+    answer(transport, 2, { ok: true, bots: hubProfiles });
+    await settle();
+    const pool = reader.get()!;
+    expect(pool.fence).toEqual({ clusterId: "cluster", nodeId: HOME.nodeId, generation: "3", rosterRevision: "1" });
+    const rows = poolMainRows(cards(), pool);
+    const current = rows[0]!;
+    const missing = rows[1]!;
+    expect(missing).toMatchObject({ botId: "ops", card: null, threadId: null });
+    expect(botCanSend(client, missing)).toBe(false);
+    expect(current.card).toBe(card);
+    expect(botCanSend(client, current)).toBe(true);
+    expect(botCanSend(client, original)).toBe(false);
+    expect(botSendTarget(current)).toEqual({ botId: "goat", threadId: card.id, machine: HOME, expectedPoolOwner: pool.fence });
+    expect(outboxBelongsToBot(botSendTarget(original), current)).toBe(false);
+    expect(poolDraftKey(current)).not.toBe(poolDraftKey(original));
+
+    const fresh = { ...card, cardSeq: 4 };
+    expect(poolMainRows({ ...cards(), [key]: fresh }, pool)[0]?.card).toBe(fresh);
+    publish(HOME.nodeId, "4");
+    answer(transport, 3, { ok: true, bots: [profile({ sessionThreadId: "replacement" })] });
+    await settle();
+    const changed = poolMainRows(cards(), reader.get()!)[0]!;
+    expect(changed).toMatchObject({ botId: "goat", card: null, threadId: null });
+    expect(botCanSend(client, changed)).toBe(false);
+    expect(botCanSend(client, current)).toBe(false);
   } finally { stop(); client.close(); }
 });

@@ -312,10 +312,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
   );
   const showChatSwitcher = Boolean(chatTabsEnabled && chatTabs && chatTabs.chats.length > 1);
-  const onNewChat = chatTabsEnabled && chatTabs ? chatTabs.open : undefined;
+  const onNewChat = !session.relayed && chatTabsEnabled && chatTabs ? chatTabs.open : undefined;
   const newChatDisabled = Boolean(chatTabs?.busy);
   const reopenChat =
-    chatTabsEnabled && chatTabs && chatTabs.canReopen
+    !session.relayed && chatTabsEnabled && chatTabs && chatTabs.canReopen
       ? { disabled: chatTabs.busy, onPress: chatTabs.reopen }
       : null;
   const proactiveEnvId = member === null && !taskId ? session.historyEnvironmentId : null;
@@ -1193,7 +1193,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onSent={showSent}
           onClearUnread={clearUnread}
           onClearSession={
-            taskId === undefined && session.sendEnvironmentId !== null && session.sendThreadId !== null
+            !session.relayed && taskId === undefined && session.sendEnvironmentId !== null && session.sendThreadId !== null
               ? () => {
                   const envId = session.sendEnvironmentId;
                   const targetThreadId = session.sendThreadId;
@@ -1211,7 +1211,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               : undefined
           }
           onResetBotMemory={
-            taskId === undefined && session.sendEnvironmentId !== null
+            !session.relayed && taskId === undefined && session.sendEnvironmentId !== null
               ? () => {
                   const envId = session.sendEnvironmentId;
                   if (envId === null) return;

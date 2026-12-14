@@ -1,3 +1,4 @@
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -29,15 +30,18 @@ export function useMobileBotPreview(
   const connected = presentation?.connection.phase === "connected";
   // The bot list the roster reads, read here too: the roster can show another computer, and a
   // refusal of this one must stay known once it goes offline.
+  // The Hub roster already gates this preview. A local read here would inspect an
+  // unrelated set of bots and could clear a refusal of the relayed read.
+  const localId = botRef && !decodeRemoteMachineThreadId(botRef.threadId) ? botRef.environmentId : null;
   const list = useEnvironmentQuery(
-    botRef !== null && connected && capabilities?.goatBotProfiles === true
+    localId !== null && connected && capabilities?.goatBotProfiles === true
       ? channelEnvironment.listBots({
-          environmentId: botRef.environmentId,
+          environmentId: localId,
           input: capabilities.goatBotMembers === true ? { includeDeleted: true } : {},
         })
       : null,
   );
-  useKeptPerComputer("bots", botRef?.environmentId ?? null, list, !connected);
+  useKeptPerComputer("bots", localId, list, !connected);
   const readable = useComputerReadable(botRef?.environmentId ?? null);
   const shell = useThreadShell(ref);
   const items = useThreadVisibleTurnItems({

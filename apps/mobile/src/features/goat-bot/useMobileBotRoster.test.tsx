@@ -501,3 +501,34 @@ it("filters by applied owner and roster and tracks a member's logical identity t
   await act(async () => root?.render(<Named />));
   expect(result?.member?.sessionThreadId).toBe("first-returned");
 });
+
+it("shows only Hub-scoped chats through a secondary and never replaces that computer's offline roster", async () => {
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  state.botRef = { environmentId: "env", threadId: "bot" };
+  state.bots = echoBots;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Probe />));
+  expect(memberNames()).toEqual(["Echo"]);
+  state.poolRoute = {
+    environmentId: "env", sourceId: "env", mainId: "main",
+    owner: { clusterId: "c", nodeId: "hub", generation: "1", rosterRevision: "2",
+      roster: { "origin/main": "main", "origin/member": "member", "origin/collision": "collision" } },
+  };
+  const bot = (botId: string, sessionThreadId: string) => ({
+    botId, role: botId === "main" ? "main" : "member", name: botId, environmentId: "env",
+    state: "active", sessionThreadId,
+  });
+  state.bots = [
+    bot("main", "goat2-remote:hub:bot"), bot("member", "goat2-remote:hub:m"),
+    bot("collision", "local"), bot("collision", "goat2-remote:third:other"),
+  ];
+  await act(async () => root?.render(<Probe />));
+  expect(memberNames()).toEqual(["member"]);
+  state.poolRoute = null;
+  state.connected = false;
+  await act(async () => root?.render(<Probe />));
+  expect(value.listedBots).toBeNull();
+  state.poolRoute = undefined;
+  await act(async () => root?.render(<Probe />));
+  expect(memberNames()).toEqual(["Echo"]);
+});

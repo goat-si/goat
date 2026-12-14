@@ -97,19 +97,24 @@ for (const theme of ["light", "dark"] as const) {
     const sends = () => page.evaluate(() => (window as unknown as Fixture).hubSends.filter((f) => f.type === "send_input"));
     await expect.poll(sends).toMatchObject([{ threadId: "hub-reviewer", machine: { nodeId: "Studio" }, expectedPoolOwner: { nodeId: "Studio", clusterId: "fleet", generation: "1", rosterRevision: "1" }, text: "Double-check the keyboard shortcuts." }]);
     await box.fill("Unsent review notes for Studio");
-    await page.evaluate(() => (window as unknown as Fixture).switchHub("Laptop", "2", "preparing"));
+    await page.evaluate(() => (window as unknown as Fixture).switchHub("Laptop", "2", "preparing", true));
     await expect(chat.getByRole("textbox")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => localStorage.getItem("goat2:composer-drafts:v1"))).toContain("Unsent review notes for Studio");
+    // Laptop's member is genuinely missing. Neither Studio nor the third peer can supply it.
+    await page.evaluate(() => (window as unknown as Fixture).switchHub("Laptop", "2", "ready", true));
+    await expect(page.locator('[data-bot-row="reviewer-import"][data-selected="true"]')).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "This thread cannot accept input right now." })).toBeVisible();
+    await expect(chat.getByRole("textbox")).toHaveCount(0);
+    await expect.poll(sends).toHaveLength(1);
     await page.evaluate(() => (window as unknown as Fixture).switchHub("Laptop", "2"));
     await expect(chat).toContainText("all 24 accessibility tests passed");
     await expect(page.locator('[data-selected="true"] [data-bot-row="reviewer-import"]')).toBeVisible();
     await expect(box).not.toContainText("Unsent review notes");
-    // The old Studio card and a fresh third-party card both exist. Neither can open this session.
+    // Studio's member has been quiet since generation 1. Only its roster refreshes on return.
     await page.evaluate(() => (window as unknown as Fixture).switchHub("Studio", "3", "ready", true));
     await expect(page.locator('[data-bot-row="reviewer"][data-selected="true"]')).toBeVisible();
-    await expect(chat.getByRole("textbox")).toHaveCount(0);
-    await expect.poll(sends).toHaveLength(1);
-    await page.evaluate(() => (window as unknown as Fixture).switchHub("Studio", "3"));
+    await expect(chat).toContainText("all 24 accessibility tests passed");
+    await expect(box).toBeEditable();
     // Strict Mode mounts twice. Every prior subscription must close, with exactly one live on A.
     await expect.poll(() => page.evaluate(() => {
       const frames = (window as unknown as Fixture).__goat2Fake.received;
@@ -127,14 +132,19 @@ for (const theme of ["light", "dark"] as const) {
       const drafts = JSON.parse(localStorage.getItem("goat2:composer-drafts:v1")!).byKey;
       return Object.keys(drafts).filter((key) => drafts[key].text === "Unsent review notes for Studio");
     });
-    expect(parked).toHaveLength(1);
-    expect(parked[0]).toContain("Studio");
-    expect(parked[0]).toContain("hub-reviewer");
+    expect(parked).toEqual(['bot:pool:["fleet","Studio","origin/reviewer","hub-reviewer","1","1"]']);
+    await shot("rebound");
+    await box.fill("Review the final diff.");
+    await box.press("Enter");
+    await expect.poll(sends).toMatchObject([
+      { threadId: "hub-reviewer", expectedPoolOwner: { generation: "1" } },
+      { threadId: "hub-reviewer", machine: { nodeId: "Studio" }, expectedPoolOwner: { nodeId: "Studio", clusterId: "fleet", generation: "3", rosterRevision: "1" }, text: "Review the final diff." },
+    ]);
     await page.locator('[data-tile="main"]').click();
     await expect(chat).toContainText("All three build targets passed");
     await shot("main");
     await box.fill("Please prepare the announcement.");
     await box.press("Enter");
-    await expect.poll(sends).toMatchObject([{ threadId: "hub-reviewer" }, { threadId: "hub-main", machine: { nodeId: "Studio" }, expectedPoolOwner: { nodeId: "Studio", generation: "3" }, text: "Please prepare the announcement." }]);
+    await expect.poll(sends).toMatchObject([{ threadId: "hub-reviewer" }, { threadId: "hub-reviewer" }, { threadId: "hub-main", machine: { nodeId: "Studio" }, expectedPoolOwner: { nodeId: "Studio", generation: "3" }, text: "Please prepare the announcement." }]);
   });
 }

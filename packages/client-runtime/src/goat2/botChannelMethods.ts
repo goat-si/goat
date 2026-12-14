@@ -20,10 +20,11 @@ import {
   getGoat2CachedBots,
   goat2BotsShellSynced,
   mapBotError,
+  readGoat2BotRoster,
 } from "./botMethods.ts";
 import { mapChatAttachments } from "./commandMethod.ts";
 import { isTaskScopedChannelInput } from "./phonePolicy.ts";
-import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import {
   getGoat2CardMap,
   goat2CardKey,
@@ -334,8 +335,14 @@ export function ingestGoat2BotMessage(
     if (address.environmentId !== hello.environmentId) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
     }
-    yield* ensureGoat2BotsSnapshot(wire);
-    const bot = getGoat2CachedBots(wire).find(
+    const remote = decodeRemoteMachineThreadId(address.threadId);
+    const owner = input.expectedPoolOwner;
+    const remoteNode = owner && owner.nodeId !== hello.environmentId ? owner.nodeId : undefined;
+    if (remote?.nodeId !== remoteNode) {
+      return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
+    }
+    const bots = yield* readGoat2BotRoster(wire, owner);
+    const bot = bots.find(
       (candidate) => isLiveBot(candidate) && (candidate.sessionThreadId === address.threadId ||
         candidate.chatTabs?.some((tab) => tab.threadId === address.threadId && !tab.closedAt)),
     );
@@ -351,7 +358,7 @@ export function ingestGoat2BotMessage(
     const target =
       input.targetBotId === undefined
         ? undefined
-        : getGoat2CachedBots(wire).find((candidate) => candidate.botId === input.targetBotId);
+        : bots.find((candidate) => candidate.botId === input.targetBotId);
     const contextRecords =
       input.targetBotId === undefined
         ? undefined
@@ -377,7 +384,9 @@ export function ingestGoat2BotMessage(
     );
     // The thread the message landed in: the addressed bot's chat when the host routed it.
     const landed =
-      typeof value?.threadId === "string" && value.threadId.length > 0 ? value.threadId : address.threadId;
+      typeof value?.threadId === "string" && value.threadId.length > 0
+        ? remote ? encodeRemoteMachineThreadId(remote.nodeId, value.threadId) : value.threadId
+        : address.threadId;
     if (attachments !== undefined) {
       for (const att of attachments) {
         recordGoat2AttachmentThread(wire, att.id, landed);

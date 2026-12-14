@@ -1,4 +1,4 @@
-import { expectedOwner, logicalBot, routeStillLive, sameOwner, type MobilePoolRoute, type ExpectedPoolOwner } from "./mobilePoolOwner";
+import { expectedOwner, localBotCommandsAllowed, logicalBot, routeStillLive, sameOwner, type MobilePoolRoute, type ExpectedPoolOwner } from "./mobilePoolOwner";
 import { mobileBotOpenChats } from "./mobileBotChatTabs";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileBotProposalDecision } from "./useMobileBotProposalDecision";
@@ -563,6 +563,7 @@ export function useMobileGoatBotSession(
   const environment = route === undefined
     ? pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId)
     : route && home.environments.find((entry) => entry.environmentId === route.environmentId);
+  const relayed = !!route && route.owner.nodeId !== route.environmentId;
   const profile = member ?? main;
   const logical = route && profile && logicalBot(route.owner, profile.botId);
   const mapped = route === undefined || !!(route && logical && main && profile &&
@@ -782,7 +783,7 @@ export function useMobileGoatBotSession(
         const result = route && main
           ? await runAtomCommand(appAtomRegistry, readPoolBot, {
               environmentId,
-              input: { botId: main.botId },
+              input: { botId: main.botId, expectedPoolOwner: expectedOwner(route.owner) },
             })
           : await runAtomCommand(appAtomRegistry, channelEnvironment.ensureBot, {
               environmentId,
@@ -1129,6 +1130,9 @@ export function useMobileGoatBotSession(
       bot: Pick<BotProfile, "botId" | "environmentId">,
       action: MobileBotChatTabAction,
     ): Promise<{ readonly threadId: ThreadId } | { readonly error: string }> => {
+      if (relayed || !localBotCommandsAllowed(bot.environmentId)) {
+        return { error: gt("Unavailable") };
+      }
       const result = await runAtomCommand(appAtomRegistry, channelEnvironment.botChatTab, {
         environmentId: bot.environmentId,
         input: { botId: bot.botId, clientRequestId: uuidv4(), action },
@@ -1137,7 +1141,7 @@ export function useMobileGoatBotSession(
         ? { threadId: (result.value as { readonly threadId: ThreadId }).threadId }
         : { error: botManageFailure(squashAtomCommandFailure(result)) };
     },
-    [],
+    [gt, relayed],
   );
   const onAnswer = useCallback(
     (answer: string, answerTask?: ChannelTaskId, questionId?: ChannelQuestionId) => {
@@ -1192,7 +1196,8 @@ export function useMobileGoatBotSession(
         .goatBotOpenAsks === true,
     supportsTaskThreads,
     /** The host opens, closes and reopens bot chat tabs (#4246). */
-    chatTabsSupported: capabilities?.goatBotChatTabs === true,
+    chatTabsSupported: !relayed && capabilities?.goatBotChatTabs === true,
+    relayed,
     onChatTab,
     /**
      * Home can list this chat's work now: connected, or offline with the list last read here for

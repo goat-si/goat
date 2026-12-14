@@ -71,7 +71,11 @@ function useMobileBotProfiles(botId?: string) {
         })
       : null,
   );
-  const { data: listed, display: kept } = useKeptRead("bots", environmentId, profiles, !connected);
+  // Keep the secondary's offline summaries separate from another computer's live profiles.
+  const relayed = poolRoute && poolRoute.owner.nodeId !== environmentId;
+  const { data: listed, display: kept } = useKeptRead(
+    "bots", environmentId, profiles, !connected, relayed ? "live-only" : "normal",
+  );
   const live = profiles.successResult?.value.bots;
   const bots = useMemo(() => {
     if (supportsProfiles === false || poolRoute === null) return undefined;

@@ -1,4 +1,4 @@
-import { readyPoolOwner, type HostStatus, type OutboxTarget } from "@goat2/client";
+import { decodeRemoteMachineThreadId, readyPoolOwner, type HostStatus, type OutboxTarget } from "@goat2/client";
 import type { GoatBotEnvironmentInput } from "@goat2/client-runtime/goatBot";
 import type { BotProfile, ChannelBotRef, EnvironmentId } from "@goat2/contracts";
 
@@ -10,7 +10,7 @@ export interface MobilePoolRoute {
   readonly owner: ReadyOwner;
   readonly mainId?: string;
 }
-type Status = { readonly owner: ReadyOwner; readonly mainId?: string } | null | undefined;
+type Status = { readonly owner: ReadyOwner; readonly mainId?: string; readonly remoteBots?: boolean } | null | undefined;
 
 export function expectedOwner({
   clusterId,
@@ -40,7 +40,7 @@ function status(environmentId: string, frame: HostStatus): Status {
   if (owner === "waiting") return null;
   const main = frame.poolMain;
   if (environmentId === owner.nodeId) return main === undefined ? { owner } : null;
-  return main ? { owner, mainId: main.botId } : null;
+  return main ? { owner, mainId: main.botId, remoteBots: frame.remoteBots === true } : null;
 }
 
 const readings = new Map<string, { socket: number; value: Status }>();
@@ -114,6 +114,11 @@ export function mobilePoolRoute(
   if (!status || source.refused || !source.connected || !source.supportsChannelLedger) return null;
   const { owner } = status;
   const target = entries.find((entry) => entry.environmentId === owner.nodeId);
+  // A phone paired only to a secondary uses its authorized connection. An existing
+  // direct pairing still has to pass its own refusal, liveness and agreement checks.
+  if (!target && status.mainId && status.remoteBots) {
+    return { ...status, sourceId: source.environmentId, environmentId: source.environmentId };
+  }
   if (!target?.connected || target.refused || !target.supportsChannelLedger) return null;
   const applied = readings.get(target.environmentId)?.value;
   if (
@@ -131,14 +136,24 @@ export function logicalBot(owner: ReadyOwner, physicalId: string) {
   return Object.keys(owner.roster).find((key) => owner.roster[key] === physicalId);
 }
 
+/** Bot commands without a machine field can only run on a direct connection. */
+export function localBotCommandsAllowed(environmentId: string) {
+  const status = readings.get(environmentId)?.value;
+  return status === undefined || status?.owner.nodeId === environmentId;
+}
+
 export function poolProfiles(route: MobilePoolRoute, bots: readonly BotProfile[]) {
   const allowed = new Set(Object.values(route.owner.roster));
+  const remote = route.owner.nodeId !== route.environmentId ? route.owner.nodeId : undefined;
+  const matches = (id: string) => decodeRemoteMachineThreadId(id)?.nodeId === remote;
   const profiles = bots.filter(
     (bot) =>
       bot.environmentId === route.environmentId &&
       bot.state === "active" &&
       allowed.has(bot.botId) &&
       bot.sessionThreadId &&
+      matches(bot.sessionThreadId) &&
+      !bot.chatTabs?.some((tab) => !matches(tab.threadId)) &&
       (bot.role !== "main" || !route.mainId || route.mainId === bot.botId),
   );
   if (
@@ -158,6 +173,8 @@ export function routeStillLive(route: MobilePoolRoute | undefined, destination: 
   return (
     local?.value != null &&
     source?.value != null &&
+    (route.owner.nodeId === destination ||
+      (source.value.remoteBots === true && source.value.mainId === route.mainId)) &&
     sameOwner(local.value.owner, route.owner) &&
     sameOwner(source.value.owner, route.owner)
   );

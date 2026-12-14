@@ -15,8 +15,6 @@ export interface PoolMain {
   readonly logicalIds?: ReadonlyMap<string, string>;
   readonly fence?: PoolFence;
   readonly key?: string;
-  /** The same card object can survive A → B → A in the shared thread cache. */
-  readonly cardGenerations?: WeakMap<ThreadCard, string>;
 }
 
 /** null is standalone. While waiting, even a live local main is ineligible. */
@@ -75,7 +73,6 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
   let key = "";
   let epoch = 0;
   let pooled = false;
-  const cardGenerations = new WeakMap<ThreadCard, string>();
   let inFlight = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -106,7 +103,7 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
       failures = next ? 0 : failures + 1;
       const delay = next ? POOL_MAIN_REFRESH_MS : Math.min(POOL_MAIN_RETRY_MS * 2 ** (failures - 1), POOL_MAIN_REFRESH_MS);
       timer = setTimeout(read, delay);
-      publish(next ? { ...next, cardGenerations } : "waiting");
+      publish(next ?? "waiting");
     };
     client.command({ type: "list_bots", ...(current.local ? {} : { machine: current.machine }) }).then(
       (result) => {
@@ -180,14 +177,10 @@ export function poolMainRows(cards: Cards, pool: Exclude<PoolSnapshot, null>): B
   const cached = cachedRows.get(pool);
   if (cached?.token === token) return cached.rows;
   const rows = [pool.profile, ...(pool.members ?? [])].map((profile) => {
-    let card = botSessionCard(cards, profile, pool.local ? undefined : pool.machine);
+    // The store reuses identical cards across A → B → A. Bind the exact session to
+    // the freshly verified roster's key and fence on the row, never on the card.
+    const card = botSessionCard(cards, profile, pool.local ? undefined : pool.machine);
     const logicalId = pool.logicalIds?.get(profile.botId);
-    if (card && pool.cardGenerations && pool.fence) {
-      const binding = JSON.stringify([pool.fence.clusterId, pool.fence.generation, logicalId]);
-      const previous = pool.cardGenerations.get(card);
-      if (previous && previous !== binding) card = null;
-      else if (!previous) pool.cardGenerations.set(card, binding);
-    }
     return {
       botId: profile.botId, name: profile.name, role: profile.role, purpose: profile.purpose, face: profile.face,
       threadId: card?.id ?? null, card, state: botStateOf(card),

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import type { HostStatus } from "@goat2/client";
-import { mobilePoolObserver } from "./mobilePoolOwner";
+import { mobilePoolObserver, mobilePoolRoute } from "./mobilePoolOwner";
 import "./useMobileGoatBotSession.testHarness";
-import { EnvironmentId } from "@goat2/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -289,4 +289,54 @@ it("does not rebind a held send when the same Hub returns at a later generation"
   });
   expect(harness.run.mock.calls.some((call) => call[2].input.intent === "message")).toBe(false);
   observer.close();
+});
+
+it("keeps a secondary-only phone on its authorized session for Hub chat and stops on disconnect", async () => {
+  const secondary = EnvironmentId.make("only-pair");
+  const expectedPoolOwner = { nodeId: "remote-hub", clusterId: "fleet", generation: "4", rosterRevision: "7" };
+  const owner = {
+    ...expectedPoolOwner, v: 1 as const, phase: "ready" as const, roster: { "origin/goat": "mapped-main" },
+  };
+  const source = mobilePoolObserver(secondary);
+  source.hello(secondary);
+  const frame = { ...healthyStatus, poolOwner: owner, poolMain: { nodeId: owner.nodeId, botId: "mapped-main" } };
+  source.status({ ...frame, remoteBots: true });
+  const threadId = ThreadId.make("goat2-remote:remote-hub:bot");
+  const paired = environment(secondary);
+  harness.environments = [paired];
+  harness.botRef = bot(secondary);
+  harness.poolRoute = mobilePoolRoute([paired], paired);
+  expect(harness.poolRoute).toMatchObject({ environmentId: secondary, sourceId: secondary, owner });
+  expect(mobilePoolRoute([paired], { ...paired, refused: true })).toBeNull();
+  expect(mobilePoolRoute([paired], { ...paired, connected: false })).toBeNull();
+  view.main = { environmentId: secondary, sessionThreadId: threadId, botId: "mapped-main", role: "main", state: "active" } as typeof view.main;
+  harness.run.mockImplementation(async (_registry, command) => ({
+    _tag: "Success",
+    value: command === "readPoolBot"
+      ? { bot: { ...bot(secondary), threadId }, waitingCount: 0 }
+      : { inputId: "accepted", state: "accepted" },
+  }));
+  await render();
+  expect(harness.run.mock.calls[0]?.[2]).toMatchObject({
+    environmentId: secondary, input: { botId: "mapped-main", expectedPoolOwner },
+  });
+  expect(view.session.threadId).toBe(threadId);
+  expect(view.session.relayed).toBe(true);
+  const calls = harness.run.mock.calls.length;
+  expect(await view.session.onChatTab(view.main!, { op: "open" })).toHaveProperty("error");
+  expect(harness.run.mock.calls).toHaveLength(calls);
+  expect(view.session.historyEnvironmentId).toBe(secondary);
+  await act(async () => { expect(view.session.onSend("over the paired connection")).toBe(true); });
+  expect(kept.firstSave?.[0]).toMatchObject({ expectedPoolOwner, bot: { environmentId: secondary, threadId } });
+  expect(harness.run.mock.calls.at(-1)?.[2]).toMatchObject({
+    environmentId: secondary, input: { expectedPoolOwner, replyAddress: { environmentId: secondary, threadId } },
+  });
+  expect(harness.save).not.toHaveBeenCalled();
+  source.status({ ...frame, remoteBots: false });
+  expect(mobilePoolRoute([paired], paired)).toBeNull();
+  expect(view.session.onSend("unsupported")).toBe(false);
+  source.status({ ...frame, remoteBots: true });
+  source.close();
+  expect(view.session.onSend("after disconnect")).toBe(false);
+  expect(mobilePoolRoute([paired], paired)).toBeNull();
 });

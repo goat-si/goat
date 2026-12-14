@@ -1,3 +1,4 @@
+import { localBotCommandsAllowed } from "./mobilePoolOwner";
 import { useAtomValue } from "@effect/atom-react";
 import {
   deriveGoatBotModelSettings,
@@ -63,7 +64,7 @@ export function useMobileGoatBotModel(
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (environmentId === null || !config) return null;
+  if (environmentId === null || !config || !localBotCommandsAllowed(environmentId)) return null;
   const effectiveSettings =
     supportsBotModelUpdate && mainBot !== undefined && mainBot !== null
       ? { ...config.settings, goatBotModelSelection: mainBot.defaultModelSelection }
@@ -75,7 +76,7 @@ export function useMobileGoatBotModel(
   });
   const modelAllowed = (supportsBotModelUpdate ? mayUpdateBot : canWrite) && !saving;
   function save(patch: ServerSettingsPatch): Promise<boolean> {
-    if (environmentId === null || saving) return Promise.resolve(false);
+    if (environmentId === null || saving || !localBotCommandsAllowed(environmentId)) return Promise.resolve(false);
     if (isGoatBotModelOnlyPatch(patch) && supportsBotModelUpdate) {
       if (!mayUpdateBot) return Promise.resolve(false);
       if (patch.goatBotModelSelection == null) {
