@@ -13,7 +13,7 @@ const fixture = vi.hoisted(() => {
   const client = { getSnapshot: () => snapshot, watchFleet: () => () => {} };
   const runtime = { cwd: { liveCwd: null }, manualTitle: null, status: "running", needsYou: null, everLive: true };
   return {
-    client, runtime, drawer: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
+    client, runtime, drawer: vi.fn(), confirm: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
     toggle: (): boolean => false, narrow: false,
   };
 });
@@ -35,7 +35,7 @@ vi.mock("../../surfaces.ts", () => ({
   setTerminalToggleOverride: (toggle: () => boolean) => { fixture.toggle = toggle; return () => {}; },
   setAdjacentTerminalResolver: () => () => {}, onTerminalNeedsYou: () => () => {},
   launchMuxTerminal: fixture.launch, launchMuxTerminalDetailed: fixture.launch,
-  openTerminalInDrawer: fixture.drawer, closeMuxTerminal: fixture.close, confirmMuxTerminalClose: async () => true, focusMuxTerminal: vi.fn(),
+  openTerminalInDrawer: fixture.drawer, closeMuxTerminal: fixture.close, confirmMuxTerminalClose: fixture.confirm, focusMuxTerminal: vi.fn(),
   MuxTerminalPane: ({ terminalId }: { terminalId: string }) => <div data-pty={terminalId} />,
 }));
 
@@ -78,6 +78,8 @@ function standalone(id: string) {
 
 beforeEach(() => {
   fixture.narrow = false;
+  fixture.runtime.status = "running";
+  fixture.confirm.mockResolvedValue(true);
   fixture.launch.mockResolvedValue({ ok: true, terminalId: "fresh", cwd: "/work" });
   fixture.start.mockResolvedValue("a");
   fixture.close.mockResolvedValue(true);
@@ -197,4 +199,30 @@ it("keeps a pending standalone split out of the next chat", async () => {
   expect(get("[data-chat]").dataset.chat).toBe("b");
   expect(get("[data-mux-split]")).toBeNull();
   expect(fixture.drawer).not.toHaveBeenCalled();
+});
+
+it.each(["close", "restart", "shortcut"])("requires confirmation before %s while a live PTY reconnects", async (action) => {
+  fixture.runtime.status = "starting";
+  fixture.confirm.mockResolvedValue(false);
+  render();
+  await click("[data-terminal-row]");
+  if (action === "shortcut") await chord("KeyW");
+  else await click(action === "close" ? "[data-single-close]" : "[data-single-restart]");
+  expect(fixture.confirm).toHaveBeenCalledOnce();
+  expect(fixture.close).not.toHaveBeenCalled();
+  expect(fixture.launch).not.toHaveBeenCalled();
+  standalone("old");
+});
+
+it("releases a replacement PTY if its restart lost the stage while opening", async () => {
+  const pending = Promise.withResolvers<{ ok: true; terminalId: string; cwd: string }>();
+  fixture.launch.mockReturnValueOnce(pending.promise);
+  render();
+  await click("[data-terminal-row]");
+  await click("[data-single-restart]");
+  expect(fixture.launch).toHaveBeenCalledOnce();
+  await click("[data-open-chat]");
+  await act(async () => { pending.resolve({ ok: true, terminalId: "replacement", cwd: "/work" }); });
+  expect(fixture.close).toHaveBeenCalledExactlyOnceWith(fixture.client, "a", "replacement");
+  expect(get("[data-chat]").dataset.chat).toBe("a");
 });
