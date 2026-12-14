@@ -1,9 +1,4 @@
-import { terminalGridCellAt } from "./terminalGridCellAt";
-import {
-  isSameTerminalLink,
-  terminalLinkAtPositionWithRange,
-  type TerminalLinkWithRange,
-} from "./surfaceLinks";
+import type { TerminalLinkWithRange } from "./surfaceLinks";
 import { isMacPlatform } from "../../lib/utils";
 import { SurfaceInput } from "./surfaceInput";
 import type { GhosttyScrollbar, GhosttySnapshot } from "./core";
@@ -74,6 +69,7 @@ export interface GhosttySelectionPosition {
 
 /** Pointer capture, link validation, selection, scrolling and mouse reporting. */
 export abstract class SurfacePointer extends SurfaceInput {
+  protected abstract readonly presentation: typeof import("./presentation");
   abstract readonly canvas: HTMLCanvasElement;
   abstract readonly scrollbar: HTMLDivElement;
   protected abstract readonly scrollbarThumb: HTMLDivElement;
@@ -454,7 +450,11 @@ export abstract class SurfacePointer extends SurfaceInput {
 
   private updateLinkHover(link: TerminalLinkWithRange | null): void {
     if (!this.options.onLinkHover) return;
-    if (link ? isSameTerminalLink(link, this.linkHoverCandidate) : this.linkHoverCandidate === null)
+    if (
+      link
+        ? this.presentation.isSameTerminalLink(link, this.linkHoverCandidate)
+        : this.linkHoverCandidate === null
+    )
       return;
     this.linkHoverCandidate = link;
     if (this.linkHoverTimer !== null) {
@@ -555,7 +555,10 @@ export abstract class SurfacePointer extends SurfaceInput {
         this.canvas.releasePointerCapture(event.pointerId);
       }
       if (event.type !== "pointercancel") {
-        if (link && isSameTerminalLink(link, this.linkAt(event.clientX, event.clientY, true))) {
+        if (
+          link &&
+          this.presentation.isSameTerminalLink(link, this.linkAt(event.clientX, event.clientY, true))
+        ) {
           this.activateLink(link, event, validation);
         }
       }
@@ -853,7 +856,7 @@ export abstract class SurfacePointer extends SurfaceInput {
             this.disposed ||
             !this.visible ||
             requestId !== this.linkActivationRequestId ||
-            !isSameTerminalLink(link, this.findLinkAt(event.clientX, event.clientY))
+            !this.presentation.isSameTerminalLink(link, this.findLinkAt(event.clientX, event.clientY))
           )
             return;
           if (valid) return this.options.onLinkActivate(candidate.text, event);
@@ -879,7 +882,7 @@ export abstract class SurfacePointer extends SurfaceInput {
 
   private findLinkAt(clientX: number, clientY: number): TerminalLinkWithRange | null {
     if (!this.snapshot) return null;
-    const cell = terminalGridCellAt({
+    const cell = this.presentation.terminalGridCellAt({
       bounds: this.canvas.getBoundingClientRect(),
       clientX,
       clientY,
@@ -890,38 +893,13 @@ export abstract class SurfacePointer extends SurfaceInput {
       originY: this.originY,
     });
     if (!cell) return null;
-    const explicitHyperlink = this.core.hyperlinkAt(cell.x, cell.y);
-    if (explicitHyperlink) {
-      const start = { ...cell };
-      const end = { ...cell };
-      while (true) {
-        const previous =
-          start.x > 0
-            ? { x: start.x - 1, y: start.y }
-            : start.y > 0 && this.snapshot.rowData[start.y]?.isWrapContinuation
-              ? { x: this.cols - 1, y: start.y - 1 }
-              : null;
-        if (!previous || this.core.hyperlinkAt(previous.x, previous.y) !== explicitHyperlink) break;
-        start.x = previous.x;
-        start.y = previous.y;
-      }
-      while (true) {
-        const next =
-          end.x + 1 < this.cols
-            ? { x: end.x + 1, y: end.y }
-            : end.y + 1 < this.rows && this.snapshot.rowData[end.y]?.wrapsToNext
-              ? { x: 0, y: end.y + 1 }
-              : null;
-        if (!next || this.core.hyperlinkAt(next.x, next.y) !== explicitHyperlink) break;
-        end.x = next.x;
-        end.y = next.y;
-      }
-      return {
-        text: explicitHyperlink,
-        range: { start, end },
-      };
-    }
-    return terminalLinkAtPositionWithRange(this.snapshot.rowData, cell.y, cell.x);
+    return this.presentation.terminalLinkAtCell(
+      this.core,
+      this.snapshot.rowData,
+      this.cols,
+      this.rows,
+      cell,
+    );
   }
 
   private sendMouse(action: TerminalMouseAction, button: number | null, event: MouseEvent): void {
