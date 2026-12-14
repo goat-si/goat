@@ -10,7 +10,7 @@ import {
 } from "../railPrefsEntry.ts";
 
 export interface UiState {
-  mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media";
+  mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media" | "terminals";
   /** Fleet's tab (Table, Devices, Routing, Analysis); Table by default. */
   fleetTab?: "table" | "devices" | "routing" | "analysis";
   botId: string;

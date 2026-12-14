@@ -1,0 +1,613 @@
+/* Terminals workspace (lane T2): a dedicated terminal multiplexer in GOAT's Recessed Precision / Layered Neutral system.
+   Tokens only (DESIGN.md §2), monochrome ink controls (FE-COLOR-RESTRAINT-01: hue only for the Needs-you ring and a
+   failed program), flat resting rows with pure CSS :hover (0ms in, 90ms out), keycap depth only on the New terminal
+   CTA and the selected row (KEYCAP-DEPTH-01), strict two-line rows (ROW-TRUNCATE-01), 12px type floor. */
+
+.goat-terminals-sidebar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 4px 0;
+}
+
+.goat-terminals-search {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--fg-faint);
+  background-color: transparent;
+}
+
+.goat-terminals-search:focus-within { border-color: var(--border-strong); color: var(--fg-muted); }
+
+.goat-terminals-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg-primary);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.goat-terminals-search input::placeholder { color: var(--fg-faint); }
+
+.goat-terminals-new {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 8px;
+  background-color: var(--surface-bevel-inner);
+  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
+  color: var(--fg-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  container-type: inline-size;
+}
+
+.goat-terminals-new:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: 1px; }
+.goat-terminals-new-label { flex: 1; min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
+
+.goat-terminals-new-kbd {
+  flex-shrink: 0;
+  color: var(--fg-faint);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+@container (max-width: 180px) { .goat-terminals-new-kbd { display: none; } }
+
+.goat-terminals-filters {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  min-width: 0;
+}
+
+.goat-terminals-filter {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat-terminals-filter:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
+
+.goat-terminals-filter[aria-pressed="true"] {
+  border-color: var(--border-bevel-inner);
+  background-color: var(--surface-row-selected);
+  color: var(--fg-primary);
+}
+
+.goat-terminals-filter:focus-visible,
+.goat-terminals-row-main:focus-visible,
+.goat-terminals-tab-button:focus-visible,
+.goat-terminals-launcher-item:focus-visible,
+.goat-terminals-fit-pill:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, var(--fg-primary));
+  outline-offset: -2px;
+}
+
+.goat-terminals-filter-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The waiting count is a live Needs-you signal, so it is the one pill text in hue. */
+.goat-terminals-filter-count {
+  flex-shrink: 0;
+  color: var(--signal-needs, var(--goat2-accent-blue));
+  font-variant-numeric: tabular-nums;
+}
+
+.goat-terminals-list {
+  flex: 1;
+  min-height: 0;
+  margin: 2px -4px 0;
+  padding: 0 4px 12px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.goat-terminals-list-empty,
+.goat-terminals-launcher-empty {
+  margin: 0;
+  padding: 10px 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.goat-terminals-machine-label,
+.goat-terminals-section-label {
+  overflow: hidden;
+  padding: 10px 8px 4px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background-color 90ms ease-out;
+}
+
+.goat-terminals-row:hover { background-color: var(--surface-row-hover); transition-duration: 0ms; }
+
+/* The selected row's fill and catchlight come from the app-wide [data-selected="true"] keycap grammar (app.css). */
+.goat-terminals-row[data-selected="true"] { border-color: var(--border-bevel-inner); }
+
+.goat-terminals-row-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.goat-terminals-row-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.goat-terminals-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-primary);
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-row-sub {
+  padding-inline-start: 15px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.goat-terminals-row[data-selected="true"] .goat-terminals-row-sub { color: var(--fg-muted); }
+
+.goat-terminals-row-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-row-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-row-detail::before { content: "·"; margin-inline-end: 6px; }
+.goat-terminals-row[data-status="needs_you"] .goat-terminals-row-detail { color: var(--fg-secondary); }
+
+.goat-terminals-row-close {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 6px;
+  opacity: 0;
+}
+
+.goat-terminals-row:hover .goat-terminals-row-close,
+.goat-terminals-row-close:focus-visible { opacity: 1; }
+
+.goat-terminals-rename {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background-color: var(--surface-well);
+  color: var(--fg-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+/* Status marks: Needs you is the only chromatic ring; a failed program gets the danger dot; the rest stay neutral. */
+.goat-terminals-dot {
+  position: relative;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--fg-faint);
+}
+
+.goat-terminals-dot[data-status="needs_you"] {
+  border-color: var(--signal-needs, var(--goat2-accent-blue));
+  background-color: var(--signal-needs, var(--goat2-accent-blue));
+  box-shadow: 0 0 0 2px var(--surface-sidebar), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+}
+
+.goat-terminals-pane .goat-terminals-dot[data-status="needs_you"] {
+  box-shadow: 0 0 0 2px var(--surface-well), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+}
+
+.goat-terminals-dot[data-status="error"] {
+  border-color: var(--signal-danger, var(--goat2-danger));
+  background-color: var(--signal-danger, var(--goat2-danger));
+}
+
+.goat-terminals-dot[data-status="working"] {
+  border-color: var(--fg-muted);
+  background-color: var(--fg-muted);
+  animation: goat-terminals-pulse 1.6s ease-in-out infinite;
+}
+
+.goat-terminals-dot[data-status="exited"] { border-color: var(--border-strong); }
+.goat-terminals-dot[data-status="offline"] { border-style: dashed; border-color: var(--border-strong); }
+
+@keyframes goat-terminals-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat-terminals-dot[data-status="working"] { animation: none; }
+}
+
+/* Main well: tab strip over the panes. */
+.goat-terminals-workspace {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--surface-well);
+}
+
+.goat-terminals-stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.goat-terminals-tabbar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.goat-terminals-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.goat-terminals-tab {
+  display: flex;
+  flex: 0 1 180px;
+  align-items: center;
+  min-width: 72px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--fg-muted);
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat-terminals-tab:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
+
+.goat-terminals-tab[data-terminals-active="true"] {
+  border-color: var(--border-bevel-inner);
+  background-color: var(--surface-bevel-inner);
+  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
+  color: var(--fg-primary);
+}
+
+.goat-terminals-tab-button {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.goat-terminals-tab-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.goat-terminals-tab-close {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-inline-end: 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-faint);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.goat-terminals-tab:hover .goat-terminals-tab-close,
+.goat-terminals-tab[data-terminals-active="true"] .goat-terminals-tab-close,
+.goat-terminals-tab-close:focus-visible { opacity: 1; }
+
+.goat-terminals-tab-close:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); }
+.goat-terminals-tab-rename { margin: 0 4px; font-size: 12px; }
+
+.goat-terminals-panels {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.goat-terminals-tabpanel {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.goat-terminals-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--surface-well);
+}
+
+.goat-terminals-pane-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  user-select: none;
+}
+
+.goat-terminals-pane[data-focused="true"] > .goat-terminals-pane-header { color: var(--fg-primary); }
+.goat-terminals-pane-header .goat-mux-pane-title { flex: 0 1 auto; max-width: 45%; }
+
+.goat-terminals-pane-location {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-machine-chip {
+  flex-shrink: 0;
+  max-width: 140px;
+  overflow: hidden;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--fg-muted);
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-pane-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 1px;
+  margin-inline-start: auto;
+}
+
+.goat-terminals-pane-actions [aria-disabled="true"] { opacity: 0.4; cursor: default; }
+
+.goat-terminals-pane-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+/* Fit pill: two frames of a narrower body make the surface re-measure and send its own full grid (FitPill.tsx). */
+.goat-terminals-pane-body[data-fit-nudge="true"] .goat-mux-term-body { padding-inline-end: 32px; }
+
+.goat-terminals-fit-pill {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background-color: var(--surface-code-well);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat-terminals-fit-pill span { overflow: hidden; text-overflow: ellipsis; }
+.goat-terminals-fit-pill:hover { background-color: var(--surface-row-selected); color: var(--fg-primary); transition-duration: 0ms; }
+
+/* Quick launcher: an empty pane, the empty well and the New terminal popover. */
+.goat-terminals-launcher {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 24px 16px 16px;
+}
+
+.goat-terminals-launcher[data-terminals-launcher="popover"] {
+  width: 320px;
+  max-height: min(440px, 70vh);
+  padding: 8px;
+}
+
+.goat-terminals-launcher-head { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; }
+
+.goat-terminals-launcher-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--fg-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.goat-terminals-launcher-caption { padding: 2px 4px; color: var(--fg-muted); font-size: 12px; font-weight: 500; }
+.goat-terminals-launcher-list { flex: 1; min-height: 0; margin-top: 6px; overflow-y: auto; }
+
+.goat-terminals-launcher-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-muted);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 90ms ease-out;
+}
+
+.goat-terminals-launcher-item:hover,
+.goat-terminals-launcher-item:focus-visible { background-color: var(--surface-row-hover); transition-duration: 0ms; }
+
+.goat-terminals-launcher-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-primary);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-launcher-meta {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-size: 12px;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-terminals-picker { overflow: hidden; }
+
+.goat-terminals-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  padding-top: 12vh;
+}
+
+.goat-terminals-empty-head { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+
+.goat-terminals-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--fg-muted);
+}
+
+.goat-terminals-empty-title { margin: 0; color: var(--fg-primary); font-size: 14px; font-weight: 600; }
+.goat-terminals-empty-body { margin: 0; color: var(--fg-muted); font-size: 13px; }
+.goat-terminals-empty .goat-terminals-launcher { flex: 0 1 auto; padding-top: 16px; }

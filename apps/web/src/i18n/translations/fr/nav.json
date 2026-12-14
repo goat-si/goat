@@ -18,6 +18,7 @@
   "nav.routines": "Routines",
   "nav.searchCommands": "Recherche et commandes ({shortcut})",
   "nav.settings": "Paramètres",
+  "nav.terminals": "Terminaux",
   "nav.threads": "Fils",
   "nav.toggleRightPanel": "Afficher/masquer le panneau de droite",
   "nav.turnOffActivityView": "Désactiver l’affichage de l’activité",

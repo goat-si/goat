@@ -24,6 +24,26 @@ export function railTrigger(original: P.El, trigger: P.El): P.El {
   return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...original }) as P.El;
 }
 
+/** The Terminals workspace's mark (lane T2): a terminal window with a prompt, 1.75px monochrome stroke. */
+function TerminalsMark({ size }: { readonly size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="var(--goat2-muted, currentColor)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+      <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
+      <path d="M6 8.25 8.5 10.5 6 12.75" />
+      <path d="M10.5 12.75h3.5" />
+    </svg>
+  );
+}
+
+/** The rail's Terminals button, drawn like the Paper rail items (30x30, 15px mark). */
+function RailTerminals({ button }: { readonly button: P.El }) {
+  return (
+    <div {...button} data-rail-terminals="" style={{ alignItems: "center", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", width: 30 }}>
+      <TerminalsMark size={15} />
+    </div>
+  );
+}
+
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
 export const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
@@ -229,6 +249,25 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-active": uiMode === "media",
               "data-rail-media": "",
               ...(uiMode === "media" ? { "aria-current": "page" as const } : {}),
+            },
+          ), trigger)}
+        />
+      ),
+    },
+    terminals: {
+      label: webTForLocale("nav.terminals", undefined, locale),
+      live: true,
+      icon: <TerminalsMark size={14} />,
+      onOpen: () => setUi({ mode: "terminals" }),
+      renderRailItem: (trigger) => (
+        <RailTerminals
+          key="terminals"
+          button={railTrigger(btn(
+            webTForLocale("nav.terminals", undefined, locale),
+            () => setUi({ mode: "terminals" }),
+            {
+              "data-active": uiMode === "terminals",
+              ...(uiMode === "terminals" ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />

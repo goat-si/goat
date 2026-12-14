@@ -86,7 +86,7 @@ import {
   NewBotDialog,
   PullsMode,
   RoutinesMode,
-  SettingsRouteContent,
+  SettingsRouteContent, TerminalsMode,
   UsageMode,
   prewarmBotSidebarTarget,
   prewarmRailDestination,
@@ -782,6 +782,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         now={now}
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
     );
+  } else if (ui.mode === "terminals") {
+    // Lane T2: the dedicated Terminals workspace (no chat timeline, composer or drawer), loaded on demand.
+    const top = renderTopBar(<TopBarTitle>{webT("nav.terminals")}</TopBarTitle>, stamp);
+    screen = <LazyRouteBoundary route="terminals-content"><Suspense fallback={<P.Frame top={top} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><TerminalsMode top={top} rail={rail}
+      wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} onOpenThread={(threadKey) => setUi({ mode: "threads", threadId: threadKey })} /><LazyRouteLoaded route="terminals-content" /></Suspense></LazyRouteBoundary>;
   } else if (ui.mode === "media") {
     const mediaTop = renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp);
     screen = (
