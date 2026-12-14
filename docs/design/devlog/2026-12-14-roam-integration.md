@@ -126,3 +126,9 @@ At `92160f9338`, the new mobile case stayed offline at generation one, and the d
 Observed at `5251f90023`. All 13 mobile roaming tests, 14 lease recovery tests and the broader 676-test client-runtime selection passed. Rerunning the four-seed simulation and 20-swap test produced the same counters as above. Both package typechecks, changed-file Oxlint, discipline and whitespace checks passed.
 
 The broader mobile selection at `5251f90023` passed 1,111 tests across 116 files with only the opt-in fleet benchmark skipped. Root ratchets and the web i18n check also passed. No CI or device evidence was generated.
+
+## Intermediate build interruption test
+
+The coordinator reported testing `3cf94598073` separately on the iPhone 17e Simulator and Android 15 emulator. Only the isolated Replay host was paused for 135 seconds in each run. Thread on iOS retained its reply and one-character draft. Bot on Android retained the Korean draft and previous reply. After each resume, one new fixture reply appeared exactly once. The test exercised a host interruption. It did not switch radios. Android Phone Use returned `target_covered` and `unimplemented` on the pairing button, so the coordinator used one adb tap to pair the scratch device.
+
+This evidence predates the catalog, compiler and Bot draft recovery fixes. The later candidate needs its own device verification.
