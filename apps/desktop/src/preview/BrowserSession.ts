@@ -657,7 +657,15 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     return result;
   };
 
+  // The default profile may have data on disk before this run opens a preview.
+  const ensureDefaultSessionPrimed = async (): Promise<void> => {
+    if (!sessions.has(GOAT2_BROWSER_PARTITION)) {
+      await getSession({ environmentId: DEFAULT_BROWSER_PROFILE_ID });
+    }
+  };
+
   const clearCookies = async (partitions?: ReadonlyArray<string>): Promise<void> => {
+    if (partitions === undefined) await ensureDefaultSessionPrimed();
     const selected = selectSessions(partitions);
     for (const [, entry] of selected) {
       entry.clearOriginDecisions?.();
@@ -697,6 +705,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
   };
 
   const clearCache = async (partitions?: ReadonlyArray<string>): Promise<void> => {
+    if (partitions === undefined) await ensureDefaultSessionPrimed();
     const selected = selectSessions(partitions);
     const results = await Promise.allSettled(selected.map(([, entry]) => entry.session.clearCache()));
     for (const result of results) {
@@ -737,12 +746,6 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
       return;
     }
     confirmCertificate(contents, trust, approval, certificate, reason, callback);
-  };
-
-  const ensureDefaultSessionPrimed = async (): Promise<void> => {
-    if (!sessions.has(GOAT2_BROWSER_PARTITION)) {
-      await getSession({ environmentId: DEFAULT_BROWSER_PROFILE_ID });
-    }
   };
 
   const listCertificateApprovals = async (): Promise<ReadonlyArray<TrustedCertificateRecord>> => {
