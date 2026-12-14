@@ -12,7 +12,7 @@ test("the shortcut focuses the visible question and a custom key opens Inbox", a
   await expect(question).toBeVisible();
   await page.getByRole("button", { name: "Split thread" }).click();
   const dialog = page.getByRole("dialog", { name: "Split thread" });
-  await dialog.locator("button").filter({ hasNotText: "×" }).first().click();
+  await dialog.locator("button.goat2-modal-row").first().click();
   const split = page.locator("[data-split-thread-pane]");
   const draft = split.getByRole("textbox", { name: "Message" });
   await draft.fill("Keep this draft");
@@ -22,7 +22,7 @@ test("the shortcut focuses the visible question and a custom key opens Inbox", a
   await expect(split).toBeVisible();
   await expect(draft).toHaveText("Keep this draft");
   await page.keyboard.press("ControlOrMeta+Alt+i");
-  await expect(page.getByRole("heading", { name: "Inbox", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Inbox", exact: true })).toBeVisible();
 });
 
 test("cycles between a bot question and a split thread approval without answering either", async ({ page }) => {

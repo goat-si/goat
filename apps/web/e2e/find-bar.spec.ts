@@ -136,7 +136,7 @@ test("Cmd+F in a bot's split thread finds in that thread, side by side and as a 
     await page.goto("/?fake=2R-1");
     await expect(page.locator('[data-bot-timeline="t-reviewer"]')).toBeVisible();
     await page.getByRole("button", { name: "Split thread" }).click();
-    await page.getByRole("dialog", { name: "Split thread" }).locator("button").filter({ hasNotText: "×" }).first().click();
+    await page.getByRole("dialog", { name: "Split thread" }).locator("button.goat2-modal-row").first().click();
     const pane = page.locator("[data-split-thread-pane]");
     await expect(pane.getByRole("textbox", { name: "Message" })).toBeVisible();
     if (width > 880) await pane.getByRole("textbox", { name: "Message" }).click();

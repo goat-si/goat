@@ -109,6 +109,19 @@ test("rail, list, open, versions, diff, restore and another machine's artifact",
   expect(violations).toEqual([]);
 });
 
+test("a live visual opens its full-screen dialog on demand", async ({ page }) => {
+  await open(page);
+  const visual = page.locator('[data-timeline] [data-live-visual="true"]').first();
+  await visual.scrollIntoViewIfNeeded();
+  await visual.hover();
+  await visual.getByRole("button", { name: "Open full screen" }).click();
+  const dialog = page.getByRole("dialog").filter({ has: page.locator("iframe") });
+  await expect(dialog.locator("iframe")).toHaveCSS("opacity", "1");
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(visual).toBeVisible();
+});
+
 test("a live visual is saved as an artifact in one click and opens in the side panel", async ({ page }) => {
   const violations = trackCsp(page);
   await open(page);

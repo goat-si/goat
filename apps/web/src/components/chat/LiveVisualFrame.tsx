@@ -69,10 +69,15 @@ import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { LiveVisualFullscreenDialog } from "./LiveVisualFullscreenDialog";
+import { deferredOverlay } from "../../lib/deferredOverlay.tsx";
 import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
 import { SavedArtifactChip } from "./TurnArtifactCards";
 import { buildLiveVisualArtifactHtml } from "./liveVisualArtifact";
+
+const LiveVisualFullscreenDialog = deferredOverlay(
+  () => import("./LiveVisualFullscreenDialog").then((m) => m.LiveVisualFullscreenDialog),
+  (props) => props.onClose(),
+);
 
 export interface LiveVisualFixRequest {
   readonly id: string;
