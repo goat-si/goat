@@ -9,6 +9,7 @@ import { GoatThreadFeedView, type GoatThreadFeedHandle } from "../../../modules/
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useSafeGT } from "../../i18n/safeGT";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
@@ -442,16 +443,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
             onText={onText}
           />
         ));
-  if (mode === "native" && !drawable) return null;
-  if (!showing) {
-    return (
-      <>
-        {fallback(landing)}
-        {live}
-      </>
-    );
-  }
-  const requestEarlier = (manual: boolean) => {
+  const requestEarlier = useStableCallback((manual: boolean) => {
     const view = handleRef.current;
     if (!view || preparing.current || !history?.hasMoreHistory || history.loading ||
         (!manual && (history.error !== null || history.cursor == null))) return;
@@ -473,7 +465,16 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
       preparing.current = false;
       if (view === handleRef.current) setFailed(true);
     });
-  };
+  });
+  if (mode === "native" && !drawable) return null;
+  if (!showing) {
+    return (
+      <>
+        {fallback(landing)}
+        {live}
+      </>
+    );
+  }
   const top = Platform.OS === "ios" ? props.contentInsetTop : 0;
   const docked = items.filter(goatBotNativeDocked);
   return (
