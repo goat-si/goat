@@ -43,9 +43,9 @@ function status(environmentId: string, frame: HostStatus): Status {
   return main ? { owner, mainId: main.botId, remoteBots: frame.remoteBots === true } : null;
 }
 
-const readings = new Map<string, { socket: number; value: Status }>();
+type Readings = ReadonlyMap<string, { readonly socket: number; readonly value: Status }>;
+let readings: Readings = new Map();
 const listeners = new Set<() => void>();
-let revision = 0;
 let serial = 0;
 export function subscribePoolOwners(listener: () => void) {
   listeners.add(listener);
@@ -53,9 +53,8 @@ export function subscribePoolOwners(listener: () => void) {
     listeners.delete(listener);
   };
 }
-export const poolOwnerRevision = () => revision;
+export const poolOwnerSnapshot = () => readings;
 function changed() {
-  revision++;
   for (const notify of listeners) notify();
 }
 
@@ -70,7 +69,7 @@ export function mobilePoolObserver(expectedId?: string | null) {
     const prior = readings.get(environmentId);
     if (prior && prior.socket > socket) return;
     if (prior?.socket === socket && JSON.stringify(prior.value) === JSON.stringify(value)) return;
-    readings.set(environmentId, { socket, value });
+    readings = new Map(readings).set(environmentId, { socket, value });
     changed();
   }
   return {
@@ -107,9 +106,10 @@ export function mobilePoolObserver(expectedId?: string | null) {
 export function mobilePoolRoute(
   entries: readonly GoatBotEnvironmentInput[],
   source: GoatBotEnvironmentInput | null,
+  snapshot: Readings = readings,
 ): MobilePoolRoute | null | undefined {
   if (!source) return undefined;
-  const status = readings.get(source.environmentId)?.value;
+  const status = snapshot.get(source.environmentId)?.value;
   if (status === undefined) return undefined;
   if (!status || source.refused || !source.connected || !source.supportsChannelLedger) return null;
   const { owner } = status;
@@ -120,7 +120,7 @@ export function mobilePoolRoute(
     return { ...status, sourceId: source.environmentId, environmentId: source.environmentId };
   }
   if (!target?.connected || target.refused || !target.supportsChannelLedger) return null;
-  const applied = readings.get(target.environmentId)?.value;
+  const applied = snapshot.get(target.environmentId)?.value;
   if (
     !applied ||
     applied.mainId ||

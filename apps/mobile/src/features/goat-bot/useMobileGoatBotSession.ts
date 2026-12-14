@@ -779,35 +779,31 @@ export function useMobileGoatBotSession(
       );
     };
     void (async () => {
-      try {
-        const result = route && main
-          ? await runAtomCommand(appAtomRegistry, readPoolBot, {
-              environmentId,
-              input: { botId: main.botId, expectedPoolOwner: expectedOwner(route.owner) },
-            })
-          : await runAtomCommand(appAtomRegistry, channelEnvironment.ensureBot, {
-              environmentId,
-              input: {},
-            });
-        if (result._tag === "Failure") {
-          if (isAtomCommandInterrupted(result)) {
-            settleFailure(new GoatBotUnreachable());
-            return;
-          }
-          settleFailure(squashAtomCommandFailure(result));
+      const result = route && main
+        ? await runAtomCommand(appAtomRegistry, readPoolBot, {
+            environmentId,
+            input: { botId: main.botId, expectedPoolOwner: expectedOwner(route.owner) },
+          })
+        : await runAtomCommand(appAtomRegistry, channelEnvironment.ensureBot, {
+            environmentId,
+            input: {},
+          });
+      if (result._tag === "Failure") {
+        if (isAtomCommandInterrupted(result)) {
+          settleFailure(new GoatBotUnreachable());
           return;
         }
-        const bot = "bot" in result.value ? result.value.bot : result.value;
-        if (!bot || (route && (bot.environmentId !== environmentId ||
-          bot.threadId !== main?.sessionThreadId || !routeStillLive(route, environmentId)))) {
-          settle({ kind: "failed", message: "Waiting for the bot’s computer." });
-          return;
-        }
-        settle({ kind: "confirmed", bot }, bot);
-      } catch (error) {
-        settleFailure(error);
+        settleFailure(squashAtomCommandFailure(result));
+        return;
       }
-    })();
+      const bot = "bot" in result.value ? result.value.bot : result.value;
+      if (!bot || (route && (bot.environmentId !== environmentId ||
+        bot.threadId !== main?.sessionThreadId || !routeStillLive(route, environmentId)))) {
+        settle({ kind: "failed", message: "Waiting for the bot’s computer." });
+        return;
+      }
+      settle({ kind: "confirmed", bot }, bot);
+    })().catch(settleFailure);
   }, [
     environmentId,
     connected,
@@ -1122,7 +1118,7 @@ export function useMobileGoatBotSession(
       session.retain(key, attachments);
       return true;
     },
-    [canSend, sendBot, queue, session, taskId, connectionKey, route],
+    [canSend, sendBot, queue, session, taskId, connectionKey, route, selectedDestination],
   );
   // Bot chat tabs (#4246): open, close or reopen one of a bot's chats on the bot's own computer.
   const onChatTab = useCallback(
@@ -1153,7 +1149,7 @@ export function useMobileGoatBotSession(
       session.retain(queue.submit(answer, sendBot, [], target, asked), []);
       return true;
     },
-    [canSend, sendBot, queue, session, taskId, connectionKey],
+    [canSend, sendBot, queue, session, taskId, connectionKey, selectedDestination],
   );
   const onRetryInput = useCallback(
     (key: string) => {

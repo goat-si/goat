@@ -43,7 +43,7 @@ function notify() {
   version++;
   for (const listener of listeners) listener();
 }
-const snapshot = () => version;
+const noDraft = () => null;
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {
@@ -84,64 +84,29 @@ async function missingFile(draft: Draft) {
   return null;
 }
 
-export function useParkedBotDraft(
-  address: DraftAddress | null,
-  text: string,
-  recipient: GoatBotComposerTarget | null,
-  replace: (text: string) => void,
-  pickBot: (botId: string) => void,
-) {
-  const [draft, setDraft] = useState(() => address && empty(address));
-  const [missing, setMissing] = useState<string | null>(null);
-  const alive = useRef(false);
-  useSyncExternalStore(subscribe, snapshot, snapshot);
-  // oxlint-disable-next-line goat/react-effect-budget -- Commit the current editor value before the next destination unmounts it.
-  useLayoutEffect(() => {
-    if (!draft) return;
-    draft.text = text;
-    draft.recipient = recipient;
-  }, [draft, text, recipient]);
-  // oxlint-disable-next-line goat/react-effect-budget -- Move custody of pending picks and files to the shelf within the owner-change commit.
-  useLayoutEffect(() => {
-    if (!draft) return;
-    alive.current = true;
-    parked.delete(draft);
-    return () => {
-      alive.current = false;
-      if (occupied(draft)) {
-        parked.add(draft);
-        notify();
-      }
-    };
-  }, [draft]);
-  if (!draft || !address) return null;
-  const scope = address;
+// The picker keeps writing to its own draft even after the composer unmounts.
+// React holds a stable editor and subscribes to immutable views of the shelf.
+function openEditor(scope: DraftAddress, draft = empty(scope)) {
   const same = (other: Draft) => JSON.stringify(other.address) === JSON.stringify(scope);
-  const available = [...parked].filter(
-    (other) =>
-      other !== draft &&
-      other.address.account === scope.account &&
-      other.address.taskId === scope.taskId &&
-      (other.address.logicalBot === null || other.address.logicalBot === scope.logicalBot),
-  );
-  const saved = available.find(same) ?? available[0];
-  const restore = async () => {
-    if (!saved || !parked.has(saved) || saved.intake || occupied(draft)) return;
-    const missing = await missingFile(saved);
-    if (!alive.current || !parked.has(saved) || occupied(draft)) return;
-    if (missing) {
-      setMissing(missing);
-      return;
-    }
-    parked.delete(saved);
-    // Only the original owner may interpret an old physical @recipient.
-    if (same(saved) && saved.recipient) pickBot(saved.recipient.botId);
-    saved.address = scope;
-    setMissing(null);
-    setDraft(saved);
-    replace(saved.text);
-    notify();
-  };
+  function read() {
+    const available = [...parked].filter(
+      (other) =>
+        other !== draft &&
+        other.address.account === scope.account &&
+        other.address.taskId === scope.taskId &&
+        (other.address.logicalBot === null || other.address.logicalBot === scope.logicalBot),
+    );
+    const saved = available.find(same) ?? available[0];
+    return {
+      attachments: [...draft.picks.values()].map(({ attachment }) => attachment),
+      intake: draft.intake,
+      offer: saved && scope.threadId && !draft.intake && !draft.picks.size
+        ? { saved, original: same(saved), pending: saved.intake > 0 }
+        : null,
+    };
+  }
+  let cached: ReturnType<typeof read> | undefined;
+  let seen = -1;
   const target = (maxUploadBytes: number | null): GoatBotAttachmentPickTarget => ({
     existingCount: draft.picks.size,
     maxUploadBytes,
@@ -178,8 +143,29 @@ export function useParkedBotDraft(
     },
   });
   return {
-    attachments: [...draft.picks.values()].map(({ attachment }) => attachment),
-    intake: draft.intake,
+    snapshot() {
+      if (!cached || seen !== version) {
+        cached = read();
+        seen = version;
+      }
+      return cached;
+    },
+    commit(text: string, recipient: GoatBotComposerTarget | null) {
+      draft.text = text;
+      draft.recipient = recipient;
+    },
+    mount() {
+      parked.delete(draft);
+    },
+    park() {
+      if (occupied(draft)) {
+        parked.add(draft);
+        notify();
+      }
+    },
+    canRestore(saved: Draft) {
+      return parked.has(saved) && !saved.intake && !occupied(draft);
+    },
     target,
     remove(id: string) {
       draft.picks.get(id)?.release();
@@ -187,20 +173,70 @@ export function useParkedBotDraft(
       notify();
     },
     sent: () => clear(draft),
-    offer:
-      saved && scope.threadId && !text && !draft.intake && !draft.picks.size
-        ? {
-            original: same(saved),
-            pending: saved.intake > 0,
-            restore,
-            missing,
-            discard() {
-              if (!parked.delete(saved)) return;
-              saved.controller.abort();
-              clear(saved);
-              setMissing(null);
-            },
-          }
-        : null,
+  };
+}
+
+export function useParkedBotDraft(
+  address: DraftAddress | null,
+  text: string,
+  recipient: GoatBotComposerTarget | null,
+  replace: (text: string) => void,
+  pickBot: (botId: string) => void,
+) {
+  const [editor, setEditor] = useState(() => address && openEditor(address));
+  const [missing, setMissing] = useState<string | null>(null);
+  const mounted = useRef<typeof editor>(null);
+  const snapshot = editor?.snapshot ?? noDraft;
+  const view = useSyncExternalStore(subscribe, snapshot, snapshot);
+  // oxlint-disable-next-line goat/react-effect-budget -- Commit the current editor value before the next destination unmounts it.
+  useLayoutEffect(() => {
+    editor?.commit(text, recipient);
+  }, [editor, text, recipient]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Move custody of pending picks and files to the shelf within the owner-change commit.
+  useLayoutEffect(() => {
+    if (!editor) return;
+    mounted.current = editor;
+    editor.mount();
+    return () => {
+      mounted.current = null;
+      editor.park();
+    };
+  }, [editor]);
+  if (!editor || !view || !address) return null;
+  const offer = text ? null : view.offer;
+  return {
+    attachments: view.attachments,
+    intake: view.intake,
+    target: editor.target,
+    remove: editor.remove,
+    sent: editor.sent,
+    offer: offer ? {
+      original: offer.original,
+      pending: offer.pending,
+      missing,
+      async restore() {
+        const { saved, original } = offer;
+        if (!editor.canRestore(saved)) return;
+        const missingFileName = await missingFile(saved);
+        if (mounted.current !== editor || !editor.canRestore(saved)) return;
+        if (missingFileName) {
+          setMissing(missingFileName);
+          return;
+        }
+        parked.delete(saved);
+        // Only the original owner may interpret an old physical @recipient.
+        if (original && saved.recipient) pickBot(saved.recipient.botId);
+        setMissing(null);
+        setEditor(openEditor(address, { ...saved, address }));
+        replace(saved.text);
+        notify();
+      },
+      discard() {
+        if (!parked.delete(offer.saved)) return;
+        offer.saved.controller.abort();
+        clear(offer.saved);
+        setMissing(null);
+      },
+    } : null,
   };
 }

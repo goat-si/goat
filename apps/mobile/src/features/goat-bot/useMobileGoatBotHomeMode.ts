@@ -1,5 +1,5 @@
 import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
-import { mobilePoolRoute, subscribePoolOwners, poolOwnerRevision } from "./mobilePoolOwner";
+import { mobilePoolRoute, subscribePoolOwners, poolOwnerSnapshot } from "./mobilePoolOwner";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
@@ -34,6 +34,14 @@ const subscribe = (listener: () => void) => {
 };
 const snapshot = () => advertised;
 
+function usePoolRoute(
+  environments: ReturnType<typeof useMobileGoatBotEnvironments>,
+  source: ReturnType<typeof mobileBotSource>,
+) {
+  const owners = useSyncExternalStore(subscribePoolOwners, poolOwnerSnapshot, poolOwnerSnapshot);
+  return useMemo(() => mobilePoolRoute(environments, source, owners), [environments, source, owners]);
+}
+
 /** Connection loss does not erase a capability already advertised in this app session. */
 export function useMobileGoatBotHomeMode() {
   const result = useAtomValue(mobilePreferencesAtom);
@@ -58,13 +66,9 @@ export function useMobileGoatBotHomeMode() {
   const preferences = AsyncResult.isSuccess(result) ? result.value : null;
   const botRef = selection?.botRef ?? null;
   const pickedEnvironmentId = selection?.pickedEnvironmentId ?? null;
-  const revision = useSyncExternalStore(subscribePoolOwners, poolOwnerRevision, poolOwnerRevision);
   const account = useAtomValue(managedRelaySessionAtom)?.accountId ?? null;
   const source = mobileBotSource(environments, botRef, pickedEnvironmentId);
-  const poolRoute = useMemo(
-    () => mobilePoolRoute(environments, source),
-    [environments, source, revision],
-  );
+  const poolRoute = usePoolRoute(environments, source);
   const home = resolveGoatBotHomeSelection(environments, botRef);
   const known =
     mobileGoatBotKnown(

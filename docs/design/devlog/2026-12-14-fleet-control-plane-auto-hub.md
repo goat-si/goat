@@ -99,3 +99,11 @@ Both independent reviewers reproduced the lifecycle gap on this revision. An int
 NOT RUN: Release Hermes iOS Simulator on `30847a90` in this lane. Final simulator verification is assigned to the coordinator. No CI labels, merge or screenshot waiver.
 
 The rebuilt restart test passed with explicit unaddressed send, archive and output checks, preservation of the original conversation and a successful unrelated personal thread. The intermediate archive test passed both verification modes and rejected staging. The roster lane reported 18 passing regression tests, including reopen and unrelated creation. The production source ratchet measured 91,475 of 91,495 core lines. Clippy flagged an oversized closure error in edit admission. The guard now uses direct conditional admission.
+
+## PR #6039 merge and Mobile compiler follow-up
+
+Merged `origin/goat2` at `75f3f8969170b0f2a1146a5bcfb49e70e0c85e9e` into the existing branch in `4d370795fa273b5a28720cb5e7eea7e3ae1bf694`. The only conflict was two independent additions to `packages/goat2-client/src/hostClient/core.test.ts`. Kept both the pooled outbox and terminal subscription tests. All 35 cases in that file passed.
+
+At `066655277086ef373e196570d6585f2f3424af26`, `pnpm --filter @goat/mobile test src/reactCompilerCoverage.test.ts` failed on three files. Metro reported a state mutation and three manual memoization errors. Correcting the callback dependencies exposed another compiler limitation in the conditional inside the ensure request's try block. The promise now routes rejections to the same failure handler. The destination guard remains live at send and answer time. Pool routes use a consistent external-store snapshot. The draft editor owns mutable picker state and exposes cached render views.
+
+The merged tree passed all 2,031 compiler cases with no bailout exceptions, 26 draft and outbox tests, and Mobile typecheck after the frozen install refreshed the local native package. The merged FFI, Mobile transport, host ports and terminal suites passed 564 tests with two optional external terminal tests ignored. No simulator run in this follow-up. The coordinator owns Release Hermes verification on the pushed revision.

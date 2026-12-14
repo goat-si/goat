@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { HostStatus } from "@goat2/client";
-import { mobilePoolObserver, mobilePoolRoute } from "./mobilePoolOwner";
+import { mobilePoolObserver, mobilePoolRoute, poolOwnerSnapshot } from "./mobilePoolOwner";
 import "./useMobileGoatBotSession.testHarness";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { act } from "react";
@@ -332,7 +332,12 @@ it("keeps a secondary-only phone on its authorized session for Hub chat and stop
     environmentId: secondary, input: { expectedPoolOwner, replyAddress: { environmentId: secondary, threadId } },
   });
   expect(harness.save).not.toHaveBeenCalled();
+  const ready = poolOwnerSnapshot();
+  source.status({ ...frame, remoteBots: true });
+  expect(poolOwnerSnapshot()).toBe(ready);
   source.status({ ...frame, remoteBots: false });
+  expect(poolOwnerSnapshot()).not.toBe(ready);
+  expect(mobilePoolRoute([paired], paired, ready)).toEqual(harness.poolRoute);
   expect(mobilePoolRoute([paired], paired)).toBeNull();
   expect(view.session.onSend("unsupported")).toBe(false);
   source.status({ ...frame, remoteBots: true });
