@@ -7,9 +7,12 @@ import {
   MOBILE_LONG_BACKGROUND_AFTER_MS,
   QUIET_RESUME_MS,
   RESUME_DEFERRED_WORK_MS,
+  canonicalizeNetworkPathSummary,
   createResumeDeferredRunner,
   createNetworkPathChangeTracker,
   detectForegroundClockJump,
+  extractPhysicalTransportSummary,
+  hasOverlayInterfaceInSummary,
   mapNetworkStateToAccountRoomState,
   mobileApplicationActiveWakeup,
   selectActiveSocketsToProbe,
@@ -135,5 +138,46 @@ describe("createNetworkPathChangeTracker", () => {
       "foreground",
     );
     expect(mapNetworkStateToAccountRoomState({ isConnected: undefined })).toBeNull();
+  });
+
+  it("ignores a delayed initial seed after any live record call", () => {
+    const tracker = createNetworkPathChangeTracker();
+    // Live event arrives before the delayed initial getNetworkStateAsync resolves:
+    // e.g. offline followed by online with undefined type leaves previous=undefined, sawOffline=false.
+    expect(tracker.record({ isConnected: false, type: "NONE" })).toBe(false);
+    expect(tracker.record({ isConnected: true })).toBe(true);
+    // Delayed initial seed resolving late with stale offline MUST NOT re-arm sawOffline.
+    tracker.seed({ isConnected: false, type: "NONE" });
+    expect(tracker.record({ isConnected: true, type: "WIFI" })).toBe(false);
+
+    // Delayed initial seed resolving with stale WIFI after a live unknown event MUST NOT seed old type.
+    const tracker2 = createNetworkPathChangeTracker();
+    expect(tracker2.record({ isConnected: undefined })).toBe(false);
+    tracker2.seed({ isConnected: true, type: "WIFI" });
+    expect(tracker2.record({ isConnected: true, type: "CELLULAR" })).toBe(false);
+  });
+
+  it("canonicalizes iOS and Android native path summaries while keeping split-tunnel VPNs and active transports", () => {
+    expect(canonicalizeNetworkPathSummary("satisfied|wifi|cellular:pdp_ip0,other:awdl0,wifi:en0")).toBe(
+      "satisfied|wifi",
+    );
+    expect(canonicalizeNetworkPathSummary("satisfied|wifi,other|other:utun4,wifi:en0")).toBe(
+      "satisfied|other,wifi",
+    );
+    expect(canonicalizeNetworkPathSummary("satisfied|cellular:unvalidated:rmnet0,wifi:validated:wlan0")).toBe(
+      "satisfied|wifi",
+    );
+    expect(canonicalizeNetworkPathSummary("satisfied|vpn:unvalidated:tun0,wifi:validated:wlan0")).toBe(
+      "satisfied|vpn,wifi",
+    );
+    expect(canonicalizeNetworkPathSummary("satisfied|cellular:validated:rmnet_data1")).toBe(
+      "satisfied|cellular",
+    );
+    expect(canonicalizeNetworkPathSummary("wifi")).toBe("wifi");
+    expect(extractPhysicalTransportSummary("satisfied|other,wifi")).toBe("satisfied|wifi");
+    expect(extractPhysicalTransportSummary("satisfied|vpn,wifi")).toBe("satisfied|wifi");
+    expect(hasOverlayInterfaceInSummary("satisfied|other,wifi")).toBe(true);
+    expect(hasOverlayInterfaceInSummary("satisfied|vpn,wifi")).toBe(true);
+    expect(hasOverlayInterfaceInSummary("satisfied|wifi")).toBe(false);
   });
 });

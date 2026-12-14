@@ -7,7 +7,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
 
-import { bot, picker, render, screenSession, typeInto } from "./goatBotScreenTestHarness";
+import { bot, composer, picker, render, screenSession, typeInto } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
 const asked = (
@@ -351,6 +351,25 @@ it("an earlier attempt's answered question does not end a retry's question while
     );
     expect(screenSession.send).not.toHaveBeenCalled();
   } finally {
+    await view.unmount();
+    screenSession.rows = [];
+  }
+});
+
+it("refreshes an unchanged question row when its connection loses and regains Send", async () => {
+  const { view, button, press } = await open(asked(["Keep", "Clear"]));
+  try {
+    expect(button("A. Keep")?.disabled).toBe(false);
+    composer.canSend = false;
+    await view.rerender(<GoatBotScreen visible />);
+    await press("A. Keep");
+    expect(screenSession.answer).not.toHaveBeenCalled();
+    composer.canSend = true;
+    await view.rerender(<GoatBotScreen visible />);
+    await press("A. Keep");
+    expect(screenSession.answer).toHaveBeenCalledOnce();
+  } finally {
+    composer.canSend = true;
     await view.unmount();
     screenSession.rows = [];
   }

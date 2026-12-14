@@ -396,23 +396,11 @@ export function resolveThreadOutboxFailureAction(input: {
   readonly error: unknown;
   readonly interrupted: boolean;
 }): ThreadOutboxFailureAction {
-  if (input.stage === "start-turn" && isResultUnknownOutboxError(input.error)) {
-    return "uncertain";
-  }
-  if (
-    input.stage === "start-turn" &&
-    !input.interrupted &&
-    isThreadOutboxConflictError(input.error)
-  ) {
-    return "conflict";
-  }
-  if (
-    input.stage === "settings-sync" ||
-    input.interrupted ||
-    shouldRetryThreadOutboxDelivery(input.error)
-  ) {
-    return "retry";
-  }
+  if (input.stage === "settings-sync") return "retry";
+  // A supervisor interrupt can beat the socket's lost-receipt error after dispatch.
+  if (input.interrupted || isResultUnknownOutboxError(input.error)) return "uncertain";
+  if (isThreadOutboxConflictError(input.error)) return "conflict";
+  if (shouldRetryThreadOutboxDelivery(input.error)) return "retry";
   return "restore";
 }
 

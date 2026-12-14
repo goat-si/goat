@@ -85,10 +85,12 @@ vi.mock("./useMobileGoatBotHomeMode", () => ({
   }),
 }));
 // The member the route names: Scout unless a test adds another.
+const access = vi.hoisted(() => ({ refused: false }));
 const members = vi.hoisted(() => new Map<string, unknown>());
 vi.mock("./useMobileBotRoster", () => ({
   useMobileGoatBotMember: (botId?: string) => ({
-    member: (botId === undefined ? undefined : members.get(botId)) ?? scout,
+    member: access.refused ? null : (botId === undefined ? undefined : members.get(botId)) ?? scout,
+    refusedBy: access.refused ? "Home" : null,
     main: null,
     missing: false,
   }),
@@ -138,6 +140,8 @@ vi.mock("../../components/ui/Button", () => ({
 vi.mock("../workspace/WorkspaceTabsContext", () => ({ useWorkspaceTabs: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 
+import { clearDisplayData, installDisplayStore } from "../../persistence/pairedDisplayCache";
+import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
 import { device, list, render, screenSession, typeInto } from "./goatBotScreenTestHarness";
 import { GoatBotRouteScreen } from "./GoatBotRouteScreen";
 import { MobileBotRosterView } from "./MobileBotRosterView";
@@ -283,5 +287,31 @@ it("selecting Ada beside Scout's chat reuses the route, and Scout's text is not 
   } finally {
     await view.unmount();
     members.delete("ada");
+  }
+});
+
+it("recovers only the local member draft after refusal unmounts the entire conversation", async () => {
+  const stop = installDisplayStore({
+    kv: createMemoryKvBackend(), now: Date.now, scopes: async () => ["paired"],
+    seal: async (s) => s, open: async (s) => s,
+  });
+  const destination = { environmentId: "env", threadId: "scout" };
+  Object.assign(screenSession, destination, { sending: destination, refusedBy: null });
+  const view = await render(<GoatBotRouteScreen {...route} />);
+  try {
+    await typeInto(view.container, "Scout only");
+    access.refused = true;
+    await act(async () => clearDisplayData("env", undefined, "connection-refusal"));
+    await view.rerender(<GoatBotRouteScreen {...route} />);
+    expect(view.container.querySelector("input")).toBeNull();
+    expect(view.container.textContent).not.toContain("Scout only");
+    access.refused = false;
+    await view.rerender(<GoatBotRouteScreen {...route} />);
+    expect(view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')?.value).toBe("Scout only");
+  } finally {
+    await view.unmount();
+    access.refused = false;
+    screenSession.sending = undefined;
+    stop();
   }
 });

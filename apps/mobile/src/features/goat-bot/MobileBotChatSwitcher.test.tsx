@@ -161,3 +161,54 @@ it("says why when the host refuses a chat action", async () => {
   expect(alerts.calls.at(-1)?.title).toBe("Chats");
   expect(seen.chat).toBeNull();
 });
+
+it("ignores a late open across a host switch, even with matching bot and chat ids", async () => {
+  const tab = ThreadId.make("shared");
+  const a = { ...base, chatTabs: [{ threadId: tab }] };
+  const b = { ...a, environmentId: EnvironmentId.make("other") };
+  await show(a);
+  const result = Promise.withResolvers<{ threadId: ThreadId }>();
+  host.run.mockReturnValueOnce(result.promise);
+  await act(async () => seen.tabs!.open());
+  await show(b);
+  await act(async () => result.resolve({ threadId: tab }));
+  expect(seen.chat).toBeNull();
+  await show(a);
+  expect(seen.chat).toBeNull();
+  await act(async () => seen.tabs!.select(tab));
+  await show(b);
+  expect(seen.chat).toBeNull();
+  await show(a);
+  expect(seen.chat).toBe(tab);
+});
+
+it("keeps a newer selection when an open completes late on the same host", async () => {
+  const one = ThreadId.make("one");
+  const two = ThreadId.make("two");
+  await show({ ...base, chatTabs: [{ threadId: one }, { threadId: two }] });
+  const result = Promise.withResolvers<{ threadId: ThreadId }>();
+  host.run.mockReturnValueOnce(result.promise);
+  await act(async () => seen.tabs!.open());
+  await act(async () => seen.tabs!.select(one));
+  await act(async () => result.resolve({ threadId: two }));
+  expect(seen.chat).toBe(one);
+  expect(seen.tabs?.busy).toBe(false);
+});
+
+it("updates a stable profile immediately and scopes the selected tab to its session", async () => {
+  const tab = ThreadId.make("shared");
+  const original = { ...base, chatTabs: [{ threadId: tab }] };
+  const replacement = { ...original, sessionThreadId: ThreadId.make("new-session") };
+  await show(original);
+  await act(async () => seen.tabs!.select(tab));
+  expect(q("goat-bot-chat-shared")!.getAttribute("aria-selected")).toBe("true");
+  await show(replacement);
+  expect(seen.chat).toBeNull();
+  await act(async () => seen.tabs!.select(tab));
+  await show(original);
+  expect(seen.chat).toBe(tab);
+  await act(async () => seen.tabs!.select(original.sessionThreadId));
+  expect(seen.chat).toBeNull();
+  await show(replacement);
+  expect(seen.chat).toBe(tab);
+});

@@ -655,7 +655,7 @@ export function useThreadComposerState() {
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     )
       return null;
-    if (!selectedThreadShell) {
+    if (!selectedThreadShell || selectedEnvironmentRuntime?.connectionRefused) {
       return null;
     }
     // Before thread creation succeeds, follow-ups could become orphaned and be dropped by the drain.

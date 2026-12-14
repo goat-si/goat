@@ -22,6 +22,7 @@ const harness = vi.hoisted(() => ({
   botRef: null as ChannelBotRef | null,
   loaded: true,
   poolRoute: undefined as unknown,
+  pickedEnvironmentId: null as EnvironmentId | null,
   prefsLoading: false,
   permitted: true,
   sessionState: null as AsyncResult.AsyncResult<unknown, unknown> | null,
@@ -271,6 +272,7 @@ export function setupSession() {
   view.member = null;
   view.main = null;
   harness.poolRoute = undefined;
+  harness.pickedEnvironmentId = null;
   view.chatThreadId = null;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   threadsAtoms.clear();

@@ -21,6 +21,7 @@ const route = vi.hoisted(() => ({
   screenTask: undefined as string | undefined,
   screenMember: undefined as string | null | undefined,
   connected: true,
+  refusedBy: null as string | null,
 }));
 vi.mock("react-native", () => ({
   Text: (props: { children?: ReactNode }) => <span>{props.children}</span>,
@@ -49,6 +50,7 @@ vi.mock("@goat2/client-runtime/environment", () => ({
 vi.mock(import("@goat2/client-runtime/goatBot"), async (original) => ({
   decodeBotAttentionRequest: (await original()).decodeBotAttentionRequest,
   goatBotName: () => "GOAT Bot",
+  goatBotRefusedText: (await original()).goatBotRefusedText,
 }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => route.shell }));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { visit: "visit" } }));
@@ -72,6 +74,7 @@ vi.mock("./useMobileBotRoster", () => ({
     member: botId === undefined ? null : route.member,
     main: null,
     missing: false,
+    refusedBy: route.refusedBy,
   }),
 }));
 vi.mock("./useMobileBotManage", () => ({ useMobileBotManage: () => ({ canManage: false }) }));
@@ -299,4 +302,24 @@ it("writes no visit while the bot's computer is offline, and writes it once the 
   await act(async () => root.unmount());
   route.member = null;
   route.memberPreview = null;
+});
+
+it("shows access refusal instead of a loading skeleton after the member is purged", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const memberProps = { route: { params: { botId: "scout" } } } as unknown as RouteProps;
+  try {
+    route.member = { environmentId: "env", botId: "scout", sessionThreadId: "scout-chat" };
+    await act(async () => root.render(<GoatBotRouteScreen {...memberProps} />));
+    expect(route.screenMember).toBe("scout");
+    route.member = null;
+    route.refusedBy = "Office";
+    await act(async () => root.render(<GoatBotRouteScreen {...memberProps} />));
+    expect(container.textContent).toContain("GOAT on Office did not accept this device");
+    expect(container.textContent).not.toContain("Loading");
+  } finally {
+    route.refusedBy = null;
+    route.member = null;
+    await act(async () => root.unmount());
+  }
 });

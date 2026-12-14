@@ -334,6 +334,10 @@ it.each(["refusal", "denial", "restart", "removal", "account", "pairing", "expir
     });
     expect(app.names()).toEqual([]);
     expect(app.counts.at(-1)).toBe(0);
+    if (reason === "denial" || reason === "refusal") {
+      expect(app.member().member).toBeNull();
+      expect(app.member().refusedBy).toBeTruthy();
+    }
     if (["denial", "removal", "refusal", "expiry", "account"].includes(reason))
       expect(app.disk.size).toBe(0);
     for (const names of app.commits.slice(before)) expect(names).toEqual([]);

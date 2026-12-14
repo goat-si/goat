@@ -128,6 +128,35 @@ describe("connected lease while the device is offline in the foreground", () => 
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("duplicate long wakes during one offline check allow only one attempt into a real outage", () =>
+    Effect.gen(function* () {
+      const h = yield* connected({ probe: () => Effect.never });
+      yield* h.setNetworkStatus("offline");
+      yield* TestClock.adjust("500 millis");
+      yield* h.wake("application-active-long");
+      yield* h.wake("application-active-long");
+      yield* TestClock.adjust("2500 millis");
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* phase(h)).toBe("offline");
+      expect(yield* openSessions(h)).toBe(0);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("an answering offline probe consumes a long wake without replacing a healthy socket", () =>
+    Effect.gen(function* () {
+      const h = yield* connected({ probe: () => virtualDelay("1 second") });
+      yield* h.setNetworkStatus("offline");
+      yield* TestClock.adjust("500 millis");
+      yield* h.wake("application-active-long");
+      yield* TestClock.adjust("1 minute");
+      expect(yield* phase(h)).toBe("connected");
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("a primary target keeps today's behaviour: device offline is unknown for it", () =>
     Effect.gen(function* () {
       const h = yield* connected({ primary: true, probe: () => Effect.never });
@@ -197,19 +226,25 @@ describe("connected lease while the device is offline in the foreground", () => 
 });
 
 describe("Pen stale-request suspicion starts the 150 ms speculative race", () => {
-  it.effect("a faster replacement is promoted and the silent socket closes before the winner is published", () =>
+  it.effect("a faster replacement takes the silent socket's place with no gap, and the silent socket closes right after", () =>
     Effect.gen(function* () {
       const h = yield* connected({
         awaitingReply: Effect.succeed(true),
         probe: (session) => (session === 1 ? Effect.never : Effect.void),
         replacement: () => virtualDelay("400 millis"),
       });
-      // Every publication of a live session records how many sessions were already released.
-      const published = yield* Ref.make<ReadonlyArray<number>>([]);
+      // Every publication records the session (by number, none as 0) and how many sessions were already released.
+      const published = yield* Ref.make<ReadonlyArray<readonly [session: number, released: number]>>([]);
       yield* SubscriptionRef.changes(h.supervisor.session).pipe(
-        Stream.filter(Option.isSome),
-        Stream.runForEach(() =>
-          Ref.get(h.releaseCount).pipe(Effect.flatMap((released) => Ref.update(published, (all) => [...all, released]))),
+        Stream.runForEach((session) =>
+          Ref.get(h.releaseCount).pipe(
+            Effect.flatMap((released) =>
+              Ref.update(published, (all) => [
+                ...all,
+                [Option.isSome(session) ? (h.sessionNumber(session.value) ?? -1) : 0, released] as const,
+              ]),
+            ),
+          ),
         ),
         Effect.forkScoped,
       );
@@ -229,8 +264,13 @@ describe("Pen stale-request suspicion starts the 150 ms speculative race", () =>
       expect(yield* Ref.get(h.prepareCount)).toBe(1);
       expect(yield* Ref.get(h.releaseCount)).toBe(1);
       expect(yield* Ref.get(h.maxOpenSessions)).toBe(2);
-      // Subscribers only ever see one live session: the loser is gone before the winner appears.
-      expect(yield* Ref.get(published)).toEqual([0, 1]);
+      // Subscribers move from the silent session straight to the replacement, never through none: the replacement is
+      // published while the silent socket is still open (so a subscription can still unsubscribe there), and that
+      // socket closes right after, at the same instant.
+      expect(yield* Ref.get(published)).toEqual([
+        [1, 0],
+        [2, 0],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 

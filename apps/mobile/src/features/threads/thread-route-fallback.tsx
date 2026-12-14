@@ -1,6 +1,6 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { CommandId, MessageId, type EnvironmentId, type ThreadId } from "@goat2/contracts";
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -20,7 +20,10 @@ import {
 } from "../../persistence/hot-shell-store";
 import { useProjects } from "../../state/entities";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
-import { setComposerDraftText, useComposerDraft } from "../../state/use-composer-drafts";
+import { startComposerDraftOperation } from "../../state/composerDraftOperations";
+import { mergeComposerDraftText } from "../../state/composerDraftText";
+import { setThreadComposerError } from "../../state/thread-composer-error";
+import { getComposerDraftSnapshot, setComposerDraftText, useComposerDraft } from "../../state/use-composer-drafts";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useWorkspaceBackNavigation } from "../workspace/useAndroidWorkspaceNavigation";
@@ -56,6 +59,19 @@ function initialHotShellDraft(draftKey: string): string {
   return snapshot?.composerDrafts[draftKey] ?? "";
 }
 
+async function enqueueHydratingText(environmentId: EnvironmentId, threadId: ThreadId, text: string) {
+  await enqueueThreadOutboxMessage({
+    environmentId,
+    threadId,
+    messageId: MessageId.make(uuidv4()),
+    commandId: CommandId.make(uuidv4()),
+    text,
+    attachments: [],
+    dispatchMode: "queue",
+    createdAt: new Date().toISOString(),
+  });
+}
+
 /**
  * Progressive non-blocking thread shell rendered immediately on tap while tail history
  * hydrates lazily: shows header, 3 layout-matched message skeletons, and an active composer
@@ -77,6 +93,7 @@ export function ThreadHydratingShell(props: {
   const composerDraft = useComposerDraft(draftKey);
   const [editedDraftKey, setEditedDraftKey] = useState<string | null>(null);
   const [localFallbackDraft, setLocalFallbackDraft] = useState("");
+  const writing = useRef(false);
   const [queueing, setQueueing] = useState(false);
   const [queuedCount, setQueuedCount] = useState(0);
   const [queueError, setQueueError] = useState<string | null>(null);
@@ -111,37 +128,36 @@ export function ThreadHydratingShell(props: {
     }
   };
 
-  const handleQueueMessage = async () => {
+  const handleQueueMessage = () => {
     const trimmed = draftValue.trim();
-    if (!props.environmentId || !props.threadId || trimmed.length === 0 || queueing) {
+    if (!draftKey || !props.environmentId || !props.threadId || !canQueue || writing.current) {
       return;
     }
+    // Consume the submitted text before the live composer can mount or a second
+    // press can reach this render. The write must never clear later keystrokes.
+    writing.current = true;
+    const operation = startComposerDraftOperation(draftKey);
+    setEditedDraftKey(draftKey);
+    setComposerDraftText(draftKey, "");
+    void updateHotShellComposerDraftAsync(draftKey, "");
     setQueueing(true);
     setQueueError(null);
-    try {
-      await enqueueThreadOutboxMessage({
-        environmentId: props.environmentId,
-        threadId: props.threadId as ThreadId,
-        messageId: MessageId.make(uuidv4()),
-        commandId: CommandId.make(uuidv4()),
-        text: trimmed,
-        attachments: [],
-        dispatchMode: "queue",
-        createdAt: new Date().toISOString(),
+    return enqueueHydratingText(props.environmentId, props.threadId as ThreadId, trimmed)
+      .then(() => setQueuedCount((count) => count + 1))
+      .catch(() => {
+        if (operation.signal.aborted) return;
+        const restored = mergeComposerDraftText(getComposerDraftSnapshot(draftKey).text, draftValue);
+        setComposerDraftText(draftKey, restored);
+        void updateHotShellComposerDraftAsync(draftKey, restored);
+        const error = gt("Could not queue message. Try again.");
+        setThreadComposerError(draftKey, error);
+        setQueueError(error);
+      })
+      .finally(() => {
+        operation.finish();
+        writing.current = false;
+        setQueueing(false);
       });
-      if (draftKey !== null) {
-        setEditedDraftKey(draftKey);
-        setComposerDraftText(draftKey, "");
-        void updateHotShellComposerDraftAsync(draftKey, "");
-      } else {
-        setLocalFallbackDraft("");
-      }
-      setQueuedCount((count) => count + 1);
-      setQueueing(false);
-    } catch {
-      setQueueError(gt("Could not queue message. Try again."));
-      setQueueing(false);
-    }
   };
 
   const title = props.title ?? gt("Thread");
@@ -223,6 +239,7 @@ export function ThreadHydratingShell(props: {
 }
 
 export function ThreadUnavailableScreen(props: {
+  readonly reason?: string | null;
   readonly actionLabel: string;
   readonly onAction: () => void;
 }) {
@@ -241,7 +258,7 @@ export function ThreadUnavailableScreen(props: {
       >
         <EmptyState
           title={gt("Thread unavailable")}
-          detail={gt("This thread is not available on this device right now.")}
+          detail={props.reason ?? gt("This thread is not available on this device right now.")}
           actionLabel={props.actionLabel}
           onAction={props.onAction}
         />

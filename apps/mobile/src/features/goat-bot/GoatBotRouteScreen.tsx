@@ -2,7 +2,7 @@ import { mainBotChat } from "./mobilePoolOwner";
 import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat2/contracts";
-import { decodeBotAttentionRequest, goatBotName } from "@goat2/client-runtime/goatBot";
+import { decodeBotAttentionRequest, goatBotName, goatBotRefusedText } from "@goat2/client-runtime/goatBot";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
 import { lazy, Suspense, useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
@@ -16,6 +16,7 @@ import { useMobileBotPreview } from "./useMobileBotPreview";
 import { useMobileGoatBotMember } from "./useMobileBotRoster";
 import { useMobileBotManage } from "./useMobileBotManage";
 import { MobileGoatBotAlertTask } from "./mobileGoatBotAlertRoute";
+import { BotDraftContext, useBotDraftRoute } from "./useBotDraftRecovery";
 import { GoatBotScreen } from "./GoatBotScreen";
 import {
   recordGoatBotLocalRead,
@@ -56,8 +57,12 @@ export function GoatBotRouteScreen({
   const seen = focused && active;
   const { botRef: saved, environments, poolRoute } = useMobileGoatBotHomeMode();
   const botId = route.params?.botId;
-  const { member, main, listedBots, missing } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
+  const { member, main, listedBots, missing, refusedBy } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
   const taskId = route.params?.taskId;
+  const recovery = useBotDraftRoute(
+    JSON.stringify([botId, taskId, route.params?.rosterEnvironmentId]),
+    botId !== undefined && refusedBy != null,
+  );
   const mainChat = !taskId && botId === undefined;
   const botRef = useMemo(() => mainBotChat(poolRoute, saved, main), [poolRoute, saved, main]);
   const memberChat = useMemo(
@@ -150,49 +155,51 @@ export function GoatBotRouteScreen({
   if (botId !== undefined && member === null)
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-screen px-6">
-        {!missing ? <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" /> : null}
+        {!missing && !refusedBy ? <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" /> : null}
         <Text className="text-center text-foreground-muted">
-          {missing ? "This bot isn't available." : "Loading…"}
+          {refusedBy ? goatBotRefusedText(refusedBy) : missing ? "This bot isn't available." : "Loading…"}
         </Text>
       </View>
     );
   return (
-    <GoatBotScreen
-      visible={focused}
-      approvalCards={BotApprovalCards}
-      questionCards={questionCards}
-      foreground={foreground}
-      seen={seen}
-      member={member}
-      main={main}
-      rosterBots={listedBots}
-      templateRetry={
-        !taskId && member?.templateSetup !== undefined ? (
-          <MobileBotTemplateRetry
-            key={member.botId}
-            bot={member}
-            canRetry={manage.canCreate && manage.canUseTemplates}
-            retry={manage.createTemplate}
-          />
-        ) : undefined
-      }
-      onRestoreMember={
-        member !== null && member.state === "deleted" && manage.mayManage
-          ? manage.connected
-            ? () => manage.restore(member)
-            : { unavailable: `Unavailable while ${member.name}'s computer is offline` }
-          : undefined
-      }
-      taskId={taskId ? ChannelTaskId.make(taskId) : undefined}
-      taskTitle={route.params?.taskTitle}
-      attentionRequest={route.params?.attentionRequest}
-      readSnapshot={chat !== null ? readSnapshot : null}
-      onStopBotTurn={(target) =>
-        interrupt({
-          environmentId: target.environmentId,
-          input: { threadId: ThreadId.make(target.threadId), runId: RunId.make(target.runId) },
-        })
-      }
-    />
+    <BotDraftContext value={recovery}>
+      <GoatBotScreen
+        visible={focused}
+        approvalCards={BotApprovalCards}
+        questionCards={questionCards}
+        foreground={foreground}
+        seen={seen}
+        member={member}
+        main={main}
+        rosterBots={listedBots}
+        templateRetry={
+          !taskId && member?.templateSetup !== undefined ? (
+            <MobileBotTemplateRetry
+              key={member.botId}
+              bot={member}
+              canRetry={manage.canCreate && manage.canUseTemplates}
+              retry={manage.createTemplate}
+            />
+          ) : undefined
+        }
+        onRestoreMember={
+          member !== null && member.state === "deleted" && manage.mayManage
+            ? manage.connected
+              ? () => manage.restore(member)
+              : { unavailable: `Unavailable while ${member.name}'s computer is offline` }
+            : undefined
+        }
+        taskId={taskId ? ChannelTaskId.make(taskId) : undefined}
+        taskTitle={route.params?.taskTitle}
+        attentionRequest={route.params?.attentionRequest}
+        readSnapshot={chat !== null ? readSnapshot : null}
+        onStopBotTurn={(target) =>
+          interrupt({
+            environmentId: target.environmentId,
+            input: { threadId: ThreadId.make(target.threadId), runId: RunId.make(target.runId) },
+          })
+        }
+      />
+    </BotDraftContext>
   );
 }

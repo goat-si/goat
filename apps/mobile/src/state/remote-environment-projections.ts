@@ -93,9 +93,12 @@ export function createRemoteEnvironmentProjectionAtoms(input: {
       }
 
       const connection = presentation.connection;
+      const reason = connection.failure?.reason;
+      const refused = reason === "authentication" || reason === "permission";
       const serverConfig = get(input.serverConfigAtom(environmentId));
       if (
         previous !== null &&
+        previous.connectionRefused === refused &&
         connection.phase === previousConnection?.phase &&
         connection.error === previousConnection?.error &&
         connection.traceId === previousConnection?.traceId &&
@@ -107,6 +110,7 @@ export function createRemoteEnvironmentProjectionAtoms(input: {
       previousConnection = connection;
       previousServerConfig = serverConfig;
       previous = {
+        connectionRefused: refused,
         connectionState: connection.phase,
         connectionError: connection.error,
         connectionErrorTraceId: connection.traceId,

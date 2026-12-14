@@ -6,6 +6,7 @@ import {
   DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS,
   DIRECT_SOCKET_SWITCH_GRACE_MS,
   MAX_ACTIVE_MOBILE_SOCKETS,
+  MAX_GOVERNED_PEN_SOCKET_NODES,
   MAX_RACING_MOBILE_SOCKETS,
   MOBILE_RESUME_SETTLE_MS,
   RECONNECT_HEALTHY_RESET_MS,
@@ -629,5 +630,72 @@ describe("MobileSocketGovernor resume race", () => {
     vi.advanceTimersByTime(100);
     expect([...sockets.values()].filter((fake) => fake.state !== "closed")).toEqual([]);
     expect(gov.getActiveSocketCount()).toBe(0);
+  });
+
+  it("cancels background close on iOS background -> inactive -> active while preserving switch-grace/idle across active -> inactive -> active", () => {
+    const closed: Array<string> = [];
+    const gov = createMobileSocketGovernor();
+    gov.setHomeMachine("home-node");
+    gov.focusMachine({ nodeId: "m-1", name: "M1" });
+    gov.acquireSocket({
+      socketId: "direct-m1",
+      nodeId: "m-1",
+      role: "direct",
+      routeKind: "relay",
+      close: () => closed.push("direct-m1"),
+    });
+
+    // 1. iOS background -> inactive -> active MUST cancel the 30s background close timer.
+    gov.onAppStateChange("background");
+    vi.advanceTimersByTime(10_000);
+    // Duplicate background event must not extend deadline.
+    gov.onAppStateChange("background");
+    gov.onAppStateChange("inactive");
+    vi.advanceTimersByTime(100);
+    gov.onAppStateChange("active");
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS + MOBILE_RESUME_SETTLE_MS);
+    expect(closed).toEqual([]);
+
+    // 2. active -> inactive -> active bounce MUST NOT reset an in-flight 15s switch-grace timer.
+    gov.focusMachine({ nodeId: "home-node", name: "Home" });
+    vi.advanceTimersByTime(10_000);
+    gov.onAppStateChange("inactive");
+    vi.advanceTimersByTime(1_000);
+    gov.onAppStateChange("active");
+    // Only 4s remain on the 15s switch-grace timer.
+    vi.advanceTimersByTime(4_000);
+    expect(closed).toEqual(["direct-m1"]);
+    gov.dispose();
+  });
+
+  it("bounds governor per-node backoff and over-cap maps without evicting active slot nodes", () => {
+    const gov = createMobileSocketGovernor();
+    gov.setHomeMachine("active-home");
+    gov.acquireSocket({
+      socketId: "home-sock",
+      nodeId: "active-home",
+      role: "home",
+      routeKind: "relay",
+      close: () => {},
+    });
+    const homeBackoff = gov.getBackoff("active-home");
+    homeBackoff.nextDelayMs();
+    gov.recordOverCap("active-home");
+
+    const firstDisposable = gov.getBackoff("ephemeral-0");
+    firstDisposable.nextDelayMs();
+    gov.recordOverCap("ephemeral-0");
+
+    for (let i = 1; i <= MAX_GOVERNED_PEN_SOCKET_NODES + 20; i++) {
+      gov.getBackoff(`ephemeral-${i}`);
+      gov.recordOverCap(`ephemeral-${i}`);
+    }
+
+    // Active home node was never evicted; oldest disposable entry was evicted to keep maps bounded.
+    expect(gov.getBackoff("active-home")).toBe(homeBackoff);
+    expect(gov.getOverCapUntilMs("active-home")).not.toBeNull();
+    expect(gov.getBackoff("ephemeral-0")).not.toBe(firstDisposable);
+    expect(gov.getOverCapUntilMs("ephemeral-0")).toBeNull();
+    gov.dispose();
   });
 });

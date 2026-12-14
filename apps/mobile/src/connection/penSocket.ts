@@ -281,6 +281,8 @@ export class PenSocket implements Socket.WebSocketLike {
   /** Negotiated `client_ws.zstd/1` mode (`"off"` until granted by the host). */
   private zstdMode: ClientWsZstdMode = "off";
   private clientCoreSession: SocketClientCoreSession | null = null;
+  /** Monotonic/wall timestamp when this machine socket entered OPEN (used to keep backoff reset accurate across races). */
+  private openedAtMs: number | null = null;
 
   constructor(private readonly options: PenSocketOptions) {
     this.backoff = options.backoff ?? getPenSocketBackoff(options.nodeId, options.governor);
@@ -380,13 +382,20 @@ export class PenSocket implements Socket.WebSocketLike {
   }
 
   addEventListener(type: EventType, listener: Listener, options?: { readonly once?: boolean }): void {
+    if (this.readyState === 3) return;
     let entries = this.listeners.get(type);
     if (!entries) this.listeners.set(type, entries = new Set());
+    for (const entry of entries) {
+      if (entry.listener === listener) return;
+    }
     entries.add({ listener, once: options?.once === true });
   }
 
   removeEventListener(type: EventType, listener: Listener): void {
-    for (const entry of this.listeners.get(type) ?? []) if (entry.listener === listener) this.listeners.get(type)?.delete(entry);
+    const entries = this.listeners.get(type);
+    if (!entries) return;
+    for (const entry of entries) if (entry.listener === listener) entries.delete(entry);
+    if (entries.size === 0) this.listeners.delete(type);
   }
 
   send(data: string | Uint8Array<ArrayBuffer>): void {
@@ -550,6 +559,9 @@ export class PenSocket implements Socket.WebSocketLike {
         relays = dialPenRelays(compiled, this.options.relays, direct);
       }
       const dialDirect = useRust ? candidates : direct;
+      if (this.options.preferDirect === true && this.options.isForeground?.() === false) {
+        throw new Error("upgrade dial skipped: the app is in the background");
+      }
       this.native = Pen;
       this.opening = true;
       const socketId = await Pen.openSocket({
@@ -584,8 +596,14 @@ export class PenSocket implements Socket.WebSocketLike {
         this.clientCoreSession = session;
       }
       this.readyState = 1;
+      const openedNow = this.options.now?.() ?? Date.now();
+      this.openedAtMs = openedNow;
+      const hadOtherLiveSocket =
+        this.options.purpose !== "pairing" && (liveMachineSockets.get(this.options.nodeId)?.size ?? 0) > 0;
       this.recordOpenedPath(Pen, socketId);
-      this.backoff.onConnected(this.options.now?.());
+      if (!(hadOtherLiveSocket && (this.options.preferDirect === true || this.options.racing === true))) {
+        this.backoff.onConnected(openedNow);
+      }
       this.touchGovernorLease(true);
       this.dispatch("open", { type: "open" });
       // Native queues early messages and close until listeners attach. Register message first.
@@ -671,20 +689,42 @@ export class PenSocket implements Socket.WebSocketLike {
     lease.touch();
   }
 
+  private earliestSurvivingLiveOpenedAtMs(): number | null {
+    if (this.options.purpose === "pairing") return null;
+    const live = liveMachineSockets.get(this.options.nodeId);
+    if (live === undefined || live.size === 0) return null;
+    let earliest: number | null = null;
+    for (const other of live) {
+      if (other === this || other.openedAtMs === null) continue;
+      if (earliest === null || other.openedAtMs < earliest) {
+        earliest = other.openedAtMs;
+      }
+    }
+    return earliest;
+  }
+
   private fail(error: unknown): void {
     if (this.readyState === 3) return;
     this.failure ??= error;
     if (isPenOverCapError(error)) {
       this.recordOverCap();
     }
-    if (this.options.preferDirect === true && this.socketId === undefined) {
-      // An upgrade dial that never opened is optional work beside a live session: it leaves the node's backoff alone.
+    const survivingOpenedAt = this.earliestSurvivingLiveOpenedAtMs();
+    if (
+      (this.options.preferDirect === true && this.socketId === undefined) ||
+      (this.options.racing === true && this.socketId === undefined && survivingOpenedAt !== null)
+    ) {
+      // An upgrade or racing dial that never opened beside a live session leaves the node's backoff alone.
       this.backoffDisconnected = true;
     }
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;
       this.backoff.onDisconnected(this.options.now?.());
       this.lastReconnectDelayMs = this.computeReconnectDelayMs();
+      if (survivingOpenedAt !== null) {
+        // The prior primary failed while a winning racing/upgrade socket is already open: restore its healthy-uptime start.
+        this.backoff.onConnected(survivingOpenedAt);
+      }
     }
     this.dispatch("error", Object.assign(new Error(String(error)), { type: "error" }));
     this.finish(1006, "", false);
@@ -701,17 +741,30 @@ export class PenSocket implements Socket.WebSocketLike {
     this.clientCoreSession = null;
     this.zstdMode = "off";
     this.recordClosedPath(code);
+    const earliestSurvivingOpenedAtMs = this.earliestSurvivingLiveOpenedAtMs();
+    const skipBackoffForLosingExtra =
+      earliestSurvivingOpenedAtMs !== null &&
+      (this.options.preferDirect === true ||
+        (this.options.racing === true && clean && code === 1000 && this.failure === undefined && !overCap));
+    if (skipBackoffForLosingExtra) {
+      this.backoffDisconnected = true;
+    }
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;
       this.backoff.onDisconnected(this.options.now?.());
       if (!clean || code !== 1000 || this.failure !== undefined || overCap) {
         this.lastReconnectDelayMs = this.computeReconnectDelayMs();
       }
+      if (earliestSurvivingOpenedAtMs !== null) {
+        // The prior primary closed while a winning racing/upgrade socket is already open: restore its healthy-uptime start.
+        this.backoff.onConnected(earliestSurvivingOpenedAtMs);
+      }
     }
     this.governorLease?.release();
     this.governorLease = undefined;
     for (const subscription of this.subscriptions.splice(0)) subscription.remove();
     this.dispatch("close", { type: "close", code, reason, wasClean: clean, ...(error ? { error } : {}) } as Socket.WebSocketEvent);
+    this.listeners.clear();
   }
 
   private dispatch(type: EventType, event: Socket.WebSocketEvent): void {

@@ -5,6 +5,8 @@ import {
   resolveOwnedComposerAttachmentFileUri,
 } from "../../lib/composerAttachmentFiles";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
+import { onPhoneUnlisted } from "../../connection/offlineRevocation";
+import { onDraftBoundary } from "../../persistence/pairedDisplayCache";
 import { loadFileSystem } from "../../native/lazyNativeModules";
 import {
   releaseGoatBotAttachments,
@@ -70,6 +72,23 @@ function clear(draft: Draft) {
   draft.picks.clear();
   notify();
 }
+function retire(draft: Draft) {
+  if (draft.controller.signal.aborted) return;
+  parked.delete(draft);
+  draft.controller.abort();
+  clear(draft);
+}
+
+// A parked editor can outlive its screen. A revoked or replaced pairing must
+// never see a restore offer from its predecessor, even with the same IDs.
+function retireParked(id?: string) {
+  for (const draft of parked) {
+    if (!id || !draft.address.environmentId || draft.address.environmentId === id) retire(draft);
+  }
+}
+onDraftBoundary(retireParked);
+onPhoneUnlisted(retireParked);
+
 async function missingFile(draft: Draft) {
   for (const { attachment } of draft.picks.values()) {
     if (!attachment.fileUri) continue;
@@ -158,7 +177,7 @@ function openEditor(scope: DraftAddress, draft = empty(scope)) {
       parked.delete(draft);
     },
     park() {
-      if (occupied(draft)) {
+      if (!draft.controller.signal.aborted && occupied(draft)) {
         parked.add(draft);
         notify();
       }
@@ -172,6 +191,12 @@ function openEditor(scope: DraftAddress, draft = empty(scope)) {
       draft.picks.delete(id);
       notify();
     },
+    // Only the pairing-verified recovery path supplies these retained local files.
+    restore(files: readonly DraftComposerAttachment[]) {
+      if (draft.controller.signal.aborted) draft.controller = new AbortController();
+      target(null).onPicked(files, draft.controller.signal);
+    },
+    retire: () => retire(draft),
     sent: () => clear(draft),
   };
 }
@@ -210,6 +235,8 @@ export function useParkedBotDraft(
     target: editor.target,
     remove: editor.remove,
     sent: editor.sent,
+    restore: editor.restore,
+    retire: editor.retire,
     offer: offer ? {
       original: offer.original,
       pending: offer.pending,
@@ -232,9 +259,8 @@ export function useParkedBotDraft(
         notify();
       },
       discard() {
-        if (!parked.delete(offer.saved)) return;
-        offer.saved.controller.abort();
-        clear(offer.saved);
+        if (!parked.has(offer.saved)) return;
+        retire(offer.saved);
         setMissing(null);
       },
     } : null,

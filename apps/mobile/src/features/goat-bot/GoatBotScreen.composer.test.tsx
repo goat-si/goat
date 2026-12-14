@@ -400,3 +400,22 @@ it("docks the active bot's questions above its composer and releases them when h
     await view.unmount();
   }
 });
+
+it("accepts only one submit per draft even when two native actions reach the same render", async () => {
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    await typeInto(chat.view.container, "Same words");
+    const button = chat.send()!;
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(screenSession.send).toHaveBeenCalledOnce();
+    expect(chat.box()?.value).toBe("");
+    await typeInto(chat.view.container, "Same words");
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).toHaveBeenCalledTimes(2);
+  } finally {
+    await chat.view.unmount();
+  }
+});

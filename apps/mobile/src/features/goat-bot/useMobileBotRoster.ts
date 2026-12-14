@@ -11,7 +11,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
-import { useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
+import { useComputerRefused, useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
@@ -209,7 +209,7 @@ const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
  * once the roster has answered, so it never falls back to main.
  */
 export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironmentId?: string) {
-  const { environmentId, capabilities, profiles, bots, connected, poolRoute } = useMobileBotProfiles(botId);
+  const { selected, environmentId, capabilities, profiles, bots, connected, poolRoute } = useMobileBotProfiles(botId);
   // Hold a logical selection while the elected owner remaps physical ids. A different
   // cluster or a missing mapping must never silently open a namesake.
   const request = JSON.stringify([rosterEnvironmentId, botId]);
@@ -226,6 +226,7 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
   const physical = previous
     ? owner?.clusterId === previous.cluster ? owner.roster[previous.logical] : undefined
     : botId;
+  const refused = useComputerRefused(environmentId) || queryDenied(profiles.cause);
   const unsupported =
     capabilities?.goatBotProfiles === false || capabilities?.goatBotMembers === false;
   const listedBots = moved ? EMPTY_LISTED_BOTS : (bots ?? EMPTY_LISTED_BOTS);
@@ -237,6 +238,7 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
     member,
     main: botRosterGroups(listedBots).main,
     listedBots,
+    refusedBy: !moved && refused ? (selected?.label ?? environmentId) : null,
     missing:
       botId !== undefined &&
       member === null &&

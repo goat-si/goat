@@ -45,6 +45,7 @@ import {
   type CodexArtifactTemplate,
 } from "@goat2/client/codex-artifact-templates";
 import { useDeadlinePassed } from "../../lib/clock";
+import { RECONNECT_ERROR_DELAY_MS } from "./threadDetailTiming";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   type BackgroundWorkStopRequest,
@@ -274,6 +275,22 @@ export function ThreadDetailScreen(props: ThreadDetailScreenProps) {
     />
   );
 }
+// Keep the measured composer height stable during a warm path change. A cold
+// opening, a settled failure or a retry from offline shows the snapshot immediately.
+function useHideSnapshotAge(phase: ThreadDetailScreenProps["connectionStateLabel"]) {
+  const retrying = phase === "connecting" || phase === "reconnecting";
+  const [state, setState] = useState<"live" | "away" | number>(
+    phase === "connected" ? "live" : "away",
+  );
+  if (retrying && state === "live") setState(() => Date.now() + RECONNECT_ERROR_DELAY_MS);
+  if (!retrying) {
+    const next = phase === "connected" ? "live" : "away";
+    if (state !== next) setState(next);
+  }
+  const expired = useDeadlinePassed(typeof state === "number" ? state : null);
+  return phase === "connected" || (retrying && state !== "away" && !expired);
+}
+
 function ThreadDetailBody(
   props: ThreadDetailScreenProps & {
     readonly bodyMountKey: string;
@@ -285,10 +302,8 @@ function ThreadDetailBody(
 ) {
   const gt = useSafeGT();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
-  const offlineSnapshotAge = useOfflineSnapshotAge(
-    props.environmentId,
-    props.connectionStateLabel === "connected",
-  );
+  const hideSnapshotAge = useHideSnapshotAge(props.connectionStateLabel);
+  const offlineSnapshotAge = useOfflineSnapshotAge(props.environmentId, hideSnapshotAge || !!props.connectionRefused);
   const deviceType = useDeviceType();
   const workspace = useWorkspaceTabs();
   const sidebarSearchActive =
@@ -1934,6 +1949,7 @@ function ThreadDetailBody(
                         })}
                         // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
                         sendBlockedReason={
+                          (props.connectionRefused ? props.connectionError ?? gt("Access denied") : null) ??
                           (persistence.pending ? gt("Syncing…") : null) ??
                           props.cloudState.composerBlockReason ??
                           (props.draftMode

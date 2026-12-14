@@ -171,6 +171,7 @@ vi.mock("./use-composer-drafts", async () => {
 import { appAtomRegistry } from "./atom-registry";
 import { environmentSession } from "./session";
 import { dispatchingQueuedMessageIdAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
+import { uncertainQueuedMessageIdsAtom } from "./threadOutboxUncertain";
 import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import { composerAttachmentUploadsAtom } from "./composer-attachment-upload-states";
 import { workspaceConnections } from "./workspace";
@@ -373,6 +374,45 @@ afterEach(() => {
 });
 
 describe("queued task operation access", () => {
+  it.each(["message", "creation", "compaction", "interruption"])(
+    "parks an unknown %s result even if the session grant disappeared before the failure",
+    async (kind) => {
+      setOperateGrant("secondary", true);
+      const queued = message(
+        kind === "creation"
+          ? {
+              threadId: ThreadId.make("new-thread"),
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+              creation: {
+                projectId: ProjectId.make("project"),
+                projectCwd: "/repo",
+                workspaceMode: "local",
+                branch: null,
+                worktreePath: null,
+              },
+            }
+          : kind === "compaction"
+            ? { compactBeforeSend: true, dispatchMode: "queue" }
+            : {},
+      );
+      await state.manager.enqueue(queued);
+      state.start.mockImplementationOnce(async () => {
+        setOperateGrant("secondary", false);
+        if (kind === "interruption") return AsyncResult.failure(Cause.interrupt());
+        return AsyncResult.failure(Cause.fail({ _tag: "Goat2ResultUnknownError" }));
+      });
+      await runDrain();
+      expect(state.start.mock.calls[0]?.[0].input.resendAfterSocketLoss).toBe(false);
+      setOperateGrant("secondary", true);
+      startDelivery();
+      expect(appAtomRegistry.get(dispatchingQueuedMessageIdAtom)).toBeNull();
+      expect(appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[queued.messageId]).toBe(true);
+      expect(state.start).toHaveBeenCalledOnce();
+      expect(remaining()).toEqual([queued]);
+      expect(state.draftText).toBe("Keep this draft separate");
+    },
+  );
+
   it("parks a connected read-only target, then delivers its unchanged queue after a grant", async () => {
     const queued = message();
     await state.manager.enqueue(queued);

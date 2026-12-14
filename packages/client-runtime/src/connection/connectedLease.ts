@@ -11,7 +11,8 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type { ConnectionRoute } from "./catalog.ts";
 import type * as ConnectionDriver from "./driver.ts";
-import type { ConnectionTarget, NetworkStatus } from "./model.ts";
+import type { ConnectionBlockedError, ConnectionTarget, NetworkStatus } from "./model.ts";
+import { isHostCredentialRefusal } from "./errors.ts";
 import { loopbackBudget } from "./loopbackHost.ts";
 import { connectionRouteId, connectionRouteKind, type ConnectionRouteKind } from "./routes.ts";
 import type { SupervisorSignal } from "./supervisor.ts";
@@ -30,6 +31,13 @@ const QUIET_RESUME_NANOS = BigInt(QUIET_RESUME_MS) * 1_000_000n;
  * in background never answers, and waiting for the keepalive ping would take tens of seconds.
  */
 export const RESUME_PROBE_GRACE_MS = 150;
+/**
+ * A wake race waits for the old socket's answer at least RESUME_PROBE_GRACE_MS, and longer on a path whose sockets
+ * answered slower before: twice the last answer time this machine measured on the same kind of path (direct or
+ * relay), at most this long. A relay socket answering in 220 ms (more behind a streamed answer) no longer gets a
+ * replacement dialed beside it on every wake; GOAT 1 waited an RTT-based quiet period the same way.
+ */
+export const RESUME_PROBE_GRACE_MAX_MS = 1_000;
 /**
  * How long a resumed Pen socket may stay silent on a wake (a return to the foreground, a network change) before it
  * counts as dead. iOS and Android kill sockets in suspension without a close event; a live socket answers its
@@ -68,11 +76,20 @@ const PEN_PATH_READ_TIMEOUT = "2 seconds";
 export interface AdoptableReplacement {
   readonly connection: ConnectionDriver.RouteConnection;
   readonly scope: Scope.Closeable;
+  /** The supervisor's path-event count this socket was proven fresh against (it dialed or answered after it). */
+  readonly confirmedPathEvents?: number;
 }
 
 type ResumeRaceOutcome = "kept" | "replaced" | "dead" | "closing";
 type UpgradeOutcome = "upgraded" | "not-better" | "failed" | "busy";
 type ProbeResult = "answered" | "failed" | "silent";
+/**
+ * Set inside the uninterruptible handover itself. An interrupt that lands right after it ends the race or upgrade as
+ * interrupted although its socket was handed over; whoever stopped it reads this instead of the lost result.
+ */
+interface Handoff {
+  handedOff: boolean;
+}
 // Two silent ticks (3.5s–7.0s at the default 5s ping cadence, 7s–14s at a 10s ping cadence,
 // or 31.5s–63s at mobile's 45s cadence) exceed one ping interval, so healthy slow unary RPCs
 // receive a Pong before triggering a probe while dead sockets still recover cleanly.
@@ -90,7 +107,7 @@ export function unansweredRequestCheckInterval(
 }
 
 export function makeConnectedLeaseMonitor<
-  Lease extends ConnectionDriver.EnvironmentConnectionLease,
+  Lease extends ConnectionDriver.EnvironmentConnectionLease & { readonly confirmedPathEvents?: number },
 >(input: {
   readonly target: ConnectionTarget;
   readonly loopback: boolean;
@@ -111,6 +128,13 @@ export function makeConnectedLeaseMonitor<
    * connection attempt adopts it instead of dialing; whoever holds it closes its scope.
    */
   readonly adoptReplacement?: (replacement: AdoptableReplacement) => Effect.Effect<void>;
+  /**
+   * Path events (network back online, the network-changed wakeup) the supervisor counted as they were signalled, so a
+   * count survives the queue between one lease and the next.
+   */
+  readonly pathEvents?: Effect.Effect<number>;
+  /** Last wake-probe answer time (ms) by path kind, kept by the supervisor across leases. */
+  readonly probeAnswerTimes?: Ref.Ref<ReadonlyMap<string, number>>;
 }) {
   const {
     target,
@@ -124,6 +148,8 @@ export function makeConnectedLeaseMonitor<
     requestBetterRouteCheck,
     isActiveSocket = Effect.succeed(true),
     adoptReplacement,
+    probeAnswerTimes,
+    pathEvents,
   } = input;
   const isPenTarget = target._tag === "Goat2PenConnectionTarget";
   const readPenPath = (connection: ConnectionDriver.RouteConnection) =>
@@ -173,6 +199,15 @@ export function makeConnectedLeaseMonitor<
    * replacement still dials, the old socket keeps its full budget, so a live but slow one can still win.
    */
   const wakeSilentCutover = Duration.millis(RESUME_SILENT_CUTOVER_MS);
+  /** Notes a candidate session's close from now on (its ready stays a success after it closed). */
+  const watchClose = (connection: ConnectionDriver.RouteConnection, scope: Scope.Scope) =>
+    Effect.gen(function* () {
+      const closed = yield* Ref.make(false);
+      yield* Effect.forkIn(connection.session.closed.pipe(Effect.exit, Effect.andThen(Ref.set(closed, true))), scope);
+      // Let the watcher run once: a session that closed already is seen as closed at once.
+      yield* Effect.yieldNow;
+      return closed;
+    });
   const checkReplacement = Effect.fn("EnvironmentSupervisor.checkReplacement")(function* (
     lease: ConnectionDriver.EnvironmentConnectionLease,
     event: { readonly at: bigint; readonly frames: number },
@@ -211,22 +246,54 @@ export function makeConnectedLeaseMonitor<
     lease: ConnectionDriver.EnvironmentConnectionLease,
     probeTimeout: Duration.Input,
     silentCutover?: Duration.Duration,
+    networkSignals?: Effect.Effect<number>,
+    pathKind?: string,
+    handoff: Handoff = { handedOff: false },
   ) {
     const settle = (result: ProbeResult): ResumeRaceOutcome =>
       result === "answered" ? "kept" : result === "failed" ? "closing" : "dead";
     const startedAt = yield* Clock.monotonicTimeNanos;
+    const framesAtStart = silentCutover === undefined ? undefined : yield* lease.session.inboundFrames;
+    const learned =
+      silentCutover === undefined || pathKind === undefined || probeAnswerTimes === undefined
+        ? undefined
+        : (yield* Ref.get(probeAnswerTimes)).get(pathKind);
     const oldProbe = yield* Effect.forkChild(
       lease.session.probe.pipe(
         Effect.exit,
         Effect.timeoutOption(loopbackBudget(loopback, probeTimeout)),
-        Effect.map((exit): ProbeResult =>
-          Option.isNone(exit) ? "silent" : Exit.isSuccess(exit.value) ? "answered" : "failed",
+        Effect.flatMap((exit) =>
+          Effect.gen(function* () {
+            if (Option.isNone(exit)) return "silent" as ProbeResult;
+            if (Exit.isFailure(exit.value)) return "failed" as ProbeResult;
+            if (pathKind !== undefined && probeAnswerTimes !== undefined) {
+              const answeredMs = Number((yield* Clock.monotonicTimeNanos) - startedAt) / 1_000_000;
+              yield* Ref.update(probeAnswerTimes, (times) => new Map(times).set(pathKind, answeredMs));
+            }
+            return "answered" as ProbeResult;
+          }),
         ),
       ),
     );
-    const early = yield* Fiber.join(oldProbe).pipe(
-      Effect.timeoutOption(Duration.millis(RESUME_PROBE_GRACE_MS)),
+    const grace = Duration.millis(
+      Math.min(RESUME_PROBE_GRACE_MAX_MS, Math.max(RESUME_PROBE_GRACE_MS, Math.ceil(2 * (learned ?? 0)))),
     );
+    let early = yield* Fiber.join(oldProbe).pipe(Effect.timeoutOption(grace));
+    // A wake race: frames the old socket received since the race began show its receive path works (a streamed
+    // answer queues the probe's reply behind its frames). While they keep arriving the dial waits one grace step at a
+    // time, never past the wake cutover from the race's start; the probe still decides, on its own deadline.
+    if (framesAtStart !== undefined && silentCutover !== undefined) {
+      const cutoverNanos = Duration.toNanosUnsafe(silentCutover);
+      const graceNanos = Duration.toNanosUnsafe(grace);
+      let seen = framesAtStart;
+      while (Option.isNone(early)) {
+        const frames = yield* lease.session.inboundFrames;
+        const elapsed = (yield* Clock.monotonicTimeNanos) - startedAt;
+        if (frames === seen || elapsed + graceNanos > cutoverNanos) break;
+        seen = frames;
+        early = yield* Fiber.join(oldProbe).pipe(Effect.timeoutOption(grace));
+      }
+    }
     if (Option.isSome(early)) return settle(early.value);
     /** The old probe's result, waited for no longer than the wake cutover (counted from the race's start). */
     const joinOldAlone = Effect.gen(function* () {
@@ -249,6 +316,7 @@ export function makeConnectedLeaseMonitor<
       Scope.make(),
       (scope) =>
         Effect.gen(function* () {
+          const dialSignals = networkSignals === undefined ? undefined : yield* networkSignals;
           const replacement = yield* Effect.forkChild(
             openReplacement.pipe(
               Scope.provide(scope),
@@ -279,14 +347,56 @@ export function makeConnectedLeaseMonitor<
             }
             if (Exit.isSuccess(event.exit)) {
               const connection = event.exit.value;
+              const closed = yield* watchClose(connection, scope);
+              // A path event after this dial began: its socket may ride the path that moved (or a tunnel the move
+              // evicted). It takes over only once it answers a probe sent after the latest path event; a later event
+              // during that probe needs another one, all within one cutover from the first confirmation.
+              let confirmedAt = dialSignals;
+              if (networkSignals !== undefined && confirmedAt !== undefined) {
+                const confirmBy =
+                  (yield* Clock.monotonicTimeNanos) +
+                  Duration.toNanosUnsafe(loopbackBudget(loopback, silentCutover ?? probeTimeout));
+                for (;;) {
+                  const sentAt = yield* networkSignals;
+                  if (sentAt === confirmedAt) break;
+                  const remaining = confirmBy - (yield* Clock.monotonicTimeNanos);
+                  const fresh =
+                    remaining <= 0n
+                      ? Option.none()
+                      : yield* connection.session.probe.pipe(Effect.exit, Effect.timeoutOption(Duration.nanos(remaining)));
+                  if (Option.isNone(fresh) || Exit.isFailure(fresh.value)) {
+                    return settle(oldResult ?? (yield* joinOldAlone));
+                  }
+                  confirmedAt = sentAt;
+                }
+              }
+              if (yield* Ref.get(closed)) return settle(oldResult ?? (yield* joinOldAlone));
               yield* Fiber.interrupt(oldProbe);
-              yield* Effect.uninterruptible(
-                Effect.suspend(() => {
+              const handed = yield* Effect.uninterruptible(
+                Effect.gen(function* () {
+                  // A path event while the old probe stopped makes the confirmation stale; a close makes the socket useless.
+                  if (yield* Ref.get(closed)) return false;
+                  if (networkSignals !== undefined && confirmedAt !== undefined && (yield* networkSignals) !== confirmedAt) {
+                    return false;
+                  }
                   handedOff = true;
-                  return adoptReplacement({ connection, scope });
+                  handoff.handedOff = true;
+                  yield* adoptReplacement({
+                    connection,
+                    scope,
+                    ...(confirmedAt === undefined ? {} : { confirmedPathEvents: confirmedAt }),
+                  });
+                  return true;
                 }),
               );
+              if (!handed) return "dead" as ResumeRaceOutcome;
               return "replaced" as ResumeRaceOutcome;
+            }
+            // The same machine and phone identity back both sockets. An explicit refusal on
+            // the new path ends the old lease too. A timeout or a restart proves no such thing.
+            const failure = Option.getOrUndefined(Exit.findErrorOption(event.exit));
+            if (isPenTarget && failure?._tag === "ConnectionBlockedError" && isHostCredentialRefusal(failure)) {
+              return yield* Effect.fail(failure);
             }
             return settle(oldResult ?? (yield* joinOldAlone));
           }
@@ -304,6 +414,8 @@ export function makeConnectedLeaseMonitor<
     openUpgrade: NonNullable<ConnectionDriver.RouteConnection["openUpgrade"]>,
     adopt: NonNullable<typeof adoptReplacement>,
     awaitingReply: Effect.Effect<boolean> | undefined,
+    handoff: Handoff,
+    networkSignals: Effect.Effect<number>,
   ) {
     let handedOff = false;
     return yield* Effect.acquireUseRelease(
@@ -315,23 +427,48 @@ export function makeConnectedLeaseMonitor<
             Effect.timeout(REPLACEMENT_OPEN_TIMEOUT),
             Effect.exit,
           );
-          if (Exit.isFailure(opened)) return "failed" as UpgradeOutcome;
+          if (Exit.isFailure(opened)) {
+            const failure = Option.getOrUndefined(Exit.findErrorOption(opened));
+            if (isPenTarget && failure?._tag === "ConnectionBlockedError" && isHostCredentialRefusal(failure)) {
+              return yield* Effect.fail(failure);
+            }
+            return "failed" as UpgradeOutcome;
+          }
           const connection = opened.value;
-          if ((yield* readPenPath(connection)) !== "direct") return "not-better" as UpgradeOutcome;
+          // The upgrade dial is fresh against the path events counted when it connected.
+          const dialSignals = yield* networkSignals;
+          const path = yield* readPenPath(connection);
+          // Only a path read as relay says this network offers no direct route; an unknown one is a failed probe.
+          if (path !== "direct") return (path === "relay" ? "not-better" : "failed") as UpgradeOutcome;
+          const closed = yield* watchClose(connection, scope);
           // The idle check and the handover run as one step, so no request starts on the relay session between them.
           const handOverIfIdle = Effect.uninterruptible(
             Effect.gen(function* () {
+              if (yield* Ref.get(closed)) return false;
               if (awaitingReply !== undefined && (yield* awaitingReply)) return false;
               handedOff = true;
-              yield* adopt({ connection, scope });
+              handoff.handedOff = true;
+              yield* adopt({ connection, scope, confirmedPathEvents: dialSignals });
               return true;
             }),
           );
-          for (let waited = 0; ; waited += PEN_UPGRADE_IDLE_POLL_MS) {
-            if (yield* handOverIfIdle) return "upgraded" as UpgradeOutcome;
-            if (waited >= PEN_UPGRADE_IDLE_WAIT_MS) return "busy" as UpgradeOutcome;
-            yield* Effect.sleep(Duration.millis(PEN_UPGRADE_IDLE_POLL_MS));
-          }
+          const waitForIdle = Effect.gen(function* () {
+            for (let waited = 0; ; waited += PEN_UPGRADE_IDLE_POLL_MS) {
+              if (yield* handOverIfIdle) return "upgraded" as UpgradeOutcome;
+              if (yield* Ref.get(closed)) return "failed" as UpgradeOutcome;
+              if (waited >= PEN_UPGRADE_IDLE_WAIT_MS) return "busy" as UpgradeOutcome;
+              yield* Effect.sleep(Duration.millis(PEN_UPGRADE_IDLE_POLL_MS));
+            }
+          });
+          // The direct session can close while it waits for the relay one to go idle (its ready stays a success):
+          // one that closed is never handed over.
+          const outcome = yield* Effect.raceFirst(
+            waitForIdle,
+            connection.session.closed.pipe(Effect.exit, Effect.as("failed" as UpgradeOutcome)),
+          );
+          // A close that lands as the handover runs loses to it: the session was handed over, and its own close
+          // event ends the lease that adopts it.
+          return handedOff ? ("upgraded" as UpgradeOutcome) : outcome;
         }),
       (scope, exit) => (handedOff ? Effect.void : Scope.close(scope, exit)),
     );
@@ -391,7 +528,9 @@ export function makeConnectedLeaseMonitor<
     // arriving meanwhile cannot cancel it. If the socket stays silent while the device still
     // reports offline, the lease ends instead of showing connected until the silence watchdog.
     let offlineProbe: Fiber.Fiber<ProbeResult> | undefined;
+    let retryOnOfflineSilence = false;
     const startOfflineProbe = Effect.gen(function* () {
+      retryOnOfflineSilence = false;
       yield* Ref.set(probeUnanswered, true);
       offlineProbe = yield* Effect.forkChild(
         lease.session.probe.pipe(
@@ -411,18 +550,54 @@ export function makeConnectedLeaseMonitor<
     }
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
-    let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
+    let race: Fiber.Fiber<ResumeRaceOutcome, ConnectionBlockedError> | undefined;
     /** The race in flight was started by a wake (foreground return, network change), not by an unanswered request. */
     let raceIsWake = false;
+    /** The race in flight was started by a path event (network back online, or the network-changed wakeup). */
+    let raceFromNetwork = false;
+    /** The probe budget of the race in flight, for a race restarted in its place. */
+    let raceTimeout: Duration.Input = "15 seconds";
+    /**
+     * Path events this lease has seen. A race remembers the count it started at: a later event means its evidence
+     * (an answer, a dial) may predate the latest move.
+     */
+    let localSignals = 0;
+    let raceStartSignals = 0;
+    const readNetworkSignals = pathEvents ?? Effect.sync(() => localSignals);
+    /** Armed by the first path event a path-started race outlives; never moved by later ones. */
+    let raceRestart: Fiber.Fiber<void> | undefined;
+    let raceHandoff: Handoff = { handedOff: false };
+    let upgradeHandoff: Handoff = { handedOff: false };
+    const stopRaceRestart = Effect.gen(function* () {
+      if (raceRestart === undefined) return;
+      yield* Fiber.interrupt(raceRestart);
+      raceRestart = undefined;
+    });
+    /** Stops the race in flight. True when it had already handed its replacement over: the lease ends. */
+    const stopRace = Effect.gen(function* () {
+      yield* stopRaceRestart;
+      if (race === undefined) return false;
+      const stopped = race;
+      race = undefined;
+      yield* Fiber.interrupt(stopped);
+      const exit = yield* Fiber.await(stopped);
+      // A replacement already handed off is adopted; one not handed off closed with the race's scope.
+      return raceHandoff.handedOff || (Exit.isSuccess(exit) && exit.value === "replaced");
+    });
     const openUpgrade = lease.openUpgrade;
     const upgradable = penPath === "relay" && openUpgrade !== undefined && adoptReplacement !== undefined;
     const upgradeDue = yield* Queue.sliding<void>(1);
     const directCandidate = yield* Queue.sliding<void>(1);
     let upgradeStep = 0;
+    /**
+     * An upgrade probe landed on a relay again since the last path event or direct candidate: this path offers no
+     * direct route, so a return to the foreground does not start the schedule over (a move sends its own path event).
+     */
+    let relayConfirmedOnPath = false;
     /** A direct candidate arrived while an upgrade dialed: that dial may predate it, so probe again soon. */
     let candidateDuringUpgrade = false;
     let upgradeTimer: Fiber.Fiber<void> | undefined;
-    let upgrade: Fiber.Fiber<UpgradeOutcome> | undefined;
+    let upgrade: Fiber.Fiber<UpgradeOutcome, ConnectionBlockedError> | undefined;
     const scheduleUpgrade = (delayMs: number) =>
       Effect.gen(function* () {
         if (!upgradable) return;
@@ -442,7 +617,7 @@ export function makeConnectedLeaseMonitor<
       upgrade = undefined;
       yield* Fiber.interrupt(stopped);
       const exit = yield* Fiber.await(stopped);
-      if (Exit.isSuccess(exit) && exit.value === "upgraded") return true;
+      if (upgradeHandoff.handedOff || (Exit.isSuccess(exit) && exit.value === "upgraded")) return true;
       yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
       return false;
     });
@@ -454,6 +629,37 @@ export function makeConnectedLeaseMonitor<
           Effect.forkScoped,
         );
       }
+    }
+    /** Starts a wake race on the current path. True when stopping an upgrade first ended the lease. */
+    const startWakeRace = (timeout: Duration.Input, fromNetwork: boolean) =>
+      Effect.gen(function* () {
+        if (yield* stopUpgrade) return true;
+        if (probe) {
+          yield* Fiber.interrupt(probe);
+          probe = undefined;
+        }
+        yield* Ref.set(probeUnanswered, true);
+        raceHandoff = { handedOff: false };
+        race = yield* Effect.forkChild(
+          resumeRace(lease, timeout, wakeSilentCutover, readNetworkSignals, penPath ?? routeKind ?? "unknown", raceHandoff),
+        );
+        raceIsWake = true;
+        raceFromNetwork = fromNetwork;
+        raceTimeout = timeout;
+        raceStartSignals = yield* readNetworkSignals;
+        return false;
+      });
+    // A replacement adopted after a path event it was not confirmed against (the event landed during the handover,
+    // between the last lease's final check and this monitor): check it on the current path now.
+    if (
+      isPenTarget &&
+      lease.confirmedPathEvents !== undefined &&
+      (yield* readNetworkSignals) !== lease.confirmedPathEvents &&
+      (yield* isActiveSocket) &&
+      (yield* currentNetwork) !== "offline"
+    ) {
+      const timeout = probeTimeoutFor({ _tag: "Wakeup", reason: "network-changed" }, routeKind) ?? "15 seconds";
+      if (yield* startWakeRace(timeout, true)) return true;
     }
     for (;;) {
       const event = yield* Effect.raceAllFirst([
@@ -471,6 +677,7 @@ export function makeConnectedLeaseMonitor<
         (race ? Fiber.join(race) : Effect.never).pipe(
           Effect.map((outcome) => ({ _tag: "ResumeRace" as const, outcome })),
         ),
+        (raceRestart ? Fiber.join(raceRestart) : Effect.never).pipe(Effect.as({ _tag: "RaceRestartDue" as const })),
         Queue.take(upgradeDue).pipe(Effect.as({ _tag: "UpgradeDue" as const })),
         Queue.take(directCandidate).pipe(Effect.as({ _tag: "DirectCandidate" as const })),
         (upgrade ? Fiber.join(upgrade) : Effect.never).pipe(
@@ -494,12 +701,14 @@ export function makeConnectedLeaseMonitor<
           continue;
         }
         upgradeStep += 1;
+        if (event.outcome === "not-better") relayConfirmedOnPath = true;
         const delay = PEN_UPGRADE_SCHEDULE_MS[upgradeStep];
         if (delay !== undefined) yield* scheduleUpgrade(delay);
         continue;
       }
       if (event._tag === "DirectCandidate") {
         upgradeStep = 0;
+        relayConfirmedOnPath = false;
         if (upgrade === undefined) yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
         else candidateDuringUpgrade = true;
         continue;
@@ -513,12 +722,33 @@ export function makeConnectedLeaseMonitor<
           yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
           continue;
         }
-        upgrade = yield* Effect.forkChild(upgradeProbe(openUpgrade, adoptReplacement, lease.session.awaitingReply));
+        upgradeHandoff = { handedOff: false };
+        upgrade = yield* Effect.forkChild(
+          upgradeProbe(openUpgrade, adoptReplacement, lease.session.awaitingReply, upgradeHandoff, readNetworkSignals),
+        );
+        continue;
+      }
+      if (event._tag === "RaceRestartDue") {
+        raceRestart = undefined;
+        if (race === undefined || (yield* readNetworkSignals) === raceStartSignals) continue;
+        if ((yield* currentNetwork) === "offline") continue;
+        // A path-started race still unsettled the cutover after a later path event: its dial may hang on the path that
+        // moved. Restart it on the current one.
+        if (yield* stopRace) return true;
+        if (yield* startWakeRace(raceTimeout, true)) return true;
         continue;
       }
       if (event._tag === "ResumeRace") {
         race = undefined;
+        yield* stopRaceRestart;
+        const moved = raceIsWake && (yield* readNetworkSignals) !== raceStartSignals;
         if (event.outcome === "kept") {
+          // The answer may predate the latest path event: confirm with a probe sent now (the new race dials only if
+          // the socket stays silent past the grace).
+          if (moved && (yield* currentNetwork) !== "offline" && (yield* isActiveSocket)) {
+            if (yield* startWakeRace(raceTimeout, true)) return true;
+            continue;
+          }
           yield* Ref.set(probeUnanswered, false);
           continue;
         }
@@ -542,9 +772,9 @@ export function makeConnectedLeaseMonitor<
         // A probe that failed because the socket is closing leaves the decision to its close
         // event (and close code), as in the resume race.
         if (event.result === "failed") continue;
-        // Ends without resetting retry, so the supervisor shows offline and dials again only
-        // once the network returns (a reset would make it ignore offline and dial at once).
-        if ((yield* currentNetwork) === "offline" && (yield* isActiveSocket)) return false;
+        // Only a long return that this probe consumed can override the offline report.
+        // The next lease starts with a fresh probe and no such override.
+        if ((yield* currentNetwork) === "offline" && (yield* isActiveSocket)) return retryOnOfflineSilence;
         continue;
       }
       if (event._tag === "RequestUnanswered") {
@@ -559,8 +789,13 @@ export function makeConnectedLeaseMonitor<
               probe = undefined;
             }
             yield* Ref.set(probeUnanswered, true);
-            race = yield* Effect.forkChild(resumeRace(lease, unansweredProbeTimeout));
+            raceHandoff = { handedOff: false };
+            race = yield* Effect.forkChild(
+              resumeRace(lease, unansweredProbeTimeout, undefined, readNetworkSignals, undefined, raceHandoff),
+            );
             raceIsWake = false;
+            raceFromNetwork = false;
+            raceStartSignals = yield* readNetworkSignals;
           }
           continue;
         }
@@ -606,7 +841,12 @@ export function makeConnectedLeaseMonitor<
       const next = event.signal;
       const end = yield* connectedLeaseEnd(next, lease);
       if (end !== undefined) return end === "reset";
+      const pathEvent =
+        (next._tag === "NetworkChanged" && next.network === "online") ||
+        (next._tag === "Wakeup" && next.reason === "network-changed");
+      if (pathEvent && pathEvents === undefined) localSignals += 1;
       const active = yield* isActiveSocket;
+      if (pathEvent) relayConfirmedOnPath = false;
       if (upgradable && upgrade === undefined) {
         if (
           (next._tag === "NetworkChanged" && next.network === "online") ||
@@ -614,7 +854,11 @@ export function makeConnectedLeaseMonitor<
         ) {
           upgradeStep = 0;
           yield* scheduleUpgrade(PEN_UPGRADE_TRIGGER_DELAY_MS);
-        } else if (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason)) {
+        } else if (
+          next._tag === "Wakeup" &&
+          ConnectionWakeups.resetsRetryBackoff(next.reason) &&
+          !relayConfirmedOnPath
+        ) {
           upgradeStep = 0;
           yield* scheduleUpgrade(PEN_UPGRADE_SCHEDULE_MS[0]);
         }
@@ -638,15 +882,9 @@ export function makeConnectedLeaseMonitor<
       }
       if (next._tag === "NetworkChanged" && next.network === "offline" && active && parksWhenOffline) {
         if (yield* stopUpgrade) return true;
-        if (race !== undefined) {
-          // A race dialing over the network that went away: stop it. Its release closes a
-          // replacement that was not handed off yet; one already handed off is adopted.
-          const stopped = race;
-          race = undefined;
-          yield* Fiber.interrupt(stopped);
-          const exit = yield* Fiber.await(stopped);
-          if (Exit.isSuccess(exit) && exit.value === "replaced") return true;
-        }
+        // A race dialing over the network that went away: stop it. Its release closes a
+        // replacement that was not handed off yet; one already handed off is adopted.
+        if (yield* stopRace) return true;
         if (offlineProbe === undefined) yield* startOfflineProbe;
         continue;
       }
@@ -662,34 +900,39 @@ export function makeConnectedLeaseMonitor<
           }),
         );
       }
+      // The platform may deliver this wake after tunnel eviction, while the offline check
+      // is already running. Preserve its deadline and let an answering socket stay live.
+      if (
+        active && isPenTarget && next._tag === "Wakeup" &&
+        next.reason === "application-active-long" && (yield* currentNetwork) === "offline"
+      ) {
+        if (offlineProbe === undefined) yield* startOfflineProbe;
+        retryOnOfflineSilence = true;
+        continue;
+      }
       // While the offline probe runs, a second in-band probe would only be ignored.
       const timeout =
         active && offlineProbe === undefined ? probeTimeoutFor(next, routeKind) : undefined;
       if (active && startsResumeRace(next) && (yield* currentNetwork) !== "offline") {
+        const networkMoved = pathEvent;
+        if (race !== undefined && networkMoved && raceIsWake && raceFromNetwork) {
+          // A further path event during a race a path event started: the same move reported again (network back
+          // online, then the wakeup sent once the tunnel eviction settled; a debounced re-read), or a second move.
+          // Keep the race's dial; arm one restart for a race still unsettled RESUME_SILENT_CUTOVER_MS after the
+          // first such event (later events never move it). An answer or a dial older than the newest event must
+          // prove itself with a fresh probe before it settles the race.
+          if (raceRestart === undefined) {
+            raceRestart = yield* Effect.forkChild(Effect.sleep(wakeSilentCutover));
+          }
+          continue;
+        }
         // A race already dialing may be dialing the path that just went away (a roam while the phone slept: the
         // foreground return starts the race, the network change lands a moment later), or be a request race without
         // the wake cutover. Restart it on the current path instead of waiting out its replacement's open timeout.
-        const networkMoved =
-          (next._tag === "NetworkChanged" && next.network === "online") ||
-          (next._tag === "Wakeup" && next.reason === "network-changed");
         if (race !== undefined && (networkMoved || !raceIsWake)) {
-          const stopped = race;
-          race = undefined;
-          yield* Fiber.interrupt(stopped);
-          const exit = yield* Fiber.await(stopped);
-          // A replacement already handed off is adopted; one not handed off closed with the race's scope.
-          if (Exit.isSuccess(exit) && exit.value === "replaced") return true;
+          if (yield* stopRace) return true;
         }
-        if (race === undefined) {
-          if (yield* stopUpgrade) return true;
-          if (probe) {
-            yield* Fiber.interrupt(probe);
-            probe = undefined;
-          }
-          yield* Ref.set(probeUnanswered, true);
-          race = yield* Effect.forkChild(resumeRace(lease, timeout ?? "15 seconds", wakeSilentCutover));
-          raceIsWake = true;
-        }
+        if (race === undefined && (yield* startWakeRace(timeout ?? "15 seconds", networkMoved))) return true;
         continue;
       }
       if (timeout !== undefined) {

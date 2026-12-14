@@ -78,6 +78,7 @@ vi.mock("./threads", () => {
 });
 
 import { appAtomRegistry } from "./atom-registry";
+import { removeThreadOutboxMessage } from "./thread-outbox-removal";
 import { threadOutboxManager } from "./thread-outbox";
 import {
   environmentThreadDetails,
@@ -390,6 +391,25 @@ describe("Goat2ResultUnknownError outbox handling", () => {
     resendUncertainQueuedMessage(MSG_ID);
     expect(appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[MSG_ID]).toBeUndefined();
     expect(harness.retriedIds).toEqual([MSG_ID]);
+  });
+
+  it.each(["Check", "Discard"])("keeps the delivery parked until %s finishes removing it", async (action) => {
+    markQueuedMessageDeliveryUncertain(MSG_ID);
+    appAtomRegistry.set(
+      environmentThreadDetails.threadAtom({ environmentId: ENV_ID, threadId: THREAD_ID }) as unknown as Atom.Writable<unknown>,
+      { projection: { messages: [{ id: MSG_ID }] } },
+    );
+    const removed = Promise.withResolvers<boolean>();
+    vi.mocked(removeThreadOutboxMessage).mockReturnValueOnce(removed.promise);
+    const pending = action === "Check"
+      ? checkUncertainQueuedMessage(MSG_ID)
+      : discardUncertainQueuedMessage(MSG_ID);
+    const parked = appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[MSG_ID];
+    removed.resolve(false);
+    expect(await pending).toBe(action === "Check" ? "still-uncertain" : false);
+    expect(parked).toBe(true);
+    expect(appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[MSG_ID]).toBe(true);
+    expect(harness.retriedIds).toEqual([]);
   });
 
   it("Discard clears uncertain state and removes the outbox entry", async () => {

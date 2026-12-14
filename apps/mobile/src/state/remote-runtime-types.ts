@@ -2,6 +2,7 @@ import { type EnvironmentConnectionPhase } from "@goat2/client-runtime/connectio
 import { EnvironmentId, ThreadId, type ServerConfig } from "@goat2/contracts";
 
 export interface EnvironmentRuntimeState {
+  readonly connectionRefused?: boolean;
   readonly connectionState: EnvironmentConnectionPhase;
   readonly connectionError: string | null;
   readonly connectionErrorTraceId: string | null;

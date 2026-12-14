@@ -2,6 +2,7 @@ package penbridge
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -56,10 +57,12 @@ type penStream interface {
 	idleOK() bool
 }
 
-type tunnelDialFunc func(id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error)
+type tunnelDialFunc func(attempt *mobile.DialAttempt, id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error)
 
-func defaultTunnelDial(id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error) {
-	stream, err := dial(id, node, service, timeoutMs)
+func defaultTunnelDial(attempt *mobile.DialAttempt, id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error) {
+	stream, err := observedDial(id, node, func() (*mobile.Stream, error) {
+		return attempt.Dial(id, node, service, timeoutMs)
+	})
 	if err != nil {
 		return nil, classifyOpen(err)
 	}
@@ -69,7 +72,7 @@ func defaultTunnelDial(id *mobile.Identity, node *mobile.Node, service string, t
 // tunnelPool is the process-wide pool the HTTP tunnel uses.
 var tunnelPool = newSessionPool(defaultTunnelDial)
 
-// EvictTunnelSessions drops every idle pooled HTTP tunnel session and keeps the busy ones from going back to the pool,
+// EvictTunnelSessions interrupts pending HTTP setup, drops idle sessions and keeps busy ones out of the pool,
 // so the next request dials fresh, and retires the relay's multiplexed tunnels (they take no new session and close
 // with their last one). Call it when the app returns from a long background stay or the network path changed: the OS
 // may have killed the sockets without the sessions noticing yet. It returns how many idle sessions it closed.
@@ -196,8 +199,12 @@ type poolResult struct {
 	err    error
 }
 
+type poolDial func(*mobile.DialAttempt) (penStream, error)
+
 type poolWaiter struct {
-	ch chan poolResult
+	stop <-chan struct{}
+	dial poolDial
+	ch   chan poolResult
 	// urgent: this waiter may make a second session dial (it waited out the busy grace, or retries a dead session).
 	urgent bool
 	done   bool
@@ -207,9 +214,8 @@ type nodePool struct {
 	key     string
 	idle    []*tunnelConn
 	live    int // sessions open (busy or idle), not counting a dial in flight
-	dialing bool
+	dialing *mobile.DialAttempt
 	waiters []*poolWaiter
-	dial    func() (penStream, error) // the latest requester's dial (its timeout and paths)
 }
 
 type sessionPool struct {
@@ -246,21 +252,26 @@ func tunnelPoolKey(id *mobile.Identity, node *mobile.Node, service string) strin
 // acquire returns a session for key: an idle one (reused), the result of a dial, or one another request released.
 // fresh skips idle sessions and may dial at once (a retry after a reused session turned out dead). stop abandons the
 // wait.
-func (p *sessionPool) acquire(key string, fresh bool, stop <-chan struct{}, dial func() (penStream, error)) (*tunnelConn, bool, error) {
+func (p *sessionPool) acquire(key string, fresh bool, stop <-chan struct{}, dial poolDial) (*tunnelConn, bool, error) {
 	p.mu.Lock()
+	select {
+	case <-stop:
+		p.mu.Unlock()
+		return nil, false, errPoolCancelled
+	default:
+	}
 	np := p.nodes[key]
 	if np == nil {
 		np = &nodePool{key: key}
 		p.nodes[key] = np
 	}
-	np.dial = dial
 	if !fresh {
 		if c := p.takeIdleLocked(np); c != nil {
 			p.mu.Unlock()
 			return c, true, nil
 		}
 	}
-	w := &poolWaiter{ch: make(chan poolResult, 1), urgent: fresh}
+	w := &poolWaiter{stop: stop, dial: dial, ch: make(chan poolResult, 1), urgent: fresh}
 	np.waiters = append(np.waiters, w)
 	p.maybeDialLocked(np)
 	p.mu.Unlock()
@@ -315,28 +326,42 @@ func (np *nodePool) removeWaiter(w *poolWaiter) {
 // maybeDialLocked starts the node's one dial when a waiter needs it: nothing is open, or a waiter waited out the busy
 // grace, and the node is below its session cap.
 func (p *sessionPool) maybeDialLocked(np *nodePool) {
-	if np.dialing || np.live >= p.maxLive || np.dial == nil {
+	if np.dialing != nil || np.live >= p.maxLive {
 		return
 	}
+	// Use the latest live request's paths and timeout. A stopped waiter may
+	// still be queued while its acquire goroutine waits for the pool lock.
+	var dial poolDial
 	need := false
 	for _, w := range np.waiters {
-		if !w.done && (np.live == 0 || w.urgent) {
-			need = true
-			break
+		select {
+		case <-w.stop:
+			continue
+		default:
 		}
+		dial = w.dial
+		need = need || np.live == 0 || w.urgent
 	}
 	if !need {
 		return
 	}
-	np.dialing = true
+	attempt := mobile.NewDialAttempt(nil)
+	np.dialing = attempt
 	epoch := p.epoch
-	dial := np.dial
 	p.dials.Add(1)
 	go func() {
-		s, err := dial()
+		s, err := dial(attempt)
+		_ = attempt.Close()
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		np.dialing = false
+		np.dialing = nil
+		if epoch != p.epoch && evictedSetupError(err) {
+			// No HTTP bytes were sent. An open on the new path may already
+			// be waiting behind this one. Keep the original Op deadlines.
+			p.maybeDialLocked(np)
+			p.gcLocked(np)
+			return
+		}
 		if err == nil && epoch != p.epoch {
 			// Dialed before an eviction (a network path change): it may sit on the old path. Dial again.
 			np.live++
@@ -371,6 +396,14 @@ func (p *sessionPool) maybeDialLocked(np *nodePool) {
 		}
 		p.maybeDialLocked(np)
 	}()
+}
+
+// During handshake receive Pen reports context cancellation as timeout
+// (4408). Only an explicit eviction makes either result replaceable. Never
+// replace a refusal, crypto failure, offline answer or capacity error.
+func evictedSetupError(err error) bool {
+	code := mobile.RelayCloseCode(err)
+	return code == 4408 || (code == 0 && errors.Is(err, context.Canceled))
 }
 
 // handLocked gives c to the oldest waiter, if any.
@@ -494,7 +527,7 @@ func (p *sessionPool) idleFreshLocked(c *tunnelConn) bool {
 }
 
 func (p *sessionPool) gcLocked(np *nodePool) {
-	if np.live == 0 && !np.dialing && len(np.waiters) == 0 && len(np.idle) == 0 && p.nodes[np.key] == np {
+	if np.live == 0 && np.dialing == nil && len(np.waiters) == 0 && len(np.idle) == 0 && p.nodes[np.key] == np {
 		delete(p.nodes, np.key)
 	}
 }
@@ -505,6 +538,10 @@ func (p *sessionPool) evict() int {
 	p.epoch++
 	n := 0
 	for _, np := range p.nodes {
+		if np.dialing != nil {
+			// Close cancels setup only. Keep the slot until Dial returns.
+			_ = np.dialing.Close()
+		}
 		for _, c := range np.idle {
 			c.idleGen++
 			if c.idleTimer != nil {
@@ -584,7 +621,9 @@ func (p *sessionPool) exchange(
 	run func(c *tunnelConn) (any, error),
 ) openResult {
 	key := tunnelPoolKey(id, node, service)
-	dial := func() (penStream, error) { return p.dialFn(id, node, service, timeoutMs) }
+	dial := func(attempt *mobile.DialAttempt) (penStream, error) {
+		return p.dialFn(attempt, id, node, service, timeoutMs)
+	}
 	for attempt := 0; ; attempt++ {
 		c, reused, err := p.acquire(key, attempt > 0, o.stopped, dial)
 		if err != nil {

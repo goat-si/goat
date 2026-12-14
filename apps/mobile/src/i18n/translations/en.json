@@ -1578,6 +1578,7 @@
   "575ae567e3b6ca3d": "Semantic prefix",
   "575c39e15edc9fdb": "Config folder, e.g. ~/.claude-work",
   "575d8c8073d6cde4": "The restore finished, but its saved notice could not be cleared. Restarting GOAT may show an outdated notice.",
+  "5767b3de281f2914": "Access denied",
   "578239247c76a9af": "{count} relays",
   "57826bc7bad19f27": "To answer with attachments, open the thread.",
   "579cc0630e8f3470": "{label}, {count} models",

@@ -72,6 +72,7 @@ const mocks = vi.hoisted(() => ({
   setParamsCalls: [] as Array<Record<string, unknown>>,
   hostMounts: 0,
   hostUnmounts: 0,
+  refused: false,
   connectionState: "connected" as
     | "available"
     | "connecting"
@@ -157,12 +158,16 @@ vi.mock("./ThreadScreenHost", () => ({
   ThreadScreenBinding: (props: {
     readonly selectedThread?: { readonly id?: string; readonly title?: string };
     readonly resolvedFromThreadId?: string | null;
+    readonly connectionStateLabel?: string;
+    readonly connectionError?: string | null;
     readonly header?: ReactNode;
   }) =>
     createElement(
       "div",
       {
         "data-testid": "thread-screen-binding",
+        "data-phase": props.connectionStateLabel,
+        "data-error": props.connectionError,
         "data-thread-id": props.selectedThread?.id ?? "",
         "data-resolved-from-thread-id": props.resolvedFromThreadId ?? "",
       },
@@ -273,7 +278,8 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
   useReconnectEnvironment: () => vi.fn(),
   useRemoteEnvironmentRuntime: () => ({
     connectionState: mocks.connectionState,
-    connectionError: null,
+    connectionError: mocks.refused ? "Access denied" : null,
+    connectionRefused: mocks.refused,
     serverConfig: null,
   }),
 }));
@@ -501,6 +507,43 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
 
   afterEach(() => {
     mocks.onStateChange = null;
+  });
+
+  it("keeps the same thread binding through retry and surfaces a device refusal immediately", async () => {
+    initSubmittedDraftStack();
+    mocks.selection.selectedThreadCreation = null;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const show = () => act(async () => {
+      const route = currentThreadRoute();
+      root.render(createElement(ThreadRouteScreen, {
+        key: route.key,
+        route: route as unknown as ThreadRouteScreenProps["route"],
+      }));
+    });
+    const binding = () => container.querySelector<HTMLElement>('[data-testid="thread-screen-binding"]');
+    try {
+      await show();
+      const initial = binding();
+      expect(initial?.dataset.phase).toBe("connected");
+      mocks.connectionState = "reconnecting";
+      await show();
+      expect(binding()).toBe(initial);
+      expect(initial?.dataset.phase).toBe("reconnecting");
+      mocks.refused = true;
+      await show();
+      expect(initial?.dataset.phase).toBe("error");
+      expect(initial?.dataset.error).toBe("Access denied");
+      mocks.refused = false;
+      mocks.connectionState = "connected";
+      await show();
+      expect(binding()).toBe(initial);
+      expect(initial?.dataset.phase).toBe("connected");
+      expect(mocks.dispatchedActions).toEqual([]);
+    } finally {
+      mocks.refused = false;
+      await act(async () => root.unmount());
+    }
   });
 
   it("updates route params in place without dispatching REPLACE or changing the route key when resolvedThreadId arrives", async () => {

@@ -42,6 +42,7 @@ export const MOBILE_RESUME_SETTLE_MS = 3_000;
 export const PEN_OVER_CAP_CLOSE_CODE = 4430;
 export const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
 export const PEN_OVER_CAP_BACKOFF_MS = 60_000;
+export const MAX_GOVERNED_PEN_SOCKET_NODES = 256;
 
 export function isPenOverCapError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
@@ -312,6 +313,27 @@ export function createMobileSocketGovernor(
   const unfocusedLevel = (nodeId: string): MobileMachineInterestLevel =>
     foldMachineInterest(visibleMachines.has(nodeId) ? ["visible"] : []);
 
+  const isProtectedNode = (nodeId: string): boolean =>
+    nodeId === homeNodeId ||
+    nodeId === focusedMachine?.nodeId ||
+    nodeId === homeSlot?.nodeId ||
+    nodeId === directSlot?.nodeId ||
+    nodeId === racer?.nodeId;
+
+  const setBoundedNodeEntry = <V>(map: Map<string, V>, nodeId: string, value: V): void => {
+    if (map.has(nodeId)) {
+      map.delete(nodeId);
+    } else if (map.size >= MAX_GOVERNED_PEN_SOCKET_NODES) {
+      for (const candidate of map.keys()) {
+        if (!isProtectedNode(candidate)) {
+          map.delete(candidate);
+          break;
+        }
+      }
+    }
+    map.set(nodeId, value);
+  };
+
   const getBackoff = (nodeId: string): ReconnectBackoffController => {
     let controller = backoffs.get(nodeId);
     if (controller === undefined) {
@@ -319,8 +341,8 @@ export function createMobileSocketGovernor(
         ...(hooks.random !== undefined ? { random: hooks.random } : {}),
         ...(hooks.now !== undefined ? { now: hooks.now } : {}),
       });
-      backoffs.set(nodeId, controller);
     }
+    setBoundedNodeEntry(backoffs, nodeId, controller);
     return controller;
   };
 
@@ -488,12 +510,17 @@ export function createMobileSocketGovernor(
     },
 
     onAppStateChange: (nextState) => {
+      if (nextState === appState) return;
       appState = nextState;
       if (directSlot === null) return;
       if (nextState === "background") {
-        scheduleDirectClose(DIRECT_SOCKET_BACKGROUND_CLOSE_MS, "background");
+        if (directTimerReason !== "background" || directCloseTimer === null) {
+          scheduleDirectClose(DIRECT_SOCKET_BACKGROUND_CLOSE_MS, "background");
+        }
       } else if (nextState === "active") {
-        armDirectIdleTimer();
+        if (directTimerReason === "background" || directCloseTimer === null) {
+          armDirectIdleTimer();
+        }
       }
     },
 
@@ -512,10 +539,16 @@ export function createMobileSocketGovernor(
 
     recordOverCap: (nodeId, retryAfterMs = PEN_OVER_CAP_BACKOFF_MS) => {
       const floorMs = Math.max(PEN_OVER_CAP_BACKOFF_MS, retryAfterMs);
-      const until = nowFn() + floorMs;
+      const nowMs = nowFn();
+      const until = nowMs + floorMs;
       const existing = overCapUntilByNode.get(nodeId) ?? 0;
       const nextUntil = Math.max(existing, until);
-      overCapUntilByNode.set(nodeId, nextUntil);
+      if (!overCapUntilByNode.has(nodeId) && overCapUntilByNode.size >= MAX_GOVERNED_PEN_SOCKET_NODES) {
+        for (const [key, exp] of overCapUntilByNode) {
+          if (exp <= nowMs) overCapUntilByNode.delete(key);
+        }
+      }
+      setBoundedNodeEntry(overCapUntilByNode, nodeId, nextUntil);
       return nextUntil;
     },
 

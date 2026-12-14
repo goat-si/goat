@@ -5,7 +5,7 @@
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { BotProfile, EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { MobileBotChatTabAction } from "./mobileBotChatTabs";
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
@@ -18,7 +18,8 @@ type ChatTabsBot = Pick<BotProfile, "botId" | "environmentId" | "sessionThreadId
 
 // The chat each bot shows, for this app run (a closed or unknown one falls back to the session thread).
 const remembered = new Map<string, string>();
-const keyOf = (bot: Pick<BotProfile, "environmentId" | "botId">) => `${bot.environmentId}:${bot.botId}`;
+const keyOf = (bot: ChatTabsBot) =>
+  JSON.stringify([bot.environmentId, bot.botId, bot.sessionThreadId]);
 
 /** Test seam: forget every remembered chat. */
 export function resetMobileBotChatsForTest(): void {
@@ -54,13 +55,25 @@ export function useMobileBotChatTabs(
 ): MobileBotChatTabs | null {
   const gt = useSafeGT();
   const key = bot ? keyOf(bot) : "";
-  const [choice, setChoice] = useState<string | null>(() => remembered.get(key) ?? null);
+  // Remember across mounts, but render from state: the compiler can cache a Map read
+  // for an unchanged bot even when a tab selection forces another render.
+  const [choice, setChoice] = useState<{ key: string; threadId: string | null } | null>(null);
+  const pending = useRef<symbol | null>(null);
   const [busy, setBusy] = useState(false);
+  // A late open/close cannot select a tab on the next computer or undo a newer pick.
+  useLayoutEffect(() => {
+    setBusy(false);
+    return () => {
+      pending.current = null;
+    };
+  }, [key]);
   const remember = useCallback(
     (threadId: string | null) => {
       if (threadId) remembered.set(key, threadId);
       else remembered.delete(key);
-      setChoice(threadId);
+      pending.current = null;
+      setBusy(false);
+      setChoice({ key, threadId });
     },
     [key],
   );
@@ -68,8 +81,14 @@ export function useMobileBotChatTabs(
     async (action: MobileBotChatTabAction, after?: () => void) => {
       const execute = runAction();
       if (!bot || !execute) return;
+      const request = Symbol();
+      pending.current = request;
       setBusy(true);
-      const result = await execute(bot, action).finally(() => setBusy(false));
+      const result = await execute(bot, action).finally(() => {
+        if (pending.current === request) setBusy(false);
+      });
+      if (pending.current !== request) return;
+      pending.current = null;
       if ("error" in result) {
         Alert.alert(gt("Chats"), result.error);
         return;
@@ -81,7 +100,10 @@ export function useMobileBotChatTabs(
   );
   if (!bot) return null;
   const chats = mobileBotOpenChats(bot);
-  const selected = mobileBotSelectedChat(bot, remembered.get(key) ?? choice);
+  const selected = mobileBotSelectedChat(
+    bot,
+    choice?.key === key ? choice.threadId : remembered.get(key) ?? null,
+  );
   const supported = (bot.chatTabs?.length ?? 0) > 0;
   return {
     chats,

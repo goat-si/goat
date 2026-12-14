@@ -47,15 +47,9 @@ func ForgetDirectAddrs(nodeID string) { directCache().Forget(nodeID) }
 // ClearDirectAddrs drops every node's entry and the file (sign-out, reset).
 func ClearDirectAddrs() { directCache().Clear() }
 
-// dial is mobile.Dial followed by the cache's Observe: a session a relay won asks the node for its candidates in the
+// observedDial reports the result to the cache: a session a relay won asks the node for its candidates in the
 // background (or drops cached ones that lost the race), and the node's 4401 forgets it, except its "unregistered"
 // answer (GOAT there restarting, Pen contract v1.15), which keeps what the node told this phone.
-func dial(id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (*mobile.Stream, error) {
-	return observedDial(id, node, func() (*mobile.Stream, error) {
-		return mobile.Dial(id, node, service, timeoutMs)
-	})
-}
-
 func observedDial(id *mobile.Identity, node *mobile.Node, open func() (*mobile.Stream, error)) (*mobile.Stream, error) {
 	cache := directCache()
 	epoch := cache.Epoch() // a dial under way while the phone unpairs must not fill the cache again

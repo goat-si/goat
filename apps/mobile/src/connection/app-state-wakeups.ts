@@ -82,9 +82,11 @@ export interface NetworkPathSample<T extends string = string> {
 export function createNetworkPathChangeTracker<T extends string = string>() {
   let previous: T | undefined;
   let sawOffline = false;
+  let hasRecorded = false;
   return {
     seed(state: NetworkPathSample<T>): void {
-      if (previous !== undefined || sawOffline) return;
+      // A delayed initial network read must never override or corrupt state after a live event arrived.
+      if (hasRecorded || previous !== undefined || sawOffline) return;
       if (state.isConnected === false) {
         sawOffline = true;
         return;
@@ -94,6 +96,7 @@ export function createNetworkPathChangeTracker<T extends string = string>() {
       }
     },
     record(state: NetworkPathSample<T>): boolean {
+      hasRecorded = true;
       if (state.isConnected === false) {
         sawOffline = true;
         return false;
@@ -110,6 +113,91 @@ export function createNetworkPathChangeTracker<T extends string = string>() {
       return changed;
     },
   };
+}
+
+const IOS_PATH_STATUSES = new Set(["satisfied", "unsatisfied", "requires-connection", "unknown"]);
+const OVERLAY_PATH_KINDS = new Set(["other", "vpn"]);
+
+/**
+ * Normalizes native path monitor summaries so standby interfaces (`awdl0`, `llw0`, standby `pdp_ip0`,
+ * lingering `wifi:en0`) and Android unvalidated non-VPN probes / interface-name churn do not look like
+ * path changes, while preserving active transport switches and VPN/Tailscale overlays (including Android
+ * split-tunnel `vpn:unvalidated:*` networks).
+ */
+export function canonicalizeNetworkPathSummary(summary: string | null): string | null {
+  if (summary === null || summary === "") return summary;
+  const parts = summary.split("|");
+  const status = parts[0] ?? "";
+  const body = parts[1] ?? "";
+  // iOS PenNetworkPath.swift format: `status|used|available`
+  if (parts.length === 3 && IOS_PATH_STATUSES.has(status)) {
+    const used = Array.from(
+      new Set(
+        body
+          .split(",")
+          .map((token) => token.trim())
+          .filter((token) => token.length > 0),
+      ),
+    ).sort();
+    return `${status}|${used.join(",")}`;
+  }
+  // Android PenNetworkPath.kt format: `status|kind1+kind2:validated|unvalidated:iface,...`
+  if (parts.length === 2 && (status === "satisfied" || status === "unsatisfied")) {
+    const rawEntries = body
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    if (rawEntries.length === 0) return `${status}|`;
+    const parsed: Array<{ readonly kinds: ReadonlyArray<string>; readonly validated: boolean }> = [];
+    for (const entry of rawEntries) {
+      const segments = entry.split(":");
+      const rawKinds = segments[0];
+      const validity = segments[1];
+      if (rawKinds === undefined || (validity !== "validated" && validity !== "unvalidated")) {
+        return summary;
+      }
+      const kinds = rawKinds
+        .split("+")
+        .map((kind) => kind.trim())
+        .filter((kind) => kind.length > 0);
+      parsed.push({ kinds, validated: validity === "validated" });
+    }
+    // Keep all validated transports PLUS any VPN network even when unvalidated (split-tunnel Tailscale/WireGuard).
+    const kept = parsed.filter((entry) => entry.validated || entry.kinds.includes("vpn"));
+    const source = kept.length > 0 ? kept : parsed;
+    const kinds = Array.from(new Set(source.flatMap((entry) => entry.kinds))).sort();
+    return `${status}|${kinds.join(",")}`;
+  }
+  return summary;
+}
+
+/**
+ * Extracts the underlying physical transport portion of a canonicalized native path summary
+ * (stripping overlay markers like `other`/`vpn`) so callers can distinguish additive Tailscale
+ * overlays from transport-breaking path moves.
+ */
+export function extractPhysicalTransportSummary(canonicalSummary: string | null): string {
+  if (canonicalSummary === null || canonicalSummary === "") return "";
+  const parts = canonicalSummary.split("|");
+  if (parts.length !== 2) return canonicalSummary;
+  const status = parts[0] ?? "";
+  const body = parts[1] ?? "";
+  const physical = body
+    .split(",")
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0 && !OVERLAY_PATH_KINDS.has(token))
+    .sort();
+  return `${status}|${physical.join(",")}`;
+}
+
+/** Whether a canonicalized native path summary reports an overlay (`other` on iOS or `vpn` on Android). */
+export function hasOverlayInterfaceInSummary(canonicalSummary: string | null): boolean {
+  if (canonicalSummary === null || canonicalSummary === "") return false;
+  const parts = canonicalSummary.split("|");
+  if (parts.length !== 2) return false;
+  return (parts[1] ?? "")
+    .split(",")
+    .some((token) => OVERLAY_PATH_KINDS.has(token.trim()));
 }
 
 export type MobileAccountRoomNetworkState = "wifi" | "cellular" | "offline" | "background" | "foreground";

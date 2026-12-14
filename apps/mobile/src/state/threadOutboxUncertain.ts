@@ -196,6 +196,25 @@ function waitForHostConfirmation(
   });
 }
 
+// Removal is serialized with other outbox writes. Keep the send parked through that wait,
+// including a failed write or a replacement of the queued payload while Check was in flight.
+async function removeUncertain(message: QueuedThreadMessage): Promise<boolean> {
+  const id = message.messageId;
+  const removed = await removeThreadOutboxMessage(
+    message,
+    undefined,
+    () =>
+      findQueuedMessage(id) === message &&
+      appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[id] === true,
+  );
+  const current = findQueuedMessage(id);
+  if (removed && (current === null || current === message)) {
+    clearQueuedMessageDeliveryUncertain(id);
+    setQueuedMessageWaitReason(id, null);
+  }
+  return removed;
+}
+
 /** Refreshes thread state from the host to check if an uncertain send was applied. */
 export async function checkUncertainQueuedMessage(
   messageId: MessageId,
@@ -208,12 +227,6 @@ export async function checkUncertainQueuedMessage(
   }
   setChecking(messageId, true);
   try {
-    if (isMessageConfirmedOnHost(message)) {
-      clearQueuedMessageDeliveryUncertain(messageId);
-      setQueuedMessageWaitReason(messageId, null);
-      await removeThreadOutboxMessage(message);
-      return "confirmed";
-    }
     const confirmed = await waitForHostConfirmation(
       message,
       () => {
@@ -223,13 +236,7 @@ export async function checkUncertainQueuedMessage(
       },
       options,
     );
-    if (confirmed) {
-      clearQueuedMessageDeliveryUncertain(messageId);
-      setQueuedMessageWaitReason(messageId, null);
-      await removeThreadOutboxMessage(message);
-      return "confirmed";
-    }
-    return "still-uncertain";
+    return confirmed && (await removeUncertain(message)) ? "confirmed" : "still-uncertain";
   } finally {
     setChecking(messageId, false);
   }
@@ -245,8 +252,8 @@ export function resendUncertainQueuedMessage(messageId: MessageId): void {
 /** Discards an uncertain outbox entry at the user's request. */
 export async function discardUncertainQueuedMessage(messageId: MessageId): Promise<boolean> {
   const message = findQueuedMessage(messageId);
+  if (message !== null) return removeUncertain(message);
   clearQueuedMessageDeliveryUncertain(messageId);
   setQueuedMessageWaitReason(messageId, null);
-  if (message === null) return false;
-  return removeThreadOutboxMessage(message);
+  return false;
 }

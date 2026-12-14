@@ -734,3 +734,197 @@ it("binds an accepted input to its machine, thread and command and removes the o
   expect(accept).toHaveBeenCalledOnce();
   t.socket.close(1000, "");
 });
+
+describe("PenSocket listener deduplication, background upgrade re-check, and racing backoff preservation", () => {
+  it("deduplicates identical addEventListener registrations and clears listeners after close", async () => {
+    const t = setup();
+    const onMessage = vi.fn();
+    t.socket.addEventListener("message", onMessage);
+    t.socket.addEventListener("message", onMessage);
+    await t.started;
+    t.dial.resolve("sock-dedup");
+    await t.opened;
+    t.messages[0]!({ socketId: "sock-dedup", text: "ping" });
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    t.closes[0]!({ socketId: "sock-dedup", code: 1000, reason: "done", clean: true });
+    // Registering on an already-closed socket is a no-op.
+    const lateListener = vi.fn();
+    t.socket.addEventListener("close", lateListener);
+    expect(lateListener).not.toHaveBeenCalled();
+  });
+
+  it("aborts a preferDirect upgrade dial if the app moves to background while loading the noise key", async () => {
+    const key = deferred<string>();
+    let foreground = true;
+    native.openSocket.mockReset().mockImplementation(async () => "should-not-open");
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation(() => ({ remove() {} }));
+    const upgrade = new PenSocket({
+      nodeId: "node-upgrade-bg-race",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      preferDirect: true,
+      isForeground: () => foreground,
+      loadNoiseKey: () => key.promise,
+    });
+    foreground = false;
+    key.resolve("key");
+    await vi.waitFor(() => expect(upgrade.readyState).toBe(3));
+    expect(native.openSocket).not.toHaveBeenCalled();
+  });
+
+  it("preserves healthy uptime when a racing replacement loses cleanly and restores healthy uptime when a winning racer survives primary close", async () => {
+    let clock = 10_000;
+    const gov = createMobileSocketGovernor({ random: () => 1, now: () => clock });
+    gov.setHomeMachine("race-backoff-node");
+    const closes = new Map<string, (event: { socketId: string; code: number; reason: string; clean: boolean }) => void>();
+    let seq = 0;
+    native.openSocket.mockReset().mockImplementation(async () => `sock-race-${++seq}`);
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((id: string, cb: (event: { socketId: string; code: number; reason: string; clean: boolean }) => void) => {
+      closes.set(id, cb);
+      return { remove() {} };
+    });
+
+    // Establish an elevated backoff attempt (attempt = 1) first.
+    gov.getBackoff("race-backoff-node").nextDelayMs();
+    expect(gov.getBackoff("race-backoff-node").getAttempt()).toBe(1);
+
+    // Primary opens at t=10_000.
+    const primary = new PenSocket({
+      nodeId: "race-backoff-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => clock,
+    });
+    await vi.waitFor(() => expect(primary.readyState).toBe(1));
+
+    // At t=35_000 (25s healthy), an upgrade/racing socket opens and loses cleanly at t=36_000.
+    clock = 35_000;
+    const loser = new PenSocket({
+      nodeId: "race-backoff-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      racing: true,
+      preferDirect: true,
+      now: () => clock,
+    });
+    await vi.waitFor(() => expect(loser.readyState).toBe(1));
+    clock = 36_000;
+    closes.get("sock-race-2")!({ socketId: "sock-race-2", code: 1000, reason: "not-better", clean: true });
+
+    // Primary stays healthy until t=45_000 (35s since primary opened >= 30s!) then drops:
+    // backoff MUST reset to attempt 0 before computing the next delay (300 ms, not 600 ms).
+    clock = 45_000;
+    closes.get("sock-race-1")!({ socketId: "sock-race-1", code: 1006, reason: "drop", clean: false });
+    expect(primary.getReconnectDelayMs()).toBe(300);
+    expect(gov.getBackoff("race-backoff-node").getAttempt()).toBe(1);
+
+    // Now test the winner-survives case: elevate attempt=2, primary2 opens, racer wins, primary2 closes, winner stays healthy >=30s!
+    gov.getBackoff("race-backoff-node").nextDelayMs();
+    expect(gov.getBackoff("race-backoff-node").getAttempt()).toBe(2);
+    clock = 100_000;
+    const primary2 = new PenSocket({
+      nodeId: "race-backoff-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => clock,
+    });
+    await vi.waitFor(() => expect(primary2.readyState).toBe(1));
+    clock = 105_000;
+    const winner = new PenSocket({
+      nodeId: "race-backoff-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      racing: true,
+      now: () => clock,
+    });
+    await vi.waitFor(() => expect(winner.readyState).toBe(1));
+    // Primary2 closes as winner takes over.
+    clock = 106_000;
+    closes.get("sock-race-3")!({ socketId: "sock-race-3", code: 1000, reason: "replaced", clean: true });
+    // Winner stays up for 35s (>= RECONNECT_HEALTHY_RESET_MS) then drops: backoff MUST reset to attempt 0 (300 ms, not 1200 ms)!
+    clock = 140_000;
+    closes.get("sock-race-4")!({ socketId: "sock-race-4", code: 1006, reason: "drop", clean: false });
+    expect(winner.getReconnectDelayMs()).toBe(300);
+    expect(gov.getBackoff("race-backoff-node").getAttempt()).toBe(1);
+    gov.dispose();
+  });
+
+  it("keeps backoff intact when a racing dial fails beside a live socket and restores winner uptime when primary exits via fail()", async () => {
+    let clock = 10_000;
+    const gov = createMobileSocketGovernor({ random: () => 1, now: () => clock });
+    gov.setHomeMachine("race-fail-node");
+    const closes = new Map<string, (event: { socketId: string; code: number; reason: string; clean: boolean }) => void>();
+    let seq = 0;
+    native.openSocket.mockReset().mockImplementation(async () => `sock-fail-${++seq}`);
+    native.sendText.mockReset().mockResolvedValue(undefined);
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((id: string, cb: (event: { socketId: string; code: number; reason: string; clean: boolean }) => void) => {
+      closes.set(id, cb);
+      return { remove() {} };
+    });
+
+    // Elevate attempt=2 before opening primary.
+    gov.getBackoff("race-fail-node").nextDelayMs();
+    gov.getBackoff("race-fail-node").nextDelayMs();
+    expect(gov.getBackoff("race-fail-node").getAttempt()).toBe(2);
+
+    const primary = new PenSocket({
+      nodeId: "race-fail-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      now: () => clock,
+    });
+    await vi.waitFor(() => expect(primary.readyState).toBe(1));
+
+    // A racing replacement fails its dial while primary is open: must NOT advance backoff attempt!
+    native.openSocket.mockRejectedValueOnce(new Error("transient race dial failure"));
+    const failedRacer = new PenSocket({
+      nodeId: "race-fail-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      racing: true,
+      now: () => clock,
+    });
+    await vi.waitFor(() => expect(failedRacer.readyState).toBe(3));
+    expect(gov.getBackoff("race-fail-node").getAttempt()).toBe(2);
+
+    // Now a racing winner opens at t=20_000, and primary fails via sendText error (fail() path) at t=21_000.
+    clock = 20_000;
+    const winner = new PenSocket({
+      nodeId: "race-fail-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      racing: true,
+      now: () => clock,
+    });
+    await vi.waitFor(() => expect(winner.readyState).toBe(1));
+
+    clock = 21_000;
+    native.sendText.mockRejectedValueOnce(new Error("broken pipe"));
+    primary.send("ping");
+    await vi.waitFor(() => expect(primary.readyState).toBe(3));
+
+    // Winner stays healthy >= 30s (t=55_000, 35s since t=20_000) then drops: backoff MUST reset to attempt 0 (300 ms)!
+    clock = 55_000;
+    closes.get("sock-fail-2")!({ socketId: "sock-fail-2", code: 1006, reason: "drop", clean: false });
+    expect(winner.getReconnectDelayMs()).toBe(300);
+    expect(gov.getBackoff("race-fail-node").getAttempt()).toBe(1);
+    gov.dispose();
+  });
+});

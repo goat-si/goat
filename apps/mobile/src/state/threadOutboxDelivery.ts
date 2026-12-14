@@ -229,6 +229,8 @@ export function createThreadOutboxDelivery(): {
     return true;
   };
 
+  // Disconnect clears operate scope before an in-flight command can report a lost receipt.
+  // Park uncertain/conflicted attempts first. Only definite failures can wait for a new grant.
   const sendQueuedMessage = async (
     queuedMessage: QueuedThreadMessage,
     thread: EnvironmentThreadShell,
@@ -382,10 +384,10 @@ export function createThreadOutboxDelivery(): {
           resendAfterSocketLoss: false,
         },
       });
-      if (AsyncResult.isFailure(compactionResult) && !hasAccess()) return true;
       const compactionFailure = reportCommandFailure(queuedMessage, compactionResult, "start-turn");
       if (compactionFailure?.action === "uncertain")
         return parkUncertainQueuedMessage(persistedMessage.messageId);
+      if (compactionFailure && compactionFailure.action !== "conflict" && !hasAccess()) return true;
       if (compactionFailure?.action === "retry") return false;
       if (compactionFailure?.action === "conflict") {
         await markOutboxMessageConflict(
@@ -434,9 +436,9 @@ export function createThreadOutboxDelivery(): {
         resendAfterSocketLoss: false,
       },
     });
-    if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return true;
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
     if (failure?.action === "uncertain") return parkUncertainQueuedMessage(persistedMessage.messageId);
+    if (failure && failure.action !== "conflict" && !hasAccess()) return true;
     if (failure?.action === "retry") return false;
     if (failure?.action === "conflict") {
       await markOutboxMessageConflict(persistedMessage.messageId, failure.message, failure.code);
@@ -583,37 +585,40 @@ export function createThreadOutboxDelivery(): {
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
-      input: buildProjectThreadStartTurnInput({
-        projectId: creation.projectId,
-        projectCwd,
-        threadId: queuedMessage.threadId,
-        commandId: queuedMessage.commandId,
-        messageId: queuedMessage.messageId,
-        createdAt: queuedMessage.createdAt,
-        titleText: queuedMessage.text,
-        ...serializeComposerMessageForServer(
-          queuedMessage.text.trim(),
-          uploadedComposerContext(
-            queuedMessage.context,
-            queuedMessage.attachments,
-            prepared.attachments,
+      input: {
+        resendAfterSocketLoss: false,
+        ...buildProjectThreadStartTurnInput({
+          projectId: creation.projectId,
+          projectCwd,
+          threadId: queuedMessage.threadId,
+          commandId: queuedMessage.commandId,
+          messageId: queuedMessage.messageId,
+          createdAt: queuedMessage.createdAt,
+          titleText: queuedMessage.text,
+          ...serializeComposerMessageForServer(
+            queuedMessage.text.trim(),
+            uploadedComposerContext(
+              queuedMessage.context,
+              queuedMessage.attachments,
+              prepared.attachments,
+            ),
+            currentConfig.environment.capabilities.inlineMessageContext === true,
           ),
-          currentConfig.environment.capabilities.inlineMessageContext === true,
-        ),
-        uploadedAttachments: prepared.attachments,
-        modelSelection: sendSettings.modelSelection,
-        runtimeMode: sendSettings.runtimeMode,
-        interactionMode: sendSettings.interactionMode,
-        workspaceMode: workspace.workspaceMode,
-        branch: workspace.branch,
-        worktreePath: workspace.worktreePath,
-        startFromOrigin: workspace.startFromOrigin ?? false,
-        worktreeBranchName: queuedWorktreeBranchName(queuedMessage.commandId),
-      }),
+          uploadedAttachments: prepared.attachments,
+          modelSelection: sendSettings.modelSelection,
+          runtimeMode: sendSettings.runtimeMode,
+          interactionMode: sendSettings.interactionMode,
+          workspaceMode: workspace.workspaceMode,
+          branch: workspace.branch,
+          worktreePath: workspace.worktreePath,
+          startFromOrigin: workspace.startFromOrigin ?? false,
+          worktreeBranchName: queuedWorktreeBranchName(queuedMessage.commandId),
+        }),
+      },
     });
-    if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return true;
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
     if (failure?.action === "uncertain") return parkUncertainQueuedMessage(persistedMessage.messageId);
+    if (failure && failure.action !== "conflict" && !hasAccess()) return true;
     if (failure?.action === "retry") return false;
     if (failure?.action === "conflict") {
       await markOutboxMessageConflict(persistedMessage.messageId, failure.message, failure.code);

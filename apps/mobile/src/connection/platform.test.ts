@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { onPhoneUnlisted } from "./offlineRevocation";
+
+const wipe = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./revocation-wipe", () => ({ wipeRevokedEnvironment: wipe }));
 
 const native = vi.hoisted(() => ({
   openSocket: vi.fn(),
@@ -11,7 +15,7 @@ const native = vi.hoisted(() => ({
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
   evictPenTunnelSessions: vi.fn(async () => 0),
   updateActiveAccountRoomsNetworkState: vi.fn(async () => {}),
-  addNetworkPathListener: vi.fn(() => ({ remove() {} })),
+  addNetworkPathListener: vi.fn((_listener: (event: { summary: string; satisfied: boolean }) => void) => ({ remove() {} })),
   networkPathSummary: vi.fn(async (): Promise<string | null> => "wifi"),
   localTailnet: vi.fn(async (): Promise<boolean | null> => false),
   forgetRelayWinners: vi.fn(async () => {}),
@@ -492,10 +496,10 @@ describe("mobile connection platform wakeups and network transitions", () => {
       try {
         await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalled());
         await vi.advanceTimersByTimeAsync(5_000);
-        // One app-state listener for wakeups and one for connectivity; one expo-network listener for connectivity,
-        // one for the path tracker and one for the direct re-race; one native path monitor subscription.
-        expect(platformHooks.appStateListeners.size).toBe(2);
-        expect(platformHooks.networkListeners.size).toBe(3);
+        // One shared ref-counted app-state listener and one shared ref-counted expo-network listener
+        // across connectivity, path tracker, and direct re-race; one native path monitor subscription.
+        expect(platformHooks.appStateListeners.size).toBe(1);
+        expect(platformHooks.networkListeners.size).toBe(1);
         expect(native.addNetworkPathListener).toHaveBeenCalledTimes(1);
         expect(native.localTailnet).toHaveBeenCalledTimes(1);
 
@@ -790,6 +794,33 @@ describe("mobile Pen socket and the offline approval data (P9-2)", () => {
     native.onSocketClose.mockReset().mockImplementation(() => ({ remove() {} }));
   });
 
+  it("notifies mounted drafts on explicit unlisting before the wipe settles, never for plain 4401", async () => {
+    const retired = vi.fn();
+    const stop = onPhoneUnlisted(retired);
+    const pending = Promise.withResolvers<void>();
+    wipe.mockReturnValueOnce(pending.promise);
+    const dial = (message: string) => {
+      native.openSocket.mockRejectedValueOnce(Object.assign(new Error(message), { code: "ERR_PEN_REFUSED" }));
+      return createMobilePenSocket({
+        nodeId: "draft-node", noisePub: "fixture", relays: ["wss://relay.example"],
+        phoneKeyRef: "fixture-key", environmentId: "draft-env",
+      }, { capEnabled: false, loadNoiseKey: async () => "fixture-key" });
+    };
+    try {
+      const plain = dial("ERR_PEN_REFUSED: refused (4401)");
+      await vi.waitFor(() => expect(plain.readyState).toBe(3));
+      expect(retired).not.toHaveBeenCalled();
+      expect(wipe).not.toHaveBeenCalled();
+      const gone = dial("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed");
+      await vi.waitFor(() => expect(gone.readyState).toBe(3));
+      expect(retired).toHaveBeenCalledExactlyOnceWith("draft-env");
+      await vi.waitFor(() => expect(wipe).toHaveBeenCalledExactlyOnceWith("draft-env", "ws-4401"));
+    } finally {
+      pending.resolve();
+      stop();
+    }
+  });
+
   it("fails the machine's offline data closed only when the machine no longer lists this phone", async () => {
     const refused = vi.fn(async (_environmentId: string | undefined, _phoneKeyRef: string) => {});
     const target = {
@@ -814,5 +845,306 @@ describe("mobile Pen socket and the offline approval data (P9-2)", () => {
     const unlisted = createMobilePenSocket(target, options);
     await vi.waitFor(() => expect(unlisted.readyState).toBe(3));
     expect(refused.mock.calls).toEqual([["env-offline-revocation", "key-1"]]);
+  });
+});
+
+describe("mobile roaming storm discipline, delayed reads, background/offline gating, and bounded listeners", () => {
+  beforeEach(() => {
+    platformHooks.networkListeners.clear();
+    platformHooks.appStateListeners.clear();
+    platformHooks.currentAppState = "active";
+    platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
+    native.evictPenTunnelSessions.mockReset().mockResolvedValue(0);
+    native.updateActiveAccountRoomsNetworkState.mockReset().mockResolvedValue(undefined);
+    native.addNetworkPathListener.mockReset().mockImplementation(() => ({ remove() {} }));
+    native.networkPathSummary.mockReset().mockResolvedValue("satisfied|wifi|wifi:en0");
+    native.localTailnet.mockReset().mockResolvedValue(false);
+    native.forgetRelayWinners.mockReset().mockResolvedValue(undefined);
+    native.lanCandidateListeners.clear();
+    native.addLanCandidateListener.mockReset().mockImplementation((listener: (event: { nodeId: string }) => void) => {
+      native.lanCandidateListeners.add(listener);
+      return { remove: () => void native.lanCandidateListeners.delete(listener) };
+    });
+  });
+
+  it("prevents a delayed getNetworkStateAsync refresh from overriding a newer live offline or online event", async () => {
+    const Network = await import("expo-network");
+    let resolveStaleRead: ((state: { isConnected?: boolean; type?: string }) => void) | null = null;
+    vi.mocked(Network.getNetworkStateAsync).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleRead = resolve as (state: { isConnected?: boolean; type?: string }) => void;
+        }),
+    );
+
+    const statuses: Array<string> = [];
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const connectivity = yield* Connectivity.Connectivity;
+        yield* Stream.runForEach(connectivity.changes, (status) =>
+          Effect.sync(() => {
+            statuses.push(status);
+          }),
+        );
+      }).pipe(Effect.provide(layerConnectivity)),
+    );
+    try {
+      await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBeGreaterThan(0));
+      // App returns active -> triggers async getNetworkStateAsync (in-flight stale "online" read).
+      for (const listener of platformHooks.appStateListeners) listener("active");
+      await vi.waitFor(() => expect(resolveStaleRead).not.toBeNull());
+      // Newer live event says offline BEFORE the stale read resolves.
+      for (const listener of platformHooks.networkListeners) listener({ isConnected: false, type: "NONE" });
+      await vi.waitFor(() => expect(statuses).toEqual(["offline"]));
+      // Stale read resolves with old "online": MUST be discarded so offline is never hidden.
+      resolveStaleRead!({ isConnected: true, type: "WIFI" });
+      await Promise.resolve();
+      await Promise.resolve();
+      // A subsequent live "unknown" event flushes the stream deterministically without any sleep:
+      // if the stale "online" had been offered, it would appear before "unknown".
+      for (const listener of platformHooks.networkListeners) listener({ isConnected: undefined });
+      await vi.waitFor(() => expect(statuses).toEqual(["offline", "unknown"]));
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      vi.mocked(Network.getNetworkStateAsync).mockImplementation(
+        async () => platformHooks.initialNetworkState as Awaited<ReturnType<typeof Network.getNetworkStateAsync>>,
+      );
+    }
+  });
+
+  it("cuts 100+ Wi-Fi <-> cellular roaming transitions by >10x and stays completely quiet during a 10-minute idle window", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T10:00:00.000Z"));
+      let nativePathCb: ((event: { summary: string; satisfied: boolean }) => void) | undefined;
+      native.addNetworkPathListener.mockImplementation((cb: (event: { summary: string; satisfied: boolean }) => void) => {
+        nativePathCb = cb;
+        return { remove: () => void (nativePathCb = undefined) };
+      });
+      const emitNativePath = (summary: string, satisfied = true) => {
+        nativePathCb?.({ summary, satisfied });
+      };
+      const wakeupTimes: Array<{ reason: string; atMs: number }> = [];
+      const startMs = Date.now();
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Stream.runForEach(wakeups.changes, (reason) =>
+            Effect.sync(() => {
+              wakeupTimes.push({ reason, atMs: Date.now() - startMs });
+            }),
+          );
+        }).pipe(Effect.provide(layerWakeups)),
+      );
+      try {
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(wakeupTimes).toEqual([]);
+        const roamStartMs = Date.now() - startMs;
+
+        // 1. 120 fake path transitions over 24 s (60 Wi-Fi <-> Cellular flips + 60 iOS standby/lingering updates).
+        for (let i = 0; i < 60; i++) {
+          const cellular = i % 2 === 0;
+          const nextState = { isConnected: true, type: cellular ? "CELLULAR" : "WIFI" };
+          platformHooks.initialNetworkState = nextState;
+          for (const listener of platformHooks.networkListeners) listener(nextState);
+          emitNativePath(
+            cellular
+              ? "satisfied|cellular|cellular:pdp_ip0,wifi:en0"
+              : "satisfied|wifi|cellular:pdp_ip0,other:awdl0,wifi:en0",
+            true,
+          );
+          await vi.advanceTimersByTimeAsync(200);
+          // Secondary lingering-interface removal on the same active transport.
+          emitNativePath(
+            cellular ? "satisfied|cellular|cellular:pdp_ip0" : "satisfied|wifi|wifi:en0",
+            true,
+          );
+          await vi.advanceTimersByTimeAsync(200);
+        }
+        await vi.advanceTimersByTimeAsync(3_000);
+
+        const networkWakeups = wakeupTimes.filter((w) => w.reason === "network-changed");
+        // First transition recovered immediately (0 ms delay from roam start), total across 120 path events <= 4 (>10x fewer than 60+ flaps).
+        expect(networkWakeups.length).toBeGreaterThanOrEqual(1);
+        expect(networkWakeups.length).toBeLessThanOrEqual(4);
+        expect(networkWakeups[0]!.atMs - roamStartMs).toBeLessThanOrEqual(50);
+        expect(native.forgetRelayWinners.mock.calls.length).toBeLessThanOrEqual(4);
+        expect(native.evictPenTunnelSessions.mock.calls.length).toBeLessThanOrEqual(4);
+
+        // 2. 10-minute stable idle window on steady Wi-Fi with periodic standby interface & same-state noise: 0 wakeups, 0 evictions.
+        wakeupTimes.length = 0;
+        native.forgetRelayWinners.mockClear();
+        native.evictPenTunnelSessions.mockClear();
+        native.localTailnet.mockClear();
+        for (let minute = 0; minute < 10; minute++) {
+          emitNativePath("satisfied|wifi|other:awdl0,wifi:en0", true);
+          for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "WIFI" });
+          await vi.advanceTimersByTimeAsync(30_000);
+          emitNativePath("satisfied|wifi|wifi:en0", true);
+          await vi.advanceTimersByTimeAsync(30_000);
+        }
+        expect(wakeupTimes).toEqual([]);
+        expect(native.forgetRelayWinners).not.toHaveBeenCalled();
+        expect(native.evictPenTunnelSessions).not.toHaveBeenCalled();
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not evict live tunnels on additive Tailscale on healthy Wi-Fi, but evicts when Tailscale disconnects", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T11:00:00.000Z"));
+      let nativePathCb: ((event: { summary: string; satisfied: boolean }) => void) | undefined;
+      native.addNetworkPathListener.mockImplementation((cb: (event: { summary: string; satisfied: boolean }) => void) => {
+        nativePathCb = cb;
+        return { remove: () => void (nativePathCb = undefined) };
+      });
+      const emitNativePath = (summary: string, satisfied = true) => {
+        nativePathCb?.({ summary, satisfied });
+      };
+      const received: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Stream.runForEach(wakeups.changes, (reason) =>
+            Effect.sync(() => {
+              received.push(reason);
+            }),
+          );
+        }).pipe(Effect.provide(layerWakeups)),
+      );
+      try {
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        // Tailscale turns ON while Wi-Fi remains healthy -> forget winners + network-changed, ZERO tunnel eviction.
+        native.localTailnet.mockResolvedValue(true);
+        emitNativePath("satisfied|wifi,other|other:utun4,wifi:en0", true);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(native.forgetRelayWinners).toHaveBeenCalledTimes(1);
+        expect(received).toEqual(["network-changed"]);
+        expect(native.evictPenTunnelSessions).not.toHaveBeenCalled();
+
+        // Tailscale turns OFF -> tunnels routed over Tailscale may be dead, MUST evict.
+        native.localTailnet.mockResolvedValue(false);
+        emitNativePath("satisfied|wifi|wifi:en0", true);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(native.forgetRelayWinners).toHaveBeenCalledTimes(2);
+        expect(received).toEqual(["network-changed", "network-changed"]);
+        expect(native.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("suppresses network wakeups and tunnel evictions while backgrounded, reconciles once on iOS background -> inactive -> active, and keeps Control Center inactive working", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T12:00:00.000Z"));
+      const received: Array<string> = [];
+      const statuses: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const connectivity = yield* Connectivity.Connectivity;
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Effect.forkChild(
+            Stream.runForEach(connectivity.changes, (status) =>
+              Effect.sync(() => {
+                statuses.push(status);
+              }),
+            ),
+          );
+          yield* Stream.runForEach(wakeups.changes, (reason) =>
+            Effect.sync(() => {
+              received.push(reason);
+            }),
+          );
+        }).pipe(Effect.provide(Layer.mergeAll(layerConnectivity, layerWakeups))),
+      );
+      try {
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(2_000);
+        native.forgetRelayWinners.mockClear();
+        native.evictPenTunnelSessions.mockClear();
+        native.updateActiveAccountRoomsNetworkState.mockClear();
+        native.localTailnet.mockClear();
+
+        // 1. Control Center brief inactive -> toggle offline -> online -> active (<10s): account rooms MUST recover.
+        platformHooks.currentAppState = "inactive";
+        for (const listener of platformHooks.appStateListeners) listener("inactive");
+        for (const listener of platformHooks.networkListeners) listener({ isConnected: false, type: "NONE" });
+        for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "WIFI" });
+        await vi.advanceTimersByTimeAsync(1_000);
+        platformHooks.currentAppState = "active";
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.waitFor(() =>
+          expect(
+            native.updateActiveAccountRoomsNetworkState.mock.calls.map((call) => (call as ReadonlyArray<unknown>)[0]),
+          ).toEqual(["offline", "wifi"]),
+        );
+
+        // 2. Background roaming: 20 Wi-Fi <-> Cellular transitions in background produce ZERO wakeups/evictions/forgets.
+        received.length = 0;
+        native.forgetRelayWinners.mockClear();
+        native.evictPenTunnelSessions.mockClear();
+        native.localTailnet.mockClear();
+        platformHooks.currentAppState = "background";
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        await vi.advanceTimersByTimeAsync(2_000);
+        for (let i = 0; i < 20; i++) {
+          const nextState = { isConnected: true, type: i % 2 === 0 ? "CELLULAR" : "WIFI" };
+          platformHooks.initialNetworkState = nextState;
+          for (const listener of platformHooks.networkListeners) listener(nextState);
+          await vi.advanceTimersByTimeAsync(200);
+        }
+        // Final background state is CELLULAR.
+        platformHooks.initialNetworkState = { isConnected: true, type: "CELLULAR" };
+        for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "CELLULAR" });
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(received).toEqual([]);
+        expect(native.forgetRelayWinners).not.toHaveBeenCalled();
+        expect(native.evictPenTunnelSessions).not.toHaveBeenCalled();
+        expect(native.localTailnet).not.toHaveBeenCalled();
+
+        // 3. iOS foreground return: background -> inactive -> active (short <10s bg with roam while away) reconciles ONCE
+        // without a duplicate network-changed 1.5s later.
+        platformHooks.currentAppState = "inactive";
+        for (const listener of platformHooks.appStateListeners) listener("inactive");
+        await vi.advanceTimersByTimeAsync(50);
+        platformHooks.currentAppState = "active";
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(received).toEqual(["application-active-probe"]);
+        expect(native.forgetRelayWinners).toHaveBeenCalledTimes(1);
+        expect(native.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares a single native LAN candidate listener across 15 concurrent leases and removes it when all end", async () => {
+    const fibers = Array.from({ length: 15 }, (_, idx) =>
+      Effect.runFork(Stream.runDrain(penDirectCandidates(`node-${idx}`))),
+    );
+    try {
+      await vi.waitFor(() => expect(native.lanCandidateListeners.size).toBe(1));
+      expect(native.addLanCandidateListener).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const fiber of fibers) await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+    expect(native.lanCandidateListeners.size).toBe(0);
   });
 });

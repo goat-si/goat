@@ -127,3 +127,19 @@ describe("remote environment projections", () => {
     });
   });
 });
+
+it("distinguishes a blocked device from ordinary retries with the same error text", () => {
+  const h = makeHarness();
+  const runtime = h.projections.runtimeStateAtom(ENVIRONMENT_ID);
+  const retry = { phase: "reconnecting", error: "Disconnected", traceId: null } as const;
+  const show = (connection: EnvironmentPresentation["connection"]) => {
+    h.registry.set(h.presentationAtom(ENVIRONMENT_ID), { ...presentation(ENVIRONMENT_ID), connection });
+    return h.registry.get(runtime);
+  };
+  expect(show(retry)?.connectionState).toBe("reconnecting");
+  for (const reason of ["authentication", "permission"] as const) {
+    const blocked = show({ ...retry, failure: { kind: "blocked", reason, detail: "Access denied" } });
+    expect(blocked?.connectionRefused).toBe(true);
+    expect(show(retry)?.connectionRefused).not.toBe(true);
+  }
+});

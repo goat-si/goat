@@ -1,3 +1,6 @@
+import { installDisplayCache } from "../../installDisplayCache";
+import { resetHotShellStoreForTests } from "../../persistence/hot-shell-store";
+import { displayStore, onDraftBoundary } from "../../persistence/pairedDisplayCache";
 import { RegistryContext } from "@effect/atom-react";
 import {
   BearerConnectionCredential,
@@ -458,6 +461,7 @@ function phone() {
     }
     return {
       registry,
+      persistence,
       pair,
       save,
       saveAsk,
@@ -602,6 +606,71 @@ it("keeps independently authorized pairings and refuses a different or missing c
   );
 });
 
+it("finishes only the original draft proof after a Pen refusal without admitting display reads", async () => {
+  using device = phone();
+  await using app = device.open();
+  const { registry, persistence } = app;
+  const machine = {
+    nodeId: "a".repeat(26), noisePub: "fixture-public", phoneKeyRef: "goat.pen.key.fixture",
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  const target = penMachineTarget(machine, env, machine.label);
+  await penMachineRecords(secureStore).set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  registry.set(environmentCatalog.catalogValueAtom as never, {
+    isReady: true, entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]),
+  } as never);
+  const prepared = environmentSession.preparedConnectionValueAtom(env);
+  const connect = () => registry.set(prepared as never, Option.some({ target, httpAuthorization: null }) as never);
+  connect();
+  resetHotShellStoreForTests();
+  const stop = installDisplayCache(registry, persistence, connectionRefusedAtom);
+  const gate = Promise.withResolvers<string | null>();
+  const read = vi.spyOn(nativeSecretStore, "getItemAsync");
+  try {
+    const store = displayStore!;
+    const original = await store.scopes(env, true);
+    expect(original).toHaveLength(1);
+    read.mockClear().mockReturnValueOnce(gate.promise);
+    const pending = store.initialDraftIdentity!(env);
+    expect(read).toHaveBeenCalledExactlyOnceWith(machine.phoneKeyRef);
+    const display = store.scopes(env, true);
+    refuseConnection(registry, env, "temporary");
+    registry.set(prepared as never, Option.none() as never);
+    gate.resolve("fixture-private");
+    expect(await pending).toBe(original[0]);
+    expect(await display).toEqual([]);
+    expect(await store.scopes(env, true)).toEqual([]);
+    expect(await store.initialDraftIdentity!(env)).toBeNull();
+    registry.set(connectionRefusedAtom(env), false);
+    expect(await store.initialDraftIdentity!(env)).toBeNull();
+    connect();
+    expect(await store.scopes(env, true)).toEqual(original);
+    const rotation = Promise.withResolvers<string | null>();
+    read.mockReturnValueOnce(rotation.promise);
+    const beforeRotation = store.initialDraftIdentity!(env);
+    refuseConnection(registry, env, "temporary");
+    await nativeSecretStore.setItemAsync(machine.phoneKeyRef, "replacement");
+    registry.set(connectionRefusedAtom(env), false);
+    rotation.resolve("fixture-private");
+    const replacement = await store.scopes(env, true);
+    expect(replacement).toHaveLength(1);
+    expect(await beforeRotation).not.toBe(replacement[0]);
+    expect(replacement).not.toEqual(original);
+    const switchAccount = Promise.withResolvers<string | null>();
+    read.mockReturnValueOnce(switchAccount.promise);
+    const beforeSwitch = store.initialDraftIdentity!(env);
+    await persistence.observeAccount("next-account");
+    switchAccount.resolve("replacement");
+    expect(await beforeSwitch).toBeNull();
+  } finally {
+    gate.resolve(null);
+    read.mockRestore();
+    stop();
+    resetHotShellStoreForTests();
+  }
+});
+
 it("persists a Pen roster without HTTP auth and fences key rotation, refusal and removal", async () => {
   using device = phone();
   const records = penMachineRecords(secureStore);
@@ -706,7 +775,10 @@ it("keeps a verified account Pen alternative across a direct-address refresh and
   }
 });
 
-it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion", "refusal", "removed"])("clears account-approved Pen rows before catalog removal on %s", async (change) => {
+it.each(
+  ["sign-out", "revoked", "switched", "alternate", "rotation", "deletion", "refusal", "removed"]
+    .flatMap(change => [false, true].map(alreadyRefused => ({ change, alreadyRefused }))),
+)("clears account-approved Pen rows on $change (already refused $alreadyRefused)", async ({ change, alreadyRefused }) => {
   using device = phone();
   const session = createMobileCloudSessionController();
   const nodeId = "a".repeat(26);
@@ -736,6 +808,13 @@ it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion",
   expect(keptRows(device)).toHaveLength(1);
   app.registry.set(keptAtom("bots", env), { bots: [bot] });
   expect(app.registry.get(connectionRefusedAtom(env))).toBe(false);
+  // The refusal flag can already be true when the key or account is removed.
+  // A second true write will not notify its subscribers.
+  if (alreadyRefused) refuseConnection(app.registry, env, "temporary");
+  const retired: string[] = [];
+  const stopDraft = onDraftBoundary((id, temporary) => {
+    if (!temporary && id === env) retired.push(id);
+  });
   if (change === "rotation") await nativeSecretStore.setItemAsync(machine.phoneKeyRef, "replacement");
   else if (change === "deletion") await nativeSecretStore.deleteItemAsync(machine.phoneKeyRef);
   else if (change === "refusal")
@@ -744,6 +823,8 @@ it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion",
   else if (change === "sign-out") await session.signOut();
   else if (change === "revoked" || change === "alternate") await session.markMachineRevoked(nodeId, now);
   else await session.applySignedInPayload({ ...account, accountId: "second" });
+  stopDraft();
+  expect(retired).toContain(env);
   expect(app.registry.get(connectionRefusedAtom(env))).toBe(true);
   expect(app.registry.get(keptAtom("bots", env))).toBeNull();
   await vi.waitFor(() => expect(keptRows(device)).toHaveLength(0));

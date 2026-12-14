@@ -94,7 +94,7 @@ func newFakeTunnelHost(t *testing.T, handler http.HandlerFunc) *fakeTunnelHost {
 	return h
 }
 
-func (h *fakeTunnelHost) dial(_ *mobile.Identity, _ *mobile.Node, _ string, _ int) (penStream, error) {
+func (h *fakeTunnelHost) dial(_ *mobile.DialAttempt, _ *mobile.Identity, _ *mobile.Node, _ string, _ int) (penStream, error) {
 	h.dials.Add(1)
 	if h.dialDelay > 0 {
 		time.Sleep(h.dialDelay)
@@ -637,7 +637,7 @@ func TestTunnelPoolUploadTheHostStartedIsNotRepeated(t *testing.T) {
 // rawTunnelHost answers each fake session with a script: for request i on a session it writes responses[i] and then,
 // when extra[i] is set, writes those bytes after a pause (a host that sent more than the response it promised).
 func rawTunnelDial(t *testing.T, dials *atomic.Int32, script func(session int, path string) (resp, extra string)) tunnelDialFunc {
-	return func(_ *mobile.Identity, _ *mobile.Node, _ string, _ int) (penStream, error) {
+	return func(_ *mobile.DialAttempt, _ *mobile.Identity, _ *mobile.Node, _ string, _ int) (penStream, error) {
 		n := int(dials.Add(1))
 		phone, host := net.Pipe()
 		go func() {

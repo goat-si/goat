@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
+  refused: false,
   draft: {
     text: "Keep my draft",
     attachments: [] as DraftComposerImageAttachment[],
@@ -104,6 +105,7 @@ vi.mock("./use-thread-selection", () => ({
     selectedThreadCreation: null,
     selectedEnvironmentRuntime: {
       connectionState: state.connectionState,
+      connectionRefused: state.refused,
       serverConfig: state.serverConfig,
     },
   }),
@@ -194,6 +196,7 @@ import { applyThreadEvent, emptyThreadState, projectGoat2Thread } from "../../..
 beforeEach(() => {
   state.grantedEnvironments = new Set(["primary"]);
   state.connectionState = "connected";
+  state.refused = false;
   state.draft = { text: "Keep my draft", attachments: [], modelSelection: undefined };
   state.compactModel = null;
   state.compactDueAt = "";
@@ -338,4 +341,13 @@ describe("a redirect that changes the access mode", () => {
     expect(state.enqueue).not.toHaveBeenCalled();
     expect(state.clearDraft).toHaveBeenCalledOnce();
   });
+});
+
+it("keeps a draft out of the offline queue when the machine refused this phone", async () => {
+  state.connectionState = "reconnecting";
+  state.refused = true;
+  state.grantedEnvironments.delete("secondary");
+  await useThreadComposerState().onSendMessage();
+  expect(state.enqueue).not.toHaveBeenCalled();
+  expect(state.clearDraft).not.toHaveBeenCalled();
 });

@@ -242,7 +242,9 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     redirectedCreationRef.current = transitionKey;
     syncResolvedThreadParams(selectedThreadRef.environmentId, resolvedCreationThreadId);
   }, [props.inspectorPresentation, resolvedCreationThreadId, routeName, selectedThreadRef]);
-  const routeConnectionState = routeEnvironmentRuntime?.connectionState ?? "available";
+  const routeConnectionState = routeEnvironmentRuntime?.connectionRefused
+    ? "error"
+    : (routeEnvironmentRuntime?.connectionState ?? "available");
   const routeThreadKey = routeThreadIdentity(environmentId, threadIdRaw);
   const selectedThreadKey =
     selectedThread === null
@@ -333,7 +335,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     }),
   });
 
-  if (stillHydrating) {
+  if (stillHydrating && !routeEnvironmentRuntime?.connectionRefused) {
     return withInspectorHeader(
       <ThreadHydratingShell
         title={cachedHotThreadTitle}
@@ -345,6 +347,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 
   if (
     routeName === "Thread" &&
+    !routeEnvironmentRuntime?.connectionRefused &&
     !props.inspectorPresentation &&
     threadRouteOpensDraft({
       connectionState: routeConnectionState,
@@ -357,6 +360,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 
   return withInspectorHeader(
     <ThreadUnavailableScreen
+      reason={routeEnvironmentRuntime?.connectionRefused ? routeEnvironmentRuntime.connectionError : null}
       actionLabel={
         routeEnvironmentRuntime === null ? "Manage environments" : "Reconnect environment"
       }
@@ -588,8 +592,11 @@ function ThreadRouteContent(
     if (previewTarget) revealPreview();
   }, [previewTarget]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
-  const routeConnectionState = routeEnvironmentRuntime?.connectionState ?? "available";
-  const routeConnectionError = routeEnvironmentRuntime?.connectionError ?? null;
+  const routeConnectionState = routeEnvironmentRuntime?.connectionRefused
+    ? "error"
+    : (routeEnvironmentRuntime?.connectionState ?? "available");
+  const routeConnectionError = routeEnvironmentRuntime?.connectionError ??
+    (routeEnvironmentRuntime?.connectionRefused ? gt("Access denied") : null);
   const selectedThreadWithDraftSettings = selectedThread
     ? (composer.modelSelection === null ||
         composer.modelSelection === selectedThread.modelSelection) &&
@@ -1247,6 +1254,7 @@ function ThreadRouteContent(
         contentPresentation={contentPresentation}
         screenTone={connectionTone(routeConnectionState)}
         connectionError={routeConnectionError}
+        connectionRefused={routeEnvironmentRuntime?.connectionRefused === true}
         environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
         feedbackSubmissions={composer.feedbackSubmissions}
         onDismissFeedback={composer.dismissFeedback}

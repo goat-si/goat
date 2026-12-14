@@ -122,7 +122,7 @@ vi.mock("@legendapp/list/keyboard", () => ({
 }));
 
 vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
-vi.mock("../../lib/clock", () => ({ useDeadlinePassed: () => false }));
+
 vi.mock("../../lib/commandMetadata", () => ({
   makeTurnCommandMetadata: () => ({
     commandId: "cmd-1",
@@ -316,7 +316,7 @@ vi.mock("./redirectDecline", () => ({ redirectDecline: () => null }));
 vi.mock("./ThreadFeed", () => ({
   ThreadFeed: (props: { contentTopInset?: number }) => {
     mocks.feedTop = props.contentTopInset;
-    return null;
+    return createElement("div", { "data-testid": "mounted-feed" });
   },
 }));
 vi.mock("../browser/ThreadBrowserFloat", () => ({ ThreadBrowserFloat: () => null }));
@@ -815,6 +815,51 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
     expect(mocks.hasBlockingTopDrawer).toBe(true);
 
     await act(async () => root.unmount());
+  });
+
+  it("keeps the measured composer inset stable for a warm retry and reports a prolonged outage", async () => {
+    vi.useFakeTimers();
+    mocks.offlineSnapshotAge = "last state just now";
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const draw = (phase: ThreadDetailScreenProps["connectionStateLabel"]) =>
+      act(async () => root.render(createElement(ThreadDetailScreen, makeProps("run-1", {
+        connectionStateLabel: phase,
+        canOperateThread: phase === "connected",
+        threadCatchingUp: phase !== "connected",
+      }))));
+    const notice = () => container.querySelector('[data-testid="composer-status-inset"]');
+    try {
+      await draw("connected");
+      const feed = container.querySelector<HTMLElement>('[data-testid="mounted-feed"]')!;
+      const composer = container.querySelector('[data-testid="composer-stop"]');
+      expect(composer).not.toBeNull();
+      feed.scrollTop = 137;
+      await draw("reconnecting");
+      expect(notice()).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      await draw("connecting");
+      expect(notice()).toBeNull();
+      await draw("connected");
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(notice()).toBeNull();
+      expect(container.querySelector('[data-testid="mounted-feed"]')).toBe(feed);
+      expect(feed.scrollTop).toBe(137);
+      expect(container.querySelector('[data-testid="composer-stop"]')).toBe(composer);
+      await draw("reconnecting");
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      await draw("connecting");
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(notice()?.textContent).toContain("Reconnecting");
+      await draw("connected");
+      expect(notice()).toBeNull();
+      await draw("reconnecting");
+      await draw("offline");
+      expect(notice()?.textContent).toContain("is offline");
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
   });
 
   it("shows the offline notice as a status row inside the composer's inset and width", async () => {

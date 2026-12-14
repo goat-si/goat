@@ -48,12 +48,18 @@ import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
 import {
+  PEN_TUNNEL_EVICTION_WAIT_MS,
   evictNativePenTunnelSessions,
   penTunnelEvictionSettled,
   resetPenHttpAfterResume,
 } from "./penHttpTunnel";
 import { offlineRevocation as appOfflineRevocation, type OfflineRevocation } from "./offlineRevocation";
-import { startMobileDirectReRace, type MobileDirectReRace } from "./directReRace";
+import {
+  FORGET_RELAY_WINNERS_WAIT_MS,
+  startMobileDirectReRace,
+  type MobileDirectReRace,
+  type MobileDirectReRaceNetworkState,
+} from "./directReRace";
 import { attachMobileProactiveSocket } from "../features/goat-bot/proactiveClient";
 
 export interface MobilePenSocketTarget {
@@ -152,29 +158,67 @@ export function subscribePenBackgroundQuiesce(listener: () => void): () => void 
 }
 
 /**
+ * Ref-counted shared native LAN candidate listener: at most one native listener regardless of how many
+ * machine leases watch for direct candidates, removed once the last lease ends.
+ */
+const lanCandidateSubscribers = new Map<string, Set<() => void>>();
+let lanCandidateSubscriberCount = 0;
+let lanCandidateGeneration = 0;
+let lanCandidateNativeSubscription: { remove(): void } | null = null;
+
+function subscribeLanCandidate(nodeId: string, listener: () => void): () => void {
+  let active = true;
+  let listeners = lanCandidateSubscribers.get(nodeId);
+  if (listeners === undefined) {
+    listeners = new Set();
+    lanCandidateSubscribers.set(nodeId, listeners);
+  }
+  listeners.add(listener);
+  lanCandidateSubscriberCount += 1;
+  if (lanCandidateSubscriberCount === 1) {
+    const generation = ++lanCandidateGeneration;
+    void loadPenNative()
+      .then((Pen) => {
+        if (
+          lanCandidateSubscriberCount === 0 ||
+          generation !== lanCandidateGeneration ||
+          typeof Pen.addLanCandidateListener !== "function"
+        ) {
+          return;
+        }
+        lanCandidateNativeSubscription = Pen.addLanCandidateListener((event) => {
+          const targets = lanCandidateSubscribers.get(event.nodeId);
+          if (targets === undefined) return;
+          for (const notify of [...targets]) notify();
+        });
+      })
+      .catch(() => undefined);
+  }
+  return () => {
+    if (!active) return;
+    active = false;
+    const targets = lanCandidateSubscribers.get(nodeId);
+    if (targets !== undefined) {
+      targets.delete(listener);
+      if (targets.size === 0) lanCandidateSubscribers.delete(nodeId);
+    }
+    lanCandidateSubscriberCount = Math.max(0, lanCandidateSubscriberCount - 1);
+    if (lanCandidateSubscriberCount === 0) {
+      lanCandidateGeneration += 1;
+      lanCandidateNativeSubscription?.remove();
+      lanCandidateNativeSubscription = null;
+    }
+  };
+}
+
+/**
  * Emits each time LAN discovery resolves a new direct address for the node (debounced natively); a lease on a
  * relay then runs its upgrade probe soon. Silent on a native build without the event.
  */
 export function penDirectCandidates(nodeId: string): Stream.Stream<void> {
   return Stream.callback<void>((queue) =>
     Effect.acquireRelease(
-      Effect.sync(() => {
-        let active = true;
-        let subscription: { remove(): void } | null = null;
-        void loadPenNative()
-          .then((Pen) => {
-            if (!active || typeof Pen.addLanCandidateListener !== "function") return;
-            subscription = Pen.addLanCandidateListener((event) => {
-              if (event.nodeId === nodeId) Queue.offerUnsafe(queue, undefined);
-            });
-          })
-          .catch(() => undefined);
-        return () => {
-          active = false;
-          subscription?.remove();
-          subscription = null;
-        };
-      }),
+      Effect.sync(() => subscribeLanCandidate(nodeId, () => Queue.offerUnsafe(queue, undefined))),
       (stop) => Effect.sync(stop),
     ).pipe(Effect.asVoid),
   );
@@ -233,6 +277,70 @@ function listenOn(set: Set<() => void>, listener: () => void): { remove(): void 
   return { remove: () => void set.delete(listener) };
 }
 
+const appStateSubscribers = new Set<(state: string) => void>();
+let appStateNativeSubscription: { remove(): void } | null = null;
+
+const networkStateSubscribers = new Set<(state: Network.NetworkState) => void>();
+let networkStateNativeSubscription: { remove(): void } | null = null;
+
+/** Shared coordination state between networkPathChanges and wakeupChanges; reset when hubs drop to 0. */
+let pendingBackgroundTransportChange = false;
+let activeDirectReRace: MobileDirectReRace | null = null;
+let latestObservedNetworkState: MobileDirectReRaceNetworkState | null = null;
+
+function resetSharedPlatformStateIfIdle(): void {
+  if (appStateSubscribers.size > 0 || networkStateSubscribers.size > 0) return;
+  lastResumeNotifyAtMs = null;
+  lastSleepWakeNotifyAtMs = null;
+  pendingBackgroundTransportChange = false;
+  latestObservedNetworkState = null;
+  resetAccountRoomSyncState();
+}
+
+function subscribeAppState(listener: (state: string) => void): { remove(): void } {
+  let active = true;
+  if (appStateSubscribers.size === 0) {
+    appStateNativeSubscription = AppState.addEventListener("change", (state) => {
+      for (const subscriber of [...appStateSubscribers]) subscriber(state);
+    });
+  }
+  appStateSubscribers.add(listener);
+  return {
+    remove: () => {
+      if (!active) return;
+      active = false;
+      appStateSubscribers.delete(listener);
+      if (appStateSubscribers.size === 0) {
+        appStateNativeSubscription?.remove();
+        appStateNativeSubscription = null;
+        resetSharedPlatformStateIfIdle();
+      }
+    },
+  };
+}
+
+function subscribeNetworkState(listener: (state: Network.NetworkState) => void): { remove(): void } {
+  let active = true;
+  if (networkStateSubscribers.size === 0) {
+    networkStateNativeSubscription = Network.addNetworkStateListener((state) => {
+      for (const subscriber of [...networkStateSubscribers]) subscriber(state);
+    });
+  }
+  networkStateSubscribers.add(listener);
+  return {
+    remove: () => {
+      if (!active) return;
+      active = false;
+      networkStateSubscribers.delete(listener);
+      if (networkStateSubscribers.size === 0) {
+        networkStateNativeSubscription?.remove();
+        networkStateNativeSubscription = null;
+        resetSharedPlatformStateIfIdle();
+      }
+    },
+  };
+}
+
 /**
  * One native subscription for every subscriber. Each saved machine's supervisor and the registry subscribe the
  * connectivity and wakeup streams; a cold stream ran its app-state, expo-network and native path listeners, and the
@@ -245,20 +353,54 @@ const connectivityChanges = Stream.callback<"unknown" | "offline" | "online">((q
     Effect.acquireRelease(
       Effect.sync(() => {
         let active = true;
-        const networkSubscription = Network.addNetworkStateListener((state) => {
-          Queue.offerUnsafe(queue, networkStatus(state));
+        let eventSeq = 0;
+        let lastEmitted: "unknown" | "offline" | "online" | undefined;
+        let sawBackground = AppState.currentState === "background";
+        let inactiveAtMs: number | null = AppState.currentState === "inactive" ? Date.now() : null;
+        const emit = (status: "unknown" | "offline" | "online") => {
+          if (status === lastEmitted) return;
+          lastEmitted = status;
+          Queue.offerUnsafe(queue, status);
+        };
+        const networkSubscription = subscribeNetworkState((state) => {
+          eventSeq += 1;
+          emit(networkStatus(state));
         });
         const refresh = () => {
+          const readSeq = ++eventSeq;
           void Network.getNetworkStateAsync()
             .then((current) => {
-              if (active) {
-                Queue.offerUnsafe(queue, networkStatus(current));
+              // Discard stale async reads if a newer live network event or newer refresh already landed.
+              if (active && readSeq === eventSeq) {
+                emit(networkStatus(current));
               }
             })
             .catch(() => undefined);
         };
-        const appStateSubscription = AppState.addEventListener("change", (state) => {
-          if (state === "active") refresh();
+        const appStateSubscription = subscribeAppState((state) => {
+          if (state === "background") {
+            sawBackground = true;
+            inactiveAtMs = null;
+            return;
+          }
+          if (state === "inactive") {
+            if (!sawBackground && inactiveAtMs === null) {
+              inactiveAtMs = Date.now();
+            }
+            return;
+          }
+          if (state === "active") {
+            const briefInactive =
+              !sawBackground &&
+              inactiveAtMs !== null &&
+              !detectForegroundClockJump(inactiveAtMs, Date.now());
+            sawBackground = false;
+            inactiveAtMs = null;
+            // Always refresh on background->inactive->active, long inactive, or when not confirmed online.
+            if (!briefInactive || lastEmitted !== "online") {
+              refresh();
+            }
+          }
         });
         // A missed "online" event while the phone slept in the foreground would otherwise leave the supervisor parked
         // offline: that wake sends no app-state event.
@@ -296,17 +438,64 @@ export const layerConnectivity = Layer.effect(
   ),
 );
 
-let accountRoomStateSyncQueue: Promise<void> = Promise.resolve();
+let accountRoomSyncInFlight = false;
+let lastDeliveredAccountRoomState: MobileAccountRoomNetworkState | null = null;
+let pendingAccountRoomOffline = false;
+let pendingAccountRoomNext: MobileAccountRoomNetworkState | null = null;
 
+function resetAccountRoomSyncState(): void {
+  lastDeliveredAccountRoomState = null;
+  pendingAccountRoomOffline = false;
+  pendingAccountRoomNext = null;
+}
+
+async function runAccountRoomSync(initialState: MobileAccountRoomNetworkState): Promise<void> {
+  let current: MobileAccountRoomNetworkState | null = initialState;
+  try {
+    while (current !== null) {
+      if (current !== lastDeliveredAccountRoomState) {
+        lastDeliveredAccountRoomState = current;
+        try {
+          const Pen = await loadPenNative();
+          if (typeof Pen.updateActiveAccountRoomsNetworkState === "function") {
+            await Pen.updateActiveAccountRoomsNetworkState(current);
+          }
+        } catch {
+          // Best-effort native room sync.
+        }
+      }
+      if (pendingAccountRoomOffline) {
+        pendingAccountRoomOffline = false;
+        current = "offline";
+      } else if (pendingAccountRoomNext !== null) {
+        current = pendingAccountRoomNext;
+        pendingAccountRoomNext = null;
+      } else {
+        current = null;
+      }
+    }
+  } finally {
+    accountRoomSyncInFlight = false;
+  }
+}
+
+/**
+ * Coalesces rapid account-room network state bursts to at most 1 in-flight + 1 pending slot while
+ * preserving `"offline"` transitions and skipping consecutive identical states.
+ */
 function syncActiveAccountRoomsNetworkState(state: MobileAccountRoomNetworkState): void {
-  accountRoomStateSyncQueue = accountRoomStateSyncQueue
-    .then(() => loadPenNative())
-    .then((Pen) =>
-      typeof Pen.updateActiveAccountRoomsNetworkState === "function"
-        ? Pen.updateActiveAccountRoomsNetworkState(state)
-        : undefined,
-    )
-    .catch(() => undefined);
+  if (!accountRoomSyncInFlight) {
+    if (state === lastDeliveredAccountRoomState) return;
+    accountRoomSyncInFlight = true;
+    void runAccountRoomSync(state);
+    return;
+  }
+  if (state === "offline") {
+    pendingAccountRoomOffline = true;
+    pendingAccountRoomNext = null;
+    return;
+  }
+  pendingAccountRoomNext = state;
 }
 
 /** A native call that answers fallback instead of throwing (a native build or test double without the function). */
@@ -318,10 +507,34 @@ function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
+async function forgetAllRelayWinners(Pen: Awaited<ReturnType<typeof loadPenNative>>): Promise<void> {
+  await nativeCall(() => Pen.forgetRelayWinners(), undefined);
+  if (penTransportLaunch().effectiveBackend === "rust") {
+    await nativeCall(
+      async () => {
+        await (await resolveRustPenAdapter())?.forgetRelayWinners();
+      },
+      undefined,
+    );
+  }
+}
+
+function forgetAllRelayWinnersBounded(maxWaitMs: number = FORGET_RELAY_WINNERS_WAIT_MS): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, maxWaitMs);
+  });
+  const work = loadPenNative()
+    .then((Pen) => forgetAllRelayWinners(Pen))
+    .catch(() => undefined);
+  return Promise.race([work, bound]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Wake connections on network path changes, including offline -> same-type reconnects (e.g. WIFI -> offline -> WIFI).
  * Every change goes out through the direct re-race, so each one forgets the relay winners before it sends one
- * "network-changed": a type change runs it at once (urgent), a VPN or Tailscale change after its debounce.
+ * "network-changed": a clean type change runs it at once (urgent), rapid flaps fold into debounce + budget,
+ * and background changes defer until foreground resume.
  */
 const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   Effect.acquireRelease(
@@ -329,34 +542,52 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       let active = true;
       const tracker = createNetworkPathChangeTracker<Network.NetworkStateType>();
       let reRace: MobileDirectReRace | null = null;
-      const networkChanged = () => {
+      const networkChanged = (info: { readonly transportChanged: boolean } = { transportChanged: true }) => {
         resetPenSocketBackoffOnNetworkChange();
-        // Tunnel streams opened on the old path are dead on the new one.
-        resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
         if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
           mobileSocketGovernor.onNetworkPathChanged();
         }
-        // After the eviction above: a redial started first could open its stream over a relay tunnel of the old path.
-        void penTunnelEvictionSettled().then(() => {
-          if (active) Queue.offerUnsafe(queue, "network-changed");
-        });
+        if (info.transportChanged) {
+          // Tunnel streams opened on the old path are dead on the new one.
+          resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
+          // After the eviction above: a redial started first could open its stream over a relay tunnel of the old path.
+          void penTunnelEvictionSettled().then(() => {
+            if (active) Queue.offerUnsafe(queue, "network-changed");
+          });
+        } else if (active) {
+          // Additive Tailscale on the same healthy online physical transport: wake for direct upgrade without
+          // cancelling active HTTP/media transfers or evicting healthy relay tunnels.
+          Queue.offerUnsafe(queue, "network-changed");
+        }
       };
       const record = (state: Network.NetworkState) => {
+        const normalized: MobileDirectReRaceNetworkState = {
+          type: String(state.type),
+          isConnected: state.isConnected,
+        };
+        latestObservedNetworkState = normalized;
         const roomState = mapNetworkStateToAccountRoomState(state);
         // In the background the rooms stay paused ("background"): a wifi or cellular state would wake the room socket
-        // and its ping ticker until the next background event. Offline still goes through; the return to the
-        // foreground sends "foreground".
-        if (roomState !== null && (roomState === "offline" || AppState.currentState === "active")) {
+        // and its ping ticker until the next background event. Offline and foreground/inactive (Control Center) go through.
+        if (roomState !== null && (roomState === "offline" || AppState.currentState !== "background")) {
           syncActiveAccountRoomsNetworkState(roomState);
         }
-        if (tracker.record(state)) {
-          // Before the native module loaded (or without it) nothing holds relay winners yet: wake at once.
-          if (reRace === null) networkChanged();
-          else reRace.urgent();
+        const changed = tracker.record(state);
+        if (AppState.currentState === "background") {
+          if (changed) pendingBackgroundTransportChange = true;
+          reRace?.onNetworkState(normalized);
+          return;
         }
+        if (changed) {
+          // Before the native module loaded (or without it) nothing holds relay winners yet: wake at once.
+          if (reRace === null) networkChanged({ transportChanged: true });
+          else reRace.urgent(normalized);
+          return;
+        }
+        reRace?.onNetworkState(normalized);
       };
       // Part 8 TS-4: VPN and Tailscale changes (which leave expo-network's type as it was) re-race direct against relay,
-      // debounced, one at a time and within a budget (directReRace.ts); a type change runs it at once above.
+      // debounced, one at a time and within a budget (directReRace.ts); a clean type change runs it at once above.
       void loadPenNative()
         .then((Pen) => {
           if (!active) return;
@@ -365,27 +596,21 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
               addNetworkPathListener: (listener) => Pen.addNetworkPathListener(listener),
               networkPathSummary: () => nativeCall(() => Pen.networkPathSummary(), null),
               localTailnet: () => nativeCall(() => Pen.localTailnet(), null),
-              forgetRelayWinners: async () => {
-                await nativeCall(() => Pen.forgetRelayWinners(), undefined);
-                if (penTransportLaunch().effectiveBackend === "rust") {
-                  await nativeCall(
-                    async () => {
-                      await (await resolveRustPenAdapter())?.forgetRelayWinners();
-                    },
-                    undefined,
-                  );
-                }
-              },
+              forgetRelayWinners: () => forgetAllRelayWinners(Pen),
             },
             network: {
               current: () => Network.getNetworkStateAsync().then((state) => ({ type: String(state.type), isConnected: state.isConnected })),
-              listen: (listener) => Network.addNetworkStateListener((state) => listener({ type: String(state.type), isConnected: state.isConnected })),
+              // Network events are fed through the single shared listener above (`record`) to avoid 2x IPC.
+              listen: () => ({ remove() {} }),
             },
             onForeground: (listener) => listenOn(resumeListeners, listener),
-            onRun: networkChanged,
+            onRun: (info) => networkChanged(info ?? { transportChanged: true }),
+            isBackground: () => AppState.currentState === "background",
+            initialNetwork: latestObservedNetworkState,
             timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
             now: Date.now,
           });
+          activeDirectReRace = reRace;
         })
         .catch(() => undefined);
       // Seed the current type: the listener reports only changes and would miss the first move.
@@ -396,11 +621,14 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
           }
         })
         .catch(() => undefined);
-      const subscription = Network.addNetworkStateListener(record);
+      const subscription = subscribeNetworkState(record);
       return {
         remove: () => {
           active = false;
           subscription.remove();
+          if (activeDirectReRace === reRace) {
+            activeDirectReRace = null;
+          }
           reRace?.dispose();
           reRace = null;
         },
@@ -433,6 +661,14 @@ const wakeupChanges = Stream.mergeAll(
                 if (open) Queue.offerUnsafe(queue, wakeup);
               });
             };
+            const offerAfterBackgroundRoam = (wakeup: "application-active-probe" | "application-active-long") => {
+              void Promise.all([
+                forgetAllRelayWinnersBounded(PEN_TUNNEL_EVICTION_WAIT_MS),
+                penTunnelEvictionSettled(),
+              ]).then(() => {
+                if (open) Queue.offerUnsafe(queue, wakeup);
+              });
+            };
 
             const stopWakeWatch = () => {
               if (wakeWatchTimer !== null) {
@@ -462,10 +698,12 @@ const wakeupChanges = Stream.mergeAll(
               startWakeWatch();
             }
 
-            const subscription = AppState.addEventListener("change", (state) => {
+            const subscription = subscribeAppState((state) => {
               setMobileFleetHidden(state !== "active");
               if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
-                mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
+                mobileSocketGovernor.onAppStateChange(
+                  state === "active" ? "active" : state === "inactive" ? "inactive" : "background",
+                );
               }
               if (state !== "active") {
                 notifyPenTransportAppBackgrounded();
@@ -480,7 +718,7 @@ const wakeupChanges = Stream.mergeAll(
                 return;
               }
               if (state === "inactive") {
-                if (inactiveAtMs === null) {
+                if (backgroundedAtMs === null && inactiveAtMs === null) {
                   inactiveAtMs = Date.now();
                 }
                 return;
@@ -488,30 +726,56 @@ const wakeupChanges = Stream.mergeAll(
               if (state === "active") {
                 notifyPenTransportAppForegrounded();
                 const nowMs = Date.now();
-                notifyResumeListeners(nowMs);
-                syncActiveAccountRoomsNetworkState("foreground");
                 const handoff = foregroundHandoff || isForegroundHandoffActive();
                 const wakeup = mobileApplicationActiveWakeup(backgroundedAtMs, nowMs, handoff);
-                if (wakeup === "application-active-long" && backgroundedAtMs !== null) {
-                  // Streams open across a long suspension are usually dead; retry them now.
-                  resetPenHttpAfterResume({ startedBeforeMs: backgroundedAtMs });
-                  offerAfterEviction(wakeup);
-                } else if (wakeup === "application-active-probe") {
-                  if (!handoff) {
-                    // Retire idle pooled tunnels cleanly after short sleep without cancelling active transfers.
-                    void evictNativePenTunnelSessions();
-                  }
-                  offerAfterEviction(wakeup);
-                } else if (
+                const longInactive =
                   backgroundedAtMs === null &&
                   inactiveAtMs !== null &&
                   !handoff &&
-                  detectForegroundClockJump(inactiveAtMs, nowMs)
-                ) {
-                  // Screen-lock / Doze suspension that returned inactive -> active without emitting background.
+                  detectForegroundClockJump(inactiveAtMs, nowMs);
+                const briefInactive = backgroundedAtMs === null && inactiveAtMs !== null && !longInactive;
+                if (briefInactive) {
+                  // Brief active -> inactive -> active (Control Center, Face ID, app switcher peek):
+                  // skip resume listeners, account-room foreground churn, and tunnel eviction.
+                  inactiveAtMs = null;
+                  foregroundHandoff = false;
+                  startWakeWatch();
+                  return;
+                }
+                syncActiveAccountRoomsNetworkState("foreground");
+                const hadBgTransportChange = pendingBackgroundTransportChange;
+                pendingBackgroundTransportChange = false;
+                if (hadBgTransportChange) {
+                  // Network interface changed while backgrounded: reset backoff, cancel stale HTTP GETs,
+                  // forget relay winners, and sync directReRace baseline so one resume wakeup handles it
+                  // without a duplicate network-changed 1.5 s later.
                   resetPenSocketBackoffOnNetworkChange();
-                  resetPenHttpAfterResume({ startedBeforeMs: inactiveAtMs });
-                  offerAfterEviction("application-active-long");
+                  if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
+                    mobileSocketGovernor.onNetworkPathChanged();
+                  }
+                  resetPenHttpAfterResume({ startedBeforeMs: nowMs });
+                  activeDirectReRace?.syncBaseline(latestObservedNetworkState ?? undefined);
+                  const resumeWakeup =
+                    wakeup ?? (longInactive ? "application-active-long" : "application-active-probe");
+                  offerAfterBackgroundRoam(resumeWakeup);
+                } else {
+                  notifyResumeListeners(nowMs);
+                  if (wakeup === "application-active-long" && backgroundedAtMs !== null) {
+                    // Streams open across a long suspension are usually dead; retry them now.
+                    resetPenHttpAfterResume({ startedBeforeMs: backgroundedAtMs });
+                    offerAfterEviction(wakeup);
+                  } else if (wakeup === "application-active-probe") {
+                    if (!handoff) {
+                      // Retire idle pooled tunnels cleanly after short sleep without cancelling active transfers.
+                      void evictNativePenTunnelSessions();
+                    }
+                    offerAfterEviction(wakeup);
+                  } else if (longInactive && inactiveAtMs !== null) {
+                    // Screen-lock / Doze suspension that returned inactive -> active without emitting background.
+                    resetPenSocketBackoffOnNetworkChange();
+                    resetPenHttpAfterResume({ startedBeforeMs: inactiveAtMs });
+                    offerAfterEviction("application-active-long");
+                  }
                 }
                 backgroundedAtMs = null;
                 inactiveAtMs = null;

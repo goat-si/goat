@@ -78,6 +78,14 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   readonly configEvents?: Stream.Stream<ServerConfigStreamEvent>;
   readonly inboundFrames?: Effect.Effect<number>;
   readonly awaitingReply?: Effect.Effect<boolean>;
+  /** Per-session inbound frame count (by session number, from 1); wins over inboundFrames. */
+  readonly inboundFramesFor?: (session: number) => Effect.Effect<number>;
+  /** Per-session pending-reply state (by session number, from 1); wins over awaitingReply. */
+  readonly awaitingReplyFor?: (session: number) => Effect.Effect<boolean>;
+  /** Runs as each session opens (full dial, replacement or upgrade), before any of its effects run. */
+  readonly onSessionOpened?: (session: number) => void;
+  /** Runs as each session's scope releases it (its socket closed). */
+  readonly onSessionReleased?: (session: number) => void;
   readonly pingInterval?: Duration.Input;
   readonly openProbeSocket?: ConnectionDriver.EnvironmentConnectionLease["openProbeSocket"];
   /**
@@ -118,7 +126,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     reason: "application-active",
   });
   const closedSessions = yield* Ref.make<
-    ReadonlyArray<Deferred.Deferred<never, ConnectionTransientError>>
+    ReadonlyArray<Deferred.Deferred<never, ConnectionAttemptError>>
   >([]);
 
   const connectivity = Connectivity.Connectivity.of({
@@ -142,10 +150,12 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
 
   const openSession = Effect.fn("TestConnectionDriver.openSession")(function* () {
     const attempt = yield* Ref.updateAndGet(sessionCount, (count) => count + 1);
+    options?.onSessionOpened?.(attempt);
     const open = attempt - (yield* Ref.get(releaseCount));
     yield* Ref.update(maxOpenSessions, (max) => Math.max(max, open));
-    const closed = yield* Deferred.make<never, ConnectionTransientError>();
+    const closed = yield* Deferred.make<never, ConnectionAttemptError>();
     yield* Ref.update(closedSessions, (sessions) => [...sessions, closed]);
+    const awaitingReply = options?.awaitingReplyFor?.(attempt) ?? options?.awaitingReply;
     const session = yield* Effect.acquireRelease(
       Effect.succeed({
         client: TEST_RPC_CLIENT,
@@ -161,12 +171,16 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
           ),
         ready: options?.ready?.(attempt) ?? Effect.void,
         probe: options?.probe?.(attempt) ?? Effect.void,
-        inboundFrames: options?.inboundFrames ?? Effect.succeed(0),
-        ...(options?.awaitingReply === undefined ? {} : { awaitingReply: options.awaitingReply }),
+        inboundFrames:
+          options?.inboundFramesFor?.(attempt) ?? options?.inboundFrames ?? Effect.succeed(0),
+        ...(awaitingReply === undefined ? {} : { awaitingReply }),
         ...(options?.pingInterval === undefined ? {} : { pingInterval: options.pingInterval }),
         closed: Deferred.await(closed),
       } satisfies RpcSession.RpcSession),
-      () => Ref.update(releaseCount, (count) => count + 1),
+      () =>
+        Ref.update(releaseCount, (count) => count + 1).pipe(
+          Effect.andThen(Effect.sync(() => options?.onSessionReleased?.(attempt))),
+        ),
     );
     sessionNumbers.set(session, attempt);
     return session;
@@ -275,6 +289,8 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     replacementCount,
     upgradeCount,
     maxOpenSessions,
+    /** The number (from 1) of a session this harness opened. */
+    sessionNumber: (session: RpcSession.RpcSession) => sessionNumbers.get(session),
     setNetworkStatus: (status: NetworkStatus) => SubscriptionRef.set(networkStatus, status),
     wake: (reason: ConnectionWakeups.ConnectionWakeup) =>
       SubscriptionRef.update(wakeups, (event) => ({
@@ -289,6 +305,14 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
       if (latest) {
         yield* Deferred.fail(latest, error);
       }
+    }),
+    /** Closes one session (by number, from 1) with an error, as its socket's close event would. */
+    closeSession: Effect.fn("TestConnectionHarness.closeSession")(function* (
+      session: number,
+      error: ConnectionAttemptError = transient("Session closed."),
+    ) {
+      const closed = (yield* Ref.get(closedSessions))[session - 1];
+      if (closed) yield* Deferred.fail(closed, error);
     }),
   };
 });

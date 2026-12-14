@@ -15,6 +15,8 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
+  useSyncExternalStore,
   useRef,
   useState,
   type ComponentProps,
@@ -35,7 +37,7 @@ import {
 } from "./GoatBotAnsweringChip";
 import { GoatBotComposer } from "./GoatBotComposer";
 import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
-import { GoatBotAttachButton, goatBotAttachmentPaste } from "./GoatBotComposerAttachments";
+import { GoatBotAttachButton, goatBotAttachmentPaste, releaseGoatBotAttachments } from "./GoatBotComposerAttachments";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import {
   type GoatBotComposerTarget,
@@ -47,6 +49,7 @@ import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
+import type { useBotDraftRoute } from "./useBotDraftRecovery";
 import { useGoatBotDraftOwnerState } from "./useGoatBotDraftOwner";
 import { useGoatBotSettingsSheet } from "./useGoatBotSettingsSheet";
 import { useGoatBotTriggerSources } from "./useGoatBotTriggerSources";
@@ -69,6 +72,9 @@ export interface GoatBotComposerPaneHandle {
 export interface GoatBotComposerPaneProps {
   readonly draftScope?: BotDraftScope | undefined;
   readonly ref?: Ref<GoatBotComposerPaneHandle> | undefined;
+  readonly recovery: ReturnType<typeof useBotDraftRoute>;
+  readonly denied: boolean;
+  readonly requestedTaskId: ChannelTaskId | undefined;
   readonly title: string;
   readonly visible: boolean;
   readonly foreground?: boolean | undefined;
@@ -86,6 +92,7 @@ export interface GoatBotComposerPaneProps {
   readonly canSend: boolean;
   /** Typing is open while the bot still connects (session canType); Send keeps waiting for canSend. */
   readonly canType?: boolean | undefined;
+  readonly connecting?: boolean;
   /** The selected bot chat (tab); null for the bot's own chat. */
   readonly chatThreadId?: string | null | undefined;
   readonly holdsDraft: boolean;
@@ -127,14 +134,24 @@ export interface GoatBotComposerPaneProps {
 export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   props: GoatBotComposerPaneProps,
 ) {
-  const address: DraftAddress | null = props.draftScope ? {
+  const current: DraftAddress | null = props.draftScope ? {
     ...props.draftScope,
     environmentId: props.sendEnvironmentId,
     threadId: props.sendThreadId,
     taskId: props.taskId ?? null,
     chatId: props.chatThreadId ?? null,
   } : null;
-  return <DraftPane key={JSON.stringify(address)} {...props} address={address} />;
+  // A reconnect can temporarily show an older saved history. It cannot
+  // establish or change the destination of the editor that owns the draft.
+  const [last, setLast] = useState(current);
+  const address =
+    props.connecting && !props.denied && current && !current.threadId && last?.threadId &&
+    current.owner === last.owner && current.account === last.account &&
+    current.logicalBot === last.logicalBot && current.taskId === last.taskId &&
+    current.chatId === last.chatId ? last : current;
+  const key = JSON.stringify(address);
+  if (key !== JSON.stringify(last)) setLast(address);
+  return <DraftPane key={key} {...props} address={address} />;
 });
 
 function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | null }) {
@@ -154,8 +171,9 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
     providerInstanceId,
     runtimeMode,
     onUpdateRuntimeMode,
-    canSend,
-    canType = canSend,
+    recovery,
+    denied,
+    requestedTaskId,
     chatThreadId,
     holdsDraft,
     attachmentSupport,
@@ -177,17 +195,30 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
   } = props;
 
   const templateDraft = useMobileBotTemplateDraft(member, taskId);
-  const [text, setText] = useState(templateDraft);
+  const suspended = useSyncExternalStore(recovery.subscribe, recovery.suspended);
+  const locked = denied || suspended;
+  const canSend = !locked && props.canSend;
+  const canType = !locked && (props.canType ?? canSend);
+  const [value, setText] = useState(() => locked ? "" : templateDraft());
+  const [local, setLocal] = useState(false);
+  const text = locked ? "" : value;
   // Counts the times this pane replaced the box itself, so the native editor applies those values
   // over keystrokes it has not rendered yet (a Send tapped while the chat streams).
   const [replacement, setReplacement] = useState({ revision: 0, keepsTyping: false });
   // Only Send keeps typing made after it; an owner reset, a drafted request or a settings prompt
   // replaces the box outright.
   const replaceText = useCallback((next: string, keepsTyping = false) => {
+    setLocal(false);
     setText(next);
     setReplacement((current) => ({ revision: current.revision + 1, keepsTyping }));
   }, []);
-  const clearSent = useCallback(() => replaceText("", true), [replaceText]);
+  // Return and a tap can both arrive before React commits the clear. Only consume
+  // the revision on acceptance, so a refused attempt can still be retried.
+  const consumedRevision = useRef(-1);
+  const clearSent = () => {
+    consumedRevision.current = replacement.revision;
+    replaceText("", true);
+  };
   const replacePrompt = useCallback((prompt: string) => replaceText(prompt), [replaceText]);
   const inputRef = useRef<ComposerEditorHandle>(null);
   const pendingFocusCaret = useRef<number | null>(null);
@@ -224,10 +255,13 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
     () => replaceText(templateDraft()),
   );
   const draftOwner = draftOwnerState.generation;
-  // Pool drafts mount a new pane on every destination change, including resolution
-  // of an unbound draft. Legacy chats continue using their reconnect behavior.
-  const editable = canSend || (canType && !draftOwnerState.destinationKnown);
-  const localFiles = useGoatBotDraftAttachments(visible && !props.address, draftOwner);
+  // Only a confirmed send target owns a draft. While it reconnects, the displayed
+  // history may prove we are still editing that draft, but never enables Send.
+  const sameHistory =
+    props.connecting === true &&
+    draftOwnerState.destination === JSON.stringify([historyEnvironmentId, threadId]);
+  const editable = canSend || (canType && (draftOwnerState.destination === null || sameHistory));
+  const localFiles = useGoatBotDraftAttachments(visible && !denied && !props.address, draftOwner);
   const answering = useGoatBotAnswering(
     taskChips,
     JSON.stringify([member?.botId ?? null, taskId ?? null, draftOwner]),
@@ -253,9 +287,41 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
     },
     [triggerBots, currentBotId, draftOwner],
   );
-  const parked = useParkedBotDraft(props.address, text, recipient, replaceText, pickBot);
+  const restoreText = useCallback((saved: string) => {
+    replaceText(saved);
+    setLocal(true);
+  }, [replaceText]);
+  const parked = useParkedBotDraft(props.address, text, recipient, restoreText, pickBot);
   const files = parked ?? localFiles;
-  const { attachments, intake } = files;
+  const { intake } = files;
+  const attachments = locked ? [] : files.attachments;
+  const confirmed = props.canSend && sendEnvironmentId && sendThreadId &&
+    sendEnvironmentId === historyEnvironmentId && sendThreadId === threadId &&
+    requestedTaskId === taskId && !denied;
+  const ownerKey = confirmed
+    ? JSON.stringify([sendEnvironmentId, sendThreadId, currentBotId, member?.botId, taskId, chatThreadId, props.draftScope])
+    : null;
+  const restoreFiles = files.restore;
+  const retireEditor = parked?.retire;
+  useLayoutEffect(() => {
+    if (denied) {
+      recovery.suspend();
+      return;
+    }
+    if (!ownerKey || !sendEnvironmentId) return;
+    if (suspended) {
+      return recovery.resume(ownerKey, (saved) => {
+        setLocal(true);
+        setText(saved.text);
+        setReplacement((current) => ({ revision: current.revision + 1, keepsTyping: false }));
+        restoreFiles(saved.files);
+      });
+    }
+    recovery.bind(sendEnvironmentId, ownerKey, JSON.stringify([sendEnvironmentId, sendThreadId]), retireEditor);
+  }, [denied, ownerKey, recovery, restoreFiles, retireEditor, sendEnvironmentId, sendThreadId, suspended]);
+  useLayoutEffect(() => {
+    if (!locked) recovery.edited(draftOwnerState.destination, local ? text : "", attachments, releaseGoatBotAttachments);
+  }, [attachments, draftOwnerState.destination, local, locked, recovery, text]);
   const offer = canSend ? parked?.offer : null;
   const clearTarget = useCallback(() => setHeldTarget(null), []);
   // A typed leading `@handle` no active bot answers to, for the text it was read from; editing clears it.
@@ -267,6 +333,7 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
 
   const draft = useCallback(
     (request: string) => {
+      if (locked) return false;
       if (text.trim().length > 0 || attachments.length > 0 || intake > 0) {
         Alert.alert(
           "Your message is still in the box",
@@ -286,7 +353,7 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
       }
       return true;
     },
-    [attachments.length, focusInput, homeOpen, intake, replaceText, stopAnswering, text],
+    [attachments.length, focusInput, homeOpen, intake, locked, replaceText, stopAnswering, text],
   );
 
   const dismiss = useCallback(() => {
@@ -329,7 +396,7 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
   const messageTooLarge = outgoingBytes > GOAT_BOT_MAX_MESSAGE_BYTES;
   const outgoingSizeKB = messageTooLarge ? Math.ceil(outgoingBytes / 1024) : 0;
   const send = () => {
-    if (!canSend || messageTooLarge) return;
+    if (!canSend || messageTooLarge || consumedRevision.current >= replacement.revision) return;
     const target = answering.target;
     if (target !== null) {
       if (answerBlockedByFiles) return;
@@ -403,17 +470,21 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
       text={text}
       replaceRevision={replacement.revision}
       replaceKeepsTyping={replacement.keepsTyping}
-      onChangeText={setText}
+      onChangeText={(next) => {
+        if (locked) return;
+        setLocal(true);
+        setText(next);
+      }}
       editable={editable}
       canSend={canSubmit}
       onSend={send}
       turnStop={turnStop}
-      modelMenu={modelMenu}
+      modelMenu={locked ? null : modelMenu}
       onOpenModelSettings={openModelSettings}
       onClearSession={taskId === undefined && canSend ? onClearSession : undefined}
       onPickBot={taskId === undefined && answering.target === null ? pickBot : undefined}
       voice={
-        visible && sendEnvironmentId !== null && sendThreadId !== null
+        !locked && visible && sendEnvironmentId !== null && sendThreadId !== null
           ? {
               ...(taskId === undefined && answering.target === null && recipient === null
                 ? { botId: currentBotId === MAIN_BOT_ID ? HOST_MAIN_BOT_ID : currentBotId, liveDisabled: !canSend || holdsDraft || intake > 0 }
@@ -429,7 +500,7 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
       onRemoveAttachment={files.remove}
       triggerSources={triggerSources}
       onPasteImages={
-        attachmentSupport
+        !locked && attachmentSupport
           ? goatBotAttachmentPaste(files.target(attachmentSupport.maxUploadBytes))
           : undefined
       }
