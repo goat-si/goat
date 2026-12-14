@@ -1,4 +1,5 @@
 import { TransitionRows } from "../../components/ui/TransitionRows";
+import { useWorkspaceTabs } from "./workspace-tabs-context";
 import { threadMachineKey } from "../fleet/threadMachine";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@goat2/client-runtime/environment";
@@ -294,6 +295,10 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
   const gt = useSafeGT();
   const focused = useIsFocused();
   const tabActivity = use(NativeWorkspaceTabActivityContext);
+  // Retain presentation choices only. Decision sessions and pending approval
+  // cleanup still belong to the focused child.
+  const [viewMode, setViewMode] = useState<InboxViewMode>("grouped");
+  const [kindFilter, setKindFilter] = useState<InboxKindFilter>("all");
   const inboxVisible = focused && (tabActivity?.active ?? true);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -354,6 +359,10 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
 
       {inboxVisible ? (
         <FocusedInboxContent
+          viewMode={viewMode}
+          setViewMode={setViewMode}
+          kindFilter={kindFilter}
+          setKindFilter={setKindFilter}
           session={session}
           isFocused={() => navigation.isFocused() && (tabActivity?.isActive() ?? true)}
           summaryCount={summary.count}
@@ -366,6 +375,10 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
 }
 
 function FocusedInboxContent(props: {
+  readonly viewMode: InboxViewMode;
+  readonly setViewMode: (mode: InboxViewMode) => void;
+  readonly kindFilter: InboxKindFilter;
+  readonly setKindFilter: (filter: InboxKindFilter) => void;
   readonly session: ReturnType<typeof useDecisionInboxSessionState>;
   readonly isFocused: () => boolean;
   readonly summaryCount: number;
@@ -379,8 +392,9 @@ function FocusedInboxContent(props: {
   const workspace = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
 
-  const [viewMode, setViewMode] = useState<InboxViewMode>("grouped");
-  const [kindFilter, setKindFilter] = useState<InboxKindFilter>("all");
+  const { viewMode, setViewMode, kindFilter, setKindFilter } = props;
+  const tabs = useWorkspaceTabs();
+  const [contentOffset] = useState(() => ({ x: 0, y: tabs?.getScrollOffset("inbox") ?? 0 }));
   const machineFilterId = fleetUi.selectedEnvironmentId;
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [unreachableExpanded, setUnreachableExpanded] = useState(false);
@@ -782,6 +796,8 @@ function FocusedInboxContent(props: {
       ) : (
         <ScrollView
           className="flex-1"
+          contentOffset={contentOffset}
+          onScroll={(event) => tabs?.recordScrollOffset("inbox", Math.max(0, event.nativeEvent.contentOffset.y))}
           contentContainerStyle={{
             paddingHorizontal: 16,
             paddingTop: 6,
