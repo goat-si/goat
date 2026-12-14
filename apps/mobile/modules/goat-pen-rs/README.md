@@ -2,10 +2,8 @@
 
 This folder holds the native side of the phone's Rust code. Expo autolinks it (`GoatPenRsModule` and
 `GoatConversationCacheModule`) into every build whose Rust artifacts match the sources, and leaves it out of every other
-build (see "Linking" below). Since Part 12 Cut R4 both flags default on (`mobile.clientCore = "rust"`,
-`mobile.conversationCache = "on"`), so a linked build runs this code by default; an unlinked build, the kill switch and
-the crash-loop guard run the safe values (`"rn"`, `"off"`). The modules build their engine or cache only on the first
-`attachSocket` or `start`.
+build (see "Linking" below). Linked builds use the Rust client core and conversation cache automatically.
+The modules create their engine or cache on the first `attachSocket` or `start`.
 
 ## Client core FFI (Part 12 P12-8)
 
@@ -52,8 +50,8 @@ decode in Rust and none in Swift or Kotlin (rules in `crates/goat2-client-ffi/sr
 - A frame Rust cannot read, or that the core ignores, passes on; a failing engine detaches its socket, which then
   delivers every frame to JavaScript.
 
-For the slice that routes subscriptions (`mobile.clientCore = "rust"`): route a fresh subscription id before its subscribe
-frame is written; attach with the surface that draws the routed items' live text (assistant, reasoning and plan text,
+Route a fresh subscription id before writing its subscribe frame. Attach with the surface that draws the routed
+items' live text (assistant, reasoning and plan text,
 command and file-change output) as the change drainer, because that text no longer reaches the JavaScript projection
 (`state.streaming`, `state.toolOutput`) for items Rust owns, persisted cursor baselines included. JavaScript keeps the
 thread's structure and gets each item's committed text with its `item.completed` line.
@@ -92,11 +90,10 @@ commits.
 - Lifecycle: `NativeSuspension` in goat-native-controls on iOS (fed by `GoatBackgroundGraceSubscriber` and
   `GoatBackgroundQuiesceModule`; it holds a background task from didEnterBackground until every participant has no open
   connection) and in goat-pen on Android (`ProcessLifecycleOwner`). Both run participants on their own serial queue or
-  thread. With no participant, which is every launch where `mobile.conversationCache` is `"off"`, the hooks only record
-  the app state.
+  thread. Until a participant registers, the hooks only record the app state.
 - `GoatConversationCacheModule` (`start`, `loadBaseline`, `saveBaseline`, `removeScopes`, `listScopes`, `clear`,
-  `status`): every call on the module's own serial queue. JS (`src/connection/conversation-cache.ts`) starts it only
-  with the flag on; with the flag off `clear` deletes an earlier launch's files without opening SQLite.
+  `status`): every call on the module's own serial queue. JS starts it on first use of thread persistence.
+  Before then, `clear` deletes an earlier launch's files without opening SQLite.
 - The podspec depends on goat-native-controls (`NativeSuspension`) next to GoatPenNative. The library carries its own SQLite
   (rusqlite `bundled`); on iOS it is local to the prelinked object, so it neither clashes with nor binds to expo-sqlite's
   (see "Linking").
@@ -151,9 +148,9 @@ before it applies an exclude (expo-widgets' `use_expo_modules_widgets!` for the 
 goat-pen-rs out still reads it. A build that does compile the pod without its artifacts fails in its script phase
 (`scripts/check-ios-artifacts.sh`, before compile).
 
-Left out, the app is the app as it was before this module was linked: `GoatPenRs` and `GoatConversationCache` are absent,
-JS keeps its own paths, and Settings > Storage shows no conversation cache switch. `scripts/mobile-testflight.ts` (TestFlight
-and `--simulator`) and `scripts/android-build.sh` (Android Beta) build the artifacts when the machine has the Rust targets,
+Without the native modules, JavaScript handles socket frames and the hot-shell KV store holds thread baselines.
+`scripts/mobile-testflight.ts` (TestFlight and `--simulator`) and `scripts/android-build.sh` (Android Beta)
+build the artifacts when the machine has the Rust targets,
 leave the module out in auto mode when it does not, and fail when a build that started fails or when strict mode cannot
 build. `android-build.sh` also checks every `.so` in the APKs for 16 KB pages and fails on `libgoat2_client_ffi.so`.
 

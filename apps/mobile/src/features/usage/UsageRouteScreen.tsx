@@ -1,5 +1,6 @@
+import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import { useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@goat2/contracts";
+import { type EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@goat2/contracts";
 import { cursorKeychainAccessEnvironments } from "@goat2/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
@@ -16,7 +17,7 @@ import {
   usageSourceMessages,
 } from "@goat2/shared/usageFormat";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
-import { lazy, Suspense, useRef, useState } from "react";
+import { lazy, Suspense, use, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, RefreshControl, View } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -27,20 +28,25 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useAppActive } from "../../lib/appState";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { cn } from "../../lib/cn";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { environmentPresentations } from "../../state/presentation";
+import { useFleetUsageReadings } from "../../state/fleetUsage";
+import { usagePeers } from "./usagePeers";
+import { UsagePeerLimits } from "./UsagePeerLimits";
 import { useScopedUsageLedgerReader } from "../../state/scopedUsageLedger";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { withNativeGlassHeaderItem } from "../layout/native-glass-header-items";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import {
-  CONNECTED_SCOPE,
   machineReportOf,
   scopedLedgerUsage,
   usageScopeTarget,
   type UsageScope,
+  type MachineRef,
 } from "./ledger/scopedLedgerView";
 import {
   scopedNoticeText,
@@ -86,6 +92,10 @@ const UsageFleetSection = lazy(() => import("./fleet/UsageFleetSection"));
 
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
 
+type RoutedScope =
+  | Exclude<UsageScope, { kind: "machine" }>
+  | { kind: "machine"; machine: MachineRef; via: EnvironmentId; source: "peer" | "report" };
+
 export function UsageRouteScreen(props: { readonly workspace?: boolean }) {
   const route = useRoute<RouteProp<{ Usage: { tab?: string } | undefined }, "Usage">>();
   return <UsageScreen workspace={props.workspace} tabParam={route.params?.tab} />;
@@ -97,7 +107,8 @@ function UsageScreen(props: {
 }) {
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
-  const fleetVisible = useFleetTabVisible();
+  const pairedFleetVisible = useFleetTabVisible();
+  const snapshots = useSyncExternalStore(subscribeMobileFleetSnapshots, getMobileFleetSnapshots, getMobileFleetSnapshots);
   const [selection, setSelection] = useState<{
     readonly params: string | undefined;
     readonly choice: UsageTab | null;
@@ -105,7 +116,6 @@ function UsageScreen(props: {
   if (selection.params !== props.tabParam) {
     setSelection({ params: props.tabParam, choice: null });
   }
-  const tab = resolveUsageTab({ choice: selection.choice, param: props.tabParam, fleetVisible });
   const setTab = (choice: UsageTab) => setSelection({ params: props.tabParam, choice });
   const [windowSelection, setWindowSelection] = useState<{
     readonly range: UsageRange;
@@ -114,7 +124,7 @@ function UsageScreen(props: {
   const [metric, setMetric] = useState<UsageChartMetric>("tokens");
   const [chartKind, setChartKind] = useState<UsageChartKind>("bar");
   const [longRangeView, setLongRangeView] = useState<"heatmap" | "chart">("heatmap");
-  const [scope, setScope] = useState<UsageScope>(CONNECTED_SCOPE);
+  const [scope, setScope] = useState<RoutedScope>({ kind: "connected" });
   const { range, window } = windowSelection;
   const isPast24Hours = range === "1d";
   const heatmapRange = heatmapRangeOf(range);
@@ -129,7 +139,36 @@ function UsageScreen(props: {
   const isGoat2Snapshot =
     isSnapshotSummary || isGoat2PendingEnvironments(selectedEnvironments, presentations);
   const isFocused = useIsFocused();
-  const limits = useRefreshLimits(selectedEnvironmentIds, isFocused && tab === "limits");
+  const connectedIds = environments.filter((env) => env.isConnected).map((env) => env.environmentId);
+  const appActive = useAppActive();
+  const workspaceActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const active = isFocused && appActive && workspaceActive;
+  const peers = usagePeers(connectedIds, snapshots);
+  const hasPeers = peers.length > 0;
+  const fleetVisible = pairedFleetVisible || hasPeers;
+  // A late Pen snapshot should not move a reader from Remaining into Fleet.
+  const tab = resolveUsageTab({
+    choice: selection.choice,
+    param: props.tabParam ?? (pairedFleetVisible ? undefined : "limits"),
+    fleetVisible,
+  });
+  const selectedPeer = scope.kind === "machine"
+    ? peers.find((peer) => peer.via === scope.via && peer.machine.nodeId === scope.machine.nodeId)
+    : undefined;
+  // A fleet ledger also lists the relay itself. Its limits are already on the direct board.
+  const directMachine = scope.kind === "machine"
+    ? connectedIds.find((id) => snapshots.some((route) =>
+        id === scope.via && route.environmentId === id && route.localNodeId === scope.machine.nodeId))
+    : undefined;
+  const directFilter = directMachine ? new Set([directMachine]) : selectedEnvironmentIds;
+  const showDirect = scope.kind !== "machine" || directMachine !== undefined;
+  const visiblePeers = peers.filter((peer) =>
+    scope.kind === "machine" ? selectedPeer === peer : selectedEnvironmentIds === null,
+  );
+  const readings = useFleetUsageReadings(
+    active && tab === "limits" ? [...new Set(visiblePeers.map((peer) => peer.via))] : [],
+  );
+  const limits = useRefreshLimits(directFilter, active && tab === "limits" && showDirect);
   const cursorAccessEnvironments = cursorKeychainAccessEnvironments(selectedEnvironments);
   const refreshAfterCursorEnable = () => {
     void refresh();
@@ -200,13 +239,35 @@ function UsageScreen(props: {
     .filter((environment) => environment.isConnected && environment.canReadDiagnostics)
     .map((environment) => ({ environmentId: environment.environmentId, label: environment.label }));
   const readScopedLedger = useScopedUsageLedgerReader();
+  // Never send a peer's name or id to a different paired host if its relay goes away.
+  const hiddenOn = (via: EnvironmentId, nodeId: string) =>
+    snapshots.find((route) => route.environmentId === via)?.machines.some(({ status }) =>
+      status.machine.nodeId === nodeId && (status.hidden || status.enabled === false),
+    ) === true;
+  const targetHosts = scope.kind === "machine"
+    ? ledgerHosts.filter((host) => host.environmentId === scope.via &&
+        (scope.source === "peer" ? selectedPeer !== undefined : !hiddenOn(scope.via, scope.machine.nodeId)))
+    : ledgerHosts;
+  const lostRoute = scope.kind === "machine" && targetHosts.length === 0;
   const scoped = useScopedUsageLedger(
     readScopedLedger,
-    ledgerHosts,
+    targetHosts,
     showingTokens ? usageScopeTarget(scope) : null,
   );
+  const reportHost = scoped.fleetVia?.environmentId;
+  const reported = reportHost === undefined ? [] : scoped.machines.filter(
+    (entry) => !hiddenOn(reportHost, entry.machine.nodeId),
+  );
+  const selectMachine = (machine: MachineRef) => {
+    const peer = peers.find((candidate) => candidate.machine.nodeId === machine.nodeId);
+    if (peer) {
+      setScope({ kind: "machine", machine: peer.machine, via: peer.via, source: "peer" });
+    } else if (reportHost && reported.some((entry) => entry.machine.nodeId === machine.nodeId)) {
+      setScope({ kind: "machine", machine, via: reportHost, source: "report" });
+    }
+  };
   const scopedMode = scope.kind !== "connected";
-  const viaLabel = scoped.via?.label ?? ledgerHosts[0]?.label ?? null;
+  const viaLabel = scoped.via?.label ?? targetHosts[0]?.label ?? null;
   const selectedReport =
     scope.kind === "machine" && scoped.ledger !== null
       ? machineReportOf(scoped.ledger, scope.machine.nodeId)
@@ -228,12 +289,12 @@ function UsageScreen(props: {
     scopedUsage !== null && !scopedUsage.hourly
       ? groupChartColumns(scopedUsage.chartKeys, scopedUsage.chartTotals)
       : null;
-  const scopedNotice =
+  const scopedNotice = lostRoute ? gt("Offline") :
     scope.kind === "connected" || scoped.status === "local"
       ? null
       : scopedNoticeText({ scope, status: scoped.status, viaLabel, entry: selectedReport, gt });
   const showScopePicker =
-    showingTokens && (scopedMode || (ledgerHosts.length > 0 && !isGoat2Snapshot));
+    showingTokens && (scopedMode || (ledgerHosts.length > 0 && (!isGoat2Snapshot || hasPeers)));
 
   const showHeatmap = heatmapRange !== null && longRangeView === "heatmap";
   const connectedHeatmap =
@@ -323,8 +384,9 @@ function UsageScreen(props: {
 
   const showEnvironmentFilter =
     !showingFleet && (environments.length > 0 || selectedEnvironmentIds !== null);
+  const allSelected = selectedEnvironmentIds === null && (!scopedMode || (showingLimits && scope.kind === "fleet"));
   const filterIcon =
-    selectedEnvironmentIds === null
+    allSelected
       ? "line.3.horizontal.decrease"
       : "line.3.horizontal.decrease.circle.fill";
   const environmentActions = [
@@ -332,25 +394,56 @@ function UsageScreen(props: {
       id: "all",
       title: gt("All environments"),
       subtitle: undefined,
-      state: selectedEnvironmentIds === null ? ("on" as const) : ("off" as const),
+      state: allSelected ? ("on" as const) : ("off" as const),
     },
+    ...(showingTokens && hasPeers && ledgerHosts.length > 0 ? [{
+      id: "usage:fleet",
+      title: gt("All machines"),
+      subtitle: gt("Every machine a connected host reaches"),
+      state: scope.kind === "fleet" ? ("on" as const) : ("off" as const),
+    }] : []),
     ...environments.map((environment) => ({
       id: environment.environmentId,
       title: environment.label,
       subtitle: usageEnvironmentStatus(environment, refreshingUsage, gt),
       state:
-        selectedEnvironmentIds === null || selectedEnvironmentIds.has(environment.environmentId)
+        (showingLimits && directMachine === environment.environmentId) || allSelected ||
+        (!scopedMode && selectedEnvironmentIds?.has(environment.environmentId))
           ? ("on" as const)
           : ("off" as const),
     })),
+    ...peers.map((peer) => ({
+      id: `peer:${peer.machine.nodeId}`,
+      title: peer.machine.name || peer.machine.nodeId,
+      subtitle: peer.online ? undefined : gt("Offline"),
+      state: selectedPeer === peer || (allSelected && showingLimits) ? ("on" as const) : ("off" as const),
+    })),
   ];
   const selectEnvironment = (value: string) => {
+    if (value === "usage:fleet") {
+      setSelectedEnvironmentIds(null);
+      setScope({ kind: "fleet" });
+      return;
+    }
+    const peer = peers.find((entry) => `peer:${entry.machine.nodeId}` === value);
+    if (peer) {
+      setSelectedEnvironmentIds(null);
+      selectMachine(peer.machine);
+      return;
+    }
     if (value === "all") {
+      setScope({ kind: "connected" });
       setSelectedEnvironmentIds(null);
       return;
     }
-    const id = EnvironmentId.make(value);
-    setSelectedEnvironmentIds((selected) => toggleUsageEnvironment(selected, environments, id));
+    const id = environments.find((env) => env.environmentId === value)?.environmentId;
+    if (!id) return;
+    setScope({ kind: "connected" });
+    setSelectedEnvironmentIds((selected) =>
+      hasPeers && (selected === null || scopedMode || (selected.size === 1 && selected.has(id)))
+        ? new Set([id])
+        : toggleUsageEnvironment(selected, environments, id),
+    );
   };
   const environmentFilter = showEnvironmentFilter ? (
     <Menu
@@ -415,9 +508,9 @@ function UsageScreen(props: {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         refreshControl={
-          showingTokens && scopedMode ? (
+          showingTokens && scopedMode && !lostRoute ? (
             <RefreshControl refreshing={scoped.refreshing} onRefresh={() => void scoped.refresh()} />
-          ) : !showingFleet && (showingLimits || canReadDiagnostics) ? (
+          ) : !showingFleet && !lostRoute && (showingLimits ? showDirect : canReadDiagnostics) ? (
             <RefreshControl
               refreshing={showingLimits ? limits.refreshing : refreshingUsage}
               onRefresh={showingLimits ? () => void limits.refresh() : refreshWindow}
@@ -433,22 +526,51 @@ function UsageScreen(props: {
         >
           {showingFleet ? (
             <Suspense fallback={null}>
+              {peers.map(({ machine, online }) => (
+                <Pressable
+                  key={machine.nodeId}
+                  accessibilityRole="button"
+                  className="min-h-11 flex-row items-center justify-between"
+                  onPress={() => {
+                    setSelectedEnvironmentIds(null);
+                    selectMachine(machine);
+                    setTab("usage");
+                  }}
+                >
+                  <Text className="text-sm font-goat-medium text-foreground">{machine.name || machine.nodeId}</Text>
+                  <Text className="text-xs text-foreground-muted">{online ? gt("Tokens & cost") : gt("Offline")}</Text>
+                </Pressable>
+              ))}
               <UsageFleetSection />
             </Suspense>
           ) : showingLimits ? (
-            <UsageLimitsSection
-              now={limits.now}
-              failedLabels={limits.failedLabels}
-              selectedEnvironmentIds={selectedEnvironmentIds}
-              cursorPrompt={
-                cursorAccessEnvironments.length > 0 ? (
-                  <CursorEnableLimits
-                    environments={cursorAccessEnvironments}
-                    onEnabled={refreshAfterCursorEnable}
-                  />
-                ) : null
-              }
-            />
+            <>
+              {showDirect ? (
+                <UsageLimitsSection
+                  now={limits.now}
+                  failedLabels={limits.failedLabels}
+                  selectedEnvironmentIds={directFilter}
+                  cursorPrompt={
+                    cursorAccessEnvironments.length > 0 ? (
+                      <CursorEnableLimits
+                        environments={cursorAccessEnvironments}
+                        onEnabled={refreshAfterCursorEnable}
+                      />
+                    ) : null
+                  }
+                />
+              ) : !selectedPeer ? (
+                <Text className="text-sm text-foreground-muted">{gt("No reading")}</Text>
+              ) : null}
+              {visiblePeers.map((peer) => (
+                <UsagePeerLimits
+                  key={peer.machine.nodeId}
+                  peer={peer}
+                  reading={readings.get(peer.via)?.get(peer.machine.nodeId)}
+                  now={limits.now}
+                />
+              ))}
+            </>
           ) : (
             <>
               {isGoat2Snapshot && !scopedMode ? (
@@ -485,9 +607,14 @@ function UsageScreen(props: {
               {showScopePicker ? (
                 <UsageScopePicker
                   scope={scope}
-                  machines={scoped.machines}
+                  machines={[
+                    ...peers.filter((peer) => ledgerHosts.some((host) => host.environmentId === peer.via))
+                      .map((peer) => peer.machine),
+                    ...reported.filter((entry) => !peers.some((peer) => peer.machine.nodeId === entry.machine.nodeId))
+                      .map((entry) => entry.machine),
+                  ]}
                   viaLabel={viaLabel}
-                  onSelect={setScope}
+                  onSelect={(next) => next.kind === "machine" ? selectMachine(next.machine) : setScope(next)}
                 />
               ) : null}
               {scope.kind !== "connected" ? (
@@ -521,10 +648,10 @@ function UsageScreen(props: {
                     />
                     {scope.kind === "fleet" && scoped.ledger !== null ? (
                       <UsageMachinesBreakdown
-                        report={scoped.ledger.scope}
+                        report={{ ...scoped.ledger.scope, machines: reported }}
                         range={range}
                         metric={metric}
-                        onSelectMachine={(machine) => setScope({ kind: "machine", machine })}
+                        onSelectMachine={selectMachine}
                       />
                     ) : null}
                     <ProviderSection

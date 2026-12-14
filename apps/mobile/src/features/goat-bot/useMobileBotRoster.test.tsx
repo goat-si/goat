@@ -6,6 +6,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@goat2/contracts";
 
+vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
+
 const answers = vi.hoisted(() => new WeakMap<object, { bots: unknown }>());
 const answerOf = (bots: ReadonlyArray<Record<string, unknown>>) => {
   let answer = answers.get(bots);
@@ -63,6 +65,7 @@ vi.mock("../../state/query", () => ({
         profiles === null || refused !== null || state.refreshed ? null : { value: profiles },
       cause: refused,
       error: null,
+      isDisabled: query === null,
       isPending: query === "profiles" && state.refreshed,
       isSuccess: query !== null && refused === null,
       refresh: vi.fn(),

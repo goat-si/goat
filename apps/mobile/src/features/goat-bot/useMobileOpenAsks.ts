@@ -12,6 +12,7 @@ import { useAppActive } from "../../lib/appState";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { openAsks } from "./openAsksRead";
+import { useKeptBotSummary } from "./useOfflineBotSummary";
 import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
 
 const noAccount = Atom.make<string | null>(null);
@@ -43,22 +44,12 @@ function useWaitingCount(id: EnvironmentId | null, live: Count | null, waiting: 
     setHeld({ id, account, epoch, entry, count: live });
   else if (held !== null && (count === null || (!waiting && live === null))) setHeld(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Resolve the same pairing lease as the offline roster during negotiation.
-  useEffect(() => {
-    if (!waiting || count !== null || !allowed || !persistence || id === null) return;
-    let current = true;
-    const lease = persistence.store.lease(id);
-    void persistence.scopes(registry, id, false)
-      .then((scopes) => persistence.store.restore(lease, "asks", scopes, Date.now()))
-      .then((summary) => {
-        if (!current || !summary || !persistence.store.isCurrent(lease)) return;
-        const { total, truncated } = summary.data;
-        setHeld({ id, entry, account, epoch, count: { total, truncated, readAt: summary.readAt } });
-      })
-      .catch(() => console.warn("Could not restore the waiting count."));
-    return () => { current = false; };
-  }, [account, allowed, count, entry, epoch, id, persistence, registry, waiting]);
-  return waiting && !expired ? count : null;
+  const restored = useKeptBotSummary(id, waiting && allowed && count === null && id !== null, true)?.asks;
+  if (!waiting || !allowed) return null;
+  if (count !== null && !expired) return count;
+  if (!restored) return null;
+  const { total, truncated } = restored.data;
+  return { total, truncated, readAt: restored.readAt };
 }
 
 export type MobileOpenAsks =

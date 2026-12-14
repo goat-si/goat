@@ -114,3 +114,22 @@ describe("subscribeGoat2FleetUsage", () => {
     expect(capability).toEqual([null, true]);
   });
 });
+
+it("checks delayed host support before starting the phone feed and skips older hosts", async () => {
+  for (const supported of [false, true]) {
+    const host = makeHostDouble({
+      subscriptions: { subscribe_host_status: [{ type: "host_status", ...(supported ? { fleetUsage: true } : {}) } as never] },
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_fleet_usage") {
+          push({ type: "fleet_usage", subId: frame.subId, seq: 1, machines: [usage("mini", "online", 35)] });
+        }
+      },
+    });
+    const rows = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* registerGoat2UsageMethods()[GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD](wire).pipe(Stream.take(1), Stream.runCollect);
+    })));
+    expect(subIdsOf(host)).toHaveLength(supported ? 1 : 0);
+    expect(Array.from(rows).map(view)).toEqual(supported ? [["mini:online:-:35"]] : []);
+  }
+});

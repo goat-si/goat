@@ -18,8 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
  * [NativeFrameIngress] (modules/goat-pen). Sockets never share an engine, a heartbeat or a route: every heartbeat carries
  * the socket id it counts, so a streaming socket never keeps another socket's silence watchdog alive.
  *
- * Nothing attaches unless the Rust client core is on (mobile.clientCore = "rust"); a socket that is not attached delivers
- * every frame to JavaScript as before. iOS twin: ios/GoatClientCoreSockets.swift.
+ * An unattached socket delivers every frame to JavaScript. iOS twin: ios/GoatClientCoreSockets.swift.
  */
 class GoatClientCoreSockets(
   private val config: EngineConfig = defaultEngineConfig(),

@@ -18,6 +18,7 @@ import {
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementHost";
 import * as Dialog from "./components/ui/Dialog";
+import { accountPenPairing } from "./features/cloud";
 import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
@@ -102,7 +103,7 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
 void recoverPendingComposerCameraPhoto();
-// Before the navigation container mounts: resolves this launch's Part 12 flags and attaches the perf tracer.
+// Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
@@ -160,7 +161,7 @@ const appServiceDisposers = [
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
-  installKeptSummaryPersistence(appAtomRegistry, mobileKeptSummaryPersistence),
+  installKeptSummaryPersistence(appAtomRegistry, mobileKeptSummaryPersistence, accountPenPairing),
   installCloudAccountService(),
   followKeptPerComputerCatalog(appAtomRegistry),
   installDisplayCache(appAtomRegistry, mobileKeptSummaryPersistence, connectionRefusedAtom, (id) => {

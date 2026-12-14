@@ -735,3 +735,29 @@ it("loads advertised permissions into the PR detail", async () => {
   expect(detail.capabilities.comment).toBe(true);
   expect(detail.viewerPermissions.actions).toEqual(["close"]);
 });
+
+it("only offers host-backed viewed state when both commands are available", async () => {
+  const commands = ["pull_request_viewed_files", "pull_request_set_file_viewed"];
+  for (const [store, methods, expected] of [
+    ["environment", commands, undefined],
+    ["host", commands.slice(0, 1), undefined],
+    ["host", commands, "host"],
+  ] as const) {
+    const host = makeHostDouble({ command: (frame) => frame.type === "pull_request_get"
+      ? { type: "command_result", ok: true, value: { pullRequest: SAMPLE_PR_SUMMARY } }
+      : { type: "command_result", ok: true, value: { pullRequestCapabilities: {
+        capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false,
+          viewedFiles: store, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
+          reviewers: { request: false, listCandidates: false } },
+        viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false },
+      } } } });
+    const detail = await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      recordGoat2ProjectRoot(wire, "proj-1", "/work/app");
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_capabilities", ...methods] });
+      return yield* getGoat2PullRequestDetail(wire, { projectId: ProjectId.make("proj-1"), repository: "acme/app", number: 42 });
+    })));
+    expect(detail.capabilities.viewedFiles).toBe(expected);
+  }
+});

@@ -24,6 +24,7 @@ import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@goat2
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { useNavigation } from "@react-navigation/native";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
+import { goatThreadFeedLinked } from "../../native/goatThreadFeedLinked";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
 import {
@@ -107,7 +108,6 @@ import { resolveThreadFeedRowFixedSize } from "./thread-feed/threadFeedRowFixedS
 import { useThreadFeedListData } from "./thread-feed/useThreadFeedListData";
 import { useThreadFeedPresentation } from "./thread-feed/useThreadFeedPresentation";
 import { ThreadFeedNativeAdapter, nativeLandingIndex, type NativeReadingAnchor } from "./ThreadFeedNativeAdapter";
-import { nativeThreadFeedEnabled } from "./threadFeedNativeGate";
 import { deriveThreadFeedSetupRows } from "./thread-feed/threadFeedSetupRows";
 import { useThreadFeedScrollSession } from "./thread-feed/useThreadFeedScrollSession";
 import { useThreadFeedDisclosureMotion } from "./thread-feed/useThreadFeedDisclosureMotion";
@@ -126,16 +126,15 @@ export {
 export { quantizeMobileWidgetVisibilityBucket };
 
 /**
- * The thread timeline. With the Part 12 flag `mobile.feedThread` set to `native` (and the native feed linked into
- * this build) it renders through the native feed; a window the native feed cannot draw yet switches this mount
- * back to the RN list for good. The flag is frozen per process, so the branch never changes hook order.
+ * Use the linked native feed until it encounters a window it cannot draw. The RN list
+ * takes over at the reading anchor for the rest of this mount.
  */
 export const ThreadFeed = memo(function ThreadFeed(
   props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle> },
 ) {
   const [nativeFallback, setNativeFallback] = useState<NativeReadingAnchor | true | null>(null);
   const fallBack = useCallback((_reason: string, held?: NativeReadingAnchor) => setNativeFallback(held ?? true), []);
-  if (!nativeFallback && nativeThreadFeedEnabled()) {
+  if (!nativeFallback && goatThreadFeedLinked()) {
     return <ThreadFeedNativeAdapter {...props} onFallback={fallBack} rnFeed={<ThreadFeedRn {...props} />} />;
   }
   return <ThreadFeedRn {...props} nativeAnchor={nativeFallback === true ? null : nativeFallback} />;

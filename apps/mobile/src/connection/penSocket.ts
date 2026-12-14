@@ -58,10 +58,7 @@ export interface PenSocketOptions {
   onNotListed?: () => void;
   /** The machine's environment id, used when routing subscriptions to the Rust client core. */
   environmentId?: string;
-  /**
-   * Optional hook that attaches the Rust client core (`GoatPenRs`) to the opened socket when
-   * `part12Flags()["mobile.clientCore"] === "rust"`. Omitted or returning `null` keeps the JS path.
-   */
+  /** Attach the linked Rust core to machine sockets. A missing hook or null session keeps JS routing. */
   attachClientCore?: (socketId: string, environmentId: string) => Promise<SocketClientCoreSession | null>;
   /**
    * Advertise `client_ws.zstd/1` (`dict:09b78446ef28d6cc`) during transport negotiation when true.
@@ -277,7 +274,6 @@ export class PenSocket implements Socket.WebSocketLike {
   private binary: SchemaBinaryNative | undefined;
   /** Negotiated `client_ws.zstd/1` mode (`"off"` until granted by the host). */
   private zstdMode: ClientWsZstdMode = "off";
-  /** Attached Rust client core session (active only when `mobile.clientCore === "rust"` and linked). */
   private clientCoreSession: SocketClientCoreSession | null = null;
 
   constructor(private readonly options: PenSocketOptions) {

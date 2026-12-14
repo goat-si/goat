@@ -2,6 +2,6 @@
 
 /**
  * Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP
- * server (`/api/mcp/oauth/*`) or the GitHub App device sign-in (`forge_github_app`).
+ * server, the GitHub App device sign-in or the local GOAT account.
  */
-export type SignInChangeKind = "mcpOAuth" | "githubApp";
+export type SignInChangeKind = "mcpOAuth" | "githubApp" | "account" | "accountSignedOut";

@@ -235,7 +235,7 @@ class GoatBotFeedSender {
 }
 
 /**
- * GOAT Bot's chat on the native thread feed (mobile.feedBot = native). Which feed a chat shows is chosen once, when
+ * GOAT Bot's chat on the native thread feed. Which feed a chat shows is chosen once, when
  * its first rows arrive, and only ever changes from native back to RN (a row only RN draws, a palette the native
  * theme refuses, refused batches, or the screen needing the RN list), so a chat never flips back and forth. Open
  * questions and failed sends are drawn by their own RN rows in a strip under the list.

@@ -3,8 +3,8 @@ import ExpoModulesCore
 import GoatNativeControls
 #endif
 
-/// Expo entrypoint of the conversation cache (PRD Part 12 P12-15). JS calls start only with
-/// mobile.conversationCache = "on"; start builds the host (no file is opened yet) and registers it with
+/// Expo entrypoint of the conversation cache (PRD Part 12 P12-15). On first use, JS calls
+/// start, which builds the host (no file is opened yet) and registers it with
 /// NativeSuspension, so the app lifecycle closes the cache before every suspension. Every call runs on the module's own
 /// serial queue: never the JS thread, the main thread or Expo's shared queue. Linked only into builds whose Rust
 /// artifacts match the sources (plugins/withGoatPenRs.cjs).
@@ -74,7 +74,7 @@ public final class GoatConversationCacheModule: Module {
       try self.startedHost().scopes()
     }.runOnQueue(queue)
 
-    // Started this launch: one transaction per 512 scopes. Not started ("off" this launch): nothing in this process
+    // Started this launch: one transaction per 512 scopes. Not started: nothing in this process
     // holds the files, so an earlier launch's files are deleted without opening SQLite.
     AsyncFunction("clear") { () throws in
       if let host = self.host {

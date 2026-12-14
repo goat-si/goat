@@ -70,9 +70,9 @@ const mocks = vi.hoisted(() => ({
           readonly profile: {
             readonly botId: string;
             readonly name: string;
-            readonly purpose: string;
-            readonly environmentId: string;
-            readonly sessionThreadId: string;
+            readonly purpose?: string;
+            readonly environmentId?: string;
+            readonly sessionThreadId?: string;
           };
         }
     >,
@@ -1175,6 +1175,28 @@ describe("BotsTabScreen live production data", () => {
     expect(host.querySelector('[data-testid="machine-pill-icon"]')).not.toBeNull();
 
     unmount();
+  });
+
+  it("uses saved pins and opens a projected row on its original computer before profiles arrive", () => {
+    const environmentId = "env-uuid-mac";
+    mocks.workspace.environments = [{ environmentId, environmentLabel: "Studio", connectionState: "connecting" }];
+    defaultHotShellKvStore.setStringSync(MOBILE_BOT_PINNED_KEY, JSON.stringify({ [environmentId]: ["two"] }));
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "Main" } },
+      { kind: "member", profile: { botId: "one", name: "One" } },
+      { kind: "member", profile: { botId: "two", name: "Two" } },
+    ];
+    const screen = renderBots();
+    const grid = screen.host.querySelector('[data-testid="bots-pinned-grid"]');
+    expect(grid?.textContent).toContain("Two");
+    expect(grid?.textContent).not.toContain("One");
+    expect(screen.host.textContent).toContain("Member bot");
+    const row = screen.host.querySelector<HTMLButtonElement>('button[aria-label^="Open One"]');
+    act(() => row?.click());
+    expect(mocks.selectDetail).toHaveBeenCalledWith({
+      name: "GoatBot", params: { botId: "one", rosterEnvironmentId: environmentId },
+    });
+    screen.unmount();
   });
 
   it("keeps an unpinned bot unpinned across tab switches and restarts, even with no member left pinned", () => {

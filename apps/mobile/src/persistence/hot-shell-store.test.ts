@@ -100,6 +100,47 @@ describe("hot-shell-store (L1 synchronous snapshot)", () => {
     resetHotShellStoreForTests();
   });
 
+  const retiredKey = "goat.mobile.part12.v1";
+
+  it.each([
+    JSON.stringify({
+      overrides: { "mobile.conversationCache": "off" },
+      killed: "crash-loop",
+      pendingLaunches: 2,
+      trace: true,
+    }),
+    "{invalid",
+  ])("discards retired performance preferences on upgrade without touching other keys (%#)", (record) => {
+    const { db, adapter } = openNodeSqliteSync();
+    try {
+      const previous = createSqliteSyncKvBackend(adapter);
+      previous.setStringSync(retiredKey, record);
+      previous.setStringSync(HOT_SHELL_SNAPSHOT_KEY, "keep");
+      const upgraded = createSqliteSyncKvBackend(adapter);
+      expect(upgraded.getStringSync(retiredKey)).toBeNull();
+      expect(upgraded.getStringSync(HOT_SHELL_SNAPSHOT_KEY)).toBe("keep");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps SQLite usable and retries on the next open when preference cleanup is refused", () => {
+    const { db, adapter } = openNodeSqliteSync();
+    try {
+      createSqliteSyncKvBackend(adapter).setStringSync(retiredKey, "{}");
+      db.exec("CREATE TRIGGER refuse_delete BEFORE DELETE ON hot_shell_kv BEGIN SELECT RAISE(ABORT, 'busy'); END");
+      const upgraded = createSqliteSyncKvBackend(adapter);
+      expect(upgraded.getStringSync(retiredKey)).toBe("{}");
+      upgraded.setStringSync("other", "keep");
+      db.exec("DROP TRIGGER refuse_delete");
+      const reopened = createSqliteSyncKvBackend(adapter);
+      expect(reopened.getStringSync(retiredKey)).toBeNull();
+      expect(reopened.getStringSync("other")).toBe("keep");
+    } finally {
+      db.close();
+    }
+  });
+
   it("round-trips a 30-machine, 50-card snapshot synchronously via SQLite JSI contract in < 100ms", () => {
     const { db, adapter } = openNodeSqliteSync();
     try {

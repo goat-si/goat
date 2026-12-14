@@ -144,6 +144,17 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
      ) WITHOUT ROWID;`,
   );
 
+  // Retire the old launch preferences without parsing them or taking a write lock on clean installs.
+  // Cleanup must never make an otherwise usable database fall back to in-memory storage.
+  const retiredKey = "goat.mobile.part12.v1";
+  try {
+    if (database.getFirstSync("SELECT 1 FROM hot_shell_kv WHERE key = ?", retiredKey) !== null) {
+      database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", retiredKey);
+    }
+  } catch {
+    console.warn("Could not remove retired mobile preferences. Will retry on the next open.");
+  }
+
   const upsertSql = `INSERT INTO hot_shell_kv (key, value, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT (key) DO UPDATE SET

@@ -11,7 +11,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
  */
 class GoatPenRsModule : Module() {
   /**
-   * Built on the first attachSocket: a launch that never attaches (mobile.clientCore = "rn") never loads the Rust
+   * Built on the first attachSocket: a launch that never attaches never loads the Rust
    * library (the default EngineConfig argument alone would load it through JNA). Guarded by this module's monitor.
    */
   private var sockets: GoatClientCoreSockets? = null

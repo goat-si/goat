@@ -1010,7 +1010,12 @@ export const registerGoat2UsageMethods = () => ({
   [WS_METHODS.serverRefreshProviders]: (wire: Wire, input: unknown) =>
     refreshGoat2Providers(wire, input),
   [WS_METHODS.serverRefreshUsageRates]: () => refreshGoat2UsageRates(),
-  [GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD]: (wire: Wire) => subscribeGoat2FleetUsage(wire),
+  [GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD]: (wire: Wire) => Stream.unwrap(Effect.gen(function* () {
+    if (wire.fleetUsage() === null) {
+      yield* wire.probe.pipe(Effect.timeoutOption(Duration.seconds(5)));
+    }
+    return wire.fleetUsage() === true ? subscribeGoat2FleetUsage(wire) : Stream.empty;
+  })),
   [GOAT2_SCOPED_USAGE_LEDGER_METHOD]: (wire: Wire, input: unknown) => queryGoat2ScopedUsageLedger(wire, input),
 });
 

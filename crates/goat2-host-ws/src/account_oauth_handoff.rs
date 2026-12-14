@@ -35,6 +35,7 @@ const MAX_AUTH_ERROR_BYTES: usize = 4096;
 #[derive(Debug, Clone)]
 pub(super) struct PendingHandoff {
     pub(super) nonce: String,
+    pub(super) desktop: Option<&'static str>,
     pub(super) device_code: String,
     pub(super) provider: String,
     pub(super) login_url: String,
@@ -379,33 +380,67 @@ async fn redeem_handoff_at_auth(
     }
 }
 
-fn spawn_pen_login_completion(state: AccountHttpState, generation: u64, pending: PendingHandoff) {
+// Bind the return target to the authenticated start, never to data supplied by the redirect.
+pub(super) fn desktop_origin(headers: &HeaderMap) -> Option<&'static str> {
+    match headers.get(header::ORIGIN)?.to_str().ok()? {
+        "goat2://app" => Some("goat2"),
+        "goat2-nightly://app" => Some("goat2-nightly"),
+        "goat2-dev://app" => Some("goat2-dev"),
+        "goat2-preview://app" => Some("goat2-preview"),
+        _ => None,
+    }
+}
+
+fn confirmed_login(status: &AccountStatusPayload) -> bool {
+    !status.deletion_pending
+        && match status.mesh_join.as_ref().map(|join| join.state.as_str()) {
+            Some("joining" | "pending_approval" | "waiting_for_online_member") => true,
+            None | Some("joined") => {
+                status.authenticated
+                    && status
+                        .account
+                        .as_ref()
+                        .is_some_and(|account| !account.account_id.is_empty())
+            }
+            Some(_) => false,
+        }
+}
+
+// A disconnected browser must not cancel an already redeemed flight. Join the bounded Pen
+// call before answering. A timeout means unconfirmed, never fall back to a previous account.
+async fn complete_handoff(
+    state: AccountHttpState,
+    generation: u64,
+    provider: String,
+    device_code: String,
+    login_url: String,
+) -> Result<AccountStatusPayload, StatusCode> {
     tokio::spawn(async move {
-        // Held across the check and the Pen call, like sign-out, unbind and deletion hold it: a
-        // sign-out either runs first (and this sign-in ends here) or waits until Pen answers this
-        // call or it times out. A request Pen only processes after that timeout is not covered;
-        // that needs a sign-out generation enforced by Pen itself.
         let _account = state.mutation_lock.lock().await;
         if state.pending_handoffs.generation() != generation {
-            return;
+            return Err(StatusCode::CONFLICT);
         }
         let pen_req = json!({
             "op": "account.login.complete",
-            "provider": pending.provider,
-            "deviceCode": pending.device_code,
-            "loginUrl": pending.login_url,
+            "provider": provider,
+            "deviceCode": device_code,
+            "loginUrl": login_url,
             "expiresIn": 120,
             "interval": 1,
             "hasHostPhones": super::pending_http::host_has_paired_phones_flag(state.data_dir.as_deref()),
         });
-        // Pen keeps polling on its own after this call times out (login_flight.go); the app's own poll joins it.
-        if let Err(err) = state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
-            tracing::warn!(
-                reason = pen_error_kind(&err),
-                "oauth callback: Pen login completion did not answer"
-            );
+        let result = state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await;
+        state.shared_caches.changed();
+        let raw = result.map_err(|err| {
+            tracing::warn!(reason = pen_error_kind(&err), "Pen could not confirm sign-in");
+            StatusCode::BAD_GATEWAY
+        })?;
+        let status = build_status_payload(&state, Some(&raw), Some(&login_url));
+        if !confirmed_login(&status) {
+            return Err(StatusCode::CONFLICT);
         }
-    });
+        Ok(status)
+    }).await.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
 fn pen_error_kind(err: &super::PenAccountError) -> &'static str {
@@ -423,6 +458,7 @@ fn html_callback_response(
     detail_ko: &str,
     detail_en: &str,
     ok: bool,
+    desktop: Option<&str>,
 ) -> Response {
     let csp_nonce = Uuid::new_v4().simple().to_string();
     let icon_svg = if ok {
@@ -435,12 +471,12 @@ fn html_callback_response(
     } else {
         "badge badge-err"
     };
-    let auto_close = if ok {
-        format!(
-            r#"<script nonce="{csp_nonce}">setTimeout(function(){{try{{window.close();}}catch(_){{}}}},650);</script>"#
-        )
-    } else {
-        String::new()
+    let return_link = match desktop {
+        Some(scheme) if ok => format!(
+            r#"<a id="open" href="{scheme}://open">GOAT 2 앱 열기 <span lang="en">Open GOAT 2</span></a>
+<script nonce="{csp_nonce}">location.assign(document.getElementById("open").href);</script>"#
+        ),
+        _ => String::new(),
     };
 
     let body = format!(
@@ -466,6 +502,9 @@ main{{width:100%;max-width:420px;background:var(--card);border:1px solid var(--b
 h1{{font-size:16px;font-weight:600;line-height:1.35;letter-spacing:-0.01em;}}
 .sub{{font-size:13px;color:var(--muted);margin-top:2px;}}
 p{{font-size:13px;line-height:1.55;color:var(--muted);margin-top:14px;}}
+#open{{display:flex;justify-content:center;align-items:center;gap:.6rem;flex-wrap:wrap;margin-top:1.4rem;padding:.8rem;border-radius:.6rem;background:var(--fg);color:var(--bg);font-size:.9rem;font-weight:600;text-decoration:none;}}
+#open span{{font-size:.8rem;font-weight:400;}}
+#open:focus-visible{{outline:medium solid var(--fg);outline-offset:.2rem;}}
 .en{{margin-top:4px;font-size:12px;opacity:0.85;}}
 </style>
 </head>
@@ -481,8 +520,8 @@ p{{font-size:13px;line-height:1.55;color:var(--muted);margin-top:14px;}}
 </div>
 <p>{detail_ko}</p>
 <p class="en">{detail_en}</p>
+{return_link}
 </main>
-{auto_close}
 </body>
 </html>"#
     );
@@ -535,6 +574,7 @@ pub(super) async fn get_oauth_callback(
             "인증이 취소되었거나 완료되지 않았습니다. 이 창을 닫고 GOAT 2 앱에서 다시 시도하세요.",
             "Authentication was canceled or could not finish. Close this tab and try again in GOAT 2.",
             false,
+            None,
         );
     }
 
@@ -547,6 +587,7 @@ pub(super) async fn get_oauth_callback(
             "로그인 상태 값이 없거나 만료되었습니다. GOAT 2 앱에서 다시 로그인을 시작하세요.",
             "The sign-in state parameter is missing or malformed. Start sign-in again from GOAT 2.",
             false,
+            None,
         );
     };
 
@@ -559,6 +600,7 @@ pub(super) async fn get_oauth_callback(
             "인증 핸드오프 코드가 없거나 잘못되었습니다. GOAT 2 앱에서 다시 시도하세요.",
             "The handoff code is missing or malformed. Return to GOAT 2 and try again.",
             false,
+            None,
         );
     };
 
@@ -578,6 +620,7 @@ pub(super) async fn get_oauth_callback(
                 "계정 삭제가 끝난 뒤 GOAT 2 앱에서 다시 로그인하세요.",
                 "This account is being deleted. Sign in again from GOAT 2 once the deletion has finished.",
                 false,
+                None,
             );
         }
         Ok(_) => {}
@@ -593,6 +636,7 @@ pub(super) async fn get_oauth_callback(
                 "잠시 후 이 페이지를 새로 고쳐 다시 시도하세요.",
                 "GOAT 2 could not check this machine's account state. Reload this page in a moment to try again.",
                 false,
+                None,
             );
         }
     }
@@ -610,6 +654,7 @@ pub(super) async fn get_oauth_callback(
             "이 콜백 링크는 이미 사용되었거나 만료되었습니다. GOAT 2 앱에서 새 로그인을 시작하세요.",
             "This sign-in link has already been used or expired. Start a fresh sign-in in GOAT 2.",
             false,
+            None,
         );
     };
 
@@ -632,18 +677,54 @@ pub(super) async fn get_oauth_callback(
                 "이 로그인 도중 로그아웃되었습니다. GOAT 2 앱에서 새 로그인을 시작하세요.",
                 "You signed out while this sign-in was finishing. Start a fresh sign-in in GOAT 2.",
                 false,
+                None,
             )
         }
         Ok(()) => {
-            spawn_pen_login_completion(state, generation, pending);
-            html_callback_response(
-                StatusCode::OK,
-                "로그인 완료 · GOAT 2 앱으로 돌아가세요",
-                "Signed in · Return to GOAT 2",
-                "계정 연결이 완료되었습니다. 이 창은 자동으로 닫히거나 직접 닫으셔도 됩니다.",
-                "Your account is linked. You can safely close this tab and return to GOAT 2.",
-                true,
+            let status = complete_handoff(
+                state,
+                generation,
+                pending.provider,
+                pending.device_code,
+                pending.login_url,
             )
+            .await;
+            match status {
+                Err(code) => html_callback_response(
+                    code,
+                    "앱에서 로그인을 확인하지 못했어요",
+                    "Sign-in not confirmed",
+                    "GOAT 2에서 연결 상태를 확인하고 필요하면 다시 로그인하세요.",
+                    "Check the connection in GOAT 2 and sign in again if needed.",
+                    false,
+                    None,
+                ),
+                Ok(status)
+                    if status
+                        .mesh_join
+                        .as_ref()
+                        .is_some_and(|join| join.state != "joined") =>
+                {
+                    html_callback_response(
+                        StatusCode::OK,
+                        "브라우저 로그인이 완료됐어요",
+                        "Browser sign-in complete",
+                        "GOAT 2 앱에서 기기 연결을 계속하거나 이 컴퓨터에서 먼저 시작하세요.",
+                        "Return to GOAT 2 to finish linking devices or start on this computer.",
+                        true,
+                        pending.desktop,
+                    )
+                }
+                Ok(_) => html_callback_response(
+                    StatusCode::OK,
+                    "로그인 완료 · GOAT 2 앱으로 돌아가세요",
+                    "Signed in · Return to GOAT 2",
+                    "앱이 열리지 않으면 직접 열어 주세요. 이 탭은 닫아도 됩니다.",
+                    "If GOAT 2 does not open, open it manually. You can close this tab.",
+                    true,
+                    pending.desktop,
+                ),
+            }
         }
         Err(HandoffRedeemError::Rejected(_)) => {
             tracing::warn!("oauth callback: the auth service rejected the handoff");
@@ -654,6 +735,7 @@ pub(super) async fn get_oauth_callback(
                 "인증 코드가 만료되었거나 거부되었습니다. GOAT 2 앱에서 다시 로그인을 시도하세요.",
                 "The handoff code was rejected or expired. Return to GOAT 2 to start again.",
                 false,
+                None,
             )
         }
         // The auth service did not confirm the redemption (busy, unreachable, or it answered 5xx or lost the answer):
@@ -673,6 +755,7 @@ pub(super) async fn get_oauth_callback(
                 "잠시 후 이 페이지를 새로 고쳐 다시 시도하세요.",
                 "Could not reach the GOAT auth service. Reload this page in a moment to try again.",
                 false,
+                None,
             )
         }
     }
@@ -705,6 +788,7 @@ pub(super) async fn post_login_handoff(
 }
 
 async fn handle_manual_handoff(state: &AccountHttpState, req: LoginHandoffRequestBody) -> Response {
+    let generation = state.pending_handoffs.generation();
     if let Some(resp) = super::manage::reject_if_deleting(state).await {
         return resp;
     }
@@ -792,27 +876,24 @@ async fn handle_manual_handoff(state: &AccountHttpState, req: LoginHandoffReques
         ),
         Ok(()) => {
             state.pending_handoffs.remove_by_device_code(&device_code);
-            let pen_req = json!({
-                "op": "account.login.complete",
-                "provider": provider,
-                "deviceCode": device_code,
-                "loginUrl": login_url,
-                "expiresIn": 60,
-                "interval": 1,
-                "hasHostPhones": super::pending_http::host_has_paired_phones_flag(state.data_dir.as_deref()),
-            });
-            let status_payload = match state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
-                Ok(val) => build_status_payload(state, Some(&val), Some(&login_url)),
-                Err(_) => match state
-                    .client
-                    .call(json!({ "op": "account.status" }), PEN_STATUS_TIMEOUT)
-                    .await
-                {
-                    Ok(status_val) => {
-                        build_status_payload(state, Some(&status_val), Some(&login_url))
-                    }
-                    Err(_) => build_status_payload(state, None, Some(&login_url)),
-                },
+            let status_payload = match complete_handoff(
+                state.clone(),
+                generation,
+                provider,
+                device_code,
+                login_url,
+            )
+            .await
+            {
+                Ok(status) => status,
+                Err(code) => {
+                    return json_response(
+                        code,
+                        json!({
+                            "error": "sign_in_unconfirmed", "message": "Sign-in not confirmed. Check the connection and try again."
+                        }),
+                    );
+                }
             };
             json_response(
                 StatusCode::OK,

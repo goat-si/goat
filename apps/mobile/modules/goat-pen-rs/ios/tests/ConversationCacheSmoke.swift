@@ -95,7 +95,7 @@ extension SmokeMain {
 
     let tasks = RecordingTasks()
     let suspension = NativeSuspension(endQueue: DispatchQueue(label: "smoke.end-task"))
-    // No participant: the hooks only record the state ("off" builds).
+    // No participant: the hooks only record the state.
     suspension.willResignActive()
     suspension.didEnterBackground(tasks: tasks)
     suspension.willEnterForeground()

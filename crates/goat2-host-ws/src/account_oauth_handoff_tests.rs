@@ -287,6 +287,7 @@ async fn oauth_callback_validates_state_redeems_at_auth_kicks_pen_and_rejects_re
     // 1. Start login with our guarded server's loopback origin.
     let start_resp = http
         .post(format!("{base}/api/account/login"))
+        .header("origin", "goat2-nightly://app")
         .bearer_auth("tok")
         .json(&json!({
             "provider": "google",
@@ -373,8 +374,17 @@ async fn oauth_callback_validates_state_redeems_at_auth_kicks_pen_and_rejects_re
     assert!(html.contains("로그인 완료 · GOAT 2 앱으로 돌아가세요"));
     assert!(html.contains("Signed in · Return to GOAT 2"));
     assert!(html.contains("#020203"));
+    assert!(html.contains(r#"href="goat2-nightly://open""#));
+    assert!(html.contains("GOAT 2 앱 열기") && html.contains("Open GOAT 2"));
+    assert!(html.contains("location.assign"));
+    assert!(!html.contains(&state));
     assert!(!html.contains("dev-direct-secret-123"));
     assert!(!html.contains("handoff-secret-xyz"));
+
+    // Optional Chromium evidence uses the real callback body and CSP with synthetic input.
+    if std::env::var_os("GOAT2_CAPTURE_OAUTH_PAGE").is_some() {
+        println!("OAUTH_PAGE {}", json!({"html": html, "csp": csp}));
+    }
 
     // Verify exact payload sent to /v1/device/complete-handoff.
     let calls = auth_calls.lock().unwrap().clone();
@@ -387,10 +397,10 @@ async fn oauth_callback_validates_state_redeems_at_auth_kicks_pen_and_rejects_re
         })
     );
 
-    // Verify background Pen completion fired.
+    // Verify the shared Pen completion ran.
     tokio::time::timeout(std::time::Duration::from_secs(2), notified)
         .await
-        .expect("background Pen account.login.complete must be triggered");
+        .expect("Pen account.login.complete must be triggered");
     assert!(pen.calls.lock().unwrap().iter().any(|c| {
         c.get("op").and_then(Value::as_str) == Some("account.login.complete")
             && c.get("deviceCode").and_then(Value::as_str) == Some("dev-direct-secret-123")
@@ -571,6 +581,7 @@ fn a_sign_out_between_take_and_restore_keeps_the_state_gone() {
     let store = PendingHandoffStore::default();
     let entry = PendingHandoff {
         nonce: "n".repeat(64),
+        desktop: None,
         device_code: "dev-signed-out".to_owned(),
         provider: "google".to_owned(),
         login_url: DEFAULT_LOGIN_URL.to_owned(),

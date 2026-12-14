@@ -172,6 +172,9 @@ pub(super) async fn connection(
     // poll. Never to phones. Connect sends nothing: a client reads the status when it opens.
     let _sign_in_tasks: Vec<AbortOnDrop> = if phone.is_none() {
         let mut watches = Vec::new();
+        if let Some(account) = &app.account {
+            watches.push((goat2_contracts::SignInChangeKind::Account, account.watch()));
+        }
         if let Some(rx) = app.host.mcp_oauth_api().and_then(|api| api.watch_changes()) {
             watches.push((goat2_contracts::SignInChangeKind::McpOAuth, rx));
         }
@@ -185,12 +188,20 @@ pub(super) async fn connection(
         watches
             .into_iter()
             .map(|(kind, mut rx)| {
-                rx.borrow_and_update();
+                let mut generation = *rx.borrow_and_update();
                 let tx = tx.clone();
                 AbortOnDrop(tokio::spawn(async move {
                     while rx.changed().await.is_ok() {
-                        rx.borrow_and_update();
-                        send(&tx, HostFrame::sign_in_changed(kind));
+                        let current = *rx.borrow_and_update();
+                        let signal = if kind == goat2_contracts::SignInChangeKind::Account
+                            && current != generation
+                        {
+                            goat2_contracts::SignInChangeKind::AccountSignedOut
+                        } else {
+                            kind
+                        };
+                        generation = current;
+                        send(&tx, HostFrame::sign_in_changed(signal));
                     }
                 }))
             })

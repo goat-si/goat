@@ -1204,6 +1204,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
               tokensResetKey={bridge.tokensResetKey}
               collapsedFileIdsJson={bridge.collapsedFileIdsJson}
               onDebug={onDebug}
+              {...(Platform.OS === "ios" ? { showsViewedCheckbox: Boolean(commit) || viewed.canToggle } : {})}
               viewedFileIdsJson={bridge.viewedFileIdsJson}
               selectedRowIdsJson={bridge.selectedRowIdsJson}
               onPressLine={(event) => {

@@ -1,5 +1,5 @@
 import { forgetNewBotEnvironment } from "@goat2/client-runtime/goatBot";
-import { removedWithRelay } from "@goat2/client-runtime/connection";
+import { connectionRoutes, removedWithRelay } from "@goat2/client-runtime/connection";
 import {
   ChannelListBotsResult,
   ChannelListOpenAsksResult,
@@ -22,6 +22,11 @@ type Persistence = {
     live: boolean,
   ) => Promise<ReadonlyArray<string>>;
   readonly accountAtom: Atom.Atom<string | null>;
+  readonly pairingAtom?: (id: EnvironmentId) => Atom.Atom<string | null>;
+  readonly followPairings?: (
+    registry: AtomRegistry.AtomRegistry,
+    invalidate: (id: EnvironmentId) => void,
+  ) => () => void;
   readonly observeAccount?: (accountId: string | null) => Promise<void>;
   readonly startMaintenance?: (onChange: () => void, onFailure: () => void) => () => void;
 };
@@ -36,16 +41,81 @@ const noteSummaryChange = (registry: AtomRegistry.AtomRegistry) =>
   registry.update(keptSummaryChangeAtom, (value) => value + 1);
 const reportStorageFailure = () => console.warn("Could not update the offline bot summary.");
 
+interface PenAccount {
+  readonly phoneKeyRef: string;
+  readonly session: {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): {
+      readonly account: {
+        readonly accountId: string;
+        readonly machines: readonly { readonly nodeId: string; readonly revokedAt?: number }[];
+      } | null;
+    };
+  };
+}
+
+// Account-approved Pen machines use a separate phone identity from the managed relay.
+// Its sign-out removes the keychain record before the catalog necessarily changes.
+function followPenAccount(
+  registry: AtomRegistry.AtomRegistry,
+  { session, phoneKeyRef }: PenAccount,
+) {
+  let previous = session.getSnapshot().account;
+  return session.subscribe(() => {
+    const account = session.getSnapshot().account;
+    if (account === previous) return;
+    const switched = previous !== null && previous.accountId !== account?.accountId;
+    previous = account;
+    const revoked = new Set(
+      account?.machines
+        .filter((machine) => machine.revokedAt !== undefined)
+        .map((machine) => machine.nodeId),
+    );
+    if (!switched && revoked.size === 0) return;
+    for (const [id, entry] of registry.get(environmentCatalog.catalogValueAtom).entries) {
+      if (
+        connectionRoutes(entry).some(
+          ({ target }) =>
+            target._tag === "Goat2PenConnectionTarget" &&
+            target.phoneKeyRef === phoneKeyRef &&
+            (switched || revoked.has(target.nodeId)),
+        )
+      )
+        refuseConnection(registry, id);
+    }
+  });
+}
+
 export function installKeptSummaryPersistence(
   registry: AtomRegistry.AtomRegistry,
   persistence: Persistence,
+  penAccount?: PenAccount,
 ): () => void {
   installed.set(registry, persistence);
+  // A temporary Clerk detach also sets null. Keep the last identity for comparison on
+  // reattach. Explicit sign-out already purges summaries and refuses relay-only machines.
+  let account = registry.get(persistence.accountAtom);
+  const stopAccount = registry.subscribe(persistence.accountAtom, (next) => {
+    if (next === null || account === next) return;
+    const switched = account !== null;
+    account = next;
+    if (!switched) return;
+    for (const id of registry.get(environmentCatalog.catalogValueAtom).entries.keys())
+      for (const kind of KEPT_KINDS) startOver(registry, id, kind, false);
+    purgeKeptSummaries(registry);
+  });
+  const stopPairings = persistence.followPairings?.(registry, (id) => {
+    if (!registry.get(connectionRefusedAtom(id))) refuseConnection(registry, id);
+  });
+  const stopPen = penAccount && followPenAccount(registry, penAccount);
   const stopMaintenance = persistence.startMaintenance?.(
     () => noteSummaryChange(registry),
     reportStorageFailure,
   );
   return () => {
+    stopAccount();
+    stopPen?.();
+    stopPairings?.();
     stopMaintenance?.();
     installed.delete(registry);
   };
@@ -112,6 +182,11 @@ export function purgeKeptSummaries(registry: AtomRegistry.AtomRegistry): void {
 
 let generation = 0;
 const keptFamily = Atom.family((_key: string) => Atom.make<unknown>(null).pipe(Atom.keepAlive));
+export const keptBotStampAtom = Atom.family((_id: EnvironmentId) =>
+  Atom.make<{ readonly expires: number; readonly scope: string | null } | null>(null).pipe(
+    Atom.keepAlive,
+  ),
+);
 const flagFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));
 const restartFamily = Atom.family((_key: string) =>
   Atom.make<number | null>(null).pipe(Atom.keepAlive),
@@ -163,6 +238,7 @@ export function startOver(
   registry.set(keptReadEpochAtom(environmentId), restart);
   registry.set(staleAtom(kind, environmentId), restart);
   registry.set(keptAtom(kind, environmentId), null);
+  if (kind === "bots") registry.set(keptBotStampAtom(environmentId), null);
   if (refresh) refreshers.get(registry)?.(environmentId, kind);
 }
 

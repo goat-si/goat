@@ -281,3 +281,11 @@ describe("mobile translation catalogs", () => {
     expect(missing).toEqual([]);
   });
 });
+
+it("localizes the route failure exit in Korean and every mobile catalog", () => {
+  const key = hashSource({ source: "Go back", dataFormat: "ICU" });
+  expect(readCatalog("ko")[key]).toBe("뒤로 가기");
+  for (const locale of gtConfig.locales) expect(readCatalog(locale)[key]?.trim()).toBeTruthy();
+  const stack = NodeFS.readFileSync(NodePath.join(mobileRoot, "src/Stack.tsx"), "utf8");
+  expect(stack).toContain('label: gt("Go back")');
+});

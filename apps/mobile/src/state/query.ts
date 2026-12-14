@@ -14,6 +14,8 @@ export interface EnvironmentQueryView<A> {
   readonly successResult: AsyncResult.Success<A, unknown> | null;
   readonly error: string | null;
   readonly cause: unknown;
+  /** A null query has no request yet, unlike an enabled query whose prior result idled out. */
+  readonly isDisabled?: boolean;
   readonly isPending: boolean;
   readonly isSuccess: boolean;
   readonly refresh: () => void;
@@ -39,6 +41,7 @@ export function useEnvironmentQuery<A, E>(
     successResult: result._tag === "Success" && !result.waiting ? result : null,
     cause,
     error: result._tag === "Failure" ? formatError(result.cause) : null,
+    isDisabled: atom === null,
     isPending: atom !== null && result.waiting,
     isSuccess: result._tag === "Success",
     refresh,

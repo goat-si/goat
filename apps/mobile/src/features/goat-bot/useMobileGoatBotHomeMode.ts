@@ -11,7 +11,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { resolveGoatBotHomeSelection } from "@goat2/client-runtime/goatBot";
-import { useOfflineBotSummary } from "./useOfflineBotSummary";
+import { useKeptBotSummary } from "./useOfflineBotSummary";
 import { useMobileGoatBotEnvironments } from "./useMobileGoatBotEnvironments";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import {
@@ -77,8 +77,15 @@ export function useMobileGoatBotHomeMode() {
 export function useMobileGoatBotModeWithOfflineSummary(restoreOffline = true) {
   const home = useMobileGoatBotHomeMode();
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const summary = useOfflineBotSummary(null, restoreOffline && !home.known);
-  if (summary === null) return home;
+  // A paired computer can connect before its first capability advertisement. Keep
+  // the sidebar in the saved mode while its verified local summary is still usable.
+  const only = home.environments.length === 1 ? home.environments[0] : undefined;
+  const summary = useKeptBotSummary(
+    only?.environmentId ?? null,
+    restoreOffline && !home.known && only?.homeTarget?.settingsLoaded !== true,
+    only !== undefined,
+  );
+  if (summary == null) return home;
   return {
     ...home,
     known: true,

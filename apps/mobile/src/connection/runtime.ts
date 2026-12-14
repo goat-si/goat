@@ -43,7 +43,6 @@ import {
   readShellColdIndex,
   writeShellColdIndex,
 } from "../persistence/shell-cold-index";
-import { part12Flags } from "../perf/part12Flags";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
 import { createResumeDeferredRunner } from "./app-state-wakeups";
@@ -669,16 +668,10 @@ let launchThreadPersistence:
   | Promise<Goat2ThreadCursorPersistence>
   | null = null;
 
-/**
- * mobile.conversationCache (PRD Part 12 P12-15), decided on the first thread persistence call of this launch (flags
- * are frozen per launch). "off" answers with the KV persistence above, synchronously and unchanged. "on" looks up
- * GoatConversationCache once (expo through lazyNativeModules) and keeps thread baselines in the Rust conversation
- * cache when the build has it, else in the KV persistence.
- */
+/** Share the first native lookup across concurrent callers, then use the resolved persistence directly. */
 function threadPersistenceForLaunch(): Goat2ThreadCursorPersistence | Promise<Goat2ThreadCursorPersistence> {
   if (launchThreadPersistence !== null) return launchThreadPersistence;
   const selected = selectThreadPersistence<Goat2ThreadCursorPersistence>({
-    flag: () => part12Flags()["mobile.conversationCache"],
     resolveNative: resolveConversationCacheNative,
     kv: mobileGoat2ThreadCursorPersistence,
     onError: (cause) => console.warn("Conversation cache: the native module could not be loaded", cause),
@@ -707,15 +700,12 @@ function threadPersistenceForLaunch(): Goat2ThreadCursorPersistence | Promise<Go
     },
   });
   launchThreadPersistence = selected;
-  if (selected instanceof Promise) {
-    void selected.then((persistence) => {
-      launchThreadPersistence = persistence;
-    });
-  }
+  void selected.then((persistence) => {
+    launchThreadPersistence = persistence;
+  });
   return selected;
 }
 
-/** Runs use on this launch's thread persistence, after the one lookup "on" needs. */
 function withThreadPersistence<R>(
   use: (persistence: Goat2ThreadCursorPersistence) => R | Promise<R>,
 ): R | Promise<R> {

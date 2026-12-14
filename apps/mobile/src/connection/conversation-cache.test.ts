@@ -114,23 +114,19 @@ function setup(options?: { readonly maxOrdinary?: number }) {
 const scope = conversationCacheScope;
 
 describe("selecting the thread persistence", () => {
-  it("answers with the KV persistence at once, never looking up the native module, with mobile.conversationCache off", () => {
-    const resolveNative = vi.fn(async () => fakeNative().native);
-    const create = vi.fn(() => "cache");
-    expect(selectThreadPersistence({ flag: () => "off", resolveNative, kv: "kv", create })).toBe("kv");
-    expect(resolveNative).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
-  });
-
   it("keeps the KV path when the build has no native cache or it fails to load, and uses the cache when present", async () => {
     const create = vi.fn(() => "cache");
     await expect(
-      selectThreadPersistence({ flag: () => "on", resolveNative: async () => null, kv: "kv", create }),
+      selectThreadPersistence({ resolveNative: async () => null, kv: "kv", create }),
+    ).resolves.toBe("kv");
+    const partial = fakeNative().native;
+    Reflect.deleteProperty(partial, "loadBaseline");
+    await expect(
+      selectThreadPersistence({ resolveNative: async () => partial, kv: "kv", create }),
     ).resolves.toBe("kv");
     const onError = vi.fn();
     await expect(
       selectThreadPersistence({
-        flag: () => "on",
         resolveNative: async () => {
           throw new Error("no expo");
         },
@@ -143,7 +139,7 @@ describe("selecting the thread persistence", () => {
     expect(create).not.toHaveBeenCalled();
     const native = fakeNative().native;
     await expect(
-      selectThreadPersistence({ flag: () => "on", resolveNative: async () => native, kv: "kv", create }),
+      selectThreadPersistence({ resolveNative: async () => native, kv: "kv", create }),
     ).resolves.toBe("cache");
     expect(create).toHaveBeenCalledWith(native);
   });
@@ -153,7 +149,6 @@ describe("selecting the thread persistence", () => {
     const native = fakeNative().native;
     await expect(
       selectThreadPersistence({
-        flag: () => "on",
         resolveNative: async () => native,
         kv: "kv",
         create: () => {
@@ -400,7 +395,7 @@ describe("clearing the conversation cache from Settings", () => {
     expect(native.clear).not.toHaveBeenCalled();
   });
 
-  it("deletes an earlier launch's files when the cache is off this launch", async () => {
+  it("deletes an earlier launch's files before the cache starts this launch", async () => {
     const fake = fakeNative();
     await clearConversationCache({ type: "all" }, async () => fake.native);
     expect(fake.native.clear).toHaveBeenCalledTimes(1);

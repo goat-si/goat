@@ -10,17 +10,13 @@ import {
 } from "./thread-baseline-retention";
 
 /**
- * The conversation cache (PRD Part 12 P12-15) as the thread persistence: with mobile.conversationCache = "on", thread
- * baselines ({cursor, state}, the same encoding the KV path stores) live in the Rust cache (goat2-client-cache through
- * the GoatConversationCache native module, modules/goat-pen-rs) instead of the hot-shell KV on the JS thread. The
- * native side closes the cache whenever the app leaves the foreground (NativeSuspension), so a write can be refused
- * for a lifecycle reason; this adapter keeps the newest refused baseline of each thread and writes it again, because
+ * Linked builds store thread baselines ({cursor, state}) in the Rust conversation cache
+ * through GoatConversationCache (modules/goat-pen-rs). NativeSuspension closes the cache
+ * whenever the app leaves the foreground. This adapter retries the latest refused baseline for each thread because
  * the thread subscription records a cursor as persisted as soon as it hands it over (threadMethod.ts).
  *
- * With "off" none of this runs: selectThreadPersistence never looks up the native module and the KV persistence
- * stays as it was. The cache does not read the KV baselines: the first "on" launch opens each thread without one and
- * the host sends it whole, as on a cold start; a later "off" launch resumes from the older KV baseline's cursor, which
- * the host catches up. A removal or clear the cache could not confirm yet hides the thread's baseline until it can.
+ * A native cache miss starts cold. Never read a stale KV baseline after selecting the native cache.
+ * A removal or clear the cache could not confirm yet hides the thread's baseline until it can.
  */
 
 /** GoatConversationCacheModule (iOS and Android); present only in builds that link the Rust library. */
@@ -47,15 +43,9 @@ const NATIVE_MODULE = "GoatConversationCache";
 /** The cache's LRU index in the hot-shell KV (the KV path keeps its own under goat2:thread-baseline-index). */
 export const CONVERSATION_CACHE_INDEX_KEY = "goat2:conversation-cache-index";
 
-/** Loads expo through lazyNativeModules on first use, so nothing reaches it while the flag is off. */
 export async function resolveConversationCacheNative(): Promise<ConversationCacheNative | null> {
   const { requireOptionalNativeModule } = await loadExpo();
   return requireOptionalNativeModule<ConversationCacheNative>(NATIVE_MODULE);
-}
-
-/** This build contains the native conversation cache (goat-pen-rs is linked). */
-export async function conversationCacheInBuild(): Promise<boolean> {
-  return (await resolveConversationCacheNative()) !== null;
 }
 
 /** One scope per thread: JSON keeps any environment or thread id apart. */
@@ -330,45 +320,43 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
   };
 }
 
-/**
- * This launch's thread persistence: the cache only with mobile.conversationCache = "on" and the native module in the
- * build. With "off" the answer is the KV persistence, synchronously, and the native module is never looked up.
- */
-export function selectThreadPersistence<P>(input: {
-  readonly flag: () => "off" | "on";
+/** Choose once per launch, retaining KV if the native cache is unavailable or fails to initialize. */
+export async function selectThreadPersistence<P>(input: {
   readonly resolveNative: () => Promise<ConversationCacheNative | null>;
   readonly kv: P;
   readonly create: (native: ConversationCacheNative) => P;
   readonly onError?: (cause: unknown) => void;
-}): P | Promise<P> {
-  if (input.flag() !== "on") return input.kv;
-  const fallBack = (cause: unknown) => {
+}): Promise<P> {
+  try {
+    const native = await input.resolveNative();
+    // A partial bridge can still clear old files, but cannot own thread persistence.
+    if (
+      typeof native?.start !== "function" ||
+      typeof native.loadBaseline !== "function" ||
+      typeof native.saveBaseline !== "function" ||
+      typeof native.removeScopes !== "function" ||
+      typeof native.listScopes !== "function" ||
+      typeof native.clear !== "function"
+    ) {
+      return input.kv;
+    }
+    return input.create(native);
+  } catch (cause) {
     input.onError?.(cause);
     return input.kv;
-  };
-  return input.resolveNative().then((native) => {
-    if (native === null) return input.kv;
-    try {
-      return input.create(native);
-    } catch (cause) {
-      return fallBack(cause);
-    }
-  }, fallBack);
+  }
 }
 
 let launchCache: Pick<ConversationCacheThreadPersistence<never>, "clearAll" | "clearEnvironment"> | null = null;
 
-/** The cache this launch persists thread baselines in (runtime.ts, when mobile.conversationCache is "on"). */
+/** The cache this launch persists thread baselines in. */
 export function setLaunchConversationCache(
   cache: Pick<ConversationCacheThreadPersistence<never>, "clearAll" | "clearEnvironment"> | null,
 ): void {
   launchCache = cache;
 }
 
-/**
- * Settings' "Clear cache": the cache in use clears the environment's scopes (or all of them). Without one this launch
- * a scoped clear still has to enumerate the previous launch’s scopes. Only Clear All removes whole files.
- */
+/** Before the first thread opens, only Clear All can remove a whole file. Scoped clears enumerate matching threads. */
 export async function clearConversationCache(
   scope: { readonly type: "all" } | { readonly type: "environment"; readonly environmentId: string },
   resolveNative: () => Promise<ConversationCacheNative | null> = resolveConversationCacheNative,

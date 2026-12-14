@@ -63,7 +63,6 @@ export function installDisplayCache<L>(
       const account = registry.get(pairing.accountAtom);
       const lease = pairing.store.lease(id);
       if (!entry?.enabled || registry.get(connectionRefusedAtom(id))) return [];
-      let scopes: readonly string[];
       const target = entry.target;
       if (target._tag === "Goat2PenConnectionTarget") {
         const machine = await penMachineRecords(secureStore).read(target.nodeId);
@@ -75,18 +74,9 @@ export function installDisplayCache<L>(
           machine.noisePub !== target.noisePub
         )
           return [];
-        scopes = [
-          JSON.stringify([
-            id,
-            machine.nodeId,
-            machine.noisePub,
-            machine.phoneKeyRef,
-            machine.pairedAt,
-          ]),
-        ];
-      } else {
-        scopes = await pairing.scopes(registry, id, live);
       }
+      // The installed resolver also checks the current Keychain item and the live route.
+      const scopes = await pairing.scopes(registry, id, live);
       if (
         registry.get(environmentCatalog.catalogValueAtom).entries.get(id) !== entry ||
         registry.get(pairing.accountAtom) !== account ||
@@ -117,11 +107,12 @@ export function installDisplayCache<L>(
   });
   let previousAccount = registry.get(pairing.accountAtom);
   const stopAccount = registry.subscribe(pairing.accountAtom, (account) => {
-    const previous = previousAccount;
-    previousAccount = account;
-    // Initial sign-in may be restoration of the same account. Only its own sealed rows can match.
-    if (previous !== null && previous !== account) clearDisplayData();
-    else if (account !== previous) invalidateDisplayReaders();
+    // A temporary provider detach also publishes null. Hide the old readers, but keep the
+    // encrypted copies until explicit sign-out or a different account is confirmed.
+    const switched = account !== null && previousAccount !== null && previousAccount !== account;
+    if (account !== null) previousAccount = account;
+    if (switched) clearDisplayData();
+    else invalidateDisplayReaders();
   });
   const watched = new Map<string, { identity: string; dispose: () => void }>();
   const stopCatalog = registry.subscribe(

@@ -47,8 +47,17 @@ test("Machine B automatic Pen mesh join states render cleanly in Light & Dark", 
       const panel = page.locator(selector);
       await expect(panel).toBeVisible();
       await expect(panel).toContainText(expectedText);
+      if (scene === "auth-gate-mesh-waiting") {
+        await expect(panel).toContainText("Browser sign-in complete");
+        await expect(panel.locator("[data-mesh-join-use-local]")).toBeEnabled();
+      }
       if (shotDir) {
         await page.screenshot({ path: path.join(shotDir, `machine-b-${scene}-${scheme}.png`) });
+      }
+      if (scene === "auth-gate-mesh-waiting") {
+        await panel.locator("[data-mesh-join-use-local]").click();
+        await expect(page.locator("[data-cloud-auth-gate]")).toHaveCount(0);
+        await expect(page.locator("[data-auth-gate-mesh-join]")).toHaveCount(0);
       }
     }
   }

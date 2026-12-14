@@ -8,7 +8,6 @@ import {
   collectExternalUsageLinks,
   cursorUsageWindowDetails,
   formatDuration,
-  formatResetsIn,
   paceRemainingPercent,
   remainingPercent,
   type LimitPoolWindow,
@@ -31,6 +30,7 @@ import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
 import { ResetCredits } from "./UsageLimitsSection";
+import { maskedAccount, UsageQuotaRow } from "./UsageQuotaRow";
 import { ZeroSpendCap } from "./UsageLimitDetails";
 import { withInferredRollingAccountKeys } from "./inferredLimitAccounts";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
@@ -82,8 +82,8 @@ const VERDICT_CLASS = {
 } as const;
 
 function rowName(row: LimitBoardRow) {
-  if (row.name) return row.name;
-  if (row.email) return "••••••@••••••";
+  if (row.name) return row.name.includes("@") ? maskedAccount(row.name) : row.name;
+  if (row.email) return maskedAccount(row.email);
   return DRIVER_LABEL[row.driver] ?? getProviderClient(row.driver)?.label ?? String(row.driver);
 }
 
@@ -134,46 +134,15 @@ function LimitRow({
           {details.join(" · ")}
         </Text>
       ) : null}
-      {cells.map(({ pool, window }) => {
-        const remaining = remainingPercent(window);
-        const fullLabel = cursorUsageWindowDetails(pool.id, group.pool)?.label ?? pool.label;
-        const sepIdx = fullLabel.lastIndexOf("·");
-        const prefix = sepIdx > 0 ? fullLabel.slice(0, sepIdx).trim() : null;
-        const suffix = sepIdx > 0 ? fullLabel.slice(sepIdx + 1).trim() : null;
-        return (
-          <View key={`${pool.kind}:${pool.id}`} className="flex-row items-center gap-2">
-            {prefix && suffix ? (
-              <View className="w-28 flex-row items-center">
-                <Text numberOfLines={1} className="min-w-0 shrink text-xs text-foreground-muted">
-                  {prefix}
-                </Text>
-                <Text numberOfLines={1} className="shrink-0 text-xs text-foreground-muted">
-                  {" · "}
-                </Text>
-                <Text numberOfLines={1} className="shrink-0 text-xs font-goat-medium text-foreground">
-                  {suffix}
-                </Text>
-              </View>
-            ) : (
-              <Text numberOfLines={1} className="w-28 text-xs text-foreground-muted">
-                {fullLabel}
-              </Text>
-            )}
-            <View className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-subtle">
-              <View
-                className="h-full rounded-full"
-                style={{ width: `${remaining}%`, backgroundColor: color }}
-              />
-            </View>
-            <Text className="w-16 text-right text-xs font-goat-medium tabular-nums text-foreground">
-              {gt("{percent}% left", { percent: remaining })}
-            </Text>
-            <Text className="w-14 text-right text-xs tabular-nums text-foreground-muted">
-              {formatResetsIn(window, now)?.replace("resets in ", "↻ ") ?? ""}
-            </Text>
-          </View>
-        );
-      })}
+      {cells.map(({ pool, window }) => (
+        <UsageQuotaRow
+          key={`${pool.kind}:${pool.id}`}
+          label={cursorUsageWindowDetails(pool.id, group.pool)?.label ?? pool.label}
+          window={window}
+          now={now}
+          color={color}
+        />
+      ))}
     </View>
   );
   const first = cells[0];
@@ -226,7 +195,7 @@ function LimitGroupCard({
           {gt("OpenCodex reports {readings}", { readings: group.poolReadings })}
         </Text>
       ) : null}
-      {group.windows.length > 0 ? (
+      {group.windows.length > 0 && (group.kind === "pool" || group.rows.length !== 1) ? (
         <Text className="text-xs tabular-nums text-foreground-muted">
           {group.windows
             .map(
@@ -471,7 +440,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   className="min-h-[44px] justify-center"
                 >
                   <Text className="text-sm text-foreground-muted">
-                    {revealed ? account.email : "••••••@••••••"}
+                    {revealed ? account.email : maskedAccount(account.email)}
                   </Text>
                 </Pressable>
               ) : null}

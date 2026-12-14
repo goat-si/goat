@@ -665,6 +665,10 @@ public final class GoatReviewDiffView: ExpoView, UIScrollViewDelegate {
     }
   }
 
+  func setShowsViewedCheckbox(_ visible: Bool) {
+    contentView.showsViewedCheckbox = visible
+  }
+
   func setViewedFileIdsJson(_ viewedFileIdsJson: String) {
     contentView.viewedFileIds = decodeFileIdSet(viewedFileIdsJson)
   }
@@ -1145,6 +1149,9 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
       clampHorizontalOffsets()
       setNeedsDisplayForVisibleBounds()
     }
+  }
+  var showsViewedCheckbox = true {
+    didSet { setNeedsDisplayForVisibleBounds() }
   }
   var viewedFileIds: Set<String> = [] {
     didSet {
@@ -1635,7 +1642,7 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
     let interactiveRects = fileHeaderInteractiveRects(for: row, cardRect: rect)
     let fileId = resolvedFileId(for: row)
 
-    if interactiveRects.checkboxHitTarget.contains(point) {
+    if showsViewedCheckbox && interactiveRects.checkboxHitTarget.contains(point) {
       onToggleViewedFile?(fileId)
       return
     }
@@ -2178,7 +2185,9 @@ private final class ReviewDiffContentView: UIView, UIGestureRecognizerDelegate {
 
     drawFileIcon(rect: interactiveRects.icon, changeType: row.changeType)
 
-    drawViewedCheckbox(rect: interactiveRects.checkbox, checked: viewedFileIds.contains(fileId))
+    if showsViewedCheckbox {
+      drawViewedCheckbox(rect: interactiveRects.checkbox, checked: viewedFileIds.contains(fileId))
+    }
 
     let deletions = row.deletions ?? 0
     let additions = row.additions ?? 0

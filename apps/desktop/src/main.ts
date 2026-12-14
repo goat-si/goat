@@ -122,6 +122,7 @@ import {
 } from "./inspectorGuard.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
+import { openLaunchArguments, revealReturnedWindow } from "./app/oauthReturn.ts";
 import { hostEndpointOf } from "./app/hostEndpoint.ts";
 import { appOwnerId } from "./app/appOwnerId.ts";
 import { readBuildInfo, versionLabelOf } from "./app/readBuildInfo.ts";
@@ -576,6 +577,11 @@ function pickTrayAction(action: TrayAction): void {
   dispatchTrayAction(action, trayPicks, activateTrayWindow);
 }
 
+function revealReturn(win: BrowserWindow): void {
+  revealReturnedWindow(win, process.platform, (options) => app.focus(options));
+  if (!win.isDestroyed()) backgroundThrottling.reconcile(win);
+}
+
 function reveal(win: BrowserWindow): void {
   revealWindow(win, (target) => backgroundThrottling.reconcile(target));
 }
@@ -740,7 +746,7 @@ const mainIpc = createMainIpcHandlers({
   threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),
     icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
     isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, process.platform) },
-  reveal,
+  revealReturn, reveal,
   exitFullscreen: (target) => fullscreenExit.exitAllFullscreen(target),
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,
@@ -830,10 +836,10 @@ const boot = () => {
   // A second launch before installSubsystems() ran waits for it: windows need the browser and IPC bridges.
   const secondInstancesBeforeBoot: string[][] = [];
   const onSecondInstance = (argv: string[]) => {
-    if (argv.some((value) => mainIpc.openIncomingUrl(value))) return;
+    if (openLaunchArguments(argv, mainIpc.openIncomingUrl)) return;
     const win = mainWindow();
     if (win === undefined) createWindow();
-    else reveal(win);
+    else revealReturn(win);
   };
   app.on("second-instance", (_event, argv) => {
     if (subsystemsInstalled) onSecondInstance(argv);
@@ -891,7 +897,7 @@ const boot = () => {
     handleOpenUrl = mainIpc.openIncomingUrl;
     handleOpenFile = mainIpc.deliverOpenFile;
     for (const url of queuedStartupUrls) mainIpc.openIncomingUrl(url);
-    for (const value of process.argv) mainIpc.openIncomingUrl(value);
+    openLaunchArguments(process.argv, mainIpc.openIncomingUrl, true);
     if (liveAppWindows().length === 0) createWindow();
     // The first window is loading: the tray and the system-wake hooks are built while its renderer starts (SB-01). No
     // tray feed can come before this: it comes from the page over IPC, on a later turn.

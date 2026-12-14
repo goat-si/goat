@@ -1,9 +1,10 @@
+import { deadlineStore } from "@goat2/client/clock";
 import { useAtomSet, useAtomValue, RegistryContext } from "@effect/atom-react";
 import { accessDenied } from "@goat2/client-runtime/goatBot";
 import type { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { channelEnvironment } from "../../state/channels";
@@ -14,6 +15,8 @@ import {
   computerKey,
   connectionRefusedAtom,
   keptAtom,
+  keptBotStampAtom,
+  getKeptSummaryPersistence,
   keptReadEpochAtom,
   refuseConnection,
   refuseKeptRead,
@@ -24,10 +27,12 @@ import {
   startOver,
   type KeptKind,
 } from "./keptPerComputerStore";
+import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { openAsks } from "./openAsksRead";
 
 export { resetKeptPerComputerForTests } from "./keptPerComputerStore";
 
+const NO_STAMP = Atom.make(null);
 const NO_KEPT = Atom.make<unknown>(null);
 const NO_EPOCH = Atom.make(0);
 const NOT_STALE = Atom.make<number | null>(null);
@@ -118,10 +123,18 @@ export function followKeptPerComputerCatalog(registry: AtomRegistry.AtomRegistry
     { immediate: true },
   );
   const connected = new Set<EnvironmentId>();
+  const unsupported = new Set<EnvironmentId>();
   const stopConnections = registry.subscribe(
     environmentPresentations.presentationsAtom,
     (presentations) => {
-      for (const [environmentId, { connection }] of presentations) {
+      for (const [environmentId, { connection, serverConfig }] of presentations) {
+        if (serverConfig?.environment.capabilities.goatBotProfiles === false) {
+          if (!unsupported.has(environmentId)) {
+            unsupported.add(environmentId);
+            startOver(registry, environmentId, "bots");
+            purgeKeptSummary(registry, environmentId);
+          }
+        } else unsupported.delete(environmentId);
         const refused = connectionRefusedAtom(environmentId);
         if (connection.phase === "connected") {
           if (!connected.has(environmentId) && registry.get(refused)) registry.set(refused, false);
@@ -163,17 +176,37 @@ export function useKeptPerComputer<A>(
   const restart = useAtomValue(environmentId === null ? NOT_STALE : staleAtom(kind, environmentId));
   const readEpochAtom = environmentId === null ? NO_EPOCH : keptReadEpochAtom(environmentId);
   const readEpoch = useAtomValue(readEpochAtom);
+  const botComputer = kind === "bots" ? environmentId : null;
+  const stamp = useAtomValue(botComputer === null ? NO_STAMP : keptBotStampAtom(botComputer));
+  const pairingAtom =
+    botComputer === null
+      ? undefined
+      : getKeptSummaryPersistence(registry)?.pairingAtom?.(botComputer);
+  const pairing = useAtomValue(pairingAtom ?? NO_STAMP);
+  const answer = live.successResult;
+  const readAt = answer?.timestamp;
+  const expiry = readAt === undefined ? stamp?.expires : readAt + KEPT_SUMMARY_TTL;
+  const deadline = deadlineStore(botComputer === null ? null : (expiry ?? null));
+  const expired = useSyncExternalStore(
+    deadline.subscribe,
+    deadline.getSnapshot,
+    deadline.getSnapshot,
+  );
+  const switched = stamp?.scope != null && pairing !== null && stamp.scope !== pairing;
   const stale = restart !== null;
   // Starting over, only a settled answer seen during this restart ends it.
-  const answered = stale && live.successResult !== null;
+  const answered = stale && answer != null && !expired;
   const settled = live.isSuccess ? live.data : null;
-  const answer = live.successResult;
   const denied = accessDenied(live.cause);
   // oxlint-disable-next-line goat/react-effect-budget -- Remember each computer's last answer so it still reads after that computer drops.
   useEffect(() => {
     if (environmentId === null || registry.get(readEpochAtom) !== readEpoch) return;
     if (denied) {
       refuseKeptRead(registry, environmentId, kind);
+      return;
+    }
+    if (expired || switched) {
+      if (!stale) startOver(registry, environmentId, kind);
       return;
     }
     if (answered) {
@@ -192,7 +225,19 @@ export function useKeptPerComputer<A>(
       registry.get(staleAtom(kind, environmentId)) === null &&
       !registry.get(connectionRefusedAtom(environmentId));
     if (!unchanged) return;
-    if (keepInMemory && settled !== null && settled !== stored) store(settled);
+    if (pairingAtom && registry.get(pairingAtom) !== pairing) return;
+    if (keepInMemory && settled !== null) {
+      if (
+        botComputer !== null &&
+        readAt !== undefined &&
+        (stamp === null || stamp.expires !== expiry || (stamp.scope === null && pairing !== null))
+      )
+        registry.set(keptBotStampAtom(botComputer), {
+          expires: readAt + KEPT_SUMMARY_TTL,
+          scope: pairing ?? stamp?.scope ?? null,
+        });
+      if (settled !== stored) store(settled);
+    }
     if (answer !== null && !offline) rememberKeptAnswer(registry, environmentId, kind, answer);
   }, [
     registry,
@@ -204,6 +249,14 @@ export function useKeptPerComputer<A>(
     keepInMemory,
     readEpochAtom,
     readEpoch,
+    botComputer,
+    expired,
+    switched,
+    stamp,
+    expiry,
+    readAt,
+    pairing,
+    pairingAtom,
     stored,
     stale,
     restart,
@@ -212,9 +265,10 @@ export function useKeptPerComputer<A>(
     readable,
     store,
   ]);
-  if (stale || denied || !readable) return null;
+  if (stale || denied || !readable || expired || switched) return null;
   if (live.data !== null) return live.data;
-  if (offline || live.isPending) return stored;
+  // A disabled read (connected before serverConfig) is neither pending nor a failure.
+  if (offline || live.isPending || live.isDisabled) return stored;
   return null;
 }
 

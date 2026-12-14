@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 export interface LinuxDesktopEntryRefreshOptions {
   readonly execPath: string;
+  readonly scheme?: string;
   readonly iconPath?: string;
   readonly startupWmClass?: string;
   readonly applicationsDir?: string;
@@ -64,6 +65,7 @@ export async function registerLinuxTarballDesktopEntry(options: LinuxDesktopEntr
   const filePath = join(applicationsDir, entryName);
   const existing = await readFile(filePath, "utf8").catch(() => undefined);
   const scheme = name === "goat2-desktop-nightly" ? "goat2-nightly" : "goat2";
+  if (options.scheme !== undefined && options.scheme !== scheme) return false;
   const mime = `x-scheme-handler/${scheme}`;
   const text = (existing ?? original).replace(/^[\t ]*\[Desktop Entry\][\t ]*(?:\r?\n(?![\t ]*\[)[^\r\n]*)*/mu, (section) => {
     // GLib validates the first word before decoding percent field codes. Keep the extracted
@@ -105,17 +107,20 @@ export async function refreshLinuxDesktopEntries(options: LinuxDesktopEntryRefre
   }
 
   const updated: string[] = [];
-  const escapedExec = /\s/u.test(options.execPath) ? `"${options.execPath}"` : options.execPath;
+  const escapedExec = quoteExecPath(options.execPath);
   const resolvedIcon = options.iconPath ?? join(dirname(options.execPath), "icon.png");
 
+  const scheme = options.scheme ?? (basename(options.execPath) === "goat2-desktop-nightly" ? "goat2-nightly" : "goat2");
   for (const name of names) {
     if (!name.startsWith("goat2-desktop") || !name.endsWith(".desktop")) continue;
     const filePath = join(applicationsDir, name);
     try {
       const original = await readFile(filePath, "utf8");
-      let next = original.replace(/^Exec=.*$/mu, `Exec=${escapedExec} %U`);
+      if (!original.split(/\r?\n/u).some((line) => line.startsWith("MimeType=") &&
+        line.slice("MimeType=".length).split(";").includes(`x-scheme-handler/${scheme}`))) continue;
+      let next = original.replace(/^Exec=.*$/mu, () => `Exec=env -- ${escapedExec} %U`);
       if (resolvedIcon.length > 0 && /^Icon=/mu.test(next)) {
-        next = next.replace(/^Icon=.*$/mu, `Icon=${resolvedIcon}`);
+        next = next.replace(/^Icon=.*$/mu, () => `Icon=${escapeEntryValue(resolvedIcon)}`);
       }
       if (options.startupWmClass) {
         if (/^StartupWMClass=/mu.test(next)) {

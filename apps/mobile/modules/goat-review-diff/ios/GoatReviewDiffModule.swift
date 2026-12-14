@@ -25,6 +25,10 @@ public class GoatReviewDiffModule: Module {
         view.setCollapsedFileIdsJson(collapsedFileIdsJson)
       }
 
+      Prop("showsViewedCheckbox") { (view: GoatReviewDiffView, visible: Bool) in
+        view.setShowsViewedCheckbox(visible)
+      }
+
       Prop("viewedFileIdsJson") { (view: GoatReviewDiffView, viewedFileIdsJson: String) in
         view.setViewedFileIdsJson(viewedFileIdsJson)
       }

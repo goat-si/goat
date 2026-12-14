@@ -167,7 +167,7 @@ const showsOneChat = (bot: BotProfile) => mobileBotOpenChats(bot).length === 1;
  * supported resolves to nothing; it never falls back to the main bot's conversation.
  */
 export function goatBotConversation(
-  params: { readonly taskId?: string; readonly botId?: string } | undefined,
+  params: { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string } | undefined,
   reads: GoatBotConversationReads,
 ): PrepareConversationInput | null {
   // A task's rows are filtered by its screen once it resolves the task.
@@ -185,6 +185,7 @@ export function goatBotConversation(
     };
   }
   const environmentId = reads.homeEnvironmentId();
+  if (params?.rosterEnvironmentId !== undefined && params.rosterEnvironmentId !== environmentId) return null;
   if (environmentId === null || !reads.membersSupported(environmentId)) return null;
   const member = reads
     .keptBots(environmentId)
