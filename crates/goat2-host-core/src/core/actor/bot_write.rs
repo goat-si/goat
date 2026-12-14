@@ -20,7 +20,7 @@ pub(super) struct Message {
 
 impl Writes {
     pub(super) async fn enter(
-        &self,
+        &mut self,
         actor: &mut Actor,
         msg: Msg,
         fenced_call: bool,
@@ -108,7 +108,16 @@ impl Writes {
                     Msg::Permit(_) | Msg::PlanPermit { .. } | Msg::DiskPermit { .. }
                 ) && matches!(actor.phase, Phase::WaitingPermit)
                 {
+                    // The caller skips leave() on refusal. Cancel the pending
+                    // start and fail its receipts before releasing admission.
+                    actor.withdraw_starts();
                     actor.phase = Phase::Idle;
+                    if actor.pending_starts == 0 {
+                        for done in self.receipts.drain(..) {
+                            let _ = done.send(Err(why.clone()));
+                        }
+                        self.turn.take();
+                    }
                     actor.start_only = None;
                     actor.start_admitted = false;
                     actor.fail_pending_goal_control(Reason::BrainFenced, why.clone());
@@ -199,6 +208,56 @@ mod tests {
             )
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn refused_immediate_permit_releases_the_retained_guard_and_receipt() {
+        let (host, dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let thread = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (mut actor, _) =
+            super::super::spawn::new_actor(host.clone(), host.store().card(&thread).unwrap(), tx);
+        let permit = host
+            .inner
+            .sched
+            .acquire_for(Priority::Human, thread)
+            .await
+            .unwrap();
+        actor.phase = Phase::WaitingPermit;
+        actor.start_admitted = true;
+        let (done, mut result) = oneshot::channel();
+        let mut writes = Writes::default();
+        let mut write = BotWrite::admit(&host).unwrap();
+        write.protect(());
+        writes
+            .leave(
+                &actor,
+                Message {
+                    write: Some(write),
+                    borrowed: false,
+                    caller_waits_in_turn: false,
+                    receipt: Some(done),
+                },
+            )
+            .await;
+        assert!(host.bot_admission().freeze(dir.path()).is_err());
+        assert!(
+            writes
+                .enter(&mut actor, Msg::Permit(permit), false)
+                .await
+                .is_none()
+        );
+        assert!(matches!(actor.phase, Phase::Idle));
+        assert!(
+            host.bot_admission().freeze(dir.path()).is_ok(),
+            "refused permit retained the ticket"
+        );
+        assert!(result.try_recv().unwrap().is_err());
+        drop(actor);
+        host.shutdown().await;
     }
 
     #[tokio::test]

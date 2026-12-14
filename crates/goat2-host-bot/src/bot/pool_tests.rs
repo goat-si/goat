@@ -1207,3 +1207,27 @@ async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main(
     secondary.shutdown().await;
     owner.shutdown().await;
 }
+
+#[tokio::test]
+async fn fresh_solo_can_update_main_before_the_first_periodic_renewal() {
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host_as(dir.path(), Some(true), Some("first")).await;
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
+        dir.path().to_owned(),
+        "first".into(),
+    ))
+    .await
+    .unwrap();
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    let node = cp.node().unwrap();
+    eventually("committed solo roster", || {
+        node.try_read(|s| s.hub.as_ref().is_some_and(|h| h.ready())) == Some(true)
+    })
+    .await;
+    let write = host.bot_runtime().begin_bot_write(&host).await.unwrap();
+    assert!(crate::bot::pool_brain::held(&host).is_some());
+    write.finish(&host).await.unwrap();
+    host.shutdown().await;
+    cp.shutdown().await;
+}

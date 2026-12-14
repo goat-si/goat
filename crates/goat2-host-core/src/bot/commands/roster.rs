@@ -44,6 +44,10 @@ impl View {
         Ok(Some(Self { node, hub }))
     }
 
+    fn archive(&self, host: &Host, bot: &BotProfile) -> Option<roster::Archived> {
+        archive(host, &self.node, &self.hub, bot).ok().flatten()
+    }
+
     fn contains(&self, bot: &BotProfile) -> bool {
         bot.archived_at.is_none()
             && self.hub.roster.iter().any(|(key, id)| {
@@ -78,6 +82,15 @@ impl View {
 }
 
 impl Host {
+    pub fn remember_hub_archives(&self, node: &ControlNode, hub: &HubState) -> Result<(), String> {
+        if hub.generation == 1 && hub.reservations.get(&hub.owner) == Some(&node.id()) {
+            for bot in self.bots_snapshot() {
+                archive(self, node, hub, &bot).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn roster_bots(&self) -> Vec<BotProfile> {
         self.project_bots(false)
     }
@@ -88,9 +101,7 @@ impl Host {
         };
         let mut bots = self.bots_snapshot();
         if let Some(view) = view {
-            bots.retain(|b| {
-                view.contains(b) || management && archived_key(self, &view, b).is_some()
-            });
+            bots.retain(|b| view.contains(b) || management && view.archive(self, b).is_some());
         }
         bots
     }
@@ -112,32 +123,30 @@ fn archive_path(host: &Host, id: &BotId) -> std::path::PathBuf {
     registry::bot_dir(&host.options().data_dir, id).join("roster-archive.json")
 }
 
-fn archived_key(host: &Host, view: &View, bot: &BotProfile) -> Option<String> {
-    if !registry::is_safe_bot_id(&bot.bot_id) {
-        return None;
+fn archive(
+    host: &Host,
+    node: &ControlNode,
+    hub: &HubState,
+    bot: &BotProfile,
+) -> std::io::Result<Option<roster::Archived>> {
+    if bot.archived_at.is_none() || !registry::is_safe_bot_id(&bot.bot_id) {
+        return Ok(None);
     }
-    roster::archived_key(
-        &archive_path(host, &bot.bot_id),
-        &view.node,
-        &view.hub,
-        bot,
-        || {
-            host.store().card(&bot.session_thread_id).is_some_and(|c| {
-                c.kind == goat2_contracts::ThreadKind::Bot
-                    && c.bot_id.as_ref() == Some(&bot.bot_id)
-                    && c.archived_at.is_some()
-            })
-        },
-    )
+    roster::archive(&archive_path(host, &bot.bot_id), node, hub, bot, || {
+        archived_session(host, bot)
+    })
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Edit<'a> {
-    Create,
-    Archive(&'a BotId),
-    Restore(&'a BotId),
-    Delete(&'a BotId),
+fn archived_session(host: &Host, bot: &BotProfile) -> bool {
+    host.store().card(&bot.session_thread_id).is_some_and(|c| {
+        c.kind == goat2_contracts::ThreadKind::Bot
+            && c.machine.is_none()
+            && c.bot_id.as_ref() == Some(&bot.bot_id)
+            && c.archived_at.is_some()
+    })
 }
+
+pub(crate) use roster::Edit;
 
 #[allow(clippy::result_large_err)] // reason: preserve the shared command error at admission
 fn prepare(
@@ -146,31 +155,19 @@ fn prepare(
     edit: Edit<'_>,
     next: &mut BTreeMap<String, String>,
 ) -> Result<(), CommandError> {
-    let id = match edit {
-        Edit::Create => return Ok(()),
-        Edit::Archive(id) | Edit::Restore(id) | Edit::Delete(id) => id,
-    };
+    let Some(id) = edit.id() else { return Ok(()) };
     let bot = host
         .bot(id)
-        .filter(|b| registry::is_safe_bot_id(id) && b.role != BotRole::Main)
+        .filter(|_| registry::is_safe_bot_id(id))
         .ok_or_else(missing)?;
-    if matches!(edit, Edit::Archive(_)) {
-        let key = next
-            .iter()
-            .find(|(_, physical)| physical.as_str() == id.as_str())
-            .map(|(key, _)| key.clone())
-            .filter(|key| key != &view.hub.main)
-            .ok_or_else(missing)?;
-        next.remove(&key);
-        roster::record_archive(&archive_path(host, id), &view.node, &view.hub, &bot, key)
-            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-    } else {
-        let key = archived_key(host, view, &bot).ok_or_else(missing)?;
-        if matches!(edit, Edit::Restore(_)) {
-            next.insert(key, id.to_string());
-        }
-    }
-    Ok(())
+    edit.prepare(
+        &archive_path(host, id),
+        &view.node,
+        &view.hub,
+        &bot,
+        next,
+        || archived_session(host, &bot),
+    )
 }
 
 // Keep the local operation and its command reply off the caller's stack.
@@ -250,19 +247,37 @@ async fn edit_inner<E: From<CommandError>>(
             .map_err(|why| command_error(Reason::BrainFenced, why))
     };
     let uncertain = |why| command_error(Reason::UnknownOutcome, why);
-    if let (Some(view), Edit::Delete(_)) = (&view, edit) {
-        // A refused CAS must preserve the files.
+    let publish_first = matches!(edit, Edit::Delete(_) | Edit::Restore(_));
+    if let Some(view) = &view
+        && publish_first
+    {
+        // Keep files, archive stamps, paused routines and queue holds intact
+        // through the first seal and CAS. An interrupted restore may have
+        // published its exact mapping already.
         prepare(host, view, edit, &mut next)?;
-        begin().await?.finish(host).await.map_err(uncertain)?;
-        view.commit(host, next.clone()).await?;
+        if matches!(edit, Edit::Delete(_)) || next != view.hub.roster {
+            begin().await?.finish(host).await.map_err(uncertain)?;
+            view.commit(host, next.clone()).await?;
+        }
     }
     let write = begin().await?;
     let staged = write
         .scope(host, async {
-            if let Some(view) = &view
-                && !matches!(edit, Edit::Delete(_))
-            {
-                prepare(host, view, edit, &mut next)?;
+            if let Some(view) = &view {
+                if !publish_first {
+                    prepare(host, view, edit, &mut next)?;
+                } else if let Edit::Restore(id) = edit {
+                    let now = View::read(host)?.ok_or_else(unavailable)?;
+                    let bot = host.bot(id).ok_or_else(missing)?;
+                    if !Arc::ptr_eq(&view.node, &now.node)
+                        || now.hub.roster != next
+                        || !now
+                            .archive(host, &bot)
+                            .is_some_and(|a| a.published(&now.hub))
+                    {
+                        return Err(unavailable().into());
+                    }
+                }
             }
             effect.await
         })
@@ -270,7 +285,7 @@ async fn edit_inner<E: From<CommandError>>(
     write.finish(host).await.map_err(uncertain)?;
     let result = staged?;
     let Some(view) = view else { return Ok(result) };
-    if matches!(edit, Edit::Delete(_)) {
+    if publish_first {
         return Ok(result);
     }
     let id = result.bot_id.as_ref().ok_or_else(missing)?;
@@ -289,20 +304,12 @@ async fn edit_inner<E: From<CommandError>>(
         next.insert(key, id.to_string());
     }
     view.commit(host, next).await?;
-    match edit {
-        Edit::Archive(_) => {
-            let _ = host
-                .cards_tx()
-                .send(CardUpdate::BotRemoved { bot_id: id.clone() });
-        }
-        Edit::Create | Edit::Restore(_) => {
-            let profile = host.roster_bot(id).ok_or_else(unavailable)?;
-            let _ = host
-                .cards_tx()
-                .send(CardUpdate::BotChanged(Arc::new(profile)));
-        }
-        Edit::Delete(_) => {}
-    }
+    let update = if matches!(edit, Edit::Archive(_)) {
+        CardUpdate::BotRemoved { bot_id: id.clone() }
+    } else {
+        CardUpdate::BotChanged(Arc::new(host.roster_bot(id).ok_or_else(unavailable)?))
+    };
+    let _ = host.cards_tx().send(update);
     // Roster invalidates the old manifest. Require a copy of the new allowlist.
     let seal = host
         .bot_runtime()
@@ -357,8 +364,12 @@ pub(crate) fn admit(
         Command::RestoreBot { bot_id, .. } | Command::DeleteBot { bot_id, .. } if !local => {
             let view = View::read(host)?.ok_or_else(unavailable)?;
             let bot = host.bot(bot_id).ok_or_else(missing)?;
-            return archived_key(host, &view, &bot)
-                .filter(|k| view.hub.tombstones.contains_key(k))
+            return view
+                .archive(host, &bot)
+                .filter(|a| {
+                    !a.local_only()
+                        && (!a.published(&view.hub) || matches!(frame, Command::RestoreBot { .. }))
+                })
                 .map(drop)
                 .ok_or_else(missing);
         }

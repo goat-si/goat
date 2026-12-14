@@ -13,6 +13,7 @@ import {
   hostEnv,
   iosCommands,
   parseArgs,
+  seedOwner,
   readEnvironmentId,
   redactPairLinks,
   replayProviderInstance,
@@ -343,4 +344,15 @@ describe("Replay (dev) agent", () => {
     assert.equal(png.readUInt32BE(16), 40);
     assert.equal(png.readUInt32BE(20), 60);
   });
+});
+
+it("seeds only the ready scratch Hub with the exact current owner tuple", () => {
+  const fence = { clusterId: "fleet", nodeId: "solo", generation: "1", rosterRevision: "2" };
+  const poolOwner = { ...fence, v: 1, phase: "ready", roster: { "solo/goat": "goat" } };
+  const status = { type: "host_status", poolOwner, poolBrain: { answering: "solo" } };
+  assert.equal(seedOwner({}), undefined);
+  assert.equal(seedOwner({ ...status, poolOwner: { ...poolOwner, phase: "preparing" } }), undefined);
+  assert.equal(seedOwner({ ...status, poolBrain: {} }), undefined);
+  assert.equal(seedOwner({ ...status, poolMain: { nodeId: "solo", botId: "goat" } }), undefined);
+  assert.deepEqual(seedOwner(status), fence);
 });

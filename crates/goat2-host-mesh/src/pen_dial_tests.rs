@@ -407,20 +407,15 @@ async fn a_short_write_can_be_followed_by_shutdown_at_once() {
     let big: Vec<u8> = (0..1_000_000u32).map(|i| (i % 249) as u8).collect();
     let n = s.write(&big).await.unwrap();
     assert!(n > 0 && n < big.len(), "a write takes at most one frame");
-    s.shutdown().await.unwrap();
-    let mut got = Vec::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let k = tokio::time::timeout(Duration::from_secs(10), far.read(&mut buf))
-            .await
-            .expect("no FIN frame")
-            .unwrap();
-        assert!(k > 0, "the socket ended: a FIN frame never came");
-        got.extend_from_slice(&buf[..k]);
-        if got.len() >= 4 + n + 4 {
-            break;
-        }
-    }
+    // shutdown waits for FIN to reach the socket. Drain the peer concurrently:
+    // the maximum frame and both headers can exceed a Unix socket buffer.
+    let mut got = vec![0; 4 + n + 4];
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::try_join!(s.shutdown(), far.read_exact(&mut got))
+    })
+    .await
+    .expect("no FIN frame")
+    .unwrap();
     let len = u32::from_be_bytes(got[..4].try_into().unwrap()) as usize;
     assert_eq!(len, n);
     assert_eq!(&got[4..4 + n], &big[..n]);

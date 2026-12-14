@@ -83,7 +83,7 @@ pub use goat2_host_core::bot::pool_brain::{
 #[path = "pool_brain_auto.rs"]
 mod auto;
 use super::pool::automatic;
-pub(crate) use auto::{PermitCache, auto_enabled};
+pub(crate) use auto::{PermitCache, auto_enabled, keep as keep_auto};
 pub use auto::{resume_auto, revoke_auto};
 
 /// The permit for a live answer to a check sent at `sent` / `sent_wall_ms`.

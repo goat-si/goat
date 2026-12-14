@@ -79,14 +79,16 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
     }
 }
 
-pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+pub(super) fn new_actor(
+    host: Host,
+    card: ThreadCard,
+    tx: mpsc::UnboundedSender<Msg>,
+) -> (Actor, bool) {
     let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
     host.runtime_update(&card.id, |rt| {
         rt.kind = Some(card.kind.clone());
         rt.parent = parent.clone();
     });
-    let tracker = host.clone();
     // Only keep a persisted Stop hold when the thread actually has queued inputs waiting across
     // the restart; a Stop pressed on an empty queue leaves no held queue behind.
     let was_held = host.is_queue_held(&card.id);
@@ -104,7 +106,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     let pgen = host
         .runtime_of(&card.id)
         .map_or(0, |rt| rt.process_generation);
-    let mut actor = Actor {
+    let actor = Actor {
         bot_conversation: card.kind == ThreadKind::Bot,
         host,
         id: card.id.clone(),
@@ -167,11 +169,18 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         carried_cua_answers: Vec::new(),
         watch_updates_held: false,
         steering_watch_wake: false,
-        tx: tx.clone(),
+        tx,
         brief_due: None,
         deferred_bot_switch,
         deferred_switch_refusal: None,
     };
+    (actor, was_held)
+}
+
+pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let tracker = host.clone();
+    let (mut actor, was_held) = new_actor(host, card, tx.clone());
     let task = tokio::spawn(async move {
         let mut writes = bot_write::Writes::default();
         let mut startup_pending = actor.bot_conversation;

@@ -410,3 +410,159 @@ async fn editor_excludes_new_writers_and_releases_gate_on_cancellation() {
     host.shutdown().await;
     cp.shutdown().await;
 }
+
+#[tokio::test]
+async fn interrupted_restore_publishes_before_local_effects_and_retries_once() {
+    use super::super::roster::{self, Edit};
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let node = cp.node().unwrap();
+    let bot = create_member_bot(&host, "recover", "Recover").await;
+    let id = &bot.bot_id;
+    let key = format!("here/{id}");
+    super::super::archive_bot(&host, id).await.unwrap();
+    let archived = host.bot(id).unwrap();
+    let before = node.read(|s| s.hub.clone().unwrap()).await;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let mut pending = Box::pin(roster::edit(&host, Edit::Restore(id), async {
+        started.send(()).unwrap();
+        std::future::pending::<crate::api::CommandReply>().await
+    }));
+    tokio::select! {
+        result = &mut pending => panic!("unexpected restore result {result:?}"),
+        result = ready => result.unwrap(),
+    }
+    drop(pending);
+    let published = node.read(|s| s.hub.clone().unwrap()).await;
+    assert_eq!(published.roster.get(&key), Some(&id.to_string()));
+    assert_eq!(published.roster_revision, before.roster_revision + 1);
+    assert!(host.is_queue_held(&bot.session_thread_id));
+    assert!(host.bots().contains(&archived));
+    assert!(host.roster_bot(id).is_none());
+    assert!(super::super::delete_bot(&host, id).await.is_err());
+    let path = crate::bot::registry::bot_dir(dir.path(), id).join("roster-archive.json");
+    let mut stale = published.clone();
+    stale.roster_revision += 1;
+    assert!(
+        crate::control_plane::roster::archived_key(&path, &node, &stale, &archived, || true)
+            .is_none()
+    );
+    let mut replaced = archived.clone();
+    replaced.archived_at = Some("2020-01-01T00:00:00Z".into());
+    assert!(
+        crate::control_plane::roster::archived_key(&path, &node, &published, &replaced, || true)
+            .is_none()
+    );
+    super::super::restore_bot(&host, id).await.unwrap();
+    assert!(!host.is_queue_held(&bot.session_thread_id));
+    assert!(host.roster_bot(id).is_some());
+    assert_eq!(node.read(|s| s.hub.clone().unwrap()).await, published);
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn original_archive_survives_owner_round_trip_only_with_its_discovery_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, id, cp) = owner_with_archive(dir.path(), true).await;
+    let node = cp.node().unwrap();
+    let archived = host.bot(&id).unwrap();
+    assert!(host.bots().contains(&archived));
+    let path = crate::bot::registry::bot_dir(dir.path(), &id).join("roster-archive.json");
+    let mut hub = node.read(|s| s.hub.clone().unwrap()).await;
+    let check = |hub: &goat2_control::state::HubState, bot: &goat2_contracts::BotProfile| {
+        crate::control_plane::roster::archived_key(&path, &node, hub, bot, || true)
+    };
+    hub.generation = 2;
+    hub.owner = "away".into();
+    assert!(check(&hub, &archived).is_none());
+    hub.generation = 3;
+    hub.owner = "here".into();
+    hub.roster_revision += 2;
+    let key = format!("here/{id}");
+    assert_eq!(check(&hub, &archived), Some(key.clone()));
+    assert!(
+        crate::control_plane::roster::archived_key(&path, &node, &hub, &archived, || false)
+            .is_none()
+    );
+    let mut next = hub.roster.clone();
+    super::super::roster::Edit::Restore(&id)
+        .prepare(&path, &node, &hub, &archived, &mut next, || true)
+        .unwrap();
+    assert_eq!(next.get(&key), Some(&id.to_string()));
+    let mut changed = archived.clone();
+    changed.session_thread_id = goat2_contracts::ThreadId::new("other");
+    assert!(check(&hub, &changed).is_none());
+    hub.tombstones.insert(key.clone(), hub.roster_revision);
+    assert!(check(&hub, &archived).is_none());
+    hub.tombstones.remove(&key);
+    std::fs::remove_file(&path).unwrap();
+    assert!(check(&hub, &archived).is_none());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn founder_remembers_an_archive_before_settings_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, id, cp) = owner_with_archive(dir.path(), true).await;
+    let node = cp.node().unwrap();
+    let bot = host.bot(&id).unwrap();
+    let mut hub = node.read(|s| s.hub.clone().unwrap()).await;
+    host.remember_hub_archives(&node, &hub).unwrap();
+    hub.generation = 3;
+    hub.roster_revision += 2;
+    let path = crate::bot::registry::bot_dir(dir.path(), &id).join("roster-archive.json");
+    assert_eq!(
+        crate::control_plane::roster::archived_key(&path, &node, &hub, &bot, || true),
+        Some(format!("here/{id}"))
+    );
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_restore_preserves_profile_session_and_queue_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let node = cp.node().unwrap();
+    let bot = create_member_bot(&host, "refused", "Refused").await;
+    let id = &bot.bot_id;
+    super::super::archive_bot(&host, id).await.unwrap();
+    let archived = host.bot(id).unwrap();
+    let prior = node.read(|s| s.hub.clone().unwrap()).await;
+    let mut full = prior.roster.clone();
+    for i in 1..256 {
+        full.insert(format!("here/fill{i}"), format!("fill{i}"));
+    }
+    let publish = |roster_revision, roster| HubCommand::Roster {
+        generation: prior.generation,
+        roster_revision,
+        roster,
+    };
+    let fill = publish(prior.roster_revision, full);
+    assert!(matches!(
+        node.propose(fill.into()).await.unwrap().1,
+        Response::HubApplied { .. }
+    ));
+    assert!(super::super::restore_bot(&host, id).await.is_err());
+    assert_eq!(host.bot(id).unwrap(), archived);
+    assert!(
+        host.store()
+            .card(&bot.session_thread_id)
+            .unwrap()
+            .archived_at
+            .is_some()
+    );
+    assert!(host.is_queue_held(&bot.session_thread_id));
+    assert!(host.bots().contains(&archived));
+    let free = publish(prior.roster_revision + 1, prior.roster);
+    assert!(matches!(
+        node.propose(free.into()).await.unwrap().1,
+        Response::HubApplied { .. }
+    ));
+    super::super::restore_bot(&host, id).await.unwrap();
+    assert!(host.roster_bot(id).is_some());
+    host.shutdown().await;
+    cp.shutdown().await;
+}

@@ -232,7 +232,18 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
         writes.try_read_owned().map_err(|_| "Hub is sealing")?
     };
     let admission = g.admission.lock().await;
-    let v = View::read(host).await?;
+    let mut v = View::read(host).await?;
+    // A first local command can arrive between Initialize and the coordinator's
+    // first keeper pass. Only bootstrap a never-leased solo via the usual keeper.
+    if v.fence.is_none()
+        && v.me == v.hub.owner
+        && v.hub.generation == 1
+        && v.hub.reservations.len() == 1
+        && v.node.read(|s| s.pool.brain_lease.is_none()).await
+    {
+        crate::bot::pool_brain::keep_auto(host, v.node.clone()).await;
+        v = View::read(host).await?;
+    }
     require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
     if v.hub.dirty.is_some() {
         let key = v.stream()?;

@@ -35,6 +35,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // A relative path: Repo Hygiene runs these scripts with bare Node and no node_modules, so @goat2/client cannot resolve.
+import { readyPoolOwner, type HostStatus } from "../packages/goat2-client/src/hostStatus.ts";
 import { MOBILE_APP_IDENTITY } from "../packages/goat2-client/src/shared/mobileAppIdentity.ts";
 import {
   LIVE_TURN_PROMPT,
@@ -455,6 +456,16 @@ function socketAnswers(socket: string): Promise<boolean> {
   });
 }
 
+/** Only seed the fresh local main once both roster and answering lease are published. */
+export function seedOwner(frame: Record<string, unknown>) {
+  const status = frame as HostStatus;
+  const owner = readyPoolOwner(status);
+  if (!owner || owner === "waiting" || status.poolMain || status.poolBrain?.answering !== owner.nodeId
+    || owner.roster[owner.nodeId + "/goat"] !== "goat") return undefined;
+  const { clusterId, nodeId, generation, rosterRevision } = owner;
+  return { clusterId, nodeId, generation, rosterRevision };
+}
+
 async function waitUntil<T>(what: string, timeoutMs: number, probe: () => Promise<T | undefined> | T | undefined, everyMs = 250): Promise<T> {
   const end = Date.now() + timeoutMs;
   for (;;) {
@@ -586,6 +597,12 @@ async function main(argv: ReadonlyArray<string>) {
       if (p.instanceId !== REPLAY_INSTANCE && !(seedLimit && p.instanceId === "codex") && !(o.liveTurn && p.instanceId === o.liveModel.instanceId)) cli("provider", "disable", p.instanceId);
     }
     const replay = { instanceId: REPLAY_INSTANCE, model: REPLAY_MODEL_ID };
+    let currentOwner: ReturnType<typeof seedOwner>;
+    ws.listen((frame) => {
+      if (frame.type === "host_status") currentOwner = seedOwner(frame);
+    });
+    await ws.subscribe({ type: "subscribe_host_status" }, "host_status", o.timeoutMs);
+    const expectedPoolOwner = await waitUntil("the scratch Hub lease", o.timeoutMs, () => currentOwner);
     cli("bot", "update", "goat", "--provider", REPLAY_INSTANCE, "--model", REPLAY_MODEL_ID);
 
     // Seed through the host's own commands, so the phone reads ordinary host state.
@@ -602,7 +619,7 @@ async function main(argv: ReadonlyArray<string>) {
         threads.push({ key: t.key, title: t.title, threadId: String(started.threadId) });
       }
       botThreadId = await waitUntil("the GOAT bot thread", o.timeoutMs, () => [...cards.values()].find((c) => c.kind === "bot")?.id);
-      await ws.command({ type: "send_input", threadId: botThreadId, text: SEED_BOT_PROMPT, mode: "followup" });
+      await ws.command({ type: "send_input", threadId: botThreadId, text: SEED_BOT_PROMPT, mode: "followup", expectedPoolOwner });
       const ids = [...threads.map((t) => t.threadId), botThreadId];
       await waitUntil("seeded turns to finish", o.timeoutMs, () => {
         const states = ids.map((id) => cards.get(id));

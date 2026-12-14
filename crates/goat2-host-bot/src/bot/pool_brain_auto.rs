@@ -209,7 +209,7 @@ pub(super) fn accepts_peer(host: &Host, fence: &PeerBrainFence) -> Option<Author
     })?
 }
 
-pub(super) async fn keep(host: &Host, node: Arc<ControlNode>) {
+pub(crate) async fn keep(host: &Host, node: Arc<ControlNode>) {
     let _join = host.bot_services().pool_join.lock().await;
     let cp = host.control_plane();
     if !cp.is_active()

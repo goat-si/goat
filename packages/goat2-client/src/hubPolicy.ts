@@ -114,7 +114,7 @@ export function summarizeFleetHub(
   const machines = snapshot?.machines ?? [];
   const cp: FleetControlPlane | undefined = snapshot?.controlPlane;
   const home: FleetHome | undefined = snapshot?.home;
-  const controlPlanePresent = cp !== undefined;
+  const controlPlanePresent = cp != null && typeof cp === "object";
   const controlPlaneState = cp?.state ?? null;
   const superseded = cp?.superseded === true || cp?.state === "superseded";
   const quorumLost = cp?.state === "quorum_lost" || cp?.hasQuorum === false;
@@ -144,7 +144,7 @@ export function summarizeFleetHub(
   return {
     singleMachineQuiet,
     controlPlanePresent,
-    coordinated: cp !== undefined && "switchableNodeIds" in cp,
+    coordinated: controlPlanePresent && "switchableNodeIds" in cp,
     controlPlaneState,
     superseded,
     quorumLost,
@@ -173,7 +173,7 @@ export function evaluateWebHubCandidate(input: {
   const isCurrentHub = overview.hubNodeId !== null && overview.hubNodeId === nodeId;
   const isVoter = overview.voterNodeIds.includes(nodeId);
   const cp = snapshot?.controlPlane;
-  const targets = cp && "switchableNodeIds" in cp ? cp.switchableNodeIds : undefined;
+  const targets = cp && typeof cp === "object" && "switchableNodeIds" in cp ? cp.switchableNodeIds : undefined;
   const sleepProne = isSleepProneMachine(machine.status.machine.name);
 
   const mode: HubPromotionMode =

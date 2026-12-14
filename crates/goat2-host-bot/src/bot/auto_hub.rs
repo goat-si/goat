@@ -494,6 +494,15 @@ async fn tick(host: &Host, previous: &mut Option<(String, u64, u64, bool, bool)>
     if n.read(|s| s.hub.is_none()).await && n.metrics_view().leading {
         init(host).await?;
     }
+    // Remember pre-upgrade archives while generation one still proves
+    // their origin, even for people who never visit Settings.
+    if previous.is_none()
+        && let Ok(hub) = state(host).await
+        && hub.generation == 1
+        && hub.reservations.get(&hub.owner) == Some(&n.id())
+    {
+        host.remember_hub_archives(&n, &hub)?;
+    }
     let mesh = Mesh::current(host);
     if let Ok(mesh) = &mesh
         && !mesh.peers.is_empty()
@@ -531,6 +540,9 @@ async fn tick(host: &Host, previous: &mut Option<(String, u64, u64, bool, bool)>
                 barrier::thaw(host);
             }
             pool_brain::resume_auto(host);
+            // Publish an answering owner as soon as the journal is installed.
+            // The keeper still enforces the takeover wait for a prior owner.
+            pool_brain::keep_auto(host, n.clone()).await;
         }
         *previous = Some(key);
     }

@@ -62,6 +62,7 @@ test("Set as Hub shows laptop warning + switch confirmation and sends confirmed 
   });
 
   await page.goto("/?fake=1");
+  await expect(page.getByRole("button", { name: "Account and settings" })).toBeVisible();
   await page.waitForFunction(() => Boolean((window as unknown as { __goat2FakeHost?: unknown }).__goat2FakeHost));
   const okSample = makeSample("ok");
   await page.evaluate((sample) => {
@@ -150,6 +151,7 @@ test("Offline Hub recovery requires explicit takeover confirmation", async ({ pa
   });
 
   await page.goto("/?fake=1");
+  await expect(page.getByRole("button", { name: "Account and settings" })).toBeVisible();
   await page.waitForFunction(() => Boolean((window as unknown as { __goat2FakeHost?: unknown }).__goat2FakeHost));
   const okSample = makeSample("ok");
   const critSample = makeSample("critical");
@@ -221,8 +223,9 @@ for (const theme of ["light", "dark"] as const) {
     });
     await page.goto("/?fake=1");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.getByRole("button", { name: "Account and settings" })).toBeVisible();
     await page.waitForFunction(() => "__goat2FakeHost" in window);
-    const showHub = (hub: string, secondary: string) => page.evaluate(({ hub, secondary, sample }) => {
+    const showHub = (hub: string | null, secondary: string) => page.evaluate(({ hub, secondary, sample }) => {
       const demo = window as unknown as {
         goat2Host: { wsUrl: string; token: string };
         __goat2FakeHost: { showFleetSnapshot(snapshot: unknown): void };
@@ -237,15 +240,15 @@ for (const theme of ["light", "dark"] as const) {
           sample,
           work: { running: 0, attention: 0, agents: [] },
         })),
-        controlPlane: {
+        controlPlane: hub && {
           state: "healthy", homeNodeId: hub, leaderNodeId: hub, voterNodeIds: [hub],
           learnerNodeIds: [secondary], switchableNodeIds: [secondary],
         },
-        home: { nodeId: hub, voterCount: 1, voterNodeIds: [hub], healthy: true },
+        home: hub && { nodeId: hub, voterCount: 1, voterNodeIds: [hub], healthy: true },
       });
     }, { hub, secondary, sample: makeSample() });
 
-    await showHub("studio", "demo-local");
+    await showHub(null, "demo-local");
     await openMachinesSettings(page);
     const nav = page.getByRole("navigation", { name: "Machines" });
     const role = page.locator("[data-machine-hub-role]");
@@ -254,6 +257,10 @@ for (const theme of ["light", "dark"] as const) {
     await expect(role).toHaveCount(1);
     await expect(role).toContainText("Secondary machine");
     const switchButton = role.getByRole("button", { name: "Set as Hub" });
+    await expect(switchButton).toBeDisabled();
+    await page.mouse.move(5, 5);
+    await page.screenshot({ path: testInfo.outputPath(`disabled-before-${theme}.png`), animations: "disabled" });
+    await showHub("studio", "demo-local");
     await expect(switchButton).toBeEnabled();
     await expect(page.locator("[data-machine-scheduling]")).toHaveAttribute("data-machine-scheduling", "active");
     await expect(page.locator("[data-peer-connect-error]")).toHaveCount(0);
