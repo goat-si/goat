@@ -85,6 +85,19 @@ async function mountProbe(deps?: MobileBotChannelsDeps) {
 }
 
 describe("useMobileBotChannels", () => {
+  it("keeps answered channels while the same computer refreshes and reconciles an empty list", async () => {
+    const pending = Promise.withResolvers<unknown>();
+    mocks.call.mockResolvedValueOnce(AsyncResult.success("available"))
+      .mockResolvedValueOnce(AsyncResult.success({ ok: true, result: { kind: "connections", connections: [] } }))
+      .mockReturnValueOnce(pending.promise);
+    const probe = await mountProbe();
+    expect(probe.get().state?.kind).toBe("ready");
+    await act(async () => probe.get().refresh());
+    expect(probe.get().state?.kind).toBe("ready");
+    await act(async () => pending.resolve(AsyncResult.success("disabled")));
+    expect(probe.get().state?.kind).toBe("legacy_slack");
+  });
+
   it("falls back to legacySlack when host_status.botChannels is disabled", async () => {
     mocks.call.mockResolvedValue(AsyncResult.success("disabled"));
     const probe = await mountProbe();

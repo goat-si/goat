@@ -4,7 +4,7 @@ import {
   subscribeMobileFleetSnapshots,
   type MobileFleetSnapshot,
 } from "@goat2/client/fleet-interest";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   createMachineCounterStore,
   fleetMachineOnline,
@@ -41,7 +41,8 @@ import {
   type FleetMachineSummary,
   type FleetThreadActivityLike,
 } from "./fleetModel";
-import { remoteMachineKey } from "./threadMachine";
+import { parseRemoteMachineKey, remoteMachineKey } from "./threadMachine";
+import { displayStore, useDisplayGenerations } from "../../persistence/pairedDisplayCache";
 
 interface InboxSummaryLike {
   readonly count?: number;
@@ -406,6 +407,83 @@ export function fleetSnapshotEnvironments(
   });
 }
 
+interface SavedPeer {
+  readonly nodeId: string;
+  readonly name: string;
+  readonly off: boolean;
+}
+const recorded = new WeakSet<MobileFleetSnapshot>();
+const savedMembership = new Map<string, { generation: string; value: string }>();
+const reportCacheFailure = () => console.warn("Could not access the saved machine list.");
+
+/** A cached peer supplies a label only. The first host answer replaces the whole membership, even when empty. */
+function usePeerLabels(environments: readonly FleetEnvironmentInput[], snapshots: readonly MobileFleetSnapshot[]) {
+  const ids = environments.filter((env) => env.isEnabled !== false && !parseRemoteMachineKey(env.environmentId) &&
+    env.connectionState !== "error" && env.connectionState !== "unsupported").map((env) => env.environmentId).sort();
+  const scope = useDisplayGenerations(ids);
+  const [held, setHeld] = useState<{ scope: string; peers: Map<string, readonly SavedPeer[]> } | null>(null);
+  // oxlint-disable-next-line goat/react-effect-budget -- Read only the encrypted membership of the selected transports.
+  useEffect(() => {
+    const store = displayStore;
+    if (!store) return;
+    let active = true;
+    for (const [id] of JSON.parse(scope) as [string, string][]) {
+      void store.read(id, "fleet").then((raw) => {
+        if (!active || raw === null) return;
+        const rows = JSON.parse(raw) as SavedPeer[];
+        setHeld((previous) => {
+          const peers = new Map(previous?.scope === scope ? previous.peers : []);
+          if (peers.has(id)) return previous;
+          return { scope, peers: peers.set(id, rows) };
+        });
+      }).catch(reportCacheFailure);
+    }
+    return () => { active = false; };
+  }, [scope]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep membership independent of socket lifetime, never its live work or actions.
+  useEffect(() => {
+    const entries = new Map<string, readonly SavedPeer[]>();
+    const allowed = new Set((JSON.parse(scope) as [string, string][]).map(([id]) => id));
+    for (const snapshot of snapshots) {
+      const id = snapshot.environmentId;
+      if (!allowed.has(id)) continue;
+      const rows = snapshot.machines.flatMap(({ status }) =>
+        status.hidden || status.machine.nodeId === snapshot.localNodeId ? [] :
+          [{ nodeId: status.machine.nodeId, name: status.machine.name, off: fleetMachineState(status) === "switched_off" }],
+      );
+      entries.set(id, rows);
+      if (displayStore && !recorded.has(snapshot)) {
+        recorded.add(snapshot);
+        const generation = displayStore.generation(id);
+        const saved = savedMembership.get(id);
+        const value = JSON.stringify(rows);
+        if (saved?.generation !== generation || saved.value !== value) {
+          savedMembership.set(id, { generation, value });
+          void displayStore.write(id, "fleet", value).catch(() => {
+            savedMembership.delete(id);
+            reportCacheFailure();
+          });
+        }
+      }
+    }
+    if (entries.size) setHeld((previous) => ({
+      scope, peers: new Map([...(previous?.scope === scope ? previous.peers : []), ...entries]),
+    }));
+  }, [scope, snapshots]);
+  const known = new Set(snapshots.map((item) => item.environmentId));
+  const cached: FleetEnvironmentInput[] = [];
+  if (held?.scope === scope) for (const id of ids) {
+    const peers = held.peers.get(id);
+    if (!peers || known.has(id)) continue;
+    known.add(id);
+    for (const peer of peers) cached.push({
+      environmentId: remoteMachineKey(id, peer.nodeId), label: peer.name,
+      connectionState: peer.off ? "switched_off" : "offline",
+    });
+  }
+  return { known, cached };
+}
+
 /**
  * Reusable Fleet Machine summary hook computing bounded `waitingCount` and `runningCount`
  * from `decisionInbox.summaryAtom`, `<= MAX_LIVE_MACHINES` per-machine thread indexes, and
@@ -443,10 +521,13 @@ export function useFleetMachines(
     offlineEnvironmentIds: options?.offlineEnvironmentIds,
   };
 
-  const baseSummaries = buildFleetMachineSummaries(
-    fleetSnapshotEnvironments(environments, fleetSnapshots),
-    activity,
-  );
+  const { known, cached } = usePeerLabels(environments, fleetSnapshots);
+  const listed = [...fleetSnapshotEnvironments(environments, fleetSnapshots), ...cached];
+  const members = new Set(listed.map((env) => env.environmentId));
+  const baseSummaries = buildFleetMachineSummaries(listed, activity).filter((row) => {
+    const remote = parseRemoteMachineKey(row.environmentId);
+    return !remote || !known.has(remote.environmentId) || members.has(row.environmentId);
+  });
   const liveMachineIdSet = new Set<string>(source.liveMachineIds.map(String));
   const hotShellSnapshot =
     options?.hotShellSnapshot !== undefined

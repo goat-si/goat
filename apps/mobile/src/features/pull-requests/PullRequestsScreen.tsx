@@ -145,8 +145,10 @@ export function PullRequestsScreen(
       environments
         .filter(
           (environment) =>
-            configs.get(environment.environmentId)?.environment.capabilities.pullRequests ===
-              true &&
+            environment.isEnabled !== false &&
+            environment.connectionState !== "unsupported" &&
+            (configs.get(environment.environmentId)?.environment.capabilities.pullRequests === true ||
+              (!configs.has(environment.environmentId) && environment.connectionState !== "error")) &&
             (environmentId === null || environment.environmentId === environmentId) &&
             (!controls.projectEnvironmentId ||
               environment.environmentId === controls.projectEnvironmentId),
@@ -155,6 +157,7 @@ export function PullRequestsScreen(
         .map((environment) => ({
           environmentId: environment.environmentId,
           input: pullRequestListInput(controls, query),
+          ...(!configs.has(environment.environmentId) ? { cacheOnly: true } : {}),
         })),
     [environments, environmentId, configs, controls, query],
   );
@@ -163,7 +166,7 @@ export function PullRequestsScreen(
     [environments],
   );
   const result = usePullRequestList(targets, environmentLabels);
-  const connectedTargets = targets.filter((target) =>
+  const connectedTargets = targets.filter((target) => !target.cacheOnly &&
     environments.some(
       (environment) =>
         environment.environmentId === target.environmentId &&
@@ -408,7 +411,10 @@ export function PullRequestsScreen(
           ) : undefined
         }
         ListEmptyComponent={(() => {
-          if (result.isPending && connectedTargets.length > 0) {
+          if (result.isPending || targets.some((target) => target.cacheOnly && environments.some(
+            (item) => item.environmentId === target.environmentId &&
+              (item.connectionState === "connecting" || item.connectionState === "reconnecting"),
+          ))) {
             return (
               <View className="items-center py-12">
                 <AppActivityIndicator colorClassName="accent-icon" />

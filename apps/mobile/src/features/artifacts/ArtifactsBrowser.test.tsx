@@ -98,6 +98,8 @@ vi.mock("../threads/LiveVisualWebView", () => ({
 }));
 vi.mock("../threads/NativeChartCard", () => ({ NativeChartCard: () => <div data-testid="artifact-chart" /> }));
 
+import { installDisplayStore } from "../../persistence/pairedDisplayCache";
+import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { ArtifactsBrowser } from "./ArtifactsBrowser";
 import { getArtifactNotice, setArtifactNotice } from "./artifactNoticeStore";
 
@@ -148,8 +150,119 @@ async function click(el: Element | null) {
 describe("ArtifactsBrowser", () => {
   beforeEach(() => {
     mocks.kv.clear();
+    installDisplayStore({ kv: defaultHotShellKvStore, now: Date.now, scopes: async () => ["pair"],
+      seal: async (value) => value, open: async (value) => value });
     setArtifactNotice(null);
     for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin, mocks.rename, mocks.star, mocks.delete, mocks.restore]) fn.mockReset();
+  });
+
+  it("shows cached records before the connected read settles and reconciles a live empty list", async () => {
+    mocks.list.mockResolvedValueOnce(AsyncResult.success({ records: [A], complete: true }));
+    const first = await render(true);
+    await first.unmount();
+    const next = Promise.withResolvers<unknown>();
+    mocks.list.mockReturnValueOnce(next.promise);
+    const { host, unmount } = await render(true);
+    expect(host.textContent).toContain(A.title);
+    expect(host.textContent).toContain("Cached copy");
+    await act(async () => next.resolve(AsyncResult.success({ records: [], complete: true })));
+    expect(host.textContent).not.toContain(A.title);
+    await unmount();
+  });
+
+  it("purges an earlier list on a denied refresh, including after a cold offline mount", async () => {
+    mocks.list.mockResolvedValueOnce(AsyncResult.success({ records: [A], complete: true }));
+    const first = await render(true);
+    await first.unmount();
+    mocks.list.mockResolvedValueOnce(AsyncResult.failure(Cause.fail({ _tag: "EnvironmentAuthorizationError" })));
+    const denied = await render(true);
+    expect(denied.host.textContent).not.toContain(A.title);
+    await denied.unmount();
+    const offline = await render(false);
+    expect(offline.host.textContent).not.toContain(A.title);
+    await offline.unmount();
+  });
+
+  it("opens immutable cached text while the connected detail and text requests are pending", async () => {
+    const detail = { artifact: A, versions: [v(2)] };
+    mocks.get.mockResolvedValueOnce(AsyncResult.success(detail));
+    mocks.read.mockResolvedValueOnce(AsyncResult.success({ text: "Cached body" }));
+    const draw = async () => {
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      await act(async () => root.render(<ArtifactsBrowser environmentId={ENV} machineLabel="Computer"
+        connected searchQuery="" initialArtifact={A} onSelectThread={() => {}} />));
+      return { host, root };
+    };
+    const first = await draw();
+    act(() => first.root.unmount());
+    const get = Promise.withResolvers<unknown>();
+    const read = Promise.withResolvers<unknown>();
+    mocks.get.mockReturnValueOnce(get.promise);
+    mocks.read.mockReturnValueOnce(read.promise);
+    const second = await draw();
+    expect(second.host.textContent).toContain("Cached body");
+    await act(async () => get.resolve(AsyncResult.success(detail)));
+    expect(second.host.textContent).toContain("Cached body");
+    await act(async () => read.resolve(AsyncResult.failure(Cause.fail({ _tag: "EnvironmentAuthorizationError" }))));
+    expect(second.host.textContent).not.toContain("Cached body");
+    act(() => second.root.unmount());
+  });
+
+  it("cannot restore an artifact from a late mutation after the same computer changes owners", async () => {
+    const { clearDisplayData } = await import("../../persistence/pairedDisplayCache");
+    const detail = { artifact: A, versions: [v(2)] };
+    mocks.list.mockResolvedValueOnce(AsyncResult.success({ records: [A], complete: true }))
+      .mockResolvedValue(AsyncResult.success({ records: [], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success(detail));
+    mocks.read.mockResolvedValue(AsyncResult.success({ text: "Private" }));
+    const pending = Promise.withResolvers<unknown>();
+    mocks.star.mockReturnValueOnce(pending.promise);
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-more"));
+    await click(q(host, "artifact-star"));
+    await act(async () => clearDisplayData(ENV));
+    await act(async () => pending.resolve(AsyncResult.success(detail)));
+    expect(host.textContent).not.toContain("Private");
+    await unmount();
+    const { openArtifactCache } = await import("./useArtifactCache");
+    expect((await openArtifactCache(ENV)).readDetail(A.artifactId)).toBeNull();
+  });
+
+  it("removes the whole open copy when a mutation reports permission loss", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ text: "Restricted" }));
+    mocks.star.mockResolvedValue(AsyncResult.failure(Cause.fail({ code: "permission_denied" })));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-more"));
+    await click(q(host, "artifact-star"));
+    expect(host.textContent).not.toContain("Restricted");
+    await unmount();
+    const next = await render(false);
+    expect(next.host.textContent).not.toContain(A.title);
+    await next.unmount();
+  });
+
+  it("keeps a chosen older version on screen during reconnect", async () => {
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    mocks.read.mockImplementation(async ({ input }) => AsyncResult.success({ text: "text v" + input.version }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const show = (connected: boolean) => act(async () => root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Computer" connected={connected}
+        searchQuery="" initialArtifact={A} onSelectThread={() => {}} />,
+    ));
+    await show(true);
+    await click(q(host, "artifact-version-1"));
+    expect(host.textContent).toContain("text v1");
+    await show(false);
+    expect(host.textContent).toContain("text v1");
+    await show(true);
+    expect(host.textContent).toContain("text v1");
+    act(() => root.unmount());
   });
 
   it("validates a rename, toggles the star and confirms deletion", async () => {

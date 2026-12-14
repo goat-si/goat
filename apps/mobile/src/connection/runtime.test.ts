@@ -633,6 +633,26 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
     };
   };
 
+  it("clears a forgotten machine's KV cursors and baselines without matching another id by prefix", async () => {
+    resetHotShellStoreForTests();
+    const { clearMobileResumeData } = await import("./runtime");
+    const cursor = { epoch: "e", cardSeq: 4 };
+    for (const id of ["a", "a:b"]) {
+      const baseline = makeThreadBaseline("channel-bot:main", 7);
+      mobileGoat2ShellCursorPersistence.saveCursor(id, cursor);
+      mobileGoat2ShellCursorPersistence.saveBaseline(id, { cursor, cards: [makeCard("t", 4) as never] });
+      mobileGoat2ThreadCursorPersistence.saveCursor(id, "channel-bot:main", baseline.cursor);
+      mobileGoat2ThreadCursorPersistence.saveBaseline(id, "channel-bot:main", baseline as never);
+    }
+    clearMobileResumeData("a");
+    expect(mobileGoat2ShellCursorPersistence.loadCursor("a")).toBeNull();
+    expect(mobileGoat2ShellCursorPersistence.loadBaseline("a")).toBeNull();
+    expect(mobileGoat2ThreadCursorPersistence.loadCursor("a", "channel-bot:main")).toBeNull();
+    expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a", "channel-bot:main")).toBeNull();
+    expect(mobileGoat2ShellCursorPersistence.loadCursor("a:b")).toEqual(cursor);
+    expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a:b", "channel-bot:main")).not.toBeNull();
+  });
+
   it("wires shell & thread baseline persistence onto defaultHotShellKvStore and round-trips DateTime.Utc cleanly", () => {
     resetHotShellStoreForTests();
     const envId = "env-default-kv";

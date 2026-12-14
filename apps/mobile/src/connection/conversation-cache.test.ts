@@ -356,9 +356,17 @@ describe("clearing the conversation cache from Settings", () => {
     expect(resolveNative).not.toHaveBeenCalled();
   });
 
+  it("keeps another machine's cold baseline during a scoped clear before launch", async () => {
+    const { native, stored } = fakeNative();
+    for (const id of ["env", "env:other"]) stored.set(conversationCacheScope(id, "t"), { seq: 1, payload: "cached" });
+    await clearConversationCache({ type: "environment", environmentId: "env" }, async () => native);
+    expect([...stored.keys()]).toEqual([conversationCacheScope("env:other", "t")]);
+    expect(native.clear).not.toHaveBeenCalled();
+  });
+
   it("deletes an earlier launch's files when the cache is off this launch", async () => {
     const fake = fakeNative();
-    await clearConversationCache({ type: "environment", environmentId: "env" }, async () => fake.native);
+    await clearConversationCache({ type: "all" }, async () => fake.native);
     expect(fake.native.clear).toHaveBeenCalledTimes(1);
     expect(fake.native.start).not.toHaveBeenCalled();
     await expect(clearConversationCache({ type: "all" }, async () => null)).resolves.toBeUndefined();

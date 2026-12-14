@@ -433,7 +433,11 @@ export function useMobileBotChannels(
     };
   }, [call, environmentId, key, connected, computer, unreachableMessage, unexpectedListMessage]);
 
-  const currentRead = read !== null && read.key === key ? read.state : null;
+  // A manual refresh keeps the last list only for this uninterrupted connection.
+  const sameComputer = read !== null && environmentId !== null && connected &&
+    read.key.startsWith(environmentId + "\u0000true\u0000");
+  if (read !== null && !sameComputer) setRead(null);
+  const currentRead = sameComputer && (read.key === key || read.state.kind === "ready") ? read.state : null;
   const legacyEnvId = currentRead?.kind === "legacy_slack" ? environmentId : null;
   const legacySlack = useMobileSlackChannel(legacyEnvId);
 

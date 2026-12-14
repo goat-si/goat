@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   onSubmit: vi.fn(),
   onAnswerDecision: vi.fn(),
   summaryAtom: Symbol("summaryAtom"),
+  pendingFeed: false,
+  pendingAtom: Symbol("pendingFeed"),
   threadShellsAtom: Symbol("threadShellsAtom"),
   summaryCount: 0,
   threadShells: [] as Array<Record<string, unknown>>,
@@ -111,6 +113,7 @@ vi.mock("expo-haptics", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: symbol) => {
+    if (atom === mocks.pendingAtom) return mocks.pendingFeed;
     if (atom === mocks.threadShellsAtom) return mocks.threadShells;
     return { count: mocks.summaryCount, refs: [] };
   },
@@ -155,6 +158,7 @@ vi.mock("../../state/entities", () => ({
 }));
 vi.mock("../../state/threads", () => ({
   decisionInbox: { summaryAtom: mocks.summaryAtom },
+  pendingDecisionFeedAtom: mocks.pendingAtom,
   environmentThreadShells: { threadShellsAtom: mocks.threadShellsAtom },
 }));
 vi.mock("../../state/workspace", () => ({
@@ -266,6 +270,29 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
       "env-linux": { environmentLabel: "Linux Box" },
       "env-mini": { environmentLabel: "Mac mini" },
     };
+  });
+
+  it("does not report empty while the selected machine reconnects before its feed", () => {
+    mocks.workspaceEnvironments = [{ environmentId: "env-mac", isEnabled: true, connectionState: "reconnecting" }];
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />));
+    try {
+      expect(host.textContent).not.toContain("Nothing needs you");
+      expect(host.textContent).toContain("Loading requests");
+      mocks.pendingFeed = true;
+      mocks.workspaceEnvironments = [{ environmentId: "env-mac", isEnabled: true, connectionState: "connected" }];
+      act(() => root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />));
+      expect(host.textContent).toContain("Loading requests");
+      mocks.pendingFeed = false;
+      mocks.workspaceEnvironments = [];
+      act(() => root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />));
+      expect(host.textContent).toContain("Nothing needs you");
+    } finally {
+      mocks.workspaceEnvironments = [];
+      mocks.pendingFeed = false;
+      act(() => root.unmount());
+    }
   });
 
   it("renders Grouped Inbox by default with machine groups, kind filters, and Focus toggle", () => {

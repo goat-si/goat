@@ -117,6 +117,10 @@ function extractFailureMessage(
 }
 
 export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
+  return <MachineMemory key={props.environmentId} {...props} />;
+}
+
+function MachineMemory(props: HostMemoryBrowserProps) {
   const gt = useSafeGT();
   const loadErrorFallback = gt("Could not load memory files.");
   const openErrorFallback = gt("Could not open memory file.");
@@ -153,6 +157,7 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
         status: result.value.status,
         files: result.value.files,
       });
+      return result.value.available ? result.value.files : [];
     } else if (AsyncResult.isFailure(result)) {
       setState({
         phase: "error",
@@ -164,18 +169,6 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
       });
     }
   }, [props.connected, props.environmentId, props.supported]);
-
-  useEffect(() => {
-    setActiveFolder(null);
-    setReader({ phase: "idle" });
-    if (props.supported === false) {
-      setState({ phase: "ready", available: false, status: null, files: [] });
-      return;
-    }
-    if (props.connected) {
-      void load();
-    }
-  }, [props.environmentId, props.connected, props.supported, load]);
 
   const openFile = useCallback(
     async (path: string, title: string | null) => {
@@ -203,6 +196,32 @@ export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
     },
     [props.environmentId],
   );
+
+  // Retain navigation only. The refreshed listing must still authorize the file before a new read.
+  const pathToResume = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    pathToResume.current = reader.phase === "idle" ? null :
+      reader.phase === "ready" ? reader.document.path : reader.path;
+  }, [reader]);
+  useEffect(() => {
+    const resume = pathToResume.current;
+    if (!props.connected || props.supported === false) {
+      setReader(resume === null ? { phase: "idle" } : { phase: "loading", path: resume, title: null });
+      setState({ phase: "ready", available: false, status: null, files: [] });
+      return;
+    }
+    let active = true;
+    void load().then((files) => {
+      if (!active || !resume || resume !== pathToResume.current) return;
+      if (files?.some((file) => file.path === resume)) void openFile(resume, null);
+      else setReader({ phase: "idle" });
+    });
+    return () => {
+      active = false;
+      requestSeqRef.current++;
+      readSeqRef.current++;
+    };
+  }, [props.connected, props.supported, load, openFile]);
 
   const rows = useMemo(
     () =>

@@ -131,6 +131,11 @@ describe("threadRouteOpensDraft", () => {
     expect(threadRouteOpensDraft(failedDetail)).toBe(false);
   });
 
+  it("keeps an identified local thread on a cache miss until the machine confirms deletion", () => {
+    for (const connectionState of ["available", "offline", "error"] as const)
+      expect(threadRouteOpensDraft({ threadId: "t", connectionState, detailStatus: "empty" })).toBe(false);
+  });
+
   it("opens a draft once the thread can't arrive", () => {
     expect(
       threadRouteOpensDraft({ connectionState: "reconnecting", detailStatus: "deleted" }),

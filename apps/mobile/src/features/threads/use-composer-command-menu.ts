@@ -1,3 +1,4 @@
+import * as Hash from "effect/Hash";
 import { threadPullRequestKeyOf } from "@goat2/client-runtime/thread-pull-requests";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
@@ -844,12 +845,13 @@ export function useComposerCommandMenu({
       }
 
       // 5. Workspace files & folders
+      const pathScope = Hash.string(JSON.stringify([environmentId, projectCwd]));
       for (const entry of pathSearch.entries) {
         const parts = entry.path.normalize("NFC").split("/");
         const label = parts[parts.length - 1] ?? entry.path;
         const description = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
         const pathItem: ComposerCommandItem = {
-          id: `path:${entry.path}`,
+          id: `path:${pathScope}:${entry.path}`,
           type: "path",
           path: entry.path,
           kind: entry.kind,

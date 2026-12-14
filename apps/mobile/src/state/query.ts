@@ -3,6 +3,8 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { queryDenied } from "./queryDenied";
+
 const EMPTY_ASYNC_RESULT_ATOM = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
   Atom.withLabel("mobile-environment-query:empty"),
 );
@@ -30,11 +32,12 @@ export function useEnvironmentQuery<A, E>(
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
+  const cause = result._tag === "Failure" ? Cause.squash(result.cause) : null;
   return {
-    data: Option.getOrNull(AsyncResult.value(result)),
+    data: queryDenied(cause) ? null : Option.getOrNull(AsyncResult.value(result)),
     // Structurally shared data alone cannot identify a fresh directory listing.
     successResult: result._tag === "Success" && !result.waiting ? result : null,
-    cause: result._tag === "Failure" ? Cause.squash(result.cause) : null,
+    cause,
     error: result._tag === "Failure" ? formatError(result.cause) : null,
     isPending: atom !== null && result.waiting,
     isSuccess: result._tag === "Success",

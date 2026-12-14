@@ -3,6 +3,7 @@ import {
   pullRequestHostAnswer,
   pullRequestPendingEditsFor,
 } from "@goat2/client-runtime/state/pull-requests";
+import { queryDenied } from "../../state/queryDenied";
 import { RegistryContext, useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { executeAtomQuery, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import type { EnvironmentId, PullRequestListInput } from "@goat2/contracts";
@@ -13,6 +14,7 @@ import { use, useCallback, useMemo, useRef, useState, useLayoutEffect } from "re
 import { environmentCatalog } from "../../connection/catalog";
 import {
   composerPullRequests,
+  cachedPullRequestList,
   pullRequestListPagesFamily as pagesFamily,
   pullRequestListStatsFamily as statsFamily,
 } from "../../state/pull-requests";
@@ -30,18 +32,20 @@ import {
   type EnvironmentPullRequestListEntry,
 } from "./pullRequestList";
 
-type ListTarget = { readonly environmentId: EnvironmentId; readonly input: PullRequestListInput };
+type ListTarget = { readonly cacheOnly?: boolean; readonly environmentId: EnvironmentId; readonly input: PullRequestListInput };
 const sourcesFamily = Atom.family((key: string) => {
   const targets: readonly ListTarget[] = JSON.parse(key);
   return Atom.make((get) =>
-    targets.map((target) => {
-      const result = get(composerPullRequests.list(target));
-      const head = Option.getOrNull(
-        AsyncResult.value(get(pullRequestHostAnswer(composerPullRequests.list(target)))),
-      );
-      const cached = get(pagesFamily(JSON.stringify(target)));
+    targets.map(({ cacheOnly, ...target }) => {
+      const result = cacheOnly ? get(cachedPullRequestList(JSON.stringify(target))) : get(composerPullRequests.list(target));
+      const denied = result._tag === "Failure" && queryDenied(Cause.squash(result.cause));
+      const head = denied ? null : Option.getOrNull(AsyncResult.value(
+        cacheOnly ? result : get(pullRequestHostAnswer(composerPullRequests.list(target))),
+      ));
+      const cached = denied || cacheOnly ? null : get(pagesFamily(JSON.stringify(target)));
       return {
         target,
+        cacheOnly,
         result,
         pages: (() => {
           const pages = head ? pullRequestListHead(cached, head) : cached;
@@ -107,7 +111,7 @@ export function usePullRequestList(
         (!retry && requests.current.failedKind === "page")
       )
         return;
-      const continuations = targets.flatMap((target) => {
+      const continuations = targets.filter((target) => !target.cacheOnly).flatMap((target) => {
         const pagesAtom = pagesFamily(JSON.stringify(target));
         const head = Option.getOrNull(
           AsyncResult.value(registry.get(pullRequestHostAnswer(composerPullRequests.list(target)))),
@@ -174,7 +178,7 @@ export function usePullRequestList(
     requests.current.failedKind = null;
     setLoading({ key: scopeKey, page: false, refresh: true, error: null });
     const responses = await Promise.allSettled(
-      targets.map(async (target) => {
+      targets.filter((target) => !target.cacheOnly).map(async (target) => {
         await composerPullRequests.invalidate.run(registry, {
           environmentId: target.environmentId,
           input: {},
@@ -264,7 +268,7 @@ export function usePullRequestList(
     visible.key === scopeKey && visible.rows.length ? visible.rows : data.entries.slice(0, 8);
   const baseRows = new Map(data.entries.map((entry) => [scopedPullRequestListKey(entry), entry]));
   const statsKey = JSON.stringify(
-    targets.flatMap(({ environmentId }) => {
+    targets.filter((target) => !target.cacheOnly).flatMap(({ environmentId }) => {
       const refs = visibleRows
         .filter((row) => {
           const base = baseRows.get(scopedPullRequestListKey(row));
@@ -314,7 +318,7 @@ export function usePullRequestList(
   const updateEntry = useCallback(
     (entry: EnvironmentPullRequestListEntry, patch: Partial<EnvironmentPullRequestListEntry>) => {
       const target = targets.find((target) => target.environmentId === entry.environmentId);
-      if (!target) return;
+      if (!target || target.cacheOnly) return;
       const pagesAtom = pagesFamily(JSON.stringify(target));
       const head = Option.getOrNull(
         AsyncResult.value(registry.get(pullRequestHostAnswer(composerPullRequests.list(target)))),
@@ -378,7 +382,7 @@ export function usePullRequestList(
     loadingMore: state.page,
     loadMoreError: state.error,
     hasMore: sources.some(
-      ({ pages, target }) => pages && nextPullRequestListInput(pages, target.input),
+      ({ pages, target, cacheOnly }) => !cacheOnly && pages && nextPullRequestListInput(pages, target.input),
     ),
   };
 }

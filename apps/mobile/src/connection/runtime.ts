@@ -625,6 +625,28 @@ export const {
   thread: mobileGoat2ThreadCursorPersistence,
 } = createMobileGoat2CursorPersistence(defaultCoalescedCursorKvStore);
 
+/** The cursor and its baseline form a unit. A colon in a machine or thread id is not a delimiter. */
+export function clearMobileResumeData(environmentId: string) {
+  mobileGoat2ShellCursorPersistence.saveCursor(environmentId, null);
+  mobileGoat2ShellCursorPersistence.saveBaseline(environmentId, null);
+  const kv = defaultCoalescedCursorKvStore;
+  const prefix = environmentId + ":";
+  const previous = readThreadBaselineLruIndex(kv);
+  const kept = previous.filter(({ key }) => {
+    if (!key.startsWith(prefix)) return true;
+    const threadId = key.slice(prefix.length);
+    // Disambiguate legacy concatenated keys with the thread id stored in the value itself.
+    const baselineKey = THREAD_BASELINE_KEY_PREFIX + key;
+    if (threadId.includes(":") && !parsePersistedThreadBaseline(kv.getStringSync(baselineKey), threadId))
+      return true;
+    kv.deleteKeySync(baselineKey);
+    kv.deleteKeySync(THREAD_CURSOR_KEY_PREFIX + key);
+    return false;
+  });
+  if (kept.length !== previous.length) writeThreadBaselineLruIndex(kv, kept);
+  flushGoat2CursorPersistenceSync();
+}
+
 registerAppBackgroundFlushHook(flushGoat2PendingPersistence);
 setDefaultGoat2ShellCursorPersistence(mobileGoat2ShellCursorPersistence);
 /** The KV path's encoding and per-thread cap, shared with the conversation cache. */

@@ -75,6 +75,10 @@ export function createDecisionEnvironmentAtoms<R, E>(
       decisionGet(target),
     decisionItems: (target: { environmentId: EnvironmentId; input: DecisionListInput }) =>
       decisionItems({ environmentId: target.environmentId, input: target }),
+    // A failed subscription (older or unauthorized host) has settled too.
+    decisionFeedPending: Atom.family((environmentId: EnvironmentId) =>
+      Atom.map(feedSubscription({ environmentId, input: {} }), AsyncResult.isInitial),
+    ),
     decisionFeed,
     targetedHandoff: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:decision:targeted-handoff",

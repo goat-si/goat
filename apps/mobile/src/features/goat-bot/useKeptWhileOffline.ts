@@ -1,5 +1,17 @@
 import type { ChannelListBotThreadsResult } from "@goat2/contracts";
 import { useMemo, useState } from "react";
+import { queryDenied } from "../../state/queryDenied";
+import type { EnvironmentQueryView } from "../../state/query";
+
+/** A refused read can still carry its previous success. Only a new answer unlocks the scope. */
+export function useWorkRefused<T>(scope: string, query: EnvironmentQueryView<T>, refused: boolean) {
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const denied = refused || queryDenied(query.cause);
+  const next = denied ? scope : blocked === scope && !query.successResult ? scope : null;
+  if (blocked !== next) setBlocked(next);
+  return next !== null;
+}
+
 
 /**
  * Where a bot's work list is kept while its computer is offline: per computer and bot, the way the
@@ -35,6 +47,8 @@ export function useKeptWhileOffline<T>(
     (kept?.scope !== scope || kept.signature !== signature)
   )
     setKept({ scope, signature, data });
+  if (kept !== null && data === null && !offline && !pending)
+    setKept(null);
   return data ?? ((offline || pending) && kept?.scope === scope ? kept.data : null);
 }
 
@@ -52,4 +66,11 @@ export function useKeptWork<T>(
 ): T | null {
   const kept = useKeptWhileOffline(data, scope, offline, pending);
   return kept ?? ((offline || pending) && chat?.scope === scope ? chat.list : null);
+}
+
+export function useKeptChildren<T>(
+  query: EnvironmentQueryView<T>, scope: string, keep: boolean, parentRefused: boolean,
+) {
+  const refused = useWorkRefused(scope, query, parentRefused);
+  return useKeptWhileOffline(refused ? null : query.data, scope, keep && !refused, !refused && query.isPending);
 }

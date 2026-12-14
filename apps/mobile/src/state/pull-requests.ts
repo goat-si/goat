@@ -5,6 +5,9 @@ import {
   patchPullRequestListEntries,
   pullRequestPendingEditsAtom,
 } from "@goat2/client-runtime/state/pull-requests";
+import { PullRequestListResult } from "@goat2/contracts";
+import { persistQuery } from "@goat2/client-runtime/state/query-persistence";
+import { queryPersistenceKey } from "@goat2/client-runtime/state/runtime";
 import type { EnvironmentId, PullRequestListInput } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -18,6 +21,16 @@ import {
   type PullRequestListPages,
 } from "../features/pull-requests/pullRequestList";
 import { connectionAtomRuntime } from "../connection/runtime";
+
+// While capabilities are unknown, read exactly the persisted head without issuing a host request.
+const listPersistence = persistQuery(PullRequestListResult);
+export const cachedPullRequestList = Atom.family((key: string) => {
+  const target: { environmentId: EnvironmentId; input: PullRequestListInput } = JSON.parse(key);
+  return connectionAtomRuntime.atom(
+    listPersistence.load(target.environmentId, queryPersistenceKey("environment-data:pull-requests:list", target.input))
+      .pipe(Effect.map(Option.getOrNull)),
+  ).pipe(Atom.setIdleTTL(0));
+});
 
 export const pullRequestListPagesKey = (target: {
   readonly environmentId: EnvironmentId;

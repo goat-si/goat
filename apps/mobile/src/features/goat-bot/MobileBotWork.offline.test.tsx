@@ -119,6 +119,8 @@ const state = vi.hoisted(() => ({
   rows2: [] as BotThreadRow[],
   taskKeys: [] as string[],
   taskSupported: true,
+  configMissing: false,
+  refused: false,
   childSupported: true,
   membersSupported: true,
   taskError: null as unknown,
@@ -215,7 +217,7 @@ vi.mock("../../state/environments", () => ({
       [
         "env",
         {
-          serverConfig: {
+          serverConfig: state.configMissing ? null : {
             environment: {
               capabilities: {
                 threadPinning: true,
@@ -266,7 +268,7 @@ vi.mock("../../state/query", () => ({
               : null,
     error: key === "task" ? state.taskError : key === "child" ? state.childError : null,
     cause: key === "task" ? state.taskError : null,
-    isPending: key === "child" && state.childPending,
+    isPending: key === "task" ? state.taskPending : key === "child" && state.childPending,
     isSuccess: key !== null,
     refresh: key === "child" ? state.childRefresh : vi.fn(),
   }),
@@ -327,6 +329,7 @@ vi.mock("./useMobileGoatBotHomeMode", () => ({
       {
         environmentId: "env",
         connected: state.connected,
+        refused: state.refused,
         supportsChannelLedger: true,
         primary: true,
         label: "jun-mac",
@@ -423,6 +426,8 @@ afterEach(async () => {
     remoteOpenable: true,
     connected: true,
     taskSupported: true,
+    configMissing: false,
+    refused: false,
     childSupported: true,
     membersSupported: true,
     retrySupported: false,
@@ -728,6 +733,37 @@ it("offline, an expanded task's thread and remote links stay listed but do not o
     await act(async () => link?.click());
   }
   expect(state.openThread).not.toHaveBeenCalled();
+});
+
+it("lists read-only cached work through missing config and pending query until a live empty list", async () => {
+  state.rows = [task("t1", "Cached work", "worker")];
+  await open();
+  state.connected = false;
+  await open();
+  state.connected = true;
+  state.configMissing = true;
+  await open();
+  expect(button("Cached work")?.hasAttribute("disabled")).toBe(true);
+  state.configMissing = false;
+  state.taskPending = true;
+  await open();
+  expect(home()?.textContent).toContain("Cached work");
+  state.taskPending = false;
+  state.rows = [];
+  await open();
+  expect(home()?.textContent).not.toContain("Cached work");
+});
+
+it("drops previous data on denial and never borrows it on a later disconnect", async () => {
+  state.rows = [task("t1", "Denied work", "worker")];
+  await open();
+  expect(home()?.textContent).toContain("Denied work");
+  state.taskError = { _tag: "EnvironmentAuthorizationError" };
+  await open();
+  expect(home()?.textContent).not.toContain("Denied work");
+  state.connected = false;
+  await open();
+  expect(home()?.textContent).not.toContain("Denied work");
 });
 
 it("keeps list-derived work visible after disconnect without reading children", async () => {

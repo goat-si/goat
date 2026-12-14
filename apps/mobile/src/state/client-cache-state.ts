@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 
 import * as MobileDatabase from "../persistence/mobile-database";
+import { clearDisplayData } from "../persistence/pairedDisplayCache";
 import { clearConversationCache } from "../connection/conversation-cache";
 import { clearPenDirectAddrs } from "../connection/penDirectAddrs";
 import { projectFaviconDatabaseCache } from "../lib/projectFaviconDatabaseCache";
@@ -79,6 +80,7 @@ export const clearClientCaches = (scope: ClientCacheClearScope) =>
       ? projectFaviconDatabaseCache.clearAll()
       : projectFaviconDatabaseCache.clearEnvironment(scope.environmentId),
   ).pipe(
+    Effect.tap(() => Effect.sync(() => clearDisplayData(scope.type === "all" ? undefined : scope.environmentId))),
     Effect.andThen(MobileDatabase.MobileDatabase),
     Effect.flatMap((database) =>
       (scope.type === "all"

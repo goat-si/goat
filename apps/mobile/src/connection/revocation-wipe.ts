@@ -13,6 +13,7 @@ import {
   type OfflineTombstone,
   type OfflineTombstoneReason,
 } from "../persistence/encrypted-offline-store";
+import { clearDisplayData } from "../persistence/pairedDisplayCache";
 import type { EncryptedApprovalOutbox } from "../state/encrypted-approval-outbox";
 
 /** The close code a machine or relay refuses a phone with. */
@@ -45,6 +46,11 @@ async function wipe(
   reason: OfflineTombstoneReason,
   deps: { readonly store: EncryptedOfflineStore; readonly now: () => number },
 ): Promise<OfflineTombstone> {
+  try {
+    clearDisplayData(environmentId);
+  } catch {
+    console.warn("Could not clear local display data.");
+  }
   const active = reason === "ws-4401" || reason === "room-revoked";
   const outbox = openOutboxes.get(environmentId);
   openOutboxes.delete(environmentId);

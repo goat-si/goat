@@ -80,6 +80,8 @@ describe("host-appearance-cache", () => {
 
     // Switching last active machine updates cold-start target.
     await writeLastActiveHostAppearanceEnvironmentAsync("env-2", kv);
+    // A late action or stream answer from the previous machine must not steal focus.
+    await writeCachedHostAppearanceAsync("env-1", SAMPLE_THEME, kv);
     expect(readCachedHostAppearanceSync(null, kv)).toBeNull();
     expect(readCachedHostAppearanceSync("env-1", kv)?.environmentTheme?.id).toBe("warm-paper");
 

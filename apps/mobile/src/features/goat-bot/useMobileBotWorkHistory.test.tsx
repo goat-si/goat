@@ -121,6 +121,18 @@ async function press() {
   await act(async () => void view().loadMore());
 }
 
+it("forgets paged rows on a work refusal, even when the same computer returns", async () => {
+  setup();
+  await show();
+  await press();
+  await net.calls[0]!.answer(page([task("older")]));
+  expect(titles()).toContain("older");
+  await show({ current: null, enabled: false, refused: true });
+  expect(titles()).toEqual([]);
+  await show();
+  expect(titles()).not.toContain("older");
+});
+
 it("asks for one page at a time: a second press while one runs sends nothing", async () => {
   setup();
   await show();

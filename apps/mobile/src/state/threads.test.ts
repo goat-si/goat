@@ -601,6 +601,8 @@ describe("environmentThreadDetails", () => {
         expect(shells[0]?.title).toBe("Newer waiting thread");
         expect(shells[0]?.hasActionableProposedPlan).toBe(true);
         expect(shells[0]?.source.latestVisibleMessage?.text).toBe("Waiting on user");
+        h.registry.set(testRuntime.catalogAtom!, { isReady: true, entries: new Map() });
+        expect(h.registry.get(h.threads.steadyNavigationThreadShellsAtom)).toEqual([]);
       }),
   );
 
@@ -670,6 +672,10 @@ describe("environmentThreadDetails", () => {
         expect(bootstrap.persistedCursor).toEqual({ epoch: "epoch-t1", seq: 21 });
         expect(bootstrap.cachedUpdatedAt).toBe(1_700_000_000_555);
         expect(bootstrap.cachedSnapshot?.projection.thread.id).toBe(threadId);
+        h.threads.clearMobileThreadCache(environmentId, h.registry);
+        const cleared = h.threads.getCachedThreadBootstrapState(environmentId, threadId, { registry: h.registry });
+        expect(cleared.tailHydrated).toBe(false);
+        expect(cleared.cachedSnapshot).toBeNull();
       }),
   );
 

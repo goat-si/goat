@@ -258,7 +258,7 @@ export async function writeCachedHostAppearanceAsync(
   }
   const next: HostAppearanceCacheSnapshot = {
     schemaVersion: HOST_APPEARANCE_CACHE_SCHEMA_VERSION,
-    lastActiveEnvironmentId: environmentId,
+    lastActiveEnvironmentId: current.lastActiveEnvironmentId ?? environmentId,
     byEnvironment: capEnvironments(nextByEnv),
     ...(current.syncHostTheme !== undefined ? { syncHostTheme: current.syncHostTheme } : {}),
   };

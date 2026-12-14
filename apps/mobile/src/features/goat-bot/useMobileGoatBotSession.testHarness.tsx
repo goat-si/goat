@@ -25,6 +25,7 @@ const harness = vi.hoisted(() => ({
   permitted: true,
   sessionState: null as AsyncResult.AsyncResult<unknown, unknown> | null,
   supportsTaskThreads: false,
+  configMissing: false,
   /** Whether the host takes input tied to a task (a GOAT 2 host does not). */
   taskScopedIngest: true,
   listedTaskIds: [] as ReadonlyArray<string>,
@@ -160,7 +161,7 @@ vi.mock("../../state/entities", () => ({
   },
   useServerConfigs: () =>
     new Map(
-      harness.environments.map(({ environmentId }) => [
+      (harness.configMissing ? [] : harness.environments).map(({ environmentId }) => [
         environmentId,
         {
           environment: {
@@ -276,6 +277,7 @@ export function setupSession() {
   harness.permitted = true;
   harness.sessionState = AsyncResult.success({ scopes: ["orchestration.operate"] });
   harness.supportsTaskThreads = harness.openAsks = false;
+  harness.configMissing = false;
   harness.taskScopedIngest = true;
   harness.listedTaskIds = [];
   harness.lists = {};

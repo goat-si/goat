@@ -124,6 +124,30 @@ export function refreshHotShellSnapshotAtom(
   return snapshot;
 }
 
+/** Drop a removed computer before the throttled writer can borrow its cards again. */
+export function forgetHotShellMachine(id: EnvironmentId) {
+  const previous = appAtomRegistry.get(hotShellSnapshotAtom) ?? readHotShellSnapshotSync();
+  if (!previous) return;
+  const machines = previous.machines.filter((machine) => machine.id !== id);
+  const cursors = { ...previous.cursors };
+  delete cursors[id];
+  const snapshot: HotShellSnapshot = {
+    ...previous,
+    machines,
+    cursors,
+    cards: previous.cards.filter((card) => card.environmentId !== id),
+    pinnedBots: previous.pinnedBots.filter((bot) => bot.environmentId !== id),
+    activeMachineId: previous.activeMachineId === id ? null : previous.activeMachineId,
+    inboxCounts: {
+      needsYou: machines.reduce((total, machine) => total + machine.waiting, 0),
+      unread: machines.reduce((total, machine) => total + machine.unread, 0),
+      pendingApprovals: 0,
+    },
+  };
+  appAtomRegistry.set(hotShellSnapshotAtom, snapshot);
+  writeHotShellSnapshotSync(snapshot);
+}
+
 const GOAT2_SHELL_CURSOR_KEY_PREFIX = "goat2:shell-cursor:";
 const EMPTY_HOT_SHELL_ENVIRONMENTS: ReadonlyArray<EnvironmentConnectionSummary> = Object.freeze([]);
 const EMPTY_HOT_SHELL_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
@@ -915,7 +939,7 @@ export const environmentShellSummaryAtom = Atom.make((get): EnvironmentShellSumm
 
   if (!hasSnapshot) {
     const hotShell = get(hotShellSnapshotAtom);
-    if (hotShell !== null && (hotShell.machines.length > 0 || hotShell.cards.length > 0)) {
+    if (hotShell !== null && hotShell.cards.length > 0) {
       hasSnapshot = true;
       hasCachedShell = true;
     }

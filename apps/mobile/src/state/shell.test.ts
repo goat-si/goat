@@ -473,6 +473,11 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
       const refreshed = refreshHotShellSnapshotAtom(registry);
       expect(refreshed).not.toBeNull();
 
+      registry.set(hotShellSnapshotAtom, { ...refreshed!, cards: [] });
+      expect(registry.get(hotShellEnvironmentsAtom)).toHaveLength(2);
+      expect(registry.get(environmentShellSummaryAtom).hasSnapshot).toBe(false);
+      registry.set(hotShellSnapshotAtom, refreshed);
+
       // Summary reports hasSnapshot + hasCachedShell so Frame 0 skips empty skeletons.
       expect(registry.get(environmentShellSummaryAtom)).toMatchObject({
         hasSnapshot: true,

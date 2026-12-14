@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
     connectionState: string;
   }>,
   configs: new Map<EnvironmentId, { environment: { capabilities: { pullRequests: boolean } } }>(),
+  pending: false,
+  targets: [] as Array<{ environmentId: EnvironmentId }>,
   projectId: null as string | null,
   listState: {
     entries: [] as EnvironmentPullRequestListEntry[],
@@ -169,21 +171,24 @@ vi.mock("./usePullRequestListControls", () => ({
   }),
 }));
 vi.mock("./usePullRequestList", () => ({
-  usePullRequestList: () => ({
-    entries: mocks.listState.entries,
-    data: mocks.listState.data,
-    isPending: false,
-    error: mocks.listState.error,
-    refreshing: false,
-    continued: false,
-    hasMore: false,
-    loadingMore: false,
-    loadMoreError: null,
-    loadMore: vi.fn(),
-    onRefresh: vi.fn(),
-    onViewableItemsChanged: vi.fn(),
-    updateEntry: vi.fn(),
-  }),
+  usePullRequestList: (targets: typeof mocks.targets) => {
+    mocks.targets = targets;
+    return {
+      entries: mocks.listState.entries,
+      data: mocks.listState.data,
+      isPending: mocks.pending,
+      error: mocks.listState.error,
+      refreshing: false,
+      continued: false,
+      hasMore: false,
+      loadingMore: false,
+      loadMoreError: null,
+      loadMore: vi.fn(),
+      onRefresh: vi.fn(),
+      onViewableItemsChanged: vi.fn(),
+      updateEntry: vi.fn(),
+    };
+  },
 }));
 vi.mock("./usePullRequestListActions", () => ({
   usePullRequestListActions: (
@@ -237,6 +242,7 @@ describe("PullRequestsRouteScreen", () => {
     mocks.environments = [];
     mocks.configs = new Map();
     mocks.projectId = null;
+    mocks.pending = false;
     mocks.listState = {
       entries: [mocks.entry],
       data: {
@@ -288,6 +294,25 @@ describe("PullRequestsRouteScreen", () => {
     act(() => {
       root.unmount();
     });
+  });
+
+  it("keeps the same cache target while config is unknown and stops on explicit refusal", () => {
+    const id = "env-1" as EnvironmentId;
+    mocks.environments = [{ environmentId: id, environmentLabel: "Computer", connectionState: "reconnecting" }];
+    mocks.listState.entries = [];
+    mocks.pending = true;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<PullRequestsRouteScreen />));
+      expect(mocks.targets.map((target) => target.environmentId)).toEqual([id]);
+      expect(host.querySelector('[data-testid="empty-state"]')).toBeNull();
+      mocks.configs = new Map([[id, { environment: { capabilities: { pullRequests: false } } }]]);
+      act(() => root.render(<PullRequestsRouteScreen key="unsupported" />));
+      expect(mocks.targets).toEqual([]);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("distinguishes non-repository projects from lookup failures and empty repositories", () => {

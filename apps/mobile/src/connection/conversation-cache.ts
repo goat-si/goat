@@ -348,7 +348,7 @@ export function setLaunchConversationCache(
 
 /**
  * Settings' "Clear cache": the cache in use clears the environment's scopes (or all of them). Without one this launch
- * ("off", or a build without the module), files an earlier "on" launch left are deleted whole, without opening SQLite.
+ * a scoped clear still has to enumerate the previous launch’s scopes. Only Clear All removes whole files.
  */
 export async function clearConversationCache(
   scope: { readonly type: "all" } | { readonly type: "environment"; readonly environmentId: string },
@@ -358,5 +358,10 @@ export async function clearConversationCache(
     await (scope.type === "all" ? launchCache.clearAll() : launchCache.clearEnvironment(scope.environmentId));
     return;
   }
-  await (await resolveNative())?.clear();
+  const native = await resolveNative();
+  if (native === null) return;
+  if (scope.type === "all") return native.clear();
+  await native.start();
+  const owned = (await native.listScopes()).filter((key) => parseScope(key)?.[0] === scope.environmentId);
+  if (owned.length > 0) await native.removeScopes(owned);
 }

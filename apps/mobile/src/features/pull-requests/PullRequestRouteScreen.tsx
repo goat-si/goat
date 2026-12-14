@@ -96,6 +96,7 @@ import {
   type PullRequestParams,
 } from "./usePullRequestDiff";
 import { PullRequestReadStatus } from "./PullRequestPresentation";
+import { queryDenied } from "../../state/queryDenied";
 import { useSafeGT } from "../../i18n/safeGT";
 import { usePullRequestFilesSection } from "./PullRequestFiles";
 import { usePullRequestMaintainerEdits } from "./usePullRequestMaintainerEdits";
@@ -243,7 +244,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
   const { refresh: refreshDetail } = result;
   useFocusEffect(refreshDetail);
   const pr = usePullRequestLiveChecks(params, result.data);
-  const summary = params.initialSummary;
+  const summary = queryDenied(result.cause) ? undefined : params.initialSummary;
   const identity = pr ?? summary;
   const terminology = sourceControlClients.get(identity?.provider).changeRequest;
   const permissions = usePullRequestPermissions(params, pr);

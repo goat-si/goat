@@ -28,15 +28,17 @@ import {
   foregroundResumeCoordinator,
   installForegroundResumeCoordinator,
 } from "./state/foreground-resume-coordinator";
-import { installKeptSummaryPersistence } from "./features/goat-bot/keptPerComputerStore";
+import { connectionRefusedAtom, installKeptSummaryPersistence } from "./features/goat-bot/keptPerComputerStore";
 import { mobileKeptSummaryPersistence } from "./features/goat-bot/keptSummaryPersistence";
 import { followKeptPerComputerCatalog } from "./features/goat-bot/useKeptPerComputer";
 import {
   installComposerDraftBackgroundFlush,
   subscribeComposerDraftModelReconciliation,
 } from "./state/use-composer-drafts";
-import { environmentThreadShells, threadEnvironment } from "./state/threads";
-import { environmentShell, installHotShellPersistence } from "./state/shell";
+import { clearMobileResumeData } from "./connection/runtime";
+import { clearMobileThreadCache, environmentThreadShells, threadEnvironment } from "./state/threads";
+import { installDisplayCache } from "./installDisplayCache";
+import { environmentShell, forgetHotShellMachine, installHotShellPersistence } from "./state/shell";
 import "./connection/cache-persistence-flush";
 import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
@@ -157,6 +159,11 @@ const appServiceDisposers = [
   installKeptSummaryPersistence(appAtomRegistry, mobileKeptSummaryPersistence),
   installCloudAccountService(),
   followKeptPerComputerCatalog(appAtomRegistry),
+  installDisplayCache(appAtomRegistry, mobileKeptSummaryPersistence, connectionRefusedAtom, (id) => {
+    clearMobileThreadCache(id);
+    clearMobileResumeData(id);
+    forgetHotShellMachine(id);
+  }),
   installHotShellPersistence(appAtomRegistry),
   installComposerDraftBackgroundFlush(AppState, Platform.OS),
 ];

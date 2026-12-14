@@ -24,6 +24,12 @@ vi.mock("../../persistence/hot-shell-store", () => ({
     deleteKeySync: (k: string) => void mocks.kv.delete(k),
   },
 }));
+vi.mock("./useArtifactCache", async () => {
+  const { createArtifactCache } = await import("./artifactsCache");
+  const { defaultHotShellKvStore } = await import("../../persistence/hot-shell-store");
+  const cache = createArtifactCache(defaultHotShellKvStore, "env");
+  return { useArtifactCache: () => cache };
+});
 vi.mock("./artifactsClient", () => ({ getArtifactCommand: {} }));
 vi.mock("./ArtifactsBrowser", () => ({ ArtifactsBrowser: (props: { initialArtifact: { title: string }; connecting?: boolean }) => <div data-testid="viewer" data-connecting={String(props.connecting === true)}>{props.initialArtifact.title}</div> }));
 import type { HotShellKvStore } from "../../persistence/hot-shell-store";

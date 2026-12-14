@@ -256,6 +256,7 @@ beforeEach(() => {
 });
 
 async function mountMenu(input: {
+  readonly projectCwd?: string;
   readonly initialDraft: string;
   readonly provider?: ServerProvider | null;
   readonly providers?: ReadonlyArray<ServerProvider>;
@@ -284,7 +285,7 @@ async function mountMenu(input: {
       draftMessage: draft,
       ownerKey: "draft-parity",
       environmentId: ENV_ID,
-      projectCwd: "/repo",
+      projectCwd: input.projectCwd ?? "/repo",
       ...(input.pullRequestProjectId !== undefined
         ? { pullRequestProjectId: input.pullRequestProjectId }
         : {}),
@@ -556,6 +557,21 @@ describe("mobile composer trigger parity with GOAT 2 desktop ($ / @ / /)", () =>
     } finally {
       await mounted.cleanup();
     }
+  });
+
+  it("isolates a file mention pick from the same relative path in another workspace", async () => {
+    queryHarness.pathEntries = [{ path: "src/App.tsx", kind: "file" }];
+    async function pathKey(projectCwd: string) {
+      const mounted = await mountMenu({ initialDraft: "@file:app", projectCwd });
+      try {
+        const item = mounted.state.menu?.items.find((row) => row.type === "path");
+        expect(item).toBeDefined();
+        return item?.id;
+      } finally {
+        await mounted.cleanup();
+      }
+    }
+    expect(await pathKey("/first")).not.toBe(await pathKey("/second"));
   });
 
   it("@ surfaces file search errors with Retry and supports dismissing the current trigger range", async () => {
