@@ -36,37 +36,16 @@ import {
 } from "./cloudAccountCodec.ts";
 
 export {
-  cancelCloudAccountMeshJoin,
-  completeCloudAccountLogin,
-  fetchCloudAccountStatus,
-  logoutCloudAccount,
-  redeemCloudInviteCode,
-  redeemCloudLoginHandoff,
-  refreshCloudAccountMeshJoinQr,
-  startCloudAccountLogin,
+  cancelCloudAccountMeshJoin, completeCloudAccountLogin, fetchCloudAccountStatus, logoutCloudAccount,
+  redeemCloudInviteCode, redeemCloudLoginHandoff, refreshCloudAccountMeshJoinQr, startCloudAccountLogin,
 } from "./cloudAccountApi.ts";
 
 export {
-  buildFakeAccountSnapshot,
-  isActiveMeshJoinState,
-  isAuthGateFakeScene,
-  isBlockingMeshJoinState,
-  parseCloudAccountStatus,
-  parseEarlyAccessInfo,
-  parseMeshJoinInfo,
-  toAccountSessionState,
-  toEarlyAccessSummary,
-  type AuthGateFakeScene,
-  type CloudAccountInfo,
-  type CloudAccountMeshJoinInfo,
-  type CloudAccountMeshJoinState,
-  type CloudAccountStatusPayload,
-  type CloudAccountStoreSnapshot,
-  type CloudAuthProvider,
-  type CloudEarlyAccessInfo,
-  type CloudLoginStartPayload,
-  type CloudProviderAvailability,
-  type CloudRedeemPayload,
+  buildFakeAccountSnapshot, isActiveMeshJoinState, isAuthGateFakeScene, isBlockingMeshJoinState,
+  parseCloudAccountStatus, parseEarlyAccessInfo, parseMeshJoinInfo, toAccountSessionState, toEarlyAccessSummary,
+  type AuthGateFakeScene, type CloudAccountInfo, type CloudAccountMeshJoinInfo, type CloudAccountMeshJoinState,
+  type CloudAccountStatusPayload, type CloudAccountStoreSnapshot, type CloudAuthProvider, type CloudEarlyAccessInfo,
+  type CloudLoginStartPayload, type CloudProviderAvailability, type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
 import { readSkippedLocalFlag, writeSkippedLocalFlag } from "./cloudAuthGateSkipFlag.ts";
 
@@ -92,6 +71,7 @@ function makeInitialSnapshot(): CloudAccountStoreSnapshot {
 let state: CloudAccountStoreSnapshot = makeInitialSnapshot();
 const listeners = new Set<() => void>();
 let hydratedForKey: string | null = null;
+let settledForKey: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let meshJoinPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -426,7 +406,13 @@ export async function refreshCloudAccountStatus(opts?: {
     }
     return null;
   } finally {
-    if (read === statusRead) statusRefreshInFlight = false;
+    if (read === statusRead) {
+      statusRefreshInFlight = false;
+      if (settledForKey !== key && penRetryTimer === null) {
+        settledForKey = key;
+        for (const listener of listeners) listener();
+      }
+    }
   }
 }
 
@@ -947,6 +933,14 @@ export function useCloudAccountStore<T>(first: ((snapshot: CloudAccountStoreSnap
   return useSelectedSnapshot(CLOUD_ACCOUNT_STORE, select, typeof first === "function" ? enabled : first);
 }
 
+/** A route must not start editing under a temporary owner while the first account read is outstanding. */
+export function useInitialAccountPending(): boolean {
+  return useCloudAccountStore(() => {
+    const config = activeConfig();
+    return config !== null && settledForKey !== configKey(config);
+  });
+}
+
 /** Internal bridge for sibling `cloudAccountManage.ts` (keeps `cloudAccountClient.ts` < 1000 lines). */
 export function getCloudAccountHttpBridge(): {
   readonly config: FleetHostHttpConfig | null;
@@ -990,6 +984,7 @@ export function __resetCloudAccountStoreForTests(opts?: {
   stopLoginTimers();
   detachStoreWatchers();
   hydratedForKey = null;
+  settledForKey = null;
   penRetryAttempts = 0;
   lastBackgroundRefreshAt = 0;
   testConfigOverride = opts?.config;

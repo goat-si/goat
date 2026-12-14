@@ -4,6 +4,8 @@
 // with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
+import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
 import type { HostClientActions, MachineOpenState } from "@goat2/client";
@@ -161,6 +163,14 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
   return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
 
+// The popout does not mount Workspace. Subscribe here too, before either composer
+// can accept text or files, and keep the authenticated shell through later refreshes.
+function InitialAccount({ children }: { children: ReactNode }) {
+  const pending = useInitialAccountPending();
+  const client = useClient();
+  return pending && client.storageScope?.startsWith("volatile:") ? <RouteSuspenseFallback /> : children;
+}
+
 export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
   const hostedSession = value.hostedSession;
   const liveHosted = useSyncExternalStore(
@@ -198,7 +208,7 @@ export function HostProvider({ value, children }: { value: HostContextValue; chi
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, [resolvedValue.client]);
-  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{children}</Ctx.Provider>;
+  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{local ? <InitialAccount>{children}</InitialAccount> : children}</Ctx.Provider>;
 }
 
 /**

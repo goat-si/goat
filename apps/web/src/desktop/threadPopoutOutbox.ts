@@ -54,11 +54,13 @@ export function startThreadPopoutOutboxAdoption(
   popouts: DesktopThreadPopoutsBridge | undefined,
   storage: Storage = localStorage,
 ): () => void {
-  if (popouts === undefined || client.storageScope === null || client.storageScope?.startsWith("volatile:")) return () => {};
+  if (popouts === undefined) return () => {};
+  // Window discovery works before login. Only a bound client may adopt kept sends.
+  const canAdopt = client.storageScope === undefined || ownerStores.has(client);
   let stopped = false;
   void popouts.list().then(
     (open) => {
-      if (stopped) return;
+      if (stopped || !canAdopt) return;
       const owned = new Set(open.map((ref) => threadPopoutOutboxKey(ref, client.storageScope)));
       const orphans: string[] = [];
       for (let i = 0; i < storage.length; i += 1) {
@@ -70,7 +72,7 @@ export function startThreadPopoutOutboxAdoption(
     () => undefined,
   );
   const stopClosed = popouts.onClosed?.((ref) => {
-    if (!stopped) adoptThreadPopoutOutbox(client, threadPopoutOutboxKey(ref, client.storageScope), storage);
+    if (!stopped && canAdopt) adoptThreadPopoutOutbox(client, threadPopoutOutboxKey(ref, client.storageScope), storage);
   });
   return () => {
     stopped = true;
