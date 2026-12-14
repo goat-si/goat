@@ -2,10 +2,13 @@
 // Pen 2 Golden Protocol Conformance Vectors in pen/conformance-vectors/.
 //
 // Run:
-//   cd pen && go test ./conformance-vectors ./internal/session
+//
+//	cd pen && go test ./conformance-vectors ./internal/session
+//
 // Regenerate from authoritative Go implementation:
-//   cd pen && go test ./internal/session -run TestConformanceNoiseVectors -update-conformance
-//   cd pen && go test ./conformance-vectors -update-conformance
+//
+//	cd pen && go test ./internal/session -run TestConformanceNoiseVectors -update-conformance
+//	cd pen && go test ./conformance-vectors -update-conformance
 package conformancevectors
 
 import (
@@ -223,11 +226,11 @@ func buildWireFramesFile() wireFramesFile {
 // ---- 03-relay-protocol.json ----
 
 type originCase struct {
-	URL     string `json:"url"`
-	Origin  string `json:"origin,omitempty"`
-	Valid   bool   `json:"valid"`
-	WsPath  string `json:"wsPath,omitempty"`
-	WsURL   string `json:"wsUrl,omitempty"`
+	URL    string `json:"url"`
+	Origin string `json:"origin,omitempty"`
+	Valid  bool   `json:"valid"`
+	WsPath string `json:"wsPath,omitempty"`
+	WsURL  string `json:"wsUrl,omitempty"`
 }
 
 type ackCase struct {
@@ -242,24 +245,24 @@ type controlStreamCase struct {
 }
 
 type pairingQRCase struct {
-	Name        string   `json:"name"`
-	Version     int      `json:"version"`
-	PayloadHex  string   `json:"payloadHex"`
-	NowSeconds  uint32   `json:"nowSeconds"`
-	Valid       bool     `json:"valid"`
-	ErrorCode   string   `json:"errorCode,omitempty"`
-	NodeID      string   `json:"nodeId,omitempty"`
-	Relays      []string `json:"relays"`
-	Direct      []string `json:"direct"`
+	Name       string   `json:"name"`
+	Version    int      `json:"version"`
+	PayloadHex string   `json:"payloadHex"`
+	NowSeconds uint32   `json:"nowSeconds"`
+	Valid      bool     `json:"valid"`
+	ErrorCode  string   `json:"errorCode,omitempty"`
+	NodeID     string   `json:"nodeId,omitempty"`
+	Relays     []string `json:"relays"`
+	Direct     []string `json:"direct"`
 }
 
 type relayProtocolFile struct {
-	Schema           string            `json:"schema"`
-	AckEvery         int               `json:"ackEvery"`
-	MaxAck           uint64            `json:"maxAck"`
-	TimeoutsMs       map[string]int64  `json:"timeoutsMs"`
-	CloseCodes       map[string]uint16 `json:"closeCodes"`
-	UplinkChallenge  struct {
+	Schema          string            `json:"schema"`
+	AckEvery        int               `json:"ackEvery"`
+	MaxAck          uint64            `json:"maxAck"`
+	TimeoutsMs      map[string]int64  `json:"timeoutsMs"`
+	CloseCodes      map[string]uint16 `json:"closeCodes"`
+	UplinkChallenge struct {
 		SignSeed         string `json:"signSeed"`
 		NodeID           string `json:"nodeId"`
 		RelayOrigin      string `json:"relayOrigin"`
@@ -268,16 +271,16 @@ type relayProtocolFile struct {
 		Signature        string `json:"signature"`
 		Answer           string `json:"answer"`
 	} `json:"uplinkChallenge"`
-	Origins           []originCase        `json:"origins"`
-	Acks              []ackCase           `json:"acks"`
-	ControlStreams    []controlStreamCase `json:"controlStreams"`
-	RelayReasonRemap  struct {
+	Origins          []originCase        `json:"origins"`
+	Acks             []ackCase           `json:"acks"`
+	ControlStreams   []controlStreamCase `json:"controlStreams"`
+	RelayReasonRemap struct {
 		RawCode       uint16 `json:"rawCode"`
 		Reason        string `json:"reason"`
 		EffectiveCode uint16 `json:"effectiveCode"`
 	} `json:"relayReasonRemap"`
-	CompiledRelays    []string        `json:"compiledRelays"`
-	PairingQRs        []pairingQRCase `json:"pairingQRs"`
+	CompiledRelays []string        `json:"compiledRelays"`
+	PairingQRs     []pairingQRCase `json:"pairingQRs"`
 }
 
 func encodePairQR(version byte, nodeIDBytes, serverPub, secret []byte, expiresAt uint32, relaysList []string, directAddrs []string) []byte {
@@ -482,29 +485,29 @@ type pathraceDedupCase struct {
 }
 
 type pathraceScheduleCase struct {
-	Name                   string `json:"name"`
-	RelayWonLast           bool   `json:"relayWonLast"`
-	HasDirect              bool   `json:"hasDirect"`
-	RelayCount             int    `json:"relayCount"`
-	HasFallback            bool   `json:"hasFallback"`
-	DirectStartMs          int64  `json:"directStartMs"`
-	PrimaryRelayStartMs    int64  `json:"primaryRelayStartMs"`
-	SecondaryRelayStartMs  int64  `json:"secondaryRelayStartMs"`
-	FallbackStartMs        int64  `json:"fallbackStartMs"`
+	Name                  string `json:"name"`
+	RelayWonLast          bool   `json:"relayWonLast"`
+	HasDirect             bool   `json:"hasDirect"`
+	RelayCount            int    `json:"relayCount"`
+	HasFallback           bool   `json:"hasFallback"`
+	DirectStartMs         int64  `json:"directStartMs"`
+	PrimaryRelayStartMs   int64  `json:"primaryRelayStartMs"`
+	SecondaryRelayStartMs int64  `json:"secondaryRelayStartMs"`
+	FallbackStartMs       int64  `json:"fallbackStartMs"`
 }
 
 type pathraceTransitionCase struct {
-	Name                   string `json:"name"`
-	InitialRelayWonLast    bool   `json:"initialRelayWonLast"`
-	Events                 []struct {
-		Kind           string `json:"kind"` // "direct_win" | "relay_win" | "direct_close" | "relay_close" | "explained_refusal" | "bad_msg2" | "direct_confirm_fail" | "cancel_before_confirm" | "cancel_after_confirm" | "forget_node" | "forget_all"
-		PathKind       string `json:"pathKind,omitempty"`
-		Code           uint16 `json:"code,omitempty"`
-		Reason         string `json:"reason,omitempty"`
+	Name                string `json:"name"`
+	InitialRelayWonLast bool   `json:"initialRelayWonLast"`
+	Events              []struct {
+		Kind     string `json:"kind"` // "direct_win" | "relay_win" | "direct_close" | "relay_close" | "explained_refusal" | "bad_msg2" | "direct_confirm_fail" | "cancel_before_confirm" | "cancel_after_confirm" | "forget_node" | "forget_all"
+		PathKind string `json:"pathKind,omitempty"`
+		Code     uint16 `json:"code,omitempty"`
+		Reason   string `json:"reason,omitempty"`
 	} `json:"events"`
-	ExpectedOutcome        string `json:"expectedOutcome"` // "direct" | "relay" | "refused" | "retry_relay_only" | "canceled" | "continue"
-	ExpectedRelayWonLast   bool   `json:"expectedRelayWonLast"`
-	AbortsRaceImmediately  bool   `json:"abortsRaceImmediately"`
+	ExpectedOutcome       string `json:"expectedOutcome"` // "direct" | "relay" | "refused" | "retry_relay_only" | "canceled" | "continue"
+	ExpectedRelayWonLast  bool   `json:"expectedRelayWonLast"`
+	AbortsRaceImmediately bool   `json:"abortsRaceImmediately"`
 }
 
 type pathraceFile struct {

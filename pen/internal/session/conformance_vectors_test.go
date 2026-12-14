@@ -73,10 +73,10 @@ type conformanceRekeyVector struct {
 }
 
 type conformancePayloadOverflow struct {
-	MaxPayloadBytes     int    `json:"maxPayloadBytes"`
-	DroppedRekeyKeptPQ  string `json:"droppedRekeyKeptPQ"`
-	DroppedRekeyAndPQ   string `json:"droppedRekeyAndPQ"`
-	RequireModeFails    bool   `json:"requireModeFails"`
+	MaxPayloadBytes    int    `json:"maxPayloadBytes"`
+	DroppedRekeyKeptPQ string `json:"droppedRekeyKeptPQ"`
+	DroppedRekeyAndPQ  string `json:"droppedRekeyAndPQ"`
+	RequireModeFails   bool   `json:"requireModeFails"`
 }
 
 type conformanceExplainedRefusal struct {
