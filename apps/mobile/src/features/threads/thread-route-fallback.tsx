@@ -59,6 +59,19 @@ function initialHotShellDraft(draftKey: string): string {
   return snapshot?.composerDrafts[draftKey] ?? "";
 }
 
+async function enqueueHydratingText(environmentId: EnvironmentId, threadId: ThreadId, text: string) {
+  await enqueueThreadOutboxMessage({
+    environmentId,
+    threadId,
+    messageId: MessageId.make(uuidv4()),
+    commandId: CommandId.make(uuidv4()),
+    text,
+    attachments: [],
+    dispatchMode: "queue",
+    createdAt: new Date().toISOString(),
+  });
+}
+
 /**
  * Progressive non-blocking thread shell rendered immediately on tap while tail history
  * hydrates lazily: shows header, 3 layout-matched message skeletons, and an active composer
@@ -115,7 +128,7 @@ export function ThreadHydratingShell(props: {
     }
   };
 
-  const handleQueueMessage = async () => {
+  const handleQueueMessage = () => {
     const trimmed = draftValue.trim();
     if (!draftKey || !props.environmentId || !props.threadId || !canQueue || writing.current) {
       return;
@@ -129,31 +142,22 @@ export function ThreadHydratingShell(props: {
     void updateHotShellComposerDraftAsync(draftKey, "");
     setQueueing(true);
     setQueueError(null);
-    try {
-      await enqueueThreadOutboxMessage({
-        environmentId: props.environmentId,
-        threadId: props.threadId as ThreadId,
-        messageId: MessageId.make(uuidv4()),
-        commandId: CommandId.make(uuidv4()),
-        text: trimmed,
-        attachments: [],
-        dispatchMode: "queue",
-        createdAt: new Date().toISOString(),
+    return enqueueHydratingText(props.environmentId, props.threadId as ThreadId, trimmed)
+      .then(() => setQueuedCount((count) => count + 1))
+      .catch(() => {
+        if (operation.signal.aborted) return;
+        const restored = mergeComposerDraftText(getComposerDraftSnapshot(draftKey).text, draftValue);
+        setComposerDraftText(draftKey, restored);
+        void updateHotShellComposerDraftAsync(draftKey, restored);
+        const error = gt("Could not queue message. Try again.");
+        setThreadComposerError(draftKey, error);
+        setQueueError(error);
+      })
+      .finally(() => {
+        operation.finish();
+        writing.current = false;
+        setQueueing(false);
       });
-      setQueuedCount((count) => count + 1);
-    } catch {
-      if (operation.signal.aborted) return;
-      const restored = mergeComposerDraftText(getComposerDraftSnapshot(draftKey).text, draftValue);
-      setComposerDraftText(draftKey, restored);
-      void updateHotShellComposerDraftAsync(draftKey, restored);
-      const error = gt("Could not queue message. Try again.");
-      setThreadComposerError(draftKey, error);
-      setQueueError(error);
-    } finally {
-      operation.finish();
-      writing.current = false;
-      setQueueing(false);
-    }
   };
 
   const title = props.title ?? gt("Thread");

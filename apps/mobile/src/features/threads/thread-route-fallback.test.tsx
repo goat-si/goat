@@ -344,6 +344,37 @@ describe("ThreadHydratingShell draft handoff and localization", () => {
     }
   });
 
+  it("releases the queue lock after a discarded draft's write fails without restoring it", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const write = Promise.withResolvers<void>();
+    textInputProps.enqueueThreadOutboxMessage.mockReturnValueOnce(write.promise);
+    try {
+      await act(async () => root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <ThreadHydratingShell environmentId={ENV_ID} threadId={THREAD_ID} />
+        </RegistryContext.Provider>,
+      ));
+      const send = container.querySelector<HTMLButtonElement>('[data-testid="hydrating-composer-send"]')!;
+      await act(async () => textInputProps.latest?.onChangeText?.("Discarded"));
+      await act(async () => send.click());
+      await act(async () => {
+        clearComposerDraft(DRAFT_KEY);
+        textInputProps.latest?.onChangeText?.("Keep");
+        write.reject(new Error("write failed"));
+      });
+      expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Keep");
+      expect(send.disabled).toBe(false);
+      await act(async () => send.click());
+      expect(textInputProps.enqueueThreadOutboxMessage).toHaveBeenCalledTimes(2);
+      expect(textInputProps.enqueueThreadOutboxMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "Keep" }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("queues a typed message directly to the thread outbox while hydrating and clears the draft", async () => {
     const container = document.createElement("div");
     const root = createRoot(container);

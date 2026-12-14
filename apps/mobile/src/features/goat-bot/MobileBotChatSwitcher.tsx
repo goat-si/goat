@@ -55,7 +55,9 @@ export function useMobileBotChatTabs(
 ): MobileBotChatTabs | null {
   const gt = useSafeGT();
   const key = bot ? keyOf(bot) : "";
-  const [, refreshChoice] = useState(0);
+  // Remember across mounts, but render from state: the compiler can cache a Map read
+  // for an unchanged bot even when a tab selection forces another render.
+  const [choice, setChoice] = useState<{ key: string; threadId: string | null } | null>(null);
   const pending = useRef<symbol | null>(null);
   const [busy, setBusy] = useState(false);
   // A late open/close cannot select a tab on the next computer or undo a newer pick.
@@ -71,7 +73,7 @@ export function useMobileBotChatTabs(
       else remembered.delete(key);
       pending.current = null;
       setBusy(false);
-      refreshChoice((version) => version + 1);
+      setChoice({ key, threadId });
     },
     [key],
   );
@@ -98,7 +100,10 @@ export function useMobileBotChatTabs(
   );
   if (!bot) return null;
   const chats = mobileBotOpenChats(bot);
-  const selected = mobileBotSelectedChat(bot, remembered.get(key) ?? null);
+  const selected = mobileBotSelectedChat(
+    bot,
+    choice?.key === key ? choice.threadId : remembered.get(key) ?? null,
+  );
   const supported = (bot.chatTabs?.length ?? 0) > 0;
   return {
     chats,

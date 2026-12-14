@@ -194,3 +194,21 @@ it("keeps a newer selection when an open completes late on the same host", async
   expect(seen.chat).toBe(one);
   expect(seen.tabs?.busy).toBe(false);
 });
+
+it("updates a stable profile immediately and scopes the selected tab to its session", async () => {
+  const tab = ThreadId.make("shared");
+  const original = { ...base, chatTabs: [{ threadId: tab }] };
+  const replacement = { ...original, sessionThreadId: ThreadId.make("new-session") };
+  await show(original);
+  await act(async () => seen.tabs!.select(tab));
+  expect(q("goat-bot-chat-shared")!.getAttribute("aria-selected")).toBe("true");
+  await show(replacement);
+  expect(seen.chat).toBeNull();
+  await act(async () => seen.tabs!.select(tab));
+  await show(original);
+  expect(seen.chat).toBe(tab);
+  await act(async () => seen.tabs!.select(original.sessionThreadId));
+  expect(seen.chat).toBeNull();
+  await show(replacement);
+  expect(seen.chat).toBe(tab);
+});
