@@ -38,3 +38,26 @@ NOT RUN: implementation checks and independent reviews at this design checkpoint
 - Observed during integration: `pnpm -r typecheck` exited 0 and
   `pnpm check:ratchets` exited 0 with 15,095 prompt bytes, 91,487 host-core
   lines and synchronized catalog mirrors. No ceiling changes.
+
+## Local evidence before publication
+
+The host fixture tests in `b5c7f9e027` exercise the real router with a fresh
+service per call. The forge change is `e3d96eaaf1`, the generated surface
+`5891640946`, the receipt policy `e42fcae22a` and dispatch `e6aa7d853b`.
+Before connecting dispatch, `cargo test --locked -p goat2-host-mcp-dispatch --lib pr_create_tests`
+reported 9 failed. With the handler wired, `cargo test --locked -p goat2-host-mcp-dispatch --lib pr_create`
+reported 10 passed, 0 failed. The tests include replays after detaching HEAD or
+failing the second link store, uncertain POST, changed approval targets,
+ownership, missing refs, duplicate details and Plan refusal. The router worker
+reported 5 red receipt tests before implementation and all 318 router tests
+passing afterward. The driver worker reported 2 red tests followed by 8 green
+focused tests covering credential drift, permissions and response identity.
+
+After clarifying link and watch instructions, the prompt snapshot tests passed
+(3 tests) and `pnpm check:ratchets` at `e6aa7d853b` measured 15,124 / 15,129
+bytes and 91,490 / 91,495 lines with catalog codegen in sync.
+`cargo fmt --all -- --check` passed. The exact publication SHA and final
+verification and review results belong in the delivery report.
+
+NOT RUN: live provider mutations during tests. All new integration fixtures
+use isolated test data, local Git and injected drivers or a fake CLI.
