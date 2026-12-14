@@ -282,6 +282,33 @@ function makeDatabase() {
 }
 
 describe("mobile SQLite environment cache store", () => {
+  it.effect("retires after an in-flight database write and before a suspended save can start", () =>
+    Effect.gen(function* () {
+      const { retireResumeCache } = yield* Effect.promise(() => import("./resumeCacheRetirement"));
+      const memory = makeDatabase();
+      const gate = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const db = MobileDatabase.MobileDatabase.of({
+        ...memory.database,
+        saveCache: (...args) => Effect.promise(() => { sent.resolve(); return gate.promise; }).pipe(
+          Effect.andThen(memory.database.saveCache(...args)),
+        ),
+      });
+      const store = yield* make().pipe(Effect.provideService(MobileDatabase.MobileDatabase, db));
+      const saving = yield* Effect.forkChild(store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT));
+      yield* Effect.promise(() => sent.promise);
+      let cleared = false;
+      const retire = retireResumeCache(ENVIRONMENT_ID, async () => { memory.values.clear(); cleared = true; });
+      yield* Effect.promise(async () => { await Promise.resolve(); await Promise.resolve(); });
+      const premature = cleared;
+      gate.resolve();
+      yield* Fiber.join(saving);
+      yield* Effect.promise(() => retire);
+      expect(premature).toBe(false);
+      expect(memory.values.size).toBe(0);
+    }),
+  );
+
   it.effect("blocks SQLite hydration while a previous pairing is being cleared", () =>
     Effect.gen(function* () {
       const { retireResumeCache } = yield* Effect.promise(() => import("./resumeCacheRetirement"));

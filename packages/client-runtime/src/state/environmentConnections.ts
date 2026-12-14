@@ -23,6 +23,18 @@ export function installQueryCacheOwner(runtime: object, owner: QueryCacheOwner) 
   };
 }
 
+export function queryOwnerLease(runtime: object, id: EnvironmentIdType) {
+  const owner = queryCacheOwners.get(runtime);
+  const version = owner?.generation(id);
+  return () => version === queryCacheOwners.get(runtime)?.generation(id);
+}
+
+export function queryCommandLease(runtime: object, label: string, input: unknown) {
+  if (!label.startsWith("environment-data:pull-requests:") || !queryCacheOwners.has(runtime) ||
+      !input || typeof input !== "object" || !("environmentId" in input)) return undefined;
+  return queryOwnerLease(runtime, input.environmentId as EnvironmentIdType);
+}
+
 type EnvironmentConnection = readonly [
   SupervisorConnectionState,
   Option.Option<RpcSession.RpcSession>,

@@ -157,6 +157,11 @@ export function createGoat2ShellCursorStore(): Goat2ShellCursorStore {
 }
 
 const defaultShellCursorStore = createGoat2ShellCursorStore();
+const retiredOwners = new Map<string, number>();
+export function retireGoat2ShellCursor(id: string): void {
+  retiredOwners.set(id, (retiredOwners.get(id) ?? 0) + 1);
+  defaultShellCursorStore.delete(id);
+}
 let defaultShellCursorPersistence: Goat2ShellCursorPersistence | null = null;
 
 export function setDefaultGoat2ShellCursorPersistence(
@@ -347,6 +352,8 @@ export function subscribeGoat2Shell(
       Effect.gen(function* () {
         const hello = yield* wire.hello;
         const envId = hello.environmentId;
+        const owner = retiredOwners.get(envId);
+        const retired = () => owner !== retiredOwners.get(envId);
         recordGoat2EnvironmentId(wire, envId);
         const cursorStore = options?.cursorStore ?? defaultShellCursorStore;
         const batchMs = Math.max(0, options?.cardUpdateBatchMs ?? CARD_UPDATE_BATCH_MS);
@@ -387,6 +394,7 @@ export function subscribeGoat2Shell(
         const loadBaselineHook = options?.loadBaseline ?? defaultShellCursorPersistence?.loadBaseline;
         const saveBaselineHook = options?.saveBaseline ?? defaultShellCursorPersistence?.saveBaseline;
 
+        if (retired()) return yield* Effect.interrupt;
         const saved = cursorStore.get(envId);
         const exactResume =
           input.afterSequence !== undefined &&
@@ -534,6 +542,7 @@ export function subscribeGoat2Shell(
         };
         const resumableCursor = () => pages.partial ? null : lastCursor;
         const writePersistedCursor = () => {
+          if (retired()) return;
           if (!pages.current) return;
           const cursor = resumableCursor();
           if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, cursor)) return;
@@ -576,6 +585,7 @@ export function subscribeGoat2Shell(
           else persistThrottle.request();
         };
         const saveCursorStore = () => {
+          if (retired()) return;
           if (!pages.current) return;
           // The entry is where an afterSequence resume starts, so it never holds cards or a cursor the consumer has not
           // been sent: a live batch still waiting for its timer goes out first (flushPendingCards saves after it).
@@ -941,7 +951,7 @@ export function subscribeGoat2Shell(
                   // disk, without flushing the live batch early.
                   if (!wasPartial && pages.partial) {
                     const prior = cursorStore.get(envId);
-                    if (prior) cursorStore.set(envId, { ...prior, cursor: null });
+                    if (prior && !retired()) cursorStore.set(envId, { ...prior, cursor: null });
                     persistCursorIfChanged();
                   }
                 }

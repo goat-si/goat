@@ -130,6 +130,7 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
   // A clear that failed: until a retry succeeds, loads it covered answer "no baseline", so nothing it should have
   // removed comes back.
   let clearAllFailed = false;
+  const writes = new Map<Promise<ConversationCacheSave>, string>();
   const failedEnvironmentClears = new Set<string>();
   let clearGeneration = 0;
   const environmentGenerations = new Map<string, number>();
@@ -181,7 +182,13 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
     }
     let result: ConversationCacheSave;
     try {
-      result = await native.saveBaseline(scope, entry.seq, entry.text, options.appState() !== "active");
+      const write = native.saveBaseline(scope, entry.seq, entry.text, options.appState() !== "active");
+      writes.set(write, entry.environmentId);
+      try {
+        result = await write;
+      } finally {
+        writes.delete(write);
+      }
     } catch (cause) {
       // Not a lifecycle refusal (storage, input): the next save of this thread tries again with fresh state.
       report("save", cause);
@@ -227,12 +234,14 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
   // stay pending; baselines the cache stored since then go with the retried clear and the host sends them again.
   const runClearAll = async () => {
     clearAllFailed = true;
+    await Promise.allSettled([...writes.keys()]);
     await native.clear();
     clearAllFailed = false;
     failedEnvironmentClears.clear();
   };
   const runClearEnvironment = async (environmentId: string) => {
     failedEnvironmentClears.add(environmentId);
+    await Promise.allSettled([...writes].flatMap(([write, id]) => id === environmentId ? [write] : []));
     const stored = await native.listScopes();
     await native.removeScopes(stored.filter((scope) => parseScope(scope)?.[0] === environmentId));
     failedEnvironmentClears.delete(environmentId);

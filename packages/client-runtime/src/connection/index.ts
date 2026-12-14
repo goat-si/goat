@@ -43,10 +43,12 @@ export {
   type ReconnectBackoffController,
 } from "./reconnectBackoff.ts";
 export {
+  retireGoat2ShellCursor,
   setDefaultGoat2ShellCursorPersistence,
   type Goat2ShellCursorPersistence,
 } from "../goat2/shellMethod.ts";
 export {
+  retireGoat2ThreadCursor,
   setDefaultGoat2ThreadCursorPersistence,
   trimDefaultGoat2ThreadCursorStore,
   type Goat2ThreadCursorPersistence,

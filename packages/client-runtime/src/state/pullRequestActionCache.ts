@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { type QueryPersistence } from "./queryPersistence.ts";
+import { queryOwnerLease } from "./environmentConnections.ts";
 import { queryPersistenceKey, type QueryAnswerHandler, type AtomCommand } from "./runtime.ts";
 import { isStalePullRequestReply } from "../pullRequestReply.ts";
 import { parsePullRequestQuery } from "../pullRequestQuery.ts";
@@ -80,6 +81,9 @@ interface EditableReader {
   ) => unknown;
 }
 
+const editOwners = new WeakMap<PullRequestPendingEdit, () => boolean>();
+const currentEdit = (edit: PullRequestPendingEdit) => editOwners.get(edit)?.() !== false;
+
 // Module-wide like the reply patches, so separately built readers see the same writes.
 export const pullRequestPendingEditsAtom = Atom.family((_environmentId: EnvironmentId | null) =>
   Atom.make<ReadonlyArray<PullRequestPendingEdit>>([]).pipe(Atom.keepAlive),
@@ -92,7 +96,7 @@ const pendingEditsByPullRequest = Atom.family((key: string) => {
   const [environmentId, reference] = JSON.parse(key) as [EnvironmentId, PullRequestRef];
   return Atom.make((get) =>
     get(pullRequestPendingEditsAtom(environmentId)).filter((edit) =>
-      samePullRequest(reference, edit.reference),
+      currentEdit(edit) && samePullRequest(reference, edit.reference),
     ),
   ).pipe(
     Atom.withEquality(
@@ -195,7 +199,7 @@ export function editedQuery<A, E>(
     (get) => {
       const result = get(inner);
       const edits = get(pullRequestPendingEditsAtom(reader.environmentId)).filter((edit) =>
-        reader.concerns(edit.reference),
+        currentEdit(edit) && reader.concerns(edit.reference),
       );
       const value = AsyncResult.value(result);
       if (Option.isNone(value)) return result;
@@ -220,12 +224,14 @@ export function showWhileInFlight<
 >(
   command: C & AtomCommand<Target, A, E>,
   editOf: (registry: AtomRegistry.AtomRegistry, target: Target) => PullRequestPendingEdit | null,
+  runtime: object,
 ): C {
   return {
     ...command,
     run: async (registry, target) => {
       const edit = editOf(registry, target);
       if (edit === null) return command.run(registry, target);
+      editOwners.set(edit, queryOwnerLease(runtime, target.environmentId));
       const edits = pullRequestPendingEditsAtom(target.environmentId);
       registry.update(edits, (current) => [...current, edit]);
       try {
@@ -440,7 +446,7 @@ export function editHeldPullRequestListEntries<Entry extends PullRequestListEntr
 ): ReadonlyArray<Entry> {
   let changed = false;
   const shown = entries.flatMap((entry) => {
-    const edits = editsOf(entry);
+    const edits = editsOf(entry).filter(currentEdit);
     const next = editPullRequestListEntries(input, [entry], edits, pending);
     if (next[0] !== entry) changed = true;
     return next;
@@ -453,7 +459,8 @@ export function heldPullRequestListEntriesAtom<Entry extends PullRequestListEntr
   input: PullRequestListInput,
   entries: ReadonlyArray<Entry>,
 ) {
-  return actionPatchedQuery(() => Atom.make(AsyncResult.success(entries)), {
+  const held = Atom.make(AsyncResult.success(entries));
+  return actionPatchedQuery(() => held, {
     label: "pull-requests:held-list-entries",
     concerns: (_input: PullRequestListInput, reference) =>
       entries.some((entry) => samePullRequest(entry, reference)),

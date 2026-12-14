@@ -238,6 +238,11 @@ export function createGoat2ThreadCursorStore(
 }
 
 const defaultThreadCursorStore = createGoat2ThreadCursorStore();
+const retiredOwners = new Map<string, number>();
+export function retireGoat2ThreadCursor(id: string): void {
+  retiredOwners.set(id, (retiredOwners.get(id) ?? 0) + 1);
+  defaultThreadCursorStore.retainOnly?.((owner) => owner !== id);
+}
 let defaultThreadCursorPersistence: Goat2ThreadCursorPersistence | null = null;
 // Threads with a live (non-ephemeral) subscription, by `${environmentId}\0${threadId}`, counted so two
 // screens on one thread keep it until both close.
@@ -660,6 +665,8 @@ export function subscribeGoat2Thread(
       Effect.gen(function* () {
         const hello = yield* wire.hello;
         const envId = hello.environmentId;
+        const owner = retiredOwners.get(envId);
+        const retired = () => owner !== retiredOwners.get(envId);
         const target = wireThread(input.threadId, wire);
         const ephemeral = options?.ephemeral === true;
         const cursorStore = ephemeral
@@ -911,6 +918,7 @@ export function subscribeGoat2Thread(
           cursor: ThreadCursor | null,
           baselineState?: Goat2ThreadState,
         ) => {
+          if (retired()) return;
           if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
           if (lastPersistedCursor !== undefined && threadCursorEquals(lastPersistedCursor, cursor)) return;
           lastPersistedCursor = cursor;
@@ -969,6 +977,7 @@ export function subscribeGoat2Thread(
           persistThrottle.request();
         };
         const saveCursor = () => {
+          if (retired()) return;
           if (ephemeral) return;
           if (state.cursor !== null) {
             cursorStore.set(envId, input.threadId, {
@@ -1271,7 +1280,7 @@ export function subscribeGoat2Thread(
                 generation += 1;
                 activeLoadId = null;
                 if (frame.reason === "thread_missing") {
-                  cursorStore.delete(envId, input.threadId);
+                  if (!retired()) cursorStore.delete(envId, input.threadId);
                   persistCursorIfChanged(null);
                   if (live) {
                     const seq = next();

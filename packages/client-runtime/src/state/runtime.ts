@@ -1,6 +1,6 @@
 import { runInEnvironment } from "./environmentRun.ts";
 import { revalidateOnMount } from "./runtimeRevalidation.ts";
-import { environmentConnectionAtoms, queryCacheOwners } from "./environmentConnections.ts";
+import { environmentConnectionAtoms, queryCacheOwners, queryCommandLease } from "./environmentConnections.ts";
 export { environmentSessionGenerationAtom, installQueryCacheOwner } from "./environmentConnections.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
@@ -211,9 +211,7 @@ export function createAtomCommandScheduler(): AtomCommandScheduler {
 
   const stateFor = (registry: AtomRegistry.AtomRegistry): AtomCommandSchedulerState => {
     const existing = registryStates.get(registry);
-    if (existing !== undefined) {
-      return existing;
-    }
+    if (existing !== undefined) return existing;
     const state: AtomCommandSchedulerState = {
       serial: new Map(),
       singleFlight: new Map(),
@@ -454,15 +452,16 @@ export function createRuntimeCommand<R, ER, W, A, E>(
   const concurrency = options.concurrency ?? { mode: "parallel" as const };
   return {
     label: options.label,
-    run: (registry, input) =>
-      settleAtomCommandResult(() =>
+    run: (registry, input) => {
+      const current = queryCommandLease(runtime, options.label, input);
+      return settleAtomCommandResult(() =>
         scheduler.schedule(registry, concurrency, input, () => {
-          const atom = runtime
-            .atom(options.execute(input, registry))
-            .pipe(Atom.withLabel(options.label));
+          if (current && !current()) return Promise.resolve(AsyncResult.failure<A, E | ER>(Cause.interrupt()));
+          const atom = runtime.atom(options.execute(input, registry)).pipe(Atom.withLabel(options.label));
           return executeAtomQuery(registry, atom, { reportDefect: false, reportFailure: false });
         }),
-      ),
+      );
+    },
   };
 }
 
@@ -964,15 +963,14 @@ export function createEnvironmentRpcCommand<
     ...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
     ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
     execute: (input: Input, registry, environmentId) => {
-      const target = {
-        environmentId,
-        input,
-      };
+      const target = { environmentId, input };
+      const current = queryCommandLease(runtime, options.label, target);
       let started: Started | undefined;
       // Routing requires consent on the origin as well as the actual destination.
       // The transport check below deliberately checks the destination again.
       return permissions.authorize(registry, environmentId, input).pipe(
         Effect.andThen(() => {
+          if (current && !current()) return Effect.interrupt;
           started = options.onStart?.(target, registry);
           return (
             options.execute?.(input, registry, environmentId) ?? requestGuarded(options.tag, input)
@@ -983,7 +981,7 @@ export function createEnvironmentRpcCommand<
             createCommandPermissions(runtime, method).authorize(registry, id, payload),
         }),
         Effect.tap(
-          (result) => options.onSuccess?.(target, registry, result, started) ?? Effect.void,
+          (result) => current && !current() ? Effect.interrupt : options.onSuccess?.(target, registry, result, started) ?? Effect.void,
         ),
         Effect.onExit((exit) => options.onSettled?.(target, registry, exit) ?? Effect.void),
       );

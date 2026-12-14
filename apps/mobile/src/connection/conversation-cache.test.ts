@@ -345,6 +345,17 @@ describe("a clear that fails", () => {
 describe("clearing the conversation cache from Settings", () => {
   beforeEach(() => setLaunchConversationCache(null));
 
+  it("drains a pending native save before enumerating the cleared scopes", async () => {
+    const { cache, stored, holdSaves, releaseOne } = setup();
+    holdSaves(true);
+    const saving = cache.saveBaseline("a", "t", baseline("t", 1));
+    const clearing = cache.clearEnvironment("a");
+    await Promise.resolve();
+    releaseOne();
+    await Promise.all([saving, clearing]);
+    expect(stored.size).toBe(0);
+  });
+
   it("hides an in-flight native answer before a deferred pairing cleanup even starts", async () => {
     const { retireResumeCache } = await import("./resumeCacheRetirement");
     const { cache, native } = setup();

@@ -789,6 +789,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         concurrency: serialPerEnvironment,
       }),
       (_registry, { input }) => actionEdit(input),
+      runtime,
     ),
     update: showWhileInFlight(
       createEnvironmentRpcCommand(runtime, {
@@ -801,6 +802,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
         concurrency: serialPerEnvironment,
       }),
       (_registry, { input }) => updateEdit(input),
+      runtime,
     ),
     comment: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:comment",
@@ -952,6 +954,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
           acceptEdit(registry, target.environmentId, labelEdit(registry, target)),
       }),
       labelEdit,
+      runtime,
     ),
     setThreadResolution: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:set-thread-resolution",

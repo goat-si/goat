@@ -3,7 +3,9 @@ import {
   EnvironmentRegistry,
   EnvironmentSupervisor,
   flushGoat2PendingPersistence,
+  retireGoat2ShellCursor,
   setDefaultGoat2ShellCursorPersistence,
+  retireGoat2ThreadCursor,
   setDefaultGoat2ThreadCursorPersistence,
   setHydrationSchedulingEnabled,
   type Goat2ShellCursorPersistence,
@@ -627,6 +629,8 @@ export const {
 
 /** The cursor and its baseline form a unit. A colon in a machine or thread id is not a delimiter. */
 export function clearMobileResumeData(environmentId: string) {
+  retireGoat2ThreadCursor(environmentId);
+  retireGoat2ShellCursor(environmentId);
   mobileGoat2ShellCursorPersistence.saveCursor(environmentId, null);
   mobileGoat2ShellCursorPersistence.saveBaseline(environmentId, null);
   const kv = defaultCoalescedCursorKvStore;

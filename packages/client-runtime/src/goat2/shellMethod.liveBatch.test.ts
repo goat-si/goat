@@ -157,6 +157,33 @@ describe("subscribeGoat2Shell live card batches", () => {
     }
   });
 
+  it("does not restore an invalidated cursor from a closing stream's throttled write", async () => {
+    const shell = await import("./shellMethod.ts");
+    const id = "env-retired";
+    const h = host(id, [card("a", 1)], { epoch: "ep", cardSeq: 1 });
+    const writes: number[] = [];
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(h.socket);
+      const q = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+      yield* subscribeGoat2Shell(wire, {}, {
+        cardUpdateBatchMs: 10, includeRemote: true,
+        saveCursor: (_env, cursor) => { if (cursor) writes.push(cursor.cardSeq); },
+      }).pipe(Stream.runForEach((item) => Queue.offer(q, item)), Effect.forkScoped);
+      yield* Queue.take(q);
+      yield* Queue.take(q);
+      const sub = h.sent.find((frame) => frame.type === "subscribe_cards");
+      if (sub?.type !== "subscribe_cards") throw new Error("no cards subscription");
+      h.push({ type: "card_changed", subId: sub.subId, card: card("a", 2, "private") });
+      h.push({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "ep", cardSeq: 2 } });
+      h.push({ type: "cards_reset", subId: sub.subId, machine: { nodeId: "gone", name: "Gone" }, reason: "machine_left", epoch: "ep-gone" } as never);
+      yield* Queue.take(q);
+      expect(writes).toEqual([1]);
+      shell.retireGoat2ShellCursor(id);
+    })).pipe(Effect.timeout("4 seconds")));
+    expect(writes).toEqual([1]);
+    expect(shell.readCachedGoat2LocalCards(id)).toBeNull();
+  });
+
   it("writes the persisted baseline at once, then at most every 15 s while the cursor moves, and the last one on close", async () => {
     const h = host("env-persist", [card("a", 1)], { epoch: "ep", cardSeq: 1 });
     const baselines: Array<Goat2ShellBaseline | null> = [];

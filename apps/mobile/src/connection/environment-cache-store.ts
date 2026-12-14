@@ -20,7 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
+import { ownedCacheWrite, resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { readHotShellSnapshotSync } from "../persistence/hot-shell-store";
 import * as MobileDatabase from "../persistence/mobile-database";
@@ -283,7 +283,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     },
   );
 
-  return Persistence.EnvironmentCacheStore.of({
+  const store = Persistence.EnvironmentCacheStore.of({
     loadShellMeta: (environmentId) =>
       loadDecodedCache({
         database,
@@ -480,6 +480,14 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         Effect.mapError(mapDatabaseError("clear-environment")),
       );
     }),
+  });
+  return Persistence.EnvironmentCacheStore.of({
+    ...store,
+    saveShell: ownedCacheWrite(store.saveShell),
+    saveShellMeta: ownedCacheWrite(store.saveShellMeta),
+    saveThread: ownedCacheWrite(store.saveThread),
+    saveServerConfig: ownedCacheWrite(store.saveServerConfig),
+    saveVcsRefs: ownedCacheWrite(store.saveVcsRefs),
   });
 });
 

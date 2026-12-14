@@ -1,5 +1,7 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId } from "@goat2/contracts";
+import * as Cause from "effect/Cause";
+import { queryDenied } from "../../persistence/queryDenied";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -61,6 +63,8 @@ function Viewer({ route, cache }: ViewerProps & { cache: ArtifactCache }) {
     let active = true;
     setStatus("loading");
     void getRef.current({ environmentId, input: { artifactId } }).then((result) => {
+      if (cache.current?.() === false) return;
+      if (AsyncResult.isFailure(result) && queryDenied(Cause.squash(result.cause))) cache.clear();
       if (!active) return;
       if (AsyncResult.isSuccess(result)) setArtifact(result.value.artifact);
       else setStatus("failed");
