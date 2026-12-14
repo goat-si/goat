@@ -69,3 +69,15 @@ would have created a frontend cycle. Wiring through the app keeps the layers int
 Observed 306 passing tests in 23 files (focused command above plus Settings, preview, startup
 graph, mobile cloud session, Pen machines, splash and cloud provider), mobile typecheck exit 0,
 and zero new frontend layer violations.
+
+## Pairing invalidation while mounted
+
+Grok cleared the detach finding on `fb9be3a552`. Further review found an alternate Pen route
+behind a preferred LAN route and live state surviving a write under the same key name. Five
+additional persistence tests failed before the fix. At `d24c5191de2f252fa40e9d66e449cfa50d100ef9`
+the installer follows the same routes as the scope resolver. Successful writes and deletions of
+the corresponding keychain item invalidate the roster without passing the secret to a listener.
+Refused, removed or replaced machine records also invalidate the lease, memory and disk. Observed
+`pnpm --filter @goat/mobile test --maxWorkers=6 keptSummaryPersistence useMobileBotRoster.hydration
+src/connection/penMachines src/connection/penPairing src/persistence/secureStoreImporters`
+pass 80 tests across six files.
