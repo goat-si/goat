@@ -32,7 +32,12 @@ fn last_activity(host: &Host, thread: &ThreadId, now: u64) -> Result<u64> {
         for line in lines.into_iter().rev() {
             let genuine = match line.event {
                 LogEvent::InputAccepted(input) => input.from.is_human(),
-                LogEvent::UserNotified(note) => note.source != Some(NotificationSource::Watchdog),
+                LogEvent::UserNotified(note) => {
+                    note.kind == goat2_contracts::NotifyKind::Result
+                        && note.source == Some(NotificationSource::Session)
+                }
+                // The prior context is deliberately cleared, including for ranking.
+                LogEvent::SessionCleared(_) => return Ok(0),
                 _ => false,
             };
             if genuine {

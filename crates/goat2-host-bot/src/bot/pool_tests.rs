@@ -85,7 +85,7 @@ async fn open_host_switched(dir: &Path, pinned: Option<bool>) -> Host {
     open_host_as(dir, pinned, None).await
 }
 
-async fn open_host_as(dir:&Path,pinned:Option<bool>, identity: Option<&str>) -> Host {
+async fn open_host_as(dir: &Path, pinned: Option<bool>, identity: Option<&str>) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
         {
@@ -99,7 +99,10 @@ async fn open_host_as(dir:&Path,pinned:Option<bool>, identity: Option<&str>) -> 
     )
     .unwrap();
     if let Some(device) = identity {
-        host.set_machine(goat2_contracts::MachineRef{node_id:device.into(),name:device.into()});
+        host.set_machine(goat2_contracts::MachineRef {
+            node_id: device.into(),
+            name: device.into(),
+        });
     }
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     if let Some(on) = pinned {
@@ -192,7 +195,17 @@ async fn talk_on(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
-        expected_pool_owner: None,
+        expected_pool_owner: host
+            .host_status()
+            .and_then(|status| status.pool_owner)
+            .map(|owner| {
+                Box::new(goat2_contracts::ExpectedPoolOwner {
+                    cluster_id: owner.cluster_id,
+                    generation: owner.generation,
+                    roster_revision: owner.roster_revision,
+                    node_id: owner.node_id,
+                })
+            }),
         model_override: None,
     })
     .await
@@ -1094,8 +1107,8 @@ async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main(
     use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
-    let secondary = open_host_as(a.path(),Some(true),Some("first")).await;
-    let owner = open_host_as(b.path(),Some(true),Some("second")).await;
+    let secondary = open_host_as(a.path(), Some(true), Some("first")).await;
+    let owner = open_host_as(b.path(), Some(true), Some("second")).await;
     talk_to_main(&secondary, "Older local plan").await;
     let old = main_of(&secondary).unwrap();
     let first = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
@@ -1166,6 +1179,27 @@ async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main(
         .unwrap();
     assert!(said(&log(&secondary, &planner), "Latest activity"));
     assert_eq!(second.fleet_home_device_id().as_deref(), Some("first"));
+    // The new owner must wait at least one full lease TTL on its own
+    // monotonic clock after observing a lapsed lease, then a keeper tick.
+    tokio::time::timeout(
+        Duration::from_millis(crate::bot::pool_brain::BRAIN_TTL_MS)
+            + 4 * crate::bot::pool_brain::BRAIN_RENEW_EVERY,
+        async {
+            while !(secondary
+                .host_status()
+                .and_then(|status| status.pool_owner)
+                .is_some_and(|owner| owner.phase == goat2_contracts::PoolOwnerPhase::Ready)
+                && crate::bot::pool_brain::held(&secondary).is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+        },
+    )
+    .await
+    .expect("new Hub ready for an addressed turn");
+    talk_to(&secondary, &moved, "Continue the plan").await;
+    assert!(said(&log(&secondary, &moved), "Continue the plan"));
+    assert!(!said(&log(&secondary, &old), "Continue the plan"));
     secondary.shutdown().await;
     owner.shutdown().await;
 }

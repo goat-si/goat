@@ -615,3 +615,18 @@ fn imported_counters_cannot_wrap_on_the_next_allocation() {
         Response::HubRefused { .. }
     ));
 }
+
+#[test]
+fn only_record_owned_archive_references_move_into_the_import_namespace() {
+    let (_, inventory, _) = fixture();
+    assert_eq!(
+        inventory.schedule_reference("task"),
+        Some(inventory.mapped_id("task"))
+    );
+    assert_eq!(
+        inventory.placement_reference("task"),
+        Some(inventory.mapped_id("task"))
+    );
+    assert_eq!(inventory.placement_reference("local-only"), None);
+    assert_eq!(inventory.schedule_reference("local-only"), None);
+}

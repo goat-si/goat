@@ -92,6 +92,7 @@ pub(super) async fn connection(
     let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
     // In-thread Cmd+F scans on this connection: bounded concurrency + per-thread supersede cancel.
     let find_slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let roster_slots = Arc::new(tokio::sync::Semaphore::new(2));
     let mut find_cancels: HashMap<ThreadId, Arc<AtomicBool>> = HashMap::new();
     // Thread searches on this connection: two running, eight waiting, then search_busy (P5-S).
     let search_gate = crate::search::ws::Gate::default();
@@ -338,6 +339,13 @@ pub(super) async fn connection(
                         {
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
+                            continue;
+                        }
+                        // Consume every phone list here, before generic settings or local dispatch.
+                        if let Some(ref p) = phone
+                            && let ClientFrame::ListBots { req_id, machine, .. } = &frame
+                        {
+                            p.list_hub_bots(&app.host, &tx, &conn_alive, &roster_slots, req_id, machine.as_ref());
                             continue;
                         }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the

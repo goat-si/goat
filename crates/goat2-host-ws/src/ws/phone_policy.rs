@@ -150,8 +150,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemoryRemoveFile { machine: Some(_), .. }
         | ClientFrame::MemorySemanticAction { machine: Some(_), .. }
         | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
-        // Another machine's bots and channels (Settings > Bots & Channels) are desktop-only: a phone
-        // reaches every machine itself (1-hop) and never pivots through a host to another.
+        // Generic Bots & Channels settings remain desktop-only. The paired reader's
+        // Hub roster is handled separately in phone_roster.rs with live authority.
         ClientFrame::ListBots { .. }
         | ClientFrame::CreateBot {
             machine: Some(_), ..

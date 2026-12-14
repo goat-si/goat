@@ -123,16 +123,15 @@ impl Writes {
     }
 
     pub(super) async fn leave(&mut self, actor: &Actor, mut message: Message) {
-        if self.turn.is_none()
-            && (matches!(actor.phase, Phase::Starting(_) | Phase::Running(_))
-                || actor.pending_starts != 0)
-        {
+        // An immediate scheduler permit is already admitted but arrives in the
+        // next mailbox message. Keep its guard and receipt across that gap.
+        let active = matches!(actor.phase, Phase::Starting(_) | Phase::Running(_))
+            || (matches!(actor.phase, Phase::WaitingPermit) && actor.start_admitted)
+            || actor.pending_starts != 0;
+        if self.turn.is_none() && active {
             self.turn = message.write.take();
         }
-        if self.turn.is_some()
-            && !matches!(actor.phase, Phase::Starting(_) | Phase::Running(_))
-            && actor.pending_starts == 0
-        {
+        if self.turn.is_some() && !active {
             message.write = self.turn.take();
             message.borrowed = false;
         }

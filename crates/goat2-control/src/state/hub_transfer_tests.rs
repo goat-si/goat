@@ -655,3 +655,132 @@ fn round_trip_does_not_revive_a_previous_owner_fence_or_generation() {
         Response::PoolBrainFence { live: false, .. }
     ));
 }
+
+#[test]
+fn disconnected_replica_requires_new_revision_before_survivor_can_seal() {
+    let mut s = protected();
+    let mut survivor = clean();
+    survivor.receipts.remove(0);
+    reject(
+        &mut s,
+        10,
+        HubCommand::Clean {
+            clean: survivor.clone(),
+        },
+    );
+    let replacement = HubDirty {
+        previous_revision: 1,
+        replicas: ["C".into()].into(),
+        ..dirty()
+    };
+    accept(&mut s, 11, HubCommand::Dirty { dirty: replacement });
+    assert_eq!(hub(&s).revision, 2);
+    reject(&mut s, 12, HubCommand::Clean { clean: clean() });
+    reject(
+        &mut s,
+        13,
+        HubCommand::Clean {
+            clean: survivor.clone(),
+        },
+    );
+    survivor.receipts[0].revision = 2;
+    survivor.receipts[0].digest = "c".repeat(64);
+    let mut wrong = survivor.clone();
+    wrong.receipts[0].replica = "B".into();
+    reject(&mut s, 14, HubCommand::Clean { clean: wrong });
+    accept(&mut s, 15, HubCommand::Clean { clean: survivor });
+    let mut missing = s.clone();
+    accept(&mut missing, 16, prepare());
+    let mut cutover = commit();
+    if let HubCommand::Commit { digest, .. } = &mut cutover {
+        *digest = "c".repeat(64);
+    }
+    reject(&mut missing, 120, cutover.clone());
+    let mut movement = prepare();
+    if let HubCommand::Prepare { transfer } = &mut movement {
+        transfer.target = "C".into();
+    }
+    accept(&mut s, 16, movement);
+    accept(&mut s, 120, cutover);
+    assert_eq!(hub(&s).owner, "C");
+}
+
+#[test]
+fn disconnected_learner_leaves_only_the_sole_owner_voter_dirty_until_reseal() {
+    let mut s = protected();
+    accept(&mut s, 10, HubCommand::Clean { clean: clean() });
+    let offline = HubDirty {
+        previous_revision: 1,
+        replicas: Default::default(),
+        operation: "offline".into(),
+        ..dirty()
+    };
+    let cmd = HubCommand::Dirty {
+        dirty: offline.clone(),
+    };
+    let entry = ControlEntry::new(11, &cmd.into()).from_lineage(s.lineage.clone());
+    for members in [
+        &[(1, "A", true), (2, "B", true), (3, "C", true)][..],
+        &[(1, "A", false), (2, "B", true)],
+        &[(1, "A", true), (2, "B", true)],
+        &[],
+    ] {
+        assert!(matches!(
+            s.apply_with_members(11, &entry, members),
+            Response::HubRefused { .. }
+        ));
+        assert!(hub(&s).clean.is_some());
+    }
+    let members = [(1, "A", true), (2, "B", false)];
+    let response = s.apply_with_members(12, &entry, &members);
+    assert!(
+        matches!(response, Response::HubApplied { revision: 2, .. }),
+        "{response:?}"
+    );
+    assert!(matches!(
+        s.apply_with_members(13, &entry, &members),
+        Response::HubApplied { revision: 2, .. }
+    ));
+    let mut s = decode_snapshot(&encode_snapshot(&s)).unwrap();
+    assert!(hub(&s).clean.is_none());
+    reject(&mut s, 14, HubCommand::Clean { clean: clean() });
+    reject(
+        &mut s,
+        15,
+        HubCommand::Clean {
+            clean: HubClean { receipts: vec![] },
+        },
+    );
+    let mut stale = s.clone();
+    reject(&mut stale, 16, prepare());
+    reject(&mut stale, 120, commit());
+    accept(
+        &mut s,
+        17,
+        HubCommand::Dirty {
+            dirty: HubDirty {
+                previous_revision: 2,
+                replicas: ["B".into()].into(),
+                ..offline
+            },
+        },
+    );
+    let mut restored = clean();
+    restored.receipts.truncate(1);
+    restored.receipts[0].operation = "offline".into();
+    restored.receipts[0].revision = 3;
+    restored.receipts[0].digest = "d".repeat(64);
+    accept(&mut s, 18, HubCommand::Clean { clean: restored });
+    assert!(hub(&s).dirty.is_none());
+}
+
+#[test]
+fn delayed_receipts_after_expiry_cannot_clean_an_unprepared_write() {
+    let mut s = protected();
+    let mut prepared = s.clone();
+    accept(&mut prepared, 10, prepare());
+    reject(&mut s, 110, HubCommand::Clean { clean: clean() });
+    assert!(hub(&s).dirty.is_some());
+    accept(&mut prepared, 110, HubCommand::Clean { clean: clean() });
+    accept(&mut prepared, 111, commit());
+}

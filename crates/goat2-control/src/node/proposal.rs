@@ -362,7 +362,11 @@ impl ControlNode {
             Command::PoolBrainAcquire { machine, node, .. } => {
                 *node == from && own(machine) && membership.voter_ids().any(|id| id == from)
             }
-            Command::PoolBrainCheck { machine, .. } => own(machine),
+            // A receiver checks the *sender's* lease before acting on its
+            // fenced command. This operation can neither grant nor renew it.
+            Command::PoolBrainCheck { machine, .. } => self
+                .try_read(|s| s.hub.as_ref().is_some_and(|h| h.owner == *machine))
+                .unwrap_or(false),
             _ => false,
         }
     }

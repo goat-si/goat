@@ -156,6 +156,9 @@ impl Mesh {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Describe,
+    ConfirmRank {
+        cluster: String,
+    },
     Assignment,
     Reserve {
         assignment: Assignment,
@@ -254,6 +257,12 @@ async fn dispatch(host: &Host, mesh: &Mesh, peer: &str, request: Value) -> Resul
     let n = node(host)?;
     match request {
         Request::Describe => json(formation::describe(host, mesh).await?),
+        Request::ConfirmRank { cluster } => {
+            if mesh.founder.as_deref() != Some(peer) {
+                return Err("rank confirmation needs the founder".into());
+            }
+            json(transfer::stable_rank(host, &cluster).await?)
+        }
         Request::Assignment if mesh.founder.as_deref() == Some(&mesh.me) => {
             json(formation::load(host)?)
         }
@@ -379,7 +388,7 @@ async fn replace_voter(host: &Host, target: &str) -> Result<()> {
     let n = node(host)?;
     leader(&n)?;
     let hub = state(host).await?;
-    if !hub.transfer.as_ref().is_some_and(|t| t.target == target) {
+    if hub.transfer.as_ref().is_none_or(|t| t.target != target) {
         return Err("no pending promotion".into());
     }
     let mut voters = host.control_plane().voter_node_ids();
@@ -584,10 +593,6 @@ pub(crate) fn start(host: &Host) {
                         failures = 0;
                     }
                     Err(reason) => {
-                        #[cfg(test)]
-                        if let Some(test) = coordinator.test_mesh.get() {
-                            eprintln!("Hub reconcile {}: {}", test.me, reason);
-                        }
                         failures = failures.saturating_add(1);
                         if failures.is_power_of_two() {
                             tracing::debug!(%reason, failures, "automatic Hub reconciliation pending");

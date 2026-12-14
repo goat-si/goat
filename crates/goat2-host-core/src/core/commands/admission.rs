@@ -78,7 +78,11 @@ pub(super) async fn locked_admission<'a>(
         }
     }
     if !is_remote_control(host, &frame) {
-        crate::bot::commands::roster::admit(host, &frame)?;
+        crate::bot::commands::roster::admit(
+            host,
+            &frame,
+            conn_alive.is_some() && !restrict_workspace,
+        )?;
     }
     let args = dedupe_args(&frame);
     // An approval is a one-shot decision, even if a client repeats the same command key. Check

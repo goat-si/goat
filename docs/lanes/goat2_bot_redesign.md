@@ -238,12 +238,22 @@ Only hosts that ran with `GOAT2_BOT_PROPOSALS=1` before Wave 6 can have one.
 
 ### `GOAT2_POOL` (default on since 2026-12-12; `GOAT2_POOL=0` turns it off)
 
-The owner turned the Pool on by default on 2026-12-12: only `0`, `false` or
-`off` turn it off (`goat2_control::node::pool_switch_from`). It still acts
-only on a machine whose control record runs (`GOAT2_CONTROL_PLANE`, or a
-`control/cluster.json` it already has); a machine without one is unchanged.
-See `docs/design/devlog/2026-12-12-pool-default-on.md` for the upgrade audit
-and its open edges.
+Real desktop and service hosts start an automatic one-voter record by default.
+The first contact with a linked desktop needs the verified Pen founder. It
+selects the most recently used main or member conversation across the
+eligible computers. A late upgrade can contribute newer history. The
+original conversations stay on disk. A manual record retains its configured
+membership. Fake and injected engine hosts stay isolated. Set
+`GOAT2_CONTROL_PLANE` to `0`, `false` or `off` to disable the record.
+`GOAT2_POOL` still independently controls the Pool.
+
+`host_status.poolOwner` names the applied roster, generation and readiness.
+`poolMain` is present only for a remote owner. Automatic Hub changes wait
+for a verified complete replica, committed ownership and a fresh lease.
+A two-computer learner cannot take over while its sole voter is offline.
+The historical bounded stand-in protocol below applies to manual records.
+See [the design](../design/2026-12-14-fleet-control-plane-auto-hub.md)
+and [verification log](../design/devlog/2026-12-14-fleet-control-plane-auto-hub.md).
 
 S1c-1 and S1c-2 landed as `cc7cb84d1a1`. Of its two blockers, the first is
 done and the second remains:

@@ -252,7 +252,20 @@ impl FleetHubGrant {
             && Route::current(host, &self.access, &self.route.node).as_ref() == Some(&self.route)
     }
 
-    async fn verified(&self, host: &dyn WsHost) -> bool {
+    /// Verify a paired client's Hub destination against both live Pen and the saved binding.
+    pub async fn for_device(host: &dyn WsHost, device: &str) -> Option<Self> {
+        let access = host.memory()?.peer_access()?;
+        let node = host.pen_links()?.resolve_bound_device(device)?;
+        let grant = Self::open(host, &access, &node).await?;
+        (grant.route.device == device && grant.current(host)).then_some(grant)
+    }
+
+    /// Domain-separate the proof for a roster response. Never expose this value to the client.
+    pub fn scope_digest(&self) -> &str {
+        &self.scope
+    }
+
+    pub async fn verified(&self, host: &dyn WsHost) -> bool {
         self.current(host)
             && self
                 .route

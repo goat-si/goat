@@ -130,11 +130,41 @@ pub(in crate::bot::auto_hub) async fn seal(
         portable_inventory(host, &inventory)?;
         return saved.grant(inventory);
     }
-    let fence = v.fence.ok_or("solo Hub fence missing")?;
+    // A fresh or restarted solo can enter the drain before its keeper ran.
+    // Confirm the sole voter's seal under a quorum lease without resuming writes
+    // or publishing a cached execution permit to the process.
+    let fence = if let Some(fence) = v.fence {
+        fence
+    } else {
+        require(
+            host.bot_runtime().bot_writes_frozen(host),
+            "solo admission is open",
+        )?;
+        let cmd = goat2_control::Command::PoolBrainAcquire {
+            machine: v.me.clone(),
+            node: v.node.id(),
+            wall_ms: v.node.now_ms(),
+            ttl_ms: crate::bot::pool_brain::BRAIN_TTL_MS,
+            waited_ms: 0,
+        };
+        match v
+            .node
+            .propose(cmd)
+            .await
+            .map_err(|_| "solo Hub unavailable")?
+            .1
+        {
+            Response::PoolBrain {
+                granted: true,
+                lease,
+            } if lease.holder_machine == v.me => lease.fence,
+            _ => return Err("solo Hub fence missing".into()),
+        }
+    };
     live(&v, fence).await?;
     let inventory = v.node.read(|s| s.export_hub_inventory()).await?;
     portable_inventory(host, &inventory)?;
-    let body = archive::export(host, &v.hub.roster).await?;
+    let body = archive::export_solo(host, &v.hub.roster, &inventory).await?;
     capacity(host, body.len())?;
     live(&v, fence).await?;
     let applied = host
@@ -160,7 +190,7 @@ pub(in crate::bot::auto_hub) async fn seal(
         body_hash: hash(&body),
     };
     let grant = s.grant(inventory.clone())?;
-    let roster = archive::stage(host, &format!("seal-{}", &grant.digest), &body).await?;
+    let roster = archive::verify_replica(host, &format!("seal-{}", &grant.digest), &body).await?;
     require(roster.keys().eq(s.roster.keys()), "solo inventory mismatch")?;
     spool(host, move |db| {
         db.save(SEALED, &s.operation, &encode(&(&s, inventory))?, &body)
@@ -184,8 +214,8 @@ pub(in crate::bot::auto_hub) async fn verify_grant(host: &Host, grant: &Adoption
             && v.hub.revision == s.revision
             && v.hub.roster_revision == s.roster_revision
             && inventory == v.node.read(|s| s.export_hub_inventory()).await?
-            && &s.grant(inventory)? == grant
-            && archive::export(host, &s.roster).await? == body,
+            && archive::export_solo(host, &s.roster, &inventory).await? == body
+            && &s.grant(inventory)? == grant,
         "Hub grant does not match frozen solo",
     )?;
     let key = grant.operation.clone();

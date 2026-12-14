@@ -109,6 +109,8 @@ pub struct HubDirty {
     pub roster_revision: u64,
     pub operation: String,
     pub fence: u64,
+    /// Exact receipt set for this revision. Empty means unprotected and cannot
+    /// be cleaned until the owner reserves another revision with a receiver.
     pub replicas: BTreeSet<String>,
 }
 
@@ -413,7 +415,8 @@ impl ControlState {
                         && d.generation == h.generation
                         && d.roster_revision == h.roster_revision
                         && d.previous_revision.checked_add(1) == Some(h.revision)
-                        && !d.replicas.is_empty()
+                        && segment(&d.operation)
+                        && (!d.replicas.is_empty() || h.transfer.is_none())
                         && d.replicas
                             .iter()
                             .all(|r| r != &h.owner && h.reservations.contains_key(r))

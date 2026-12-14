@@ -172,6 +172,18 @@ impl ControlState {
                 h.import_batch(self, cmd)?;
             }
             HubCommand::Dirty { dirty } => {
+                // An empty set records an unprotected write. Only the sole voting
+                // owner of a two-machine fleet may do this, checked at this log index.
+                if dirty.replicas.is_empty() {
+                    require(
+                        members.len() == 2
+                            && members.iter().filter(|m| m.2).count() == 1
+                            && members.iter().any(|&(id, name, voter)| {
+                                voter && name == h.owner && h.reservations.get(name) == Some(&id)
+                            }),
+                        "sole Hub voter required",
+                    )?;
+                }
                 require(
                     dirty.replicas.iter().all(|r| admitted(r, false)),
                     "replica is not admitted",
@@ -193,6 +205,9 @@ impl ControlState {
                         && t.target != h.owner
                         && h.reservations.contains_key(&t.target)
                         && admitted(&t.target, false)
+                        && h.dirty
+                            .as_ref()
+                            .is_none_or(|d| d.replicas.contains(&t.target))
                         && !self.pool_is_worker(&t.target)
                         && h.operation_available(&t.operation)
                         && h.import_complete()
@@ -305,7 +320,6 @@ impl HubState {
                         && l.live_at(state.clock_ms)
                 })
                 && !state.pool_is_worker(&self.owner)
-                && !d.replicas.is_empty()
                 && d.replicas.iter().all(|r| {
                     r != &self.owner
                         && self.reservations.contains_key(r)
@@ -316,14 +330,13 @@ impl HubState {
         if self.dirty.as_ref() == Some(d) {
             return Ok(());
         }
-        // Recovery can reseal the same unsettled write under a new lease, never acknowledge it
-        // with an old fence or drop a required receiver.
+        // A new fence or receiver set requires another committed revision.
+        // No receipt from the previous reservation can satisfy the new one.
         require(
             self.revision == d.previous_revision
                 && self.dirty.as_ref().is_none_or(|old| {
                     old.operation == d.operation
-                        && old.fence != d.fence
-                        && old.replicas.is_subset(&d.replicas)
+                        && (old.fence != d.fence || old.replicas != d.replicas)
                 }),
             "revision conflict",
         )?;
@@ -342,11 +355,12 @@ impl HubState {
         let d = self.dirty.as_ref().ok_or("no dirty revision")?;
         require(
             self.valid_clean(&clean)
-                && state
-                    .pool
-                    .brain_lease
-                    .as_ref()
-                    .is_some_and(|l| l.fence == d.fence && l.holder_machine == self.owner)
+                && state.pool.brain_lease.as_ref().is_some_and(|l| {
+                    l.fence == d.fence
+                            && l.holder_machine == self.owner
+                            // Prepare drains writers and deliberately stops renewal.
+                            && (self.transfer.is_some() || l.live_at(state.clock_ms))
+                })
                 && clean
                     .receipts
                     .iter()

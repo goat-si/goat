@@ -154,6 +154,20 @@ async fn choose(host: &Host, mesh: &Mesh) -> Result<Assignment> {
     if candidates.len() < 2 {
         return Err("waiting for a compatible desktop".into());
     }
+    // A startup probe may overlap a turn. Repeat every observation under its
+    // write barrier, including the founder, before persisting any assignment.
+    for (device, description) in &candidates {
+        let cluster = description.cluster.clone();
+        let rank = if device == founder {
+            transfer::stable_rank(host, &cluster).await?
+        } else {
+            mesh.ask(host, device, Request::ConfirmRank { cluster })
+                .await?
+        };
+        if description.rank != Some(rank) {
+            return Err("Hub activity changed during selection".into());
+        }
+    }
     let scores: Vec<_> = candidates
         .iter()
         .filter_map(|(id, desc)| desc.rank.map(|r| (id.as_str(), r)))
@@ -429,29 +443,29 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
 pub(super) async fn sync(host: &Host, mesh: &Mesh) -> Result<()> {
     let n = node(host)?;
     let record = choose(host, mesh).await?;
-    if record.cluster == n.lineage().id {
-        if let Ok(h) = state(host).await {
-            let digest = record.digest()?;
-            if h.assignment.is_none() && record.origin == mesh.me {
-                leader(&n)?;
-                propose(
-                    &n,
-                    HubCommand::Assign {
-                        generation: h.generation,
-                        digest,
-                    },
-                )
-                .await?;
-                return Ok(());
-            }
-            if h.assignment.as_ref() != Some(&digest) {
-                return Err("record pin mismatch".into());
-            }
-            if h.reservations.get(&mesh.me) == Some(&n.id())
-                && member(&n, &mesh.me, &record.cluster).is_ok()
-            {
-                return Ok(());
-            }
+    if record.cluster == n.lineage().id
+        && let Ok(h) = state(host).await
+    {
+        let digest = record.digest()?;
+        if h.assignment.is_none() && record.origin == mesh.me {
+            leader(&n)?;
+            propose(
+                &n,
+                HubCommand::Assign {
+                    generation: h.generation,
+                    digest,
+                },
+            )
+            .await?;
+            return Ok(());
+        }
+        if h.assignment.as_ref() != Some(&digest) {
+            return Err("record pin mismatch".into());
+        }
+        if h.reservations.get(&mesh.me) == Some(&n.id())
+            && member(&n, &mesh.me, &record.cluster).is_ok()
+        {
+            return Ok(());
         }
     }
     let leader_id = locate(host, mesh, &record).await?;

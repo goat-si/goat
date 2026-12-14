@@ -278,6 +278,40 @@ fn client(id: &str, noise_pub: &str, account_verified: bool) -> Arc<PhoneDeliver
     }))
 }
 
+#[test]
+fn only_a_listed_reader_can_request_the_hub_roster() {
+    let phones = Arc::new(Phones::in_memory());
+    for ((id, key), scope) in [(READER, "orchestration:read"), (OPERATOR, "settings:write")] {
+        phones.add_phone_with_grant_for_test(id, key, PhoneTrustLevel::Owner, vec![scope.into()]);
+    }
+    let temp_web = TemporaryWebSessions::in_memory();
+    let gate = PhoneGate::new();
+    let mut session = PhoneSession {
+        client: client(READER.0, READER.1, false),
+        membership: phones.watch_membership(),
+        temp_web_rev: temp_web.watch_revocations(),
+        phones,
+        temp_web,
+        gate: gate.subscribe(),
+        mobile_live_view: MobileLiveView::Off,
+        _guard: None,
+        _temp_guard: None,
+    };
+    let mut request = json!({"type":"list_bots","reqId":"r","clientRequestId":"c"});
+    assert!(!session.frame_allowed(&frame(request.clone())));
+    request["machine"] = json!({"nodeId":"hub","name":"Hub"});
+    let list = frame(request);
+    assert!(session.frame_allowed(&list));
+    assert!(!temporary_web_frame_allowed(&list));
+    session.client = client(OPERATOR.0, OPERATOR.1, false);
+    assert!(!session.frame_allowed(&list));
+    session.client = client("web-acct:0123456789abcdef", VERIFIED_KEY, true);
+    assert!(!session.frame_allowed(&list));
+    session.client = client(READER.0, READER.1, false);
+    gate.close_all();
+    assert!(!session.frame_allowed(&list));
+}
+
 #[tokio::test]
 async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
     let phones = Arc::new(Phones::in_memory());

@@ -9,7 +9,7 @@ use crate::scheduled_tasks::{
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Routine {
-    id: String,
+    pub(super) id: String,
     thread: ThreadId,
     title: String,
     prompt: String,
@@ -104,8 +104,22 @@ pub(super) fn install(host: &Host, tasks: &[Routine], map: &Mapping, op: &str) -
             }
             r
         };
+        let id = if let Some(rest) = t.id.strip_prefix("imported/") {
+            let (namespace, source) = rest
+                .split_once('/')
+                .ok_or("invalid Hub routine namespace")?;
+            if namespace.len() != 64
+                || !namespace.bytes().all(|b| b.is_ascii_hexdigit())
+                || !valid(source)
+            {
+                return Err("invalid Hub routine reference".into());
+            }
+            t.id.clone()
+        } else {
+            local("task", op, &t.id)
+        };
         let task = TaskRecord {
-            id: local("task", op, &t.id),
+            id,
             project_id: String::new(),
             title: t.title.clone(),
             prompt: t.prompt.clone(),

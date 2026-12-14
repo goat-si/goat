@@ -1,8 +1,7 @@
 use super::*;
 
-#[test]
-fn manifest_hash_commits_to_source_and_every_receipt_dimension() {
-    let m = Manifest {
+fn manifest() -> Manifest {
+    Manifest {
         cluster: "cluster".into(),
         owner: "A".into(),
         rank: rank::Rank::default(),
@@ -17,7 +16,37 @@ fn manifest_hash_commits_to_source_and_every_receipt_dimension() {
         },
         bytes: 3,
         body_hash: hash(b"abc"),
+    }
+}
+
+#[test]
+fn replacement_needs_a_new_durable_receipt_even_with_identical_bytes() {
+    let m = manifest();
+    let old = m.receipt("C").unwrap();
+    let only_c = BTreeSet::from(["C".into()]);
+    assert!(replacement(&m.dirty, 1, only_c.clone()).is_err());
+    assert!(replacement(&m.dirty, 2, m.dirty.replicas.clone()).is_err());
+    let retry = Manifest {
+        dirty: replacement(&m.dirty, 2, only_c).unwrap(),
+        revision: 3,
+        ..m.clone()
     };
+    assert!(retry.receipt("B").is_err());
+    let expected = retry.receipt("C").unwrap();
+    assert_ne!(old.digest, expected.digest);
+    assert!(validate_receipt(&expected, "C", old).is_err());
+    assert!(validate_receipt(&expected, "C", retry.receipt("C").unwrap()).is_ok());
+    let offline = Manifest {
+        dirty: replacement(&m.dirty, 2, BTreeSet::new()).unwrap(),
+        revision: 3,
+        ..m
+    };
+    assert!(offline.receipt("C").is_err());
+}
+
+#[test]
+fn manifest_hash_commits_to_source_and_every_receipt_dimension() {
+    let m = manifest();
     let a = m.receipt("B").unwrap();
     let b = m.receipt("C").unwrap();
     assert_eq!(a.digest, b.digest);

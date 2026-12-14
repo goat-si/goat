@@ -2,6 +2,7 @@
 //! change. In particular, re-binding a schedule protects both sides.
 use super::*;
 
+#[allow(clippy::result_large_err)] // reason: preserve the command router's wire error type
 pub(super) fn protected(host: &Host, frame: &Command) -> Result<bool, CommandError> {
     let bound = |id: &str| host.is_bot_conversation(&ThreadId::new(id.trim()));
     let existing = |id: &str| {

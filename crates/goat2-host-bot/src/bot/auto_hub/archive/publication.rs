@@ -1,16 +1,13 @@
 //! Create-only publication of the operation and its receipts.
+use goat2_host_kit::durable_fs::{sync_file_durable, sync_parent_dir};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub fn sync(dir: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    File::open(dir)
-        .and_then(|f| f.sync_all())
-        .map_err(|_| "cannot sync archive directory")?;
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
+    sync_parent_dir(dir).map_err(|_| "cannot sync archive directory".into())
 }
 
 /// Walk only below the configured data root. Reject links even on an identical replay.
@@ -41,23 +38,70 @@ pub fn directory(root: &Path, path: &Path, create: bool) -> Result<PathBuf, Stri
     Ok(dir)
 }
 
+// A crash after create-only hard_link can leave exactly two names. Complete
+// the unlink only for our own sibling on the same device and inode. Readers
+// (including the first receipt lookup after restart) still require one link.
+#[cfg(unix)]
+fn finish_publication(path: &Path, target: &fs::Metadata) -> Result<(), String> {
+    let parent = path.parent().ok_or("missing parent")?;
+    for entry in fs::read_dir(parent).map_err(|_| "cannot inspect archive directory")? {
+        let entry = entry.map_err(|_| "cannot inspect archive entry")?;
+        let name = entry.file_name();
+        let Some(nonce) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(".hub-"))
+            .and_then(|s| s.strip_suffix(".tmp"))
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        if nonce.get_version_num() != 4
+            || name != format!(".hub-{nonce}.tmp").as_str()
+            || entry.path() == path
+        {
+            continue;
+        }
+        let meta = fs::symlink_metadata(entry.path())
+            .map_err(|_| "cannot inspect archive temporary file")?;
+        if meta.is_file()
+            && meta.nlink() == 2
+            && meta.dev() == target.dev()
+            && meta.ino() == target.ino()
+        {
+            fs::remove_file(entry.path()).map_err(|_| "cannot unlink archive temporary file")?;
+            return sync(parent);
+        }
+    }
+    Err("linked archive file".into())
+}
+
 pub fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, String> {
-    match path.symlink_metadata() {
+    let file = match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(m) if m.is_file() && m.len() <= limit as u64 => {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::MetadataExt;
-                if m.nlink() != 1 {
+                if m.nlink() == 2 {
+                    finish_publication(path, &m)?;
+                } else if m.nlink() != 1 {
                     return Err("linked archive file".into());
                 }
             }
+            let file = File::open(path).map_err(|_| "cannot open archive file")?;
+            #[cfg(unix)]
+            {
+                let opened = file.metadata().map_err(|_| "cannot inspect archive file")?;
+                if opened.nlink() != 1 || opened.dev() != m.dev() || opened.ino() != m.ino() {
+                    return Err("linked or changed archive file".into());
+                }
+            }
+            file
         }
         _ => return Err("unsafe or excessive archive file".into()),
-    }
+    };
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| "cannot read archive file")?;
     if bytes.len() > limit {
         return Err("archive exceeds limit".into());
@@ -77,7 +121,7 @@ pub fn publish(path: &Path, data: &[u8]) -> Result<(), String> {
     let mut file = File::create_new(&tmp).map_err(|_| "cannot create archive temporary file")?;
     let result = file
         .write_all(data)
-        .and_then(|_| file.sync_all())
+        .and_then(|_| sync_file_durable(&file))
         .and_then(|_| fs::hard_link(&tmp, path));
     drop(file);
     fs::remove_file(&tmp).map_err(|_| "cannot unlink archive temporary file")?;
@@ -88,6 +132,32 @@ pub fn publish(path: &Path, data: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_publication_recovers_only_the_matching_temporary_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("active");
+        let tmp = dir
+            .path()
+            .join(format!(".hub-{}.tmp", uuid::Uuid::new_v4()));
+        let other = dir.path().join("other");
+        fs::write(&tmp, b"receipt").unwrap();
+        fs::hard_link(&tmp, &target).unwrap();
+        fs::hard_link(&target, &other).unwrap();
+        assert!(read(&target, 7).is_err());
+        assert!(tmp.exists());
+        fs::remove_file(&other).unwrap();
+        assert_eq!(read(&target, 7).unwrap().unwrap(), b"receipt");
+        assert!(!tmp.exists());
+        publish(&target, b"receipt").unwrap();
+        assert!(publish(&target, b"another").is_err());
+        fs::hard_link(&target, &other).unwrap();
+        fs::write(&tmp, b"receipt").unwrap();
+        assert!(publish(&target, b"receipt").is_err());
+        assert!(other.exists() && tmp.exists());
+    }
+
     #[test]
     fn identical_replay_only_and_no_follow() {
         let temp = tempfile::tempdir().unwrap();

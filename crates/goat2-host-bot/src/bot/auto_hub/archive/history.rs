@@ -24,6 +24,10 @@ pub(super) struct Chat {
     last: u64,
     lines: Vec<LogLine>,
     pending: Pending,
+    // Stop and queue CAS are host sidecars, independent of the event fold.
+    // Missing metadata must fail closed, even for an otherwise valid history.
+    queue_held: bool,
+    queue_revision: u64,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -83,6 +87,9 @@ fn project(event: &mut LogEvent) -> bool {
             i.request_hash = None;
             i.model_override = None;
         }
+        // Keep the brief boundary without replaying a clear operation or
+        // transferring a machine-specific actor identity.
+        LogEvent::SessionCleared(clear) => clear.cleared_by = None,
         LogEvent::InputChanged(_)
         | LogEvent::InputDelivered(_)
         | LogEvent::InputSteering(_)
@@ -173,6 +180,11 @@ pub(super) fn capture(
     blobs: &mut BTreeMap<String, String>,
     remaining: &mut usize,
 ) -> ResultOf<Chat> {
+    let queue_control = || {
+        host.queue_control(id)
+            .map_err(|_| "cannot read Hub queue state")
+    };
+    let (queue_held, queue_revision) = queue_control()?;
     let (card, fold) = host
         .store()
         .card_and_fold(id)
@@ -251,6 +263,7 @@ pub(super) fn capture(
         .store()
         .card(id)
         .is_none_or(|c| c.epoch != card.epoch || c.applied_seq != card.applied_seq)
+        || queue_control()? != (queue_held, queue_revision)
     {
         return Err("Hub history changed".into());
     }
@@ -264,6 +277,8 @@ pub(super) fn capture(
         last: card.applied_seq,
         lines,
         pending: state,
+        queue_held,
+        queue_revision,
     };
     clean(host, &chat)
 }
@@ -284,6 +299,11 @@ fn restore(
     blobs: &BTreeMap<String, String>,
     used: &mut BTreeSet<String>,
 ) -> ResultOf<()> {
+    if chat.queue_revision > goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER
+        || (chat.queue_held && chat.queue_revision == 0)
+    {
+        return Err("invalid Hub queue revision".into());
+    }
     let id = &map.threads[&chat.id];
     let bot = &map.bots[&member.profile.bot_id];
     let parent = member.channels.contains_key(&chat.id).then(|| {
@@ -442,13 +462,21 @@ pub(super) fn build(
         .close()
         .map_err(|_| "cannot close Hub staging store")?;
     if activate {
-        for (source, id) in &map.threads {
+        let mut queues = Vec::new();
+        let mut installs = Vec::new();
+        for chat in manifest.bots.values().flat_map(|member| &member.chats) {
+            let source = &chat.id;
+            let id = &map.threads[source];
             let marker = hash(&canonical(&(hash(receipt), source, id))?);
             let dest = threads.join(id.as_str());
             if let Some(card) = host.store().card(id) {
                 directory(root, &dest, false)?;
                 if read(&dest.join("hub-source"), 128)?.as_deref() != Some(marker.as_bytes())
                     || card.kind != ThreadKind::Bot
+                    || host
+                        .queue_control(id)
+                        .map_err(|_| "cannot read Hub queue state")?
+                        != (chat.queue_held, chat.queue_revision)
                 {
                     return Err("Hub thread identity conflict".into());
                 }
@@ -456,10 +484,150 @@ pub(super) fn build(
             }
             let path = scratch.0.join("threads").join(id.as_str());
             publish(&path.join("hub-source"), marker.as_bytes())?;
+            queues.push((id.clone(), chat.queue_held, chat.queue_revision));
+            installs.push((id, path));
+        }
+        // Actors observe Stop at spawn and thaw ticks every unheld queue.
+        // Install the durable controls before any imported card can appear.
+        host.restore_queue_controls(&queues)
+            .map_err(|_| "cannot restore Hub queue state")?;
+        for (id, path) in installs {
             host.store()
                 .restore_from_staged_dir(id, &path)
                 .map_err(|_| "cannot install Hub history")?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{actor::Msg, test_hosts::make_host_with};
+    use goat2_host_ports::core::queue_revision::{QueueHoldStore, check_queue_revision_cas};
+
+    #[test]
+    fn retry_after_hold_write_preserves_revision_and_rejects_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let stopped = ThreadId::new("stopped");
+        let resumed = ThreadId::new("resumed");
+        let batch = [(stopped.clone(), true, 7), (resumed.clone(), false, 8)];
+        let mut store = QueueHoldStore::default();
+        let blocked = path.join("queue-revisions.json");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(store.restore_queues(path, &batch).is_err());
+        std::fs::remove_dir(&blocked).unwrap();
+        let mut recovered = QueueHoldStore::load(path);
+        assert!(recovered.is_held(&stopped));
+        recovered.restore_queues(path, &batch).unwrap();
+        recovered.restore_queues(path, &batch).unwrap();
+        assert!(
+            recovered
+                .restore_queues(path, &[(stopped.clone(), false, 7)])
+                .is_err()
+        );
+        assert!(
+            recovered
+                .restore_queues(path, &[(resumed.clone(), false, 6)])
+                .is_err()
+        );
+        let mut saved = QueueHoldStore::load(path);
+        assert!(saved.is_held(&stopped));
+        assert_eq!(saved.current_revision(&stopped, 0), 7);
+        assert!(!saved.is_held(&resumed));
+        assert_eq!(saved.current_revision(&resumed, 0), 8);
+        assert_eq!(saved.set_held(path, &stopped, false, 0).unwrap(), (true, 8));
+    }
+
+    #[test]
+    fn queue_metadata_is_required_even_with_intact_fold() {
+        let mut chat = serde_json::json!({
+            "id":"source", "at":"2026-12-14T00:00:00Z", "title":"Chat",
+            "model":{"instanceId":"codex","model":"test"}, "mode":"full-access",
+            "follow":"followup", "last":2, "lines":[],
+            "pending":{"queue":["waiting"],"holds":[],"asks":[]}
+        });
+        assert!(serde_json::from_value::<Chat>(chat.clone()).is_err());
+        chat["queue_held"] = true.into();
+        assert!(serde_json::from_value::<Chat>(chat.clone()).is_err());
+        chat["queue_revision"] = 7.into();
+        let decoded: Chat = serde_json::from_value(chat.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), chat);
+    }
+
+    #[tokio::test]
+    async fn stop_and_queue_cas_survive_remap_and_restart() {
+        let configure =
+            |o: &mut crate::core::HostOptions| o.bot_runtime = Some(crate::BotService::FACTORY);
+        let (a, _src, _) = make_host_with(configure, Default::default()).await;
+        let (b, dst, _) = make_host_with(configure, Default::default()).await;
+        let id = a.bot(&BotId::new("goat")).unwrap().session_thread_id;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(a.send(
+            &id,
+            Msg::HoldQueue {
+                held: true,
+                expected_queue_revision: Some(0),
+                reply: tx,
+            }
+        ));
+        rx.await.unwrap().unwrap();
+        let input = serde_json::from_value(serde_json::json!({
+            "inputId":"waiting", "clientRequestId":"waiting", "from":{"kind":"user"},
+            "mode":"followup", "text":"pending reply", "attachments":[]
+        }))
+        .unwrap();
+        a.append(&id, vec![LogEvent::InputAccepted(input)]).unwrap();
+        let before = a.queue_snapshot(&id).unwrap();
+        assert!(before.held && before.queue_revision > 1);
+        assert_eq!(before.queued_inputs.len(), 1);
+        let roster = BTreeMap::from([("A/goat".to_owned(), "goat".to_owned())]);
+        let bytes = export(&a, &roster).await.unwrap();
+        let mapped = stage(&b, "stopped", &bytes).await.unwrap();
+        let manifest = decode(&bytes).unwrap();
+        let dest = manifest.mapping(&hash(b"stopped")).unwrap().threads[&id].clone();
+        assert!(!b.is_queue_held(&dest));
+        assert_eq!(b.queue_revision(&dest), 0);
+        activate(&b, "stopped").await.unwrap();
+        activate(&b, "stopped").await.unwrap();
+        let moved = b
+            .bot(&BotId::new(&mapped["A/goat"]))
+            .unwrap()
+            .session_thread_id;
+        assert_ne!(id, moved);
+        assert_eq!(moved, dest);
+        let after = b.queue_snapshot(&moved).unwrap();
+        assert_eq!(after.queued_inputs, before.queued_inputs);
+        assert_eq!(
+            (after.held, after.queue_revision),
+            (true, before.queue_revision)
+        );
+        assert!(
+            check_queue_revision_cas(after.queue_revision, Some(before.queue_revision - 1))
+                .is_err()
+        );
+        assert!(
+            check_queue_revision_cas(after.queue_revision, Some(before.queue_revision)).is_ok()
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(b.send(
+            &moved,
+            Msg::HoldQueue {
+                held: false,
+                expected_queue_revision: Some(before.queue_revision - 1),
+                reply: tx,
+            }
+        ));
+        assert_eq!(
+            rx.await.unwrap().unwrap_err().code,
+            crate::api::Reason::QueueRevisionMismatch
+        );
+        assert_eq!(b.queue_snapshot(&moved).unwrap(), after);
+        a.shutdown().await;
+        b.shutdown().await;
+        let persisted = QueueHoldStore::load(dst.path());
+        assert!(persisted.is_held(&moved));
+        assert_eq!(persisted.current_revision(&moved, 0), before.queue_revision);
+    }
 }

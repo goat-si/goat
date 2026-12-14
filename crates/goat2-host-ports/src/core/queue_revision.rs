@@ -48,6 +48,54 @@ impl QueueHoldStore {
         self.revisions.get(id).copied().unwrap_or(0)
     }
 
+    /// Import remapped queues before their threads become visible. Persist holds
+    /// first, so an interrupted batch can only leave a held, revisionless row.
+    /// Replaying the batch completes that row without incrementing a source CAS.
+    pub fn restore_queues(
+        &mut self,
+        data_dir: &Path,
+        queues: &[(ThreadId, bool, u64)],
+    ) -> std::io::Result<()> {
+        use goat2_host_kit::durable_fs::write_file_atomic;
+        let mut held = self.held.clone();
+        let mut revisions = self.revisions.clone();
+        for (id, stop, revision) in queues {
+            if *revision > goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER
+                || (*stop && *revision == 0)
+                || (held.contains(id) && !stop)
+                || revisions
+                    .get(id)
+                    .is_some_and(|prior| prior != revision || held.contains(id) != *stop)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "conflicting restored queue",
+                ));
+            }
+            if *stop {
+                held.insert(id.clone());
+            }
+            if *revision != 0 {
+                revisions.insert(id.clone(), *revision);
+            }
+        }
+        if held != self.held {
+            write_file_atomic(
+                &data_dir.join(HELD_QUEUES_FILE),
+                &serde_json::to_vec(&held)?,
+            )?;
+            self.held = held;
+        }
+        if revisions != self.revisions {
+            write_file_atomic(
+                &data_dir.join(QUEUE_REVISIONS_FILE),
+                &serde_json::to_vec(&revisions)?,
+            )?;
+            self.revisions = revisions;
+        }
+        Ok(())
+    }
+
     /// Advance the monotonic queue revision for `id` and persist atomically before updating
     /// in-memory state so disk and memory never diverge on write failure.
     pub fn bump_revision(

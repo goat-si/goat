@@ -10,6 +10,7 @@ pub struct Admission {
     // None until first use, including hosts started with auto formation disabled.
     closed: Mutex<Option<bool>>,
     tickets: Arc<()>,
+    pub(crate) roster: tokio::sync::RwLock<()>,
 }
 
 impl Admission {
@@ -25,6 +26,13 @@ impl Admission {
             return Err("Bot writes are frozen during Hub transfer".into());
         }
         Ok(self.tickets.clone())
+    }
+
+    // Serialize the drain check with enter(). A racing edit cannot interrupt
+    // an admitted writer between releasing its transfer guard and sealing.
+    pub(crate) fn try_edit(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let _closed = self.closed.lock().ok()?;
+        (Arc::strong_count(&self.tickets) == 1).then(|| self.roster.try_write().ok())?
     }
 
     pub fn freeze(&self, root: &Path) -> Result<(), String> {

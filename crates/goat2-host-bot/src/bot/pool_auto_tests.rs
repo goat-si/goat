@@ -341,3 +341,57 @@ async fn automatic_install_converts_a_pending_discard_and_keeps_the_mapped_profi
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn founding_desktop_retries_if_loading_profiles_preceded_election() {
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let mut opts = HostOptions::new(
+        dir.path().to_owned(),
+        1,
+        "test".into(),
+        dir.path().display().to_string(),
+    );
+    opts.bot_runtime = Some(crate::BotService::FACTORY);
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.bot_services().pool_switch.set(true).unwrap();
+    host.bot_services()
+        .pool_on
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut cfg = ControlPlaneConfig::standalone(dir.path().to_owned(), "solo".into());
+    cfg.mode = ControlPlaneMode::Auto;
+    let cp = ControlPlaneHandle::start(cfg).await.unwrap();
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    let node = cp.node().unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !node
+            .read(|s| s.home.is_some() && s.entry_format_of(node.id()) >= 4)
+            .await
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let path = dir.path().join("bots");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("unreadable.json"), b"broken").unwrap();
+    assert!(reconcile_auto(&host).await.is_err());
+    assert!(local_main_bot(&host).is_none());
+    std::fs::remove_file(path.join("unreadable.json")).unwrap();
+    reconcile_auto(&host).await.unwrap();
+    let first = local_main_bot(&host).unwrap();
+    reconcile_auto(&host).await.unwrap();
+    assert_eq!(
+        local_main_bot(&host).unwrap().session_thread_id,
+        first.session_thread_id
+    );
+    host.shutdown().await;
+}

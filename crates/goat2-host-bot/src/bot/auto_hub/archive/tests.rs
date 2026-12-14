@@ -470,3 +470,118 @@ async fn rejects_execution_metadata_and_scopes_ledger_retries_to_mapped_chats() 
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn replica_checks_do_not_publish_a_second_copy_per_revision() {
+    let (_src, a) = desk().await;
+    let (dst, b) = desk().await;
+    let bytes = export(&a, &roster()).await.unwrap();
+    for revision in ["copy-1", "copy-2"] {
+        let rows = verify_replica(&b, revision, &bytes).await.unwrap();
+        assert!(rows.contains_key("A/goat"));
+        assert!(!dst.path().join("hub-archives").exists());
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn incidental_notifications_cannot_win_a_fleet_election() {
+    use crate::bot::auto_hub::rank;
+    use goat2_contracts::NotificationSource;
+    let (_dir, host) = desk().await;
+    let chat = host.bot(&BotId::new("goat")).unwrap().session_thread_id;
+    for (kind, source) in [
+        (NotifyKind::Result, NotificationSource::Fixed),
+        (NotifyKind::Result, NotificationSource::Fallback),
+        (NotifyKind::Notice, NotificationSource::Session),
+        (NotifyKind::Ack, NotificationSource::Session),
+    ] {
+        host.store()
+            .append(
+                &chat,
+                vec![LogEvent::UserNotified(UserNotified {
+                    run_id: None,
+                    kind,
+                    text: "Service notice".into(),
+                    source: Some(source),
+                    stall: None,
+                })],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        rank::activity(&host, roster()).await.unwrap(),
+        rank::Rank::default()
+    );
+    host.store()
+        .append(
+            &chat,
+            vec![LogEvent::UserNotified(UserNotified {
+                run_id: None,
+                kind: NotifyKind::Result,
+                text: "Session answer".into(),
+                source: Some(NotificationSource::Session),
+                stall: None,
+            })],
+        )
+        .unwrap();
+    assert!(rank::activity(&host, roster()).await.unwrap().main > 0);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn cleared_session_keeps_its_boundary_on_the_destination() {
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let id = a.bot(&BotId::new("goat")).unwrap().session_thread_id;
+    let reply = |text: &str| {
+        LogEvent::UserNotified(UserNotified {
+            run_id: None,
+            kind: NotifyKind::Result,
+            text: text.into(),
+            source: Some(goat2_contracts::NotificationSource::Session),
+            stall: None,
+        })
+    };
+    a.store()
+        .append(
+            &id,
+            vec![
+                reply("Earlier"),
+                LogEvent::SessionCleared(goat2_contracts::SessionCleared {
+                    reason: Default::default(),
+                    cleared_by: Some(goat2_contracts::Actor::User),
+                }),
+                reply("Later"),
+            ],
+        )
+        .unwrap();
+    let mapped = stage(&b, "clear", &export(&a, &roster()).await.unwrap())
+        .await
+        .unwrap();
+    activate(&b, "clear").await.unwrap();
+    let chat = b
+        .bot(&BotId::new(&mapped["A/goat"]))
+        .unwrap()
+        .session_thread_id;
+    let log = b.store().read_after(&chat, 0).unwrap();
+    let tail: Vec<_> = log
+        .iter()
+        .rev()
+        .take_while(|l| !matches!(l.event, LogEvent::SessionCleared(_)))
+        .filter_map(|l| match &l.event {
+            LogEvent::UserNotified(n) => Some(n.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tail, ["Later"]);
+    assert_eq!(
+        log.iter()
+            .filter(|l| matches!(l.event, LogEvent::UserNotified(_)))
+            .count(),
+        2
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}

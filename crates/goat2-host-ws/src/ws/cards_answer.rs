@@ -233,7 +233,10 @@ pub(super) async fn cards_answer(
         }
         cursor = after_operational.cursor;
     }
-    let bots = host.bots();
+    let mut bots = host.bots();
+    if !client.local_management {
+        bots.retain(|b| b.archived_at.is_none() || host.bot_event_visible(&b.bot_id));
+    }
     let current: HashSet<BotId> = bots.iter().map(|bot| bot.bot_id.clone()).collect();
     let serves_work = host.serves_bot_work_ledger();
     let mut gone: Vec<BotId> = client.bots.difference(&current).cloned().collect();
@@ -251,7 +254,8 @@ pub(super) async fn cards_answer(
         // S5 review R1 P1: rows a lagged or reset subscription missed come back with the answer
         // (live changes are sent once, only when a bot's rows change). An empty list is sent too,
         // so rows that left the ledger during the lag are cleared.
-        let rows = serves_work.then(|| host.bot_work_rows(&bot.bot_id));
+        let rows = (serves_work && host.bot_event_visible(&bot.bot_id))
+            .then(|| host.bot_work_rows(&bot.bot_id));
         let bot_id = bot.bot_id.clone();
         send(
             tx,

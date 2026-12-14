@@ -6,6 +6,7 @@
 
 pub mod handle;
 pub mod hub_ops;
+pub mod roster;
 pub mod status;
 pub mod transport;
 

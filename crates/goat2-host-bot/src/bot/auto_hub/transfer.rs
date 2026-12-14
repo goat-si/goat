@@ -219,11 +219,18 @@ pub(super) struct WriteGuard {
 
 pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
     let g = gates(host)?;
-    let _active = g
-        .writes
-        .clone()
-        .try_read_owned()
-        .map_err(|_| "Hub is sealing")?;
+    let producer = host.roster_writer()?;
+    let writes = g.writes.clone();
+    let _active = if producer.is_none() {
+        // Reject overlap before changing a profile. The editor keeps new
+        // producers out across both seals and the intervening roster CAS.
+        writes
+            .try_write_owned()
+            .map_err(|_| "Hub writes still active")?
+            .downgrade()
+    } else {
+        writes.try_read_owned().map_err(|_| "Hub is sealing")?
+    };
     let admission = g.admission.lock().await;
     let v = View::read(host).await?;
     require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
@@ -263,11 +270,37 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
             .await;
         require(applied, "waiting for committed Hub write reservation")?;
     }
+    if producer.is_none() {
+        verify_roster_write(&v, false).await?;
+    }
     drop(admission);
     Ok(WriteGuard { _gates: g, _active })
 }
 
+// An unprotected dirty revision can accept ordinary writes, but cannot
+// satisfy the roster CAS or acknowledge publication of a new mapping.
+async fn verify_roster_write(v: &View, sealed: bool) -> Outcome<()> {
+    let valid = v
+        .node
+        .read(|s| {
+            s.hub.as_ref().is_some_and(|h| {
+                h.ready()
+                    && h.owner == v.me
+                    && h.generation == v.hub.generation
+                    && h.roster_revision == v.hub.roster_revision
+                    && if sealed {
+                        h.dirty.is_none() && h.clean.is_some()
+                    } else {
+                        h.dirty.as_ref().is_none_or(|d| !d.replicas.is_empty())
+                    }
+            })
+        })
+        .await;
+    require(valid, "Hub roster requires a sealable revision")
+}
+
 pub(super) async fn flush(host: &Host) -> Outcome<()> {
+    let producer = host.roster_writer()?;
     let gates = gates(host)?;
     let _guard = gates
         .writes
@@ -276,7 +309,11 @@ pub(super) async fn flush(host: &Host) -> Outcome<()> {
     let v = View::read(host).await?;
     require(v.me == v.hub.owner, "Hub owner changed")?;
     if v.hub.dirty.is_some() {
-        return replicate(host, &v).await;
+        replicate(host, &v).await?;
+        if producer.is_none() {
+            verify_roster_write(&v, true).await?;
+        }
+        return Ok(());
     }
     require(
         v.hub.clean.is_some() || v.members.len() == 1,
@@ -313,4 +350,34 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         advance(host, &v).await?;
     }
     Ok(())
+}
+
+/// A transient, cancellation-safe sampling barrier. It never persists retirement
+/// or leaves a candidate frozen if the founding computer disconnects.
+pub(super) async fn stable_rank(host: &Host, cluster: &str) -> Outcome<rank::Rank> {
+    let gate = gates(host)?;
+    let _frozen = gate
+        .writes
+        .try_write()
+        .map_err(|_| "Hub activity still changing")?;
+    let view = View::read(host).await?;
+    require(
+        view.hub.ready()
+            && view.hub.assignment.is_none()
+            && view.node.lineage().id == cluster
+            && view.members.len() == 1
+            && view.leader == view.me
+            && view.hub.owner == view.me
+            && !host.bot_runtime().bot_writes_frozen(host),
+        "Hub candidate changed",
+    )?;
+    let sampled = rank::activity(host, view.hub.roster.clone()).await?;
+    let current = View::read(host).await?;
+    require(
+        view.node.lineage() == current.node.lineage()
+            && view.hub == current.hub
+            && current.leader == view.me,
+        "Hub candidate changed while sampling",
+    )?;
+    Ok(sampled)
 }

@@ -50,6 +50,8 @@ mod live_view;
 mod live_voice;
 #[path = "phone_policy.rs"]
 mod policy;
+#[path = "phone_roster.rs"]
+pub(crate) mod roster;
 #[path = "phone_voice.rs"]
 mod voice;
 use live_view::phone_hello_for_live_view;
@@ -800,11 +802,19 @@ impl PhoneSession {
                 temporary_web_frame_allowed(frame)
             }
             PhoneDeliveryClient::Client(c) => {
-                let Some((_trust_level, scopes)) =
+                let Some((trust_level, scopes)) =
                     delivery_session_grant(&self.phones, &self.client)
                 else {
                     return false;
                 };
+                // Only admission to the dedicated Hub read. The generic settings path is
+                // still closed and cannot supply the live grant or generation checks.
+                if let ClientFrame::ListBots {
+                    machine: Some(_), ..
+                } = frame
+                {
+                    return !c.account_verified && roster::reader(trust_level, &scopes);
+                }
                 if !self
                     .mobile_live_view
                     .admits_for_client(frame, c.account_verified)

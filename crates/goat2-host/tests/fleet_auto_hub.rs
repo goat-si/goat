@@ -205,11 +205,6 @@ impl Desktop {
             .bots
             .unwrap()
     }
-
-    async fn stop(&self) {
-        self.host.shutdown().await;
-        self.cp.shutdown().await;
-    }
 }
 
 async fn describe(from: &Desktop, to: &str) -> Result<Value, String> {
@@ -217,7 +212,7 @@ async fn describe(from: &Desktop, to: &str) -> Result<Value, String> {
 }
 
 async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) -> PoolOwner {
-    wait("matching ready Pool owners", || {
+    wait(&format!("both Pool owners ready on {expected}"), || {
         owner(&local.host).is_some_and(|o| o.node_id == expected && Some(o) == owner(&remote.host))
     })
     .await;
@@ -233,10 +228,13 @@ async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) ->
         PoolMainBot::new(&applied.roster["desktop-b/goat"], expected)
     );
     assert!(there.pool_main.is_none());
+    let secondary = local.host.this_machine().unwrap();
     for cp in [&local.cp, &remote.cp] {
         let node = cp.node().unwrap();
         assert_eq!(node.lineage().id, applied.cluster_id);
-        assert_eq!(node.metrics_view().voters, [expected]);
+        let view = node.metrics_view();
+        assert_eq!(view.voters, [expected]);
+        assert_eq!(view.learners, [secondary.node_id.as_str()]);
         assert_eq!(
             node.read(|s| s.home.clone()).await.as_deref(),
             Some(expected)
@@ -250,13 +248,15 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
     let a = Desktop::upgrade(A).await;
     let b = Desktop::upgrade(B).await;
     assert_ne!(a.solo.cluster_id, b.solo.cluster_id);
-    let (first, second) = pen::pair(&a, &b).await;
+    let (mut first, mut second) = pen::pair(&a, &b).await;
     let report = describe(&a, B)
         .await
         .expect("authorized Fleet Hub discovery");
     assert_eq!(report["cluster"], b.solo.cluster_id);
     assert_eq!(report["rank"]["members"], 1);
     assert!(report["rank"]["latest"].as_u64().unwrap() > 0);
+    assert!(report.get("roster").is_none());
+    assert!(report.get("bots").is_none());
     first.wrong_noise.store(true, Ordering::SeqCst);
     assert!(describe(&a, B).await.is_err());
     first.wrong_noise.store(false, Ordering::SeqCst);
@@ -267,6 +267,9 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
     second
         .access
         .set_member_role(first.access.self_id(), PeerRole::Peer);
+    first.access.set_fleet_hub_mesh(None);
+    assert!(describe(&a, B).await.is_err());
+    first.access.set_fleet_hub_mesh(Some(&first.mesh));
     assert!(describe(&a, B).await.is_ok());
 
     let joined = assert_projection(&a, &b, B).await;
@@ -285,13 +288,19 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
     wait("verified copy eligible for online switch", || {
         b.host
             .fleet()
-            .unwrap()
-            .unwrap()
-            .control_plane
+            .and_then(|result| result.expect("read Fleet").control_plane)
             .and_then(|cp| cp.switchable_node_ids)
             .is_some_and(|ids| ids.iter().any(|id| id == A))
     })
     .await;
+    // Even on a valid, fully authorized route a stale selection cannot move Home.
+    let stale = json!({"kind":"switch", "cluster":joined.cluster_id,
+        "generation":joined.generation + 1, "target":A, "takeover":false});
+    assert!(fleet_hub_rpc(&a.host, B, stale).await.is_err());
+    assert_eq!(
+        b.host.host_status_for_feed().await.unwrap().pool_owner,
+        Some(joined.clone())
+    );
     let change = a
         .host
         .bot_runtime()
@@ -309,6 +318,7 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
     let moved = assert_projection(&b, &a, A).await;
     assert_eq!(moved.cluster_id, joined.cluster_id);
     assert!(moved.generation > joined.generation);
+    assert!(moved.roster.keys().eq(joined.roster.keys()));
     let listed = b.list_on(&a).await;
     assert_eq!(listed.len(), 2);
     let main = listed.iter().find(|bot| bot.role == BotRole::Main).unwrap();
@@ -322,5 +332,7 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
     second.access.revoke_member(first.access.self_id());
     assert!(describe(&a, B).await.is_err());
     assert!(describe(&b, A).await.is_err());
-    tokio::join!(a.stop(), b.stop());
+    first.assert_running();
+    second.assert_running();
+    tokio::join!(a.host.shutdown(), b.host.shutdown());
 }

@@ -157,8 +157,7 @@ pub(in crate::bot::auto_hub) async fn receive(
         }
         Request::Complete { digest } => {
             require(peer == v.hub.owner, "invalid Hub writer")?;
-            complete(host, &v, &digest).await?;
-            Reply::Ok {}
+            complete(host, &v, &digest).await?
         }
         Request::Acknowledge { digest } => {
             require(peer == v.leader, "Hub leader required")?;

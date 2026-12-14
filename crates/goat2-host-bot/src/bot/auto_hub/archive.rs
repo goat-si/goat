@@ -309,6 +309,10 @@ impl Manifest {
                 || member.notes.as_deref().map(notes::revision_of) != member.revision
                 || member.claims.as_ref().is_some_and(|c| c.version != 1)
                 || p.face.image_url.is_some() != member.avatar.is_some()
+                || p.face
+                    .image_url
+                    .as_ref()
+                    .is_some_and(|s| !goat2_contracts::is_valid_bot_avatar_path(s))
                 || !registry::instructions_fit(p.instructions.as_deref())
             {
                 return Err("invalid Hub profile".into());
@@ -376,11 +380,19 @@ fn decode(bytes: &[u8]) -> ResultOf<Manifest> {
     Ok(manifest)
 }
 
-fn install(host: &Host, op: &str, bytes: &[u8], activate: bool) -> ResultOf<Roster> {
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    Verify,
+    Stage,
+    Activate,
+}
+
+fn install(host: &Host, op: &str, bytes: &[u8], action: Operation) -> ResultOf<Roster> {
+    let activate = action == Operation::Activate;
     let manifest = decode(bytes)?;
     let key = hash(op.as_bytes());
     let map = manifest.mapping(&key)?;
-    let dir = operation_dir(host, op, !activate)?;
+    let dir = operation_dir(host, op, action == Operation::Stage)?;
     let receipt = canonical(&(hash(bytes), &map))?;
     let ready = read(&dir.join("ready"), MAX_BYTES)?;
     if ready.as_ref().is_some_and(|r| r != &receipt) || (activate && ready.is_none()) {
@@ -411,10 +423,10 @@ fn install(host: &Host, op: &str, bytes: &[u8], activate: bool) -> ResultOf<Rost
     {
         return Err("insufficient Hub storage".into());
     }
-    if !activate {
+    if action == Operation::Stage {
         publish(&dir.join("manifest"), bytes)?;
         publish(&dir.join("mapping"), &receipt)?;
-    } else if read(&dir.join("mapping"), MAX_BYTES)?.as_ref() != Some(&receipt) {
+    } else if activate && read(&dir.join("mapping"), MAX_BYTES)?.as_ref() != Some(&receipt) {
         return Err("missing Hub mapping".into());
     }
     let mut profiles = Vec::new();
@@ -482,7 +494,7 @@ fn install(host: &Host, op: &str, bytes: &[u8], activate: bool) -> ResultOf<Rost
         routines::install(host, &manifest.routines, &map, &key)?;
         registry::register_hub_profiles(host, &profiles)?;
         publish(&dir.join("active"), &receipt)?;
-    } else {
+    } else if action == Operation::Stage {
         publish(&dir.join("ready"), &receipt)?;
     }
     Ok(map.roster)
@@ -495,19 +507,56 @@ pub async fn export(host: &Host, roster: &BTreeMap<String, String>) -> Result<Ve
         .map_err(|_| "Hub export interrupted")?
 }
 
+/// A late solo contributes its own control state. Keep its receipt and
+/// watermark references in the same namespace as the committed inventory.
+pub(super) async fn export_solo(
+    host: &Host,
+    roster: &Roster,
+    inventory: &goat2_control::state::HubInventory,
+) -> ResultOf<Vec<u8>> {
+    let (host, roster, inventory) = (host.clone(), roster.clone(), inventory.clone());
+    tokio::task::spawn_blocking(move || {
+        let mut manifest = decode(&capture(&host, &roster)?)?;
+        manifest.ledger.remap(&inventory);
+        for task in &mut manifest.routines {
+            if let Some(id) = inventory.schedule_reference(&task.id) {
+                task.id = id;
+            }
+        }
+        canonical(&manifest)
+    })
+    .await
+    .map_err(|_| "Hub inventory export interrupted")?
+}
+
 static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub async fn stage(
     host: &Host,
     operation: &str,
     bytes: &[u8],
 ) -> Result<BTreeMap<String, String>, String> {
+    validate(host, operation, bytes, Operation::Stage).await
+}
+
+/// The durable replica already lives in the bounded transfer store. Only an actual
+/// installation needs a second persistent copy and a recovery receipt.
+pub(super) async fn verify_replica(host: &Host, operation: &str, bytes: &[u8]) -> ResultOf<Roster> {
+    validate(host, operation, bytes, Operation::Verify).await
+}
+
+async fn validate(
+    host: &Host,
+    operation: &str,
+    bytes: &[u8],
+    action: Operation,
+) -> ResultOf<Roster> {
     if bytes.len() > MAX_BYTES {
         return Err("Hub manifest exceeds budget".into());
     }
     let (host, op, bytes) = (host.clone(), operation.to_owned(), bytes.to_vec());
     tokio::task::spawn_blocking(move || {
         let _guard = INSTALL.lock().map_err(|_| "Hub install interrupted")?;
-        install(&host, &op, &bytes, false)
+        install(&host, &op, &bytes, action)
     })
     .await
     .map_err(|_| "Hub staging interrupted")?
@@ -519,7 +568,7 @@ pub async fn activate(host: &Host, operation: &str) -> Result<(), String> {
         let _guard = INSTALL.lock().map_err(|_| "Hub install interrupted")?;
         let dir = operation_dir(&host, &op, false)?;
         let bytes = read(&dir.join("manifest"), MAX_BYTES)?.ok_or("missing Hub manifest")?;
-        install(&host, &op, &bytes, true).map(drop)
+        install(&host, &op, &bytes, Operation::Activate).map(drop)
     })
     .await
     .map_err(|_| "Hub activation interrupted")?

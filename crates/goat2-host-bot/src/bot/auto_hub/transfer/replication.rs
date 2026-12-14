@@ -86,42 +86,50 @@ pub(super) async fn probe(host: &Host, v: &View, peer: &str) -> Outcome<()> {
     Ok(())
 }
 
+fn sole_owner(v: &View) -> bool {
+    v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.members.len() == 2
+}
+
+async fn reachable(host: &Host, v: &View) -> BTreeSet<String> {
+    let mut replicas = BTreeSet::new();
+    for m in v.online.iter().filter(|m| **m != v.hub.owner) {
+        if probe(host, v, m).await.is_ok() {
+            replicas.insert(m.clone());
+        }
+    }
+    replicas
+}
+
 pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outcome<Option<u64>> {
     v.require_leader()?;
     require(v.hub.ready(), "Hub is preparing")?;
     let fence = v.fence.ok_or("Hub needs a live lease")?;
+    // A prepared move seals only to its target. Never strand it behind an
+    // unrelated receiver that was online when the previous write began.
+    let replicas = if let Some(m) = target {
+        probe(host, v, m).await?;
+        BTreeSet::from([m.to_owned()])
+    } else {
+        reachable(host, v).await
+    };
+    if replicas.is_empty() {
+        if v.members.len() == 1
+            && v.hub.clean.is_none()
+            && v.hub.dirty.is_none()
+            && v.hub.reservations.len() == 1
+        {
+            return live(v, fence).await.map(|()| None);
+        }
+        require(sole_owner(v), "no independent Hub replica available")?;
+    }
     if let Some(d) = &v.hub.dirty
         && d.fence == fence
+        && d.replicas == replicas
     {
-        require(
-            target.is_none_or(|m| d.replicas.contains(m)),
-            "finish earlier Hub copy first",
-        )?;
         return v
             .apply_index(HubCommand::Dirty { dirty: d.clone() })
             .await
             .map(Some);
-    }
-    let mut replicas = BTreeSet::new();
-    if let Some(m) = target {
-        probe(host, v, m).await?;
-        replicas.insert(m.to_owned());
-    } else {
-        for m in v.online.iter().filter(|m| **m != v.hub.owner) {
-            if probe(host, v, m).await.is_ok() {
-                replicas.insert(m.clone());
-            }
-        }
-    }
-    if let Some(d) = &v.hub.dirty {
-        replicas.extend(d.replicas.clone());
-    }
-    if replicas.is_empty() {
-        require(
-            v.members.len() == 1 && v.hub.clean.is_none() && v.hub.reservations.len() == 1,
-            "no independent Hub replica available",
-        )?;
-        return live(v, fence).await.map(|()| None);
     }
     let operation = v
         .hub
@@ -253,72 +261,139 @@ async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8>)> {
     Ok((manifest, bytes))
 }
 
-async fn current(host: &Host, v: &View, m: &Manifest) -> Outcome<()> {
+async fn current(host: &Host, v: &View, m: &Manifest, to: Option<&str>) -> Outcome<()> {
     let now = View::read(host).await?;
     m.check(&now)?;
     require(
         now.me == m.owner
+            && Arc::ptr_eq(&now.node, &v.node)
+            && to.is_none_or(|peer| now.members.contains(peer))
             && now.term == v.term
             && now.leader == v.leader
             && now.hub.transfer == v.hub.transfer
-            && m.dirty.replicas.is_subset(&now.members)
             && (now.fence == Some(m.dirty.fence) || now.hub.transfer.is_some()),
         "Hub authority changed",
     )
 }
 
-pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
+async fn send_copy(
+    host: &Host,
+    v: &View,
+    to: &str,
+    manifest: &Manifest,
+    body: &[u8],
+) -> Outcome<()> {
+    current(host, v, manifest, Some(to)).await?;
+    let operation = v.stream()?;
+    let Reply::Next { index: start } = call(
+        host,
+        v,
+        to,
+        Request::Offer {
+            manifest: manifest.clone(),
+        },
+    )
+    .await?
+    else {
+        return Err("Hub offer refused".into());
+    };
+    require(
+        start <= body.len().div_ceil(CHUNK),
+        "invalid Hub resume offset",
+    )?;
+    for (index, bytes) in body.chunks(CHUNK).enumerate().skip(start) {
+        current(host, v, manifest, Some(to)).await?;
+        let digest = hash(bytes);
+        let block = |data| Request::Block {
+            operation: operation.clone(),
+            index,
+            digest: digest.clone(),
+            data,
+        };
+        let mut reply = call(host, v, to, block(None)).await?;
+        if matches!(reply, Reply::Need {}) {
+            current(host, v, manifest, Some(to)).await?;
+            reply = call(host, v, to, block(Some(bytes.to_vec()))).await?;
+        }
+        require(
+            matches!(reply,Reply::Next{index:next} if next==index+1),
+            "unexpected Hub block acknowledgment",
+        )?;
+    }
+
+    Ok(())
+}
+
+async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
     let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
     if v.hub.transfer.is_none() {
         live(v, dirty.fence).await?
     }
+    if dirty.replicas.is_empty() {
+        // Never cache a sealed sender snapshot for an unprotected revision.
+        // Subsequent writes can share it until the learner returns.
+        if v.me != v.leader {
+            return call(host, v, &v.leader, Request::Reserve {}).await;
+        }
+        v.require_leader()?;
+        let replicas = reachable(host, v).await;
+        if replicas.is_empty() {
+            require(sole_owner(v), "no independent Hub replica available")?;
+            return Ok(Reply::Ok {});
+        }
+        return replace_receivers(v, dirty, replicas).await;
+    }
     let (manifest, body) = snapshot(host, v).await?;
-    let operation = v.stream()?;
     for to in &dirty.replicas {
-        current(host, v, &manifest).await?;
-        let Reply::Next { index: start } = call(
-            host,
-            v,
-            to,
-            Request::Offer {
-                manifest: manifest.clone(),
-            },
-        )
-        .await?
-        else {
-            return Err("Hub offer refused".into());
-        };
-        require(
-            start <= body.len().div_ceil(CHUNK),
-            "invalid Hub resume offset",
-        )?;
-        for (index, bytes) in body.chunks(CHUNK).enumerate().skip(start) {
-            current(host, v, &manifest).await?;
-            let digest = hash(bytes);
-            let block = |data| Request::Block {
-                operation: operation.clone(),
-                index,
-                digest: digest.clone(),
-                data,
-            };
-            let mut reply = call(host, v, to, block(None)).await?;
-            if matches!(reply, Reply::Need {}) {
-                current(host, v, &manifest).await?;
-                reply = call(host, v, to, block(Some(bytes.to_vec()))).await?;
-            }
-            require(
-                matches!(reply,Reply::Next{index:next} if next==index+1),
-                "unexpected Hub block acknowledgment",
-            )?;
+        // A lost final reply may still have left a complete durable copy.
+        // The leader independently checks every receipt before deciding.
+        if let Err(error) = send_copy(host, v, to, &manifest, &body).await
+            && v.hub.transfer.is_some()
+        {
+            return Err(error);
         }
     }
-    current(host, v, &manifest).await?;
+    current(host, v, &manifest, None).await?;
     let digest = manifest.digest()?;
     if v.leader == v.me {
         complete(host, v, &digest).await
     } else {
-        expect_ok(call(host, v, &v.leader, Request::Complete { digest }).await?)
+        call(host, v, &v.leader, Request::Complete { digest }).await
     }
+}
+
+pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
+    let reply = seal_once(host, v).await?;
+    let Reply::Reserved { dirty, index } = reply else {
+        return expect_ok(reply);
+    };
+    // One bounded retry under the existing exclusive writer gate. The
+    // leader may have committed a replacement before the owner applied it.
+    v.node
+        .raft()
+        .wait(Some(std::time::Duration::from_secs(5)))
+        .metrics(
+            |m| m.last_applied.is_some_and(|l| l.index() >= index),
+            "Hub replica replacement",
+        )
+        .await
+        .map_err(|_| "Hub replacement not yet applied")?;
+    let now = View::read(host).await?;
+    require(
+        Arc::ptr_eq(&now.node, &v.node)
+            && now.term == v.term
+            && now.leader == v.leader
+            && now.hub.ready()
+            && now.hub.owner == now.me
+            && now.hub.dirty.as_ref() == Some(&dirty)
+            && dirty.previous_revision == v.hub.revision
+            && v.hub
+                .dirty
+                .as_ref()
+                .is_some_and(|old| old.operation == dirty.operation && old.fence == dirty.fence),
+        "stale Hub replica replacement",
+    )?;
+    expect_ok(seal_once(host, &now).await?)
 }
 
 pub(super) async fn copy(host: &Host, receipt: &HubReceipt) -> Outcome<(rank::Rank, Vec<u8>)> {
@@ -365,7 +440,7 @@ fn expected(v: &View, replica: &str, digest: &str) -> Outcome<HubReceipt> {
 pub(super) async fn acknowledge(host: &Host, v: &View, digest: &str) -> Outcome<HubReceipt> {
     let receipt = expected(v, &v.me, digest)?;
     let (_, body) = copy(host, &receipt).await?;
-    let roster = archive::stage(host, &format!("copy-{digest}"), &body).await?;
+    let roster = archive::verify_replica(host, &format!("copy-{digest}"), &body).await?;
     require(
         roster.keys().eq(v.hub.roster.keys()),
         "replica roster mismatch",
@@ -393,35 +468,83 @@ pub(super) fn validate_receipt(
     Ok(reply)
 }
 
-pub(super) async fn complete(host: &Host, v: &View, digest: &str) -> Outcome<()> {
+async fn verified_receipt(host: &Host, v: &View, digest: &str, peer: &str) -> Outcome<HubReceipt> {
+    let expected = expected(v, peer, digest)?;
+    let receipt = if peer == v.me {
+        acknowledge(host, v, digest).await?
+    } else {
+        let Reply::Receipt { receipt } = call(
+            host,
+            v,
+            peer,
+            Request::Acknowledge {
+                digest: digest.into(),
+            },
+        )
+        .await?
+        else {
+            return Err("missing durable Hub receipt".into());
+        };
+        receipt
+    };
+    validate_receipt(&expected, peer, receipt)
+}
+
+fn replacement(d: &HubDirty, revision: u64, replicas: BTreeSet<String>) -> Outcome<HubDirty> {
+    require(
+        d.previous_revision.checked_add(1) == Some(revision) && replicas != d.replicas,
+        "stale Hub replica replacement",
+    )?;
+    Ok(HubDirty {
+        previous_revision: revision,
+        replicas,
+        ..d.clone()
+    })
+}
+
+async fn replace_receivers(v: &View, d: &HubDirty, replicas: BTreeSet<String>) -> Outcome<Reply> {
+    let dirty = replacement(d, v.hub.revision, replicas)?;
+    let index = v
+        .apply_index(HubCommand::Dirty {
+            dirty: dirty.clone(),
+        })
+        .await?;
+    Ok(Reply::Reserved { dirty, index })
+}
+
+pub(super) async fn complete(host: &Host, v: &View, digest: &str) -> Outcome<Reply> {
     v.require_leader()?;
     let d = v.hub.dirty.as_ref().ok_or("no pending Hub copy")?;
+    require(!d.replicas.is_empty(), "unprotected Hub revision")?;
     let mut receipts = Vec::new();
+    let mut failure = None;
     for peer in &d.replicas {
-        let expected = expected(v, peer, digest)?;
-        let receipt = if peer == &v.me {
-            acknowledge(host, v, digest).await?
+        match verified_receipt(host, v, digest, peer).await {
+            Ok(receipt) => receipts.push(receipt),
+            Err(error) => failure = Some(error),
+        }
+    }
+    if let Some(error) = failure {
+        if !v.hub.ready() || v.fence != Some(d.fence) {
+            return Err(error);
+        }
+        // Re-select only under a quorum commit. The old receipts select
+        // candidates but cannot certify the new manifest.
+        let replicas = if receipts.is_empty() {
+            reachable(host, v).await
         } else {
-            let Reply::Receipt { receipt } = call(
-                host,
-                v,
-                peer,
-                Request::Acknowledge {
-                    digest: digest.into(),
-                },
-            )
-            .await?
-            else {
-                return Err("missing durable Hub receipt".into());
-            };
-            receipt
+            receipts.into_iter().map(|r| r.replica).collect()
         };
-        receipts.push(validate_receipt(&expected, peer, receipt)?);
+        if replicas == d.replicas || (replicas.is_empty() && !sole_owner(v)) {
+            return Err(error);
+        }
+        return replace_receivers(v, d, replicas).await;
     }
     v.apply(HubCommand::Clean {
         clean: HubClean { receipts },
     })
-    .await
+    .await?;
+    Ok(Reply::Ok {})
 }
 
 #[cfg(test)]

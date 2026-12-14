@@ -490,6 +490,61 @@ async fn auto_record_committed_learner_only_forwards_own_claims() {
     }
     assert_eq!(leader.read(Clone::clone).await, before);
     assert_ne!(leader.raft().metrics().borrow_watched().current_term, 999);
+    // A receiving desktop must be able to check the authenticated sender's
+    // current fence at quorum. It cannot acquire or renew that fence.
+    for cmd in [
+        Command::SetHome {
+            machine: "A".into(),
+        },
+        Command::PoolMainClaim {
+            machine: "A".into(),
+            bot_id: "goat".into(),
+            node: 1,
+        },
+        HubCommand::Initialize {
+            owner: "A".into(),
+            node: 1,
+            roster: [("A/goat".into(), "goat".into())].into(),
+        }
+        .into(),
+    ] {
+        leader.propose(cmd).await.unwrap();
+    }
+    let Response::PoolBrain {
+        lease,
+        granted: true,
+    } = leader
+        .propose(Command::PoolBrainAcquire {
+            machine: "A".into(),
+            node: 1,
+            ttl_ms: 15_000,
+            wall_ms: leader.now_ms(),
+            waited_ms: 0,
+        })
+        .await
+        .unwrap()
+        .1
+    else {
+        panic!("missing owner lease")
+    };
+    assert!(
+        learner
+            .check_brain_fence("A", lease.fence, 0)
+            .await
+            .unwrap()
+            .live
+    );
+    assert!(
+        !learner
+            .check_brain_fence("A", lease.fence + 1, 0)
+            .await
+            .unwrap()
+            .live
+    );
+    assert_eq!(
+        leader.read(|s| s.pool.brain_lease.clone()).await,
+        Some(lease)
+    );
     cluster.nodes.lock().unwrap().clear();
     for n in nodes {
         n.shutdown().await;

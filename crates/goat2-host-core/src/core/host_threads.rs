@@ -361,6 +361,26 @@ impl Host {
             .is_some_and(|store| store.is_held(id))
     }
 
+    /// Read the sidecar pair under one lock. A transfer must never substitute
+    /// an unheld queue or the log sequence when the lock is unavailable.
+    pub fn queue_control(&self, id: &ThreadId) -> std::io::Result<(bool, u64)> {
+        let store = self
+            .inner
+            .held_queues
+            .lock()
+            .map_err(|_| std::io::Error::other("queue store unavailable"))?;
+        Ok((store.is_held(id), store.current_revision(id, 0)))
+    }
+
+    /// Called under the Hub install barrier before publishing the new threads.
+    pub fn restore_queue_controls(&self, queues: &[(ThreadId, bool, u64)]) -> std::io::Result<()> {
+        self.inner
+            .held_queues
+            .lock()
+            .map_err(|_| std::io::Error::other("queue store unavailable"))?
+            .restore_queues(&self.inner.opts.data_dir, queues)
+    }
+
     pub fn queue_revision(&self, id: &ThreadId) -> u64 {
         let applied_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
         self.inner

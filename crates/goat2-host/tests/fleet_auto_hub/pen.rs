@@ -59,7 +59,7 @@ impl Endpoint {
 
 pub struct Pen {
     pub access: Arc<PeerAccess>,
-    pub links: Arc<PenLinks>,
+    links: Arc<PenLinks>,
     bindings: Arc<Bindings>,
     pub mesh: String,
     pub wrong_noise: Arc<AtomicBool>,
@@ -69,6 +69,12 @@ pub struct Pen {
 }
 
 impl Pen {
+    pub fn assert_running(&mut self) {
+        if let Some(task) = self.tasks.try_join_next() {
+            panic!("Pen fixture stopped: {task:?}");
+        }
+    }
+
     async fn listen(desktop: &Desktop, mesh: &str, member: &Value) -> Self {
         let id = member["nodeId"].as_str().unwrap();
         let access = PeerAccess::new(id);
@@ -245,13 +251,8 @@ pub async fn pair(a: &Desktop, b: &Desktop) -> (Pen, Pen) {
             first.links.alerts().is_empty() && second.links.alerts().is_empty(),
             "identity alert"
         );
-        if let Some(task) = first
-            .tasks
-            .try_join_next()
-            .or_else(|| second.tasks.try_join_next())
-        {
-            panic!("fixture stopped: {task:?}");
-        }
+        first.assert_running();
+        second.assert_running();
         first.links.resolve_bound_device(B).as_deref() == Some(second.access.self_id())
             && second.links.resolve_bound_device(A).as_deref() == Some(first.access.self_id())
     })

@@ -195,12 +195,16 @@ impl Host {
                         for receipt in &owner.clean.as_ref()?.receipts {
                             let id = &receipt.replica;
                             let voter = metrics.voters.contains(id);
+                            let eligible = if online {
+                                voter || metrics.learners.contains(id)
+                            } else {
+                                voter && metrics.voters.len() >= 3
+                            };
                             if receipt.generation == owner.generation
                                 && receipt.revision == owner.revision
                                 && receipt.roster_revision == owner.roster_revision
                                 && id != &owner.owner
-                                && ((online && (voter || metrics.learners.contains(id)))
-                                    || (!online && voter && metrics.voters.len() >= 3))
+                                && eligible
                                 && crate::control_plane::hub_ops::check_machine_eligibility(
                                     &snapshot, id,
                                 )

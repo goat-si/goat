@@ -10,8 +10,6 @@ use super::*;
 pub struct BotState {
     bots: Mutex<Vec<BotProfile>>,
     admission: crate::bot::runtime::Admission,
-    // One staged roster revision per owner. Never hold command_lock over a quorum write.
-    roster_edit: tokio::sync::Mutex<()>,
     /// The bots' runtime state: waits, guards, routes, attention, alerts, the work ledger and the
     /// Pool brain ([crate::bot::BotState]).
     state: crate::bot::BotState,
@@ -44,7 +42,6 @@ impl BotState {
         Self {
             bots: Mutex::new(Vec::new()),
             admission: Default::default(),
-            roster_edit: tokio::sync::Mutex::new(()),
             state: crate::bot::BotState::with_model_policy(bot_model_policy),
             runtime,
             inbox_feed: inbox_feed::InboxFeed::default(),
@@ -114,10 +111,6 @@ impl BotState {
 }
 
 impl Host {
-    pub(crate) fn try_roster_edit(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        self.inner.bot.roster_edit.try_lock().ok()
-    }
-
     pub fn bot_admission(&self) -> &crate::bot::runtime::Admission {
         &self.inner.bot.admission
     }

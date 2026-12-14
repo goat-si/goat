@@ -4,6 +4,7 @@ use super::*;
 
 /// What a cards subscription has told its client, as far as a later answer needs it.
 pub(super) struct CardsClient {
+    pub(super) local_management: bool,
     pub(super) pages: Option<project_pages::ProjectFeed>,
     /// The cursor of the last `cards_caught_up` sent: the client's resume cursor (live frames do
     /// not move it). `None` until the first answer of a subscription without a cursor.
@@ -28,6 +29,7 @@ pub(super) struct CardsClient {
 /// Optional UI features. Peer feeds always pass None.
 #[derive(Default)]
 pub(super) struct FeedOptions {
+    pub(super) local_management: bool,
     pub(super) pages: Option<project_pages::ProjectFeed>,
     pub(super) policy: Option<Arc<push::PushPolicy>>,
     pub(super) options: goat2_contracts::CardsOptions,

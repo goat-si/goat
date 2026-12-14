@@ -9910,3 +9910,29 @@ async fn scoped_query_usage_reports_the_machines_its_ledger_covers() {
     assert_eq!(both["ok"], false, "{both}");
     assert_eq!(both["error"]["reason"], "invalid_request", "{both}");
 }
+
+#[tokio::test]
+async fn local_cards_keep_archived_settings_profile_until_delete() {
+    let (_dir, host, url) = setup().await;
+    let mut bot = test_bot("archived", None);
+    host.bot_list.lock().unwrap().push(bot.clone());
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+    read_until(&mut ws, |f| f["type"] == "cards_caught_up").await;
+    let removed = || CardUpdate::BotRemoved {
+        bot_id: "archived".into(),
+    };
+    bot.archived_at = Some("2026-12-14T00:00:00Z".into());
+    host.bot_list.lock().unwrap()[0] = bot;
+    host.cards.send(removed()).unwrap();
+    let change = read(&mut ws).await;
+    assert_eq!(change["type"], "bot_changed");
+    assert_eq!(change["bot"]["archivedAt"], "2026-12-14T00:00:00Z");
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"d"})).await;
+    let cold = read_until(&mut ws, |f| f["type"] == "bot_changed").await;
+    assert_eq!(cold["bot"], change["bot"]);
+    read_until(&mut ws, |f| f["type"] == "cards_caught_up").await;
+    host.bot_list.lock().unwrap().clear();
+    host.cards.send(removed()).unwrap();
+    assert_eq!(read(&mut ws).await["type"], "bot_removed");
+}

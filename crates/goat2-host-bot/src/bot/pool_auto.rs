@@ -96,6 +96,9 @@ pub async fn reconcile_auto(host: &Host) -> Result<(), String> {
             .read(|s| s.home.as_ref() == Some(&machine) && s.pool.main.is_none() && s.hub.is_none())
             .await;
     if bootstrap {
+        if local_main_bot(host).is_none() {
+            registry::retry_initial_main(host)?;
+        }
         let bot = local_main_bot(host)
             .filter(|b| b.archived_at.is_none() && !crate::bot::pool_sync::is_standin(&b.bot_id))
             .ok_or("the founding desktop has no eligible main")?;

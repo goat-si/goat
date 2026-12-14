@@ -963,8 +963,17 @@ pub(crate) async fn execute_peer_settings_frame(
                 refuse_hidden_bot_overwrite(host, &filter, &own).map_err(|e| *e)?;
                 run_filtered(host, &filter, own).await
             }
-            own @ (ClientFrame::ListBots { .. }
-            | ClientFrame::CreateBot { .. }
+            own @ ClientFrame::ListBots { .. } => {
+                use crate::ws::phone::roster;
+                if let ClientFrame::ListBots { req_id, .. } = &own
+                    && let Some(proof) = req_id.strip_prefix(roster::REQUEST_PREFIX).map(str::to_owned)
+                {
+                    roster::serve(host, peer_node_id, &proof, run_filtered(host, &filter, own)).await
+                } else {
+                    run_filtered(host, &filter, own).await
+                }
+            }
+            own @ (ClientFrame::CreateBot { .. }
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }

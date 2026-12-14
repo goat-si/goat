@@ -309,7 +309,7 @@ impl WsHost for Host {
     }
 
     fn bots(&self) -> Vec<BotProfile> {
-        self.roster_bots()
+        self.project_bots(true)
     }
 
     fn bot_event_visible(&self, id: &BotId) -> bool {

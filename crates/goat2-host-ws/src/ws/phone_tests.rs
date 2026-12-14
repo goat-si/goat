@@ -737,6 +737,47 @@ fn phone_remote_thread_frames_match_local_policy() {
 }
 
 #[test]
+fn phone_hub_send_keeps_the_owner_fence_across_the_peer_hop() {
+    use goat2_host_peer::rpc::{PeerRpcBody, PeerRpcRequest};
+    use goat2_host_peer::thread_commands::{clear_thread_command_machine, thread_command_machine};
+    let expected =
+        json!({"clusterId":"cluster","nodeId":"hub","generation":"7","rosterRevision":"4"});
+    let mut frame: ClientFrame = serde_json::from_value(json!({
+        "type":"send_input","reqId":"r","clientRequestId":"c","threadId":"chat-mapped",
+        "machine":{"nodeId":"hub","name":"Hub"},"text":"hello","mode":"followup",
+        "expectedPoolOwner":expected,
+    }))
+    .unwrap();
+    assert!(!phone_frame_allowed_for_scopes(
+        &frame,
+        &["orchestration:read"]
+    ));
+    assert!(phone_frame_allowed_for_scopes(
+        &frame,
+        &["orchestration:operate"]
+    ));
+    assert_eq!(thread_command_machine(&frame).unwrap().0.node_id, "hub");
+    clear_thread_command_machine(&mut frame).unwrap();
+    // ui_control.rs sets the peer's from_phone bit only for Workspace controls.
+    let request = PeerRpcRequest::new(
+        "rpc",
+        PeerRpcBody::UiThreadControl {
+            frame,
+            from_phone: false,
+        },
+    );
+    let wire = serde_json::to_value(&request).unwrap();
+    let decoded: PeerRpcRequest = serde_json::from_value(wire).unwrap();
+    let PeerRpcBody::UiThreadControl { frame, .. } = decoded.body else {
+        panic!("expected remote thread control")
+    };
+    let forwarded = serde_json::to_value(frame).unwrap();
+    assert!(forwarded.get("machine").is_none());
+    assert_eq!(forwarded["threadId"], "chat-mapped");
+    assert_eq!(forwarded["expectedPoolOwner"], expected);
+}
+
+#[test]
 fn phone_frame_policy_allows_mobile_and_denies_local_admin_frames() {
     let allowed_samples = [
         json!({"type": "subscribe_cards", "subId": "c1"}),

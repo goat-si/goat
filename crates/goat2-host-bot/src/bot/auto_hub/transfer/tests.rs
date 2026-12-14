@@ -138,6 +138,18 @@ async fn solo_must_drain_and_verify_the_exact_seal_before_retirement() {
         .unwrap()
         .1;
     assert!(matches!(result, Response::HubApplied { .. }), "{result:?}");
+    let destination = LineageId {
+        n: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    // The desktop may be frozen before the first regular keeper tick, or
+    // resume from a freeze marker after a crash with no live lease.
+    crate::bot::auto_hub::barrier::freeze(&host).await.unwrap();
+    seal(&host, destination.clone(), 2, 42, "early")
+        .await
+        .unwrap();
+    assert!(host.bot_runtime().bot_writes_frozen(&host));
+    crate::bot::auto_hub::barrier::thaw(&host);
     let lease = node
         .propose(Command::PoolBrainAcquire {
             machine: "solo".into(),
@@ -153,10 +165,6 @@ async fn solo_must_drain_and_verify_the_exact_seal_before_retirement() {
         matches!(lease, Response::PoolBrain { granted: true, .. }),
         "{lease:?}"
     );
-    let destination = LineageId {
-        n: 1,
-        id: uuid::Uuid::new_v4().to_string(),
-    };
     let guard = begin(&host).await.unwrap();
     assert!(
         seal(&host, destination.clone(), 2, 42, "join")

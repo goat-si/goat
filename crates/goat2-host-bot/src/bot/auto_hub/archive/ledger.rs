@@ -98,6 +98,37 @@ fn scoped(book: &WorkLedger, ids: &BTreeSet<BotId>, threads: &BTreeSet<ThreadId>
     }
 }
 
+impl Rows {
+    pub(super) fn remap(&mut self, inventory: &goat2_control::state::HubInventory) {
+        let map = |key: &mut String| {
+            if let Some(id) = inventory.placement_reference(key) {
+                *key = id;
+            }
+        };
+        for entry in &mut self.entries {
+            map(&mut entry.work_key);
+        }
+        for stop in &mut self.stops {
+            map(&mut stop.work_key);
+        }
+        for row in &mut self.outbox {
+            match &mut row.notice {
+                Notice::Promoted { promotion } => map(&mut promotion.work_key),
+                Notice::StoppedAgain { work_key, .. } | Notice::JoinedNote { work_key, .. } => {
+                    map(work_key)
+                }
+                Notice::Alert { alert } => match alert {
+                    WatchdogAlert::Stalled { work_key, .. }
+                    | WatchdogAlert::SilentDeath { work_key, .. }
+                    | WatchdogAlert::OrphanedAsk { work_key, .. }
+                    | WatchdogAlert::RemoteSilent { work_key, .. } => map(work_key),
+                    WatchdogAlert::RunawayFanout { .. } => (),
+                },
+            }
+        }
+    }
+}
+
 fn check_store(host: &Host) -> ResultOf<()> {
     if let Some(data) = read(&work_ledger::path(host), MAX_BYTES)? {
         serde_json::from_slice::<WorkLedger>(&data).map_err(|_| "invalid work ledger")?;

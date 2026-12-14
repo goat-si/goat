@@ -64,7 +64,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
             if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
             let hidden = pages.as_ref().map(|feed| feed.hidden.clone());
-            let feed = FeedOptions { pages, policy: app.options.push.then(|| push_policy.clone()), options: options.unwrap_or_default() };
+            let feed = FeedOptions { local_management: phone.is_none(), pages, policy: app.options.push.then(|| push_policy.clone()), options: options.unwrap_or_default() };
             let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,Some(feed)).await });
             let mut sub = Sub::new(handle,None,live);
             sub.hidden = hidden;

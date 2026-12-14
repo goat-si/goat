@@ -6,12 +6,24 @@ use goat2_contracts::{BotId, ClientFrame};
 use goat2_control::state::{Command, HUB_ENTRY_VERSION, HubCommand, Response};
 
 async fn owner(dir: &std::path::Path) -> (Host, BotId, Arc<ControlPlaneHandle>) {
+    owner_with_archive(dir, false).await
+}
+
+async fn owner_with_archive(
+    dir: &std::path::Path,
+    archived: bool,
+) -> (Host, BotId, Arc<ControlPlaneHandle>) {
     let host = open_test_host(dir).await;
     host.set_machine(goat2_contracts::MachineRef {
         node_id: "here".into(),
         name: "Roster test".into(),
     });
     let extra = create_member_bot(&host, "local", "Local only").await;
+    if archived {
+        super::super::archive_bot(&host, &extra.bot_id)
+            .await
+            .unwrap();
+    }
     let here = host.this_machine().unwrap().node_id;
     let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(dir.into(), here.clone()))
         .await
@@ -262,6 +274,139 @@ async fn concurrent_publication_cannot_overwrite_a_newer_roster() {
     assert_eq!(after.roster, before.roster);
     assert_eq!(host.bots().len(), 1);
     assert!(host.bot(&extra).is_some());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn busy_writer_refuses_roster_edit_before_local_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let member = create_member_bot(&host, "busy", "Busy").await;
+    let node = cp.node().unwrap();
+    let before = node.read(|s| s.hub.clone().unwrap()).await;
+    let writer = host.bot_runtime().begin_bot_write(&host).await.unwrap();
+    let refusal = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        super::super::archive_bot(&host, &member.bot_id),
+    )
+    .await
+    .expect("never wait on a turn")
+    .unwrap_err();
+    assert_eq!(refusal.reason, "brain_fenced");
+    assert_eq!(host.bot(&member.bot_id).unwrap(), member);
+    assert!(
+        !crate::bot::registry::bot_dir(dir.path(), &member.bot_id)
+            .join("roster-archive.json")
+            .exists()
+    );
+    assert_eq!(node.read(|s| s.hub.clone().unwrap()).await, before);
+    writer.finish(&host).await.unwrap();
+    super::super::archive_bot(&host, &member.bot_id)
+        .await
+        .unwrap();
+    assert!(
+        host.bots()
+            .iter()
+            .any(|b| b.bot_id == member.bot_id && b.archived_at.is_some())
+    );
+    assert!(host.roster_bot(&member.bot_id).is_none());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_settings_can_restore_pre_hub_archive_but_remote_list_and_dispatch_cannot_see_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, id, cp) = owner_with_archive(dir.path(), true).await;
+    let archived = host.bot(&id).unwrap();
+    assert!(archived.archived_at.is_some());
+    assert!(host.bots().contains(&archived));
+    assert!(host.roster_bot(&id).is_none());
+    assert!(!host.bot_event_visible(&id));
+    let listed = run_cmd(
+        &host,
+        ClientFrame::ListBots {
+            machine: None,
+            req_id: "list".into(),
+            client_request_id: "list".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .bots
+    .unwrap();
+    assert_eq!(*listed, host.roster_bots());
+    let restore = ClientFrame::RestoreBot {
+        machine: None,
+        req_id: "restore".into(),
+        client_request_id: "restore".into(),
+        bot_id: id.clone(),
+    };
+    assert!(run_cmd(&host, restore.clone()).await.is_err());
+    host.command_from_connection(
+        1,
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        restore,
+    )
+    .await
+    .unwrap();
+    assert!(host.roster_bot(&id).unwrap().archived_at.is_none());
+    let hub = cp.node().unwrap().read(|s| s.hub.clone().unwrap()).await;
+    assert_eq!(hub.roster_revision, 2);
+    assert_eq!(hub.roster[&format!("here/{id}")], id.to_string());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn missing_or_corrupt_hub_receipt_never_becomes_a_legacy_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let bot = create_member_bot(&host, "receipt", "Receipt").await;
+    let id = &bot.bot_id;
+    super::super::archive_bot(&host, id).await.unwrap();
+    let path = crate::bot::registry::bot_dir(dir.path(), id).join("roster-archive.json");
+    std::fs::remove_file(&path).unwrap();
+    for invalid in [false, true] {
+        if invalid {
+            std::fs::write(&path, b"{").unwrap();
+        }
+        assert!(!host.bots().iter().any(|b| b.bot_id == *id));
+        assert!(super::super::restore_bot(&host, id).await.is_err());
+        assert!(super::super::delete_bot(&host, id).await.is_err());
+        assert!(host.bot(id).unwrap().archived_at.is_some());
+    }
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn editor_excludes_new_writers_and_releases_gate_on_cancellation() {
+    use super::super::roster::{self, Edit};
+    use crate::api::{CommandError, CommandValue};
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let edit = roster::edit(&host, Edit::Create, async {
+        assert!(
+            host.roster_writer().is_err(),
+            "a nested begin cannot take a second guard"
+        );
+        started.send(()).unwrap();
+        std::future::pending::<Result<CommandValue, CommandError>>().await
+    });
+    let mut pending = Box::pin(edit);
+    tokio::select! {
+        result = &mut pending => panic!("unexpected edit result {result:?}"),
+        result = ready => result.unwrap(),
+    }
+    assert!(host.roster_writer().is_err());
+    assert!(host.bot_admission().try_edit().is_none());
+    drop(pending);
+    assert!(host.roster_writer().unwrap().is_some());
+    let member = create_member_bot(&host, "released", "Released").await;
+    assert!(host.roster_bot(&member.bot_id).is_some());
     host.shutdown().await;
     cp.shutdown().await;
 }

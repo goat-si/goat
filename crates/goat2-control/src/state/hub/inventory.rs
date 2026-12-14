@@ -199,6 +199,17 @@ impl HubInventory {
         namespace(&self.source, &self.machine) + id
     }
 
+    /// A local-only schedule may carry the same label as a placement. Scope
+    /// references by their typed record, never by scanning arbitrary user text.
+    pub fn schedule_reference(&self, id: &str) -> Option<String> {
+        (self.schedules.contains_key(id) || self.fired_through.contains_key(id))
+            .then(|| self.mapped_id(id))
+    }
+
+    pub fn placement_reference(&self, id: &str) -> Option<String> {
+        self.placements.contains_key(id).then(|| self.mapped_id(id))
+    }
+
     // Preserve recorded launch bytes for reconciliation. Rewrite only declared references
     // in desired definitions. Reject embedded control authority even inside a nested object.
     fn definition(&self, raw: &str, destination: Option<&HubState>) -> Checked<String> {

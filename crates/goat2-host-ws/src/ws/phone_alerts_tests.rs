@@ -213,6 +213,44 @@ async fn next_frame(socket: &mut Socket) -> serde_json::Value {
     }
 }
 
+#[tokio::test]
+async fn paired_socket_denies_uncommitted_rosters_and_keeps_remote_thread_reads_remote() {
+    use futures_util::SinkExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (mut socket, _, server, _tmp, _, _) = phone_socket_as(
+        WsOptions::default(),
+        Client::Paired(vec!["orchestration:read".into()]),
+    )
+    .await;
+    // QuietHost has neither an applied owner nor a dialer. A settings pivot would
+    // reach the generic RPC, and falling back to the empty local store would miss
+    // the remote_unreachable error from the peer forwarder.
+    let machine = json!({"nodeId":"other","name":"Hub"});
+    for request in [
+        json!({"type":"list_bots","reqId":"list","clientRequestId":"c","machine":machine}),
+        json!({"type":"subscribe_thread","subId":"sub","threadId":"chat","machine":machine}),
+        json!({"type":"read_page","reqId":"page","threadId":"chat","machine":machine,"before":5,"limit":2}),
+    ] {
+        socket
+            .send(Message::text(request.to_string()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(10), next_frame(&mut socket))
+            .await
+            .unwrap();
+        assert_eq!(reply["reqId"], request["reqId"]);
+        assert_eq!(reply["subId"], request["subId"]);
+        if request["type"] == "list_bots" {
+            assert_eq!(reply["error"]["reason"], "not_authorized");
+            assert!(reply.get("value").is_none());
+        } else {
+            assert_eq!(reply["code"], "remote_unreachable");
+        }
+    }
+    server.abort();
+}
+
 fn alert(event_id: &str) -> PhoneAlert {
     PhoneAlert {
         event_id: event_id.into(),

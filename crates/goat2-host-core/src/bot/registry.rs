@@ -934,24 +934,53 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
     } else if !has_main && let Some(why) = super::pool::blocks_local_main(host) {
         tracing::warn!(why, "no main bot is created on this machine");
     } else if !has_main {
-        let initial = initial_main_bot_selection(host);
-        create_bot_chosen_by(
-            host,
-            "GOAT".to_owned(),
-            "Your main bot".to_owned(),
-            BotFace {
-                shape: "goat".to_owned(),
-                color: "#0169CC".to_owned(),
-                goat: false,
-                image_url: None,
-                image_crop: None,
-            },
-            initial.clone(),
-            BotRole::Main,
-            ModelChooser::Host { selection: initial },
-        )?;
+        create_initial_main(host)?;
     }
     Ok(())
+}
+
+/// Retry a skipped first start only after the control record proves this
+/// machine is still an unclaimed founder. Keep damaged or archived data intact.
+pub fn retry_initial_main(host: &Host) -> Result<(), String> {
+    if let Some(reason) = super::pool::blocks_local_main(host) {
+        return Err(reason.into());
+    }
+    match std::fs::read_dir(bots_dir(host)) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.extension().is_some_and(|ext| ext == "json") {
+                    let record = read_bot_record(&path)?;
+                    if record.profile.role == BotRole::Main {
+                        return Err("main profile already exists".into());
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
+    }
+    create_initial_main(host).map_err(|e| e.to_string())
+}
+
+fn create_initial_main(host: &Host) -> Result<(), StoreError> {
+    let initial = initial_main_bot_selection(host);
+    create_bot_chosen_by(
+        host,
+        "GOAT".to_owned(),
+        "Your main bot".to_owned(),
+        BotFace {
+            shape: "goat".to_owned(),
+            color: "#0169CC".to_owned(),
+            goat: false,
+            image_url: None,
+            image_crop: None,
+        },
+        initial.clone(),
+        BotRole::Main,
+        ModelChooser::Host { selection: initial },
+    )
+    .map(drop)
 }
 
 #[cfg(test)]
