@@ -32,7 +32,6 @@ import { isAndroidSelfUpdateBuildEnabled } from "../../lib/androidSelfUpdate";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
 import { HomeHeader } from "./HomeHeader";
-import { MobileThreadGroupsSection } from "./MobileThreadGroupsSection";
 import { useHomeListOptions } from "./home-list-options";
 import { useAtomValueWhileVisible, useHomeRouteVisibility } from "./home-route-visibility";
 import { buildHomeProjectScopes, homeProjectFilterOptions } from "./homeThreadList";
@@ -56,6 +55,20 @@ import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail"
 const AndroidApkUpdateBanner = lazy(async () => ({
   default: (await import("../updates")).AndroidApkUpdateBanner,
 }));
+
+// A card can change without changing the filter labels or their activity order.
+// Keep the same input to the list header in that case.
+function createProjectOptionsSelector() {
+  let previous: ReturnType<typeof labelProjectFilterOptions> = [];
+  return (next: typeof previous) => {
+    if (previous.length !== next.length || next.some((option, i) => {
+      const old = previous[i]!;
+      return option.key !== old.key || option.label !== old.label ||
+        option.scratch !== old.scratch || option.machines !== old.machines;
+    })) previous = next;
+    return previous;
+  };
+}
 
 export function HomeRouteScreen() {
   const { width: windowWidth } = useWindowDimensions();
@@ -194,6 +207,7 @@ export function HomeRouteScreen() {
       setSelectedProjectKey(resolvedProjectKey);
     }
   }, [projectScopeKey, resolvedProjectKey, setSelectedProjectKey]);
+  const [selectOptions] = useState(createProjectOptionsSelector);
   const projectFilterOptions = useMemo(() => {
     const scopes = buildHomeProjectScopes({
       projects,
@@ -202,15 +216,15 @@ export function HomeRouteScreen() {
       projectGroupingMode: listOptions.projectGroupingMode,
     });
     // GOAT 2: "No project" and the machines of a row that spans several or shares its name.
-    return labelProjectFilterOptions({
+    return selectOptions(labelProjectFilterOptions({
       options: homeProjectFilterOptions(scopes, threads),
       scopes,
       environmentLabels: new Map(
         environments.map((environment) => [String(environment.environmentId), environment.label]),
       ),
       remoteMachineNames: remoteMachineNames(threads),
-    });
-  }, [environments, listOptions.projectGroupingMode, projects, selectedEnvironmentId, threads]);
+    }));
+  }, [environments, listOptions.projectGroupingMode, projects, selectedEnvironmentId, threads, selectOptions]);
   const selectedProjectKey = projectFilterOptions.some(
     (project) => project.key === resolvedProjectKey,
   )
@@ -433,24 +447,6 @@ export function HomeRouteScreen() {
           visible={visible}
         />
         <ThreadUndoNotice visible={visible} />
-        <MobileThreadGroupsSection
-          groups={[]}
-          cards={threads.map((t) => ({
-            id: String(t.id),
-            title: t.title,
-            status: t.runtime?.status === "running" ? "running" : "idle",
-            machineId: String(t.environmentId),
-          }))}
-          onOpenThread={(threadId) => {
-            const match = threads.find((t) => String(t.id) === threadId);
-            if (match) {
-              selectThreadRoute({
-                environmentId: String(match.environmentId),
-                threadId: String(match.id),
-              });
-            }
-          }}
-        />
       </>
     </AndroidHomeFabLayout>
   );

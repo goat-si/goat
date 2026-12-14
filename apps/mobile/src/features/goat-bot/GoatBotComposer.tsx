@@ -18,6 +18,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import { ComposerSurface } from "../threads/ComposerSurface";
 import { COMPOSER_ATTACHMENT_ENTERING } from "../threads/composerVisualConstants";
+import { useStableComposerEvent } from "../threads/useStableComposerEvent";
 import { useCompactComposerEditor } from "../threads/useCompactComposerEditor";
 import {
   ComposerDictationCancelAction,
@@ -195,14 +196,14 @@ export function GoatBotComposer(props: {
     latestText.current = next === props.text ? null : next;
     onChangeText(next);
   };
-  const changeSelection = (next: { readonly start: number; readonly end: number }) => {
+  const changeSelection = useStableComposerEvent((next: { readonly start: number; readonly end: number }) => {
     // Measured in the text just emitted while it has not rendered yet; otherwise in the box's text,
     // which may have been replaced from outside since this box last emitted.
     const basis = latestText.current ?? props.text;
     setCaret({ text: basis, start: next.start, end: next.end });
     syncDismissedTrigger(basis, next.end);
     dictation.onSelectionChange(next);
-  };
+  });
   const pickSuggestion = (item: GoatBotSuggestion) => {
     if (trigger === null) return;
     const pickedBotId = item.kind === "bot" && props.onPickBot !== undefined ? item.botId : undefined;

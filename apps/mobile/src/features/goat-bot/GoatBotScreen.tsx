@@ -64,6 +64,7 @@ import {
 } from "../../components/markdown/markdownMediaContext";
 import type { GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
 import { part12Flags } from "../../perf/part12Flags";
+import { goatThreadFeedHistoryAvailable } from "../../native/goatThreadFeedView";
 import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 
 const LazyGoatBotMediaPreviewModal = lazy(() =>
@@ -459,7 +460,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // row, which the native feed cannot, and must find the list mounted when the row first loads.
   const [alertOpened, setAlertOpened] = useState(false);
   if (feedBotNative && props.attentionRequest !== undefined && !alertOpened) setAlertOpened(true);
-  // Scrolling to a row, Find and paging earlier history need the RN list: with the native feed showing, go back to
+  // Scrolling to a row and Find need the RN list: with the native feed showing, go back to
   // the list (for good) and act once it has mounted; otherwise act now.
   const withRnList = (action: () => void) => {
     if (!nativeFeedShown) return action();
@@ -501,11 +502,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // While earlier history remains, the top edge keeps loading it; a pull refreshes only once the
   // conversation's start is loaded.
   const effectivePullRefresh = conversationStartLoaded(historyControls) ? pullRefresh : null;
-  // Native thread feed lacks scrolling header/top-edge pagination: release to RN once earlier history exists.
-  const hasEarlierHistory =
-    historyControls !== undefined &&
+  // Older binaries cannot anchor a prepend or signal a top-edge gesture.
+  const [canPage] = useState(() => feedBotNative && goatThreadFeedHistoryAvailable());
+  const needsRnHistory =
+    !canPage && historyControls !== undefined &&
     (historyControls.hasMoreHistory || historyControls.loading || historyControls.error !== null);
-  if (feedBotNative && hasEarlierHistory && nativeFeedReleasedFor !== sweepStatusKey) {
+  if (feedBotNative && needsRnHistory && nativeFeedReleasedFor !== sweepStatusKey) {
     setNativeFeedReleasedFor(sweepStatusKey);
   }
   // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
@@ -806,14 +808,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // PRD Part 12 mobile.feedBot (read once per launch): rn keeps this list exactly as it is. native hands it to the
   // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
   // the RN list draws).
-  const nativeBotFeed = (rnFeed: ReactElement) =>
+  const nativeBotFeed = (rnFeed: (landing?: { index: number; viewOffset: number }) => ReactElement) =>
     !feedBotNative ||
     !goatBotNativeFeedViewAvailable() ||
     alertOpened ||
     props.attentionRequest !== undefined ||
     nativeFeedReleasedFor === sweepStatusKey ||
-    hasEarlierHistory ? (
-      rnFeed
+    needsRnHistory ? (
+      rnFeed()
     ) : (
       <Suspense fallback={null}>
         <LazyGoatBotNativeFeed
@@ -834,14 +836,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           released={nativeFeedReleasedFor === sweepStatusKey}
           onShownChange={setNativeFeedShown}
           onPinnedChange={onNewBelowScroll}
-          header={
-            historyControls ? (
-              <ThreadFeedLoadEarlierControl
-                {...historyControls}
-                onLoadEarlier={() => withRnList(earlierHistory.loadEarlier)}
-              />
-            ) : null
-          }
+          canPage={canPage}
+          history={historyControls && { ...historyControls, onLoadEarlier: earlierHistory.loadEarlier }}
+          pullRefresh={effectivePullRefresh}
           footer={listFooterComponent}
         />
       </Suspense>
@@ -1053,7 +1050,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
         >
           <ThreadMediaVisibleContext value={props.visible && props.foreground !== false}>
             <MarkdownImageAvailableWidthContext value={markdownImageAvailableWidth}>
-              {nativeBotFeed(
+              {nativeBotFeed((landing) => (
                 <LegendList
               renderScrollComponent={NativeScrollView}
               alwaysBounceVertical
@@ -1078,7 +1075,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               // the "New" line must learn when to take VoiceOver focus, and an event line where its
               // routine or task now opens.
               extraData={listExtraData}
-              initialScrollAtEnd
+              initialScrollAtEnd={!landing}
+              initialScrollIndex={landing}
               maintainScrollAtEnd={!earlierHistory.readingAboveEnd}
               maintainScrollAtEndThreshold={GOAT_BOT_AT_END_FRACTION}
               alignItemsAtEnd
@@ -1106,8 +1104,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               ListEmptyComponent={listEmptyComponent}
               ListHeaderComponent={listHeader}
                   ListFooterComponent={listFooterComponent}
-                />,
-              )}
+                />
+              ))}
             </MarkdownImageAvailableWidthContext>
           </ThreadMediaVisibleContext>
           {unread.pill !== null ? (

@@ -37,7 +37,9 @@ export function goatBotChatRows(
         out.push(pendingDay);
         pendingDay = null;
       }
-      out.push({ ...row, firstInGroup: first, groupPosition });
+      out.push(row.firstInGroup === first && row.groupPosition === groupPosition
+        ? row
+        : { ...row, firstInGroup: first, groupPosition });
     });
     group = [];
   };

@@ -28,9 +28,6 @@ const historyState = vi.hoisted(() => ({
         readonly onLoadThrough: (entryId: string) => Promise<boolean>;
       },
 }));
-vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => ({ historyRevision: historyState.revision }),
-}));
 vi.mock("./useGoatBotHistoryControls", () => ({
   useGoatBotHistoryControls: () => historyState.controls,
 }));
@@ -55,7 +52,7 @@ const reply = (id: string, extra: Partial<Extract<GoatBotRow, { kind: "bot" }>> 
   options: [],
   ...extra,
 });
-const linkedView = () => vi.stubGlobal("expo", { getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null) });
+const linkedView = () => vi.stubGlobal("expo", { modules: { GoatThreadFeed: { get historyRevision() { return historyState.revision; } } }, getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null) });
 const settle = () =>
   act(async () => {
     await import("./GoatBotNativeFeed");

@@ -104,6 +104,21 @@ export interface NativeFeedBlockerContext {
   readonly workflowOpeningMessageId?: string | null;
 }
 
+// The presentation layer retains immutable messages through tool updates.
+// Only cache the checks that depend on the message itself, never the workflow.
+const userReasons = new WeakMap<ThreadFeedMessageOf, string | null>();
+
+function userPresentationBlocker(message: ThreadFeedMessageOf): string | null {
+  const cached = userReasons.get(message);
+  if (cached !== undefined) return cached;
+  const presentation = resolveUserMessagePresentation(message);
+  const reason = presentation.attribution !== null || presentation.standingInstructions !== null
+    ? "attributed-message"
+    : presentation.text.includes("<review_comment") ? "review-comment" : null;
+  userReasons.set(message, reason);
+  return reason;
+}
+
 /** Lanes per kind (the module's `TEXT_LANES_BY_KIND`, repeated so this file never loads the native view). */
 const LANES: Readonly<Record<FeedRow["kind"], ReadonlyArray<TextLaneName>>> = {
   user: ["text"],
@@ -189,11 +204,8 @@ export function nativeThreadFeedBlocker(
         if (isCompactionCommandFeedEntry(entry)) return "compaction-command";
         if (message.createdBy === "system") return "system-message";
         if ((message.context?.records?.length ?? 0) > 0) return "message-context";
-        const presentation = resolveUserMessagePresentation(message);
-        if (presentation.attribution !== null || presentation.standingInstructions !== null) {
-          return "attributed-message";
-        }
-        if (presentation.text.includes("<review_comment")) return "review-comment";
+        const reason = userPresentationBlocker(message);
+        if (reason !== null) return reason;
         if (resolveUserMessageIntentBadge(message.inputIntent, message.projectedItem?.item.status === "pending") !== null) {
           return "intent-badge";
         }
@@ -225,6 +237,32 @@ function activityOutput(activity: ThreadFeedActivity, expanded: boolean): string
   return activity.detail ?? "";
 }
 
+type MessageEntry = Extract<ThreadFeedRow, { type: "message" }>;
+const nativeMessages = new WeakMap<MessageEntry, UserRow | AssistantRow>();
+
+function nativeMessage(entry: MessageEntry, footers?: NativeFooterContext): UserRow | AssistantRow {
+  const previous = nativeMessages.get(entry);
+  const { message } = entry;
+  const text = previous?.text ?? lane(message.role === "user" ? message.text : renderAssistantCitationsAsText(message.text));
+  // Fork eligibility, pending edits, terminal status, locale and clock can all
+  // change independently of the entry. Compare the actual visible footer.
+  const footer = !footers ? {} : message.role === "user"
+    ? userFooter(entry, footers)
+    : assistantFooter(message, text.value, footers);
+  if (previous && previous.meta === footer.meta &&
+      previous.actions?.length === footer.actions?.length &&
+      (previous.actions ?? []).every((action, i) => {
+        const next = footer.actions?.[i];
+        return next && action.id === next.id && action.symbol === next.symbol && action.label === next.label;
+      })) return previous;
+  const row: UserRow | AssistantRow = message.role === "user"
+    ? { id: entry.id, kind: "user", text, ...footer,
+        ...(entry.pendingMessage !== undefined || entry.acknowledged === true ? { pending: true } : {}) }
+    : { id: entry.id, kind: "assistant", text, ...footer, ...(message.streaming ? { streaming: true } : {}) };
+  nativeMessages.set(entry, row);
+  return row;
+}
+
 /** Native rows for the presented window, in order. Rows the native feed cannot draw are skipped (see the blocker). */
 export function mapThreadFeedRows(
   rows: ReadonlyArray<ThreadFeedRow>,
@@ -233,29 +271,9 @@ export function mapThreadFeedRows(
   const out: Array<FeedRow> = [];
   for (const entry of rows) {
     switch (entry.type) {
-      case "message": {
-        const message = entry.message;
-        if (message.role === "user") {
-          const pending = entry.pendingMessage !== undefined || entry.acknowledged === true;
-          out.push({
-            id: entry.id,
-            kind: "user",
-            text: lane(message.text),
-            ...(pending ? { pending: true } : {}),
-            ...(context.footers ? userFooter(entry, context.footers) : {}),
-          });
-        } else {
-          const renderedText = renderAssistantCitationsAsText(message.text);
-          out.push({
-            id: entry.id,
-            kind: "assistant",
-            text: lane(renderedText),
-            ...(message.streaming ? { streaming: true } : {}),
-            ...(context.footers ? assistantFooter(message, renderedText, context.footers) : {}),
-          });
-        }
+      case "message":
+        out.push(nativeMessage(entry, context.footers));
         break;
-      }
       case "activity-group":
         for (const activity of entry.activities) {
           const expanded = context.expandedWorkRows[activity.id] ?? false;

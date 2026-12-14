@@ -64,7 +64,7 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
         },
         scrollToBottom: async () => {},
         evaluateInWebView: async () => false,
-      }));
+      }), []);
       return <div data-testid="native-feed" />;
     }),
   };
@@ -103,6 +103,7 @@ vi.mock("react-native", () => ({
   ScrollView: ({ children, testID }: { children?: ReactNode; testID?: string }) => <div data-testid={testID}>{children}</div>,
 }));
 
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../threads/ThreadFeedLoadEarlierControl", () => ({
   ThreadFeedLoadEarlierControl: ({ onLoadEarlier }: { onLoadEarlier: () => void }) =>
     <button onClick={onLoadEarlier}>Earlier</button>,
@@ -138,7 +139,7 @@ const container = () => document.body;
 
 function props(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNativeFeedProps> = {}): GoatBotNativeFeedProps {
   return {
-    fallback: <div data-testid="rn-feed" />,
+    fallback: () => <div data-testid="rn-feed" />,
     handleRef: sharedRef,
     contentInsetTop: 118,
     items,
@@ -154,7 +155,7 @@ function props(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNati
     released: false,
     onShownChange: shown,
     onPinnedChange: pinned,
-    header: null,
+    canPage: true,
     footer: null,
     ...extra,
   };
@@ -497,4 +498,54 @@ it("prepares before paging, guards loading and retry, and refreshes only after t
   expect(feed.props?.historyMode).toBe("refresh");
   await edge("refresh");
   expect(refresh).toHaveBeenCalledOnce();
+});
+
+it.each(["renumber", "stamp", "answer", "files"] as const)(
+  "hands a mixed or unstable prepend to RN at the original item (%s)", async (kind) => {
+    const old = bot("committed", "Current", { renderKey: "run-reply:r:0", answer: "Yes" });
+    const stamp = { kind: "day", id: "day:old", at } as const;
+    const file = user("file", "Document", { attachments: [{ id: "f", type: "file", name: "a.txt" }] });
+    const before = [stamp, old, file];
+    const history = { cursor: "page", hasMoreHistory: true, loading: false, error: null,
+      onLoadEarlier: vi.fn(), onLoadThrough: async () => true };
+    const fallback = vi.fn(() => <div data-testid="rn-feed" />);
+    const rowId = {
+      stamp: stamp.id, renumber: "run-reply:r:0", answer: "goat-bot-native/answer/run-reply:r:0",
+      files: "goat-bot-native/files/file",
+    }[kind];
+    feed.prepare.mockResolvedValueOnce({ rowId, top: 29 });
+    await show(props(before, { history, fallback }));
+    expect(rows().some((row) => row.id === rowId)).toBe(true);
+    await nativeEvent("onHistoryEdge", { atStart: true, rowId, top: 29, action: "earlier" });
+    expect(history.onLoadEarlier).toHaveBeenCalledOnce();
+    const next = kind === "renumber"
+      ? [bot("older", "Older", { renderKey: "run-reply:r:0" }), stamp,
+          bot("committed", "Current", { renderKey: "run-reply:r:1" }), file]
+      : kind === "stamp" ? [bot("older", "Older"), old, file]
+      : [bot("rich", "| a | b |\n| --- | --- |\n| 1 | 2 |"), ...before];
+    await show(props(next, { fallback }));
+    expect(fallback).toHaveBeenLastCalledWith({ index: next.findIndex((row) =>
+      row.id === (kind === "files" ? "file" : "committed")), viewOffset: 29 });
+    expect(feed.batches).toHaveLength(1);
+  },
+);
+
+it("ignores duplicate edges and stale native prepares across a cursor change", async () => {
+  const pending = Promise.withResolvers<{ rowId: string; top: number }>();
+  feed.prepare.mockReturnValueOnce(pending.promise);
+  const history = { cursor: "old", hasMoreHistory: true, loading: false, error: null,
+    onLoadEarlier: vi.fn(), onLoadThrough: async () => true };
+  const items = [bot("b1", "Current")];
+  await show(props(items, { history }));
+  const edge = { atStart: true, rowId: "b1", top: 39, action: "earlier" };
+  await nativeEvent("onHistoryEdge", edge);
+  await nativeEvent("onHistoryEdge", edge);
+  expect(feed.prepare).toHaveBeenCalledOnce();
+  await show(props(items, { history: { ...history, cursor: "new" } }));
+  await act(async () => pending.resolve(edge));
+  expect(history.onLoadEarlier).not.toHaveBeenCalled();
+  feed.prepare.mockRejectedValueOnce(new Error("view unavailable"));
+  await nativeEvent("onHistoryEdge", edge);
+  expect(byTestId("rn-feed")).not.toBeNull();
+  expect(history.onLoadEarlier).not.toHaveBeenCalled();
 });

@@ -1,5 +1,6 @@
 import { encodeRemoteMachineThreadId } from "@goat2/client";
-import { ThreadId } from "@goat2/contracts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { ThreadId, ProjectId } from "@goat2/contracts";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { act, Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -7,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 const { state, Children, Button } = vi.hoisted(() => ({
   state: {
+    projects: [] as EnvironmentProject[],
     threads: [] as ReturnType<typeof makeThreadShellFixture>[],
     groups: vi.fn(),
     options: vi.fn(),
@@ -121,7 +123,7 @@ vi.mock("../../native/native-layout-metrics", () => ({
   useDeviceType: () => "phone",
   useNativeColumnLayoutMetrics: () => null,
 }));
-vi.mock("../../state/entities", () => ({ useProjects: () => [] }));
+vi.mock("../../state/entities", () => ({ useProjects: () => state.projects }));
 vi.mock("../../state/threads", () => ({ steadyNavigationThreadShellsAtom: null }));
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => ({ environments: [], state: {} }),
@@ -327,6 +329,12 @@ it("skips empty group projections during populated local and remote Home updates
   state.threads = Array.from({ length: 120 }, (_, i) => makeThreadShellFixture({
     id: ThreadId.make(i % 2 ? encodeRemoteMachineThreadId("peer", "t-" + i) : "t-" + i),
   }));
+  state.projects = ["Alpha", "Beta"].map((title, i) => ({
+    environmentId: state.threads[0]!.environmentId, id: ProjectId.make(i ? "project-2" : "project-test"),
+    title, workspaceRoot: "/projects/" + title, repositoryIdentity: null,
+    defaultModelSelection: null, scripts: [], createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  }));
   try {
     await home();
     commits.mockClear();
@@ -342,7 +350,12 @@ it("skips empty group projections during populated local and remote Home updates
     expect(commits).toHaveBeenCalledTimes(30);
     expect.soft(new Set(state.options.mock.calls.map(([options]) => options)).size).toBe(1);
     expect(state.groups).not.toHaveBeenCalled();
+    expect(state.options.mock.lastCall?.[0]).toHaveLength(2);
+    state.projects = state.projects.map((project) => ({ ...project, title: project.title + " renamed" }));
+    await home();
+    expect(state.options.mock.lastCall?.[0]).toContainEqual(expect.objectContaining({ label: "Alpha renamed" }));
   } finally {
+    state.projects = [];
     state.threads = [];
   }
 });

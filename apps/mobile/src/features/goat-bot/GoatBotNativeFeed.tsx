@@ -1,18 +1,21 @@
 import type { EnvironmentId, GoatBotEventSubject } from "@goat2/contracts";
 import type { ChannelResolveBotProposalInput } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
-import { useCallback, useEffect, useState, type ReactNode, type RefObject } from "react";
-import { Alert, Platform, ScrollView, View, type NativeSyntheticEvent } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Alert, Platform, ScrollView, View, type LayoutChangeEvent, type NativeSyntheticEvent } from "react-native";
 
 import type { FeedEvents, FeedRow } from "../../../modules/goat-thread-feed/src/contract.ts";
 import { GoatThreadFeedView, type GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useSafeGT } from "../../i18n/safeGT";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
+import type { PullRefreshBinding } from "../../state/use-environment-pull-refresh";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { ThreadFeedLoadEarlierControl, type ThreadFeedHistoryControls } from "../threads/ThreadFeedLoadEarlierControl";
 import { goatBotRenderKey } from "./goatBotChatRows";
 import { goatBotTime } from "./GoatBotMessageParts";
 import { openGoatBotFileLink } from "./goatBotFileLinks";
@@ -21,7 +24,9 @@ import {
   dispatchGoatBotNativeEvent,
   GoatBotFeedBatcher,
   goatBotNativeDocked,
-  goatBotNativeFeedFallback,
+  goatBotNativeAnswerId,
+  goatBotNativeFilesId,
+  createBotEligibilityCheck,
   goatBotNativeFeedTheme,
   mapGoatBotNativeRows,
   type GoatBotNativeAction,
@@ -47,7 +52,7 @@ const DOCK_MAX_HEIGHT = "45%";
 
 export interface GoatBotNativeFeedProps {
   /** The RN feed (GoatBotScreen's LegendList), drawn whenever this chat cannot use the native one. */
-  readonly fallback: ReactNode;
+  readonly fallback: (landing?: { index: number; viewOffset: number }) => ReactNode;
   readonly contentInsetTop: number;
   readonly handleRef: RefObject<GoatThreadFeedHandle | null>;
   readonly items: ReadonlyArray<GoatBotChatItem>;
@@ -62,16 +67,39 @@ export interface GoatBotNativeFeedProps {
   readonly onSelectThread: (thread: ThreadSelection) => void;
   readonly onOpenEvent: (subject: GoatBotEventSubject) => (() => void) | undefined;
   readonly resolveProposal?: ((input: ChannelResolveBotProposalInput) => Promise<string | null>) | undefined;
-  /** The screen needs the RN list (Find, an alert's row, the unread jump, earlier history): go back to it for good. */
+  /** The screen needs the RN list (Find, an alert's row, the unread jump): go back to it for good. */
   readonly released: boolean;
   /** The native feed is (true) or is no longer (false) what this chat shows. */
   readonly onShownChange: (shown: boolean) => void;
   /** The feed keeps to its newest row (the user is at the end), as GoatBotScreen's at-end scroll reading. */
   readonly onPinnedChange: (pinned: boolean) => void;
-  /** Drawn above the list: the Load earlier control. */
-  readonly header: ReactNode;
+  readonly canPage: boolean;
+  readonly history?: ThreadFeedHistoryControls | undefined;
+  readonly pullRefresh?: PullRefreshBinding | null | undefined;
   /** Drawn under the list: the progress line. */
   readonly footer: ReactNode;
+}
+
+// A native answer or file strip belongs to one RN item. Run reply keys
+// can be renumbered by a prepend, so resolve against the pre-load window.
+function historyLanding(
+  before: ReadonlyArray<GoatBotChatItem>,
+  after: ReadonlyArray<GoatBotChatItem>,
+  rowId: string,
+  top: number,
+) {
+  const prior = before.findIndex((item) => {
+    const key = goatBotRenderKey(item);
+    return key === rowId || goatBotNativeAnswerId(key) === rowId || goatBotNativeFilesId(key) === rowId;
+  });
+  const old = before[prior];
+  let index = after.findIndex((item) => item.id === old?.id);
+  if (index < 0 && old?.kind === "day") {
+    // The previous leading stamp can disappear when the day continues.
+    index = after.findIndex((item) => item.id === before[prior + 1]?.id);
+  }
+  if (index < 0) index = after.findIndex((item) => goatBotRenderKey(item) === (old ? goatBotRenderKey(old) : rowId));
+  return index < 0 ? undefined : { index, viewOffset: top };
 }
 
 /** Reads one streaming reply's live text (its RN row reads it the same way) and hands it to the feed. */
@@ -106,7 +134,10 @@ class GoatBotFeedSender {
   #retry: ReturnType<typeof setTimeout> | null = null;
   #disposed = false;
 
-  constructor(readonly onGiveUp: () => void) {}
+  constructor(
+    readonly onGiveUp: () => void,
+    readonly onFirstRow: (id: string | undefined) => void,
+  ) {}
 
   /** Called from an effect: `view` reads the mounted native view's handle. */
   send(rows: ReadonlyArray<FeedRow>, view: () => GoatThreadFeedHandle | null): void {
@@ -157,7 +188,8 @@ class GoatBotFeedSender {
     this.#busy = true;
     try {
       for (;;) {
-        const batch = this.#batcher.next(this.#wanted);
+        const wanted = this.#wanted;
+        const batch = this.#batcher.next(wanted);
         if (batch === null) return;
         const view = this.#view();
         if (view === null) {
@@ -185,6 +217,7 @@ class GoatBotFeedSender {
         this.#undelivered = 0;
         if (result.accepted) {
           this.#batcher.accepted();
+          this.onFirstRow(wanted[0]?.id);
           continue;
         }
         this.#batcher.refused(result.revision);
@@ -215,8 +248,22 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const [settledProposals, setSettledProposals] = useState<ReadonlySet<string>>(() => new Set());
   // Decisions on their way, checked and set in the tap itself, so a second tap before the next render is ignored.
   const [deciding] = useState(() => new Set<string>());
+  const [checkEligibility] = useState(createBotEligibilityCheck);
   const [cache] = useState<GoatBotNativeRowCache>(() => new WeakMap());
-  const [sender] = useState(() => new GoatBotFeedSender(() => setMode("rn")));
+  const [heldFirst, setHeldFirst] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [sender] = useState(() => new GoatBotFeedSender(() => setFailed(true), setHeldFirst));
+  const [atStart, setAtStart] = useState(false);
+  const [height, setHeight] = useState(0);
+  const [landing, setLanding] = useState<{ index: number; viewOffset: number }>();
+  const anchor = useRef<{ rowId: string; top: number } | null>(null);
+  const [page, setPage] = useState<ReadonlyArray<GoatBotChatItem> | null>(null);
+  const preparing = useRef(false);
+  const latestHistory = useRef(props.history);
+  // oxlint-disable-next-line goat/react-effect-budget -- Ignore obsolete prepares after a cursor or loading transition.
+  useLayoutEffect(() => {
+    latestHistory.current = props.history;
+  }, [props.history]);
   const {
     fallback,
     handleRef,
@@ -233,7 +280,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     released,
     onShownChange,
     onPinnedChange,
-    header,
+    history, canPage, pullRefresh,
     footer,
   } = props;
 
@@ -243,7 +290,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const theme = goatBotNativeFeedTheme(themeVariables, appearance.baseFontSize);
   const mapped = mapGoatBotNativeRows(
     {
-      items,
+      items: mode === "rn" ? [] : items,
       liveText,
       streaming,
       captions,
@@ -262,17 +309,41 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     },
     cache,
   );
-  const drawable = !released && theme.ok && mapped.valid && goatBotNativeFeedFallback(items, liveText) === null;
+  const paging = history && (history.hasMoreHistory || history.loading || history.error !== null);
+  // A same-day prepend can remove the leading stamp. Both native views
+  // restore only if the old first row survives. Hand that page to RN.
+  const first = mapped.rows[0]?.id;
+  const changingStart = heldFirst !== undefined && first !== undefined && first !== heldFirst;
+  const lostStart = page && changingStart && !mapped.rows.some((row) => row.id === heldFirst);
+  // An earlier message from the same run can take a held reply's
+  // run-relative key. Native would restore that key on the wrong item.
+  const shiftedReply = useMemo(() => {
+    if (!page || items === page) return false;
+    const keys = new Map(items.map((item) => [item.id, goatBotRenderKey(item)]));
+    return page.some((item) => item.kind === "bot" && keys.has(item.id) && keys.get(item.id) !== goatBotRenderKey(item));
+  }, [items, page]);
+  const drawable = mode !== "rn" && !failed && !released && theme.ok && mapped.valid && (!paging || (canPage && first !== undefined)) &&
+    !lostStart && !shiftedReply && checkEligibility(items, liveText) === null;
+  const reserve = paging || (height > 0 && changingStart);
+  const refresh = reserve ? null : pullRefresh;
   // Chosen when the first rows arrive (an empty chat shows the RN empty state); after that only native -> RN. A chat
   // that opens with a "New" line stays on RN: its unread pill and seen marking need the RN list's viewability.
-  const opensUnread = items.some((item) => item.kind === "unread");
+  const opensUnread = mode === "pending" && items.some((item) => item.kind === "unread");
   if (mode === "pending" && (released || items.length > 0)) {
     setMode(drawable && !opensUnread && goatBotNativeFeedViewAvailable() ? "native" : "rn");
   }
-  else if (mode === "native" && !drawable) setMode("rn");
+  // Capture the last visible position only on handoff. Position events
+  // during scrolling must not render the whole chat.
+  // oxlint-disable-next-line goat/react-effect-budget -- Native scroll events supply the landing for the replacement RN list.
+  useLayoutEffect(() => {
+    if (mode !== "native" || drawable) return;
+    const held = anchor.current;
+    if (held) setLanding(historyLanding(page ?? items, items, held.rowId, held.top));
+    setMode("rn");
+  }, [drawable, items, mode, page]);
 
   // A chat that empties (a reset) shows the RN empty state; its rows come back to the native list.
-  const showing = mode === "native" && theme.ok && items.length > 0;
+  const showing = mode === "native" && drawable && theme.ok && items.length > 0;
   useEffect(() => {
     onShownChange(showing);
   }, [onShownChange, showing]);
@@ -285,7 +356,12 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   // not shown (an emptied chat shows the RN empty state); a view that comes back starts from a whole window.
   useEffect(() => {
     if (showing) sender.send(mapped.rows, () => handleRef.current);
-    else sender.viewGone();
+    else {
+      sender.viewGone();
+      setHeldFirst(undefined);
+      setPage(null);
+      anchor.current = null;
+    }
   }, [handleRef, mapped.rows, sender, showing]);
 
   const onText = useCallback((itemId: string, text: string | null) => {
@@ -365,23 +441,58 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
             onText={onText}
           />
         ));
+  if (mode === "native" && !drawable) return null;
   if (!showing) {
     return (
       <>
-        {fallback}
+        {fallback(landing)}
         {live}
       </>
     );
   }
+  const requestEarlier = (manual: boolean) => {
+    const view = handleRef.current;
+    if (!view || preparing.current || !history?.hasMoreHistory || history.loading ||
+        (!manual && (history.error !== null || history.cursor == null))) return;
+    preparing.current = true;
+    void view.prepareForHistory().then((held) => {
+      preparing.current = false;
+      if (view !== handleRef.current) return;
+      if (!held) {
+        setFailed(true);
+        return;
+      }
+      const latest = latestHistory.current;
+      if (!latest?.hasMoreHistory || latest.loading || latest.cursor !== history.cursor ||
+          (!manual && latest.error !== null)) return;
+      anchor.current = held;
+      setPage(items);
+      latest.onLoadEarlier();
+    }, () => {
+      preparing.current = false;
+      if (view === handleRef.current) setFailed(true);
+    });
+  };
+  const top = Platform.OS === "ios" ? props.contentInsetTop : 0;
   const docked = items.filter(goatBotNativeDocked);
   return (
     <>
       <View testID="goat-bot-native-feed" style={{ flex: 1 }}>
-        {header}
         <GoatThreadFeedView
           ref={handleRef}
           theme={theme.theme}
-          {...(Platform.OS === "ios" ? { contentInsetTop: props.contentInsetTop } : {})}
+          contentInsetTop={top + (reserve ? height : 0)}
+          {...(canPage ? {
+            historyMode: paging ? "earlier" : refresh ? (refresh.refreshing ? "refreshing" : "refresh") : "none",
+            onHistoryEdge: ({ nativeEvent }) => {
+              setAtStart(nativeEvent.atStart);
+              if (anchor.current) {
+                anchor.current = { ...anchor.current, rowId: nativeEvent.rowId, top: nativeEvent.top };
+              }
+              if (nativeEvent.action === "earlier") requestEarlier(false);
+              if (nativeEvent.action === "refresh" && refresh && !refresh.refreshing) refresh.onRefresh();
+            },
+          } : {})}
           style={{ flex: 1 }}
           // As the RN feed: a downward drag takes the keyboard with it on iOS; Android puts it away on any drag.
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "onDrag"}
@@ -393,8 +504,30 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
           onApprovalDecision={route("onApprovalDecision")}
           onSteer={route("onSteer")}
           onCopyCode={route("onCopyCode")}
-          onScrollPositionChange={(event) => onPinnedChange(event.nativeEvent.pinned)}
+          onScrollPositionChange={(event) => {
+            if (event.nativeEvent.pinned) {
+              anchor.current = null;
+              setPage(null);
+            }
+            onPinnedChange(event.nativeEvent.pinned);
+          }}
         />
+        {paging && history ? (
+          <View
+            style={{ position: "absolute", top, left: 0, right: 0, opacity: atStart ? 1 : 0 }}
+            onLayout={(event: LayoutChangeEvent) => setHeight(event.nativeEvent.layout.height)}
+            pointerEvents={atStart ? "box-none" : "none"}
+            accessibilityElementsHidden={!atStart}
+            importantForAccessibility={atStart ? "auto" : "no-hide-descendants"}
+          >
+            <ThreadFeedLoadEarlierControl {...history} onLoadEarlier={() => requestEarlier(true)} />
+          </View>
+        ) : null}
+        {Platform.OS === "android" && refresh?.refreshing ? (
+          <View pointerEvents="none" style={{ position: "absolute", top, alignSelf: "center" }}>
+            <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+          </View>
+        ) : null}
         {docked.length > 0 ? (
           <ScrollView testID="goat-bot-native-dock" style={{ flexGrow: 0, maxHeight: DOCK_MAX_HEIGHT }}>
             {docked.map((item) => (

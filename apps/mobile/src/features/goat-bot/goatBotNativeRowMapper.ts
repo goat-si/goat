@@ -89,17 +89,35 @@ function replyFallback(text: string): GoatBotNativeFallback | null {
 export function goatBotNativeFeedFallback(
   items: ReadonlyArray<GoatBotChatItem>,
   liveText: ReadonlyMap<string, string> = new Map(),
+  checkReply = replyFallback,
 ): GoatBotNativeFallback | null {
   for (const item of items) {
     if (item.kind === "task") return "task";
     if (item.kind === "html-render") return "html-render";
     if (item.kind === "user" && hasMediaAttachment(item)) return "media-attachment";
     if (item.kind === "bot") {
-      const reason = replyFallback(liveText.get(item.id) ?? item.text);
+      const reason = checkReply(liveText.get(item.id) ?? item.text);
       if (reason !== null) return reason;
     }
   }
   return null;
+}
+
+// Timeline projection can replace even unchanged row objects. Retain only
+// the current window of exact reply strings, including the live override.
+export function createBotEligibilityCheck() {
+  let previous = new Map<string, GoatBotNativeFallback | null>();
+  return (items: ReadonlyArray<GoatBotChatItem>, liveText: ReadonlyMap<string, string>) => {
+    const next = new Map<string, GoatBotNativeFallback | null>();
+    const result = goatBotNativeFeedFallback(items, liveText, (text) => {
+      const cached = previous.get(text);
+      const reason = cached === undefined ? replyFallback(text) : cached;
+      next.set(text, reason);
+      return reason;
+    });
+    previous = next;
+    return result;
+  };
 }
 
 /** Where a tap on a native row goes, kept by row id so the feed's event payloads never pick the target. */
