@@ -16,10 +16,87 @@ use super::super::lease::{
 use super::super::osc7501::{EffectiveProgramState, NativeAgentStatus, ProgramStateRecord};
 use super::attach::{AttachTask, attach_task};
 use super::{
-    AttachHandle, Attached, LABEL_DATA, LABEL_THREAD, Subscription, TerminalCursor, TerminalError,
-    TerminalEvent, TerminalInfo, TerminalRead, TerminalService, Viewer, brain_holds, check_address,
-    queue_resize_frame,
+    AttachHandle, Attached, GridChange, LABEL_DATA, LABEL_THREAD, Subscription, TerminalCursor,
+    TerminalError, TerminalEvent, TerminalInfo, TerminalRead, TerminalService, Viewer, brain_holds,
+    check_address, queue_resize_frame,
 };
+
+impl AttachHandle {
+    /// Which attach this is (a kept terminal's new shell is a new attach). Cursors take the epoch of
+    /// each read instead: a clear starts a new one within the same attach.
+    pub fn id(&self) -> u64 {
+        self.0.0.id
+    }
+
+    /// This attach's buffer from `from` (its retained start when `None` or of another epoch: a reset).
+    pub fn read(&self, from: Option<TerminalCursor>, max_bytes: usize) -> TerminalRead {
+        self.0.0.read(from, max_bytes)
+    }
+
+    pub fn exited(&self) -> Option<Value> {
+        self.0.0.exited()
+    }
+
+    /// The core reported this terminal's new shell (also when that came before this attach ended).
+    pub fn restart_seen(&self) -> bool {
+        self.0.0.restart_seen.load(Ordering::Acquire)
+    }
+
+    /// [`Self::restart_seen`], cleared: each `restarted` from the core is acted on once.
+    pub fn take_restart_seen(&self) -> bool {
+        self.0.0.restart_seen.swap(false, Ordering::AcqRel)
+    }
+
+    /// The terminal's grid as the core last applied it, `at` the end of the buffer now (after a
+    /// lagged subscription missed a [`TerminalEvent::Resized`]).
+    pub fn grid(&self) -> GridChange {
+        self.0
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .grid_now()
+    }
+
+    /// Current typing lease snapshot (for recovery after a lagged subscription).
+    pub fn lease(&self) -> TypingLeaseSnapshot {
+        let now_ms = self.0.0.lease_clock.now_ms();
+        self.0
+            .0
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot(now_ms)
+    }
+
+    /// Reports through this many queued events are covered by the snapshot.
+    /// Publishers hold the program lock until their change has been broadcast.
+    pub fn recover_program_state(
+        &self,
+        events: &tokio::sync::broadcast::Receiver<TerminalEvent>,
+    ) -> (usize, Option<EffectiveProgramState>) {
+        let ps = self
+            .0
+            .0
+            .control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (events.len(), ps.effective_status())
+    }
+
+    /// Current effective program state (for recovery after a lagged subscription).
+    pub fn program_state(&self) -> Option<EffectiveProgramState> {
+        self.0
+            .0
+            .control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .effective_status()
+    }
+}
 
 impl TerminalService {
     /// This host's terminals for a thread, live and finished.
@@ -133,7 +210,14 @@ impl TerminalService {
         // Counted before the read, so the read's wake does not arm the idle timer.
         let viewer = Viewer::new(attached.clone(), &mut state);
         // Subscribed before the snapshots, so a change between them arrives as an event.
-        let events = attached.events.subscribe();
+        let (events, program_state) = {
+            let ps = attached
+                .control
+                .program_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (attached.events.subscribe(), ps.effective_status())
+        };
         let now_ms = self.lease_clock.now_ms();
         let lease = {
             let mut lease = attached
@@ -144,12 +228,6 @@ impl TerminalService {
             broadcast_expiry(&attached, &mut lease, now_ms);
             lease.snapshot(now_ms)
         };
-        let program_state = attached
-            .control
-            .program_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .effective_status();
         Ok(Subscription {
             read: attached.read_locked(&mut state, from, max_bytes),
             exited: state.exited.clone(),
@@ -583,15 +661,13 @@ impl TerminalService {
         let attached = self
             .registered(address)
             .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
-        let (changed, effective) = {
-            let mut ps = attached
-                .control
-                .program_state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let changed = ps.set_native_agent_status(status);
-            (changed, ps.effective_status())
-        };
+        let mut ps = attached
+            .control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = ps.set_native_agent_status(status);
+        let effective = ps.effective_status();
         if changed {
             let _ = attached.events.send(TerminalEvent::ProgramStateChanged {
                 state: effective.clone(),

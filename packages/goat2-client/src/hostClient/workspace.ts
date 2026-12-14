@@ -1,6 +1,6 @@
 // HostClient layer 4: workspace files and watches, terminals, ref listing and thread search. The commands and terminal
 // input queue are the shared core (@goat2/client workspaceCommands.ts); this layer keeps the watches and dispatch.
-import type { ClientFrame } from "@goat2/contracts-rs";
+import type { ClientFrame, TerminalProgramState } from "@goat2/contracts-rs";
 import { createWorkspaceCommands, writeTerminalInput, type WorkspaceCommands } from "../workspaceCommands.ts";
 import { terminalScopeKey } from "../commandDispatch.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "../threadCwd.ts";
@@ -92,6 +92,17 @@ export abstract class HostClientWorkspace extends HostClientThreads {
     this.send({ type: "subscribe_workspace", subId, cwd: watch.cwd, directories: watch.directories, ...scope });
   }
 
+  protected readonly terminalSnapshots = new WeakMap<TerminalWatch, {
+    readonly programState?: TerminalProgramState;
+    readonly leads?: boolean;
+  }>();
+
+  /** Last report for this subscription only. Terminal ids can repeat across machines. */
+  terminalSnapshot(subId: string) {
+    const watch = this.terminalSubs.get(subId);
+    return watch && this.terminalSnapshots.get(watch);
+  }
+
   watchTerminal(terminalId: string, grid: TerminalGrid, receive: TerminalWatch["receive"], scope?: WorkspaceFileScope): () => void {
     const watch: TerminalWatch = { terminalId, grid, receive, subId: null, ...(scope ? { scope } : {}) };
     this.terminalWatches.add(watch);
@@ -103,6 +114,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
   }
 
   protected subscribeTerminal(watch: TerminalWatch) {
+    this.terminalSnapshots.delete(watch);
     if (watch.subId !== null) {
       if (this.terminalSubs.delete(watch.subId)) {
         this.send({ type: "unsubscribe", subId: watch.subId });

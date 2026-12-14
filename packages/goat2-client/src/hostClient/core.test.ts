@@ -539,3 +539,24 @@ it("offers the last short-title hit without advancing project coverage", async (
   expect(pager.getSearchSnapshot()).toBeNull();
   expect(pager.getSnapshot()).toBe(browse);
 });
+
+it("isolates terminal program and size snapshots by active subscription and clears old state", () => {
+  const { client, sent, deliver } = setup();
+  const stop = client.watchTerminal("t1", { cols: 80, rows: 24 }, () => {});
+  const watch = sent.find((frame) => frame.type === "subscribe_terminal");
+  if (!watch) throw new Error("missing terminal watch");
+  const { subId, terminalId } = watch;
+  const status = { type: "terminal_status", subId, terminalId, status: "running", live: true };
+  const programState = { state: "blocked", blockedKind: "question", revision: 5, title: "Confirm" };
+  deliver({ ...status, programState });
+  deliver({ type: "terminal_resized", subId, terminalId, cols: 80, rows: 24, leads: false });
+  deliver({ ...status, terminalId: "t2" });
+  expect(client.terminalSnapshot(subId)).toEqual({ programState, leads: false });
+  deliver(status);
+  expect(client.terminalSnapshot(subId)).toEqual({ leads: false });
+  deliver({ type: "terminal_exited", subId, terminalId, reason: "core_disconnected" });
+  expect(client.terminalSnapshot(subId)).toBeUndefined();
+  stop();
+  deliver({ ...status, programState });
+  expect(client.terminalSnapshot(subId)).toBeUndefined();
+});

@@ -15,6 +15,7 @@ use super::service::{TerminalCursor, TerminalError, TerminalInfo, TerminalServic
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
 mod output;
+mod reconnect;
 use output::{Out, stream};
 
 pub type Tx = mpsc::UnboundedSender<crate::ws::Tagged>;

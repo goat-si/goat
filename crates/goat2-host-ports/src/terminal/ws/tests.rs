@@ -880,3 +880,5 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
     );
     assert!(rx.try_recv().is_err(), "nothing more is sent while waiting");
 }
+
+mod protocol;

@@ -8,10 +8,12 @@ pub const CREDIT: u8 = 1;
 pub const CLOSE: u8 = 2;
 pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
+pub const FACTS: u8 = 5;
 /// herdr-core 0.1.22 automatic input frame kind.
 pub const AUTOMATIC_INPUT: u8 = 6;
+pub const SIZE_CONTROL: u8 = 7;
 
-/// Collaborative terminal framed transport kinds (host <-> client, disjoint from herdr-core 0..=6).
+/// Collaborative terminal framed transport kinds (host <-> client, disjoint from herdr-core 0..=7).
 pub const PANE_INPUT: u8 = 0x80;
 pub const INPUT_ACK: u8 = 0x81;
 pub const INPUT_REJECTED: u8 = 0x82;
@@ -104,6 +106,12 @@ pub fn parse_resize(payload: &[u8]) -> Option<(u16, u16)> {
     })
 }
 
+pub fn parse_size_control(payload: &[u8]) -> Option<(u16, u16, bool)> {
+    let (&leads, grid) = payload.split_last()?;
+    let (cols, rows) = parse_resize(grid)?;
+    (leads <= 1 && cols != 0 && rows != 0).then_some((cols, rows, leads == 1))
+}
+
 /// Reads one frame; `Ok(None)` on a clean end of stream between frames.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Frame>> {
     let mut header = [0u8; 9];
@@ -140,6 +148,19 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_control_requires_exact_grid_and_boolean() {
+        assert_eq!(parse_size_control(&[0, 1, 24, 0, 1]), Some((256, 24, true)));
+        for invalid in [
+            &[80, 0, 24, 0][..],
+            &[80, 0, 24, 0, 2],
+            &[0, 0, 24, 0, 1],
+            &[80, 0, 24, 0, 1, 0],
+        ] {
+            assert_eq!(parse_size_control(invalid), None);
+        }
+    }
 
     #[tokio::test]
     async fn frames_round_trip_and_reject_oversize() {

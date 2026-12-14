@@ -175,6 +175,15 @@ export function terminalCommandValue(result: CommandResult) {
   return result.value;
 }
 
+// Separate from the replay buffer so a status update also reaches a hidden terminal.
+type TerminalSnapshot = ReturnType<HostClient["terminalSnapshot"]>;
+const protocolFamily = Atom.family((_key: string) => Atom.make<TerminalSnapshot>(undefined));
+
+/** State for a watched terminal, shared by the drawer and workspace. */
+export function terminalProtocolAtom(threadId: string, terminalId: string) {
+  return protocolFamily(JSON.stringify([threadId, terminalId]));
+}
+
 const attachFamily = Atom.family((key: string) => {
   const [environmentId, threadId, terminalId]: [EnvironmentId, string, string] = JSON.parse(key);
   return Atom.make((get): BufferResult => {
@@ -204,6 +213,8 @@ const attachFamily = Atom.family((key: string) => {
         publish();
       },
     });
+    const protocol = terminalProtocolAtom(threadId, terminalId);
+    const unmountProtocol = appAtomRegistry.mount(protocol);
     let subId: string | undefined;
     let waitingForAttach = false;
     const stop = client.watchTerminal(terminalId, grid, (frame) => {
@@ -213,6 +224,10 @@ const attachFamily = Atom.family((key: string) => {
       if (freshSubscription) {
         subId = frame.subId;
         waitingForAttach = false;
+      }
+      if (frame.subId !== undefined && (freshSubscription || frame.type === "terminal_status"
+        || frame.type === "terminal_resized" || frame.type === "terminal_exited" || frame.type === "error")) {
+        appAtomRegistry.set(protocol, client.terminalSnapshot(frame.subId));
       }
       let exit: { exitCode: number | null; signal: number | null } | undefined;
       switch (frame.type) {
@@ -311,6 +326,8 @@ const attachFamily = Atom.family((key: string) => {
     }, { threadId });
     get.addFinalizer(() => {
       stop();
+      appAtomRegistry.set(protocol, undefined);
+      unmountProtocol();
       listeners.delete(terminalId);
       if (listeners.size === 0) listenersByThread.delete(threadId);
     });

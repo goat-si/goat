@@ -38,6 +38,7 @@ fn test_client<W: AsyncWriteExt + Unpin + Send + 'static>(write: W) -> HcClient 
         state: Mutex::new(State::default()),
         next_id: AtomicU64::new(1),
         closed: AtomicBool::new(false),
+        features: Features::default(),
         server_version: Some(super::super::HC_PINNED_VERSION.to_owned()),
         version_status: HcVersionStatus::Matched {
             version: super::super::HC_PINNED_VERSION.to_owned(),
@@ -571,6 +572,7 @@ async fn write_error_shuts_down_client_and_fails_pending_rpc_promptly() {
         .await
         .unwrap();
     let _keep_read_open = handshake_server.await.unwrap();
+    let mut stream = client.open_stream(42);
 
     let err = tokio::time::timeout(Duration::from_secs(2), client.call("ping", json!({})))
         .await
@@ -578,6 +580,10 @@ async fn write_error_shuts_down_client_and_fails_pending_rpc_promptly() {
         .unwrap_err();
     assert_eq!(err, HcError::Closed);
     assert!(client.is_closed());
+    assert_eq!(
+        stream.try_recv().unwrap(),
+        StreamEvent::Closed(json!({"reason":"core_disconnected"}))
+    );
 }
 
 #[cfg(unix)]
@@ -746,5 +752,38 @@ async fn send_input_with_fate_distinguishes_guard_refusal_written_and_abort_mid_
     assert_eq!(
         fate2_rx.await.unwrap(),
         frame::FrameWriteFate::OutcomeUnknown
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_input_is_negotiated_and_facts_are_distinct_from_output() {
+    use super::super::fake_core::FakeCore;
+    let core = FakeCore::start(vec![]).await;
+    let (legacy, _) = HcClient::connect(&core.socket).await.unwrap();
+    assert!(matches!(
+        legacy.send_frame(1, frame::AUTOMATIC_INPUT, b"reply").await,
+        Err(HcError::Protocol(_))
+    ));
+    core.enable_size_control();
+    let (client, _) = HcClient::connect(&core.socket).await.unwrap();
+    assert!(client.features().automatic_input && client.features().size_control);
+    client
+        .send_frame(1, frame::AUTOMATIC_INPUT, b"reply")
+        .await
+        .unwrap();
+    client.call("terminal.list", json!({})).await.unwrap();
+    assert!(core.log().iter().any(|s| s.starts_with("automatic input")));
+    dispatch(
+        &client.inner,
+        frame::Frame {
+            channel: 2,
+            kind: frame::FACTS,
+            payload: b"{}".to_vec(),
+        },
+    );
+    assert_eq!(
+        client.open_stream(2).try_recv().unwrap(),
+        StreamEvent::Facts(b"{}".to_vec())
     );
 }
