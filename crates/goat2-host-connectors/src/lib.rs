@@ -210,7 +210,7 @@ impl ConnectorService {
     /// Agent-initiated `connector.install`: enforces D4 `TurnProvenanceGuard`, ALWAYS persists
     /// `enabled: false` (`PendingApproval`), and emits a human-only `InstallPreview` with an
     /// immutable `approval_hash`. Zero network probes or stdio spawns happen here.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- D4 install request fields mirror connector.install wire args
     pub fn agent_request_install(
         &self,
         provenance: &TurnProvenance,

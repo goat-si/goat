@@ -68,7 +68,7 @@ pub async fn send(
 }
 
 /// One guarded request enforcing an explicit streaming byte cap `max_bytes`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // -- low-level guarded HTTP fetch mirrors send() plus explicit streaming byte cap
 pub async fn send_with_limit(
     guard: &NetGuard,
     policy: EndpointPolicy,

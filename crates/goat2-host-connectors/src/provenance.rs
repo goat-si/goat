@@ -98,7 +98,7 @@ impl RunProvenanceTracker {
 }
 
 /// Computes an immutable SHA-256 `approval_hash` binding all security-relevant install fields.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // -- SHA-256 approval hash binds every security-relevant install field explicitly
 pub fn compute_install_approval_hash(
     connector_id: &str,
     placement: &ConnectorPlacement,

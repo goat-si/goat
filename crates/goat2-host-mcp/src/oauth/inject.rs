@@ -78,8 +78,7 @@ impl McpOAuthBroker {
     /// gateway. A server the thread's scope refuses is left out; so is one whose gateway address
     /// cannot be built. Each gateway token is registered with the approval values so approval
     /// prompts never show it.
-    #[allow(clippy::too_many_arguments)]
-pub async fn resolve_session(
+    pub async fn resolve_session(
         &self,
         store: &McpServerStore,
         driver_kind: &str,
@@ -148,7 +147,7 @@ pub async fn resolve_session(
 /// The host's single entry for a session's external MCP servers: through the broker when it is
 /// open; when the broker is absent, any managed connector registered in `connectors` is omitted
 /// fail-closed so no managed connector ever mounts without host mediation (P1-5).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // -- host single-entry wrapper adds optional broker + ConnectorService over resolve_session
 pub async fn resolve_session(
     broker: Option<&McpOAuthBroker>,
     connectors: Option<&goat2_host_ports::connectors::ConnectorService>,

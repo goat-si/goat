@@ -320,7 +320,7 @@ impl StandingGrantStore {
     }
 
     /// Issues a single-use value-bound approval receipt (1-hour TTL).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- 4-tuple StandingGrant + payload hash + policy version + clock
     pub fn issue_receipt(
         &self,
         account_id: &str,
@@ -352,7 +352,7 @@ impl StandingGrantStore {
     /// Atomically verifies and consumes a single-use receipt (preventing replay and batch reuse).
     /// Non-destructive check whether a receipt is currently valid and unconsumed (used by
     /// fail-whole multi-item batch verification before consuming any receipt).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- receipt lookup binds id, 4-tuple, payload hash, policy version, clock
     pub fn has_valid_unconsumed_receipt(
         &self,
         receipt_id: &str,
@@ -374,7 +374,7 @@ impl StandingGrantStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- atomic consume binds id, 4-tuple, payload hash, policy version, clock
     pub fn consume_receipt_atomic(
         &self,
         receipt_id: &str,
@@ -442,7 +442,7 @@ impl StandingGrantStore {
     ///    (including resolved `draftId` contents if `draftId` is set), BEFORE FullAccess & StandingGrant
     /// 3. High-risk one-shot -> requires single-use value-bound receipt (never StandingGrant)
     /// 4. Other external send -> allowed by matching 4-tuple StandingGrant OR single-use receipt
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // -- D5 evaluation binds connector, account, tool, target, hash, draft flags, receipt, clock
     pub fn evaluate_d5_call(
         &self,
         connector_id: &str,
