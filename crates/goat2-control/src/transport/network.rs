@@ -98,8 +98,16 @@ impl<T: ControlTransport> ControlNetwork<T> {
             Ok(Err(TransportError::Network(m))) => {
                 Err(RPCError::Network(NetworkError::from_string(m)))
             }
+            Ok(Ok(RaftResponse::Unauthorized)) => Err(RPCError::Unreachable(
+                Unreachable::from_string("unauthorized Raft sender".to_owned()),
+            )),
             Ok(Ok(RaftResponse::Reply(reply))) => Ok(reply),
             Ok(Ok(RaftResponse::OtherLineage { current })) => {
+                if self.lineage.is_auto() {
+                    return Err(RPCError::Unreachable(Unreachable::from_string(
+                        "auto lineage mismatch".to_owned(),
+                    )));
+                }
                 if current > self.lineage {
                     mark_superseded(&self.superseded, &current);
                 }

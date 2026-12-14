@@ -27,6 +27,7 @@ export const PROMPT_INSTRUCTIONS_FILES = [
   PROMPT_INSTRUCTIONS_FILE,
   "crates/goat2-host-core/src/core/instructions_catalog.rs",
   "crates/goat2-host-core/src/core/instructions_framing.rs",
+  "crates/goat2-host-ports/src/core/instructions_framing.rs",
 ] as const;
 export const PROMPT_REGISTRY_FILE = "crates/goat2-host-mcp-catalog/src/registry.json";
 export const PROMPT_SKILLS_FILE = "crates/goat2-host-skills/src/skills/builtin.rs";

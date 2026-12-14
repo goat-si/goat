@@ -39,6 +39,9 @@ impl Drop for BoundDrainRegistry {
 
 #[derive(Debug, Default)]
 struct PeerPolicy {
+    /// Only set while the Pen service has a current snapshot. Other RPCs keep
+    /// their existing grace period across a watch reconnect.
+    fleet_hub_mesh: Option<String>,
     roles: BTreeMap<String, PeerRole>,
     revoked: BTreeSet<String>,
     #[cfg(any(test, feature = "test-support"))]
@@ -104,6 +107,38 @@ impl PeerAccess {
         self.members.subscribe()
     }
 
+    /// The Pen watch owner clears this immediately on a gap, including during reconnect.
+    pub fn set_fleet_hub_mesh(&self, mesh: Option<&str>) {
+        let mesh = mesh.filter(|s| !s.is_empty() && s.trim() == *s);
+        let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+        if policy.fleet_hub_mesh.as_deref() != mesh {
+            policy.fleet_hub_mesh = mesh.map(str::to_owned);
+            drop(policy);
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Both directions require the complete desktop policy on the current mesh.
+    /// The caller must also check the live device binding and daemon scope.
+    pub fn fleet_hub_mesh(&self, node: &str) -> Option<String> {
+        if node.is_empty()
+            || self.self_id.is_empty()
+            || self.member_role(node) != Some(PeerRole::Peer)
+            || self.drain_state() != DrainState::Active
+            || ![
+                PeerCapability::ControlRaft,
+                PeerCapability::ManageSettings,
+                PeerCapability::ControlThreads,
+                PeerCapability::MemorySync,
+            ]
+            .into_iter()
+            .all(|cap| self.peer_may(node, cap))
+        {
+            return None;
+        }
+        self.policy.lock().ok()?.fleet_hub_mesh.clone()
+    }
+
     /// The mesh's members now (from the Pen snapshot); open streams of a node that left close at once.
     pub fn set_members(&self, members: BTreeSet<String>) {
         self.members.send_if_modified(|m| {
@@ -116,6 +151,7 @@ impl PeerAccess {
     /// Nobody may read any more: every open stream closes (the service run that admitted them ended: this host left
     /// its mesh or joined another, or the host stops).
     pub fn close_all(&self) {
+        self.set_fleet_hub_mesh(None);
         self.set_members(BTreeSet::new());
     }
 
@@ -407,6 +443,8 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // Another desktop of the Pool replaces this machine's replica of the Pool's main bot: the
         // trust of starting a thread here, never a worker's (the handler also checks the Pool fence).
         PeerRpcBody::PoolReplicaPush { .. } => PeerCapability::ControlThreads,
+        // The stream and the host handler additionally require the full Hub policy.
+        PeerRpcBody::FleetHub { .. } => PeerCapability::ManageSettings,
         // An agent driving this machine's simulator or emulator (`screen.phone({ host })`, S6):
         // owner-trusted full peers only, never a worker, voter or phone; the handler also asks for
         // remote dispatch and this machine's remote live access.
@@ -758,3 +796,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "fleet_hub_tests.rs"]
+mod fleet_hub_tests;

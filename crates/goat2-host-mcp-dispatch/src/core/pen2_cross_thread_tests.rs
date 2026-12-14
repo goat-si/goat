@@ -307,6 +307,7 @@ pub(super) async fn send_person_turn(
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )

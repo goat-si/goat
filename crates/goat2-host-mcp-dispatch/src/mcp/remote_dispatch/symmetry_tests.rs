@@ -134,6 +134,7 @@ async fn queued(host: &Host, thread: &ThreadId) -> Vec<String> {
                 mode: InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                expected_pool_owner: None,
                 model_override: None,
             },
         )

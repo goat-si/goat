@@ -150,6 +150,7 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
         mode,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

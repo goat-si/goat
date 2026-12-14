@@ -19,6 +19,10 @@ pub fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
 }
 
 pub async fn wait_until(host: &Host, caller: &Caller, args: BotWaitUntilArgs) -> SurfaceResult {
+    let _ticket = match crate::bot::runtime::BotWrite::effect(host, caller) {
+        Ok(ticket) => ticket,
+        Err(refused) => return *refused,
+    };
     host.bot_runtime().wait_until(host, caller, args).await
 }
 
@@ -27,5 +31,9 @@ pub fn list_waits(host: &Host, caller: &Caller, args: BotListWaitsArgs) -> Surfa
 }
 
 pub fn cancel_wait(host: &Host, caller: &Caller, args: BotCancelWaitArgs) -> SurfaceResult {
+    let _ticket = match crate::bot::runtime::BotWrite::effect(host, caller) {
+        Ok(ticket) => ticket,
+        Err(refused) => return *refused,
+    };
     host.bot_runtime().cancel_wait(host, caller, args)
 }

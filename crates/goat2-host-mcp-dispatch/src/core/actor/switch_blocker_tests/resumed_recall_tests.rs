@@ -140,6 +140,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

@@ -5,8 +5,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { v1Notifications } from "../surfaces.shell.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { botThreadKey } from "../host/cardSelectors.ts";
 import { botRows, type HostState } from "../host/store.ts";
-import { poolMainCard, poolMainReaderFor, poolMainRows, poolMainThreadKey, type PoolMain } from "../bot-home/poolMainBot.ts";
+import { poolMainReaderFor, poolMainRows, type PoolSnapshot } from "../bot-home/poolMainBot.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { startThreadNotifications, type NotificationEnv } from "./coordinator.ts";
 import { startClientPresence } from "./clientPresence.ts";
@@ -20,19 +21,18 @@ export { openThreadPatch };
 /** Threads on screen: thread mode's thread; in inbox mode the selected detail thread; in bot mode the bot's chat, worker
  * panel, and split thread. The Pool's main bot on another desktop (poolMain) is the main row there, under its
  * machine-scoped key. */
-export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots">, poolMain: PoolMain | null = null): string[] {
+export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots">, poolMain: PoolSnapshot = null): string[] {
   if (ui.mode === "threads") return ui.threadId ? [ui.threadId] : [];
   if (ui.mode === "inbox") {
     const selected = activeInboxThreadId();
     return selected ? [selected] : [];
   }
   if (ui.mode !== "bots") return [];
-  const rows = poolMainRows(botRows(state as HostState), state.bots, poolMain, poolMainCard(state.cards, poolMain));
+  const rows = poolMain ? poolMainRows(state.cards, poolMain) : botRows(state as HostState);
   const bot = rows.find((r) => r.botId === ui.botId) ?? rows.find((r) => r.role === "main");
   const ids: string[] = [];
-  const poolRow = poolMain !== null && bot?.card != null && bot.card.machine != null && bot.botId === poolMain.profile.botId;
-  if (poolRow) ids.push(poolMainThreadKey(poolMain));
-  else if (bot?.threadId) ids.push(bot.threadId);
+  const key = bot && botThreadKey(bot);
+  if (key) ids.push(key);
   if (ui.panelOpen && ui.panelThreadId && !ids.includes(ui.panelThreadId)) ids.push(ui.panelThreadId);
   if (ui.splitThreadId && !ids.includes(ui.splitThreadId)) ids.push(ui.splitThreadId);
   return ids;
@@ -115,7 +115,7 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
 
   useEffect(() => {
     // W2-Pool: the Pool's main bot on another desktop opens and counts as on screen as the main bot (host_status.poolMain).
-    const poolMain = () => poolMainReaderFor(client).get();
+    const poolMain = () => poolMainReaderFor(client).snapshot();
     const open = (threadId: string) => ui.set(openThreadPatch(threadId, client.getSnapshot().state, poolMain()));
     const port = domEnv(open);
     const stopNotif = startThreadNotifications({
@@ -135,6 +135,7 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
     const stopPresence = startClientPresence({
       client,
       ui,
+      subscribeRoster: poolMainReaderFor(client).subscribe,
       openThreadIds: (uiState, state) => threadsOnScreen(uiState, state, poolMain()),
       isDesktop: () => Boolean(window.goat2Desktop),
       bannersDeliverable: () =>

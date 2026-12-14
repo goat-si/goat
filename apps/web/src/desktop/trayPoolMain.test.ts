@@ -87,9 +87,9 @@ describe("opening and notifications", () => {
     expect(openThreadPatch(HOME_KEY, state, MAIN)).toEqual({ mode: "bots", botId: "goat", panelThreadId: null });
     // Without the Pool main it stays a remote thread, as before.
     expect(openThreadPatch(HOME_KEY, state)).toEqual({ mode: "threads", threadId: HOME_KEY });
-    // While this machine still has a live main of its own, the remote thread is not that main.
+    // The remote owner takes precedence even before the old main is archived.
     const ownMain = { ...state, bots: { goat: profile({ sessionThreadId: "thr-local" }) } };
-    expect(openThreadPatch(HOME_KEY, ownMain, MAIN)).toEqual({ mode: "threads", threadId: HOME_KEY });
+    expect(openThreadPatch(HOME_KEY, ownMain, MAIN)).toEqual({ mode: "bots", botId: "goat", panelThreadId: null });
   });
 
   it("route a tray open-thread of the Pool main's thread to the Bot home once the shared reader knows the main", async () => {
@@ -98,7 +98,7 @@ describe("opening and notifications", () => {
     const store = { set: (p: Partial<UiState>) => { patch = p; } } as unknown as Parameters<typeof routeTrayAction>[1];
     const transport = new BotChatTestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    const tray = { getSnapshot: () => ({ state }), watchHostStatus: client.watchHostStatus.bind(client), command: client.command.bind(client) };
+    const tray = { getSnapshot: () => ({ ...client.getSnapshot(), state }), watchHostStatus: client.watchHostStatus.bind(client), command: client.command.bind(client) };
     const route = () => routeTrayAction({ kind: "open-thread", threadId: HOME_KEY }, store, tray as unknown as Parameters<typeof routeTrayAction>[2]);
     const stop = poolMainReaderFor(tray).subscribe(() => {});
     route();
@@ -129,4 +129,22 @@ describe("opening and notifications", () => {
     expect(threadsOnScreen(ui({ botId: "goat" }), state)).toEqual(["thr-local"]);
     expect(openThreadPatch("thr-local", state, null)).toEqual(openThreadPatch("thr-local", state));
   });
+});
+
+it("routes only the Hub's member, ignoring a stale local member and a colliding third peer", () => {
+  const state = standalone();
+  const ops = profile({ botId: "ops", role: "member", name: "Hub Ops", sessionThreadId: "ops-chat" });
+  const main = { ...MAIN, members: [ops] };
+  state.bots.ops = { ...ops, name: "Stale Ops" };
+  const key = threadKey("ops-chat", HOME);
+  const third = { nodeId: "third", name: "Elsewhere" };
+  const peer = threadKey("ops-chat", third);
+  state.cards["ops-chat"] = makeBotCard("ops-chat", { botId: "ops" });
+  state.cards[HOME_KEY] = makeBotCard("thr-home-main", { botId: "goat", machine: HOME });
+  state.cards[key] = makeBotCard("ops-chat", { botId: "ops", machine: HOME });
+  state.cards[peer] = makeBotCard("ops-chat", { botId: "ops", machine: third });
+  expect(deriveTrayMenu(cardsOf(state), 0, { bots: state.bots, pinnedBotIds: ["ops"], poolMain: main }).bots).toContainEqual({ botId: "ops", name: "Hub Ops", pinned: true, role: "member", threadId: key, machine: HOME.name });
+  expect(openThreadPatch(key, state, main)).toEqual({ mode: "bots", botId: "ops", panelThreadId: null });
+  for (const threadId of [peer, "ops-chat"]) expect(openThreadPatch(threadId, state, main)).toEqual({ mode: "threads", threadId });
+  expect(threadsOnScreen(ui({ botId: "ops" }), state, main)).toEqual([key]);
 });

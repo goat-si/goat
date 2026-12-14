@@ -740,7 +740,12 @@ export const BOT_FILE_LINKS_ANSWER = [
 export function withBotFileLinks(w: FakeWorld, machine: { readonly nodeId: string; readonly name: string } | null = null): FakeWorld {
   const t = w.threads["t-reviewer"];
   if (!t) return w;
-  if (machine) t.card = { ...t.card, machine };
+  if (machine) {
+    w.botHomeNodeId = machine.nodeId;
+    for (const thread of Object.values(w.threads)) {
+      if (thread.card.kind === "bot") thread.card = { ...thread.card, machine };
+    }
+  }
   const asked = at(15, 8);
   const answered = at(15, 9);
   t.lines.push(

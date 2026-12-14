@@ -142,6 +142,7 @@ async fn send_message(host: &Host, thread: &ThreadId, key: &str, text: &str) {
         text: text.into(),
         mode: InputMode::Followup,
         attachments: None,
+        expected_pool_owner: None,
         model_override: None,
         workspace_strategy: None,
     })

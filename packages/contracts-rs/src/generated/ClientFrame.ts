@@ -30,6 +30,7 @@ import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { EnvironmentThemeRecord } from "./EnvironmentThemeRecord.ts";
+import type { ExpectedPoolOwner } from "./ExpectedPoolOwner.ts";
 import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForgeGithubAppAction } from "./ForgeGithubAppAction.ts";
@@ -1097,7 +1098,11 @@ machine?: MachineRef, relativePath: string, } | { "type": "create_directory", re
  * Another machine of this fleet makes it (mesh capability
  * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
  */
-machine?: MachineRef, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "surface_icon_url", reqId: string, clientRequestId: string, iconHash: string, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, text: string, mode: InputModeKnown,
+machine?: MachineRef, } | { "type": "native_app_icon_url", reqId: string, clientRequestId: string, app: NativeAppIconRef, } | { "type": "surface_icon_url", reqId: string, clientRequestId: string, iconHash: string, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef,
+/**
+ * Mandatory for a pooled bot. Keep the original tuple across every retry.
+ */
+expectedPoolOwner?: ExpectedPoolOwner, text: string, mode: InputModeKnown,
 /**
  * Attachments to send with the text. One uploaded through `create_attachment_upload_url`
  * (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be

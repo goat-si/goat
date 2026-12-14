@@ -675,6 +675,12 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
                     window_title: Some("zsh".into()),
                 },
             ]),
+            expected_pool_owner: Some(Box::new(goat2_contracts::ExpectedPoolOwner {
+                cluster_id: "cluster".into(),
+                generation: u64::MAX,
+                roster_revision: 3,
+                node_id: "hub".into(),
+            })),
             model_override: Some(Box::new(ReplyModelOverride {
                 selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -707,6 +713,7 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
                 frame:
                     ClientFrame::SendInput {
                         mode: got_mode,
+                        expected_pool_owner,
                         context_records,
                         model_override,
                         machine,
@@ -715,6 +722,11 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
                 ..
             } => {
                 assert_eq!(got_mode, mode);
+                let owner = expected_pool_owner.expect("remote send keeps the selected Hub");
+                assert_eq!(owner.cluster_id, "cluster");
+                assert_eq!(owner.generation, u64::MAX);
+                assert_eq!(owner.roster_revision, 3);
+                assert_eq!(owner.node_id, "hub");
                 assert!(machine.is_none());
                 assert_eq!(context_records.as_ref().map(Vec::len), Some(4));
                 assert_eq!(
@@ -743,4 +755,38 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
             );
         }
     }
+}
+
+#[test]
+fn fleet_hub_rejects_malformed_versions_scope_and_unbounded_payloads() {
+    let valid = json!({"op":"fleet_hub", "v":1, "scope":"a".repeat(64),
+                       "request":{"kind":"describe"}});
+    for (field, value) in [
+        ("v", json!(2)),
+        ("v", json!("1")),
+        ("scope", json!("")),
+        ("scope", json!("x".repeat(64))),
+        ("extra", json!(true)),
+        ("request", json!(null)),
+        ("request", json!({"type":"send_input"})),
+        ("request", json!({"type":"send_input","kind":"describe"})),
+        (
+            "request",
+            json!({"kind":"transfer","data":"x".repeat(2 * 1024 * 1024)}),
+        ),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[field] = value;
+        assert!(
+            serde_json::from_value::<PeerRpcBody>(invalid).is_err(),
+            "{field}"
+        );
+    }
+    let body = serde_json::from_value::<PeerRpcBody>(valid.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&body).unwrap(), valid);
+    assert!(!body.is_agent_write());
+    assert_eq!(
+        crate::access::required_peer_rpc_capability(&body),
+        crate::peer::PeerCapability::ManageSettings
+    );
 }

@@ -222,6 +222,26 @@ pub trait BotRuntime: Send + Sync + 'static {
         peer: &str,
         replica: PoolReplica,
     ) -> Result<PoolReplicaAck, ReplicaRefusal>;
+    /// Only an active auto desktop with the Pool enabled may negotiate Hub RPC.
+    async fn switch_hub(
+        &self,
+        _host: &Host,
+        _request: crate::control_plane::SetHubRequest,
+    ) -> Result<crate::control_plane::HubMutationOutcome, String> {
+        Err("Hub migration unavailable".into())
+    }
+
+    fn fleet_hub_enabled(&self, _host: &Host) -> bool {
+        false
+    }
+
+    /// A Hub message from a currently authorized Pen device, after scope negotiation.
+    async fn fleet_hub_request(
+        &self,
+        host: &Host,
+        peer_device_id: &str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, String>;
     fn pool_main_for_clients(&self, host: &Host) -> Option<PoolMainBot>;
     fn pool_brain_for_clients(&self, host: &Host) -> Option<PoolBrainStatus>;
     async fn set_pool_primary(
@@ -279,6 +299,120 @@ pub trait BotRuntime: Send + Sync + 'static {
             "proactive bot runtime is not running",
         ))
     }
+
+    /// The no-bot harness still exercises local freeze and drain semantics.
+    async fn begin_bot_write(&self, host: &Host) -> Result<BotWrite, String> {
+        BotWrite::admit(host)
+    }
+
+    fn bot_writes_frozen(&self, host: &Host) -> bool {
+        host.bot_admission()
+            .enter(&host.options().data_dir)
+            .is_err()
+    }
+
+    async fn flush_bot_write(&self, _host: &Host) -> Result<(), String> {
+        Err("Hub transfer runtime is unavailable".into())
+    }
+}
+
+mod admission;
+pub use admission::Admission;
+
+/// The local admission lasts through replication, including when the Raft writer
+/// must be released to let the transfer service seal a clean revision.
+#[must_use]
+pub struct BotWrite {
+    _ticket: Arc<()>,
+    transfer: Option<Arc<dyn Send + Sync>>,
+}
+
+impl BotWrite {
+    pub fn admit(host: &Host) -> Result<Self, String> {
+        Ok(Self {
+            _ticket: host.bot_admission().enter(&host.options().data_dir)?,
+            transfer: None,
+        })
+    }
+
+    /// Bot tool calls run under their active turn's revision and run fence.
+    /// Re-enter local admission so a frozen turn can drain but cannot issue a
+    /// new effect. The turn finishes replication after dropping its run fence.
+    pub(crate) fn effect(host: &Host, caller: &Caller) -> Result<Option<Self>, Box<SurfaceResult>> {
+        if caller.kind != ThreadKind::Bot {
+            return Ok(None);
+        }
+        let refuse = |why: String| {
+            Box::new(SurfaceResult::err(
+                crate::api::ErrorCode::FailedPrecondition,
+                "brain_fenced",
+                why,
+                false,
+            ))
+        };
+        let ticket = Self::admit(host).map_err(refuse)?;
+        if host
+            .control_plane_slot()
+            .get()
+            .is_some_and(|cp| cp.is_auto())
+        {
+            if host.runtime_of(&caller.thread_id).is_none_or(|rt| {
+                rt.active_run.as_ref() != Some(&caller.run_id)
+                    || rt.process_generation != caller.process_generation
+            }) {
+                return Err(refuse("The bot turn is no longer active".into()));
+            }
+            crate::bot::output_still_valid(host, &caller.thread_id).map_err(refuse)?;
+        }
+        Ok(Some(ticket))
+    }
+
+    pub fn protect(&mut self, guard: impl Send + Sync + 'static) {
+        self.transfer = Some(Arc::new(guard));
+    }
+
+    pub(crate) async fn scope<T>(
+        &self,
+        host: &Host,
+        work: impl std::future::Future<Output = T>,
+    ) -> T {
+        CURRENT_WRITE
+            .scope((host.clone(), self.shared()), work)
+            .await
+    }
+
+    fn shared(&self) -> Self {
+        Self {
+            _ticket: self._ticket.clone(),
+            transfer: self.transfer.clone(),
+        }
+    }
+
+    pub(crate) fn current(host: &Host) -> Option<Self> {
+        CURRENT_WRITE
+            .try_with(|(owner, write)| {
+                Arc::ptr_eq(&host.inner, &owner.inner).then(|| write.shared())
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) fn protected(&self) -> bool {
+        self.transfer.is_some()
+    }
+
+    pub async fn finish(mut self, host: &Host) -> Result<(), String> {
+        if self.transfer.take().is_some() {
+            host.bot_runtime().flush_bot_write(host).await?;
+        }
+        Ok(())
+    }
+}
+
+tokio::task_local! {
+    // The command's actor sub-operations reuse its guard. The outer command
+    // owns the clean acknowledgment even for multi-thread profile changes.
+    static CURRENT_WRITE: (Host, BotWrite);
 }
 
 /// A brief waiting for the first turn of a new bot or worker session ([BotRuntime::apply_brief]):

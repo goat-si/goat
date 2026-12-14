@@ -160,6 +160,7 @@ async fn wake_releases_unclaimed_fence_when_actor_is_finishing() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )

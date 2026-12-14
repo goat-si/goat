@@ -1,5 +1,4 @@
-// Hub (Home) role badge, plain-language explanation, 1-click "Set as Hub" confirmation
-// (laptop sleep warning, active-thread handoff, offline takeover), and quorum/superseded recovery banners.
+// Hub role, coordinated switches, legacy handoffs and confirmed offline recovery.
 import { useState } from "react";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import {
@@ -61,6 +60,8 @@ export function hubDisabledReasonText(reason: HubDisabledReason | null, webT: We
       return webT("settings.machines.hub.disabledLowDisk");
     case "not_a_voter":
       return webT("settings.machines.hub.disabledNotVoter");
+    case "not_ready":
+      return webT("outbox.waitingForHost");
     case "control_plane_disabled":
       return webT("settings.machines.hub.disabledControlPlane");
     case "control_plane_superseded":
@@ -241,7 +242,7 @@ export function HubConfirmPanel({
 
 /**
  * Honest alert banner for offline Hub, quorum loss, no leader, or superseded split-brain lineage.
- * Offers 1-click failover takeover when quorum is still alive and an eligible online voter exists.
+ * Offers confirmed takeover when quorum is still alive and an eligible online voter exists.
  */
 export function HubRecoveryBanner({
   snapshot,
@@ -317,7 +318,9 @@ export function HubRecoveryBanner({
     try {
       const res = await onSetHome(recommended.machine, { confirmTakeover: true });
       setConfirmOpen(false);
-      setNotice(formatOutcomeNotice(res, recommended.machine.status.machine.name, webT));
+      if (!overview.coordinated) {
+        setNotice(formatOutcomeNotice(res, recommended.machine.status.machine.name, webT));
+      }
       setBusy(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -433,7 +436,7 @@ export function HubRecoveryBanner({
 /**
  * Hub role card rendered on Machine Detail when 2+ machines exist or a control plane is active.
  * Gives first-time users a plain 1-line explanation of Hub, clear current role, inline disabled reasons,
- * and 1-click "Set as Hub" / "Take over as Hub" / "Step down" with confirmation.
+ * and a direct switch only when the host advertises an online migration.
  */
 export function HubRoleSection({
   machine,
@@ -472,6 +475,7 @@ export function HubRoleSection({
   });
 
   const disabledNote = hubDisabledReasonText(evaluation.disabledReason, webT);
+  const showConfirm = confirmOpen && evaluation.canSetAsHub && !evaluation.oneClickSwitch;
   const roleLabel = evaluation.isCurrentHub
     ? webT("settings.machines.hub.roleCurrent")
     : evaluation.isVoter
@@ -483,8 +487,8 @@ export function HubRoleSection({
       ? webT("settings.machines.hub.takeoverShort")
       : webT("settings.machines.hub.setAsHub");
 
-  const handleConfirm = async () => {
-    if (onSetHome === undefined || busy) return;
+  const handleSetHome = async () => {
+    if (onSetHome === undefined || busy || !evaluation.canSetAsHub) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -497,7 +501,8 @@ export function HubRoleSection({
             : {};
       const res = await onSetHome(machine, options);
       setConfirmOpen(false);
-      setNotice(formatOutcomeNotice(res, machine.status.machine.name, webT));
+      // Coordinated transfers publish the new role through the fleet snapshot.
+      if (!overview.coordinated) setNotice(formatOutcomeNotice(res, machine.status.machine.name, webT));
       setBusy(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -543,16 +548,14 @@ export function HubRoleSection({
         <div style={{ display: "flex", flex: "1 1 240px", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
             <span style={mText(13, 18, INK, 600)}>{webT("settings.machines.hub.sectionTitle")}</span>
-            {evaluation.isCurrentHub ? <HubBadge compact /> : (
-              <span style={mText(12, 16, FAINT, 500)}>{roleLabel}</span>
-            )}
+            <span style={mText(12, 16, MUTED, 500)}>{roleLabel}</span>
           </div>
           <p style={{ margin: 0, ...mText(12, 17, MUTED) }}>
             {webT("settings.machines.hub.conceptExplanation")}
           </p>
         </div>
 
-        {evaluation.isCurrentHub ? (
+        {evaluation.isCurrentHub && !overview.coordinated ? (
           <button
             type="button"
             data-machine-step-down=""
@@ -576,12 +579,17 @@ export function HubRoleSection({
           >
             {webT("settings.machines.home.stepDown")}
           </button>
-        ) : !confirmOpen ? (
+        ) : null}
+        {!evaluation.isCurrentHub && !showConfirm ? (
           <button
             type="button"
             data-machine-set-hub={machine.status.machine.nodeId}
             disabled={!evaluation.canSetAsHub || busy}
             onClick={() => {
+              if (evaluation.oneClickSwitch) {
+                void handleSetHome();
+                return;
+              }
               setError(null);
               setNotice(null);
               setConfirmOpen(true);
@@ -609,12 +617,12 @@ export function HubRoleSection({
               ),
             }}
           >
-            {ctaLabel}
+            {busy ? webT("settings.machines.hub.applying") : ctaLabel}
           </button>
         ) : null}
       </div>
 
-      {evaluation.isCurrentHub && !canStepDown && overview.voterNodeIds.length < 3 ? (
+      {evaluation.isCurrentHub && !overview.coordinated && !canStepDown && overview.voterNodeIds.length < 3 ? (
         <div data-hub-stepdown-note="" style={mText(12, 16, FAINT)}>
           {webT("settings.machines.hub.stepDownNeedsVoters")}
         </div>
@@ -626,19 +634,19 @@ export function HubRoleSection({
         </div>
       ) : null}
 
-      {evaluation.canSetAsHub && evaluation.sleepProne && !confirmOpen ? (
+      {evaluation.canSetAsHub && evaluation.sleepProne && !showConfirm ? (
         <div data-hub-sleep-hint="" style={mText(12, 16, MUTED)}>
           {webT("settings.machines.hub.sleepProneWarning")}
         </div>
       ) : null}
 
-      {confirmOpen && evaluation.canSetAsHub ? (
+      {showConfirm ? (
         <HubConfirmPanel
           machine={machine}
           evaluation={evaluation}
           busy={busy}
           error={error}
-          onConfirm={() => void handleConfirm()}
+          onConfirm={() => void handleSetHome()}
           onCancel={() => {
             setConfirmOpen(false);
             setError(null);
@@ -646,7 +654,7 @@ export function HubRoleSection({
         />
       ) : null}
 
-      {error !== null && !confirmOpen ? (
+      {error !== null && !showConfirm ? (
         <div role="alert" data-hub-role-error="" style={mText(12, 16, SECURITY_RED)}>
           {localizeHostError(error)}
         </div>

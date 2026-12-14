@@ -1,0 +1,50 @@
+//! Local admission is independent of control-plane availability. A retired
+//! machine must honor its durable freeze even when restarted with Pool off.
+use goat2_host_core::bot::runtime::BotWrite;
+
+use super::transfer;
+use crate::core::Host;
+
+pub(crate) async fn begin(host: &Host) -> Result<BotWrite, String> {
+    let mut write = BotWrite::admit(host)?;
+    if super::pool::automatic(host) {
+        if !super::pool::switch(host) {
+            return Err("Hub bot writes require the Pool to be enabled".into());
+        }
+        write.protect(transfer::begin(host).await?);
+        if host.bot_runtime().bot_writes_frozen(host) {
+            return Err("Hub froze during write admission".into());
+        }
+    }
+    Ok(write)
+}
+
+pub(crate) async fn flush(host: &Host) -> Result<(), String> {
+    transfer::flush(host).await
+}
+
+/// Busy is retryable and leaves admission closed. The coordinator owns the
+/// transition lock, durable adoption or abort, and brain permit revocation.
+pub(crate) async fn freeze(host: &Host) -> Result<(), String> {
+    host.bot_admission().freeze(&host.options().data_dir)
+}
+
+pub(crate) fn thaw(host: &Host) {
+    if !host.bot_runtime().bot_writes_frozen(host) {
+        return;
+    }
+    if let Err(error) = host.bot_admission().thaw(&host.options().data_dir) {
+        tracing::error!(%error, "Hub bot writes remain frozen");
+        return;
+    }
+    // Frozen queue permits were discarded. Re-enter through the mailbox and
+    // its fresh ownership check. A Stop-held queue stays held.
+    for card in host.store().cards() {
+        if card.kind == goat2_contracts::ThreadKind::Bot
+            && card.status == goat2_contracts::ThreadStatus::Queued
+            && !host.is_queue_held(&card.id)
+        {
+            host.send(&card.id, crate::core::actor::Msg::Tick);
+        }
+    }
+}

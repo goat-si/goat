@@ -109,7 +109,7 @@ pub fn accept_delivery(
         name: caller.name.clone(),
     };
     tracing::info!(node = %peer.node_id, "peer stream accepted");
-    Some((peer_io(delivery.rest, delivery.stream), peer))
+    Some((delivered_peer_io(delivery), peer))
 }
 
 /// Peer streams as an axum listener: each accepted stream comes with the peer Pen proved.
@@ -120,11 +120,20 @@ struct PeerListener {
 #[derive(Debug, Clone)]
 struct PeerAddr(Arc<Peer>);
 
+#[derive(Clone)]
+struct PeerConnection {
+    addr: PeerAddr,
+    delivery: Option<Arc<goat2_mesh::pen::ServiceIdentity>>,
+}
+
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, PeerListener>>
-    for PeerAddr
+    for PeerConnection
 {
     fn connect_info(stream: axum::serve::IncomingStream<'_, PeerListener>) -> Self {
-        stream.remote_addr().clone()
+        Self {
+            addr: stream.remote_addr().clone(),
+            delivery: peer_delivery(stream.io()),
+        }
     }
 }
 
@@ -271,9 +280,19 @@ async fn upgrade_memory(
 /// Serves peer streams (Pen deliveries that passed [accept_delivery]) with [peer_router] until dropped.
 pub async fn serve_peers(streams: mpsc::Receiver<(PeerIo, Peer)>, router: Router) {
     let listener = PeerListener { rx: streams };
+    // Keep the existing PeerAddr extractor for ordinary peer routes. Only Hub
+    // negotiation needs the additional stream-local Pen delivery proof.
+    let router = router.layer(middleware::map_request(
+        |ConnectInfo(connection): ConnectInfo<PeerConnection>, mut request: Request| async move {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(connection.addr));
+            request
+        },
+    ));
     let _ = axum::serve(
         listener,
-        router.into_make_service_with_connect_info::<PeerAddr>(),
+        router.into_make_service_with_connect_info::<PeerConnection>(),
     )
     .await;
 }

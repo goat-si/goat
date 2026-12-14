@@ -9,12 +9,12 @@ use goat2_contracts::attachment_upload::AttachmentUploadRequest;
 use goat2_contracts::{ChatAttachment, CommandError, MachineRef, ThreadId};
 use tokio::io::AsyncReadExt;
 
+use super::AttachmentSender;
 use crate::api::ErrorCode;
 use crate::assets::uploads::ResolveError;
-use crate::core::Host;
 use crate::mcp::remote_dispatch::{
-    PeerRpcBody, PeerRpcClient, REMOTE_ATTACHMENT_CHUNK_BYTES, UiAttachmentMeta,
-    UiAttachmentOffered, UiAttachmentStored, rpc_round_trip,
+    PeerRpcBody, REMOTE_ATTACHMENT_CHUNK_BYTES, UiAttachmentMeta, UiAttachmentOffered,
+    UiAttachmentStored,
 };
 
 /// Times the sender starts one attachment again after the owner lost the transfer or was busy.
@@ -63,14 +63,14 @@ fn draft_refusal(error: ResolveError) -> CommandError {
 /// `thread_id` on the open peer stream `client`; answers the owner's attachments in the same
 /// order, for the `send_input` that follows on the same stream. Any failure refuses the whole send
 /// (nothing was sent); the owner may keep unsent uploads, which its sweep removes.
-pub(crate) async fn forward(
-    host: &Host,
-    client: &mut PeerRpcClient,
+pub async fn forward<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
     machine: &MachineRef,
     thread_id: &ThreadId,
     attachments: Vec<ChatAttachment>,
 ) -> Result<Vec<ChatAttachment>, CommandError> {
-    let uploads = host.inner.files.uploads().clone();
+    let uploads = host.attachment_uploads().clone();
     let sources = tokio::task::spawn_blocking(move || uploads.forward_sources(&attachments))
         .await
         .map_err(|_| {
@@ -111,14 +111,14 @@ enum Retry {
     Stop(CommandError),
 }
 
-async fn call(
-    host: &Host,
-    client: &mut PeerRpcClient,
+async fn call<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
     name: &str,
     body: PeerRpcBody,
 ) -> Result<serde_json::Value, Retry> {
-    let deadline = tokio::time::Instant::now() + host.inner.mesh.remote_dispatch().rpc_timeout();
-    let response = rpc_round_trip(client, body, deadline).await.map_err(|_| {
+    let deadline = tokio::time::Instant::now() + host.attachment_timeout();
+    let response = H::round_trip(client, body, deadline).await.map_err(|_| {
         // The stream is gone, or the owner stopped answering: nothing was sent.
         Retry::Stop(command_error(
             ErrorCode::Unavailable,
@@ -194,9 +194,9 @@ fn offer_meta(request: &AttachmentUploadRequest) -> UiAttachmentMeta {
     }
 }
 
-async fn send_one(
-    host: &Host,
-    client: &mut PeerRpcClient,
+async fn send_one<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
     name: &str,
     thread_id: &ThreadId,
     source: &crate::assets::uploads::ForwardSource,
@@ -247,9 +247,9 @@ fn unreadable() -> Retry {
 
 /// The bytes of `file` (from its start, exactly `size`), one chunk in flight, each built by
 /// `chunk(offset, base64, last)`; the answer to the last one is the owner's stored attachment.
-async fn stream_chunks(
-    host: &Host,
-    client: &mut PeerRpcClient,
+async fn stream_chunks<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
     name: &str,
     size: u64,
     mut file: tokio::fs::File,
@@ -302,9 +302,9 @@ async fn stream_chunks(
 /// admitted handle. The answer is the grant and the owner's attachments, in order, for the
 /// operation that follows on the same stream. Any failure refuses the call before the operation.
 #[allow(clippy::too_many_arguments)] // reason: one remote operation's identity plus its files
-pub(crate) async fn forward_agent_files(
-    host: &Host,
-    client: &mut PeerRpcClient,
+pub async fn forward_agent_files<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
     name: &str,
     caller_thread_id: &ThreadId,
     caller_runtime_mode: goat2_contracts::RuntimeMode,
@@ -372,9 +372,9 @@ pub(crate) async fn forward_agent_files(
     Ok(Some((grant, out)))
 }
 
-async fn send_admitted(
-    host: &Host,
-    client: &mut PeerRpcClient,
+async fn send_admitted<H: AttachmentSender>(
+    host: &H,
+    client: &mut H::Client,
     name: &str,
     grant: &str,
     index: u32,

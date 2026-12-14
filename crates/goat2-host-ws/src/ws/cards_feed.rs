@@ -125,7 +125,7 @@ pub(super) async fn cards(
                         },
                     );
                 }
-                Some(Ok(CardUpdate::BotChanged(bot))) => {
+                Some(Ok(CardUpdate::BotChanged(bot))) if host.bot_event_visible(&bot.bot_id) => {
                     client.flush_held(&tx, &sub_id);
                     client.bots.insert(bot.bot_id.clone());
                     send(
@@ -136,7 +136,9 @@ pub(super) async fn cards(
                         },
                     );
                 }
-                Some(Ok(CardUpdate::BotWorkChanged { bot_id, rows })) => {
+                Some(Ok(CardUpdate::BotWorkChanged { bot_id, rows }))
+                    if host.bot_event_visible(&bot_id) =>
+                {
                     client.flush_held(&tx, &sub_id);
                     send(
                         &tx,
@@ -157,7 +159,7 @@ pub(super) async fn cards(
                         },
                     );
                 }
-                Some(Ok(CardUpdate::BotRemoved { bot_id })) => {
+                Some(Ok(CardUpdate::BotRemoved { bot_id })) if client.bots.contains(&bot_id) => {
                     client.flush_held(&tx, &sub_id);
                     send(
                         &tx,

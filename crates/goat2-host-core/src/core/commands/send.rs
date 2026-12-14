@@ -248,14 +248,20 @@ pub(super) fn resolve_attachments(
     })
 }
 
-pub(super) async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Executed {
+pub(super) async fn send_input(
+    host: &Host,
+    thread_id: &ThreadId,
+    input: NewInput,
+    ui: Option<crate::core::actor::UiSend>,
+) -> Executed {
     if input.text.len() > BLOB_THRESHOLD_BYTES {
         return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
     }
     let trace = crate::send_trace::current();
-    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| match trace {
-        Some(trace) => Msg::TracedInput(input, tx, trace),
-        None => Msg::Input(input, tx),
+    let InputAck { input_id, run_id } = ask(host, thread_id, |tx| match (ui, trace) {
+        (Some(ui), trace) => Msg::UiInput(input, tx, ui, trace),
+        (None, Some(trace)) => Msg::TracedInput(input, tx, trace),
+        (None, None) => Msg::Input(input, tx),
     })
     .await?;
     Ok(CommandValue {
@@ -284,6 +290,7 @@ pub(super) async fn send_with_attachments(
     client_request_id: String,
     caller_run: Option<CallerRun>,
     model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+    ui: Option<crate::core::actor::UiSend>,
 ) -> Executed {
     // Validate structured composer context records before persisting, binding, or enqueueing.
     if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
@@ -390,6 +397,7 @@ pub(super) async fn send_with_attachments(
             client_request_id,
             model_override,
         },
+        ui,
     )
     .await;
     // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
@@ -506,6 +514,7 @@ pub(super) async fn execute_send_for(
         context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
+        None,
         None,
     )
     .await

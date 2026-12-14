@@ -62,31 +62,56 @@ pub async fn ask<T>(
 /// [ask] in two steps: the message is in `id`'s mailbox when this returns, and the returned
 /// future waits for the actor's answer. A caller that orders the send against something else
 /// (under a lock) awaits the answer after letting go of it.
-pub(crate) fn ask_send<T>(
+pub(crate) fn ask_send<T, F>(
     host: &Host,
     id: &ThreadId,
-    make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
-) -> Result<impl std::future::Future<Output = Result<T, Refusal>>, Refusal> {
+    make: F,
+) -> Result<impl std::future::Future<Output = Result<T, Refusal>> + use<T, F>, Refusal>
+where
+    F: FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
+{
     let (tx, rx) = oneshot::channel();
     // Inside an MCP call of the Pool's main bot (GOAT2_POOL=1) the message carries the call's
     // brain deadline to the actor, which checks it when it takes the message and right before
     // its effect.
     let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
-    let msg = with_call_deadline(make(tx));
-    if !host.send(id, msg) {
+    let (msg, receipt) = if host.is_bot_conversation(id) {
+        let (done, receipt) = oneshot::channel();
+        let outer = crate::bot::runtime::BotWrite::current(host);
+        (
+            Msg::BotReceipt(done, outer, Box::new(make(tx))),
+            Some(receipt),
+        )
+    } else {
+        (make(tx), None)
+    };
+    let msg = with_call_deadline(msg);
+    if !host.enqueue_actor(id, msg) {
         return Err(Refusal::new(
             Reason::ThreadNotFound,
             format!("thread {id} not found"),
         ));
     }
     Ok(async move {
-        rx.await.unwrap_or_else(|_| {
+        let answer = rx.await.unwrap_or_else(|_| {
             Err(match deadline {
                 // Dropped unanswered: the actor took it after the deadline.
                 Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
                 _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
             })
-        })
+        })?;
+        if let Some(receipt) = receipt {
+            receipt
+                .await
+                .map_err(|_| {
+                    Refusal::new(
+                        Reason::UnknownOutcome,
+                        "Bot write stopped before Hub acknowledgment",
+                    )
+                })?
+                .map_err(|why| Refusal::new(Reason::UnknownOutcome, why))?;
+        }
+        Ok(answer)
     })
 }
 

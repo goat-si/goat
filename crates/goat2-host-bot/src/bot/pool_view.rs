@@ -20,6 +20,56 @@ pub use goat2_host_core::bot::pool_view::PrimarySetError;
 
 /// The view while the switch is on.
 pub(crate) fn for_clients(host: &Host) -> Option<PoolMainBot> {
+    if super::pool::automatic(host) {
+        let cp = host.control_plane();
+        // A frozen learner can report its applied remote owner before local work resumes.
+        // The pointer never grants a write permit. Readiness travels separately in poolOwner.
+        if !cp.is_active() || !host.bot_services().pool_on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let node = cp.node()?;
+        let view = node.metrics_view();
+        if !node.pool_enabled()
+            || node.superseded().borrow().is_some()
+            || view.role.is_none()
+            || view.leader.is_none()
+            || (view.leading && !view.quorum_fresh)
+        {
+            return None;
+        }
+        // The remote pointer becomes visible after the local profile transaction. A
+        // transfer back here can otherwise install a second Main before the old one
+        // has been demoted. A stale journal can only withhold this view, never name it.
+        let journal = read_journal(&host.options().data_dir).ok()?;
+        if !journal.enrolled
+            || !matches!(
+                journal.local_main,
+                super::pool::LocalMain::Archived { .. } | super::pool::LocalMain::Absent
+            )
+        {
+            return None;
+        }
+        let main = node.try_read(|s| {
+            let main = super::pool::applied_main(s)?;
+            let hub = s.hub.as_ref()?;
+            let (me, _) = hub.reservations.iter().find(|(_, id)| **id == node.id())?;
+            (s.lineage == *node.lineage()
+                && &main.machine != me
+                && journal.machine.as_ref() == Some(me)
+                && journal.main.as_ref() == Some(&main)
+                && !s.pool_is_worker(me)
+                && view.voters.contains(&main.machine)
+                && hub.grant.as_ref().is_none_or(|g| g.node != node.id()))
+            .then_some(main)
+        })??;
+        if cp
+            .node()
+            .is_none_or(|current| !std::sync::Arc::ptr_eq(&current, &node))
+        {
+            return None;
+        }
+        return PoolMainBot::new(&main.bot_id, &main.machine);
+    }
     let state = host.bot_services();
     let on = state.pool_on.load(Ordering::Relaxed);
     on.then(|| {
@@ -46,17 +96,21 @@ pub(crate) fn main_elsewhere(journal: &JoinJournal) -> Option<PoolMainBot> {
 /// Reads the journal again; wakes host-status subscribers and answers true when the view changed.
 pub(crate) fn refresh(host: &Host) -> bool {
     let state = host.bot_services();
-    let next = match state
-        .pool_on
-        .load(Ordering::Relaxed)
-        .then(|| read_journal(&host.options().data_dir))
-    {
-        Some(Ok(journal)) => main_elsewhere(&journal),
-        Some(Err(err)) => {
-            tracing::warn!(target: "goat2_host_core::bot::pool_view", %err, "pool/join.json cannot be read; the Pool main is not shown");
-            None
+    let next = if super::pool::automatic(host) {
+        for_clients(host)
+    } else {
+        match state
+            .pool_on
+            .load(Ordering::Relaxed)
+            .then(|| read_journal(&host.options().data_dir))
+        {
+            Some(Ok(journal)) => main_elsewhere(&journal),
+            Some(Err(err)) => {
+                tracing::warn!(target: "goat2_host_core::bot::pool_view", %err, "pool/join.json cannot be read; the Pool main is not shown");
+                None
+            }
+            None => None,
         }
-        None => None,
     };
     let previous = std::mem::replace(
         &mut *state
@@ -234,6 +288,11 @@ pub(crate) async fn set_primary(
     if !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return Err(PrimarySetError::Unavailable(
             "the Pool is off on this machine (GOAT2_POOL=0)".into(),
+        ));
+    }
+    if super::pool::automatic(host) {
+        return Err(PrimarySetError::Refused(
+            "change the automatic Hub through the transfer operation".into(),
         ));
     }
     let journal = read_journal(&host.options().data_dir)

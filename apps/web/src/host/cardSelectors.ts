@@ -1,6 +1,7 @@
 // WeakMap-indexed selectors over HostState.cards / bots (keeps repeated reads O(1) at 30-machine / 1,000+ thread scale).
 import { FAILED_START_SUMMARY, isFailedStartHold } from "@goat2/client";
 import type { BotProfile, ThreadCard } from "./wire.ts";
+import type { PoolFence } from "./hostStatus.ts";
 import type { HostState } from "./store.ts";
 import { cardRevision } from "./cardRevisions.ts";
 import { resolveLauncherOwnerKey, threadKey } from "./threadIdentity.ts";
@@ -64,6 +65,11 @@ export interface BotRowData {
   card: ThreadCard | null;
   /** Set when the bot view shows one of the bot's chat tabs (#4246): `threadId` and `card` are that tab's. */
   tabThreadId?: string;
+  /** Session identity and authority from the current Hub read. Never infer either from the local profile. */
+  poolProfile?: BotProfile;
+  logicalId?: string;
+  poolKey?: string;
+  expectedPoolOwner?: PoolFence;
 }
 
 interface CardIndex {
@@ -81,6 +87,22 @@ interface BotIndex {
 // Tokens link only one publication back; index values never contain a raw card map or a prior index.
 const botIndexes = new WeakMap<object, WeakRef<BotIndex>>();
 const botIndexesByCards = new WeakMap<Record<string, ThreadCard>, { token: object; index: BotIndex }>();
+// Remote cards are already indexed by (machine, thread) in the store. They are joined by
+// exact bot id in botSessionCard, never added to the local card-only fallback.
+function localBotCard(card: ThreadCard | undefined): card is ThreadCard & { botId: string } {
+  return card?.kind === "bot" && !card.machine && Boolean(card.botId);
+}
+
+export function botSessionCard(cards: Readonly<Record<string, ThreadCard | undefined>>, profile: BotProfile, machine?: ThreadCard["machine"]): ThreadCard | null {
+  const card = cards[threadKey(profile.sessionThreadId, machine)];
+  return card?.kind === "bot" && !card.archivedAt && card.id === profile.sessionThreadId &&
+    card.botId === profile.botId && card.machine?.nodeId === machine?.nodeId ? card : null;
+}
+
+export function botThreadKey(row: BotRowData): string | null {
+  return row.threadId ? threadKey(row.threadId, row.card?.machine) : null;
+}
+
 function getBotIndex(cards: Record<string, ThreadCard>): BotIndex {
   const rev = cardRevision(cards);
   const cached = botIndexesByCards.get(cards);
@@ -88,13 +110,13 @@ function getBotIndex(cards: Record<string, ThreadCard>): BotIndex {
   const previous = rev.previous && botIndexes.get(rev.previous)?.deref();
   let cardsByBot: Map<string, ThreadCard>;
   let botKeys: Set<string>;
-  if (previous && rev.ids && rev.ids.every((key) => previous.botKeys.has(key) === Boolean(cards[key]?.kind === "bot" && cards[key]?.botId))) {
+  if (previous && rev.ids && rev.ids.every((key) => previous.botKeys.has(key) === localBotCard(cards[key]))) {
     botKeys = previous.botKeys;
     if (rev.ids.some((key) => botKeys.has(key))) {
       cardsByBot = new Map();
       for (const key of botKeys) {
         const card = cards[key];
-        if (card?.kind === "bot" && card.botId) cardsByBot.set(card.botId, card);
+        if (localBotCard(card)) cardsByBot.set(card.botId, card);
       }
     } else cardsByBot = previous.cardsByBot;
   } else {
@@ -102,7 +124,7 @@ function getBotIndex(cards: Record<string, ThreadCard>): BotIndex {
     botKeys = new Set();
     for (const key in cards) {
       const card = cards[key];
-      if (card?.kind === "bot" && card.botId) {
+      if (localBotCard(card)) {
         botKeys.add(key);
         cardsByBot.set(card.botId, card);
       }
@@ -171,7 +193,7 @@ export function botRows(state: HostState): BotRowData[] {
   const rows: BotRowData[] = [];
   for (const botId of ids) {
     const bot = state.bots[botId];
-    const card = (bot ? state.cards[bot.sessionThreadId] : undefined) ?? cardsByBot.get(botId) ?? null;
+    const card = bot ? botSessionCard(state.cards, bot) : cardsByBot.get(botId) ?? null;
     const st = botStateOf(card);
     rows.push({
       botId,

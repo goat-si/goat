@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   calls: [] as string[],
   bots: [] as ReadonlyArray<Record<string, unknown>>,
   connected: true,
+  poolRoute: undefined as unknown,
   botRef: null as { readonly environmentId: string; readonly threadId: string } | null,
   environmentId: "env",
   // A bot-list read refused for access; the query keeps its earlier answer beside it.
@@ -38,6 +39,7 @@ vi.mock("./useMobileGoatBotHomeMode", () => ({
       },
     ],
     botRef: state.botRef,
+    poolRoute: state.poolRoute,
   }),
 }));
 vi.mock("../../state/use-thread-detail", () => ({ useThreadVisibleTurnItems: () => [] }));
@@ -127,6 +129,7 @@ afterEach(async () => {
   state.bots = [];
   state.connected = true;
   state.botRef = null;
+  state.poolRoute = undefined;
   state.environmentId = "env";
   state.cause = null;
   state.slack = null;
@@ -460,4 +463,41 @@ it("a member's chat never says it is missing while its computer's bot list is be
   await draw();
   expect(said).not.toContain(true);
   stopFollowing();
+});
+
+it("filters by applied owner and roster and tracks a member's logical identity through physical id collisions", async () => {
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  const select = (id: string, generation: string, physical: string) => {
+    state.environmentId = id;
+    state.poolRoute = { environmentId: id, sourceId: "first", owner: {
+      clusterId: "cluster", nodeId: id, generation, rosterRevision: "9",
+      roster: { "origin/goat": "mapped-main", "origin/scout": physical },
+    } };
+    const profile = (botId: string, role = "member") => ({
+      botId, role, name: botId, environmentId: id, state: "active", sessionThreadId: id + "-" + botId,
+    });
+    state.bots = [
+      profile("mapped-main", "main"), profile("goat", "main"), profile(physical), profile("unrelated"),
+      { ...profile(physical), environmentId: "third" }, { ...profile(physical), state: "deleted" },
+    ];
+  };
+  let result: ReturnType<typeof useMobileGoatBotMember> | undefined;
+  function Named() {
+    result = useMobileGoatBotMember("scout", "first");
+    return null;
+  }
+  root = createRoot(document.createElement("div"));
+  select("first", "1", "scout");
+  await act(async () => root?.render(<Named />));
+  expect(result?.listedBots.map((item) => item.botId)).toEqual(["mapped-main", "scout"]);
+  select("second", "2", "renamed");
+  await act(async () => root?.render(<Named />));
+  expect(result?.member?.sessionThreadId).toBe("second-renamed");
+  state.refreshed = true;
+  await act(async () => root?.render(<Named />));
+  expect(result?.listedBots).toEqual([]);
+  state.refreshed = false;
+  select("first", "3", "returned");
+  await act(async () => root?.render(<Named />));
+  expect(result?.member?.sessionThreadId).toBe("first-returned");
 });

@@ -548,6 +548,7 @@ fn send_input(
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )

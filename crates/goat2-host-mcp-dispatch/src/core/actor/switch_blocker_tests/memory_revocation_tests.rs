@@ -185,6 +185,7 @@ async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send()
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -265,6 +266,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -343,6 +345,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -490,6 +493,7 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -687,6 +691,7 @@ kind: project
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

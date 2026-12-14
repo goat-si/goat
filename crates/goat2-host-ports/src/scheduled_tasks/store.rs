@@ -594,6 +594,16 @@ impl ScheduleStore {
     /// Tasks overdue beyond their half-period catch-up grace window have `next_run_at_ms` advanced
     /// forward silently without firing, preventing overdue bursts after sleep or restart.
     pub fn claim_due_tasks(&mut self, now_ms: i64) -> Result<Vec<TaskRecord>, ScheduleError> {
+        self.claim_due_tasks_if(now_ms, |_| true)
+    }
+
+    /// A frozen or remote-owned bot retains its unclaimed due occurrence.
+    /// The predicate must not re-enter the schedule store.
+    pub fn claim_due_tasks_if(
+        &mut self,
+        now_ms: i64,
+        allow: impl Fn(&TaskRecord) -> bool,
+    ) -> Result<Vec<TaskRecord>, ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let sql = format!(
             "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
@@ -647,7 +657,7 @@ impl ScheduleStore {
             .map_err(db_err)?;
         }
         let mut eligible = Vec::new();
-        for mut task in due {
+        for mut task in due.into_iter().filter(allow) {
             let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
             let effective = effective_schedule(&task.schedule);
             let next_ms = compute_next_run_for(&task.id, &effective, &task.timing, now_ms);
@@ -1371,6 +1381,23 @@ mod tests {
             created_at_ms: due_at_ms - 60_000,
             updated_at_ms: due_at_ms - 60_000,
         }
+    }
+
+    #[test]
+    fn frozen_hub_routine_keeps_its_due_time() {
+        let mut store = ScheduleStore::open_in_memory().unwrap();
+        let now = 1_796_153_400_000_i64;
+        for id in ["frozen", "local"] {
+            store.insert_task(&sample_due_task(id, now)).unwrap();
+        }
+        let fired = store.claim_due_tasks_if(now, |t| t.id != "frozen").unwrap();
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].id, "local");
+        assert_eq!(
+            store.get_task("frozen").unwrap().unwrap().next_run_at_ms,
+            Some(now)
+        );
+        assert_eq!(store.claim_due_tasks(now).unwrap()[0].id, "frozen");
     }
 
     #[test]

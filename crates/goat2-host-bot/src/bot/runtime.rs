@@ -122,6 +122,27 @@ fn lane(
 
 #[async_trait]
 impl BotRuntime for BotService {
+    async fn switch_hub(
+        &self,
+        host: &Host,
+        request: crate::control_plane::SetHubRequest,
+    ) -> Result<crate::control_plane::HubMutationOutcome, String> {
+        super::auto_hub::switch_hub(host, request).await
+    }
+
+    fn fleet_hub_enabled(&self, host: &Host) -> bool {
+        super::auto_hub::enabled(host)
+    }
+
+    async fn fleet_hub_request(
+        &self,
+        host: &Host,
+        peer_device_id: &str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        super::auto_hub::receive(host, peer_device_id, request).await
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -136,6 +157,7 @@ impl BotRuntime for BotService {
         models::start(host);
         routing::reconcile(host);
         pool::start(host);
+        super::auto_hub::start(host);
         guards::start(host);
         watchdog::start(host);
         proactive::start(host);
@@ -550,5 +572,16 @@ impl BotRuntime for BotService {
         action: goat2_contracts::ProactiveAction,
     ) -> CommandReply {
         proactive::handle_action(host, action).await
+    }
+
+    async fn begin_bot_write(
+        &self,
+        host: &Host,
+    ) -> Result<goat2_host_core::bot::runtime::BotWrite, String> {
+        super::auto_hub::barrier::begin(host).await
+    }
+
+    async fn flush_bot_write(&self, host: &Host) -> Result<(), String> {
+        super::auto_hub::barrier::flush(host).await
     }
 }

@@ -89,11 +89,11 @@ fn config_from_env_defaults_and_resumes_existing_cluster() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let tmp = tempfile::tempdir().unwrap();
 
-    // Unset env & no cluster.json => Disabled.
+    // Unset production mode starts the automatic control plane.
     {
         let _env = EnvRestore::set(None);
         let cfg = ControlPlaneConfig::from_env(tmp.path().to_path_buf(), "m1".into());
-        assert_eq!(cfg.mode, ControlPlaneMode::Disabled);
+        assert_eq!(cfg.mode, ControlPlaneMode::Auto);
     }
 
     // Explicit opt-in values => Standalone.
@@ -1142,4 +1142,400 @@ async fn leader_background_peer_sync_converges_three_node_cluster_automatically(
     node1.shutdown().await;
     node2.shutdown().await;
     node3.shutdown().await;
+}
+
+fn auto_config(tmp: &tempfile::TempDir, machine: &str) -> ControlPlaneConfig {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _env = EnvRestore::set(None);
+    let mut cfg = ControlPlaneConfig::from_env(tmp.path().to_owned(), machine.into());
+    cfg.timings = fast_timings();
+    cfg
+}
+
+#[test]
+fn auto_opt_out_never_opens_the_control_directory() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    for mode in ["0", "FALSE", " Off "] {
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = EnvRestore::set(Some(mode));
+        let cfg = ControlPlaneConfig::from_env(tmp.path().to_owned(), "m1".into());
+        assert_eq!(cfg.mode, ControlPlaneMode::Disabled);
+        assert!(!tmp.path().join("control").exists());
+    }
+}
+
+async fn await_home(cp: &ControlPlaneHandle, machine: &str) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut retry = tokio::time::interval(Duration::from_millis(20));
+        while cp.fleet_home_device_id().as_deref() != Some(machine) {
+            retry.tick().await;
+        }
+    })
+    .await
+    .expect("applied Home");
+}
+
+#[tokio::test]
+async fn auto_solo_has_cluster_bound_home_and_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&tmp, "m1"))
+        .await
+        .unwrap();
+    assert!(cp.is_active());
+    await_home(&cp, "m1").await;
+    let health = cp.health_snapshot().await;
+    let node = cp.node().unwrap();
+    assert_eq!(node.lineage().id, health.cluster_id.clone().unwrap());
+    assert_eq!(&node.read(|s| s.lineage.clone()).await, node.lineage());
+    assert_eq!(health.voters, 1);
+    cp.shutdown().await;
+    let resumed = ControlPlaneHandle::start(auto_config(&tmp, "m1"))
+        .await
+        .unwrap();
+    await_home(&resumed, "m1").await;
+    assert_eq!(resumed.node().unwrap().lineage(), node.lineage());
+    resumed.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_adopt_replaces_solo_in_place_then_restarts_as_a_learner() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let router = Arc::new(InProcClusterRouter::default());
+    let dial = |caller: &str| {
+        Arc::new(InProcDialer {
+            caller_pen_node_id: caller.to_owned(),
+            router: router.clone(),
+        })
+    };
+    let a = ControlPlaneHandle::start_with_dialer(auto_config(&a_dir, "A"), dial("pen-a"))
+        .await
+        .unwrap();
+    let b = ControlPlaneHandle::start_with_dialer(auto_config(&b_dir, "B"), dial("pen-b"))
+        .await
+        .unwrap();
+    await_home(&a, "A").await;
+    await_home(&b, "B").await;
+    let old = b.node().unwrap();
+    let leader = a.node().unwrap();
+    let cluster = &leader.lineage().id;
+    assert_ne!(old.lineage(), leader.lineage());
+    let id = ControlPlaneHandle::auto_node_id(cluster, "B");
+    let peer = ClusterPeerConfig::new(leader.id(), "A").with_pen_node_id("pen-a");
+    let mut changed = b.watch_membership();
+    let pool = b_dir.path().join("pool");
+    std::fs::create_dir_all(&pool).unwrap();
+    std::fs::write(pool.join("join.json"), b"old journal").unwrap();
+    std::fs::write(pool.join("replica.json"), b"old replica").unwrap();
+    b.adopt_learner(cluster, id, peer.clone()).await.unwrap();
+    assert!(b.is_auto());
+    assert_eq!(b.node().unwrap().lineage(), leader.lineage());
+    assert!(b.voter_node_ids().is_empty());
+    assert!(b.fleet_home_device_id().is_none());
+    assert!(changed.has_changed().unwrap());
+    changed.borrow_and_update();
+    assert_eq!(b.resolve_caller_node_id("pen-a"), Some(leader.id()));
+    assert!(
+        old.propose(Command::SetHome {
+            machine: "stale".into()
+        })
+        .await
+        .is_err()
+    );
+    assert!(!pool.join("join.json").exists());
+    assert!(!pool.join("replica.json").exists());
+    b.adopt_learner(cluster, id, peer.clone()).await.unwrap();
+    router.register(leader.id(), a.clone());
+    router.register(id, b.clone());
+    a.peers().upsert_peer(PeerEndpoint {
+        node_id: id,
+        machine_id: "B".into(),
+        pen_node_id: "pen-b".into(),
+        noise_pub: None,
+    });
+    tokio::time::timeout(Duration::from_secs(10), a.add_learner(id, "B"))
+        .await
+        .unwrap()
+        .unwrap();
+    await_home(&b, "A").await;
+    assert_eq!(b.health_snapshot().await.learners, 1);
+    assert!(changed.has_changed().unwrap());
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut retry = tokio::time::interval(Duration::from_millis(20));
+        while leader.read(|s| s.entry_format_of(id)).await != goat2_control::state::ENTRY_VERSION {
+            retry.tick().await;
+        }
+    })
+    .await
+    .expect("the original dialer carries the learner's format acknowledgement");
+    assert_eq!(
+        std::fs::read(b_dir.path().join("control/replica.json")).unwrap(),
+        b"old replica"
+    );
+    assert_eq!(
+        std::fs::read(b_dir.path().join("control/join.json")).unwrap(),
+        b"old journal"
+    );
+    std::fs::write(pool.join("join.json"), b"new journal").unwrap();
+    b.shutdown().await;
+    let resumed = ControlPlaneHandle::start_with_dialer(auto_config(&b_dir, "B"), dial("pen-b"))
+        .await
+        .unwrap();
+    router.register(id, resumed.clone());
+    await_home(&resumed, "A").await;
+    assert_eq!(resumed.node().unwrap().id(), id);
+    assert_eq!(
+        std::fs::read(pool.join("join.json")).unwrap(),
+        b"new journal"
+    );
+    assert_eq!(resumed.voter_node_ids(), [leader.id()].into());
+    assert!(
+        resumed
+            .adopt_learner(&uuid::Uuid::new_v4().to_string(), id, peer)
+            .await
+            .is_err()
+    );
+    resumed.shutdown().await;
+    a.shutdown().await;
+    router.unregister(id);
+    router.unregister(leader.id());
+}
+
+#[tokio::test]
+async fn auto_restart_before_first_append_never_bootstraps_the_learner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&tmp, "B"))
+        .await
+        .unwrap();
+    await_home(&cp, "B").await;
+    let cluster = uuid::Uuid::new_v4().to_string();
+    let leader = ClusterPeerConfig::new(3, "A").with_pen_node_id("pen-a");
+    cp.adopt_learner(&cluster, 4, leader).await.unwrap();
+    cp.shutdown().await;
+    let resumed = ControlPlaneHandle::start(auto_config(&tmp, "B"))
+        .await
+        .unwrap();
+    assert_eq!(resumed.node().unwrap().lineage().id, cluster);
+    assert!(
+        !resumed
+            .node()
+            .unwrap()
+            .raft()
+            .is_initialized()
+            .await
+            .unwrap()
+    );
+    assert_eq!(resumed.resolve_caller_node_id("pen-a"), Some(3));
+    assert!(resumed.fleet_home_device_id().is_none());
+    resumed.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_fake_and_invalid_identity_do_not_form_a_voter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake_config = || {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = EnvRestore::set(None);
+        ControlPlaneConfig::for_host(tmp.path().to_owned(), "A".into(), false)
+    };
+    let fake = ControlPlaneHandle::start(fake_config()).await.unwrap();
+    assert_eq!(fake.state(), ControlPlaneState::Disabled);
+    for invalid in ["", "local", " A", "A\nB"] {
+        assert!(
+            ControlPlaneHandle::start(auto_config(&tmp, invalid))
+                .await
+                .is_err()
+        );
+    }
+    assert!(!tmp.path().join("control").exists());
+    let dir = ControlDir::open(tmp.path()).unwrap();
+    std::fs::write(dir.root().join("cluster.json"), b"{").unwrap();
+    assert!(ControlPlaneHandle::start(fake_config()).await.is_err());
+    assert!(
+        ControlPlaneHandle::start(auto_config(&tmp, "A"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(dir.root().join("cluster.json")).unwrap(),
+        b"{"
+    );
+}
+
+#[tokio::test]
+async fn auto_retirement_recovers_forward_and_missing_selection_stays_fenced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&tmp, "B"))
+        .await
+        .unwrap();
+    await_home(&cp, "B").await;
+    let cluster = uuid::Uuid::new_v4().to_string();
+    let peer = ClusterPeerConfig::new(3, "A").with_pen_node_id("pen-a");
+    assert!(cp.adopt_learner(&cluster, 3, peer.clone()).await.is_err());
+    assert!(
+        cp.adopt_learner("../invalid", 4, peer.clone())
+            .await
+            .is_err()
+    );
+    assert!(cp.is_active());
+    let retired = tmp.path().join("control");
+    let pool = tmp.path().join("pool");
+    std::fs::create_dir(&pool).unwrap();
+    std::fs::write(pool.join("join.json"), b"original").unwrap();
+    // Force a failure after retirement but before the archive rename.
+    std::fs::write(retired.join("join.json"), b"conflict").unwrap();
+    assert!(cp.adopt_learner(&cluster, 4, peer).await.is_err());
+    assert_eq!(cp.state(), ControlPlaneState::Failed);
+    assert!(cp.node().is_none());
+    assert!(
+        cp.propose(Command::SetHome {
+            machine: "B".into()
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        ControlPlaneHandle::start(auto_config(&tmp, "B"))
+            .await
+            .is_err()
+    );
+    std::fs::remove_file(retired.join("join.json")).unwrap();
+    let resumed = ControlPlaneHandle::start(auto_config(&tmp, "B"))
+        .await
+        .unwrap();
+    assert_eq!(resumed.node().unwrap().lineage().id, cluster);
+    assert_eq!(
+        std::fs::read(retired.join("join.json")).unwrap(),
+        b"original"
+    );
+    assert!(retired.join("raft/log/log.jsonl").metadata().unwrap().len() > 0);
+    resumed.shutdown().await;
+    let selected = tmp
+        .path()
+        .join("auto-raft")
+        .join(cluster)
+        .join("control/cluster.json");
+    let log = selected.parent().unwrap().join("raft/log/log.jsonl");
+    std::fs::remove_file(&log).unwrap();
+    assert!(
+        ControlPlaneHandle::start(auto_config(&tmp, "B"))
+            .await
+            .is_err()
+    );
+    assert!(!log.exists(), "do not recreate a selected record's log");
+    std::fs::remove_file(&selected).unwrap();
+    assert!(
+        ControlPlaneHandle::start(auto_config(&tmp, "B"))
+            .await
+            .is_err()
+    );
+    assert!(!selected.exists());
+    assert!(
+        ControlPlaneHandle::start(ControlPlaneConfig::standalone(
+            tmp.path().to_owned(),
+            "B".into()
+        ))
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn auto_raft_stream_binds_both_ids_lineage_and_live_binding() {
+    use super::transport::bind_auto;
+    let tmp = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&tmp, "B"))
+        .await
+        .unwrap();
+    await_home(&cp, "B").await;
+    let cluster = uuid::Uuid::new_v4().to_string();
+    let pen = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let peer = ClusterPeerConfig::new(3, "A").with_pen_node_id(pen);
+    cp.adopt_learner(&cluster, 4, peer).await.unwrap();
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind("A", pen, "2026-12-14T00:00:00Z")
+        .unwrap();
+    cp.set_bindings(Some(bindings.clone()));
+    cp.sync_pen_snapshot(
+        &[SnapshotMember {
+            node_id: pen.into(),
+            noise_pub: "fixture".into(),
+            name: "A".into(),
+            online: true,
+        }],
+        &bindings,
+    );
+    let dial = || {
+        let (client, server) = tokio::io::duplex(8192);
+        let cp = cp.clone();
+        tokio::spawn(async move {
+            cp.serve_verified_stream(pen.into(), server, std::future::pending())
+                .await;
+        });
+        client
+    };
+    let lineage = cp.node().unwrap().lineage().clone();
+    let other = LineageId {
+        n: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    for (source, target, expected) in [(3, 5, &lineage), (6, 4, &lineage), (3, 4, &other)] {
+        assert!(
+            bind_auto(&mut dial(), expected, source, target, true)
+                .await
+                .is_err()
+        );
+    }
+    for invalid in [other, LineageId { n: 2, id: cluster }] {
+        let mut stream = dial();
+        bind_auto(&mut stream, &lineage, 3, 4, true).await.unwrap();
+        let mut request = sample_prevote_request(3);
+        request.lineage = invalid;
+        write_wire_request(&mut stream, 1, &request).await;
+        let mut response = [0u8; 1];
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), stream.read(&mut response))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        assert!(cp.node().unwrap().superseded().borrow().is_none());
+    }
+    let (policy, _) =
+        tokio::sync::watch::channel(std::collections::BTreeSet::from(["A".to_owned()]));
+    let policy_check = policy.clone();
+    cp.set_auto_peer_policy(move |machine| {
+        policy_check
+            .borrow()
+            .contains(machine)
+            .then(|| policy_check.subscribe())
+    });
+    let mut denied = dial();
+    bind_auto(&mut denied, &lineage, 3, 4, true).await.unwrap();
+    policy.send_modify(|peers| peers.clear());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), denied.read(&mut [0u8; 1]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    assert_eq!(cp.resolve_caller_node_id(pen), None);
+    policy.send_modify(|peers| {
+        peers.insert("A".into());
+    });
+    let mut stream = dial();
+    bind_auto(&mut stream, &lineage, 3, 4, true).await.unwrap();
+    bindings.forget_device("A");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), stream.read(&mut [0u8; 1]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    assert_eq!(cp.resolve_caller_node_id(pen), None);
+    cp.shutdown().await;
 }

@@ -317,7 +317,9 @@ pub struct HostStatusValue {
     pub git_text_generation: bool,
     /// Folders whose disk checks do not answer in time (fs_gate), oldest first, at most 32.
     pub folders_not_responding: Vec<goat2_contracts::HostFolderNotResponding>,
-    /// The Pool's main bot when it lives on another machine (host_status.poolMain).
+    /// The applied Hub generation and roster (host_status.poolOwner).
+    pub pool_owner: Option<goat2_contracts::PoolOwner>,
+    /// The physical main when it lives on another machine (host_status.poolMain).
     pub pool_main: Option<goat2_contracts::PoolMainBot>,
     /// The Pool's brain as this machine's replica shows it (host_status.poolBrain).
     pub pool_brain: Option<goat2_contracts::PoolBrainStatus>,

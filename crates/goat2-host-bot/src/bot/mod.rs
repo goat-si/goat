@@ -12,6 +12,7 @@ pub use goat2_host_core::bot::{
     model_policy, models, notes, registry, routing, tools, untrusted,
 };
 
+pub(crate) mod auto_hub;
 pub mod brief;
 #[cfg(test)]
 mod capabilities_moved_tests;
@@ -67,6 +68,7 @@ pub struct BotState {
     pub(crate) seen_batches: std::sync::atomic::AtomicU64,
     /// One Pool join run at a time ([pool::reconcile]).
     pub(crate) pool_join: tokio::sync::Mutex<()>,
+    pub(crate) auto_hub: auto_hub::Coordinator,
     /// The Pool switch as host start read it ([pool::start_with]).
     pub pool_on: std::sync::atomic::AtomicBool,
     /// The Pool switch host start takes instead of `GOAT2_POOL` when it is set before start
@@ -89,8 +91,7 @@ pub struct BotState {
     /// it pending ([pool_brain::keep_once]).
     pub(crate) brain_takeover: Mutex<Option<(u64, std::time::Instant)>>,
     /// Per bot thread, what the last write fence decided ([pool_brain::output_allowed]).
-    pub(crate) brain_permits:
-        Mutex<std::collections::HashMap<ThreadId, Option<pool_brain::BrainPermit>>>,
+    pub(crate) brain_permits: Mutex<pool_brain::PermitCache>,
     /// One replica file change at a time ([pool_sync]).
     pub(crate) pool_sync: tokio::sync::Mutex<()>,
     /// A replication step is running ([pool_sync::kick]).
@@ -148,6 +149,7 @@ impl Default for BotState {
             seen: Mutex::default(),
             seen_batches: std::sync::atomic::AtomicU64::new(0),
             pool_join: tokio::sync::Mutex::new(()),
+            auto_hub: auto_hub::Coordinator::default(),
             pool_on: std::sync::atomic::AtomicBool::new(false),
             pool_switch: std::sync::OnceLock::new(),
             pool_role: std::sync::OnceLock::new(),

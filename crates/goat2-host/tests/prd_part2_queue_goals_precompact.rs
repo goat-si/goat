@@ -135,6 +135,7 @@ async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_resta
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -152,6 +153,7 @@ async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_resta
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -577,6 +579,7 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
             attachments: None,
             context_records: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

@@ -269,7 +269,8 @@ vi.mock("../../state/entities", () => ({
           (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
         ) ?? null),
 }));
-vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({
+vi.mock("../goat-bot/useMobileGoatBotHomeMode", async () => ({
+  mainBotChat: (await import("../goat-bot/mobilePoolOwner")).mainBotChat,
   useMobileGoatBotHomeMode: () => ({ botRef: mocks.homeBotRef }),
 }));
 vi.mock("../goat-bot/GoatBotFace", () => ({

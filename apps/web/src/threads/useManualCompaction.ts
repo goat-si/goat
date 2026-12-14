@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { webT } from "../i18n/index.ts";
+import type { OutboxTarget } from "../host/outbox.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import type { LogLine } from "../host/wire.ts";
 import { useClient, useHostSelector, useThreadView } from "../host/HostProvider.tsx";
 import type { ServerProviderEntry } from "../providers/wire.ts";
@@ -69,13 +71,15 @@ interface PendingCompaction {
 export function useManualCompaction(input: {
   readonly threadId: string | null;
   /** The thread's machine when it runs on another one: /compact is a send, routed like any send to that machine. */
+  readonly target?: OutboxTarget;
+  readonly canSend?: () => boolean;
   readonly machine?: MachineRef | null | undefined;
   readonly provider: ServerProviderEntry | null | undefined;
   readonly disabledReason: string | null;
 }) {
   const { threadId, machine, provider, disabledReason } = input;
   const client = useClient();
-  const view = useThreadView(threadId);
+  const view = useThreadView(threadId ? threadKey(threadId, machine) : null);
   const [pendingByThread, setPendingByThread] = useState<Record<string, PendingCompaction>>({});
   const [error, setError] = useState<{ readonly threadId: string; readonly message: string } | null>(null);
   const [timedOutIds, setTimedOutIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -106,9 +110,9 @@ export function useManualCompaction(input: {
   const supported = providerSupportsManualCompaction(provider);
   const compacting = pending !== null;
   const onCompact = () => {
-    if (!supported || !threadId || disabledReason || pending) return;
+    if (!supported || !threadId || disabledReason || pending || input.canSend?.() === false) return;
     setError(null);
-    const entry = client.sendMessage({ threadId, ...(machine ? { machine } : {}) }, "/compact", "followup");
+    const entry = client.sendMessage(input.target ?? { threadId, ...(machine ? { machine } : {}) }, "/compact", "followup");
     setPendingByThread((current) => ({ ...current, [threadId]: { threadId, clientRequestId: entry.clientRequestId } }));
     window.setTimeout(() => {
       setTimedOutIds((current) => new Set(current).add(entry.clientRequestId));

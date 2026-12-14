@@ -322,12 +322,9 @@ pub async fn sync_project_memory_cas(
     if !memory.is_enabled() {
         return Ok(MemorySyncOutcome::SkippedPolicy);
     }
-    let main_bot_excludes = host
-        .bots_snapshot()
-        .into_iter()
-        .find(|b| b.bot_id.as_str() == "goat")
-        .is_some_and(|b| b.exclude_shared_memory);
-    if main_bot_excludes {
+    let main = crate::bot::pool::mapped_main(host);
+    let auto = crate::bot::pool::automatic(host);
+    if main.as_ref().is_some_and(|b| b.exclude_shared_memory) || (auto && main.is_none()) {
         return Ok(MemorySyncOutcome::SkippedPolicy);
     }
 
@@ -356,6 +353,15 @@ pub async fn sync_project_memory_cas(
             actor: "proactive-bot".to_owned(),
             source: Some("proactive-activity".to_owned()),
         };
+        if auto {
+            let current = crate::bot::pool::mapped_main(host);
+            if current.as_ref().is_none_or(|b| {
+                b.exclude_shared_memory || Some(&b.bot_id) != main.as_ref().map(|b| &b.bot_id)
+            }) {
+                return Ok(MemorySyncOutcome::SkippedPolicy);
+            }
+            super::checkpoint::verify_fence_now(host, main.as_ref().map(|b| &b.session_thread_id))?;
+        }
         match memory.write_file(req).await {
             Ok(_) => return Ok(MemorySyncOutcome::Updated),
             Err(err) => {

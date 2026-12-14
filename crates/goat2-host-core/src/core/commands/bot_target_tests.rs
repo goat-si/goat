@@ -67,6 +67,7 @@ async fn send(
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -265,4 +266,58 @@ async fn a_bot_target_outside_a_persons_bot_chat_send_is_refused() {
     assert!(inputs(&host, &writer_chat).is_empty());
     assert!(inputs(&host, &shuffle_chat).is_empty());
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_delayed_pooled_send_cannot_land_on_a_standalone_bot() {
+    let (host, _dir) = setup().await;
+    let (_, thread) = member(&host, "Writer");
+    let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type":"send_input","reqId":"r1","clientRequestId":"owner-retry",
+        "threadId":thread,"text":"stale","mode":"followup",
+        "expectedPoolOwner":{
+            "clusterId":"0531f674-e63c-46ca-97ec-c80bbde81c3a",
+            "generation":"2","rosterRevision":"3","nodeId":"hub"
+        }
+    }))
+    .unwrap();
+    let result = host.command(frame).await;
+    let written = inputs(&host, &thread);
+    host.shutdown().await;
+    assert_eq!(result.unwrap_err().reason, "not_available");
+    assert!(written.is_empty());
+}
+
+#[tokio::test]
+async fn a_send_already_in_the_mailbox_rechecks_ownership_before_append() {
+    let (host, _dir) = setup().await;
+    let (_, thread) = member(&host, "Writer");
+    // Start after command admission, as if the host had left its fleet while the
+    // message was waiting. No command-layer check can catch this send.
+    let result = super::send_with_attachments(
+        &host,
+        thread.clone(),
+        "stale".into(),
+        InputMode::Followup,
+        vec![],
+        vec![],
+        "mailbox-owner".into(),
+        None,
+        None,
+        Some(crate::core::actor::UiSend {
+            expected_pool_owner: Some(Box::new(goat2_contracts::ExpectedPoolOwner {
+                cluster_id: "cluster".into(),
+                generation: 1,
+                roster_revision: 1,
+                node_id: "hub".into(),
+            })),
+        }),
+    )
+    .await;
+    let written = inputs(&host, &thread);
+    host.shutdown().await;
+    let refused = result.expect_err("the former owner must refuse");
+    assert_eq!(refused.error.reason, "not_available");
+    assert!(refused.passing);
+    assert!(written.is_empty());
 }

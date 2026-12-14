@@ -7,7 +7,10 @@
 //! first (below), so it keeps its main bot and a machine that joins later loses the claim. A
 //! machine whose control record is off does nothing here (no file, no change).
 //!
-//! On the machine that lost the claim:
+//! Automatic fleets apply the committed roster instead (see `pool_auto.rs`). They preserve
+//! every losing main and its queues, and never import ordinary local members.
+//!
+//! On a manual machine that lost the claim:
 //! - A main bot with no conversation (no message, run or item in any of its chats, its session
 //!   thread and every chat tab; also no notes, no instructions and no scheduled task, or it would
 //!   not be empty) is removed (case A).
@@ -61,6 +64,11 @@ use serde::{Deserialize, Serialize};
 use super::registry;
 use crate::bot::HostBots as _;
 use crate::core::Host;
+
+#[path = "pool_auto.rs"]
+mod auto;
+pub(crate) use auto::{applied_main, automatic};
+pub use auto::{mapped_main, reconcile_auto};
 
 /// Env that starts a machine as a Pool worker (`worker` / `headless`) or a desktop (`desktop`).
 pub const POOL_ROLE_ENV: &str = "GOAT2_POOL_ROLE";
@@ -242,6 +250,15 @@ pub(crate) fn remember_role_from_env(host: &Host) {
 /// Why start must not create a local main bot on a machine that has none, if it must not.
 pub(crate) fn blocks_local_main(host: &Host) -> Option<&'static str> {
     let data_dir = &host.options().data_dir;
+    if automatic(host)
+        && host.control_plane().node().is_none_or(|node| {
+            node.try_read(|s| s.hub.is_some() || s.pool.main.is_some())
+                .unwrap_or(true)
+                || node.metrics_view().role != Some(goat2_control::status::MemberRole::Voter)
+        })
+    {
+        return Some("the automatic Pool owns main bot creation");
+    }
     if suppresses_local_main(data_dir) {
         return Some("a Pool worker, or the Pool's main bot is on another machine");
     }
@@ -389,6 +406,15 @@ pub(crate) async fn reconcile_with(
     ctx: &JoinCtx,
     crash: &(dyn Fn(Point) -> bool + Sync),
 ) -> Result<JoinReport, String> {
+    if automatic(host) {
+        reconcile_auto(host).await?;
+        return Ok(JoinReport {
+            local_main: read_journal(&host.options().data_dir)
+                .map_err(|e| e.to_string())?
+                .local_main,
+            renamed: Vec::new(),
+        });
+    }
     let report = join_run(host, record, ctx, crash).await;
     // Finished or cut off: clients learn where the Pool's main bot is as soon as the journal says.
     super::pool_view::refresh(host);
@@ -931,6 +957,7 @@ pub(crate) fn start_with(host: &Host, enabled: bool) {
 pub(crate) async fn join_loop(h: Host) {
     let mut label: Option<String> = None;
     let mut backoff = Duration::from_secs(2);
+    let mut auto_backoff = Duration::from_millis(250);
     loop {
         // The server installs the control plane after host start: look often until it is
         // there, so a machine that formed a Pool claims its main bot at once.
@@ -952,6 +979,22 @@ pub(crate) async fn join_loop(h: Host) {
             continue;
         };
         let mut membership = cp.watch_membership();
+        if cp.is_auto() {
+            let wait = match reconcile_auto(&h).await {
+                Ok(()) => {
+                    auto_backoff = Duration::from_millis(250);
+                    Duration::from_secs(3600)
+                }
+                Err(err) => {
+                    tracing::debug!(target: "goat2_host_core::bot::pool", %err, "waiting for automatic Pool join");
+                    let wait = auto_backoff;
+                    auto_backoff = (auto_backoff * 2).min(Duration::from_secs(4));
+                    wait
+                }
+            };
+            let _ = tokio::time::timeout(wait, membership.changed()).await;
+            continue;
+        }
         let health = cp.health_snapshot().await;
         let Some(machine) = health.machine_id.clone() else {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -994,3 +1037,7 @@ pub(crate) async fn join_loop(h: Host) {
 #[cfg(test)]
 #[path = "pool_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pool_auto_tests.rs"]
+mod auto_tests;

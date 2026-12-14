@@ -79,6 +79,59 @@ describe("HubRoleControls", () => {
     expect(el.querySelector("[data-machine-hub-role]")).toBeNull();
   });
 
+  it("submits a ready secondary in one click and waits for committed role changes", async () => {
+    const hub = makeMachine("studio", "Studio");
+    const mini = makeMachine("mini", "Mini");
+    const controlPlane = {
+      state: "healthy", homeNodeId: "studio", voterNodeIds: ["studio"],
+      learnerNodeIds: ["mini"], switchableNodeIds: ["mini"],
+    };
+    const snapshot: FleetSnapshot = { machines: [hub, mini], alerts: [], controlPlane };
+    const onSetHome = vi.fn().mockResolvedValue({ homeNodeId: "mini", handoverPending: true });
+    const el = render(<HubRoleSection machine={mini} snapshot={snapshot} live onSetHome={onSetHome} />);
+    expect(el.textContent).toContain("Secondary machine");
+    const button = el.querySelector<HTMLButtonElement>("[data-machine-set-hub]");
+    expect(button?.disabled).toBe(false);
+    await act(async () => button?.click());
+    expect(onSetHome).toHaveBeenCalledExactlyOnceWith(mini, { confirmSwitch: true });
+    expect(el.querySelector("[data-hub-confirm-panel]")).toBeNull();
+    expect(el.textContent).not.toContain("is set as Hub");
+    const current = render(<HubRoleSection machine={hub} snapshot={snapshot} live onSetHome={onSetHome} />);
+    expect(current.textContent).toContain("Current Hub");
+    expect(current.querySelector("[data-hub-stepdown-note]")).toBeNull();
+  });
+
+  it("gates auto voters on readiness and keeps the Home roster limited to real voters", async () => {
+    const hub = makeMachine("studio", "Studio");
+    const mini = makeMachine("mini", "Mini");
+    const controlPlane = {
+      state: "healthy", homeNodeId: "studio", voterNodeIds: ["studio", "mini", "third"],
+      switchableNodeIds: [],
+    };
+    const snapshot: FleetSnapshot = {
+      machines: [hub, mini], alerts: [], controlPlane,
+      home: { nodeId: "studio", voterNodeIds: controlPlane.voterNodeIds, voterCount: 3 },
+    };
+    const onSetHome = vi.fn().mockRejectedValue(new Error("Transfer refused"));
+    const el = render(<HubRoleSection machine={mini} snapshot={snapshot} live onSetHome={onSetHome} />);
+    expect(el.textContent).toContain("Voting standby");
+    expect(el.querySelector<HTMLButtonElement>("[data-machine-set-hub]")?.disabled).toBe(true);
+    expect(el.querySelector("[data-hub-disabled-reason]")?.textContent).toBeTruthy();
+    const ready = { ...snapshot, controlPlane: { ...controlPlane, switchableNodeIds: ["mini"] } };
+    const page = render(<MachinesHomeSubpage snapshot={ready} live onBack={vi.fn()} onSetHome={onSetHome} />);
+    await act(async () => page.querySelector<HTMLButtonElement>('[data-home-voter-row="mini"] button')?.click());
+    expect(onSetHome).toHaveBeenCalledExactlyOnceWith(mini, { confirmSwitch: true });
+    expect(page.querySelector("[role=alert]")?.textContent).toContain("Transfer refused");
+    const missing = { ...snapshot, home: { nodeId: "studio", voterCount: 0 }, controlPlane: { ...controlPlane, voterNodeIds: [] } };
+    const empty = render(<MachinesHomeSubpage snapshot={missing} live onBack={vi.fn()} />);
+    expect(empty.querySelector("[data-home-voter-row]")).toBeNull();
+    expect(empty.querySelector("[data-home-single-device-note]")).toBeNull();
+    const cpOnly = render(
+      <MachinesHomeSubpage snapshot={{ machines: [hub, mini], alerts: [], controlPlane }} live onBack={vi.fn()} />,
+    );
+    expect(cpOnly.querySelector("[data-home-unassigned-note]")).toBeNull();
+  });
+
   it("shows laptop sleep warning and active-thread handoff confirmation before calling onSetHome", async () => {
     const studio = makeMachine("m1", "Mac Studio", { running: 2 });
     const laptop = makeMachine("m2", "Jun's MacBook Pro");
@@ -128,7 +181,7 @@ describe("HubRoleControls", () => {
     expect(el.querySelector("[data-hub-role-notice]")?.textContent).toContain("~5 min");
   });
 
-  it("renders offline Hub recovery banner and sends confirmTakeover on 1-click takeover", async () => {
+  it.each([false, true])("requires confirmation for offline recovery (coordinated %s)", async (coordinated) => {
     const deadHub = makeMachine("m1", "Mac Studio", { state: "offline" });
     const mini = makeMachine("m2", "Mac mini");
     const linux = makeMachine("m3", "Linux Server");
@@ -138,6 +191,7 @@ describe("HubRoleControls", () => {
       controlPlane: {
         state: "healthy",
         leaderNodeId: "m2",
+        ...(coordinated ? { switchableNodeIds: ["m2"] } : {}),
         homeNodeId: "m1",
         voterNodeIds: ["m1", "m2", "m3"],
       },
@@ -158,6 +212,7 @@ describe("HubRoleControls", () => {
       el.querySelector<HTMLButtonElement>("[data-hub-takeover-cta]")?.click();
     });
     expect(el.querySelector('[data-hub-confirm-panel="takeover"]')).not.toBeNull();
+    expect(onSetHome).not.toHaveBeenCalled();
 
     await act(async () => {
       el.querySelector<HTMLButtonElement>("[data-hub-confirm-submit]")?.click();

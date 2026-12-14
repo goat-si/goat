@@ -1311,6 +1311,7 @@ async fn p1_2_host_restart_closes_open_secret_cards_and_rejects_under_new_run() 
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

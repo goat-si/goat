@@ -154,13 +154,23 @@ pub(crate) fn input_accepted(
 /// the Pool's main bot changes anything only while this machine holds the Pool's brain under a
 /// fence a quorum confirmed ([pool_brain]). Always allowed with the Pool off or outside a Pool.
 pub async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), String> {
-    host.bot_runtime().output_allowed(host, thread).await
+    check_write_freeze(host, thread)?;
+    host.bot_runtime().output_allowed(host, thread).await?;
+    check_write_freeze(host, thread)
 }
 
 /// Hook (right before a reply of a bot run is written, under the same fence): the brain
 /// confirmation [output_allowed] got is still good now (the machine did not pause or sleep).
 pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), String> {
+    check_write_freeze(host, thread)?;
     host.bot_runtime().output_still_valid(host, thread)
+}
+
+fn check_write_freeze(host: &Host, thread: &ThreadId) -> Result<(), String> {
+    if host.is_bot_conversation(thread) && host.bot_runtime().bot_writes_frozen(host) {
+        return Err("Hub bot effects are frozen".into());
+    }
+    Ok(())
 }
 
 /// Hook (before a start or a steer goes to the engine, so a goat_send_to_user in the start

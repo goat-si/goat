@@ -1,0 +1,316 @@
+//! Generation-bound clean copies and prepared Hub moves. Only the Raft leader can
+//! change authority. A durable spool can resume transport, never confer a lease.
+use super::{archive, rank};
+use crate::core::Host;
+use goat2_control::status::MemberRole;
+use goat2_control::{
+    ControlNode, Response,
+    state::{
+        HubClean, HubCommand, HubDirty, HubGrant, HubReceipt, HubState, HubTransfer, LineageId,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+
+mod adoption;
+mod migration;
+mod replication;
+mod store;
+#[cfg(test)]
+mod tests;
+mod wire;
+
+pub(super) use adoption::{Adoption, grant, seal, verify_grant};
+use migration::*;
+pub(super) use migration::{adopt, cancel, switch};
+use replication::*;
+use store::{CHUNK, Store, hash};
+pub(super) use wire::receive;
+use wire::*;
+
+type Outcome<T> = Result<T, String>;
+type Roster = BTreeMap<String, String>;
+
+fn require(ok: bool, reason: &str) -> Outcome<()> {
+    if ok { Ok(()) } else { Err(reason.into()) }
+}
+
+struct View {
+    node: Arc<ControlNode>,
+    me: String,
+    leader: String,
+    term: u64,
+    hub: HubState,
+    members: BTreeSet<String>,
+    voters: BTreeSet<String>,
+    online: BTreeSet<String>,
+    fence: Option<u64>,
+}
+
+impl View {
+    async fn read(host: &Host) -> Outcome<Self> {
+        let cp = host.control_plane();
+        require(
+            !host.is_shutting_down() && cp.is_active() && cp.is_auto() && !cp.is_superseded(),
+            "inactive Hub",
+        )?;
+        let node = cp.node().ok_or("missing Hub node")?;
+        let status = node.status().await.ok_or("Hub unavailable")?;
+        let metrics = node.metrics_view();
+        require(
+            !metrics.leading || metrics.quorum_fresh,
+            "Hub leader lost quorum",
+        )?;
+        require(
+            status.lineage.is_auto()
+                && status.superseded_by.is_none()
+                && status.role != MemberRole::Witness,
+            "ineligible Hub node",
+        )?;
+        let leader = status.leader.ok_or("no Hub leader")?;
+        let (hub, members, fence) = node
+            .read(|s| {
+                let hub = s.hub.clone().ok_or("Hub not initialized")?;
+                let members = status
+                    .members
+                    .iter()
+                    .filter(|m| {
+                        hub.reservations.get(&m.machine) == Some(&m.node_id)
+                            && s.entry_format_of(m.node_id) >= 4
+                            && !s.pool_is_worker(&m.machine)
+                    })
+                    .map(|m| m.machine.clone())
+                    .collect::<BTreeSet<_>>();
+                let fence = s
+                    .pool
+                    .brain_lease
+                    .as_ref()
+                    .filter(|l| {
+                        l.holder_machine == hub.owner && l.live_at(s.clock_ms.max(node.now_ms()))
+                    })
+                    .map(|l| l.fence);
+                Ok::<_, String>((hub, members, fence))
+            })
+            .await?;
+        let me = status
+            .members
+            .iter()
+            .find(|m| m.node_id == node.id())
+            .ok_or("unbound Hub node")?
+            .machine
+            .clone();
+        require(
+            members.contains(&me) && members.contains(&leader) && hub.v == 1,
+            "missing Hub membership or format",
+        )?;
+        let voters = status
+            .members
+            .iter()
+            .filter(|m| m.voter)
+            .map(|m| m.machine.clone())
+            .collect();
+        let online = status
+            .members
+            .iter()
+            .filter(|m| {
+                m.caught_up == Some(true)
+                    && m.last_heard_ms
+                        .is_some_and(|ms| ms <= status.timings.election_max_ms)
+                    && members.contains(&m.machine)
+            })
+            .map(|m| m.machine.clone())
+            .collect();
+        Ok(Self {
+            node,
+            me,
+            leader,
+            term: metrics.term,
+            hub,
+            members,
+            voters,
+            online,
+            fence,
+        })
+    }
+
+    fn require_leader(&self) -> Outcome<()> {
+        let metrics = self.node.metrics_view();
+        require(
+            self.me == self.leader
+                && metrics.leading
+                && metrics.quorum_fresh
+                && metrics.term == self.term,
+            "Hub leader quorum required",
+        )
+    }
+
+    async fn apply(&self, command: HubCommand) -> Outcome<()> {
+        self.apply_index(command).await.map(drop)
+    }
+
+    async fn apply_index(&self, command: HubCommand) -> Outcome<u64> {
+        self.require_leader()?;
+        let (index, reply) = self
+            .node
+            .propose(command.into())
+            .await
+            .map_err(|e| e.to_string())?;
+        match reply {
+            Response::HubApplied { .. } => Ok(index),
+            Response::HubRefused { reason } => Err(reason),
+            _ => Err("Hub command was not applied".into()),
+        }
+    }
+
+    fn scope(&self, from: &str, to: &str) -> Scope {
+        Scope {
+            v: 1,
+            cluster: self.node.lineage().id.clone(),
+            term: self.term,
+            generation: self.hub.generation,
+            roster_revision: self.hub.roster_revision,
+            revision: self.hub.revision,
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    fn stream(&self) -> Outcome<String> {
+        let d = self.hub.dirty.as_ref().ok_or("no pending Hub revision")?;
+        Ok(format!(
+            "{}:{}:{}:{}",
+            self.node.lineage().id,
+            self.hub.generation,
+            self.hub.revision,
+            d.operation
+        ))
+    }
+}
+
+// A guard is shared by overlapping producers. Never queue a writer behind an
+// actor that may itself need admission to complete. Only sealing is exclusive.
+#[derive(Default)]
+struct Gates {
+    writes: Arc<RwLock<()>>,
+    admission: tokio::sync::Mutex<()>,
+    incoming: tokio::sync::Mutex<()>,
+}
+fn gates(host: &Host) -> Outcome<Arc<Gates>> {
+    static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
+    let mut map = HOMES.lock().map_err(|_| "Hub admission interrupted")?;
+    map.retain(|_, g| g.strong_count() > 0);
+    let entry = map.entry(host.options().data_dir.clone()).or_default();
+    if let Some(g) = entry.upgrade() {
+        return Ok(g);
+    }
+    let g = Arc::new(Gates::default());
+    *entry = Arc::downgrade(&g);
+    Ok(g)
+}
+
+pub(super) struct WriteGuard {
+    _gates: Arc<Gates>,
+    _active: OwnedRwLockReadGuard<()>,
+}
+
+pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
+    let g = gates(host)?;
+    let _active = g
+        .writes
+        .clone()
+        .try_read_owned()
+        .map_err(|_| "Hub is sealing")?;
+    let admission = g.admission.lock().await;
+    let v = View::read(host).await?;
+    require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
+    if v.hub.dirty.is_some() {
+        let key = v.stream()?;
+        require(
+            spool(host, move |db| db.meta(OUT, &key)).await?.is_none(),
+            "Hub copy awaiting acknowledgment",
+        )?;
+    }
+    if v.me == v.leader {
+        reserve(host, &v, None).await?;
+    } else {
+        let Reply::Reserved { dirty, index } =
+            call(host, &v, &v.leader, Request::Reserve {}).await?
+        else {
+            return Err("Hub did not reserve a write".into());
+        };
+        // Never acknowledge a follower-side write against its old clean revision.
+        // The successful leader proposal may precede local application.
+        v.node
+            .raft()
+            .wait(Some(std::time::Duration::from_secs(5)))
+            .metrics(
+                |m| m.last_applied.is_some_and(|l| l.index() >= index),
+                "Hub write reservation",
+            )
+            .await
+            .map_err(|_| "Hub reservation not yet applied")?;
+        let applied = v
+            .node
+            .read(|s| {
+                s.hub.as_ref().is_some_and(|h| {
+                    h.ready() && h.owner == v.me && h.dirty.as_ref() == Some(&dirty)
+                })
+            })
+            .await;
+        require(applied, "waiting for committed Hub write reservation")?;
+    }
+    drop(admission);
+    Ok(WriteGuard { _gates: g, _active })
+}
+
+pub(super) async fn flush(host: &Host) -> Outcome<()> {
+    let gates = gates(host)?;
+    let _guard = gates
+        .writes
+        .try_write()
+        .map_err(|_| "Hub writes still active")?;
+    let v = View::read(host).await?;
+    require(v.me == v.hub.owner, "Hub owner changed")?;
+    if v.hub.dirty.is_some() {
+        return replicate(host, &v).await;
+    }
+    require(
+        v.hub.clean.is_some() || v.members.len() == 1,
+        "Hub has no durable replica",
+    )
+}
+
+pub(super) async fn tick(host: &Host) -> Outcome<()> {
+    let mut v = View::read(host).await?;
+    if v.me == v.leader && v.hub.ready() {
+        let missing = v.online.iter().any(|m| {
+            m != &v.hub.owner
+                && !v
+                    .hub
+                    .clean
+                    .as_ref()
+                    .is_some_and(|c| c.receipts.iter().any(|r| &r.replica == m))
+        });
+        let recover = v
+            .hub
+            .dirty
+            .as_ref()
+            .is_some_and(|d| Some(d.fence) != v.fence);
+        if (missing && v.hub.dirty.is_none()) || recover {
+            reserve(host, &v, None).await?;
+            v = View::read(host).await?;
+        }
+    }
+    if v.me == v.hub.owner && v.hub.dirty.is_some() {
+        flush(host).await?;
+        v = View::read(host).await?;
+    }
+    if v.me == v.leader && !v.hub.ready() && v.hub.dirty.is_none() {
+        advance(host, &v).await?;
+    }
+    Ok(())
+}

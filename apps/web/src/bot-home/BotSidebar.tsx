@@ -6,6 +6,7 @@
 // A bot made with New bot gets a one-click, undoable pin offer instead of being pinned silently.
 import { useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useHostContext } from "../host/HostProvider.tsx";
+import { botThreadKey } from "../host/cardSelectors.ts";
 import type { BotRowData } from "../host/store.ts";
 import { shortTime } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
@@ -167,6 +168,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
 
   const tile = (r: BotRowData, index: number) => {
     const selected = isSelected(r.botId);
+    const thread = botThreadKey(r);
     return (
       <div key={r.botId} role="listitem" className="bh-tile">
         <div
@@ -179,7 +181,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           data-selected={selected}
           data-bot-state={r.state}
           {...onActivate(() => select(r.botId))}
-          {...(r.threadId ? sidebarPrewarm.propsFor(r.threadId, !selected) : {})}
+          {...(thread ? sidebarPrewarm.propsFor(thread, !selected) : {})}
           onContextMenu={(e) => { e.preventDefault(); unpinBot(r.botId); }}
           {...dragFrom(r.botId)}
           {...dropOnTiles(index)}
@@ -199,6 +201,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
 
   const row = (r: BotRowData) => {
     const selected = isSelected(r.botId);
+    const thread = botThreadKey(r);
     const state = stateText(r, copy);
     const meta = r.state === "needs-you" ? (
       <HintTooltip label={state ?? undefined}>
@@ -229,7 +232,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           data-selected={selected}
           data-bot-state={r.state}
           {...onActivate(() => select(r.botId))}
-          {...(r.threadId ? sidebarPrewarm.propsFor(r.threadId, !selected) : {})}
+          {...(thread ? sidebarPrewarm.propsFor(thread, !selected) : {})}
           {...dragFrom(r.botId)}
         >
           <span style={{ flexShrink: 0, height: 36, width: 36 }}><Face bot={r} size={36} /></span>

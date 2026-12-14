@@ -192,6 +192,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
             attachments: None,
             workspace_strategy: None,
             context_records: Some(invalid_records),
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -217,6 +218,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
             attachments: None,
             workspace_strategy: None,
             context_records: records,
+            expected_pool_owner: None,
             model_override: None,
         };
     let steer_res = host
@@ -304,6 +306,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
             attachments: None,
             workspace_strategy: None,
             context_records: Some(followup_records.clone()),
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

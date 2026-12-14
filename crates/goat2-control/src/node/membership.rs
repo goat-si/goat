@@ -1,5 +1,7 @@
 use super::*;
 
+mod auto;
+
 impl ControlNode {
     /// "Make this machine the new Home" (PRD home.md, person-confirmed, only when the old record
     /// cannot recover): starts `node.lineage` (`old lineage.next(unique id)`) as a record of this
@@ -163,6 +165,9 @@ impl ControlNode {
         if self.pool_enabled() {
             self.mark_founder_if_alone().await?;
         }
+        if self.lineage.is_auto() {
+            return self.auto_add_learner(id, machine).await;
+        }
         self.raft
             .add_learner(id, BasicNode::new(machine), true)
             .await
@@ -178,6 +183,11 @@ impl ControlNode {
         voters: std::collections::BTreeSet<NodeId>,
     ) -> Result<(), ProposeError> {
         self.writable()?;
+        if self.lineage.is_auto() {
+            return Err(ProposeError::NotConfirmed(
+                "automatic records require joint voter acknowledgments".into(),
+            ));
+        }
         if voters.len().is_multiple_of(2) {
             return Err(ProposeError::VoterCount(voters.len()));
         }
@@ -352,3 +362,6 @@ impl ControlNode {
         self.formats_at_least(voters, version).await
     }
 }
+
+#[cfg(test)]
+mod tests;

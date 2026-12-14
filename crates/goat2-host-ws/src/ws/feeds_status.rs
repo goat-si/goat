@@ -292,7 +292,7 @@ pub(super) async fn host_status(
     let mut last: Option<HostStatusSnapshot> = None;
     loop {
         rx.borrow_and_update();
-        if let Some(value) = host.host_status() {
+        if let Some(value) = host.host_status_for_feed().await {
             let dev_import = host.dev_import_status();
             // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
             // so that wake sends (slice 2b review r1).
@@ -455,7 +455,7 @@ pub(super) async fn host_status(
                         account_join_approvals: account_join_approvals.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
-                        // W2-Pool: where the Pool's main bot lives when it is not on this machine.
+                        pool_owner: value.pool_owner.clone(),
                         pool_main: value.pool_main.clone(),
                         // W2-Pool Step 3: who answers for the Pool's main bot, the primary computer, failover.
                         pool_brain: value.pool_brain.clone(),

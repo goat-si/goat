@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod pool_status;
+
 impl Host {
     pub(super) fn project_card_mode(&self, card: ThreadCard) -> ThreadCard {
         let mut card = self.with_fence(card);
@@ -18,6 +20,10 @@ impl Host {
 
 #[async_trait]
 impl WsHost for Host {
+    fn fleet_hub_enabled(&self) -> bool {
+        self.bot_runtime().fleet_hub_enabled(self)
+    }
+
     fn relay_telemetry(&self) -> Option<goat2_fleet::RelayTrafficCounters> {
         self.inner
             .mesh
@@ -178,7 +184,7 @@ impl WsHost for Host {
         crate::bot::watchdog::serves_rows(self)
     }
     fn bot_work_rows(&self, bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
-        if !crate::bot::watchdog::serves_rows(self) {
+        if !crate::bot::watchdog::serves_rows(self) || self.roster_bot(bot_id).is_none() {
             return Vec::new();
         }
         crate::bot::watchdog::work_rows(self, bot_id)
@@ -303,7 +309,15 @@ impl WsHost for Host {
     }
 
     fn bots(&self) -> Vec<BotProfile> {
-        self.inner.bot.lock_bots().expect("bots").clone()
+        self.roster_bots()
+    }
+
+    fn bot_event_visible(&self, id: &BotId) -> bool {
+        !self
+            .control_plane_slot()
+            .get()
+            .is_some_and(|cp| cp.is_auto())
+            || self.roster_bot(id).is_some()
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
@@ -566,14 +580,7 @@ impl WsHost for Host {
         self.inner.sched.startup.wait_operational().await
     }
     fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
-        let bot = self
-            .inner
-            .bot
-            .lock_bots()
-            .ok()?
-            .iter()
-            .find(|bot| bot.role == goat2_contracts::BotRole::Main)?
-            .clone();
+        let bot = self.roster_main()?;
         Some(!crate::bot::registry::default_model_chosen_by_host(
             self, &bot,
         ))
@@ -652,6 +659,7 @@ impl WsHost for Host {
     }
 
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+        let pool = pool_status::read(self)?;
         let (pressure, disk) = self.pressure().to_contract();
         let admission = self.admission();
         Some(crate::api::HostStatusValue {
@@ -671,9 +679,22 @@ impl WsHost for Host {
             provider_routes: self.inner.providers.routes(),
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),
-            pool_main: crate::bot::pool_view::for_clients(self),
-            pool_brain: crate::bot::pool_view::brain_for_clients(self),
+            pool_owner: pool.owner,
+            pool_main: pool.main,
+            pool_brain: pool.brain,
         })
+    }
+
+    async fn host_status_for_feed(&self) -> Option<crate::api::HostStatusValue> {
+        // A busy state machine must never look like a transition back to standalone.
+        loop {
+            if let Some(status) = self.host_status() {
+                return Some(status);
+            }
+            if let Some(node) = self.control_plane().node() {
+                node.read(|_| ()).await;
+            }
+        }
     }
 
     fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {

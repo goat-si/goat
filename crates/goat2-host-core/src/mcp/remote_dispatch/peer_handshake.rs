@@ -13,6 +13,15 @@ pub async fn open_and_handshake_peer_rpc(
     svc: &RemoteDispatchService,
     host_name: &str,
 ) -> Result<PeerRpcClient, SurfaceResult> {
+    open_scoped_peer_rpc(svc, host_name, None).await
+}
+
+pub(super) async fn open_scoped_peer_rpc(
+    svc: &RemoteDispatchService,
+    host_name: &str,
+    hub_scope: Option<&str>,
+) -> Result<PeerRpcClient, SurfaceResult> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let dialer = svc.current_dialer().ok_or_else(|| {
         SurfaceResult::err(
             ErrorCode::Unavailable,
@@ -40,13 +49,33 @@ pub async fn open_and_handshake_peer_rpc(
     let peer_name = opened.peer_name;
     let expect_device = opened.expect_device;
 
+    let invalid = |_| {
+        SurfaceResult::err(
+            ErrorCode::Internal,
+            "internal",
+            "Could not construct peer handshake",
+            false,
+        )
+    };
+    let mut upgrade = format!("ws://goat2{PEER_RPC_PATH}")
+        .into_client_request()
+        .map_err(invalid)?;
+    if let Some(scope) = hub_scope {
+        upgrade.headers_mut().insert(
+            goat2_host_peer::peer::FLEET_HUB_HEADER,
+            scope.parse().map_err(|_| {
+                SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_scope",
+                    "Invalid Hub scope",
+                    false,
+                )
+            })?,
+        );
+    }
     let (mut socket, _) = tokio::time::timeout_at(
         deadline,
-        tokio_tungstenite::client_async_with_config(
-            format!("ws://goat2{PEER_RPC_PATH}"),
-            opened.stream,
-            Some(ws_config()),
-        ),
+        tokio_tungstenite::client_async_with_config(upgrade, opened.stream, Some(ws_config())),
     )
     .await
     .map_err(|_| {

@@ -126,7 +126,7 @@ test("Set as Hub shows laptop warning + switch confirmation and sends confirmed 
   });
 });
 
-test("Offline Hub recovery banner offers 1-click takeover and explains disabled candidates", async ({ page }) => {
+test("Offline Hub recovery requires explicit takeover confirmation", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
 
   const postedBodies: Array<Record<string, unknown>> = [];
@@ -196,6 +196,7 @@ test("Offline Hub recovery banner offers 1-click takeover and explains disabled 
   await expect(page.locator("[data-machine-step-down]")).toBeDisabled();
   await page.locator("[data-hub-takeover-cta]").click();
   await expect(page.locator('[data-hub-confirm-panel="takeover"]')).toBeVisible();
+  expect(postedBodies).toHaveLength(0);
   await page.locator("[data-hub-confirm-submit]").click();
   await expect.poll(() => postedBodies.length).toBe(1);
   expect(postedBodies[0]).toEqual({
@@ -203,3 +204,74 @@ test("Offline Hub recovery banner offers 1-click takeover and explains disabled 
     confirmTakeover: true,
   });
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Auto Hub switches a ready secondary once and shows one committed role in ${theme}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.emulateMedia({ colorScheme: theme });
+    const requests: unknown[] = [];
+    await page.route("http://127.0.0.1:41993/api/fleet/drain-state", (route) =>
+      route.fulfill({ json: { drainStates: {} } }),
+    );
+    await page.route("http://127.0.0.1:41993/api/fleet/home", async (route) => {
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({
+        json: { status: "ok", value: { homeNodeId: "demo-local", previousHomeNodeId: "studio", handoverPending: true } },
+      });
+    });
+    await page.goto("/?fake=1");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.waitForFunction(() => "__goat2FakeHost" in window);
+    const showHub = (hub: string, secondary: string) => page.evaluate(({ hub, secondary, sample }) => {
+      const demo = window as unknown as {
+        goat2Host: { wsUrl: string; token: string };
+        __goat2FakeHost: { showFleetSnapshot(snapshot: unknown): void };
+      };
+      demo.goat2Host = { wsUrl: "ws://127.0.0.1:41993/ws", token: "fixture" };
+      demo.__goat2FakeHost.showFleetSnapshot({
+        machines: [
+          { nodeId: "demo-local", name: "MacBook Pro" },
+          { nodeId: "studio", name: "Mac Studio" },
+        ].map((machine) => ({
+          status: { machine, state: "online", enabled: true },
+          sample,
+          work: { running: 0, attention: 0, agents: [] },
+        })),
+        controlPlane: {
+          state: "healthy", homeNodeId: hub, leaderNodeId: hub, voterNodeIds: [hub],
+          learnerNodeIds: [secondary], switchableNodeIds: [secondary],
+        },
+        home: { nodeId: hub, voterCount: 1, voterNodeIds: [hub], healthy: true },
+      });
+    }, { hub, secondary, sample: makeSample() });
+
+    await showHub("studio", "demo-local");
+    await openMachinesSettings(page);
+    const nav = page.getByRole("navigation", { name: "Machines" });
+    const role = page.locator("[data-machine-hub-role]");
+    await nav.getByRole("button", { name: /Mac Studio/ }).click();
+    await nav.getByRole("button", { name: /MacBook Pro/ }).click();
+    await expect(role).toHaveCount(1);
+    await expect(role).toContainText("Secondary machine");
+    const switchButton = role.getByRole("button", { name: "Set as Hub" });
+    await expect(switchButton).toBeEnabled();
+    await expect(page.locator("[data-machine-scheduling]")).toHaveAttribute("data-machine-scheduling", "active");
+    await expect(page.locator("[data-peer-connect-error]")).toHaveCount(0);
+    await page.mouse.move(5, 5);
+    await page.screenshot({ path: testInfo.outputPath(`eligible-switch-${theme}.png`), animations: "disabled" });
+    await switchButton.click();
+    await expect(page.locator("[data-hub-confirm-panel]")).toHaveCount(0);
+    await expect.poll(() => requests).toEqual([{ nodeId: "demo-local", confirmSwitch: true }]);
+    await expect(role).toContainText("Secondary machine");
+    await showHub("demo-local", "studio");
+    await expect(role).toContainText("Current Hub");
+    await expect(nav.getByRole("button", { name: /MacBook Pro/ }).locator("[data-machine-hub-badge]")).toBeVisible();
+    await expect(nav.getByRole("button", { name: /Mac Studio/ }).locator("[data-machine-hub-badge]")).toHaveCount(0);
+    await page.mouse.move(5, 5);
+    await page.screenshot({ path: testInfo.outputPath(`current-hub-${theme}.png`), animations: "disabled" });
+    await nav.getByRole("button", { name: /Mac Studio/ }).click();
+    await expect(role).toHaveCount(1);
+    await expect(role).toContainText("Secondary machine");
+    expect(requests).toHaveLength(1);
+  });
+}

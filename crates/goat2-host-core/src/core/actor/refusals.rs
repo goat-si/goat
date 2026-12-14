@@ -46,10 +46,14 @@ impl Actor {
 /// Answers the request in `msg` with `gone`; engine and timer messages are dropped.
 pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
     match msg {
-        Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => refuse(*inner, gone),
-        Msg::Input(_, reply)
+        Msg::BotReceipt(_, _, inner) | Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => {
+            refuse(*inner, gone)
+        }
+        Msg::Wake(_, reply)
+        | Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
         | Msg::ApprovedInput(_, reply)
+        | Msg::UiInput(_, reply, ..)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
         Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
             drop(reply.send(Err(gone())))
@@ -63,7 +67,10 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         Msg::PersistenceControl { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::GoalControl { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
-        Msg::ResumeQueue(reply) | Msg::HoldQueue { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::ClearSession { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::CancelWatchWakes(_, reply)
+        | Msg::ResumeQueue(reply)
+        | Msg::HoldQueue { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ResolveEscalation(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ResolveWithCeiling(_, _, reply) => drop(reply.send(Err(gone()))),

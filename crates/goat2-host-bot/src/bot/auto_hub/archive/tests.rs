@@ -1,0 +1,472 @@
+use super::*;
+use crate::bot::{HostBots as _, chat_tabs::bot_chat_tab, notes, registry, work_ledger};
+use crate::core::HostOptions;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::stall::StallRecorder;
+use goat2_contracts::{BotChatTabAction, BotId, BotRole, LogEvent, NotifyKind, UserNotified};
+use std::sync::Arc;
+
+async fn desk() -> (tempfile::TempDir, Host) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open(&dir).await;
+    (dir, host)
+}
+async fn open(dir: &tempfile::TempDir) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let mut options = HostOptions::new(
+        dir.path().to_owned(),
+        0,
+        "fixture".into(),
+        "/local-only".into(),
+    );
+    options.bot_runtime = Some(crate::BotService::FACTORY);
+    let host = Host::open(
+        options,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.bot_services().pool_switch.set(false).unwrap();
+    host.start(&[]).await.unwrap();
+    host
+}
+
+fn roster() -> BTreeMap<String, String> {
+    BTreeMap::from([("A/goat".to_owned(), "goat".to_owned())])
+}
+
+#[tokio::test]
+async fn complete_history_stages_inert_and_activates_once() {
+    let (src, a) = desk().await;
+    let (dst, b) = desk().await;
+    let main = a.bot(&BotId::new("goat")).unwrap();
+    let original = b.bot(&main.bot_id).unwrap();
+    let member = registry::create_bot(
+        &a,
+        "Member".into(),
+        "purpose".into(),
+        main.face.clone(),
+        main.default_model_selection.clone(),
+        BotRole::Member,
+    )
+    .unwrap();
+    let tab = bot_chat_tab(
+        &a,
+        &member.bot_id,
+        BotChatTabAction::Open {
+            title: Some("Other chat".into()),
+            model_selection: None,
+        },
+    )
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap();
+    bot_chat_tab(
+        &a,
+        &member.bot_id,
+        BotChatTabAction::Close {
+            thread_id: tab.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let canary = "archive-fixture-secret-value";
+    let _guard = a.approval_values().register(canary).unwrap();
+    let text = "long chat".repeat(2500);
+    for chunk in 0..9 {
+        a.store()
+            .append(
+                &tab,
+                (0..32)
+                    .map(|i| {
+                        LogEvent::UserNotified(UserNotified {
+                            run_id: None,
+                            kind: NotifyKind::Result,
+                            text: if chunk + i == 0 {
+                                text.clone()
+                            } else {
+                                format!("{chunk}-{i} {canary}")
+                            },
+                            source: None,
+                            stall: None,
+                        })
+                    })
+                    .collect(),
+            )
+            .unwrap();
+    }
+    let file = notes::canonical_notes_path(src.path(), member.bot_id.as_str());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, "remember this").unwrap();
+    work_ledger::stop(
+        &a,
+        &member.bot_id,
+        "held",
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .unwrap();
+    let mut bots = roster();
+    let key = format!("A/{}", member.bot_id);
+    bots.insert(key.clone(), member.bot_id.to_string());
+    let bytes = export(&a, &bots).await.unwrap();
+    assert_eq!(bytes, export(&a, &bots).await.unwrap());
+    let wire = std::str::from_utf8(&bytes).unwrap();
+    assert!(!wire.contains(canary) && !wire.contains("/local-only"));
+    let map = stage(&b, "move", &bytes).await.unwrap();
+    assert_eq!(stage(&b, "move", &bytes).await.unwrap(), map);
+    assert_ne!(map["A/goat"], "goat");
+    let id = BotId::new(&map[&key]);
+    assert!(b.bot(&id).is_none());
+    assert_eq!(b.store().cards().len(), 1);
+    activate(&b, "move").await.unwrap();
+    activate(&b, "move").await.unwrap();
+    assert_eq!(b.bot(&original.bot_id).unwrap(), original);
+    let restored = b.bot(&id).unwrap();
+    assert_eq!(
+        restored.last_closed_chat(),
+        Some(&restored.chat_tabs[0].thread_id)
+    );
+    let lines = b
+        .store()
+        .read_after(restored.last_closed_chat().unwrap(), 0)
+        .unwrap();
+    let replies: Vec<_> = lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            LogEvent::UserNotified(n) => Some(&n.text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies.len(), 288);
+    assert_eq!(replies[0], &text);
+    assert_eq!(
+        std::fs::read_to_string(notes::canonical_notes_path(dst.path(), id.as_str())).unwrap(),
+        "remember this"
+    );
+    assert!(work_ledger::with(&b, |book| book
+        .stops
+        .iter()
+        .any(|s| s.bot_id == id && s.work_key == "held")));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn reject_missing_history_corruption_and_operation_reuse() {
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let bytes = export(&a, &roster()).await.unwrap();
+    assert!(stage(&b, "move", &bytes[..bytes.len() - 1]).await.is_err());
+    assert!(activate(&b, "move").await.is_err());
+    stage(&b, "move", &bytes).await.unwrap();
+    let mut changed = roster();
+    changed.insert("elsewhere/other".into(), "missing".into());
+    assert!(export(&a, &changed).await.is_err());
+    let other = BTreeMap::from([("elsewhere/goat".into(), "goat".into())]);
+    assert!(
+        stage(&b, "move", &export(&a, &other).await.unwrap())
+            .await
+            .is_err()
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn receipts_attachments_queue_claims_and_bound_timers_survive_two_moves() {
+    use crate::scheduled_tasks::CreateTaskRequest;
+    use goat2_contracts::{
+        InputAccepted, InputId, RunAccepted, RunFinished, RunId, RunOutcome, RunStarted,
+    };
+    let (src, a) = desk().await;
+    let (dst, b) = desk().await;
+    let original = a.bot(&BotId::new("goat")).unwrap();
+    let id = &original.session_thread_id;
+    let data = b"attachment body";
+    let reference = a.store().put_blob(id, "one.txt", data).unwrap();
+    let input = |key: &str| {
+        serde_json::from_value::<InputAccepted>(serde_json::json!({
+        "inputId":key,"clientRequestId":format!("receipt-{key}"),"from":{"kind":"user"},"mode":"followup","text":format!("message {key}"),
+        "attachments":[{"type":"file","id":"one","name":"one.txt","mimeType":"text/plain","sizeBytes":data.len(),"blob":reference}]
+    })).unwrap()
+    };
+    let run = RunId::new("run_done");
+    let long_reply = "가나다".repeat(10_000);
+    let item=serde_json::from_value::<goat2_contracts::ItemCompleted>(serde_json::json!({
+        "runId":run,"item":{"id":"answer","threadId":id,"runId":run,"ordinal":1,"status":"completed",
+        "updatedAt":"2026-12-10T00:00:00Z","type":"assistant_message","messageId":"msg","text":long_reply,
+        "providerThreadId":"private-provider-session","streaming":false}
+    })).unwrap();
+    a.store()
+        .append(
+            id,
+            vec![
+                LogEvent::InputAccepted(input("completed")),
+                LogEvent::RunStarted(RunStarted {
+                    run_id: run.clone(),
+                    input_ids: vec![InputId::new("completed")],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunAccepted(RunAccepted {
+                    run_id: run.clone(),
+                    engine_turn_ref: None,
+                    actual_execution: None,
+                }),
+                LogEvent::ItemCompleted(Box::new(item)),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: run,
+                    outcome: RunOutcome::Completed,
+                    reason: None,
+                    stopped_by: None,
+                    token_usage: None,
+                    model_unavailable: None,
+                }),
+                LogEvent::InputAccepted(input("pending")),
+            ],
+        )
+        .unwrap();
+    let mut claims = ProactiveClaimLog {
+        version: 1,
+        ..Default::default()
+    };
+    claims.claimed_firings.insert("one".into(), 55);
+    claims.unclaimed_causes.insert("snooze".into(), 66);
+    checkpoint::write_claim_log_atomic(&checkpoint::claim_file_path(src.path(), "goat"), &claims)
+        .unwrap();
+    let timer = a
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            title: "Daily".into(),
+            prompt: "Check in".into(),
+            bound_thread_id: Some(id.to_string()),
+            project_id: "source-only".into(),
+            creator_cwd: Some("/local-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let bytes = export(&a, &roster()).await.unwrap();
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("private-provider-session")
+    );
+    let mut bad = decode(&bytes).unwrap();
+    let hex = bad.blobs.values_mut().next().unwrap();
+    hex.replace_range(..2, "00");
+    assert!(
+        stage(&b, "corrupt", &canonical(&bad).unwrap())
+            .await
+            .is_err()
+    );
+    let map = stage(&b, "to-b", &bytes).await.unwrap();
+    assert!(b.scheduled_tasks().list_tasks(None).unwrap().is_empty());
+    activate(&b, "to-b").await.unwrap();
+    let dest = b.bot(&BotId::new(&map["A/goat"])).unwrap();
+    let timers = b.scheduled_tasks().list_tasks(None).unwrap();
+    assert_eq!(timers.len(), 1);
+    assert_eq!(
+        timers[0].bound_thread_id.as_deref(),
+        Some(dest.session_thread_id.as_str())
+    );
+    assert_eq!(timers[0].next_run_at, timer.next_run_at);
+    assert_eq!(
+        checkpoint::read_claim_log(&checkpoint::claim_file_path(
+            dst.path(),
+            dest.bot_id.as_str()
+        ))
+        .unwrap(),
+        claims
+    );
+    let returned = stage(&a, "back", &export(&b, &map).await.unwrap())
+        .await
+        .unwrap();
+    activate(&a, "back").await.unwrap();
+    let back = a.bot(&BotId::new(&returned["A/goat"])).unwrap();
+    assert_ne!(back.session_thread_id, *id);
+    let fold = a.store().fold(&back.session_thread_id).unwrap();
+    assert_eq!(fold.queued_inputs.len(), 1);
+    assert_eq!(fold.queued_inputs[0].input_id.as_str(), "pending");
+    assert_eq!(
+        a.store()
+            .read_blob(
+                &back.session_thread_id,
+                fold.queued_inputs[0].attachments[0].blob.as_ref().unwrap()
+            )
+            .unwrap(),
+        data
+    );
+    let lines = a.store().read_after(&back.session_thread_id, 0).unwrap();
+    let full = lines
+        .iter()
+        .find_map(|l| match &l.event {
+            LogEvent::ItemCompleted(i) => i.blob.as_ref(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        a.store().read_blob(&back.session_thread_id, full).unwrap(),
+        long_reply.as_bytes()
+    );
+    assert_eq!(lines.iter().filter(|l|matches!(&l.event,LogEvent::InputAccepted(i) if i.client_request_id=="receipt-completed")).count(),1);
+    assert!(
+        a.store()
+            .card(&back.session_thread_id)
+            .unwrap()
+            .engine_ref
+            .is_none()
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn partial_activation_resumes_without_overwriting_a_local_file() {
+    let (_src, a) = desk().await;
+    let (dst, b) = desk().await;
+    let bytes = export(&a, &roster()).await.unwrap();
+    let map = stage(&b, "resume", &bytes).await.unwrap();
+    let path = dst
+        .path()
+        .join("bots")
+        .join(format!("{}.json", map["A/goat"]));
+    std::fs::write(&path, b"local file").unwrap();
+    assert!(activate(&b, "resume").await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"local file");
+    let count = b.store().cards().len();
+    b.shutdown().await;
+    drop(b);
+    std::fs::remove_file(&path).unwrap();
+    let b = open(&dst).await;
+    assert_eq!(stage(&b, "resume", &bytes).await.unwrap(), map);
+    activate(&b, "resume").await.unwrap();
+    assert_eq!(b.store().cards().len(), count);
+    assert!(b.bot(&BotId::new(&map["A/goat"])).is_some());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn channel_receipts_stay_scoped_and_inert_across_moves() {
+    let (src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    a.set_machine(goat2_contracts::MachineRef {
+        node_id: "source".into(),
+        name: "Source".into(),
+    });
+    let main = a.bot(&BotId::new("goat")).unwrap();
+    let LogEvent::ThreadCreated(created) = a
+        .store()
+        .read_after(&main.session_thread_id, 0)
+        .unwrap()
+        .remove(0)
+        .event
+    else {
+        panic!("missing main header")
+    };
+    let thread = ThreadId::new("thr_telegram_bound");
+    a.store().create(&thread, *created).unwrap();
+    let folder = src.path().join("channels/telegram");
+    std::fs::create_dir_all(&folder).unwrap();
+    {
+        let path = folder.join("state.sqlite");
+        drop(
+            goat2_host_channels::telegram::config_store::TelegramConfigStore::open(&path).unwrap(),
+        );
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch("INSERT INTO telegram_conversations(connection_id,conversation_key,thread_id,notified_seq,created_at_ms,chat_id)
+            VALUES('conn','conv','thr_telegram_bound',1,5,'123');
+            INSERT INTO telegram_outbox(outbox_id,connection_id,idempotency_key,status,telegram_message_id,lease_seq,chat_id,text,attempts,max_attempts,next_attempt_at_ms,created_at_ms,updated_at_ms) VALUES
+            ('1','conn','reply:thr_telegram_bound:1#0','delivered',123,1,'123','private-body',1,2,0,5,6),
+            ('2','conn','reply:thr_telegram_other:1#0','ambiguous',456,1,'123','private-body',1,2,0,5,6);").unwrap();
+    }
+    let bytes = export(&a, &roster()).await.unwrap();
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("thr_telegram_other")
+    );
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("private-body")
+    );
+    let map = stage(&b, "channel-b", &bytes).await.unwrap();
+    activate(&b, "channel-b").await.unwrap();
+    let bindings = channels::references(&b, &BotId::new(&map["A/goat"])).unwrap();
+    assert_eq!(bindings.len(), 1);
+    let (key, reference) = bindings.first_key_value().unwrap();
+    assert!(!history::channel(key));
+    let session = b
+        .bot(&BotId::new(&map["A/goat"]))
+        .unwrap()
+        .session_thread_id;
+    assert_eq!(
+        b.store().card(key).unwrap().parent.map(|p| p.thread_id),
+        Some(session)
+    );
+    assert_eq!(reference.receipts.len(), 1);
+    assert_eq!(reference.receipts[0].external_id.as_deref(), Some("123"));
+    let next = stage(&a, "channel-a", &export(&b, &map).await.unwrap())
+        .await
+        .unwrap();
+    activate(&a, "channel-a").await.unwrap();
+    let bindings = channels::references(&a, &BotId::new(&next["A/goat"])).unwrap();
+    assert!(bindings.first_key_value().unwrap().1 == reference);
+    let returned = a
+        .bot(&BotId::new(&next["A/goat"]))
+        .unwrap()
+        .session_thread_id;
+    assert_eq!(
+        a.store()
+            .card(bindings.first_key_value().unwrap().0)
+            .unwrap()
+            .parent
+            .map(|p| p.thread_id),
+        Some(returned)
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejects_execution_metadata_and_scopes_ledger_retries_to_mapped_chats() {
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let main = a.bot(&BotId::new("goat")).unwrap();
+    let id = &main.session_thread_id;
+    work_ledger::change(&a, |l| {
+        l.remote_settled.push(format!("key:{id}:done"));
+        l.remote_settled.push("key:other:private".into());
+        l.block(
+            &BotId::new("unrelated"),
+            "private",
+            chrono::Utc::now().timestamp_millis(),
+        );
+    })
+    .unwrap();
+    let bytes = export(&a, &roster()).await.unwrap();
+    assert!(!std::str::from_utf8(&bytes).unwrap().contains("private"));
+    let mut payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let chat = &mut payload["bots"]["A/goat"]["chats"][0];
+    chat["last"] = 2.into();
+    let header = a.store().read_after(id, 0).unwrap().remove(0);
+    let injected = goat2_contracts::LogLine::new(2, header.at, header.event);
+    chat["lines"] = serde_json::json!([injected]);
+    assert!(
+        stage(&b, "injected", &canonical(&payload).unwrap())
+            .await
+            .is_err()
+    );
+    assert!(activate(&b, "injected").await.is_err());
+    let map = stage(&b, "good", &bytes).await.unwrap();
+    activate(&b, "good").await.unwrap();
+    let new = b.bot(&BotId::new(&map["A/goat"])).unwrap();
+    assert!(work_ledger::with(&b, |l| l.remote_request_settled(
+        &format!("key:{}:done", new.session_thread_id)
+    )));
+    a.shutdown().await;
+    b.shutdown().await;
+}

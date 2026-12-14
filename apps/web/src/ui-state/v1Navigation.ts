@@ -101,16 +101,9 @@ export function resolveV1Navigation(
     const envId = decodeURIComponent(rawEnv);
     const decoded = decodeURIComponent(rawThread);
     const isRemote = envId.length > 0 && envId !== GOAT2_LOCAL_ENVIRONMENT_ID;
-    if (!isRemote) {
-      const matchBot = ctx.bots.find((b) => b.threadId === decoded);
-      if (matchBot) {
-        return { mode: "bots", botId: matchBot.botId, panelThreadId: null };
-      }
-    }
-    return {
-      mode: "threads",
-      threadId: isRemote ? threadKey(decoded, { nodeId: envId }) : decoded,
-    };
+    const threadId = isRemote ? threadKey(decoded, { nodeId: envId }) : decoded;
+    const matchBot = ctx.bots.find((b) => b.threadId === threadId);
+    return matchBot ? { mode: "bots", botId: matchBot.botId, panelThreadId: null } : { mode: "threads", threadId };
   }
 
   return null;

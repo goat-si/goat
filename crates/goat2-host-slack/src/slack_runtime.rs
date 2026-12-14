@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BotId, ParentRef, ReplyAddress, SlackChannelOp, SlackChannelResult, SlackConnectionConfig,
+    ParentRef, ReplyAddress, SlackChannelOp, SlackChannelResult, SlackConnectionConfig,
     SlackConnectionStatus, ThreadId, ThreadKind,
 };
 use goat2_host_channels::slack::conversations::{SlackConversation, SlackConversationStore};

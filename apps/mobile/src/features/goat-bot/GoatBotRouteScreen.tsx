@@ -1,3 +1,4 @@
+import { mainBotChat } from "./mobilePoolOwner";
 import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat2/contracts";
@@ -53,11 +54,12 @@ export function GoatBotRouteScreen({
   // background has not been seen, and no visit is written then. Only the background ends the
   // visit: a moment of inactivity keeps its unread boundary.
   const seen = focused && active;
-  const { botRef, environments } = useMobileGoatBotHomeMode();
+  const { botRef: saved, environments, poolRoute } = useMobileGoatBotHomeMode();
   const botId = route.params?.botId;
   const { member, main, listedBots, missing } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
   const taskId = route.params?.taskId;
   const mainChat = !taskId && botId === undefined;
+  const botRef = mainBotChat(poolRoute, saved, main);
   const preview = useMobileBotPreview(botRef);
   const memberChat =
     !taskId && member !== null && member.state !== "deleted"

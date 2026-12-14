@@ -1,0 +1,297 @@
+//! A bounded spool. A slot holds one contiguous prefix. Starting a later revision
+//! invalidates its predecessor atomically but keeps old blocks for verified reuse.
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+pub(super) const CHUNK: usize = 64 * 1024;
+const LIMIT: usize = 128 * 1024 * 1024;
+const DB_NAME: &str = "hub-transfer.sqlite";
+type Result<T> = std::result::Result<T, String>;
+
+pub(super) fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(super) struct Store(Connection);
+
+fn db_error(error: rusqlite::Error) -> String {
+    format!("hub transfer storage: {error}")
+}
+
+impl Store {
+    pub(super) fn open(root: &Path) -> Result<Self> {
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            match root.join(format!("{DB_NAME}{suffix}")).symlink_metadata() {
+                Ok(meta) if meta.is_file() =>
+                {
+                    #[cfg(unix)]
+                    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                        return Err("linked hub spool".into());
+                    }
+                }
+                Ok(_) => return Err("invalid hub spool".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(root.join(DB_NAME))
+            {
+                Ok(file) => file.sync_all().map_err(|e| e.to_string())?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        let db = Connection::open_with_flags(
+            root.join(DB_NAME),
+            OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(db_error)?;
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF;
+             PRAGMA synchronous=EXTRA;
+             PRAGMA fullfsync=ON;
+             PRAGMA max_page_count=262144;
+             CREATE TABLE IF NOT EXISTS streams (
+               slot TEXT PRIMARY KEY, op TEXT NOT NULL, meta BLOB NOT NULL,
+               digest TEXT NOT NULL, bytes INTEGER NOT NULL, next INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS blocks (
+               slot TEXT NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL,
+               PRIMARY KEY(slot,idx)
+             );",
+        )
+        .map_err(db_error)?;
+        Ok(Self(db))
+    }
+
+    pub(super) fn meta(&self, slot: &str, op: &str) -> Result<Option<Vec<u8>>> {
+        self.0
+            .query_row(
+                "SELECT meta FROM streams WHERE slot=? AND op=?",
+                [slot, op],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)
+    }
+
+    pub(super) fn start(
+        &mut self,
+        slot: &str,
+        op: &str,
+        meta: &[u8],
+        digest: &str,
+        bytes: usize,
+    ) -> Result<usize> {
+        if !(1..=LIMIT).contains(&bytes) || digest.len() != 64 || meta.len() > CHUNK {
+            return Err("invalid hub manifest".into());
+        }
+        let tx = self.0.transaction().map_err(db_error)?;
+        let existing = tx
+            .query_row(
+                "SELECT meta=?, digest=?, bytes=?, next FROM streams WHERE slot=? AND op=?",
+                params![meta, digest, bytes as i64, slot, op],
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?
+                            && row.get::<_, bool>(1)?
+                            && row.get::<_, bool>(2)?,
+                        row.get::<_, u32>(3)? as usize,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db_error)?;
+        if let Some((same, next)) = existing {
+            return if same {
+                Ok(next)
+            } else {
+                Err("conflicting hub manifest".into())
+            };
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO streams VALUES(?,?,?,?,?,0)",
+            params![slot, op, meta, digest, bytes as i64],
+        )
+        .map_err(db_error)?;
+        tx.execute(
+            "DELETE FROM blocks WHERE slot=? AND idx>=?",
+            params![slot, bytes.div_ceil(CHUNK) as i64],
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(0)
+    }
+
+    pub(super) fn append(
+        &mut self,
+        slot: &str,
+        op: &str,
+        index: usize,
+        data: &[u8],
+        digest: &str,
+    ) -> Result<usize> {
+        if data.len() > CHUNK || hash(data) != digest {
+            return Err("invalid hub block digest".into());
+        }
+        let tx = self.0.transaction().map_err(db_error)?;
+        let (total, next): (usize, usize) = tx
+            .query_row(
+                "SELECT bytes,next FROM streams WHERE slot=? AND op=?",
+                [slot, op],
+                |row| {
+                    Ok((
+                        row.get::<_, u32>(0)? as usize,
+                        row.get::<_, u32>(1)? as usize,
+                    ))
+                },
+            )
+            .map_err(db_error)?;
+        if index > next
+            || index >= total.div_ceil(CHUNK)
+            || data.len() != (total - index * CHUNK).min(CHUNK)
+        {
+            return Err("out of order hub block".into());
+        }
+        if index < next {
+            let same: bool = tx
+                .query_row(
+                    "SELECT data=? FROM blocks WHERE slot=? AND idx=?",
+                    params![data, slot, index as i64],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            return if same {
+                Ok(next)
+            } else {
+                Err("conflicting hub block".into())
+            };
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO blocks VALUES(?,?,?)",
+            params![slot, index as i64, data],
+        )
+        .map_err(db_error)?;
+        tx.execute("UPDATE streams SET next=next+1 WHERE slot=?", [slot])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(index + 1)
+    }
+
+    pub(super) fn reuse(
+        &mut self,
+        slot: &str,
+        op: &str,
+        index: usize,
+        digest: &str,
+    ) -> Result<bool> {
+        let cached: Option<Vec<u8>> = self
+            .0
+            .query_row(
+                "SELECT data FROM blocks WHERE slot=? AND idx=?",
+                params![slot, index as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some(data) = cached.filter(|v| hash(v) == digest) else {
+            return Ok(false);
+        };
+        self.append(slot, op, index, &data, digest)?;
+        Ok(true)
+    }
+
+    pub(super) fn load(&self, slot: &str, op: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+        let tx = self.0.unchecked_transaction().map_err(db_error)?;
+        let (meta, digest, total, next): (Vec<u8>, String, usize, usize) = tx
+            .query_row(
+                "SELECT meta,digest,bytes,next FROM streams WHERE slot=? AND op=?",
+                [slot, op],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get::<_, u32>(2)? as usize,
+                        row.get::<_, u32>(3)? as usize,
+                    ))
+                },
+            )
+            .map_err(db_error)?;
+        if !(1..=LIMIT).contains(&total) || next != total.div_ceil(CHUNK) {
+            return Err("incomplete hub archive".into());
+        }
+        let mut out = Vec::with_capacity(total);
+        let mut stmt = tx
+            .prepare("SELECT idx,data FROM blocks WHERE slot=? ORDER BY idx")
+            .map_err(db_error)?;
+        let mut rows = stmt.query([slot]).map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            let idx = row.get::<_, u32>(0).map_err(db_error)? as usize;
+            let data: Vec<u8> = row.get(1).map_err(db_error)?;
+            if idx >= next
+                || idx * CHUNK != out.len()
+                || data.len() != (total - out.len()).min(CHUNK)
+            {
+                return Err("invalid hub archive block".into());
+            }
+            out.extend_from_slice(&data);
+        }
+        if out.len() != total || hash(&out) != digest {
+            return Err("hub archive digest mismatch".into());
+        }
+        Ok((meta, out))
+    }
+}
+
+impl Store {
+    /// Atomic local snapshot. A crash cannot leave a partly sealed revision
+    /// that a recovering writer might mistake for a completed export.
+    pub(super) fn save(&mut self, slot: &str, op: &str, meta: &[u8], bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() || bytes.len() > LIMIT || meta.len() > 2 * 1024 * 1024 {
+            return Err("Hub snapshot exceeds budget".into());
+        }
+        if let Some(previous) = self.meta(slot, op)? {
+            if previous != meta || self.load(slot, op)?.1 != bytes {
+                return Err("conflicting Hub snapshot".into());
+            }
+            return Ok(());
+        }
+        let tx = self.0.transaction().map_err(db_error)?;
+        tx.execute("DELETE FROM blocks WHERE slot=?", [slot])
+            .map_err(db_error)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO streams VALUES(?,?,?,?,?,?)",
+            params![
+                slot,
+                op,
+                meta,
+                hash(bytes),
+                bytes.len() as i64,
+                bytes.len().div_ceil(CHUNK) as i64
+            ],
+        )
+        .map_err(db_error)?;
+        for (i, data) in bytes.chunks(CHUNK).enumerate() {
+            tx.execute(
+                "INSERT INTO blocks VALUES(?,?,?)",
+                params![slot, i as i64, data],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    }
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod checks;

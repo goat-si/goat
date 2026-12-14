@@ -29,7 +29,7 @@ pub(crate) async fn bot_chat_tab(
 ) -> CommandReply {
     let _lifecycle = super::commands::lock_bot_lifecycle(bot_id).await;
     let bot = host
-        .bot(bot_id)
+        .roster_bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
     if bot.archived_at.is_some() {
         return Err(command_error(
@@ -576,6 +576,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                expected_pool_owner: None,
                 model_override: None,
             },
         )

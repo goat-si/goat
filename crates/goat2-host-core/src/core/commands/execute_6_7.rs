@@ -1,6 +1,7 @@
 //! Command parts 6 and 7 of `execute_part`, with the stall stop hook.
 
 use super::*;
+use crate::bot::commands::roster::{self, Edit};
 
 #[allow(unused_variables)]
 pub(super) async fn execute_6(
@@ -55,38 +56,41 @@ pub(super) async fn execute_6(
             let approved_fallbacks = approved_fallbacks.unwrap_or_default();
             goat2_contracts::validate_approved_fallbacks(&model_selection, &approved_fallbacks)
                 .map_err(|why| Refused::from(command_error(Reason::InvalidRequest, why)))?;
-            let profile = crate::bot::registry::create_member_bot_with_runtime_mode(
-                host,
-                name,
-                purpose,
-                face,
-                model_selection,
-                runtime_mode,
-            )
-            .map_err(store_error)?;
-            // Saved after the bot exists: a crash between leaves it without backups (it never
-            // switches model by itself), never with an unchecked list.
-            let profile = if approved_fallbacks.is_empty() && final_confirm.is_none() {
-                profile
-            } else {
-                crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
-                    if !approved_fallbacks.is_empty() {
-                        b.approved_fallbacks = approved_fallbacks;
-                    }
-                    if let Some(on) = final_confirm {
-                        b.final_confirm = on;
-                    }
+            roster::edit(host, Edit::Create, async {
+                let profile = crate::bot::registry::create_member_bot_with_runtime_mode(
+                    host,
+                    name,
+                    purpose,
+                    face,
+                    model_selection,
+                    runtime_mode,
+                )
+                .map_err(store_error)?;
+                // Saved after the bot exists: a crash between leaves it without backups (it never
+                // switches model by itself), never with an unchecked list.
+                let profile = if approved_fallbacks.is_empty() && final_confirm.is_none() {
+                    profile
+                } else {
+                    crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
+                        if !approved_fallbacks.is_empty() {
+                            b.approved_fallbacks = approved_fallbacks;
+                        }
+                        if let Some(on) = final_confirm {
+                            b.final_confirm = on;
+                        }
+                    })
+                    .map_err(store_error)?
+                    .unwrap_or(profile)
+                };
+                // A bot created after the catalog was published gets its model resolved too.
+                crate::bot::models::request(host);
+                Ok(CommandValue {
+                    bot_id: Some(profile.bot_id.clone()),
+                    thread_id: Some(profile.session_thread_id.clone()),
+                    ..Default::default()
                 })
-                .map_err(store_error)?
-                .unwrap_or(profile)
-            };
-            // A bot created after the catalog was published gets its model resolved too.
-            crate::bot::models::request(host);
-            Ok(CommandValue {
-                bot_id: Some(profile.bot_id.clone()),
-                thread_id: Some(profile.session_thread_id.clone()),
-                ..Default::default()
             })
+            .await
         }
         Command::RefreshProviders {
             instance_id,
@@ -238,14 +242,21 @@ pub(super) async fn execute_6(
             proposal_id,
             accept,
             ..
-        } => crate::bot::proposals::resolve(host, &proposal_id, accept)
-            .await
-            .map_err(Refused::from),
+        } => {
+            let effect = crate::bot::proposals::resolve(host, &proposal_id, accept);
+            if accept {
+                roster::edit(host, Edit::Create, effect)
+                    .await
+                    .map_err(Refused::from)
+            } else {
+                effect.await.map_err(Refused::from)
+            }
+        }
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
             .map_err(Refused::from),
         Command::ListBotWork { bot_id, .. } => {
-            if host.bot(&bot_id).is_none() {
+            if host.roster_bot(&bot_id).is_none() {
                 return Err(Refused::from(command_error(
                     Reason::BotNotFound,
                     "bot not found",

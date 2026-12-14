@@ -67,6 +67,7 @@ async fn queue_follow_up(host: &Host, tid: &ThreadId, key: &str) {
         context_records: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
+        expected_pool_owner: None,
         model_override: None,
         thread_id: tid.clone(),
         text: "and then this".into(),

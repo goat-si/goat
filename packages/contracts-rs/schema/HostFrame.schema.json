@@ -8252,6 +8252,17 @@
         "superseded": {
           "type": "boolean"
         },
+        "switchableNodeIds": {
+          "description": "Targets the coordinator currently permits for a Hub switch. An empty list explicitly\ndisables switching. Absent on hosts without coordinated switching.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
         "term": {
           "description": "The Raft term this host last saw; absent when the record is not running.",
           "format": "uint64",
@@ -17727,7 +17738,7 @@
     },
     "PoolMainBot": {
       "additionalProperties": false,
-      "description": "The Pool's main bot when it lives on another machine (`host_status.poolMain`, W2-Pool). A\ndesktop that lost the Pool's main claim has no main bot of its own: its Bot home opens this\nbot's conversation on that machine instead (its session thread comes from `list_bots` with\nthat machine). Sent only while the Pool switch is on and the main is elsewhere; omitted\notherwise, as a host before this field sends.",
+      "description": "The remote main bot and its machine (`host_status.poolMain`). Auto fleets resolve\nits physical ID from the applied roster. Omitted on the machine holding the main.",
       "properties": {
         "botId": {
           "$ref": "#/$defs/BotId",
@@ -17746,6 +17757,70 @@
         "nodeId"
       ],
       "type": "object"
+    },
+    "PoolOwner": {
+      "additionalProperties": false,
+      "description": "One applied view. A change to either decimal counter invalidates earlier client reads.",
+      "properties": {
+        "clusterId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "generation": {
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/PoolOwnerPhase"
+        },
+        "roster": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Stable originDevice/botId keys mapped to physical bot IDs on this Hub.",
+          "maxProperties": 256,
+          "minProperties": 1,
+          "type": "object"
+        },
+        "rosterRevision": {
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "clusterId",
+        "generation",
+        "rosterRevision",
+        "nodeId",
+        "phase",
+        "roster"
+      ],
+      "type": "object"
+    },
+    "PoolOwnerPhase": {
+      "description": "Only a ready owner can receive a send, subject to the destination's own authority check.",
+      "enum": [
+        "preparing",
+        "ready",
+        "unavailable"
+      ],
+      "type": "string"
     },
     "PoolPrimaryResult": {
       "additionalProperties": false,
@@ -36742,7 +36817,11 @@
         },
         "poolMain": {
           "$ref": "#/$defs/PoolMainBot",
-          "description": "The Pool's main bot when it lives on another machine ([crate::PoolMainBot]): sent while\nthe Pool switch (`GOAT2_POOL`) is on and this machine lost the main claim, so it has no\nmain bot of its own. The Bot home then opens that machine's main bot conversation.\nOmitted otherwise, as a host before this field sends."
+          "description": "Remote main, resolved from the applied roster for an auto Hub. Omitted on the owner."
+        },
+        "poolOwner": {
+          "$ref": "#/$defs/PoolOwner",
+          "description": "Applied auto Hub and its roster on the owner and secondaries. Clients must\ncheck phase and bind actions to this generation and roster revision."
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"

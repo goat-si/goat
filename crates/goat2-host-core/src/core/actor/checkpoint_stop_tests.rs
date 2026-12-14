@@ -132,6 +132,7 @@ async fn send(host: &Host, tid: &ThreadId, text: &str) {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

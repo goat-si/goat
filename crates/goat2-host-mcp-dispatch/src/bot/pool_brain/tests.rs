@@ -58,6 +58,7 @@ async fn wait_promotion_succeeds_even_when_pool_brain_permit_expired_and_subsequ
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     };
     host.command(send_input("start-promotion")).await.unwrap();
@@ -1096,6 +1097,7 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -1404,6 +1406,7 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: Some(Box::new(model_override)),
     })
     .await
@@ -1934,6 +1937,7 @@ async fn running_main_bot(host: &Host) -> (ThreadId, goat2_contracts::RunId) {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

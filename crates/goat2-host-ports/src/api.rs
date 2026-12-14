@@ -107,6 +107,11 @@ pub trait ChannelOAuthCallbackApi: Send + Sync + 'static {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Only an eligible desktop with a running automatic control record can negotiate enrollment.
+    fn fleet_hub_enabled(&self) -> bool {
+        false
+    }
+
     /// Current relay counters for peer host status.
     fn relay_telemetry(&self) -> Option<goat2_fleet::RelayTrafficCounters> {
         None
@@ -145,6 +150,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn store(&self) -> Arc<dyn ThreadStore>;
     /// Current bot profiles.
     fn bots(&self) -> Vec<BotProfile>;
+    /// Recheck the installed roster at delivery, including events queued before a Hub change.
+    /// Hosts without an automatic roster keep their ordinary local feed.
+    fn bot_event_visible(&self, _id: &goat2_contracts::BotId) -> bool {
+        true
+    }
     /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
     /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
     fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
@@ -425,6 +435,10 @@ pub trait WsHost: Send + Sync + 'static {
     /// this host serves no host status.
     fn host_status(&self) -> Option<HostStatusValue> {
         None
+    }
+    /// A complete status for subscribers, waiting for an in-progress control apply if needed.
+    async fn host_status_for_feed(&self) -> Option<HostStatusValue> {
+        self.host_status()
     }
     /// This machine's automatic updates (S2/S3), published to peers in host status so an OpenCodex
     /// Child can follow its Home's switches and the Home's Update dialog shows each machine's

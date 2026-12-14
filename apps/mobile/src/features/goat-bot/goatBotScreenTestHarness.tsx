@@ -25,6 +25,7 @@ const appearance = vi.hoisted(() => ({
   baseFontSize: 16,
 }));
 const screenSession = vi.hoisted(() => ({
+  draftScope: undefined as undefined | { account: string; owner: string; logicalBot: string },
   activity: null as GoatBotActivity | null,
   liveStatus: null as MobileBotLiveStatus | null,
   faceShell: null as unknown,
@@ -860,11 +861,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
   useMobileGoatBotSession: (_visible: boolean, taskId?: string | null) => {
     screenSession.requestedTaskId = taskId;
     return {
-      availability: screenSession.availability,
-      historyLoading: screenSession.historyLoading,
-      historySyncing: screenSession.historySyncing,
-      historyFailed: screenSession.historyFailed,
-      rows: screenSession.rows,
+      ...screenSession,
       canSend: composer.canSend,
       canType: composer.canType ?? composer.canSend,
       attachmentSupport: composer.support,
@@ -874,24 +871,9 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onDiscardInput: screenSession.discardInput,
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
-      activity: screenSession.activity,
-      liveStatus: screenSession.liveStatus,
-      supportsTaskThreads: screenSession.supportsTaskThreads,
-      homeConnected: screenSession.homeConnected,
-      homeListsWork: screenSession.homeListsWork,
-      keptWork: screenSession.keptWork,
-      homeLabel: screenSession.homeLabel,
-      homeKnown: screenSession.homeKnown,
-      refusedBy: screenSession.refusedBy,
-      taskChips: screenSession.taskChips,
       streamingReplyIds: new Set<string>(),
       streamingReplySources: new Map<string, string>(),
-      visibleTurnItems: screenSession.visibleTurnItems,
-      boundedSnapshots: screenSession.boundedSnapshots,
       historyEnvironmentId: screenSession.environmentId,
-      threadId: screenSession.threadId,
-      chatShell: screenSession.chatShell,
-      chatActivityRun: screenSession.chatActivityRun,
       sendEnvironmentId:
         screenSession.sending === undefined
           ? screenSession.environmentId

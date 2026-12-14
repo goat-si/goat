@@ -61,6 +61,7 @@ import type { PhoneRow } from "./PhoneRow.ts";
 import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
 import type { PoolBrainStatus } from "./PoolBrainStatus.ts";
 import type { PoolMainBot } from "./PoolMainBot.ts";
+import type { PoolOwner } from "./PoolOwner.ts";
 import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { ProactiveStatusSnapshot } from "./ProactiveStatusSnapshot.ts";
 import type { Project } from "./Project.ts";
@@ -556,10 +557,12 @@ accountJoinApprovals?: Array<AccountJoinApprovalRequest>,
  */
 botTools?: boolean,
 /**
- * The Pool's main bot when it lives on another machine ([crate::PoolMainBot]): sent while
- * the Pool switch (`GOAT2_POOL`) is on and this machine lost the main claim, so it has no
- * main bot of its own. The Bot home then opens that machine's main bot conversation.
- * Omitted otherwise, as a host before this field sends.
+ * Applied auto Hub and its roster on the owner and secondaries. Clients must
+ * check phase and bind actions to this generation and roster revision.
+ */
+poolOwner?: PoolOwner,
+/**
+ * Remote main, resolved from the applied roster for an auto Hub. Omitted on the owner.
  */
 poolMain?: PoolMainBot,
 /**

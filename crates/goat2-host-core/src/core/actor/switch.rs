@@ -237,6 +237,9 @@ impl Actor {
     }
 
     pub(super) async fn apply_deferred_bot_switch_inner(&mut self) -> bool {
+        if self.bot_conversation && self.host.bot_runtime().bot_writes_frozen(&self.host) {
+            return false;
+        }
         let Some(selection) = self.deferred_bot_switch.clone() else {
             return false;
         };
@@ -454,6 +457,9 @@ impl Actor {
     }
 
     pub(super) fn maybe_start(&mut self) {
+        if self.bot_conversation && self.host.bot_runtime().bot_writes_frozen(&self.host) {
+            return;
+        }
         // Idle with no run: a hold left by a start that did not become a run goes now.
         if matches!(self.phase, Phase::Idle) {
             self.workspace_hold = None;

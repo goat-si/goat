@@ -1,3 +1,5 @@
+import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
+import { mobilePoolRoute, subscribePoolOwners, poolOwnerRevision } from "./mobilePoolOwner";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
@@ -8,7 +10,7 @@ import {
 } from "@react-navigation/native";
 import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { resolveGoatBotHomeSelection } from "@goat2/client-runtime/goatBot";
 import { useKeptBotSummary } from "./useOfflineBotSummary";
@@ -16,6 +18,7 @@ import { useMobileGoatBotEnvironments } from "./useMobileGoatBotEnvironments";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import {
   effectiveHomeMode,
+  mobileBotSource,
   loadedMobileGoatBotSelection,
   mobileGoatBotKnown,
   mobileGoatBotDetailOpen,
@@ -55,6 +58,13 @@ export function useMobileGoatBotHomeMode() {
   const preferences = AsyncResult.isSuccess(result) ? result.value : null;
   const botRef = selection?.botRef ?? null;
   const pickedEnvironmentId = selection?.pickedEnvironmentId ?? null;
+  const revision = useSyncExternalStore(subscribePoolOwners, poolOwnerRevision, poolOwnerRevision);
+  const account = useAtomValue(managedRelaySessionAtom)?.accountId ?? null;
+  const source = mobileBotSource(environments, botRef, pickedEnvironmentId);
+  const poolRoute = useMemo(
+    () => mobilePoolRoute(environments, source),
+    [environments, source, revision],
+  );
   const home = resolveGoatBotHomeSelection(environments, botRef);
   const known =
     mobileGoatBotKnown(
@@ -71,7 +81,12 @@ export function useMobileGoatBotHomeMode() {
     },
     [loaded, savePreferences],
   );
-  return { mode, known, loaded, prefsLoading, botRef, pickedEnvironmentId, environments, home, setMode };
+  return {
+    mode, known, loaded, prefsLoading, account, poolRoute,
+    botRef: poolRoute === undefined ? botRef : null,
+    pickedEnvironmentId: poolRoute === undefined ? pickedEnvironmentId : source?.environmentId ?? null,
+    environments, home, setMode,
+  };
 }
 
 export function useMobileGoatBotModeWithOfflineSummary(restoreOffline = true) {
@@ -115,3 +130,5 @@ export function useMobileGoatBotModeButton() {
   }, [mode, setMode, navigation]);
   return { ...home, threadOpen, toggle };
 }
+
+export { mainBotChat } from "./mobilePoolOwner";

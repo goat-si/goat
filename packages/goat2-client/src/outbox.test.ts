@@ -18,6 +18,30 @@ const makeIds = () => {
 };
 
 describe("Outbox", () => {
+  it("pins the machine and owner across reload and resend without upgrading standalone messages", () => {
+    const store = memoryStorage();
+    const ids = makeIds();
+    const box = new Outbox(store, ids);
+    const sent: ClientFrame[] = [];
+    const machine = { nodeId: "hub", name: "Hub" };
+    const expectedPoolOwner = { clusterId: "c", nodeId: "hub", generation: "9007199254740993", rosterRevision: "3" };
+    const selected = { ...expectedPoolOwner, v: 1, phase: "ready", roster: { "origin/goat": "goat" } };
+    const target = { machine, threadId: "t", expectedPoolOwner: selected };
+    const entry = box.add(target, "hi", "followup");
+    target.expectedPoolOwner.generation = "7";
+    box.flush((t) => t.threadId ?? null, (frame) => sent.push(frame));
+    const restored = new Outbox(store, ids);
+    restored.resend(entry.clientRequestId, true, (t) => t.threadId ?? null, (frame) => sent.push(frame));
+    expect(sent).toHaveLength(2);
+    for (const frame of sent) {
+      expect(frame).toMatchObject({ machine, threadId: "t" });
+      expect(frame.type === "send_input" && frame.expectedPoolOwner).toEqual(expectedPoolOwner);
+    }
+    restored.add({ threadId: "ordinary" }, "hi", "followup");
+    restored.flush((t) => t.threadId ?? null, (frame) => sent.push(frame));
+    expect(sent[2]).not.toHaveProperty("expectedPoolOwner");
+  });
+
   it("adopts another client's kept entries once, as unconfirmed when they were sending, never the confirmed ones", () => {
     const store = memoryStorage();
     const box = new Outbox(store, makeIds(), () => "2026-12-12T00:00:00.000Z");

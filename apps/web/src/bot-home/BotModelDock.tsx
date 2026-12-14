@@ -1,3 +1,4 @@
+import { botCanSend, botSendTarget } from "./poolMainBot.ts";
 // S5c-C2 (Clean-Slate Bot PRD v3 §2.4 B1-B3): the inline dock above a bot's composer when its model cannot run or its
 // machine is away, and the caption under a reply saying what it ran on. Wire facts come from S5c-C1b only
 // (run.finished.modelUnavailable with its resend hold, CommandError.details on a refused send, run.accepted.actualExecution,
@@ -92,7 +93,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   const client = useClient();
   const supported = useBotModelPolicySupported(client);
   const providers = useProviderEntries();
-  const profile = useHostSelector((s) => s.state.bots[bot.botId] ?? null, Object.is);
+  const profile = useHostSelector((s) => bot.poolProfile ?? s.state.bots[bot.botId] ?? null, Object.is);
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
   const facts = policyThreadFacts(lines);
   const machine: MachineRef | null = bot.card?.machine ?? null;
@@ -143,7 +144,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   // it on in Settings > Machines. The draft stays held like any other unreachable machine.
   const switchedOff = cause.kind === "machine_offline" && pinnedState === "switched_off";
   const chosen = candidates[Math.min(pick, candidates.length - 1)] ?? null;
-  const target = { ...(bot.threadId ? { threadId: bot.threadId } : {}), botId: bot.botId, ...(machine ? { machine } : {}) };
+  const target = botSendTarget(bot);
   const threadProvider = bot.card?.engine.modelSelection.instanceId ?? unavailable?.selection.instanceId ?? "";
 
   const run = async (work: () => Promise<string | null>) => {
@@ -177,11 +178,12 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
       return null;
     }
     const dropped = await resolveHold("dropped")();
-    if (dropped) return dropped;
+    if (dropped || !botCanSend(client, bot)) return dropped;
     client.sendMessage(target, refusal.text, mode, undefined, undefined, override);
     return null;
   };
   const act = (action: ModelDockAction) => {
+    if (!botCanSend(client, bot)) return;
     switch (action) {
       case "sign_in":
       case "setup_guide": {

@@ -1,3 +1,4 @@
+import { mainBotChat } from "./mobilePoolOwner";
 import { MobileBotTemplateSheet } from "./MobileBotTemplateSheet";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
@@ -66,7 +67,8 @@ export function MobileBotRoster(props: {
 }) {
   const gt = useSafeGT();
   const roster = useMobileBotRoster();
-  const botRef = useMobileGoatBotHomeMode().botRef;
+  const { botRef: saved, poolRoute } = useMobileGoatBotHomeMode();
+  const botRef = mainBotChat(poolRoute, saved, roster.groups.main);
   const preview = useMobileBotPreview(botRef);
   const mainReadable = useComputerReadable(botRef?.environmentId ?? null);
   const rosterReadable = useComputerReadable(roster.environmentId);

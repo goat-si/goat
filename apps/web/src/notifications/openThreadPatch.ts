@@ -1,5 +1,6 @@
+import { botThreadKey } from "../host/cardSelectors.ts";
 import { botRows, type HostState } from "../host/store.ts";
-import { poolMainApplies, poolMainCard, poolMainThreadKey, type PoolMain } from "../bot-home/poolMainBot.ts";
+import { poolMainRows, type PoolSnapshot } from "../bot-home/poolMainBot.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { notificationRoute } from "./cards.ts";
 
@@ -11,16 +12,16 @@ import { notificationRoute } from "./cards.ts";
 export function openThreadPatch(
   threadId: string,
   state: Pick<HostState, "cards" | "bots">,
-  poolMain: PoolMain | null = null,
+  poolMain: PoolSnapshot = null,
 ): Partial<UiState> {
   const card = state.cards[threadId];
-  if (
-    card?.machine &&
-    poolMain &&
-    threadId === poolMainThreadKey(poolMain) &&
-    poolMainApplies(state.bots, poolMain, poolMainCard(state.cards, poolMain))
-  ) {
-    return { mode: "bots", botId: poolMain.profile.botId, panelThreadId: null };
+  if (poolMain) {
+    const rows = poolMainRows(state.cards, poolMain);
+    const session = rows.find((row) => botThreadKey(row) === threadId);
+    if (session) return { mode: "bots", botId: session.botId, panelThreadId: null };
+    const owner = card?.parent && rows.find((row) => row.threadId === card.parent?.threadId && row.card?.machine?.nodeId === card.machine?.nodeId);
+    if (owner) return { mode: "bots", botId: owner.botId, panelThreadId: threadId, panelOpen: true };
+    return { mode: "threads", threadId };
   }
   // Bot profiles are local. A relayed worker or bot opens in its owning thread view.
   if (card?.machine) return { mode: "threads", threadId };

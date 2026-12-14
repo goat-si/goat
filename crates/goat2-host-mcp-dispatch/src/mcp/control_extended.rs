@@ -124,7 +124,7 @@ pub(crate) fn precheck_write(
                 return Err(invalid_params(msg));
             }
             let bot_id = BotId::new(decoded.bot_id.trim());
-            let Some(target) = host.bot(&bot_id) else {
+            let Some(target) = host.roster_bot(&bot_id) else {
                 return Err(SurfaceResult::err(
                     ErrorCode::NotFound,
                     "bot_not_found",

@@ -17,7 +17,8 @@ pub(super) async fn execute(
     restrict_workspace: bool,
 ) -> Executed {
     let part = execute_part(&frame);
-    execute_boxed(
+    let protected = bot_writes::protected(host, &frame)?;
+    let effect = execute_boxed(
         part,
         host,
         frame,
@@ -25,8 +26,8 @@ pub(super) async fn execute(
         conn_id,
         conn_alive,
         restrict_workspace,
-    )
-    .await
+    );
+    bot_writes::run(host, protected, effect).await
 }
 
 pub use goat2_host_ports::core::commands::execute_part;

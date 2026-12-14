@@ -233,6 +233,17 @@
         "superseded": {
           "type": "boolean"
         },
+        "switchableNodeIds": {
+          "description": "Targets the coordinator currently permits for a Hub switch. An empty list explicitly\ndisables switching. Absent on hosts without coordinated switching.",
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
         "term": {
           "description": "The Raft term this host last saw; absent when the record is not running.",
           "format": "uint64",

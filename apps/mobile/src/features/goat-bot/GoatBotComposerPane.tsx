@@ -1,3 +1,4 @@
+import { useParkedBotDraft, type DraftAddress, type BotDraftScope } from "./parkedBotDrafts";
 import { MAIN_BOT_ID } from "@goat2/contracts";
 import { HOST_MAIN_BOT_ID } from "./proactiveClient";
 import { utf8ByteLength } from "@goat2/client";
@@ -20,7 +21,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { Alert, Keyboard, Platform, Text, View } from "react-native";
+import { Alert, Keyboard, Platform, Pressable, Text, View } from "react-native";
 import type Animated from "react-native-reanimated";
 
 import { useSafeGT } from "../../i18n/safeGT";
@@ -66,6 +67,7 @@ export interface GoatBotComposerPaneHandle {
 }
 
 export interface GoatBotComposerPaneProps {
+  readonly draftScope?: BotDraftScope | undefined;
   readonly ref?: Ref<GoatBotComposerPaneHandle> | undefined;
   readonly title: string;
   readonly visible: boolean;
@@ -125,6 +127,17 @@ export interface GoatBotComposerPaneProps {
 export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   props: GoatBotComposerPaneProps,
 ) {
+  const address: DraftAddress | null = props.draftScope ? {
+    ...props.draftScope,
+    environmentId: props.sendEnvironmentId,
+    threadId: props.sendThreadId,
+    taskId: props.taskId ?? null,
+    chatId: props.chatThreadId ?? null,
+  } : null;
+  return <DraftPane key={JSON.stringify(address)} {...props} address={address} />;
+});
+
+function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | null }) {
   const {
     ref,
     title,
@@ -211,11 +224,10 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     () => replaceText(templateDraft()),
   );
   const draftOwner = draftOwnerState.generation;
-  // Typing before the bot can take a message is open only while this draft has no destination yet: the first one that
-  // resolves adopts it, so early text can only reach this bot. After a destination is known, a reconnect waits for Send.
+  // Pool drafts mount a new pane on every destination change, including resolution
+  // of an unbound draft. Legacy chats continue using their reconnect behavior.
   const editable = canSend || (canType && !draftOwnerState.destinationKnown);
-  const files = useGoatBotDraftAttachments(visible, draftOwner);
-  const { attachments, intake } = files;
+  const localFiles = useGoatBotDraftAttachments(visible && !props.address, draftOwner);
   const answering = useGoatBotAnswering(
     taskChips,
     JSON.stringify([member?.botId ?? null, taskId ?? null, draftOwner]),
@@ -241,6 +253,10 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     },
     [triggerBots, currentBotId, draftOwner],
   );
+  const parked = useParkedBotDraft(props.address, text, recipient, replaceText, pickBot);
+  const files = parked ?? localFiles;
+  const { attachments, intake } = files;
+  const offer = canSend ? parked?.offer : null;
   const clearTarget = useCallback(() => setHeldTarget(null), []);
   // A typed leading `@handle` no active bot answers to, for the text it was read from; editing clears it.
   const [unknownAddress, setUnknownAddress] = useState<{
@@ -313,7 +329,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   const messageTooLarge = outgoingBytes > GOAT_BOT_MAX_MESSAGE_BYTES;
   const outgoingSizeKB = messageTooLarge ? Math.ceil(outgoingBytes / 1024) : 0;
   const send = () => {
-    if (messageTooLarge) return;
+    if (!canSend || messageTooLarge) return;
     const target = answering.target;
     if (target !== null) {
       if (answerBlockedByFiles) return;
@@ -437,6 +453,34 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       }
     >
       {children}
+      {offer ? (
+        <View className="flex-row items-center gap-3 px-3">
+          {offer.missing ? (
+            <Text accessibilityRole="alert" className="flex-1 text-sm text-foreground">
+              {gt("File missing: {file}.", { file: offer.missing })}
+            </Text>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={offer.original ? gt("Restore draft") : gt("Move draft here")}
+            className="min-h-12 flex-1 justify-center"
+            disabled={offer.pending}
+            onPress={() => void offer.restore()}
+          >
+            <Text className="text-sm font-medium text-foreground">
+              {offer.pending ? gt("Adding files…") : offer.original ? gt("Restore draft") : gt("Move draft here")}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Discard draft")}
+            className="min-h-12 justify-center"
+            onPress={offer.discard}
+          >
+            <Text className="text-sm text-foreground-muted">{gt("Discard draft")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {answering.target === null ? (
         <GoatBotTargetChip target={recipient} onClear={clearTarget} unknownHandle={unknownHandle} />
       ) : null}
@@ -461,4 +505,4 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       ) : null}
     </GoatBotComposer>
   );
-});
+}

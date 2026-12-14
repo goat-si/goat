@@ -352,3 +352,19 @@ describe("workerThreads with this machine's node id", () => {
     expect(workerThreads(state, "shared", null).map((c) => c.id)).toEqual([]);
   });
 });
+
+it("keeps standalone sessions local and exact on cold and incremental reads", () => {
+  const machine = { nodeId: "third", name: "Studio" };
+  const local = makeCard("local", { kind: "bot", botId: "main" });
+  const remote = makeCard("local", { kind: "bot", botId: "main", machine });
+  const key = threadKey(remote.id, machine);
+  const state = stateWith([local]);
+  state.cards[key] = remote;
+  expect(botRows(state)[0]?.card).toBe(local);
+  const next = { ...state.cards, [key]: { ...remote, title: "updated" } };
+  publishCardRevision(state.cards, next, new Set([key]));
+  expect(botRows({ ...state, cards: next })[0]?.card).toBe(local);
+  const bots = { main: { botId: "main", sessionThreadId: "missing", name: "Home", purpose: "", role: "main" as const, face: { shape: "circle", color: "zinc", goat: false }, defaultModelSelection: { instanceId: "codex", model: "test" } } };
+  expect(botRows({ ...state, bots })[0]?.card).toBeNull();
+  expect(botRows({ ...state, cards: { [key]: remote } })).toEqual([]);
+});

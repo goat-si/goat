@@ -248,7 +248,8 @@ fn pool_commands_are_format_2_and_the_rest_stay_format_1() {
         1
     );
     // Format 3 (the brain) came after the Pool's format 2.
-    assert_eq!(ENTRY_VERSION, POOL_BRAIN_ENTRY_VERSION);
+    assert_eq!(POOL_BRAIN_ENTRY_VERSION, 3);
+    assert_eq!(ENTRY_VERSION, HUB_ENTRY_VERSION);
 
     // A Pool command in a format-1 entry is not applied: a format-1 build would not apply it.
     let mut s = ControlState::default();

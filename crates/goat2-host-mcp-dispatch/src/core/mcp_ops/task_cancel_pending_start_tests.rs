@@ -175,6 +175,7 @@ pub(crate) async fn send_input_as(host: &Host, thread: &ThreadId, key: &str, tex
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )

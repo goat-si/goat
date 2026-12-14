@@ -73,9 +73,22 @@ impl Host {
         let Some(runner) = &self.inner.opts.scheduler_runner else {
             return Err(ScheduleError::Internal(NO_SCHEDULER_RUNNER.to_owned()));
         };
-        runner
-            .run_now(self.scheduled_tasks(), self, task_id, caller_project_id)
+        let bound = self
+            .scheduled_tasks()
+            .get_task(task_id)?
+            .and_then(|task| task.bound_thread_id);
+        let effect = runner.run_now(self.scheduled_tasks(), self, task_id, caller_project_id);
+        if !bound.is_some_and(|id| self.is_bot_conversation(&goat2_contracts::ThreadId::new(id))) {
+            return effect.await;
+        }
+        let write = self
+            .bot_runtime()
+            .begin_bot_write(self)
             .await
+            .map_err(ScheduleError::PermissionDenied)?;
+        let outcome = write.scope(self, effect).await;
+        write.finish(self).await.map_err(ScheduleError::Internal)?;
+        outcome
     }
 
     /// Cancel queued wakes of a deleted scheduled task through the installed runner.

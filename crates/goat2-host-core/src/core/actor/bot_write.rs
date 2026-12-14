@@ -1,0 +1,304 @@
+//! The mailbox is the shared boundary for user input, wakes, queue edits and
+//! scheduled permits. A pending permit has no right to start the next turn.
+use super::*;
+use crate::bot::runtime::BotWrite;
+
+type Receipt = oneshot::Sender<Result<(), String>>;
+
+#[derive(Default)]
+pub(super) struct Writes {
+    turn: Option<BotWrite>,
+    receipts: Vec<Receipt>,
+}
+
+pub(super) struct Message {
+    write: Option<BotWrite>,
+    borrowed: bool,
+    caller_waits_in_turn: bool,
+    receipt: Option<Receipt>,
+}
+
+impl Writes {
+    pub(super) async fn enter(
+        &self,
+        actor: &mut Actor,
+        msg: Msg,
+        fenced_call: bool,
+    ) -> Option<(Msg, Message)> {
+        let (msg, receipt, outer) = match msg {
+            Msg::BotReceipt(done, outer, msg) => (*msg, Some(done), outer),
+            msg => (msg, None, None),
+        };
+        let mut entry = Message {
+            write: None,
+            borrowed: outer.is_some(),
+            caller_waits_in_turn: fenced_call
+                || matches!(&msg,
+                Msg::Input(input, _) | Msg::TracedInput(input, ..)
+                | Msg::InputWithCeiling(input, ..) | Msg::Wake(input, _)
+                if input.caller_run.as_ref().is_some_and(|c| c.thread_id == actor.id)),
+            receipt,
+        };
+        if !actor.bot_conversation || actor.deleted {
+            return Some((msg, entry));
+        }
+        // Only the original turn's own completion and shutdown messages may
+        // use its guard after admission closes. Followups always re-enter.
+        if self.turn.is_some()
+            && matches!(
+                msg,
+                Msg::Engine { .. }
+                    | Msg::Started { .. }
+                    | Msg::DiskStartSlot { .. }
+                    | Msg::OverflowDuringStart { .. }
+                    | Msg::Stop { .. }
+                    | Msg::StopCascade { .. }
+                    | Msg::ForceStop(..)
+                    | Msg::Interrupt { .. }
+                    | Msg::InterruptWithCeiling { .. }
+                    | Msg::StopForProviderLogout(..)
+                    | Msg::StopForProviderAuthChange { .. }
+                    | Msg::MemoryWithdrawalFailed { .. }
+                    | Msg::ForceWithdrawMemory { .. }
+            )
+        {
+            return Some((msg, entry));
+        }
+        let host = &actor.host;
+        let check_owner = host
+            .control_plane_slot()
+            .get()
+            .is_some_and(|cp| cp.is_auto())
+            && (matches!(
+                msg,
+                Msg::Input(..)
+                    | Msg::UiInput(..)
+                    | Msg::TracedInput(..)
+                    | Msg::InputWithCeiling(..)
+                    | Msg::ApprovedInput(..)
+                    | Msg::Wake(..)
+                    | Msg::Permit(..)
+                    | Msg::PlanPermit { .. }
+                    | Msg::DiskPermit { .. }
+            ) || (outer.is_none() && msg_part(&msg) == 1));
+        let admission = async {
+            if check_owner {
+                crate::bot::output_allowed(host, &actor.id).await?;
+            }
+            let write = match outer {
+                Some(write) if !host.bot_runtime().bot_writes_frozen(host) => write,
+                Some(_) => return Err("Hub writes are frozen".to_owned()),
+                None => host.bot_runtime().begin_bot_write(host).await?,
+            };
+            // Dirty reservation can itself take a quorum round trip.
+            if check_owner {
+                crate::bot::output_still_valid(host, &actor.id)?;
+            }
+            Ok(write)
+        }
+        .await;
+        match admission {
+            Ok(write) => {
+                entry.write = Some(write);
+                Some((msg, entry))
+            }
+            Err(why) => {
+                if matches!(
+                    msg,
+                    Msg::Permit(_) | Msg::PlanPermit { .. } | Msg::DiskPermit { .. }
+                ) && matches!(actor.phase, Phase::WaitingPermit)
+                {
+                    actor.phase = Phase::Idle;
+                    actor.start_only = None;
+                    actor.start_admitted = false;
+                    actor.fail_pending_goal_control(Reason::BrainFenced, why.clone());
+                    if let Some(reply) = actor.start_reply.take() {
+                        let _ = reply.send(Err(Refusal::passing(Reason::BrainFenced, why.clone())));
+                    }
+                }
+                refuse(msg, &|| Refusal::passing(Reason::BrainFenced, why.clone()));
+                None
+            }
+        }
+    }
+
+    pub(super) async fn leave(&mut self, actor: &Actor, mut message: Message) {
+        if self.turn.is_none()
+            && (matches!(actor.phase, Phase::Starting(_) | Phase::Running(_))
+                || actor.pending_starts != 0)
+        {
+            self.turn = message.write.take();
+        }
+        if self.turn.is_some()
+            && !matches!(actor.phase, Phase::Starting(_) | Phase::Running(_))
+            && actor.pending_starts == 0
+        {
+            message.write = self.turn.take();
+            message.borrowed = false;
+        }
+        if let Some(turn) = &self.turn {
+            // Never block the actor behind its own engine completion. The
+            // caller waits off the mailbox until the dirty revision seals.
+            drop(message.write);
+            if let Some(done) = message.receipt {
+                if !turn.protected() || message.borrowed {
+                    let _ = done.send(Ok(()));
+                } else if message.caller_waits_in_turn {
+                    // The engine cannot finish until this tool call returns.
+                    // Keep the mutation dirty and refuse a premature success.
+                    let _ = done.send(Err("Hub replication awaits the calling turn".into()));
+                } else {
+                    self.receipts.push(done);
+                }
+            }
+            return;
+        }
+        let result = match message.write {
+            Some(write) if !message.borrowed => write.finish(&actor.host).await,
+            other => {
+                drop(other);
+                Ok(())
+            }
+        };
+        if let Err(error) = &result {
+            tracing::warn!(%error, "Bot revision awaits Hub replication");
+        }
+        for sender in self.receipts.drain(..).chain(message.receipt) {
+            let _ = sender.send(result.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::commands::{NewThread, ask, create_thread, engine_config};
+    use crate::core::test_hosts::{make_host_with, selection};
+    use crate::engine::fake::FakeScript;
+
+    async fn send(host: &Host, thread: &ThreadId, text: &str) -> Result<InputAck, Refusal> {
+        ask(host, thread, |reply| {
+            Msg::Input(
+                NewInput {
+                    caller_run: None,
+                    from: InputSource::User,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: text.to_owned(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    mode: Some(InputMode::Followup),
+                    client_request_id: text.to_owned(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    model_override: None,
+                },
+                reply,
+            )
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn freeze_drains_active_turn_and_preserves_queue_without_stopping_user_threads() {
+        let (host, dir, fake) = make_host_with(
+            |_| {},
+            FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        )
+        .await;
+        // Human followups steer on capable engines. Force a real queued write.
+        fake.without_steering();
+        let bot = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let user = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::User,
+                bot_work_kind: None,
+                title: "user".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                project_id: None,
+                engine: engine_config(
+                    &selection(),
+                    goat2_contracts::RuntimeMode::FullAccess,
+                    host.options().default_cwd.clone(),
+                ),
+            },
+        )
+        .unwrap()
+        .id;
+        send(&host, &bot, "active").await.unwrap();
+        let wait_turn = async |id: &ThreadId| {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while fake.active_turn(id).is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        wait_turn(&bot).await;
+        let queued = send(&host, &bot, "queued").await.unwrap();
+        assert!(
+            host.store()
+                .fold(&bot)
+                .unwrap()
+                .queued_inputs
+                .iter()
+                .any(|q| q.input_id == queued.input_id)
+        );
+        let gate = host.bot_admission();
+        assert!(gate.freeze(dir.path()).is_err());
+        assert_eq!(
+            send(&host, &bot, "blocked").await.unwrap_err().code,
+            Reason::BrainFenced
+        );
+        let edit = QueueEdit::Cancel {
+            input_id: queued.input_id.clone(),
+            expected_queue_revision: None,
+        };
+        assert_eq!(
+            ask(&host, &bot, |tx| Msg::Queue(edit, tx))
+                .await
+                .unwrap_err()
+                .code,
+            Reason::BrainFenced
+        );
+        assert!(fake.finish_turn(&bot, "done"));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while host.store().fold(&bot).unwrap().active_run_id.is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // A refused message is ordered after the engine completion in the mailbox.
+        assert!(send(&host, &bot, "still-blocked").await.is_err());
+        gate.freeze(dir.path()).unwrap();
+        let fold = host.store().fold(&bot).unwrap();
+        assert_eq!(fold.queued_inputs.len(), 1);
+        assert_eq!(fold.queued_inputs[0].input_id, queued.input_id);
+        assert_eq!(fake.turn_inputs(&bot).len(), 1);
+        send(&host, &user, "ordinary").await.unwrap();
+        wait_turn(&user).await;
+        assert!(fake.finish_turn(&user, "done"));
+        gate.thaw(dir.path()).unwrap();
+        host.send(&bot, Msg::Tick);
+        wait_turn(&bot).await;
+        assert_eq!(fake.turn_inputs(&bot).len(), 2);
+        assert!(fake.finish_turn(&bot, "done"));
+        host.shutdown().await;
+    }
+}

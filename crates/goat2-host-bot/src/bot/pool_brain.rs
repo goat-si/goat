@@ -80,6 +80,12 @@ pub use goat2_host_core::bot::pool_brain::{
     BrainPermit, BrainRefusal, PeerFenceRefusal, call_deadline_refusal, deadline_refusal,
 };
 
+#[path = "pool_brain_auto.rs"]
+mod auto;
+use super::pool::automatic;
+pub(crate) use auto::{PermitCache, auto_enabled};
+pub use auto::{resume_auto, revoke_auto};
+
 /// The permit for a live answer to a check sent at `sent` / `sent_wall_ms`.
 pub fn permit_of(answer: &BrainFence, sent: Instant, sent_wall_ms: u64) -> Option<BrainPermit> {
     let lease = answer.lease.as_ref().filter(|_| answer.live)?;
@@ -548,7 +554,7 @@ pub async fn gate(
 /// Pool state (a replica that has not applied the Pool yet still has the members). Only a machine
 /// with no control record at all is standalone.
 async fn in_pool(host: &Host, journal: &JoinJournal) -> bool {
-    if journal.enrolled || journal.main.is_some() {
+    if automatic(host) || journal.enrolled || journal.main.is_some() {
         return true;
     }
     let cp = host.control_plane();
@@ -598,13 +604,13 @@ fn never_enrolled(host: &Host) -> bool {
 /// [`standalone`] machine is not gated, as the gate itself would decide; anywhere else the write
 /// still needs a check first.
 fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>> {
-    let recorded = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied();
+    let recorded = auto::cache(host).recorded.get(thread).copied();
+    if automatic(host) {
+        return recorded
+            .flatten()
+            .filter(|permit| auto::valid(host, thread, permit))
+            .map(Some);
+    }
     match recorded {
         Some(Some(permit)) => Some(Some(permit)),
         Some(None) => never_enrolled(host).then_some(None),
@@ -615,24 +621,15 @@ fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>
 /// Whether the last [`output_allowed`] of `thread` gated it: it recorded a brain permit, so the
 /// write it allowed is one of the Pool's main bot in a Pool.
 pub fn gated(host: &Host, thread: &ThreadId) -> bool {
-    matches!(
-        host.bot_services()
-            .brain_permits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(thread),
-        Some(Some(_))
-    )
+    matches!(auto::cache(host).recorded.get(thread), Some(Some(_)))
 }
 
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not
 /// gated, `Some(Some(_))` gated and confirmed, removed when refused.
 pub fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPermit>>) {
-    let mut permits = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = auto::cache(host);
+    cache.auto.remove(thread);
+    let permits = &mut cache.recorded;
     match permit {
         Some(p) => {
             permits.insert(thread.clone(), p);
@@ -647,11 +644,12 @@ pub fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<BrainPer
 /// conversations (a `kind: bot` thread whose parent is the main bot's session thread and whose
 /// `botId` is the main bot's, the rule `core::commands::is_bot_work_caller` reads). The Pool
 /// stand-in ([`super::pool_sync::STANDIN_BOT_ID`]) counts as the main bot whatever its role, so
-/// it is fenced while it starts or stops standing in too. Any other thread, member bots'
-/// included, is not gated.
+/// it is fenced while it starts or stops standing in too. In an auto fleet this also
+/// covers every member, including archived and unmapped bots that must fail closed.
 pub fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
-    let answers_for_main =
-        |bot: &BotProfile| bot.role == BotRole::Main || super::pool_sync::is_standin(&bot.bot_id);
+    let answers_for_main = |bot: &BotProfile| {
+        automatic(host) || bot.role == BotRole::Main || super::pool_sync::is_standin(&bot.bot_id)
+    };
     if let Some(bot) = registry::bot_of_thread(host, thread) {
         return answers_for_main(&bot).then_some(bot);
     }
@@ -663,11 +661,28 @@ pub fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
     (answers_for_main(&bot) && card.bot_id.as_ref() == Some(&bot.bot_id)).then_some(bot)
 }
 
-/// With the Pool off nothing is gated, except the Pool stand-in: it never answers outside a
-/// Pool (a stand-in left active when the switch was turned off is retired at start,
-/// `pool_sync::retire_when_off`, and refused until then).
+/// A bot thread whose profile disappeared during transfer is still a bot thread. It
+/// cannot silently fall through to the ordinary non-bot gate. A durable retirement
+/// also survives restart with a disabled handle or Pool switch.
+fn write_bot(host: &Host, thread: &ThreadId) -> Result<Option<BotProfile>, BrainRefusal> {
+    let bot = main_bot_of(host, thread);
+    if (automatic(host) || host.bot_runtime().bot_writes_frozen(host))
+        && (bot.is_some()
+            || host
+                .store()
+                .card(thread)
+                .is_some_and(|c| c.kind == ThreadKind::Bot))
+        && (bot.is_none() || !auto_enabled(host))
+    {
+        return Err(BrainRefusal::Unconfirmed(
+            "automatic Hub bot is unavailable or frozen".into(),
+        ));
+    }
+    Ok(bot)
+}
+
 fn ungated_unless_standin(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
-    match main_bot_of(host, thread) {
+    match write_bot(host, thread)? {
         Some(bot) if super::pool_sync::is_standin(&bot.bot_id) => Err(BrainRefusal::Unconfirmed(
             "the Pool is off on this machine, so its stand-in does not answer".into(),
         )),
@@ -679,14 +694,10 @@ fn ungated_unless_standin(host: &Host, thread: &ThreadId) -> Result<(), BrainRef
 /// machine still holds on `machine`: by the permit's construction no other machine can be granted
 /// the brain before it ends, so a second write in that window needs no new quorum answer.
 pub fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<BrainPermit> {
-    let permit = host
-        .bot_services()
-        .brain_permits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(thread)
-        .copied()
-        .flatten()?;
+    let permit = auto::cache(host).recorded.get(thread).copied().flatten()?;
+    if automatic(host) && !auto::valid(host, thread, &permit) {
+        return None;
+    }
     let held = held(host)?;
     (held.machine == machine
         && held.fence == permit.fence
@@ -695,16 +706,22 @@ pub fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<
 }
 
 /// Hook (the MCP router's chokepoint `McpHost::brain_fence` for every non-read tool, and the
-/// write fence `Host::fence`): whether a bot run on `thread` may change anything. Only the
-/// Pool's main bot ([`main_bot_of`]) on a machine with the Pool on is gated (see the module
-/// docs); a gated write's permit is kept for [`output_still_valid`] and [`dispatch_fence`].
+/// write fence `Host::fence`): confirm authority for the manual Pool main or an auto roster bot.
+/// The permit is checked again at [`output_still_valid`] and [`dispatch_fence`].
 pub async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread);
     }
-    let Some(bot) = main_bot_of(host, thread) else {
+    let Some(bot) = write_bot(host, thread)? else {
         return Ok(());
     };
+    if automatic(host) {
+        let checked = auto::check(host, thread, &bot).await;
+        if checked.is_err() {
+            set_permit(host, thread, None);
+        }
+        return checked;
+    }
     let decided = async {
         let journal = read_journal(&host.options().data_dir)
             .map_err(|e| BrainRefusal::Unconfirmed(format!("pool/join.json unreadable: {e}")))?;
@@ -748,7 +765,7 @@ pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRef
     if !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread);
     }
-    if main_bot_of(host, thread).is_none() {
+    if write_bot(host, thread)?.is_none() {
         return Ok(());
     }
     match recorded_permit(host, thread) {
@@ -770,7 +787,7 @@ pub fn output_permit(host: &Host, thread: &ThreadId) -> Result<Option<BrainPermi
     if !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread).map(|()| None);
     }
-    if main_bot_of(host, thread).is_none() {
+    if write_bot(host, thread)?.is_none() {
         return Ok(None);
     }
     match recorded_permit(host, thread) {
@@ -794,7 +811,7 @@ pub fn dispatch_fence(
     if !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread).map(|()| None);
     }
-    let Some(bot) = main_bot_of(host, thread) else {
+    let Some(bot) = write_bot(host, thread)? else {
         return Ok(None);
     };
     let permit = match recorded_permit(host, thread) {
@@ -885,7 +902,15 @@ pub async fn verify_peer_fence(
     } else {
         None
     };
+    let stamp = if automatic(host) {
+        Some(auto::accepts_peer(host, fence).ok_or(PeerFenceRefusal::Fenced { holder: None })?)
+    } else {
+        None
+    };
     let verdict = verify_fence_with(record.as_ref(), pool_on, peer, fence).await;
+    if stamp.is_some() && auto::accepts_peer(host, fence) != stamp {
+        return Err(PeerFenceRefusal::Fenced { holder: None });
+    }
     match &verdict {
         Ok(_) => {
             tracing::debug!(target: "goat2_host_core::bot::pool_brain", %peer, fence = fence.fence, "pool brain: peer dispatch fence confirmed")
@@ -930,6 +955,10 @@ pub(crate) async fn keep_loop(h: Host) {
             }
             continue;
         };
+        if cp.is_auto() {
+            auto::keep(&h, node).await;
+            continue;
+        }
         let journal = match read_journal(&h.options().data_dir) {
             Ok(j) => j,
             Err(err) => {

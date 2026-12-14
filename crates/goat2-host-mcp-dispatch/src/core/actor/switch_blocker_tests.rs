@@ -625,6 +625,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         thread_id: thread_c.clone(),
         text: "queued follow-up".into(),
         mode: InputMode::Followup,
+        expected_pool_owner: None,
         model_override: None,
         workspace_strategy: None,
         context_records: None,
@@ -783,6 +784,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

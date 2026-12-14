@@ -29,6 +29,7 @@ use crate::control_plane::transport::{
 };
 use crate::pen_links::Bindings;
 
+mod auto;
 mod config;
 mod start;
 
@@ -61,6 +62,7 @@ pub enum ControlPlaneError {
 struct RuntimeState {
     state: ControlPlaneState,
     cluster: Option<ClusterInfo>,
+    bootstrap_leader: Option<ClusterPeerConfig>,
     superseded_by: Option<LineageId>,
     error: Option<String>,
     node: Option<Arc<ControlNode>>,
@@ -69,10 +71,27 @@ struct RuntimeState {
     peer_sync_watcher: Option<tokio::task::AbortHandle>,
 }
 
+impl RuntimeState {
+    fn abort_watchers(&mut self) {
+        for watcher in [
+            self.membership_watcher.take(),
+            self.superseded_watcher.take(),
+            self.peer_sync_watcher.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            watcher.abort();
+        }
+    }
+}
+
 /// Host handle owning the local `goat2-control` Raft node, its swappable transport, peer
 /// directory, and fail-closed lifecycle state.
 pub struct ControlPlaneHandle {
     runtime: RwLock<RuntimeState>,
+    lifecycle: tokio::sync::RwLock<()>,
+    auto_config: Option<ControlPlaneConfig>,
     dialer: SwappableRaftDialer,
     peers: Arc<PeerDirectory>,
     bindings: RwLock<Option<Arc<Bindings>>>,
@@ -94,9 +113,12 @@ impl ControlPlaneHandle {
         let (shutdown_tx, _) = watch::channel(false);
         let (membership_version, _) = watch::channel(0);
         Arc::new(Self {
+            lifecycle: Default::default(),
+            auto_config: None,
             runtime: RwLock::new(RuntimeState {
                 state: ControlPlaneState::Disabled,
                 cluster: None,
+                bootstrap_leader: None,
                 superseded_by: None,
                 error: None,
                 node: None,
@@ -125,9 +147,12 @@ impl ControlPlaneHandle {
         let (shutdown_tx, _) = watch::channel(true);
         let (membership_version, _) = watch::channel(0);
         Arc::new(Self {
+            lifecycle: Default::default(),
+            auto_config: None,
             runtime: RwLock::new(RuntimeState {
                 state: ControlPlaneState::Failed,
                 cluster: None,
+                bootstrap_leader: None,
                 superseded_by: None,
                 error: Some(reason),
                 node: None,
@@ -190,9 +215,39 @@ impl ControlPlaneHandle {
             changed
         };
         if map_changed || voters_changed {
+            if self.auto_config.is_some() {
+                self.dialer.invalidate();
+                if self
+                    .bindings
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_some()
+                    && !self.voter_node_ids().is_empty()
+                {
+                    // Once the first membership arrives, only live Pen bindings
+                    // may resolve production traffic, including the old leader.
+                    self.peers.clear_endpoints();
+                }
+            }
             self.membership_version.send_modify(|v| {
                 *v = v.saturating_add(1);
             });
+        }
+    }
+
+    fn guard_node(
+        &self,
+        node: &ControlNode,
+    ) -> Option<std::sync::RwLockReadGuard<'_, RuntimeState>> {
+        let rt = self.runtime.read().unwrap_or_else(|p| p.into_inner());
+        if rt
+            .node
+            .as_deref()
+            .is_some_and(|active| std::ptr::eq(active, node))
+        {
+            Some(rt)
+        } else {
+            None
         }
     }
 
@@ -204,7 +259,9 @@ impl ControlPlaneHandle {
             .await
         {
             let membership = m.membership_config.membership();
-            if membership.nodes().next().is_some() {
+            if membership.nodes().next().is_some()
+                && let Some(_current) = self.guard_node(node)
+            {
                 self.update_membership_cache(
                     membership
                         .nodes()
@@ -253,7 +310,7 @@ impl ControlPlaneHandle {
             }
         }
         self.dialer.clear();
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
     }
 
     pub fn is_active(&self) -> bool {
@@ -281,12 +338,26 @@ impl ControlPlaneHandle {
         self.peers.clone()
     }
 
+    /// Install the live Pen role, device and watch policy before Pen starts.
+    pub fn set_auto_peer_policy(
+        &self,
+        check: impl Fn(&str) -> Option<watch::Receiver<BTreeSet<String>>> + Send + Sync + 'static,
+    ) {
+        self.dialer.policy.get_or_init(|| Box::new(check));
+        self.dialer.invalidate();
+    }
+
     pub fn attach_transport(&self, dialer: Arc<dyn RaftDialer>, bindings: Option<Arc<Bindings>>) {
         self.dialer.set(dialer);
         self.set_bindings(bindings);
     }
 
     pub fn set_bindings(&self, bindings: Option<Arc<Bindings>>) {
+        self.dialer
+            .set_binding_watch(bindings.as_ref().map(|b| b.watch_changes()));
+        if self.is_auto() && bindings.is_some() && !self.voter_node_ids().is_empty() {
+            self.peers.clear_endpoints();
+        }
         *self.bindings.write().unwrap_or_else(|p| p.into_inner()) = bindings;
     }
 
@@ -297,10 +368,13 @@ impl ControlPlaneHandle {
     }
 
     pub fn sync_pen_snapshot(&self, members: &[SnapshotMember], bindings: &Bindings) {
-        self.peers.sync_snapshot_members(members, bindings);
+        if self.peers.sync_snapshot_members(members, bindings) {
+            self.dialer.invalidate();
+        }
     }
 
     pub fn clear_pen_snapshot(&self) {
+        self.dialer.invalidate();
         self.peers.clear_snapshot_members();
     }
 
@@ -321,15 +395,51 @@ impl ControlPlaneHandle {
     }
 
     pub async fn propose(&self, cmd: Command) -> Result<(u64, Response), ControlPlaneError> {
+        let _admission = self
+            .lifecycle
+            .try_read()
+            .map_err(|_| ControlPlaneError::Inactive("control record changing"))?;
         let node = self.active_node()?;
         node.propose(cmd).await.map_err(map_propose_error)
     }
 
     pub async fn add_learner(&self, id: NodeId, machine: &str) -> Result<(), ControlPlaneError> {
+        let _admission = self
+            .lifecycle
+            .try_read()
+            .map_err(|_| ControlPlaneError::Inactive("control record changing"))?;
         let node = self.active_node()?;
-        node.add_learner(id, machine)
-            .await
-            .map_err(map_propose_error)?;
+        if node.lineage().is_auto() {
+            if id == node.id()
+                || id == 0
+                || !auto::valid_machine(machine)
+                || !node
+                    .read(|s| {
+                        s.hub
+                            .as_ref()
+                            .is_none_or(|h| h.reservations.get(machine) == Some(&id))
+                    })
+                    .await
+            {
+                return Err(ControlPlaneError::Inactive("invalid learner reservation"));
+            }
+            let members = self
+                .membership_by_machine
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            if members
+                .iter()
+                .any(|(name, assigned)| (name == machine) != (*assigned == id))
+            {
+                return Err(ControlPlaneError::Inactive("ambiguous learner identity"));
+            }
+        }
+        let mut stop = self.shutdown_tx.subscribe();
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => return Err(ControlPlaneError::Inactive("stopped")),
+            result = node.add_learner(id, machine) => result.map_err(map_propose_error)?,
+        }
         let changed = {
             let mut map = self
                 .membership_by_machine
@@ -345,6 +455,10 @@ impl ControlPlaneHandle {
     }
 
     pub async fn set_voters(&self, voters: BTreeSet<NodeId>) -> Result<(), ControlPlaneError> {
+        let _admission = self
+            .lifecycle
+            .try_read()
+            .map_err(|_| ControlPlaneError::Inactive("control record changing"))?;
         let node = self.active_node()?;
         node.set_voters(voters.clone())
             .await
@@ -370,6 +484,11 @@ impl ControlPlaneHandle {
         &self,
         peers: &[ClusterPeerConfig],
     ) -> Result<(), ControlPlaneError> {
+        if self.is_auto() {
+            return Err(ControlPlaneError::Inactive(
+                "automatic membership requires reservations",
+            ));
+        }
         let node = self.active_node()?;
         let self_id = node.id();
         for peer in peers {
@@ -547,6 +666,7 @@ impl ControlPlaneHandle {
             return None;
         }
         let node = node?;
+        let _current = self.guard_node(&node)?;
         let mut cached = self.fleet_home.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(read) = node.try_read(|s| s.home.clone()) {
             *cached = read;
@@ -572,6 +692,7 @@ impl ControlPlaneHandle {
         };
         let node = node.filter(|_| state == ControlPlaneState::Active);
         let home = node.as_ref().map(|n| {
+            let _current = self.guard_node(n)?;
             let mut cached = self.fleet_home.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(read) = n.try_read(|s| s.home.clone()) {
                 *cached = read;
@@ -656,7 +777,9 @@ impl ControlPlaneHandle {
                 let control_status = node.status().await;
                 let membership = metrics.membership_config.membership();
                 let voter_set: BTreeSet<NodeId> = membership.voter_ids().collect();
-                if membership.nodes().next().is_some() {
+                if membership.nodes().next().is_some()
+                    && let Some(_current) = self.guard_node(&node)
+                {
                     self.update_membership_cache(
                         membership
                             .nodes()
@@ -713,7 +836,7 @@ impl ControlPlaneHandle {
     }
 
     pub fn resolve_caller_node_id(&self, pen_node_id: &str) -> Option<NodeId> {
-        let (self_node_id, self_machine_id) = {
+        let (self_node_id, self_machine_id, bootstrap_leader) = {
             let rt = self.runtime.read().unwrap_or_else(|p| p.into_inner());
             if rt.state != ControlPlaneState::Active {
                 return None;
@@ -721,6 +844,7 @@ impl ControlPlaneHandle {
             (
                 rt.node.as_ref().map(|n| n.id())?,
                 rt.cluster.as_ref().map(|c| c.machine.clone()),
+                rt.bootstrap_leader.clone(),
             )
         };
         let bindings = self
@@ -742,6 +866,42 @@ impl ControlPlaneHandle {
                         .get(machine_id)
                         .copied()
                 })?;
+        if self.is_auto() {
+            let machine = if let Some(b) = &bindings {
+                let device = b.device_of(pen_node_id)?;
+                if self
+                    .dialer
+                    .policy
+                    .get()
+                    .is_some_and(|check| check(&device).is_none())
+                    || b.node_of(&device).as_deref() != Some(pen_node_id)
+                    || !self.peers.live_member(pen_node_id)
+                {
+                    return None;
+                }
+                device
+            } else {
+                // Explicit in-process test transports have no Pen snapshot.
+                self.peers.machine_id_for(resolved)?
+            };
+            let members = self
+                .membership_by_machine
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            let pending = members.len() == 1
+                && members.values().next() == Some(&self_node_id)
+                && self.voter_node_ids().is_empty()
+                && bootstrap_leader.is_some_and(|leader| {
+                    leader.node_id == resolved
+                        && leader.machine_id == machine
+                        && leader.pen_node_id == pen_node_id
+                });
+            if self_machine_id.as_ref() == Some(&machine)
+                || (!pending && members.get(&machine) != Some(&resolved))
+            {
+                return None;
+            }
+        }
         if resolved == self_node_id {
             return None;
         }
@@ -751,14 +911,26 @@ impl ControlPlaneHandle {
     /// Serves one verified incoming `goat2-raft` stream until EOF, sender spoofing, peer
     /// revocation, or control-plane shutdown.
     pub async fn serve_verified_stream<S, R>(
-        &self,
+        self: &Arc<Self>,
         caller_pen_node_id: String,
-        stream: S,
+        mut stream: S,
         revoked: R,
     ) where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
         R: Future<Output = ()> + Send,
     {
+        let bound = self
+            .bindings
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|b| b.device_of(&caller_pen_node_id));
+        if self.dialer.policy.get().is_some() && bound.is_none() {
+            return;
+        }
+        let Ok(mut invalidated) = self.dialer.route_watch(bound.as_deref()) else {
+            return;
+        };
         let Some(node) = self.node() else {
             tracing::warn!(
                 caller_pen_node_id = %caller_pen_node_id,
@@ -802,25 +974,48 @@ impl ControlPlaneHandle {
             return;
         }
 
+        let auto = node.lineage().is_auto();
+        tokio::pin!(revoked);
+        let routes = invalidated.invalidated();
+        tokio::pin!(routes);
+        if auto {
+            tokio::select! {
+                biased;
+                _ = &mut revoked => return,
+                _ = &mut routes => return,
+                result = crate::control_plane::transport::bind_auto(&mut stream, node.lineage(), node.id(), expected_node_id, false) => {
+                    if result.is_err() { return; }
+                }
+            }
+        }
         let (mismatch_tx, mismatch_rx) = oneshot::channel::<()>();
         let mismatch_tx = Arc::new(Mutex::new(Some(mismatch_tx)));
         let (ended_tx, ended_rx) = watch::channel(false);
 
         let caller_for_log = caller_pen_node_id;
         let node_for_handler = node.clone();
+        let weak = Arc::downgrade(self);
         let handler = move |req: RaftRequest| {
+            let weak = weak.clone();
             let node = node_for_handler.clone();
             let mismatch_tx = mismatch_tx.clone();
             let caller = caller_for_log.clone();
             let mut ended_rx = ended_rx.clone();
             async move {
                 let claimed = req.sender();
-                if claimed != expected_node_id {
+                if claimed != expected_node_id
+                    || (auto
+                        && (req.lineage != *node.lineage()
+                            || !weak.upgrade().is_some_and(|cp| {
+                                cp.resolve_caller_node_id(&caller) == Some(expected_node_id)
+                                    && cp.guard_node(&node).is_some()
+                            })))
+                {
                     tracing::warn!(
                         caller_pen_node_id = %caller,
                         expected_node_id,
                         claimed_node_id = claimed,
-                        "dropping raft stream: claimed sender node id does not match verified Pen caller"
+                        "dropping raft stream: sender or control record mismatch"
                     );
                     if let Some(tx) = mismatch_tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
                         let _ = tx.send(());
@@ -832,7 +1027,11 @@ impl ControlPlaneHandle {
                         current: node.lineage().clone(),
                     }
                 } else {
-                    node.handle(req).await
+                    tokio::select! {
+                        biased;
+                        _ = ended_rx.wait_for(|v| *v) => RaftResponse::OtherLineage {current:node.lineage().clone()},
+                        response = node.handle(req) => response,
+                    }
                 }
             }
         };
@@ -841,13 +1040,13 @@ impl ControlPlaneHandle {
             let _ = shutdown_rx.wait_for(|v| *v).await;
         };
 
-        tokio::pin!(revoked);
         {
             let serve = goat2_control::wire::serve_line(stream, handler);
             tokio::select! {
                 biased;
                 _ = wait_shutdown => {}
                 _ = &mut revoked => {}
+                _ = &mut routes, if auto => {}
                 _ = mismatch_rx => {}
                 () = serve => {}
             }
@@ -857,29 +1056,17 @@ impl ControlPlaneHandle {
 
     /// Gracefully and idempotently stops the control-plane node and closes all active streams.
     pub async fn shutdown(&self) {
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
+        let _exclusive = self.lifecycle.write().await;
         self.dialer.clear();
         self.peers.clear_snapshot_members();
         self.set_raft_service_health(None);
-        let (node, watcher, membership_watcher, peer_sync_watcher) = {
+        let node = {
             let mut rt = self.runtime.write().unwrap_or_else(|p| p.into_inner());
             rt.state = ControlPlaneState::Stopped;
-            (
-                rt.node.take(),
-                rt.superseded_watcher.take(),
-                rt.membership_watcher.take(),
-                rt.peer_sync_watcher.take(),
-            )
+            rt.abort_watchers();
+            rt.node.take()
         };
-        if let Some(watcher) = watcher {
-            watcher.abort();
-        }
-        if let Some(watcher) = membership_watcher {
-            watcher.abort();
-        }
-        if let Some(watcher) = peer_sync_watcher {
-            watcher.abort();
-        }
         if let Some(node) = node {
             node.shutdown().await;
         }
@@ -890,5 +1077,48 @@ fn map_propose_error(err: ProposeError) -> ControlPlaneError {
     match err {
         ProposeError::Superseded(newer) => ControlPlaneError::Superseded(newer),
         other => ControlPlaneError::Propose(other),
+    }
+}
+
+impl ControlPlaneHandle {
+    /// Install the live, revocable desktop policy before exposing an automatic node to Pen.
+    pub async fn start_for_host(
+        config: ControlPlaneConfig,
+        links: &Arc<Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+        memory: &Arc<goat2_host_memory::MemoryService>,
+    ) -> Arc<Self> {
+        let control_plane = match Box::pin(Self::start(config)).await {
+            Ok(cp) => cp,
+            Err(err) => {
+                tracing::error!(
+                    %err,
+                    "control plane failed to start; continuing host with fail-closed control-plane state"
+                );
+                Self::failed(err.to_string())
+            }
+        };
+        if control_plane.is_auto() {
+            let current = Arc::downgrade(links);
+            let memory = Arc::downgrade(memory);
+            control_plane.set_auto_peer_policy(move |machine| {
+                let links = current.upgrade()?.lock().ok()?.clone()?;
+                let access = memory.upgrade()?.peer_access()?;
+                let watch = access.subscribe_members();
+                let pen = links.resolve_bound_device(machine)?;
+                access.fleet_hub_mesh(&pen)?;
+                (links.is_authorized_bound_peer(&pen)
+                    && links.bound_device_for_node(&pen).as_deref() == Some(machine)
+                    && links.machine_enabled(machine) == Some(true)
+                    && links.machine_drain_state(machine)
+                        == goat2_fleet::admission::DrainState::Active
+                    && !links
+                        .alerts()
+                        .iter()
+                        .any(|a| a.holder.as_ref().is_some_and(|h| h.node_id == machine)))
+                .then_some(watch)
+            });
+        }
+
+        control_plane
     }
 }

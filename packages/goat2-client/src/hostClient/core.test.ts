@@ -539,3 +539,72 @@ it("offers the last short-title hit without advancing project coverage", async (
   expect(pager.getSearchSnapshot()).toBeNull();
   expect(pager.getSnapshot()).toBe(browse);
 });
+
+describe("pooled outbox", () => {
+  const machine = { nodeId: "hub", name: "Hub" };
+  const expectedPoolOwner = {
+    clusterId: "0531f674-e63c-46ca-97ec-c80bbde81c3a", nodeId: "hub",
+    generation: "9007199254740993", rosterRevision: "3",
+  };
+  const owner = { ...expectedPoolOwner, v: 1, phase: "ready", roster: { "origin/goat": "goat-2" } };
+  const target = { botId: "goat-2", threadId: "t", machine, expectedPoolOwner };
+  function connected() {
+    const { client, sent, deliver } = setup();
+    const subId = sent.find((f) => f.type === "subscribe_host_status")!.subId;
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e", cardSeq: 1 } });
+    const status = (poolOwner: unknown, local = false) => deliver({
+      type: "host_status", subId, poolOwner, ...(local ? {} : { poolMain: { nodeId: "hub", botId: "goat-2" } }),
+    });
+    return { client, status, deliver, sends: () => sent.filter((f) => f.type === "send_input") };
+  }
+
+  it("waits for live owner status, preserves scope and refuses an old retry after A → B → A", () => {
+    const { client, status, sends, deliver } = connected();
+    const entry = client.sendMessage(target, "hello", "followup");
+    expect(sends()).toHaveLength(0);
+    status(owner);
+    expect(sends()).toMatchObject([{ threadId: "t", machine, expectedPoolOwner }]);
+    expect(client.resolveTarget({ botId: "goat-2", machine, expectedPoolOwner })).toBeNull();
+    deliver({ type: "command_result", reqId: sends()[0]!.reqId, ok: false, error: { message: "offline" } });
+    expect(client.getSnapshot().outbox[0]?.status).toBe("failed");
+    status({ ...owner, nodeId: "b", generation: "9007199254740994" }, true);
+    status({ ...owner, generation: "9007199254740995" });
+    client.resend(entry.clientRequestId);
+    expect(sends()).toHaveLength(1);
+    expect(client.getSnapshot().outbox[0]).toMatchObject({
+      status: "failed", error: expect.stringContaining("Hub"), target: { expectedPoolOwner },
+    });
+  });
+
+  it.each([
+    { v: 2 }, { phase: "unknown" }, { phase: "preparing" }, { phase: "unavailable" },
+    { rosterRevision: "4" }, { rosterRevision: 3 }, { nodeId: "other" }, { clusterId: "other" },
+    { roster: {} }, { roster: { "origin/goat": "other" } },
+  ])("refuses stale or unreadable status %j without blocking ordinary sends", (patch) => {
+    const { client, status, sends } = connected();
+    status({ ...owner, ...patch });
+    client.sendMessage(target, "stale", "followup");
+    client.sendMessage({ threadId: "other" }, "ordinary", "followup");
+    expect(sends()).toMatchObject([{ threadId: "other" }]);
+  });
+
+  it("never lets a missing machine redirect a remote send to the local chat", () => {
+    const { client, status, sends } = connected();
+    status(owner);
+    const local = { botId: "goat-2", threadId: "t", expectedPoolOwner };
+    client.sendMessage(local, "wrong", "followup");
+    client.sendMessage({ threadId: "t", botId: "goat-2", machine }, "missing", "followup");
+    expect(sends()).toHaveLength(0);
+    status(owner, true);
+    client.sendMessage(local, "right", "followup");
+    expect(sends()).toMatchObject([{ threadId: "t", expectedPoolOwner }]);
+    expect(sends()[0]).not.toHaveProperty("machine");
+  });
+
+  it("does not route a send to a machine outside its owner scope", () => {
+    const { client, status, sends } = connected();
+    status(owner);
+    client.sendMessage({ ...target, machine: { ...machine, nodeId: "wrong" } }, "wrong", "followup");
+    expect(sends()).toHaveLength(0);
+  });
+});

@@ -65,7 +65,7 @@ pub(super) async fn run_outbound_loop(
             _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; } else { continue; },
             m = updates_rx.recv() => match m { Some(t) => t, None => break },
         };
-        dispatch_outbound_for_thread(&deps, &sink, &tid).await;
+        dispatch_outbound_for_thread(&deps, Replies::Local(sink.as_ref()), &tid).await;
     }
 }
 
@@ -124,14 +124,53 @@ async fn drain_pending_oauth_acks(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChan
     }
 }
 
-async fn dispatch_outbound_for_thread(
+pub(super) enum Replies<'a> {
+    Local(&'a dyn UnifiedChannelInboundSink),
+    Hub(&'a super::ChannelRoute, u64, &'a str),
+}
+
+impl Replies<'_> {
+    async fn read(
+        &self,
+        tid: &ThreadId,
+        conn: &str,
+        key: &str,
+        address: Option<&goat2_contracts::ReplyAddress>,
+        after: u64,
+    ) -> Result<(Vec<(u64, String)>, u64), String> {
+        match self {
+            Self::Local(sink) => sink.read_thread_replies(tid, after).await,
+            Self::Hub(route, seq, text)
+                if route.connection == conn
+                    && route.conversation == key
+                    && route.slack_address.as_ref() == address
+                    && route.notified_seq == after
+                    && *seq > after =>
+            {
+                Ok((vec![(*seq, (*text).into())], *seq))
+            }
+            Self::Hub(..) => Err("Channel binding changed".into()),
+        }
+    }
+}
+
+pub(super) async fn dispatch_outbound_for_thread(
     deps: &RuntimeDeps,
-    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    source: Replies<'_>,
     tid: &ThreadId,
 ) {
     let tid_str = tid.as_str();
     if let Ok(Some(conv)) = deps.discord.store().get_conversation_by_thread(tid_str) {
-        let Ok((replies, last)) = sink.read_thread_replies(tid, conv.notified_seq).await else {
+        let Ok((replies, last)) = source
+            .read(
+                tid,
+                &conv.connection_id,
+                &conv.conversation_key,
+                None,
+                conv.notified_seq,
+            )
+            .await
+        else {
             return;
         };
         if replies.is_empty() {
@@ -240,7 +279,16 @@ async fn dispatch_outbound_for_thread(
     }
 
     if let Ok(Some(conv)) = deps.telegram.store().get_conversation_by_thread(tid_str) {
-        let Ok((replies, last)) = sink.read_thread_replies(tid, conv.notified_seq).await else {
+        let Ok((replies, last)) = source
+            .read(
+                tid,
+                &conv.connection_id,
+                &conv.conversation_key,
+                None,
+                conv.notified_seq,
+            )
+            .await
+        else {
             return;
         };
         if replies.is_empty() {
@@ -336,7 +384,16 @@ async fn dispatch_outbound_for_thread(
     let Some(conv) = deps.managed_slack_convs.get(tid_str) else {
         return;
     };
-    let Ok((replies, last)) = sink.read_thread_replies(tid, conv.notified_seq).await else {
+    let Ok((replies, last)) = source
+        .read(
+            tid,
+            &conv.connection_id,
+            tid_str,
+            Some(&conv.reply_address),
+            conv.notified_seq,
+        )
+        .await
+    else {
         return;
     };
     if replies.is_empty() {

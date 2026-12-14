@@ -157,11 +157,6 @@ impl Actor {
         Ok(())
     }
 
-    #[inline(never)]
-    pub(super) fn accept(&mut self, input: NewInput) -> BoxFuture<'_, Result<InputAck, Refusal>> {
-        self.accept_with(input, Vec::new(), false)
-    }
-
     /// Writes an accepted input in one append on the current card: v1 dispatchMessage's leaving
     /// Done and (for a non-automatic input) the snooze, decided on the card the batch commits on
     /// (the auto-settle sweep or a pin may write in between), and with `title_candidate` a person's
@@ -317,20 +312,6 @@ impl Actor {
         Ok(())
     }
 
-    /// Accept an input, writing `pre` in the same append (a child's `child.reported` and its
-    /// wake input land together, so a crash cannot keep one without the other).
-    /// `automatic`: an engine continuation (set by the actor itself, never from a client's
-    /// request id); a child's result is automatic by its source. Automatic inputs keep a snooze.
-    #[inline(never)]
-    pub(super) fn accept_with(
-        &mut self,
-        input: NewInput,
-        pre: Vec<LogEvent>,
-        automatic: bool,
-    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
-        self.accept_with_ceiling(input, pre, automatic, None, None, None)
-    }
-
     /// Accept a usage-limit retry input under a deterministic `retry_input_id` (persisted on
     /// `QueuedInput.input_id` so partial-admission holds and single-run replay grouping survive
     /// checkpoints, compaction and restarts). Timer-driven auto-resume passes `automatic = true`
@@ -350,6 +331,7 @@ impl Actor {
             None,
             None,
             Some(retry_input_id),
+            None,
             None,
         ))
     }
@@ -373,6 +355,7 @@ impl Actor {
             approved,
             None,
             None,
+            None,
         ))
     }
 
@@ -388,6 +371,7 @@ impl Actor {
         approved: Option<&crate::bot::escalation::Pending>,
         retry_input_id: Option<InputId>,
         resume: Option<goat2_host_ports::core::persistence::ResumeGuard>,
+        ui: Option<UiSend>,
     ) -> Result<InputAck, Refusal> {
         if matches!(input.from, InputSource::System)
             && let Some(origin) = input
@@ -471,6 +455,13 @@ impl Actor {
                 sender_id,
                 approved,
                 verified_non_scheduled_run.as_ref(),
+            )?;
+        }
+        if let Some(ui) = ui {
+            crate::core::commands::send_owner::check_send_owner(
+                &self.host,
+                &self.id,
+                ui.expected_pool_owner.as_deref(),
             )?;
         }
         // After the last wait before the input is written: inside a fenced message, the Pool

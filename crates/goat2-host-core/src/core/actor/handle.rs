@@ -65,7 +65,9 @@ impl Actor {
                 // The mailbox loop unwraps the one wrapper `ask` adds; a nested one is never sent. It
                 // is dropped unanswered (fail closed) rather than handled here: a recursive
                 // `self.handle(..)` would keep a whole handle future on the stack in debug builds.
-                Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => drop(inner),
+                Msg::BotReceipt(_, _, inner) | Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => {
+                    drop(inner)
+                }
                 Msg::Delete(reply) => {
                     // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
                     // going ends as interrupted, so a waiting parent hears the child ended
@@ -393,9 +395,48 @@ impl Actor {
     }
 
     #[inline(never)]
+    pub(super) fn accept(&mut self, input: NewInput) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        self.accept_with(input, Vec::new(), false)
+    }
+
+    /// Accept an input, writing `pre` in the same append (a child's `child.reported` and its
+    /// wake input land together, so a crash cannot keep one without the other).
+    /// `automatic`: an engine continuation (set by the actor itself, never from a client's
+    /// request id); a child's result is automatic by its source. Automatic inputs keep a snooze.
+    #[inline(never)]
+    pub(super) fn accept_with(
+        &mut self,
+        input: NewInput,
+        pre: Vec<LogEvent>,
+        automatic: bool,
+    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        self.accept_with_ceiling(input, pre, automatic, None, None, None)
+    }
+
+    #[inline(never)]
     pub(super) fn handle_inputs(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             match msg {
+                Msg::UiInput(input, reply, ui, _) => {
+                    let result = match self.check_tui_free().await {
+                        Ok(()) => {
+                            Box::pin(self.accept_with_ceiling_inner(
+                                input,
+                                Vec::new(),
+                                false,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                Some(ui),
+                            ))
+                            .await
+                        }
+                        Err(refusal) => Err(refusal),
+                    };
+                    let _ = reply.send(result);
+                }
                 Msg::Input(input, reply) | Msg::TracedInput(input, reply, _) => {
                     let wait_wake = matches!(input.from, InputSource::System)
                         && input.client_request_id.starts_with("bot-wait:");

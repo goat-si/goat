@@ -27,7 +27,9 @@ fn not_a_bot() -> SurfaceResult {
 }
 
 pub async fn notes_read(host: &Host, caller: &Caller, args: BotNotesReadArgs) -> SurfaceResult {
-    let Some(bot) = bot_of_thread(host, &caller.thread_id) else {
+    let Some(bot) =
+        bot_of_thread(host, &caller.thread_id).filter(|b| host.roster_bot(&b.bot_id).is_some())
+    else {
         return not_a_bot();
     };
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
@@ -51,7 +53,9 @@ pub async fn notes_read(host: &Host, caller: &Caller, args: BotNotesReadArgs) ->
 }
 
 pub async fn notes_change(host: &Host, caller: &Caller, args: BotNotesChangeArgs) -> SurfaceResult {
-    let Some(bot) = bot_of_thread(host, &caller.thread_id) else {
+    let Some(bot) =
+        bot_of_thread(host, &caller.thread_id).filter(|b| host.roster_bot(&b.bot_id).is_some())
+    else {
         return not_a_bot();
     };
     if bot.archived_at.is_some() {

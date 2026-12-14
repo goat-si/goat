@@ -30,7 +30,8 @@ import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
-import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMainBot.ts";
+import { botThreadKey } from "../host/cardSelectors.ts";
+import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import type { InspectorTab } from "../feature-sdk/slots.ts";
 import { FeatureSlot } from "../feature-slots/FeatureSlot.tsx";
@@ -104,11 +105,16 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const locale = useWebLocale();
   const webT = useWebT();
   const [ui, setUi] = useUi(store);
-  // GOAT Artifacts P1-D: "Open in Artifacts" from the thread sidebar, the bot library or a saved visual's toast.
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
-  useEffect(() => onOpenInArtifacts((artifact) => { openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact)); setUi({ mode: "artifacts" }); }), [setUi]);
-  // ratchet-allow react-effect-hooks -- Subscribe to Studio navigation requests from artifact shelves.
-  useEffect(() => onOpenArtifactsStudio(() => setUi({ mode: "artifacts" })), [setUi]);
+  // ratchet-allow react-effect-hooks -- Artifact links and the shelf share one navigation destination.
+  useEffect(() => {
+    const open = () => setUi({ mode: "artifacts" });
+    const stopLink = onOpenInArtifacts((artifact) => {
+      openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
+      open();
+    });
+    const stopShelf = onOpenArtifactsStudio(open);
+    return () => { stopLink(); stopShelf(); };
+  }, [setUi]);
   // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
   useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
@@ -123,17 +129,14 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // PERF-P0-05: the workspace subscribes to what it draws from the cards (bot rows, the needs-you count), never to the
   // cards map itself, so a running thread's card change re-renders the screens that show cards, not the whole app.
   // Card-driven effects (read baselines, remote read marks, desktop bridges) run in WorkspaceCardSync below.
-  const localRows = useHostSelector((s) => botRows(s.state), botRowsEqual);
   const hostBots = useHostSelector((s) => s.state.bots, Object.is);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
   // A task row's menu in the bot inspector (#5893): Open peeks it, Archive and Delete clear it.
   const openTaskMenu = useTaskRowMenu(client, (id) => setUi({ panelThreadId: id }), (id) => setUi((s) => (s.panelThreadId === id ? { panelThreadId: null } : {})));
-  // W2-Pool: on a desktop whose Pool main bot lives on another machine, that bot is the main row (host_status.poolMain).
   const poolMain = usePoolMain(client);
-  const poolCard = useHostSelector((s) => poolMainCard(s.state.cards, poolMain), Object.is);
-  const rows = withPoolMainRow(localRows, hostBots, poolMain, poolCard);
+  const rows = useHostSelector((s) => poolMain === null ? botRows(s.state) : poolMainRows(s.state.cards, poolMain), botRowsEqual);
   const { desktop, build, now } = useHostContext();
   const { projects, unavailable: projectsUnavailable } = useHostProjects();
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
@@ -157,7 +160,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // /settings/connections -> Machines), /projects/<key> opens Projects settings, /fleet opens Fleet, /decisions opens
   // Inbox, and "/<environmentId>/<threadId>" opens the thread (or its bot if it is a bot's home thread).
   const [settingsHash, setSettingsHash] = useState("");
-  const navigationStateRef = useLatestRef({ rows, projects });
+  const navigationStateRef = useLatestRef({ rows: rows.map((row) => ({ botId: row.botId, threadId: botThreadKey(row) })), projects });
   useEffect(() => {
     setV1Navigator((to) => {
       // Target cleanup can run in a child ref before the v1 location catches up to this render.
@@ -187,19 +190,21 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
     }
   }, [settingsPath, settingsSearch, settingsHash]);
-  const main = rows.find((r) => r.role === "main") ?? null;
-  const selectedBot = rows.find((r) => r.botId === ui.botId) ?? main;
+  const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi);
   // Bot chat tabs (#4246): the bot view shows the remembered chat of the bot, its session thread by default.
   // A bot on another machine is never this host's profile of the same id (every machine's main bot is `goat`).
-  const selectedProfile = selectedBot && !selectedBot.card?.machine ? hostBots[selectedBot.botId] : undefined;
+  const selectedProfile = selectedBot && !selectedBot.card?.machine ? selectedBot.poolProfile ?? hostBots[selectedBot.botId] : undefined;
   const rememberedChat = useRememberedBotChat(selectedBot?.botId ?? "");
   const activeChat = selectedProfile ? activeBotChat(selectedProfile, rememberedChat) : null;
   const tabCard = useHostSelector(
     (s) => (activeChat && selectedProfile && activeChat !== selectedProfile.sessionThreadId ? s.state.cards[activeChat] ?? null : null),
     Object.is,
   );
-  const bot: BotRowData | null =
-    selectedBot && tabCard ? { ...selectedBot, threadId: tabCard.id, card: tabCard, tabThreadId: tabCard.id } : selectedBot;
+  const bot: BotRowData | null = selectedBot?.poolProfile && !selectedBot.card
+    ? null
+    : selectedBot && tabCard?.kind === "bot" && !tabCard.machine && !tabCard.archivedAt && tabCard.botId === selectedBot.botId
+      ? { ...selectedBot, threadId: tabCard.id, card: tabCard, tabThreadId: tabCard.id }
+      : selectedBot;
   const showBotChatTabs = Boolean(selectedProfile && !selectedBot?.card?.machine && !selectedProfile.archivedAt && (client.botChatTabs() || (selectedProfile.chatTabs?.length ?? 0) > 0));
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
@@ -219,7 +224,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   if (workFocusRequest !== null && workFocusRequest.botId !== bot?.botId) setWorkFocusRequest(null);
   // The bot thread's own right panel (Files, a file, Changes): keyed by machine for a bot on another machine, as the
   // timeline's file links and turn diffs write to it.
-  const botPanelThreadId = bot?.threadId ? (bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId) : null;
+  const botPanelThreadId = bot ? botThreadKey(bot) : null;
   const botDiffPanel = useThreadRightPanel(botPanelThreadId);
   const openPalette = () => openCommandPalette();
 
@@ -647,9 +652,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     </>
   );
   const mainArea = bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} rowRef={setBotPanelRow} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChatRoute key={bot.tabThreadId ? `${bot.botId}:${bot.tabThreadId}` : bot.botId} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: bot.botId, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} onClose={closeSplitPane} rowRef={setBotPanelRow} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{showBotChatTabs && selectedProfile ? <BotChatTabs bot={selectedProfile} activeThreadId={bot.threadId ?? selectedProfile.sessionThreadId} /> : null}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: bot.botId, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} /></div>} panel={botRightPanel} />
-    : <P.Main chat={<Disconnected />} panel={null} />;
+    : <P.Main chat={poolMain && connection === "open" ? <div role="status">{webT("context.cannotAccept")}</div> : <Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useLatestRef(projectsUnavailable);
   const paletteBots = rows.map((r) => ({
@@ -657,7 +662,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     name: r.name,
     purpose: r.purpose,
     role: r.role,
-    threadId: r.threadId,
+    threadId: botThreadKey(r),
   }));
   const activePaletteThreadId = ui.mode === "threads" ? ui.threadId : null;
   const activePaletteCwd =
@@ -732,7 +737,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         } : null}
         {...(routineDraftThreadId ? { draftBotThreadId: routineDraftThreadId, onDraftDone: () => setUi({ routineDraftBotId: null }) } : {})}
         onOpenThread={(threadId) => {
-          const botRow = rows.find((r) => r.threadId === threadId);
+          const botRow = rows.find((r) => botThreadKey(r) === threadId);
           setUi(
             botRow
               ? { mode: "bots", botId: botRow.botId, panelThreadId: null }
@@ -805,9 +810,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         rail={rail}
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
         onOpenThread={(threadId) => {
-          const bot = rows.find((r) => r.threadId === threadId);
+          const bot = rows.find((r) => botThreadKey(r) === threadId);
           // A bot's chat tab (#4246) opens in its bot, on that tab.
-          const tabOwner = bot ? undefined : Object.values(hostBots).find((b) => b.chatTabs?.some((t) => t.threadId === threadId));
+          const tabOwner = bot || poolMain ? undefined : Object.values(hostBots).find((b) => b.chatTabs?.some((t) => t.threadId === threadId));
           if (tabOwner) rememberBotChat(tabOwner.botId, threadId);
           const botId = bot?.botId ?? tabOwner?.botId;
           setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
@@ -881,7 +886,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const helpDialogs = useHelpDialogsState();
   const shortcutsHelpOpen = useShortcutsHelpOpen();
   const activeReportThreadId =
-    ui.mode === "threads" ? ui.threadId : ui.mode === "bots" ? (bot?.threadId ?? null) : null;
+    ui.mode === "threads" ? ui.threadId : ui.mode === "bots" ? botPanelThreadId : null;
   const reportBuildStamp = build
     ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}`
     : demo

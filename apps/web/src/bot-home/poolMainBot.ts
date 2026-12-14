@@ -1,154 +1,160 @@
-// The Pool's main bot on another machine (host_status.poolMain, W2-Pool) as this desktop's main bot row. A desktop that
-// lost the Pool's main claim has no main bot of its own, so its Bot home showed none (or an empty local GOAT) while the
-// conversation went on on the main's machine. Here the host's poolMain names that machine and bot; list_bots with that
-// machine (host_status.remoteBots) gives the bot's session thread, name and face; the remote cards feed gives its card.
-// The row then opens through BotChat's existing path for a bot whose session runs on another machine (card.machine).
-import { useSyncExternalStore } from "react";
+// One authority per client for Bot Home, the tray and notification navigation.
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import type { HostStatus, HostStatusEvent } from "../host/hostStatus.ts";
-import { botStateOf, type BotRowData } from "../host/cardSelectors.ts";
-import { threadKey } from "../host/threadIdentity.ts";
+import { readyPoolOwner, type HostStatus, type PoolFence, type PoolOwner } from "../host/hostStatus.ts";
+import { cardRevision } from "../host/cardRevisions.ts";
+import { botSessionCard, botStateOf, type BotRowData } from "../host/cardSelectors.ts";
+import type { OutboxTarget } from "../host/outbox.ts";
 
-/** The Pool's main bot: its machine and its profile as that machine answered list_bots. */
 export interface PoolMain {
   readonly machine: MachineRef;
   readonly profile: BotProfile;
+  readonly members?: readonly BotProfile[];
+  readonly local?: boolean;
+  readonly logicalIds?: ReadonlyMap<string, string>;
+  readonly fence?: PoolFence;
+  readonly key?: string;
+  /** The same card object can survive A → B → A in the shared thread cache. */
+  readonly cardGenerations?: WeakMap<ThreadCard, string>;
 }
 
-type PoolClient = Pick<HostClient, "watchHostStatus" | "command">;
+/** null is standalone. While waiting, even a live local main is ineligible. */
+export type PoolSnapshot = PoolMain | "waiting" | null;
+type PoolClient = Pick<HostClient, "watchHostStatus" | "command"> & Partial<Pick<HostClient, "getSnapshot">>;
+type Route = {
+  machine: MachineRef;
+  local: boolean;
+  mainId: string | undefined;
+  owner: PoolOwner | null;
+};
 
-/** How long a read profile is kept before it is read again (a rename or new face on that machine). */
 export const POOL_MAIN_REFRESH_MS = 60_000;
-/** The first retry after a failed read (that machine offline or still starting); doubled per failure up to the refresh. */
 export const POOL_MAIN_RETRY_MS = 2_000;
 
 export interface PoolMainReader {
   readonly subscribe: (onChange: () => void) => () => void;
   readonly get: () => PoolMain | null;
+  readonly snapshot: () => PoolSnapshot;
 }
 
-const sameMain = (a: PoolMain | null, b: PoolMain | null): boolean =>
-  a === b || (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+function routeFor(status: HostStatus): Route | "waiting" | null {
+  const owner = readyPoolOwner(status);
+  if (owner === "waiting") return owner;
+  const main = status.poolMain;
+  if (!owner && !main) return null;
+  const nodeId = owner?.nodeId ?? main?.nodeId;
+  if (!nodeId || (main && main.nodeId !== nodeId)) return "waiting";
+  // poolMain is a remote route only. A ready owner with no route is the connected host.
+  const local = owner !== null && main === undefined;
+  if (!local && status.remoteBots !== true) return "waiting";
+  return { machine: { nodeId, name: nodeId }, local, mainId: main?.botId, owner };
+}
 
-/** Follows host_status.poolMain and reads that bot's profile from its machine (only while host_status.remoteBots). A
- * failed or empty read is tried again after POOL_MAIN_RETRY_MS, doubled per failure up to POOL_MAIN_REFRESH_MS; a read
- * profile is read again every POOL_MAIN_REFRESH_MS. A later main, or the last watcher leaving, stops the timer and drops
- * what an earlier read answers. */
+function rosterFor(route: Route, profiles: readonly BotProfile[], key: string): PoolMain | null {
+  const { owner, machine, mainId, local } = route;
+  const logicalIds = new Map<string, string>();
+  const roster: Readonly<Record<string, string>> = owner?.roster ?? {};
+  for (const [logical, physical] of Object.entries(roster)) logicalIds.set(physical, logical);
+  const active = profiles.filter((p) => !p.archivedAt && p.sessionThreadId && (!owner || logicalIds.has(p.botId)));
+  const mains = active.filter((p) => p.role === "main");
+  const profile = mains[0];
+  if (!profile || mains.length !== 1 || (mainId && profile.botId !== mainId) ||
+      new Set(active.map((p) => p.botId)).size !== active.length ||
+      new Set(active.map((p) => p.sessionThreadId)).size !== active.length) return null;
+  const members = active.filter((p) => p.role === "member");
+  const fence = owner && { clusterId: owner.clusterId, generation: owner.generation, rosterRevision: owner.rosterRevision, nodeId: owner.nodeId };
+  return { machine, profile, members, local, key, ...(fence ? { logicalIds, fence } : {}) };
+}
+
+/** Invalidate synchronously on every change, including a return to the same machine. Delayed
+ * list_bots replies and already-mounted composers can otherwise outlive a cutover. */
 export function createPoolMainReader(client: PoolClient): PoolMainReader {
-  let value: PoolMain | null = null;
-  let main: { readonly botId: string; readonly machine: MachineRef } | null = null;
-  let key: string | null = null;
-  let remoteBots = false;
-  let seq = 0;
+  let value: PoolSnapshot = "waiting";
+  let route: Route | null = null;
+  let key = "";
+  let epoch = 0;
+  let pooled = false;
+  const cardGenerations = new WeakMap<ThreadCard, string>();
   let inFlight = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stop: (() => void) | null = null;
-  // Set before watching: the feed replays its latest status synchronously inside watchHostStatus.
-  let active = false;
   const listeners = new Set<() => void>();
-  const set = (next: PoolMain | null) => {
-    if (sameMain(value, next)) return;
+  const publish = (next: PoolSnapshot) => {
+    if (value === next || JSON.stringify(value) === JSON.stringify(next)) return;
     value = next;
     for (const listener of listeners) listener();
   };
-  const clearTimer = () => {
+  const reset = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
-  };
-  const later = (ms: number) => {
-    clearTimer();
-    timer = setTimeout(() => {
-      timer = null;
-      read();
-    }, ms);
-  };
-  const failed = () => {
-    failures += 1;
-    later(Math.min(POOL_MAIN_RETRY_MS * 2 ** (failures - 1), POOL_MAIN_REFRESH_MS));
-  };
-  const read = () => {
-    if (!main || !remoteBots || inFlight || !active) return;
-    const { botId, machine } = main;
-    const n = ++seq;
-    inFlight = true;
-    client.command({ type: "list_bots", machine }).then(
-      (result) => {
-        if (n !== seq) return;
-        inFlight = false;
-        if (!result.ok) {
-          if (result.error?.code === "permission_denied" || result.error?.code === "unauthenticated" || result.error?.reason === "not_allowed") set(null);
-          return failed();
-        }
-        const profile = (result.value?.bots ?? []).find((bot) => bot.botId === botId && !bot.archivedAt) ?? null;
-        set(profile ? { machine, profile } : null);
-        if (!profile) return failed();
-        failures = 0;
-        later(POOL_MAIN_REFRESH_MS);
-      },
-      () => {
-        if (n !== seq) return;
-        inFlight = false;
-        failed();
-      },
-    );
-  };
-  const reset = () => {
-    clearTimer();
-    seq += 1;
+    epoch++;
+    route = null;
     inFlight = false;
     failures = 0;
   };
-  const onStatus = (status: HostStatus | null, event: HostStatusEvent) => {
-    // Disconnected: keep what is known; the card shows the machine's state and the next status reads again.
-    if (!status) {
-      reset();
-      remoteBots = false;
-      if (event === "error") set(null);
-      return;
-    }
-    const next = status.poolMain;
-    const nextKey = next ? JSON.stringify([next.nodeId, next.botId]) : null;
-    const wasSupported = remoteBots;
-    remoteBots = status.remoteBots === true;
-    if (nextKey !== key || !remoteBots) {
-      key = nextKey;
-      main = next ? { botId: next.botId, machine: { nodeId: next.nodeId, name: next.nodeId } } : null;
-      reset();
-      set(null);
-    }
-    if (!main || !remoteBots) return clearTimer();
-    if (timer === null && !inFlight && (!wasSupported || value === null)) read();
+  const read = () => {
+    if (!route || inFlight || !listeners.size) return;
+    const current = route;
+    const request = epoch;
+    inFlight = true;
+    const settle = (next: PoolMain | null) => {
+      if (epoch !== request) return;
+      inFlight = false;
+      if (!next) epoch++;
+      failures = next ? 0 : failures + 1;
+      const delay = next ? POOL_MAIN_REFRESH_MS : Math.min(POOL_MAIN_RETRY_MS * 2 ** (failures - 1), POOL_MAIN_REFRESH_MS);
+      timer = setTimeout(read, delay);
+      publish(next ? { ...next, cardGenerations } : "waiting");
+    };
+    client.command({ type: "list_bots", ...(current.local ? {} : { machine: current.machine }) }).then(
+      (result) => {
+        if (epoch !== request) return;
+        const bots = result.ok ? result.value?.bots : undefined;
+        settle(bots ? rosterFor(current, bots, String(epoch)) : null);
+      },
+      () => settle(null),
+    );
+  };
+  const onStatus = (status: HostStatus | null) => {
+    // Standalone has offline roster previews. A disconnected secondary must never show
+    // those previews as its Hub, even briefly, while waiting for a fresh status.
+    const offline = !status && client.getSnapshot?.().connection !== "open";
+    const next = status ? routeFor(status) : !pooled && offline ? null : "waiting";
+    if (status) pooled = next !== null;
+    const nextKey = JSON.stringify(next);
+    if (key === nextKey) return;
+    key = nextKey;
+    reset();
+    if (next === null || next === "waiting") return publish(next);
+    route = next;
+    publish("waiting");
+    read();
   };
   return {
     subscribe: (onChange) => {
       listeners.add(onChange);
-      if (!active) {
-        active = true;
-        stop = client.watchHostStatus(onStatus);
-        // A status replayed from the cache, or a profile kept from an earlier watch: read now, which re-arms the timer.
-        if (timer === null) read();
-      }
+      if (listeners.size === 1) stop = client.watchHostStatus(onStatus);
       return () => {
         listeners.delete(onChange);
-        if (listeners.size === 0 && active) {
-          active = false;
+        if (listeners.size === 0) {
           stop?.();
           stop = null;
           reset();
+          value = "waiting";
+          key = "";
         }
       };
     },
-    get: () => value,
+    get: () => value === "waiting" ? null : value,
+    snapshot: () => value,
   };
 }
 
 const readers = new WeakMap<object, PoolMainReader>();
-const NO_READER: PoolMainReader = { subscribe: () => () => {}, get: () => null };
+const NO_READER: PoolMainReader = { subscribe: () => () => {}, get: () => null, snapshot: () => null };
 
-/** The one reader of this client (the workspace, the tray feed and notifications share it). A client without a status
- * feed or commands (a test double) reads null. */
 export function poolMainReaderFor(client: Partial<PoolClient>): PoolMainReader {
   if (typeof client.watchHostStatus !== "function" || typeof client.command !== "function") return NO_READER;
   let reader = readers.get(client);
@@ -159,75 +165,101 @@ export function poolMainReaderFor(client: Partial<PoolClient>): PoolMainReader {
   return reader;
 }
 
-/** The Pool's main bot when it lives on another machine; null on the machine that holds it, with the Pool off, or before
- * its profile was read. */
-export function usePoolMain(client: Partial<PoolClient>): PoolMain | null {
+export function usePoolMain(client: Partial<PoolClient>): PoolSnapshot {
   const reader = poolMainReaderFor(client);
-  return useSyncExternalStore(reader.subscribe, reader.get, () => null);
+  return useSyncExternalStore(reader.subscribe, reader.snapshot, () => "waiting" as const);
 }
 
-/** The Pool main's session card in this client's cards (the remote cards feed), or null until it arrives. */
-export function poolMainCard(cards: Readonly<Record<string, ThreadCard | undefined>>, main: PoolMain | null): ThreadCard | null {
-  if (!main) return null;
-  const card = cards[threadKey(main.profile.sessionThreadId, main.machine)];
-  return card?.machine?.nodeId === main.machine.nodeId ? card : null;
+type Cards = Readonly<Record<string, ThreadCard>>;
+const cachedRows = new WeakMap<PoolMain, { token: object; rows: BotRowData[] }>();
+const WAITING_ROWS: BotRowData[] = [];
+
+export function poolMainRows(cards: Cards, pool: Exclude<PoolSnapshot, null>): BotRowData[] {
+  if (pool === "waiting") return WAITING_ROWS;
+  const token = cardRevision(cards).token;
+  const cached = cachedRows.get(pool);
+  if (cached?.token === token) return cached.rows;
+  const rows = [pool.profile, ...(pool.members ?? [])].map((profile) => {
+    let card = botSessionCard(cards, profile, pool.local ? undefined : pool.machine);
+    const logicalId = pool.logicalIds?.get(profile.botId);
+    if (card && pool.cardGenerations && pool.fence) {
+      const binding = JSON.stringify([pool.fence.clusterId, pool.fence.generation, logicalId]);
+      const previous = pool.cardGenerations.get(card);
+      if (previous && previous !== binding) card = null;
+      else if (!previous) pool.cardGenerations.set(card, binding);
+    }
+    return {
+      botId: profile.botId, name: profile.name, role: profile.role, purpose: profile.purpose, face: profile.face,
+      threadId: card?.id ?? null, card, state: botStateOf(card),
+      updatedAt: card?.updatedAt ?? null, line: card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "",
+      poolProfile: profile,
+      ...(logicalId ? { logicalId } : {}),
+      ...(pool.key ? { poolKey: pool.key } : {}),
+      ...(pool.fence ? { expectedPoolOwner: pool.fence } : {}),
+    };
+  });
+  cachedRows.set(pool, { token, rows });
+  return rows;
 }
 
-/** The store key of the Pool main's session thread (machine-scoped, as the remote cards feed keys it). */
-export function poolMainThreadKey(main: PoolMain): string {
-  return threadKey(main.profile.sessionThreadId, main.machine);
+export function botSendTarget(bot: BotRowData): OutboxTarget {
+  return { botId: bot.botId, ...(bot.threadId ? { threadId: bot.threadId } : {}),
+    ...(bot.card?.machine ? { machine: bot.card.machine } : {}),
+    ...(bot.expectedPoolOwner ? { expectedPoolOwner: bot.expectedPoolOwner } : {}) };
 }
 
-/** Whether the Pool main stands in as this desktop's main bot: its card is here and this machine has no live main bot of
- * its own (the rule withPoolMainRow applies). */
-export function poolMainApplies(
-  bots: Readonly<Record<string, BotProfile | undefined>>,
-  main: PoolMain | null,
-  card: ThreadCard | null,
-): main is PoolMain {
-  return main !== null && card !== null && !Object.values(bots).some((bot) => bot?.role === "main" && !bot.archivedAt);
+export function botCanSend(client: HostClient, bot: BotRowData): boolean {
+  const snapshot = readers.get(client)?.snapshot();
+  if (!bot.poolKey) return snapshot == null && (!bot.poolProfile || Boolean(bot.card && bot.threadId));
+  if (!snapshot || snapshot === "waiting" || snapshot.key !== bot.poolKey || !bot.poolProfile) return false;
+  const profile = [snapshot.profile, ...(snapshot.members ?? [])].find((p) => p.botId === bot.botId);
+  if (!profile || !bot.threadId || !bot.card) return false;
+  if (bot.tabThreadId && !profile.chatTabs?.some((t) => t.threadId === bot.tabThreadId && !t.closedAt)) return false;
+  if ((bot.tabThreadId ?? profile.sessionThreadId) !== bot.threadId) return false;
+  const cards = client.getSnapshot().state.cards;
+  const card = bot.tabThreadId
+    ? botSessionCard(cards, { ...profile, sessionThreadId: bot.threadId }, snapshot.local ? undefined : snapshot.machine)
+    : poolMainRows(cards, snapshot).find((row) => row.botId === bot.botId)?.card;
+  return Boolean(card && !card.fenced && card.machine?.nodeId === bot.card?.machine?.nodeId);
 }
 
-let lastRows: { readonly args: readonly unknown[]; readonly rows: BotRowData[] } | null = null;
-
-/** Bot rows with the Pool's main bot as the main row, once its card is here. This machine's rows of the same bot id
- * leave the list: every machine's main bot has the same id, and here that is an archived former main (still listed
- * under Settings > Bots) or another machine's card. Unchanged while this machine still has a live main bot of its own
- * (its join has not finished) or the Pool main's card has not arrived. The same inputs answer the same array. */
-export function withPoolMainRow(
-  rows: BotRowData[],
-  bots: Readonly<Record<string, BotProfile | undefined>>,
-  main: PoolMain | null,
-  card: ThreadCard | null,
-): BotRowData[] {
-  const args = [rows, bots, main, card] as const;
-  if (lastRows && lastRows.args.every((arg, i) => arg === args[i])) return lastRows.rows;
-  const next = poolMainRows(rows, bots, main, card);
-  lastRows = { args, rows: next };
-  return next;
+export function poolDraftKey(bot: BotRowData): string | null {
+  if (!bot.poolProfile) return null;
+  const fence = bot.expectedPoolOwner;
+  return "bot:pool:" + JSON.stringify([fence?.clusterId, fence?.nodeId ?? bot.card?.machine?.nodeId,
+    bot.logicalId ?? bot.botId, bot.threadId, fence?.generation, fence?.rosterRevision]);
 }
 
-/** withPoolMainRow without its one-entry cache, for readers outside the workspace (the tray feed, notifications), so
- * they never evict the workspace's cached rows. */
-export function poolMainRows(
-  rows: BotRowData[],
-  bots: Readonly<Record<string, BotProfile | undefined>>,
-  main: PoolMain | null,
-  card: ThreadCard | null,
-): BotRowData[] {
-  if (!poolMainApplies(bots, main, card) || !card) return rows;
-  const { profile } = main;
-  const row: BotRowData = {
-    botId: profile.botId,
-    threadId: profile.sessionThreadId,
-    name: profile.name,
-    purpose: profile.purpose,
-    face: profile.face,
-    role: "main",
-    state: botStateOf(card),
-    line: card.needsYou?.summary ?? card.latestAnswerExcerpt ?? "",
-    updatedAt: card.updatedAt,
-    card,
-  };
-  return [row, ...rows.filter((r) => r.botId !== profile.botId)];
+export function outboxBelongsToBot(target: OutboxTarget, bot: BotRowData): boolean {
+  if (target.machine?.nodeId !== bot.card?.machine?.nodeId) return false;
+  const owner = target.expectedPoolOwner;
+  const fence = bot.expectedPoolOwner;
+  if (owner?.clusterId !== fence?.clusterId || owner?.generation !== fence?.generation ||
+      owner?.nodeId !== fence?.nodeId || owner?.rosterRevision !== fence?.rosterRevision) return false;
+  return target.threadId ? target.threadId === bot.threadId : !bot.tabThreadId && target.botId === bot.botId;
+}
+
+
+export function usePoolSelection(
+  rows: readonly BotRowData[],
+  botId: string | null | undefined,
+  poolMain: PoolSnapshot,
+  setUi: (patch: { botId: string }) => void,
+) {
+  const main = rows.find((r) => r.role === "main") ?? null;
+  // Keep the selected origin across a cutover, even when its physical id now belongs to another bot.
+  const [selection, setSelection] = useState<{ id: string; logical: string; cluster: string } | null>(null);
+  const retained = selection && selection.id === botId && selection.cluster === main?.expectedPoolOwner?.clusterId ? selection : null;
+  const selectedBot = rows.find((r) => retained ? r.logicalId === retained.logical : r.botId === botId) ?? main;
+  const selectedId = selectedBot?.botId;
+  const selectedOrigin = selectedBot?.logicalId;
+  const cluster = selectedBot?.expectedPoolOwner?.clusterId;
+  // ratchet-allow react-effect-hooks -- Synchronize the stored selection only after a committed roster has resolved.
+  useEffect(() => {
+    if (poolMain === "waiting") return;
+    if (!selectedId || !selectedOrigin || !cluster) { setSelection(null); return; }
+    setSelection({ id: selectedId, logical: selectedOrigin, cluster });
+    if (selectedId !== botId) setUi({ botId: selectedId });
+  }, [poolMain, selectedId, selectedOrigin, cluster, botId, setUi]);
+  return { main, selectedBot };
 }

@@ -23,6 +23,8 @@ pub mod goat1_import;
 /// Context handoff preparation and delivery across provider instances (moved from goat2-host-core, host free).
 pub mod handoff;
 pub mod inbox_feed;
+/// Attribution of channel inputs and quoting of peer reports.
+pub mod instructions_framing;
 pub mod mcp_ops;
 pub mod persistence;
 /// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).

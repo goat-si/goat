@@ -1,3 +1,5 @@
+import { expectedOwner, logicalBot, routeStillLive, sameOwner, type MobilePoolRoute, type ExpectedPoolOwner } from "./mobilePoolOwner";
+import { mobileBotOpenChats } from "./mobileBotChatTabs";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileBotProposalDecision } from "./useMobileBotProposalDecision";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
@@ -69,7 +71,7 @@ import {
 } from "../../lib/composerAttachmentFiles";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { channelEnvironment } from "../../state/channels";
+import { channelEnvironment, readPoolBot } from "../../state/channels";
 import { useEnvironmentQuery } from "../../state/query";
 import { updateMobilePreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
@@ -110,6 +112,7 @@ const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
 );
 
 interface Session {
+  readonly route: MobilePoolRoute | undefined;
   readonly machine: GoatBotEnsureMachine;
   readonly notHome: MobileGoatBotNotHome | null;
   readonly bot: ChannelBotRef | null;
@@ -127,7 +130,7 @@ function sendTarget(
   bot: { readonly environmentId: EnvironmentId; readonly threadId: string },
 ) {
   const main = current?.bot;
-  if (!main || main.environmentId !== bot.environmentId) return null;
+  if (!main || main.environmentId !== bot.environmentId || !routeStillLive(current.route, bot.environmentId)) return null;
   return main.threadId === bot.threadId ||
     mobileGoatBotMemberActive(bot.environmentId, bot.threadId)
     ? main
@@ -245,6 +248,9 @@ function newSession(environmentId: EnvironmentId): Session {
     }
   >();
   let disposed = false;
+  // Queue.restore reconstructs bot refs. Keep the original fence by request id across
+  // every save, wait, retry and process restart instead of deriving one at delivery.
+  const fences = new Map<string, ExpectedPoolOwner | undefined>();
   const retainUploads = (key: string, attachments: ReadonlyArray<DraftComposerAttachment>) => {
     const releases = [...(retained.get(key) ?? [])];
     const ids = retainedUploadKeys.get(key) ?? new Set<string>();
@@ -332,10 +338,21 @@ function newSession(environmentId: EnvironmentId): Session {
   let readKept: () => Promise<void> = () => Promise.resolve();
   let newestRecords: Parameters<typeof goatBotOutboxStore.save>[1] = [];
   const queue = createGoatBotSendQueue<DraftComposerAttachment>({
-    onForget: forget,
+    onSubmit: (key) => {
+      if (fences.has(key)) return;
+      const owner = sessions.get(environmentId)?.route?.owner;
+      fences.set(key, owner && expectedOwner(owner));
+    },
+    onForget: (key, attachments) => {
+      fences.delete(key);
+      forget(key, attachments);
+    },
     makeKey: uuidv4,
     persist: (records) => {
-      newestRecords = records;
+      newestRecords = records.map((record) => {
+        const expectedPoolOwner = fences.get(record.clientKey);
+        return expectedPoolOwner ? { ...record, expectedPoolOwner } : record;
+      });
       restoring = restoring.catch(() => readKept());
       return restoring.then(() =>
         disposed ? undefined : goatBotOutboxStore.save(environmentId, newestRecords),
@@ -356,8 +373,19 @@ function newSession(environmentId: EnvironmentId): Session {
       );
     },
     send: async ({ clientKey, text, attachments, receivedAt, bot, taskId, questionId, routeTo }) => {
-      const main = sendTarget(sessions.get(environmentId), bot);
-      if (!main) throw new Error("GOAT Bot isn't available");
+      const expectedPoolOwner = fences.get(clientKey);
+      const checkTarget = () => {
+        const current = sessions.get(environmentId);
+        const main = sendTarget(current, bot);
+        if (!sameOwner(expectedPoolOwner, current?.route?.owner)) {
+          throw Object.assign(new Error("GOAT Bot isn't available"), {
+            deliverableProblem: "The bot’s computer changed. Write a new message to send there.",
+          });
+        }
+        if (!main || !sessionCanSend(current)) throw new Error("GOAT Bot isn't available");
+        return main;
+      };
+      const main = checkTarget();
       // Each message goes to the bot it was written to, in the main bot's project.
       const fullBot = { ...main, threadId: bot.threadId };
       // Upload code loads only for messages that carry files.
@@ -408,19 +436,21 @@ function newSession(environmentId: EnvironmentId): Session {
         }
       }
       if (disposed) throw new Error("GOAT Bot environment was removed");
+      checkTarget();
+      const input = goatBotIngestInput({
+        bot: fullBot,
+        text,
+        attachments: files,
+        clientMessageId: clientKey,
+        receivedAt,
+        ...(taskId === undefined ? {} : { taskId }),
+        ...(questionId === undefined ? {} : { questionId }),
+        // Addressed to another bot: the host delivers it to that bot's chat or refuses it (bot_target.rs).
+        ...(routeTo === undefined ? {} : { targetBotId: routeTo.botId as BotId }),
+      });
       const result = await runAtomCommand(appAtomRegistry, channelEnvironment.ingest, {
         environmentId,
-        input: goatBotIngestInput({
-          bot: fullBot,
-          text,
-          attachments: files,
-          clientMessageId: clientKey,
-          receivedAt,
-          ...(taskId === undefined ? {} : { taskId }),
-          ...(questionId === undefined ? {} : { questionId }),
-          // Addressed to another bot: the host delivers it to that bot's chat or refuses it (bot_target.rs).
-          ...(routeTo === undefined ? {} : { targetBotId: routeTo.botId as BotId }),
-        }),
+        input: expectedPoolOwner ? { ...input, expectedPoolOwner } : input,
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -446,6 +476,7 @@ function newSession(environmentId: EnvironmentId): Session {
     },
   });
   const session: Session = {
+    route: undefined,
     machine: initialGoatBotEnsure,
     notHome: null,
     bot: null,
@@ -479,6 +510,9 @@ function newSession(environmentId: EnvironmentId): Session {
     const read = goatBotOutboxStore.load(environmentId).then((records) => {
       if (disposed || records.length === 0) return;
       const before = new Set(queue.pendingInputs().map((input) => input.clientKey));
+      for (const record of records) {
+        if (!before.has(record.clientKey)) fences.set(record.clientKey, record.expectedPoolOwner);
+      }
       queue.restore(records);
       const held = new Set(queue.pendingInputs().map((input) => input.clientKey));
       for (const record of records) {
@@ -522,9 +556,21 @@ export function useMobileGoatBotSession(
   member: BotProfile | null = null,
   /** One of the bot's chat tabs (#4246) the screen shows instead of its session thread; null = the session thread. */
   chatThreadId: ThreadId | null = null,
+  main: BotProfile | null = null,
 ) {
   const home = useMobileGoatBotHomeMode();
-  const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
+  const route = home.poolRoute;
+  const environment = route === undefined
+    ? pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId)
+    : route && home.environments.find((entry) => entry.environmentId === route.environmentId);
+  const profile = member ?? main;
+  const logical = route && profile && logicalBot(route.owner, profile.botId);
+  const mapped = route === undefined || !!(route && logical && main && profile &&
+    main.role === "main" && main.state === "active" && main.environmentId === route.environmentId &&
+    (!route.mainId || route.mainId === main.botId) && logicalBot(route.owner, main.botId) &&
+    profile.environmentId === route.environmentId && profile.state === "active" &&
+    (!chatThreadId || mobileBotOpenChats(profile).includes(chatThreadId)));
+  const savedBot = route === undefined ? home.botRef : null;
   const environmentId = environment?.environmentId ?? null;
   // The computer the bot belongs to even while this device does not list it.
   const savedEnvironmentId = home.botRef?.environmentId ?? home.pickedEnvironmentId ?? null;
@@ -600,15 +646,16 @@ export function useMobileGoatBotSession(
   const connected = environment?.connected === true;
   const capable = environment?.supportsChannelLedger === true;
   const selection = home.home;
-  const homeKey = !selection.supported
+  const homeKey = route ? JSON.stringify([route.sourceId, expectedOwner(route.owner), home.account, main?.sessionThreadId])
+    : !selection.supported
     ? "legacy"
     : selection.resolution.state === "claimed"
       ? `${selection.resolution.claim.environmentId}:${selection.resolution.claim.claimedAt}:${selection.resolution.claim.claimId}`
       : selection.resolution.state;
   const settingsSnapshot = environment?.settingsSnapshot ?? null;
-  const homeReady = home.loaded && (!selection.supported || goatBotHomeReadBack(selection));
+  const homeReady = home.loaded && mapped && (!!route || !selection.supported || goatBotHomeReadBack(selection));
   const connectionKey =
-    connected && capable ? goatBotSessionKey({ environmentId, generation, homeKey }) : null;
+    connected && capable && mapped ? goatBotSessionKey({ environmentId, generation, homeKey }) : null;
   const canOperate =
     canEnsure &&
     canIngest &&
@@ -655,6 +702,7 @@ export function useMobileGoatBotSession(
     ) {
       current = {
         ...previous,
+        route: route ?? undefined,
         machine,
         notHome,
         connected,
@@ -712,7 +760,7 @@ export function useMobileGoatBotSession(
         bot,
         canOperate: notHome ? false : latest.canOperate,
       });
-      if (bot) savePreferences({ goatBotRef: bot });
+      if (bot && !route) savePreferences({ goatBotRef: bot });
     };
     const settleFailure = (error: unknown) => {
       const reason =
@@ -731,10 +779,15 @@ export function useMobileGoatBotSession(
     };
     void (async () => {
       try {
-        const result = await runAtomCommand(appAtomRegistry, channelEnvironment.ensureBot, {
-          environmentId,
-          input: {},
-        });
+        const result = route && main
+          ? await runAtomCommand(appAtomRegistry, readPoolBot, {
+              environmentId,
+              input: { botId: main.botId },
+            })
+          : await runAtomCommand(appAtomRegistry, channelEnvironment.ensureBot, {
+              environmentId,
+              input: {},
+            });
         if (result._tag === "Failure") {
           if (isAtomCommandInterrupted(result)) {
             settleFailure(new GoatBotUnreachable());
@@ -743,7 +796,13 @@ export function useMobileGoatBotSession(
           settleFailure(squashAtomCommandFailure(result));
           return;
         }
-        settle({ kind: "confirmed", bot: result.value }, result.value);
+        const bot = "bot" in result.value ? result.value.bot : result.value;
+        if (!bot || (route && (bot.environmentId !== environmentId ||
+          bot.threadId !== main?.sessionThreadId || !routeStillLive(route, environmentId)))) {
+          settle({ kind: "failed", message: "Waiting for the bot’s computer." });
+          return;
+        }
+        settle({ kind: "confirmed", bot }, bot);
       } catch (error) {
         settleFailure(error);
       }
@@ -755,6 +814,9 @@ export function useMobileGoatBotSession(
     canOperate,
     canEnsure,
     home.loaded,
+    route,
+    main?.botId,
+    main?.sessionThreadId,
     homeReady,
     homeKey,
     settingsSnapshot,
@@ -768,7 +830,7 @@ export function useMobileGoatBotSession(
       ? session.machine.ensure
       : initialGoatBotEnsure.ensure;
   const confirmedBot = ensure.state === "confirmed" ? (session?.bot ?? null) : null;
-  const bot = confirmedBot ?? home.botRef;
+  const bot = confirmedBot ?? savedBot;
   const threadRef = useMemo(
     () => (visible && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
     [visible, bot],
@@ -815,7 +877,7 @@ export function useMobileGoatBotSession(
     if (environmentId !== null && chatThreadId !== null)
       markMobileGoatBotMember(environmentId, chatThreadId, chatActive);
   }, [environmentId, chatThreadId, chatActive]);
-  const sessionTarget = member === null ? bot : memberBotTarget(member, bot);
+  const sessionTarget = !mapped ? null : member === null ? bot : memberBotTarget(member, bot);
   const target =
     sessionTarget === null || chatThreadId === null
       ? sessionTarget
@@ -987,7 +1049,7 @@ export function useMobileGoatBotSession(
       ? { kind: "offline", environmentId: savedEnvironmentId }
       : resolveGoatBotAvailability({
           environments: selection.supported ? home.environments : environment ? [environment] : [],
-          botRef: home.botRef,
+          botRef: savedBot,
           ensure,
         });
   const refusedBy = goatBotRefusedBy(resolved);
@@ -1005,7 +1067,7 @@ export function useMobileGoatBotSession(
     capable &&
     (taskInputRefused || (!sessionPending && (!canEnsure || !canIngest)));
   const availability: GoatBotAvailability["kind"] | "permission" =
-    home.prefsLoading === true
+    route === null || home.prefsLoading === true
       ? "connecting"
       : transportConnecting
         ? "connecting"
@@ -1048,9 +1110,10 @@ export function useMobileGoatBotSession(
       routeTo?: GoatBotRouteTo,
     ) => {
       if (!canSend || !sendBot || (!text.trim() && attachments.length === 0)) return false;
-      if (!queue || !session) return false;
+      if (!queue || !session || selectedDestination.current?.connectionKey !== connectionKey ||
+          !routeStillLive(session.route, sendBot.environmentId)) return false;
       // A message to another bot goes from this chat; it never answers this screen's task.
-      if (routeTo !== undefined && taskId) return false;
+      if (routeTo !== undefined && (taskId || (route && !logicalBot(route.owner, routeTo.botId)))) return false;
       const key =
         routeTo === undefined
           ? queue.submit(text.trim(), sendBot, attachments, taskId ?? undefined)
@@ -1058,7 +1121,7 @@ export function useMobileGoatBotSession(
       session.retain(key, attachments);
       return true;
     },
-    [canSend, sendBot, queue, session, taskId],
+    [canSend, sendBot, queue, session, taskId, connectionKey, route],
   );
   // Bot chat tabs (#4246): open, close or reopen one of a bot's chats on the bot's own computer.
   const onChatTab = useCallback(
@@ -1078,14 +1141,15 @@ export function useMobileGoatBotSession(
   );
   const onAnswer = useCallback(
     (answer: string, answerTask?: ChannelTaskId, questionId?: ChannelQuestionId) => {
-      if (!canSend || !sendBot || !queue || !session) return false;
+      if (!canSend || !sendBot || !queue || !session || selectedDestination.current?.connectionKey !== connectionKey ||
+          !routeStillLive(session.route, sendBot.environmentId)) return false;
       const target = answerTask ?? taskId ?? undefined;
       // A question id goes only with the task that asked it.
       const asked = answerTask === undefined ? undefined : questionId;
       session.retain(queue.submit(answer, sendBot, [], target, asked), []);
       return true;
     },
-    [canSend, sendBot, queue, session, taskId],
+    [canSend, sendBot, queue, session, taskId, connectionKey],
   );
   const onRetryInput = useCallback(
     (key: string) => {
@@ -1111,6 +1175,11 @@ export function useMobileGoatBotSession(
   );
   return {
     rows,
+    draftScope: route === undefined ? undefined : {
+      account: home.account ?? null,
+      owner: route ? JSON.stringify(expectedOwner(route.owner)) : null,
+      logicalBot: logical ?? null,
+    },
     ...(resolveProposal === undefined ? {} : { resolveProposal }),
     /**
      * The conversation's items the rows were built from, held through a reply's plain streamed

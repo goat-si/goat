@@ -595,10 +595,17 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_tools: bool,
-                /// The Pool's main bot when it lives on another machine ([crate::PoolMainBot]): sent while
-                /// the Pool switch (`GOAT2_POOL`) is on and this machine lost the main claim, so it has no
-                /// main bot of its own. The Bot home then opens that machine's main bot conversation.
-                /// Omitted otherwise, as a host before this field sends.
+                /// Applied auto Hub and its roster on the owner and secondaries. Clients must
+                /// check phase and bind actions to this generation and roster revision.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::PoolOwner")]
+                pool_owner: Option<crate::PoolOwner>,
+                /// Remote main, resolved from the applied roster for an auto Hub. Omitted on the owner.
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",

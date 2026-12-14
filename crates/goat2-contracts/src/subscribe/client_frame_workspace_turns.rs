@@ -535,6 +535,15 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// Mandatory for a pooled bot. Keep the original tuple across every retry.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional, as = "Option<crate::ExpectedPoolOwner>")]
+                #[schemars(with = "crate::ExpectedPoolOwner")]
+                expected_pool_owner: Option<Box<crate::ExpectedPoolOwner>>,
                 text: String,
                 #[serde(deserialize_with = "known_input_mode")]
                 #[ts(as = "InputModeKnown")]

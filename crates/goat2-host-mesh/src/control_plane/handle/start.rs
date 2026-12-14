@@ -7,14 +7,39 @@ impl ControlPlaneHandle {
         config: ControlPlaneConfig,
         initial_dialer: Option<Arc<dyn RaftDialer>>,
     ) -> Result<Arc<Self>, ControlPlaneError> {
-        if config.mode == ControlPlaneMode::Disabled {
-            return Ok(Self::disabled());
-        }
+        Self::start_runtime(config, initial_dialer, None).await
+    }
+
+    pub(super) async fn start_runtime(
+        config: ControlPlaneConfig,
+        initial_dialer: Option<Arc<dyn RaftDialer>>,
+        installed: Option<Arc<Self>>,
+    ) -> Result<Arc<Self>, ControlPlaneError> {
         if let Some(err) = config.config_error {
             return Err(ControlPlaneError::Initialize(err));
         }
-
-        let dir = ControlDir::open(&config.data_dir)?;
+        if config.mode == ControlPlaneMode::Disabled {
+            return Ok(Self::disabled());
+        }
+        let automatic = config.mode == ControlPlaneMode::Auto;
+        if automatic && (config.bootstrap_initial_voters || !config.initial_peers.is_empty()) {
+            return Err(ControlPlaneError::Initialize(
+                "automatic nodes cannot bootstrap static peers".into(),
+            ));
+        }
+        let mut adoption = auto::read_adoption(&config.data_dir)?;
+        if !auto::valid_machine(&config.machine_id) || (!automatic && adoption.is_some()) {
+            return Err(ControlPlaneError::Initialize(
+                "invalid machine or conflicting control mode".into(),
+            ));
+        }
+        let home = if let Some(journal) = &mut adoption {
+            journal.recover(&config.data_dir, &config.machine_id)?
+        } else {
+            config.data_dir.clone()
+        };
+        let leader = adoption.as_ref().map(auto::Adoption::leader);
+        let dir = ControlDir::open(&home)?;
         let info = match dir.cluster()? {
             Some(existing) => {
                 if let Some(newer) = existing.superseded_by.clone() {
@@ -27,9 +52,12 @@ impl ControlPlaneHandle {
                     let (shutdown_tx, _) = watch::channel(true);
                     let (membership_version, _) = watch::channel(0);
                     return Ok(Arc::new(Self {
+                        lifecycle: Default::default(),
+                        auto_config: None,
                         runtime: RwLock::new(RuntimeState {
                             state: ControlPlaneState::Superseded,
                             cluster: Some(existing),
+                            bootstrap_leader: None,
                             superseded_by: Some(newer),
                             error: None,
                             node: None,
@@ -51,34 +79,33 @@ impl ControlPlaneHandle {
                         shutdown_tx,
                     }));
                 }
-                if existing.machine != config.machine_id {
-                    tracing::warn!(target: "goat2_host_mesh::control_plane::handle",
-                        persisted = %existing.machine,
-                        configured = %config.machine_id,
-                        node_id = existing.node_id,
-                        "control plane cluster.json machine id differs from host config; keeping persisted identity"
-                    );
-                }
-                if let ControlPlaneMode::ClusterMember {
-                    node_id,
-                    cluster_id,
-                    ..
-                } = &config.mode
-                    && (*node_id != existing.node_id || *cluster_id != existing.cluster_id)
+                if automatic != auto::is_auto(&existing)
+                    || existing.node_id == 0
+                    || existing.cluster_id.trim().is_empty()
+                    || existing.machine != config.machine_id
+                    || matches!(&config.mode, ControlPlaneMode::ClusterMember {node_id, cluster_id, ..}
+                        if *node_id != existing.node_id || *cluster_id != existing.cluster_id)
                 {
-                    tracing::warn!(target: "goat2_host_mesh::control_plane::handle",
-                        persisted_node_id = existing.node_id,
-                        configured_node_id = *node_id,
-                        persisted_cluster_id = %existing.cluster_id,
-                        configured_cluster_id = %cluster_id,
-                        "control plane cluster.json identity differs from ClusterMember config; keeping persisted identity"
-                    );
+                    return Err(ControlPlaneError::Initialize(
+                        "conflicting persisted control identity".into(),
+                    ));
+                }
+                if automatic {
+                    auto::validate(&existing, &config.machine_id)?;
                 }
                 existing
             }
+            None if automatic => {
+                let id = uuid::Uuid::new_v4().to_string();
+                let node_id = Self::auto_node_id(&id, &config.machine_id);
+                let fresh = auto::identity(id, config.machine_id.clone(), node_id);
+                auto::seed_solo(&dir, &fresh).await?;
+                dir.save_cluster(&fresh)?;
+                fresh
+            }
             None => {
                 let (node_id, cluster_id) = match &config.mode {
-                    ControlPlaneMode::Disabled => unreachable!(),
+                    ControlPlaneMode::Disabled | ControlPlaneMode::Auto => unreachable!(),
                     ControlPlaneMode::Standalone => (1u64, uuid::Uuid::new_v4().to_string()),
                     ControlPlaneMode::ClusterMember {
                         node_id,
@@ -106,9 +133,15 @@ impl ControlPlaneHandle {
             }
         };
 
-        let peers = PeerDirectory::new();
+        let peers = installed
+            .as_ref()
+            .map_or_else(PeerDirectory::new, |cp| cp.peers());
+        if automatic {
+            peers.enable_auto();
+        }
+        let auto_config = automatic.then(|| config.clone());
         let mut initial_voter_paths = BTreeMap::new();
-        for peer in &config.initial_peers {
+        for peer in config.initial_peers.iter().chain(leader.iter()) {
             if peer.node_id != info.node_id {
                 peers.upsert_peer(PeerEndpoint {
                     node_id: peer.node_id,
@@ -122,13 +155,38 @@ impl ControlPlaneHandle {
             }
         }
 
-        let log = DiskLogStore::open(&dir)?;
         let state_machine = StateMachineStore::open(&dir)?;
-        let dialer = match initial_dialer {
-            Some(d) => SwappableRaftDialer::with_dialer(d),
-            None => SwappableRaftDialer::new(),
-        };
-        let transport = Arc::new(goat2_control::wire::StreamTransport::new(dialer.clone()));
+        if automatic && !state_machine.read(|s| s.lineage == info.lineage).await {
+            return Err(ControlPlaneError::Initialize(
+                "missing or mismatched auto snapshot".into(),
+            ));
+        }
+        if automatic && auto::initialized(&dir)? && !dir.root().join("raft/log/log.jsonl").is_file()
+        {
+            return Err(ControlPlaneError::Initialize(
+                "automatic voter log is missing".into(),
+            ));
+        }
+        let log = DiskLogStore::open(&dir)?;
+        let resuming_learner =
+            leader.is_some() && dir.root().join("raft/log/log.jsonl").metadata()?.len() > 0;
+        let dialer = installed
+            .as_ref()
+            .map(|cp| cp.dialer.clone())
+            .unwrap_or_else(|| {
+                initial_dialer
+                    .map_or_else(SwappableRaftDialer::new, SwappableRaftDialer::with_dialer)
+            });
+        let transport = Arc::new(crate::control_plane::transport::ClusterTransport::new(
+            dialer.clone(),
+            automatic.then(|| (info.node_id, info.lineage.clone())),
+        ));
+        let authorizer = leader.as_ref().map(|leader| {
+            let agreed = leader.node_id;
+            Arc::new(move |id, access| {
+                id == agreed && access == goat2_control::ControlAccess::BootstrapReplication
+            }) as goat2_control::ControlAuthorizer
+        });
         let clock = config.clock.unwrap_or_else(system_clock);
 
         let node = ControlNode::start(
@@ -137,7 +195,7 @@ impl ControlPlaneHandle {
                 lineage: info.lineage.clone(),
                 timings: config.timings,
                 campaign: config.campaign,
-                authorizer: None,
+                authorizer,
             },
             transport,
             log,
@@ -156,12 +214,21 @@ impl ControlPlaneHandle {
                     ..
                 }
         );
-        if config.bootstrap_initial_voters || should_bootstrap_single {
+        let auto_origin = automatic && leader.is_none();
+        if auto_origin
+            || (!automatic && (config.bootstrap_initial_voters || should_bootstrap_single))
+        {
             let initialized = node
                 .raft()
                 .is_initialized()
                 .await
                 .map_err(|e| ControlPlaneError::Fatal(e.to_string()))?;
+            if !initialized && auto_origin && auto::initialized(&dir)? {
+                node.shutdown().await;
+                return Err(ControlPlaneError::Initialize(
+                    "automatic voter lost its Raft state".into(),
+                ));
+            }
             if !initialized {
                 let mut voters = BTreeMap::new();
                 let self_basic = serde_json::from_value(serde_json::json!({
@@ -189,47 +256,72 @@ impl ControlPlaneHandle {
                 node.initialize(voters)
                     .await
                     .map_err(|e| ControlPlaneError::Initialize(e.to_string()))?;
-                // Wait briefly for openraft's core loop to publish the real initialized membership
-                // config into metrics (never fabricate voter_ids from unjoined env config).
-                let _ = node
-                    .raft()
-                    .wait(Some(Duration::from_secs(2)))
-                    .metrics(
-                        |m| m.membership_config.membership().nodes().next().is_some(),
-                        "initialized membership",
-                    )
-                    .await;
             }
         }
-
-        let (shutdown_tx, _) = watch::channel(false);
-        let (membership_version, _) = watch::channel(0);
+        // Restored state can already expose Home before the core publishes
+        // its first metrics. A blank learner has nothing to wait for.
+        if (resuming_learner
+            || auto_origin
+            || config.bootstrap_initial_voters
+            || should_bootstrap_single)
+            && let Err(e) = node
+                .raft()
+                .wait(Some(Duration::from_secs(5)))
+                .metrics(
+                    |m| m.membership_config.membership().nodes().next().is_some(),
+                    "initialized membership",
+                )
+                .await
+        {
+            node.shutdown().await;
+            return Err(ControlPlaneError::Timeout(e.to_string()));
+        }
+        if auto_origin
+            && !auto::initialized(&dir)?
+            && let Err(e) = auto::mark_initialized(&dir)
+        {
+            node.shutdown().await;
+            return Err(e.into());
+        }
         let mut initial_members = HashMap::new();
         initial_members.insert(info.machine.clone(), info.node_id);
-        let handle = Arc::new(Self {
-            runtime: RwLock::new(RuntimeState {
-                state: ControlPlaneState::Active,
-                cluster: Some(info),
-                superseded_by: None,
-                error: None,
-                node: Some(node.clone()),
-                superseded_watcher: None,
-                membership_watcher: None,
-                peer_sync_watcher: None,
-            }),
-            dialer,
-            peers,
-            bindings: RwLock::new(None),
-            membership_by_machine: RwLock::new(initial_members),
-            voter_ids: RwLock::new(BTreeSet::new()),
-            membership_version,
-            configured_timings: config.timings,
-            transport_mode: config.transport_mode,
-            observed_voter_paths: RwLock::new(initial_voter_paths),
-            raft_service_health: RwLock::new(None),
-            fleet_home: Mutex::new(None),
-            shutdown_tx,
-        });
+        let runtime = RuntimeState {
+            state: ControlPlaneState::Active,
+            cluster: Some(info.clone()),
+            bootstrap_leader: leader,
+            superseded_by: None,
+            error: None,
+            node: Some(node.clone()),
+            superseded_watcher: None,
+            membership_watcher: None,
+            peer_sync_watcher: None,
+        };
+        let handle = if let Some(cp) = installed {
+            *cp.observed_voter_paths
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = initial_voter_paths;
+            cp.update_membership_cache(initial_members, []);
+            *cp.runtime.write().unwrap_or_else(|p| p.into_inner()) = runtime;
+            cp
+        } else {
+            Arc::new(Self {
+                runtime: RwLock::new(runtime),
+                lifecycle: Default::default(),
+                auto_config,
+                dialer,
+                peers,
+                bindings: RwLock::new(None),
+                membership_by_machine: RwLock::new(initial_members),
+                voter_ids: RwLock::new(BTreeSet::new()),
+                membership_version: watch::channel(0).0,
+                configured_timings: config.timings,
+                transport_mode: config.transport_mode,
+                observed_voter_paths: RwLock::new(initial_voter_paths),
+                raft_service_health: RwLock::new(None),
+                fleet_home: Mutex::new(None),
+                shutdown_tx: watch::channel(false).0,
+            })
+        };
         handle.refresh_membership(&node).await;
 
         let weak = Arc::downgrade(&handle);
@@ -249,13 +341,9 @@ impl ControlPlaneHandle {
         let weak_membership = Arc::downgrade(&handle);
         let node_for_membership = node.clone();
         let membership_watcher = tokio::spawn(async move {
-            let mut seen_log_id = node_for_membership
-                .raft()
-                .wait(None)
-                .metrics(|_| true, "initial membership")
-                .await
-                .ok()
-                .map(|m| *m.membership_config.log_id());
+            // Observe the current value as well as subsequent changes. A
+            // first append can land between startup and this task being polled.
+            let mut seen_log_id = None;
             loop {
                 let target = seen_log_id;
                 let Ok(m) = node_for_membership
@@ -273,7 +361,13 @@ impl ControlPlaneHandle {
                 let Some(handle) = weak_membership.upgrade() else {
                     return;
                 };
+                let Some(_current) = handle.guard_node(&node_for_membership) else {
+                    return;
+                };
                 let membership = m.membership_config.membership();
+                if membership.nodes().next().is_none() {
+                    continue;
+                }
                 handle.update_membership_cache(
                     membership
                         .nodes()
@@ -284,7 +378,13 @@ impl ControlPlaneHandle {
         })
         .abort_handle();
 
-        let peer_sync_watcher = if !config.initial_peers.is_empty() {
+        let peer_sync_watcher = if automatic {
+            Some(Self::auto_startup(
+                node,
+                info.machine,
+                auto_origin && config.campaign,
+            ))
+        } else if !config.initial_peers.is_empty() {
             let weak_sync = Arc::downgrade(&handle);
             let node_for_sync = node.clone();
             let configured_peers = config.initial_peers.clone();

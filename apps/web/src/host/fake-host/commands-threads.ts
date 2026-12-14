@@ -189,7 +189,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         // Settings > Devices on another machine: the demo has none.
         return this.fail("not_available", "device settings are not available in the demo");
       case "list_bots":
-        // Settings > Bots & Channels on another machine: the demo has none.
+        if (frame.machine && frame.machine.nodeId === this.world.botHomeNodeId) return this.ok({ bots: this.world.bots });
         return this.fail("not_available", "another machine's bots are not available in the demo");
       case "fleet_routing":
         // Fleet > Routing's Remote MCP Connect on another machine: the demo has none.
@@ -290,7 +290,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
       }
       case "open_machine":
       case "set_machine_interest":
-        return frame.machine.nodeId === "demo-local"
+        return frame.machine.nodeId === "demo-local" || frame.machine.nodeId === this.world.botHomeNodeId
           ? this.ok()
           : this.fail("not_available", "This machine is not available in the demo.");
       case "set_machine_enabled":

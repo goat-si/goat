@@ -10,5 +10,9 @@ pub async fn notes_read(host: &Host, caller: &Caller, args: BotNotesReadArgs) ->
 }
 
 pub async fn notes_change(host: &Host, caller: &Caller, args: BotNotesChangeArgs) -> SurfaceResult {
+    let _ticket = match crate::bot::runtime::BotWrite::effect(host, caller) {
+        Ok(ticket) => ticket,
+        Err(refused) => return *refused,
+    };
     host.bot_runtime().notes_change(host, caller, args).await
 }

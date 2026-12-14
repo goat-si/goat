@@ -273,6 +273,126 @@ pub struct Loaded {
     pub lost_ranges: Vec<(u64, u64)>,
 }
 
+/// Load a channel attention log outside the lock, then publish the winning reservation.
+pub fn load_store(
+    data_dir: &Path,
+    alerts: &std::sync::Mutex<Alerts>,
+    alerts_seq: &tokio::sync::watch::Sender<u64>,
+) -> Result<(), AlertsError> {
+    if alerts.lock().expect("alerts").loaded {
+        return Ok(());
+    }
+    let loaded = read_loaded(data_dir)?;
+    let mut a = alerts.lock().expect("alerts");
+    if !a.loaded {
+        a.ids = loaded.events.iter().map(|e| e.event_id.clone()).collect();
+        a.events = loaded.events;
+        a.next = loaded.next;
+        a.newest = loaded.newest;
+        a.reserved = Arc::new(AtomicU64::new(loaded.reserved));
+        a.requested = loaded.reserved;
+        a.lost_through = loaded.lost_through;
+        a.lost_ranges = loaded.lost_ranges;
+        a.loaded = true;
+    }
+    // A store loaded after a failed preload: the watch moves to its newest now, not at the next
+    // event (a feed waiting for an all-aged-out gap reads it from here).
+    let newest = a.newest;
+    drop(a);
+    alerts_seq.send_if_modified(|seq| {
+        if newest > *seq {
+            *seq = newest;
+            true
+        } else {
+            false
+        }
+    });
+    Ok(())
+}
+
+/// Read both files and reserve the first block before any sequence is handed out. Two reads at
+/// once are safe: the one installed first wins and the other is discarded. If the discarded one
+/// read after the winner's reservation it wrote a higher one, which the winner's writer may
+/// later lower; nothing at or above the winner's confirmed reservation was handed out, so no
+/// sequence can repeat. Temp file names are unique, so the writes never tear each other.
+fn read_loaded(data_dir: &Path) -> Result<Loaded, AlertsError> {
+    let (mut events, seq, torn) = read_store(&data_dir.join(FILE), &data_dir.join(SEQ_FILE))?;
+    let newest = events
+        .iter()
+        .map(|e| e.sequence)
+        .max()
+        .unwrap_or(0)
+        .max(seq.newest);
+    let next = (newest + 1).max(seq.reserved).max(1);
+    let reserved = next + SEQ_BLOCK;
+    // Retention at load counts as lost (a skipped reservation block does not).
+    let pruned = prune_events(&mut events);
+    let mut lost_ranges = seq.lost.clone();
+    if lost_ranges.is_empty() && seq.lost_through > 0 {
+        // Written by a build before lost ranges: its summary is the prefix.
+        lost_ranges.push((1, seq.lost_through));
+    }
+    if let Some(removed) = pruned.filter(|r| *r > 0) {
+        add_range(&mut lost_ranges, (1, removed));
+    }
+    // Events inside a lost range (retired by a fold before a restart, still in the file) are
+    // not loaded, so every read agrees with page_after.
+    let before = events.len();
+    events.retain(|e| {
+        !lost_ranges
+            .iter()
+            .any(|&(s, end)| e.sequence >= s && e.sequence <= end)
+    });
+    let retired = events.len() != before;
+    let lost_through = lost_ranges.last().map_or(0, |r| r.1);
+    let record = SeqFile {
+        reserved,
+        newest,
+        lost_through,
+        lost: lost_ranges.clone(),
+    };
+    write_seq(&data_dir.join(SEQ_FILE), &record).map_err(|err| {
+        tracing::warn!(%err, "attention.seq not written");
+        AlertsError::Reserve
+    })?;
+    // A torn line or events past retention leave the file: append never lands after a torn line.
+    if (pruned.is_some() || torn || retired)
+        && let Err(err) = rewrite_events(&data_dir.join(FILE), &events)
+    {
+        tracing::warn!(%err, "attention.jsonl not rewritten");
+        return Err(AlertsError::Read);
+    }
+    Ok(Loaded {
+        events,
+        next,
+        newest,
+        reserved,
+        lost_through,
+        lost_ranges,
+    })
+}
+
+pub fn writer_of(data_dir: &Path, a: &mut Alerts) -> Option<std::sync::mpsc::Sender<FileWrite>> {
+    if !a.loaded {
+        return None;
+    }
+    if a.writer.is_none() {
+        let seq = SeqFile {
+            reserved: a.reserved.load(Ordering::SeqCst),
+            newest: a.newest,
+            lost_through: a.lost_through,
+            lost: a.lost_ranges.clone(),
+        };
+        a.writer = Some(start_writer(
+            data_dir.join(FILE),
+            data_dir.join(SEQ_FILE),
+            a.reserved.clone(),
+            seq,
+        ));
+    }
+    a.writer.clone()
+}
+
 pub fn ensure_reserved(a: &mut Alerts, writer: &std::sync::mpsc::Sender<FileWrite>) -> bool {
     if a.next + SEQ_BLOCK / 2 >= a.requested {
         a.requested = a.next + SEQ_BLOCK;

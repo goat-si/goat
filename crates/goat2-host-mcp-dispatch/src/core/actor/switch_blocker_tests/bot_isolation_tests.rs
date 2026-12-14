@@ -88,6 +88,7 @@ async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

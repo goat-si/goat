@@ -76,6 +76,7 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -245,6 +246,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
         mode,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     };
     host.command(send(
@@ -463,6 +465,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     };
     host.command(send("ceiling-in-1")).await.unwrap();

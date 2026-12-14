@@ -455,7 +455,8 @@ fn brain_commands_are_format_3_and_a_format_2_entry_of_one_changes_nothing() {
         assert_eq!(s.apply(1, &old), Response::Unsupported);
         assert_eq!(s.pool, PoolBots::default());
     }
-    assert_eq!(ENTRY_VERSION, POOL_BRAIN_ENTRY_VERSION);
+    assert_eq!(POOL_BRAIN_ENTRY_VERSION, 3);
+    assert_eq!(ENTRY_VERSION, HUB_ENTRY_VERSION);
     let wire = serde_json::to_value(ControlEntry::new(1, &acquire("m", 1))).unwrap();
     assert_eq!(wire["cmd"]["type"], "poolBrainAcquire");
 }

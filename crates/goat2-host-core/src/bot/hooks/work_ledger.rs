@@ -62,6 +62,25 @@ impl RemoteLaneHold {
     }
 }
 
+fn start_ticket(
+    host: &Host,
+    caller: &ThreadId,
+) -> Result<Option<crate::bot::runtime::BotWrite>, Box<SurfaceResult>> {
+    if !host.is_bot_conversation(caller) {
+        return Ok(None);
+    }
+    crate::bot::runtime::BotWrite::admit(host)
+        .map(Some)
+        .map_err(|error| {
+            Box::new(SurfaceResult::err(
+                crate::api::ErrorCode::FailedPrecondition,
+                "brain_fenced",
+                error,
+                false,
+            ))
+        })
+}
+
 pub fn admit_child_start(
     host: &Host,
     caller_thread: &ThreadId,
@@ -69,6 +88,7 @@ pub fn admit_child_start(
     task: &str,
     client_request_id: Option<&str>,
 ) -> Result<Option<LaneHold>, Box<SurfaceResult>> {
+    let _ticket = start_ticket(host, caller_thread)?;
     host.bot_runtime()
         .admit_child_start(host, caller_thread, title, task, client_request_id)
 }
@@ -80,6 +100,7 @@ pub fn admit_replayed_child(
     task: &str,
     client_request_id: Option<&str>,
 ) -> Result<Option<LaneHold>, Box<SurfaceResult>> {
+    let _ticket = start_ticket(host, caller_thread)?;
     host.bot_runtime()
         .admit_replayed_child(host, caller_thread, child, task, client_request_id)
 }
@@ -92,6 +113,7 @@ pub fn admit_remote_start(
     client_request_id: Option<&str>,
     remote_host: &str,
 ) -> Result<Option<RemoteLaneHold>, Box<SurfaceResult>> {
+    let _ticket = start_ticket(host, caller_thread)?;
     host.bot_runtime().admit_remote_start(
         host,
         caller_thread,

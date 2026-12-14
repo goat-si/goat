@@ -1,10 +1,15 @@
 //! `/mesh/rpc`: peer RPC requests, their bad-frame diagnostics and the mutating-op check.
 
 use super::*;
+use goat2_host_core::mcp::remote_dispatch::FleetHubGrant;
 
 pub(super) async fn upgrade_rpc(
     State(app): State<PeerApp>,
-    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ConnectInfo(PeerConnection {
+        addr: PeerAddr(peer),
+        delivery,
+    }): ConnectInfo<PeerConnection>,
+    headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     if !app
@@ -19,9 +24,36 @@ pub(super) async fn upgrade_rpc(
     {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
-    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| Box::pin(rpc_connection(socket, app, peer)))
+    let hub = if headers.contains_key(FLEET_HUB_HEADER) {
+        let mut values = headers.get_all(FLEET_HUB_HEADER).iter();
+        let Some(scope) = values
+            .next()
+            .and_then(|h| h.to_str().ok())
+            .filter(|s| s.len() == 64 && values.next().is_none())
+        else {
+            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        };
+        let Some(delivery) = delivery else {
+            return axum::http::StatusCode::FORBIDDEN.into_response();
+        };
+        let Some(grant) =
+            FleetHubGrant::negotiate(app.host.as_ref(), &app.access, &peer, &delivery, scope).await
+        else {
+            return axum::http::StatusCode::FORBIDDEN.into_response();
+        };
+        Some(grant)
+    } else {
+        None
+    };
+    let max = if hub.is_some() {
+        // The bounded payload plus its envelope, including an escaped request id.
+        goat2_host_peer::rpc::FLEET_HUB_MAX_BYTES + 4096
+    } else {
+        goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES
+    };
+    ws.max_message_size(max)
+        .max_frame_size(max)
+        .on_upgrade(move |socket| Box::pin(rpc_connection(socket, app, peer, hub)))
 }
 
 /// Maximum time a `/mesh/rpc` socket write may block before closing the stalled peer stream.
@@ -48,6 +80,7 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "opencodex_child_sync",
     "fleet_update_report",
     "fleet_update_apply",
+    "fleet_hub",
     "machine_drain",
     "machine_decommission",
     "machine_forget",
@@ -261,7 +294,9 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
             request.method.is_input()
                 && request.method != goat2_contracts::remote_phone::RemotePhoneMethod::Batch
         }
-        PeerRpcBody::UiNewThreadOptions {}
+        // Hub work must be cancelled with the authenticated channel.
+        PeerRpcBody::FleetHub { .. }
+        | PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         // Reads this machine's updates; an answer nobody waits for changes nothing.
         | PeerRpcBody::FleetUpdateReport { .. }
@@ -303,7 +338,12 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
     }
 }
 
-pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
+pub(super) async fn rpc_connection(
+    socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    hub: Option<FleetHubGrant>,
+) {
     use crate::mcp::remote_dispatch::{PeerRpcRequest, PeerRpcResponse};
     let (mut sink, mut stream) = socket.split();
     // Subscribe BEFORE checking membership so a revocation between upgrade and hello cannot be missed.
@@ -326,10 +366,14 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
         let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
         return;
     };
-    let hello = HostFrame::MeshHello {
-        hello: hello_for_host(app.host.as_ref()),
-        machine,
-    };
+    let mut hello = hello_for_host(app.host.as_ref());
+    if let Some(grant) = &hub {
+        if !grant.current(app.host.as_ref()) {
+            return;
+        }
+        hello.capabilities.push(MESH_CAP_FLEET_HUB.to_owned());
+    }
+    let hello = HostFrame::MeshHello { hello, machine };
     let Ok(hello_text) = serde_json::to_string(&hello) else {
         let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
         return;
@@ -342,8 +386,15 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
         return;
     }
     let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<()>();
+    let writer_gate = hub.clone().map(|grant| (grant, app.host.clone()));
     let writer = tokio::spawn(async move {
         while let Some(text) = out_rx.recv().await {
+            if writer_gate
+                .as_ref()
+                .is_some_and(|(grant, host)| !grant.current(host.as_ref()))
+            {
+                break;
+            }
             match tokio::time::timeout(
                 PEER_RPC_WRITE_TIMEOUT,
                 sink.send(Message::Text(text.into())),
@@ -366,8 +417,16 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
     );
     let mut in_flight = Vec::<(tokio::task::AbortHandle, PeerCapability)>::new();
 
+    let revoked = async {
+        match &hub {
+            Some(grant) => grant.revoked(app.host.as_ref()).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(revoked);
     loop {
         tokio::select! {
+            _ = &mut revoked => break,
             _ = &mut writer_done_rx => break,
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break };
@@ -383,7 +442,6 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                                 let diag = inspect_bad_peer_rpc_frame(&text, result.as_ref().err());
                                 tracing::warn!(target: "goat2_host_ws::ws::peer",
                                     node = %peer.node_id,
-                                    req_id = %diag.req_id.as_deref().unwrap_or(""),
                                     op = diag.op.unwrap_or(""),
                                     frame_type = %diag.frame_type.as_deref().unwrap_or(""),
                                     reason = diag.reason,
@@ -404,6 +462,11 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                                 continue;
                             }
                         };
+                        let hub_request = matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::FleetHub { .. });
+                        if hub_request != hub.is_some() || (hub_request && req.brain_fence.is_some())
+                            || hub.as_ref().is_some_and(|grant| !grant.current(app.host.as_ref())) {
+                            break;
+                        }
                         // Exhaustive capability classification: person-origin UI launch/discovery/
                         // control/panel/attachment/asset operations require ControlThreads,
                         // settings/provider operations require ManageSettings, fleet child sync
@@ -478,12 +541,18 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                         let host = app.host.clone();
                         let peer = peer.clone();
                         let access = app.access.clone();
+                        let hub = hub.clone();
                         let tx = out_tx.clone();
                         let handle = tokio::spawn(async move {
                             let _permit = permit;
                             // Remote desktop app calls are served on this socket (ws::remote_app), against this
                             // machine's live access fence and its own desktop engine.
                             let resp = match req.body {
+                                body @ crate::mcp::remote_dispatch::PeerRpcBody::FleetHub { .. } => {
+                                    let Some(grant) = hub.as_ref() else { return; };
+                                    let req = PeerRpcRequest { body, ..req };
+                                    Box::pin(grant.dispatch(host.as_ref(), &peer, req)).await
+                                }
                                 crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { command } => {
                                     let outcome = crate::ws::remote_app::serve(host.as_ref(), &peer, command).await;
                                     match serde_json::to_value(outcome) {
@@ -497,6 +566,7 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
                                     Box::pin(host.handle_peer_rpc_with_access(&peer, req, &access)).await
                                 }
                             };
+                            if hub.as_ref().is_some_and(|grant| !grant.current(host.as_ref())) { return; }
                             let encoded = match serde_json::to_string(&resp) {
                                 Ok(s) if s.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => s,
                                 Ok(_) => serde_json::to_string(&PeerRpcResponse::err(
@@ -557,4 +627,118 @@ pub(super) async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Pe
         h.abort();
     }
     writer.abort();
+}
+
+#[cfg(test)]
+mod fleet_hub_tests {
+    use super::*;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_host_core::core::{Host, HostOptions};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
+
+    #[tokio::test]
+    async fn fleet_hub_requires_negotiation_for_first_and_subsequent_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let (store, _) = LaneAStore::open_unsynced(path).unwrap();
+        let host = Arc::new(
+            Host::open(
+                HostOptions::new(
+                    path.to_path_buf(),
+                    1,
+                    "test".into(),
+                    path.display().to_string(),
+                ),
+                Arc::new(store),
+                Arc::new(FakeEngine::new(FakeScript::default())),
+                StallRecorder::open(path).unwrap(),
+            )
+            .unwrap(),
+        );
+        host.set_machine(goat2_contracts::MachineRef {
+            node_id: "desktop".into(),
+            name: "Desktop".into(),
+        });
+        let access = PeerAccess::new("local-node");
+        access.set_members(BTreeSet::from(["peer".into()]));
+        access.set_fleet_hub_mesh(Some("mesh"));
+        let (tx, rx) = mpsc::channel(4);
+        let router = peer_router(host.clone(), access, WsOptions::default());
+        let server = tokio::spawn(serve_peers(rx, router));
+        for prior_request in [false, true] {
+            let (client, stream) = tokio::io::duplex(65536);
+            tx.send((
+                peer_io(Vec::new(), stream),
+                Peer {
+                    node_id: "peer".into(),
+                    name: "Peer".into(),
+                },
+            ))
+            .await
+            .unwrap();
+            let (mut ws, _) =
+                tokio_tungstenite::client_async(format!("ws://peer{PEER_RPC_PATH}"), client)
+                    .await
+                    .unwrap();
+            let hello: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert!(
+                !hello["hello"]["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == MESH_CAP_FLEET_HUB)
+            );
+            if prior_request {
+                ws.send(Frame::Text(
+                    json!({"reqId":"prior","body":{"op":"ui_list_refs","request":{"cwd":""}}})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+                let reply: Value =
+                    serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap())
+                        .unwrap();
+                assert_eq!(reply["reqId"], "prior");
+                assert_eq!(reply["error"]["reason"], "invalid_request");
+            }
+            let request = json!({"reqId":"hub","body":{"op":"fleet_hub","v":1,"scope":"a".repeat(64),"request":{"kind":"describe"}}});
+            ws.send(Frame::Text(request.to_string().into()))
+                .await
+                .unwrap();
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await
+                .unwrap();
+            assert!(matches!(
+                reply,
+                None | Some(Err(_)) | Some(Ok(Frame::Close(_)))
+            ));
+        }
+        let (client, stream) = tokio::io::duplex(65536);
+        tx.send((
+            peer_io(Vec::new(), stream),
+            Peer {
+                node_id: "peer".into(),
+                name: "Peer".into(),
+            },
+        ))
+        .await
+        .unwrap();
+        let mut upgrade = format!("ws://peer{PEER_RPC_PATH}")
+            .into_client_request()
+            .unwrap();
+        upgrade
+            .headers_mut()
+            .insert(FLEET_HUB_HEADER, "a".repeat(64).parse().unwrap());
+        let outcome = tokio_tungstenite::client_async(upgrade, client).await;
+        assert!(
+            matches!(outcome, Err(tokio_tungstenite::tungstenite::Error::Http(ref response)) if response.status() == 403)
+        );
+        server.abort();
+        host.shutdown().await;
+    }
 }

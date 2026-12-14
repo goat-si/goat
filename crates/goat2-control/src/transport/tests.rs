@@ -181,3 +181,37 @@ fn snapshot_receiver_expires_stale_partial_transfers_and_seeds_nonzero_transfer_
     assert_ne!(b, 0);
     assert_ne!(a, b);
 }
+
+#[tokio::test]
+async fn auto_record_network_never_supersedes_on_peer_reply() {
+    use openraft::network::{RPCOption, RaftNetworkFactory, v2::RaftNetworkV2};
+    use std::sync::Arc;
+    struct Other;
+    impl ControlTransport for Other {
+        async fn call(
+            &self,
+            _: NodeId,
+            _: &str,
+            request: RaftRequest,
+        ) -> Result<RaftResponse, TransportError> {
+            Ok(RaftResponse::OtherLineage {
+                current: request.lineage.next("unsolicited"),
+            })
+        }
+    }
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    let lineage = LineageId {
+        n: 1,
+        id: "00367b68-60ef-4499-831b-c9af71b92617".into(),
+    };
+    let mut factory = ControlNetworkFactory::new(1, lineage, Arc::new(tx), Arc::new(Other));
+    let mut client = factory.new_client(2, &openraft::BasicNode::new("B")).await;
+    let vote = VoteRequest::new(openraft::Vote::new(1, 1), None);
+    assert!(
+        client
+            .vote(vote, RPCOption::new(Duration::from_secs(1)))
+            .await
+            .is_err()
+    );
+    assert!(rx.borrow().is_none());
+}

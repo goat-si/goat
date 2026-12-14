@@ -374,6 +374,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -413,6 +414,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -526,6 +528,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

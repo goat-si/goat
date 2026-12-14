@@ -205,6 +205,17 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
+            "fleet_hub",
+            PeerRpcRequest::new(
+                "req-hub",
+                PeerRpcBody::FleetHub {
+                    v: 1,
+                    scope: "a".repeat(64),
+                    request: json!({"kind":"discover"}),
+                },
+            ),
+        ),
+        (
             "pool_replica_push",
             PeerRpcRequest::new(
                 "req-pool-replica",
@@ -840,7 +851,7 @@ async fn peer_rpc_send_input_with_context_records_and_model_override_round_trips
             }
         }
     });
-    let req: PeerRpcRequest = serde_json::from_value(wire)
+    let req: PeerRpcRequest = serde_json::from_value(wire.clone())
         .expect("send_input with contextRecords + modelOverride must decode");
 
     // Non-full peer (Worker) must still be denied fail-closed before command execution.
@@ -868,6 +879,22 @@ async fn peer_rpc_send_input_with_context_records_and_model_override_round_trips
         serde_json::from_value(resp.value.expect("value")).expect("decode CommandReply");
     let cmd_err = reply.expect_err("nonexistent thread should return CommandError");
     assert_eq!(cmd_err.reason, "thread_not_found");
+
+    // A protected frame still needs ControlThreads. The authorized command reaches
+    // this standalone host with its expectation intact and is rejected before dispatch.
+    let mut pooled = wire;
+    pooled["body"]["frame"]["clientRequestId"] = json!("cid-send-pooled");
+    pooled["body"]["frame"]["expectedPoolOwner"] = json!({
+        "clusterId": "cluster", "generation": "2", "rosterRevision": "1", "nodeId": "hub"
+    });
+    let pooled: PeerRpcRequest = serde_json::from_value(pooled).unwrap();
+    let denied = handle_peer_rpc_with_access(&host, &worker, pooled.clone(), Some(&access)).await;
+    assert_eq!(denied.error.unwrap().code, ErrorCode::PermissionDenied);
+    let delivered = handle_peer_rpc_with_access(&host, &full, pooled, Some(&access)).await;
+    assert!(delivered.ok);
+    let refusal: crate::api::CommandReply =
+        serde_json::from_value(delivered.value.unwrap()).unwrap();
+    assert_eq!(refusal.unwrap_err().reason, "not_available");
 
     host.shutdown().await;
 }
@@ -1072,6 +1099,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             attachments: None,
             workspace_strategy: None,
             context_records: Some(sample_context.clone()),
+            expected_pool_owner: None,
             model_override: None,
         })
         .await;
@@ -1101,6 +1129,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             attachments: None,
             workspace_strategy: None,
             context_records: Some(sample_context.clone()),
+            expected_pool_owner: None,
             model_override: Some(sample_override.clone()),
         })
         .await;
@@ -1144,6 +1173,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             attachments: None,
             workspace_strategy: None,
             context_records: Some(Vec::new()),
+            expected_pool_owner: None,
             model_override: None,
         })
         .await;
@@ -1183,6 +1213,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             attachments: None,
             workspace_strategy: None,
             context_records: None,
+            expected_pool_owner: None,
             model_override: Some(sample_override),
         })
         .await
@@ -1217,6 +1248,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             attachments: None,
             workspace_strategy: None,
             context_records: Some(sample_context),
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

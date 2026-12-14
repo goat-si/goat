@@ -69,10 +69,7 @@ impl Runner {
 
     #[cfg(test)]
     pub(crate) async fn fire_due_for_test(&self, host: &Host, now_ms: i64) -> usize {
-        let claimed = {
-            let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-            store.claim_due_tasks(now_ms).expect("claim due tasks")
-        };
+        let claimed = self.claim_due(host, now_ms).await.expect("claim due tasks");
         let count = claimed.len();
         for task in claimed {
             let _ = self.dispatch_task(host, task, now_ms).await;

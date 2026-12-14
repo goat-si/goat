@@ -296,8 +296,14 @@ impl ControlNode {
         Some((leader_id, leader_addr))
     }
 
-    fn is_authorized(&self, from: NodeId, access: ControlAccess) -> bool {
+    async fn is_authorized(&self, from: NodeId, access: ControlAccess) -> bool {
         let m = self.raft.metrics().borrow_watched().clone();
+        if self.lineage.is_auto() {
+            let Some(node) = m.membership_config.membership().get_node(&from) else {
+                return false;
+            };
+            return from != self.id && self.state.applied_member(from, &node.addr).await;
+        }
         if m.membership_config
             .membership()
             .nodes()
@@ -310,16 +316,76 @@ impl ControlNode {
             .is_some_and(|auth| auth(from, access))
     }
 
-    /// A request from a peer, as delivered by the transport. A peer of another lineage is
-    /// refused; a newer one also marks this node superseded.
+    // The host authenticates request.sender() against the live route. Only the effective
+    // voters may send consensus RPCs, including both halves of a joint configuration.
+    fn auto_raft_sender(&self, request: &RaftRequest) -> bool {
+        let from = request.sender();
+        let m = self.raft.metrics().borrow_watched().clone();
+        let membership = m.membership_config.membership();
+        if from == self.id || from == 0 {
+            return false;
+        }
+        if membership.voter_ids().any(|id| id == from) {
+            return true;
+        }
+        membership.nodes().next().is_none()
+            && matches!(
+                request.rpc,
+                RaftRpc::Append(_) | RaftRpc::Snapshot { .. } | RaftRpc::SnapshotChunk { .. }
+            )
+            && self
+                .authorizer
+                .as_ref()
+                .is_some_and(|auth| auth(from, ControlAccess::BootstrapReplication))
+    }
+
+    fn auto_forward_allowed(&self, from: NodeId, cmd: &Command) -> bool {
+        let m = self.raft.metrics().borrow_watched().clone();
+        let membership = m.membership_config.membership();
+        let Some(peer) = membership.get_node(&from) else {
+            return false;
+        };
+        let own = |machine: &str| peer.addr == machine;
+        match cmd {
+            Command::DesiredSet {
+                key,
+                spec_json,
+                expected,
+            } => {
+                (key == &entry_format_key(from) && spec_json == &ENTRY_VERSION.to_string())
+                    || (expected.is_none()
+                        && spec_json == "1"
+                        && (key == &crate::state::pool_no_main_key(from)
+                            || key == &crate::state::pool_worker_key(&peer.addr)))
+            }
+            Command::PoolMainClaim { machine, node, .. } => *node == from && own(machine),
+            Command::PoolBrainAcquire { machine, node, .. } => {
+                *node == from && own(machine) && membership.voter_ids().any(|id| id == from)
+            }
+            Command::PoolBrainCheck { machine, .. } => own(machine),
+            _ => false,
+        }
+    }
+
+    /// A request from a peer, as delivered by the transport. Only manual records can be
+    /// superseded by learning a newer lineage over Raft.
     pub async fn handle(&self, request: RaftRequest) -> RaftResponse {
         if request.lineage != self.lineage {
-            if request.lineage > self.lineage {
+            if !self.lineage.is_auto() && request.lineage > self.lineage {
                 mark_superseded(&self.superseded, &request.lineage);
             }
             return RaftResponse::OtherLineage {
                 current: self.lineage.clone(),
             };
+        }
+        if self.lineage.is_auto()
+            && !matches!(
+                request.rpc,
+                RaftRpc::ControlPropose { .. } | RaftRpc::ControlWatch { .. }
+            )
+            && !self.auto_raft_sender(&request)
+        {
+            return RaftResponse::Unauthorized;
         }
         let reply = match request.rpc {
             RaftRpc::ControlPropose { from, origin, cmd } => {
@@ -328,7 +394,9 @@ impl ControlNode {
             RaftRpc::ControlWatch { from, since_index } => {
                 RaftReply::ControlWatch(self.handle_control_watch(from, since_index).await)
             }
-            rpc => transport::serve(&self.raft, &self.snapshots, rpc).await,
+            rpc => {
+                transport::serve_bound(&self.raft, &self.snapshots, rpc, Some(&self.lineage)).await
+            }
         };
         RaftResponse::Reply(reply)
     }
@@ -339,7 +407,10 @@ impl ControlNode {
         origin: LineageId,
         cmd: Command,
     ) -> ControlProposeReply {
-        if !self.is_authorized(from, ControlAccess::Propose) {
+        if !self.is_authorized(from, ControlAccess::Propose).await
+            || (self.lineage.is_auto()
+                && (origin != self.lineage || !self.auto_forward_allowed(from, &cmd)))
+        {
             return ControlProposeReply::Rejected {
                 reason: "unauthorized".to_owned(),
             };
@@ -378,7 +449,7 @@ impl ControlNode {
     }
 
     async fn handle_control_watch(&self, from: NodeId, since_index: u64) -> ControlWatchReply {
-        if !self.is_authorized(from, ControlAccess::Watch) {
+        if !self.is_authorized(from, ControlAccess::Watch).await {
             return ControlWatchReply {
                 applied_index: 0,
                 leader_id: None,

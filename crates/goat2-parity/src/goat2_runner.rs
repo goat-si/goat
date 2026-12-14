@@ -124,6 +124,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                 attachments: None,
                 workspace_strategy: None,
                 context_records: None,
+                expected_pool_owner: None,
                 model_override: None,
             },
             // A thread's first send starts it, as v1's first message does.

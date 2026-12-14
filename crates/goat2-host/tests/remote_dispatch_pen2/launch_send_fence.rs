@@ -45,6 +45,7 @@ fn mention(id: &ThreadId, key: &str) -> ClientFrame {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     }
 }

@@ -694,10 +694,13 @@ pub(super) async fn execute_3(
             workspace_strategy,
             context_records,
             model_override,
+            expected_pool_owner,
             ..
         } => {
             let (thread_id, context_records) =
-                route_send_input(&host.bots_snapshot(), thread_id, context_records)?;
+                route_send_input(&host.roster_bots(), thread_id, context_records)?;
+            // A composer bot mention can redirect to a different physical chat.
+            send_owner::check_send_owner(host, &thread_id, expected_pool_owner.as_deref())?;
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id)
                 && bot.role == goat2_contracts::BotRole::Main
             {
@@ -811,6 +814,9 @@ pub(super) async fn execute_3(
                 client_request_id,
                 None,
                 model_override,
+                Some(crate::core::actor::UiSend {
+                    expected_pool_owner,
+                }),
             )
             .await
         }
@@ -896,10 +902,10 @@ pub(super) async fn execute_3(
     }
 }
 
-/// Settings > Bots & Channels for another machine (`list_bots`): this machine's bots, archived ones
-/// included, in the order this host keeps them.
+/// Settings > Bots & Channels for another machine (`list_bots`): the applied roster on the owner.
+/// Manual records retain their local profiles, including archived bots.
 pub(super) fn list_bots_value(host: &Host) -> CommandValue {
-    let bots = host.inner.bot.lock_bots().expect("bots").clone();
+    let bots = host.roster_bots();
     CommandValue {
         bots: Some(Box::new(bots)),
         ..CommandValue::default()

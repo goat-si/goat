@@ -101,3 +101,9 @@ describe("resolveV1Navigation (CommandPalette & v1 router bridge)", () => {
     });
   });
 });
+
+it("matches only the Hub session when routing a member link", () => {
+  const ctx = { ...CTX, bots: [{ botId: "ops", threadId: threadKey("chat", { nodeId: "hub" }) }] };
+  expect(resolveV1Navigation({ pathname: "/hub/chat" }, ctx)).toEqual({ mode: "bots", botId: "ops", panelThreadId: null });
+  expect(resolveV1Navigation({ pathname: "/goat2-local/chat" }, ctx)).toEqual({ mode: "threads", threadId: "chat" });
+});

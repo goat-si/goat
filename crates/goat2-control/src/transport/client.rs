@@ -86,6 +86,12 @@ pub(crate) async fn forward_propose_via(
         };
         let resp = transport.call_boxed(target, &addr, req).await?;
         match resp {
+            RaftResponse::Unauthorized => {
+                return Err(TransportError::Unreachable("unauthorized".into()).into());
+            }
+            RaftResponse::OtherLineage { .. } if lineage.is_auto() => {
+                return Err(TransportError::Unreachable("auto lineage mismatch".into()).into());
+            }
             RaftResponse::OtherLineage { current } => {
                 if let Some(tx) = superseded
                     && current > *lineage
@@ -141,6 +147,12 @@ pub(crate) async fn watch_peer_via(
     };
     let resp = transport.call_boxed(peer_id, peer_addr, req).await?;
     match resp {
+        RaftResponse::Unauthorized => {
+            Err(TransportError::Unreachable("unauthorized".into()).into())
+        }
+        RaftResponse::OtherLineage { .. } if lineage.is_auto() => {
+            Err(TransportError::Unreachable("auto lineage mismatch".into()).into())
+        }
         RaftResponse::OtherLineage { current } => {
             if let Some(tx) = superseded
                 && current > *lineage
@@ -163,6 +175,11 @@ pub(crate) async fn watch_peer_via(
                 ),
                 None => None,
             };
+            if lineage.is_auto() && state.as_ref().is_some_and(|s| &s.lineage != lineage) {
+                return Err(WatchError::InvalidSnapshot(
+                    "auto lineage mismatch".to_owned(),
+                ));
+            }
             Ok(WatchUpdate {
                 applied_index: reply.applied_index,
                 leader_id: reply.leader_id,

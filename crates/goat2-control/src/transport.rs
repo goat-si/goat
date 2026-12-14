@@ -250,6 +250,8 @@ pub struct RaftRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "body", rename_all = "camelCase")]
 pub enum RaftResponse {
+    /// Auto records only. The sender is not permitted to originate this RPC.
+    Unauthorized,
     Reply(RaftReply),
     /// Refused: the receiver belongs to lineage `current`.
     OtherLineage {
@@ -532,6 +534,28 @@ impl SnapshotReceiver {
 
 /// Answers one Raft RPC using `receiver` to reassemble streamed [`RaftRpc::SnapshotChunk`] frames.
 pub async fn serve(raft: &Raft, receiver: &SnapshotReceiver, rpc: RaftRpc) -> RaftReply {
+    serve_bound(raft, receiver, rpc, None).await
+}
+
+async fn check_snapshot(data: Vec<u8>, lineage: Option<&LineageId>) -> io::Result<()> {
+    let state = tokio::task::spawn_blocking(move || decode_snapshot(&data))
+        .await
+        .map_err(io::Error::other)??;
+    if lineage.is_some_and(|l| l.is_auto() && *l != state.lineage) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "auto snapshot lineage mismatch",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn serve_bound(
+    raft: &Raft,
+    receiver: &SnapshotReceiver,
+    rpc: RaftRpc,
+    lineage: Option<&LineageId>,
+) -> RaftReply {
     match rpc {
         RaftRpc::Append(req) => {
             RaftReply::Append(raft.append_entries(req).await.map(AppendReply::from))
@@ -554,12 +578,7 @@ pub async fn serve(raft: &Raft, receiver: &SnapshotReceiver, rpc: RaftRpc) -> Ra
             // Pre-validate snapshot format and bounded decompression off the async worker pool
             // before touching the local Raft state machine so corrupt/oversized legacy snapshots
             // never crash or stall the receiver.
-            let check_bytes = data.clone();
-            let decoded = tokio::task::spawn_blocking(move || decode_snapshot(&check_bytes))
-                .await
-                .map_err(io::Error::other)
-                .and_then(|res| res);
-            if let Err(err) = decoded {
+            if let Err(err) = check_snapshot(data.clone(), lineage).await {
                 return RaftReply::Snapshot(Err(RaftError::Fatal(Fatal::StorageError(
                     StorageError::read(C::err_from_error(&err)),
                 ))));
@@ -605,12 +624,7 @@ pub async fn serve(raft: &Raft, receiver: &SnapshotReceiver, rpc: RaftRpc) -> Ra
                 // Validate header, version, and bounded decompression off the async worker pool
                 // BEFORE touching the local Raft engine so a corrupt or oversized snapshot from a
                 // peer is cleanly rejected without triggering a fatal storage error on the receiver.
-                let check_bytes = data.clone();
-                let decoded = tokio::task::spawn_blocking(move || decode_snapshot(&check_bytes))
-                    .await
-                    .map_err(io::Error::other)
-                    .and_then(|res| res);
-                if let Err(err) = decoded {
+                if let Err(err) = check_snapshot(data.clone(), lineage).await {
                     return RaftReply::SnapshotChunk(Ok(SnapshotChunkReply::Rejected {
                         reason: err.to_string(),
                     }));

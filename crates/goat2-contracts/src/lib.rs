@@ -77,6 +77,7 @@ pub mod parent;
 pub mod peer;
 pub mod phone;
 pub mod pool_brain;
+pub mod pool_owner;
 pub mod pool_replica;
 pub mod pr_checkout;
 pub mod pre_compaction;
@@ -223,6 +224,7 @@ pub use phone::{
     TEMPORARY_WEB_SESSION_SCOPES, valid_scope,
 };
 pub use pool_brain::{PoolBrainStatus, PoolFailoverNotice, PoolPrimaryResult};
+pub use pool_owner::{PoolOwner, PoolOwnerPhase};
 pub use pre_compaction::*;
 pub use preview_frames::*;
 pub use proactive::*;

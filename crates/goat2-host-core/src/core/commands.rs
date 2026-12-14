@@ -30,6 +30,7 @@ pub(crate) use goat2_host_ports::core::commands::require_local_thread_for_comman
 // The rest of the command handlers, by topic (PART_HOT W3 slice 2). Each module reads this one's
 // names through `use super::*;` and its items are re-exported here, so `commands::<item>` paths hold.
 pub mod artifact_ui;
+mod bot_writes;
 mod computer_use;
 mod create;
 mod dedupe;
@@ -52,6 +53,7 @@ pub(super) mod reset_bot_memory;
 mod routing;
 mod secrets;
 mod send;
+pub(in crate::core) mod send_owner;
 mod thread_change;
 mod turn_item;
 mod workspace;

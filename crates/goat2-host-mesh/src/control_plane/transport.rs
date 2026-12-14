@@ -45,6 +45,7 @@ struct PeerDirectoryInner {
     by_machine_id: HashMap<String, NodeId>,
     snapshot_members: HashMap<String, SnapshotMember>,
     snapshot_attached: bool,
+    automatic: bool,
 }
 
 impl PeerDirectoryInner {
@@ -96,6 +97,30 @@ impl PeerDirectory {
         inner.by_node_id.insert(endpoint.node_id, endpoint);
     }
 
+    pub(super) fn enable_auto(&self) {
+        self.inner
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .automatic = true;
+    }
+
+    pub(super) fn live_member(&self, pen_id: &str) -> bool {
+        let inner = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        inner.snapshot_attached
+            && inner
+                .snapshot_members
+                .get(pen_id)
+                .is_some_and(|m| !m.noise_pub.is_empty())
+    }
+
+    /// Forget the retired record's static routes while retaining the live Pen snapshot.
+    pub(super) fn clear_endpoints(&self) {
+        let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        inner.by_node_id.clear();
+        inner.by_machine_id.clear();
+        inner.by_pen_node_id.clear();
+    }
+
     /// Removes any explicit peer endpoint indexed by `pen_node_id`.
     pub fn remove_pen_node(&self, pen_node_id: &str) {
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
@@ -106,8 +131,16 @@ impl PeerDirectory {
 
     /// Replaces the live Pen snapshot member set so target resolution always uses fresh Noise
     /// keys and fails closed for departed members.
-    pub fn sync_snapshot_members(&self, members: &[SnapshotMember], bindings: &Bindings) {
+    pub fn sync_snapshot_members(&self, members: &[SnapshotMember], bindings: &Bindings) -> bool {
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        let changed = !inner.snapshot_attached
+            || inner.snapshot_members.len() != members.len()
+            || members.iter().any(|m| {
+                inner
+                    .snapshot_members
+                    .get(&m.node_id)
+                    .is_none_or(|old| old.noise_pub != m.noise_pub)
+            });
         inner.snapshot_members.clear();
         for member in members {
             inner
@@ -141,6 +174,7 @@ impl PeerDirectory {
                 inner.by_pen_node_id.insert(pen_id, node_id);
             }
         }
+        changed
     }
 
     /// Clears the live Pen snapshot member set and detaches snapshot enforcement.
@@ -184,6 +218,16 @@ impl PeerDirectory {
             .map(str::to_owned)
             .or_else(|| bindings.and_then(|b| b.node_of(addr)))?;
 
+        if inner.automatic
+            && (!inner.snapshot_attached
+                || endpoint.is_some_and(|e| e.node_id != target || e.machine_id != addr)
+                || !bindings.is_some_and(|b| {
+                    b.node_of(addr).as_ref() == Some(&pen_node_id)
+                        && b.device_of(&pen_node_id).as_deref() == Some(addr)
+                }))
+        {
+            return None;
+        }
         let noise_pub = if inner.snapshot_attached {
             inner.snapshot_members.get(&pen_node_id)?.noise_pub.clone()
         } else {
@@ -238,14 +282,93 @@ impl PeerDirectory {
     }
 }
 
+type PolicyWatch = tokio::sync::watch::Receiver<std::collections::BTreeSet<String>>;
+pub(super) type AutoPolicy = dyn Fn(&str) -> Option<PolicyWatch> + Send + Sync;
+
 /// Cloneable dialer handle whose underlying [`RaftDialer`] can be attached and detached at runtime
 /// as Pen 2 service sessions start and stop.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SwappableRaftDialer {
+    pub(super) policy: Arc<std::sync::OnceLock<Box<AutoPolicy>>>,
+    routes: tokio::sync::watch::Sender<()>,
+    binding_changes: Arc<RwLock<Option<tokio::sync::watch::Receiver<u64>>>>,
     inner: Arc<RwLock<Option<Arc<dyn RaftDialer>>>>,
 }
 
+impl Default for SwappableRaftDialer {
+    fn default() -> Self {
+        Self {
+            inner: Default::default(),
+            binding_changes: Default::default(),
+            policy: Default::default(),
+            routes: tokio::sync::watch::channel(()).0,
+        }
+    }
+}
+
+pub(super) struct RouteWatch {
+    policy: Option<PolicyWatch>,
+    routes: tokio::sync::watch::Receiver<()>,
+    bindings: Option<tokio::sync::watch::Receiver<u64>>,
+}
+
+impl RouteWatch {
+    pub(super) async fn invalidated(&mut self) {
+        async fn changed<T>(watch: &mut Option<tokio::sync::watch::Receiver<T>>) {
+            match watch {
+                Some(rx) => {
+                    let _ = rx.changed().await;
+                }
+                None => std::future::pending().await,
+            }
+        }
+        tokio::select! {
+            _ = self.routes.changed() => {}
+            _ = changed(&mut self.bindings) => {}
+            _ = changed(&mut self.policy) => {}
+        }
+    }
+}
+
 impl SwappableRaftDialer {
+    pub(super) fn set_binding_watch(&self, watch: Option<tokio::sync::watch::Receiver<u64>>) {
+        *self
+            .binding_changes
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = watch;
+        self.invalidate();
+    }
+
+    pub(super) fn route_watch(&self, machine: Option<&str>) -> io::Result<RouteWatch> {
+        let routes = self.routes.subscribe();
+        let mut bindings = self
+            .binding_changes
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(watch) = &mut bindings {
+            watch.borrow_and_update();
+        }
+        let policy = match (self.policy.get(), machine) {
+            (Some(check), Some(machine)) => Some(check(machine).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "automatic Raft peer not authorized",
+                )
+            })?),
+            _ => None,
+        };
+        Ok(RouteWatch {
+            routes,
+            bindings,
+            policy,
+        })
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.routes.send_replace(());
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -253,15 +376,18 @@ impl SwappableRaftDialer {
     pub fn with_dialer(dialer: Arc<dyn RaftDialer>) -> Self {
         Self {
             inner: Arc::new(RwLock::new(Some(dialer))),
+            ..Default::default()
         }
     }
 
     pub fn set(&self, dialer: Arc<dyn RaftDialer>) {
         *self.inner.write().unwrap_or_else(|p| p.into_inner()) = Some(dialer);
+        self.invalidate();
     }
 
     pub fn clear(&self) {
         *self.inner.write().unwrap_or_else(|p| p.into_inner()) = None;
+        self.invalidate();
     }
 
     pub fn is_attached(&self) -> bool {
@@ -344,5 +470,138 @@ impl RaftDialer for PenRaftDialer {
             .map_err(|e| io::Error::other(e.to_string()))?;
             Ok(Box::pin(stream) as BoxedRaftStream)
         })
+    }
+}
+
+/// Auto streams start with a fixed-size, versioned preface in each direction.
+/// Pen authenticates the channel. Both ends must agree on the cluster and on
+/// both Raft IDs before the first request or reply can use that channel.
+pub(super) async fn bind_auto<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    lineage: &goat2_control::state::LineageId,
+    local: NodeId,
+    remote: NodeId,
+    initiator: bool,
+) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let cluster = uuid::Uuid::parse_str(&lineage.id).map_err(io::Error::other)?;
+    let preface = |from: NodeId, to: NodeId| {
+        let mut bytes = [0u8; 48];
+        bytes[..8].copy_from_slice(b"GOAT2RA1");
+        bytes[8..24].copy_from_slice(cluster.as_bytes());
+        bytes[24..32].copy_from_slice(&lineage.n.to_be_bytes());
+        bytes[32..40].copy_from_slice(&from.to_be_bytes());
+        bytes[40..].copy_from_slice(&to.to_be_bytes());
+        bytes
+    };
+    tokio::time::timeout(goat2_control::wire::DEFAULT_STALL, async {
+        let ours = preface(local, remote);
+        if initiator {
+            stream.write_all(&ours).await?;
+            stream.flush().await?;
+        }
+        let mut theirs = [0u8; 48];
+        stream.read_exact(&mut theirs).await?;
+        if theirs != preface(remote, local) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "wrong Raft stream identity",
+            ));
+        }
+        if !initiator {
+            stream.write_all(&ours).await?;
+            stream.flush().await?;
+        }
+        Ok(())
+    })
+    .await?
+}
+
+type AutoIdentity = (NodeId, goat2_control::state::LineageId);
+
+struct ClusterDialer {
+    inner: SwappableRaftDialer,
+    identity: Option<AutoIdentity>,
+}
+
+impl goat2_control::wire::Dialer for ClusterDialer {
+    type Stream = BoxedRaftStream;
+    async fn dial(&self, target: NodeId, addr: &str) -> io::Result<Self::Stream> {
+        let mut invalidated = self
+            .inner
+            .route_watch(self.identity.as_ref().map(|_| addr))?;
+        let mut stream = self.inner.dial(target, addr).await?;
+        if let Some((id, lineage)) = &self.identity {
+            bind_auto(&mut stream, lineage, *id, target, true).await?;
+            // Dropping the bridge also drops the wire client's outstanding
+            // request IDs. Its next call opens a newly authenticated line.
+            let (local, mut remote) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = invalidated.invalidated() => {}
+                    _ = tokio::io::copy_bidirectional(&mut remote,&mut stream) => {}
+                }
+            });
+            return Ok(Box::pin(local) as BoxedRaftStream);
+        }
+        Ok(stream)
+    }
+}
+
+pub(super) struct ClusterTransport {
+    routes: SwappableRaftDialer,
+    inner: goat2_control::wire::StreamTransport<ClusterDialer>,
+    identity: Option<AutoIdentity>,
+}
+
+impl ClusterTransport {
+    pub(super) fn new(inner: SwappableRaftDialer, identity: Option<AutoIdentity>) -> Self {
+        Self {
+            routes: inner.clone(),
+            inner: goat2_control::wire::StreamTransport::new(ClusterDialer {
+                inner,
+                identity: identity.clone(),
+            }),
+            identity,
+        }
+    }
+}
+
+impl goat2_control::ControlTransport for ClusterTransport {
+    async fn call(
+        &self,
+        target: NodeId,
+        addr: &str,
+        request: goat2_control::RaftRequest,
+    ) -> Result<goat2_control::RaftResponse, goat2_control::TransportError> {
+        if let Some((id, lineage)) = &self.identity
+            && (*id == target
+                || target == 0
+                || request.sender() != *id
+                || &request.lineage != lineage)
+        {
+            return Err(goat2_control::TransportError::Unreachable(
+                "invalid automatic Raft route".into(),
+            ));
+        }
+        if self.identity.is_none() {
+            return self.inner.call(target, addr, request).await;
+        }
+        let mut guard = self
+            .routes
+            .route_watch(Some(addr))
+            .map_err(|e| goat2_control::TransportError::Unreachable(e.to_string()))?;
+        let response = tokio::select! {
+            biased;
+            _ = guard.invalidated() => return Err(goat2_control::TransportError::Network("Raft route changed".into())),
+            response = self.inner.call(target, addr, request) => response?,
+        };
+        if matches!(response, goat2_control::RaftResponse::OtherLineage { .. }) {
+            return Err(goat2_control::TransportError::Network(
+                "automatic Raft lineage mismatch".into(),
+            ));
+        }
+        Ok(response)
     }
 }

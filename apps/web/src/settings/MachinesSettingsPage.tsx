@@ -426,7 +426,7 @@ function Detail({
       </div>
 
       <HubRoleSection
-        key={machine.status.machine.nodeId}
+        key={`hub:${machine.status.machine.nodeId}`}
         machine={machine}
         snapshot={snapshot}
         live={live}
@@ -443,7 +443,7 @@ function Detail({
       )}
 
       {current ? <OnThisMachineSection /> : null}
-      <MachineSchedulingSection key={machine.status.machine.nodeId} machine={machine} control={scheduling} />
+      <MachineSchedulingSection key={`scheduling:${machine.status.machine.nodeId}`} machine={machine} control={scheduling} />
       {/* A host without a phone list shows no Devices section here; System › Devices says why. */}
       {current ? <DevicesSection unavailable={null} /> : null}
 

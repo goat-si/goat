@@ -710,6 +710,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -792,6 +793,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -1607,6 +1609,7 @@ async fn queue_promote_to_steer_promotes_pending_input_and_rejects_unknown_id() 
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -1936,6 +1939,7 @@ async fn project_delete_requires_single_call_human_confirmation_refuses_bot_thre
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -2015,6 +2019,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -2083,6 +2088,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

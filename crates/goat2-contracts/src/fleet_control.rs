@@ -83,6 +83,16 @@ pub struct FleetControlPlane {
     #[ts(optional, as = "Option<Vec<String>>")]
     #[schemars(length(max = 64), extend("uniqueItems" = true), inner(length(min = 1, max = 256)))]
     pub learner_node_ids: Vec<String>,
+    /// Targets the coordinator currently permits for a Hub switch. An empty list explicitly
+    /// disables switching. Absent on hosts without coordinated switching.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "switch_targets_write"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>", length(max = 64), extend("uniqueItems" = true), inner(length(min = 1, max = 256)))]
+    pub switchable_node_ids: Option<Vec<String>>,
     /// This host's own role, while it is a member of a running record; absent otherwise (null is
     /// invalid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +163,16 @@ fn voters_write<S: Serializer>(ids: &[String], serializer: S) -> Result<S::Ok, S
     ids.serialize(serializer)
 }
 
+fn switch_targets_write<S: Serializer>(
+    ids: &Option<Vec<String>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match ids {
+        Some(ids) => voters_write(ids, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
 impl<'de> Deserialize<'de> for FleetControlPlane {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -169,6 +189,8 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             voter_node_ids: Vec<String>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             learner_node_ids: Option<Vec<String>>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            switchable_node_ids: Option<Vec<String>>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             role: Option<FleetControlRole>,
             #[serde(default)]
@@ -195,6 +217,9 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             || !error_ok
             || !fleet_voters_ok(&r.voter_node_ids)
             || !fleet_voters_ok(&learner_node_ids)
+            || r.switchable_node_ids
+                .as_ref()
+                .is_some_and(|ids| !fleet_voters_ok(ids))
         {
             return Err(invalid());
         }
@@ -205,6 +230,7 @@ impl<'de> Deserialize<'de> for FleetControlPlane {
             home_node_id: r.home_node_id,
             voter_node_ids: r.voter_node_ids,
             learner_node_ids,
+            switchable_node_ids: r.switchable_node_ids,
             role: r.role,
             has_quorum: r.has_quorum,
             raft_service_healthy: r.raft_service_healthy,

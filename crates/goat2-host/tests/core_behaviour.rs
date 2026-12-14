@@ -941,6 +941,7 @@ async fn send(
             mode,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -1139,6 +1140,7 @@ async fn compact_guard_keeps_other_steers_and_non_codex_behavior() {
             mode: InputMode::Steer,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -1859,6 +1861,7 @@ async fn commands_are_deduped_by_client_request_id() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -2437,6 +2440,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             mode: InputMode::Steer,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -6109,6 +6113,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         mode,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     }
 }
@@ -6281,6 +6286,7 @@ async fn a_failed_log_write_fences_the_thread() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await;
@@ -6643,6 +6649,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await;
@@ -7512,6 +7519,7 @@ async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -7553,6 +7561,7 @@ async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -7598,6 +7607,7 @@ async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -11984,6 +11994,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

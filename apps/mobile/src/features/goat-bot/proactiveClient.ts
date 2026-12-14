@@ -1,4 +1,6 @@
+import { mobilePoolObserver } from "./mobilePoolOwner";
 import {
+  type HostStatus,
   buildProactiveActionFrame,
   DEFAULT_PROACTIVE_BOT_SETTINGS,
   extractProactiveStatusFromFrame,
@@ -113,6 +115,7 @@ type OutboundWireFrame =
     };
 
 interface InboundHostFrameLike {
+  readonly subId?: unknown;
   readonly type: string;
   readonly environmentId?: unknown;
   readonly scopes?: unknown;
@@ -154,6 +157,7 @@ export type ProactiveCommandResponse<T = ProactiveActionResult> =
   | { readonly ok: false; readonly code: string; readonly message: string };
 
 interface TrackedSocket {
+  readonly pool: ReturnType<typeof mobilePoolObserver>;
   readonly socket: Socket.WebSocketLike;
   environmentId: string | null;
   readonly nodeId: string | null;
@@ -290,7 +294,10 @@ function handleInboundFrame(tracked: TrackedSocket, raw: unknown): void {
   }
   if (typeof frame !== "object" || frame === null || typeof frame.type !== "string") return;
 
+  if (frame.type === "host_status") tracked.pool.status(frame as HostStatus);
+  if (frame.type === "error") tracked.pool.failure(frame.subId);
   if (frame.type === "phone_hello") {
+    tracked.pool.hello(frame.environmentId);
     if (typeof frame.environmentId === "string" && frame.environmentId.length > 0) {
       tracked.environmentId = frame.environmentId;
     }
@@ -375,6 +382,7 @@ export function attachMobileProactiveSocket(
   nodeId?: string | null,
 ): () => void {
   const tracked: TrackedSocket = {
+    pool: mobilePoolObserver(environmentId),
     socket,
     environmentId: environmentId && environmentId.length > 0 ? environmentId : null,
     nodeId: nodeId && nodeId.length > 0 ? nodeId : null,
@@ -390,6 +398,7 @@ export function attachMobileProactiveSocket(
     }
   };
   const onClose = () => {
+    tracked.pool.close();
     tracked.ready = false;
     trackedSockets.delete(tracked);
     for (const [reqId, pending] of pendingRequests) {

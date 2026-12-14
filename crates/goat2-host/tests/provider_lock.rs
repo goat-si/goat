@@ -188,6 +188,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

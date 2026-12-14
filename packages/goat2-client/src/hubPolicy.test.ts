@@ -188,6 +188,61 @@ describe("hubPolicy", () => {
     expect(takeoverRes.currentHubOnline).toBe(false);
   });
 
+  it("allows only live, explicitly ready auto switches without inventing voters", () => {
+    const hub = makeMachine("hub", "Studio");
+    const target = makeMachine("target", "Mini");
+    const controlPlane = {
+      state: "healthy",
+      homeNodeId: "hub",
+      voterNodeIds: ["hub"],
+      learnerNodeIds: ["target"],
+      switchableNodeIds: ["target"],
+    };
+    const snapshot: FleetSnapshot = { machines: [hub, target], alerts: [], controlPlane };
+    const input = { machine: target, snapshot, live: true, hostControlsAvailable: true };
+    expect(evaluateWebHubCandidate(input)).toMatchObject({
+      mode: "switch", canSetAsHub: true, isVoter: false, oneClickSwitch: true,
+    });
+    expect(summarizeFleetHub(snapshot, true).voterNodeIds).toEqual(["hub"]);
+    expect(summarizeFleetHub({
+      ...snapshot, controlPlane: { ...controlPlane, voterNodeIds: [] },
+    }, true).voterNodeIds).toEqual([]);
+    for (const change of [
+      { switchableNodeIds: [] },
+      { switchableNodeIds: ["other"], voterNodeIds: ["hub", "target"] },
+      { state: "reconnecting" },
+      { state: "unknown" },
+      { hasQuorum: false },
+      { raftServiceHealthy: false },
+    ]) {
+      const result = evaluateWebHubCandidate({
+        ...input, snapshot: { ...snapshot, controlPlane: { ...controlPlane, ...change } },
+      });
+      expect(result.canSetAsHub).toBe(false);
+    }
+    const malformed = JSON.parse('{"switchableNodeIds":["target",42]}') as Partial<typeof controlPlane>;
+    expect(evaluateWebHubCandidate({
+      ...input, snapshot: { ...snapshot, controlPlane: { ...controlPlane, ...malformed } },
+    }).canSetAsHub).toBe(false);
+    expect(evaluateWebHubCandidate({ ...input, live: false }).canSetAsHub).toBe(false);
+    expect(evaluateWebHubCandidate({ ...input, hostControlsAvailable: false }).canSetAsHub).toBe(false);
+    for (const machine of [
+      makeMachine("target", "Mini", { state: "offline" }),
+      makeMachine("target", "Mini", { diskLevel: "critical" }),
+      makeMachine("target", "Mini", { enabled: false }),
+    ]) {
+      expect(evaluateWebHubCandidate({ ...input, machine }).canSetAsHub).toBe(false);
+    }
+    const offline = { ...snapshot, machines: [makeMachine("hub", "Studio", { state: "offline" }), target] };
+    expect(evaluateWebHubCandidate({ ...input, snapshot: offline }).canSetAsHub).toBe(false);
+    expect(evaluateWebHubCandidate({
+      ...input, snapshot: {
+        ...offline,
+        controlPlane: { ...controlPlane, voterNodeIds: ["hub", "target", "third"], learnerNodeIds: [] },
+      },
+    })).toMatchObject({ mode: "takeover", canSetAsHub: true, oneClickSwitch: false });
+  });
+
   it("refuses superseded and quorum_lost clusters", () => {
     const m1 = makeMachine("m1", "Mac Studio");
     const m2 = makeMachine("m2", "Mac mini");

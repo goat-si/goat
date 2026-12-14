@@ -189,6 +189,43 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
 async fn deliver(h: &Host, rt: &Rt, cid: &str, ev: &Ev, acc: Acc, key: &str, inb: Inb) -> Res {
     const UNAVAIL: &str = "The GOAT bot for this channel is not available.";
     let addr = conversation_of(ev).1;
+    // The connector retains credentials and deduplication keys. A transferred
+    // conversation is routed before rejecting its archived local profile.
+    if h.control_plane().is_auto() {
+        let (conversation_key, _) = oauth::slack_conversation_key_and_address(ev, acc.linked);
+        let (st, c, k) = (
+            rt.conversations.clone(),
+            cid.to_owned(),
+            conversation_key.clone(),
+        );
+        if let Some(conv) = sb(move || st.by_key(&c, &k)).await? {
+            let message = goat2_host_channels::unified_runtime::UnifiedInboundMessage {
+                platform: goat2_contracts::ChannelPlatform::Slack,
+                connection_id: cid.to_owned(),
+                conversation_key,
+                existing_thread_id: Some(conv.thread_id.clone()),
+                suggested_thread_id: conv.thread_id,
+                input_source: acc.input_source.clone(),
+                sender_id: ev.user_id.clone(),
+                linked: acc.linked,
+                text: ext::append_failure_notices(acc.text.clone(), &inb.pre_rejected, CAP),
+                effective_runtime_mode: acc.effective_runtime_mode.clone(),
+                target_bot_id: acc.bound_bot_id.clone(),
+                client_request_id: format!("slack:{cid}:{key}"),
+                attachments: inb.refs.clone(),
+                auth_header_value: None,
+            };
+            if h.bot_channels()
+                .ok_or("connector unavailable")?
+                .supervisor()
+                .route_inbound(&message)
+                .await?
+                .is_some()
+            {
+                return commit(rt, cid, &acc).await;
+            }
+        }
+    }
     let Some((tid, created)) = conv_tid(h, rt, cid, ev, &acc).await? else {
         notice(rt, cid, ev.lease_seq, key, addr, UNAVAIL).await?;
         return commit(rt, cid, &acc).await;
@@ -230,11 +267,11 @@ async fn conv_tid(h: &Host, rt: &Rt, cid: &str, ev: &Ev, acc: &Acc) -> OptTid {
     let (key, addr) = oauth::slack_conversation_key_and_address(ev, acc.linked);
     let (st, c, k) = (rt.conversations.clone(), cid.to_owned(), key.clone());
     let existing = sb(move || st.by_key(&c, &k)).await?;
-    let bid = acc
-        .bound_bot_id
-        .clone()
-        .unwrap_or_else(|| BotId::new(MAIN_BOT));
-    let Some(bot) = h.bot(&bid).filter(|b| b.archived_at.is_none()) else {
+    let target = match acc.bound_bot_id.as_ref() {
+        Some(id) => h.roster_bot(id),
+        None => h.roster_main(),
+    };
+    let Some(bot) = target.filter(|b| b.archived_at.is_none()) else {
         return Ok(None);
     };
     if let Some(conv) = existing {
@@ -317,6 +354,9 @@ pub(crate) async fn scan_thread(h: &Host, rt: &Rt, thread_id: &str) {
         return;
     };
     let tid = ThreadId::new(conv.thread_id.clone());
+    if h.control_plane().is_auto() && crate::bot::output_allowed(h, &tid).await.is_err() {
+        return;
+    }
     let rd = rt.reading_store(h.store().clone());
     let (after, rtid) = (conv.notified_seq, tid.clone());
     let fut = bg(move || (rd.store().read_after(&rtid, after), rd.store().fold(&rtid)));
@@ -337,6 +377,9 @@ pub(crate) async fn scan_thread(h: &Host, rt: &Rt, thread_id: &str) {
         }
         let (m, hd) = (rt.manager.clone(), rt.holder.clone());
         let (cs, sc, rep) = (rt.conversations.clone(), conv.clone(), scan.replies);
+        if h.control_plane().is_auto() && crate::bot::output_still_valid(h, &tid).is_err() {
+            return;
+        }
         let f = blocking(move || oauth::enqueue(&m, &cs, &hd, &sc, seq, &rep, last, now_ms()));
         if let Err(err) = f.await {
             tracing::debug!(thread = %thread_id, %err, "Slack replies not queued yet");

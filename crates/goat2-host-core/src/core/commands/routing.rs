@@ -8,7 +8,10 @@ pub(super) fn box_slack_channel_command<'a>(
     host: &'a Host,
     frame: Command,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(slack_channel_command(host, frame))
+    Box::pin(async move {
+        let protected = bot_writes::protected(host, &frame)?;
+        bot_writes::run(host, protected, slack_channel_command(host, frame)).await
+    })
 }
 
 #[inline(never)]
@@ -16,7 +19,10 @@ pub(super) fn box_bot_channel_command<'a>(
     host: &'a Host,
     frame: Command,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
-    Box::pin(bot_channel_command(host, frame))
+    Box::pin(async move {
+        let protected = bot_writes::protected(host, &frame)?;
+        bot_writes::run(host, protected, bot_channel_command(host, frame)).await
+    })
 }
 
 #[inline(never)]
@@ -336,7 +342,13 @@ pub(super) fn spawn_memory_command_task(
         };
         #[cfg(any(test, feature = "test-support"))]
         pause_test_memory(&key).await;
-        let executed = Box::pin(execute_11(&owned_host, frame)).await;
+        let protected = bot_writes::memory(&owned_host, &frame);
+        let executed = bot_writes::run(
+            &owned_host,
+            protected,
+            Box::pin(execute_11(&owned_host, frame)),
+        )
+        .await;
         let _guard = owned_host.inner.command_lock.lock(command_label).await;
         let reply = remember(&owned_host, key.clone(), args, executed, false, fresh_read);
         finish.answer(reply);
@@ -710,6 +722,13 @@ pub(super) async fn remote_control_command(
     else {
         return Err(command_error(Reason::InvalidRequest, "not a remote command").into());
     };
+    if let Command::SendInput {
+        expected_pool_owner: Some(expected),
+        ..
+    } = &frame
+    {
+        send_owner::check_forwarded_owner(host, &machine.node_id, expected)?;
+    }
     crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone)
         .await
         .map_err(Refused::passing_error)

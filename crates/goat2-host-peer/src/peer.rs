@@ -295,6 +295,10 @@ pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
 /// receiver's own Pool record (`GOAT2_POOL=1`) before it is kept. Older peers decode `PeerRpcBody`
 /// with `deny_unknown_fields`, so a replica is sent only to a peer that advertises this.
 pub const MESH_CAP_POOL_REPLICA: &str = "pool.replica/1";
+
+/// Only advertised on a Hub-negotiated RPC stream after checking the local Pen binding.
+pub const MESH_CAP_FLEET_HUB: &str = "fleet.hub/1";
+pub const FLEET_HUB_HEADER: &str = "x-goat-fleet-hub";
 /// Peer applies its own updates for another machine's Update dialog (`fleet_update_apply` on `/mesh/rpc`): the rows
 /// it reported (`local:server`, `local:<runtime>`), on itself only, after the asking machine has ordered them (Hub
 /// and OpenCodex Home first). A machine that advertises this keeps its rows selectable in the asker's dialog, Windows
@@ -853,10 +857,11 @@ pub enum PeerRole {
 /// A delivered stream with the bytes the proof read past line 3 put back in front.
 pub type PeerIo = Pin<Box<dyn PeerStream>>;
 
-pub trait PeerStream: AsyncRead + AsyncWrite + Send {}
-impl<T: AsyncRead + AsyncWrite + Send> PeerStream for T {}
+pub trait PeerStream: AsyncRead + AsyncWrite + Send + std::any::Any {}
+impl<T: AsyncRead + AsyncWrite + Send + 'static> PeerStream for T {}
 
 struct Prefixed<S> {
+    delivery: Option<std::sync::Arc<goat2_mesh::pen::ServiceIdentity>>,
     rest: Vec<u8>,
     at: usize,
     inner: S,
@@ -907,10 +912,30 @@ pub fn peer_io<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     stream: S,
 ) -> PeerIo {
     Box::pin(Prefixed {
+        delivery: None,
         rest,
         at: 0,
         inner: stream,
     })
+}
+
+/// Keep Pen's proof on the exact stream that carried it, including while it waits
+/// in the listener queue. A node-wide cache would let a reconnect relabel an old stream.
+pub fn delivered_peer_io(delivery: goat2_mesh::pen::Delivery) -> PeerIo {
+    Box::pin(Prefixed {
+        delivery: Some(std::sync::Arc::new(delivery.identity)),
+        rest: delivery.rest,
+        at: 0,
+        inner: delivery.stream,
+    })
+}
+
+pub fn peer_delivery(io: &PeerIo) -> Option<std::sync::Arc<goat2_mesh::pen::ServiceIdentity>> {
+    let stream: &dyn std::any::Any = io.as_ref().get_ref();
+    stream
+        .downcast_ref::<Prefixed<goat2_mesh::pen::LiveStream>>()?
+        .delivery
+        .clone()
 }
 
 #[cfg(test)]

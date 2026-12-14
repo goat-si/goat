@@ -7,7 +7,8 @@ use super::*;
 /// (no wildcard) so any new `Msg` variant must be placed in a partition at compile time.
 pub(super) fn msg_part(msg: &Msg) -> u8 {
     match msg {
-        Msg::Fenced(..)
+        Msg::BotReceipt(..)
+        | Msg::Fenced(..)
         | Msg::Ceiling(..)
         | Msg::Delete(..)
         | Msg::Forget
@@ -31,6 +32,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::ClearSession { .. }
         | Msg::MemoryWithdrawalFailed { .. } => 0,
         Msg::Input(..)
+        | Msg::UiInput(..)
         | Msg::TracedInput(..)
         | Msg::InputWithCeiling(..)
         | Msg::ApprovedInput(..)
@@ -87,16 +89,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     let tracker = host.clone();
     // Only keep a persisted Stop hold when the thread actually has queued inputs waiting across
     // the restart; a Stop pressed on an empty queue leaves no held queue behind.
-    let held = if host.is_queue_held(&card.id) {
-        let has_queued = host
-            .inner
+    let was_held = host.is_queue_held(&card.id);
+    let held = if was_held {
+        host.inner
             .store
             .fold(&card.id)
-            .is_some_and(|f| !pending_in(&f).is_empty());
-        if !has_queued {
-            host.set_queue_held(&card.id, false);
-        }
-        has_queued
+            .is_some_and(|f| !pending_in(&f).is_empty())
     } else {
         false
     };
@@ -107,6 +105,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         .runtime_of(&card.id)
         .map_or(0, |rt| rt.process_generation);
     let mut actor = Actor {
+        bot_conversation: card.kind == ThreadKind::Bot,
         host,
         id: card.id.clone(),
         parent,
@@ -174,11 +173,10 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         deferred_switch_refusal: None,
     };
     let task = tokio::spawn(async move {
-        actor.settle_interrupted_preparation();
-        actor.close_stale_session_signins();
-        actor.close_stale_session_work().await;
-        if actor.deferred_bot_switch.is_some() && matches!(actor.phase, Phase::Idle) {
-            actor.apply_deferred_bot_switch().await;
+        let mut writes = bot_write::Writes::default();
+        let mut startup_pending = actor.bot_conversation;
+        if !startup_pending {
+            actor.recover_mailbox(was_held).await;
         }
         // P4-D: an actor that never starts an engine still leaves after its retention.
         if let Some(after) = actor.host.inner.opts.actor_idle_retention {
@@ -209,12 +207,26 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 },
                 msg => msg,
             };
+            let Some((msg, mutation)) = writes.enter(&mut actor, msg, deadline.is_some()).await
+            else {
+                continue;
+            };
+            if startup_pending {
+                actor.recover_mailbox(was_held).await;
+                startup_pending = false;
+            }
+            if deadline.is_some_and(|d| d.passed()) {
+                writes.leave(&actor, mutation).await;
+                continue;
+            }
             let label = format!("{msg:?}");
             // P4-D: an idle timer of the current generation with no engine may end this actor.
             let idle_check = matches!(&msg, Msg::IdleCheck(g) if *g == actor.idle_gen)
                 && actor.session.is_none();
             let trace = match &msg {
-                Msg::TracedInput(_, _, trace) => Some(trace.clone()),
+                Msg::TracedInput(_, _, trace) | Msg::UiInput(_, _, _, Some(trace)) => {
+                    Some(trace.clone())
+                }
                 _ => None,
             };
             if let Some(trace) = &trace {
@@ -261,6 +273,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             // still exists and spawn a replacement; then it ends once no engine start is still to
             // be answered.
             if actor.deleted {
+                writes.leave(&actor, mutation).await;
                 if actor.forgotten && actor.pending_starts == 0 {
                     break;
                 }
@@ -286,6 +299,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             }
             actor.answer_queued_start();
             actor.sync_runtime();
+            writes.leave(&actor, mutation).await;
             let took = started.elapsed();
             if took >= crate::stall::STALL_THRESHOLD {
                 actor.host.inner.stall.record(
@@ -301,4 +315,20 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     });
     tracker.track(&task);
     tx
+}
+
+impl Actor {
+    // A bot actor opened before the Hub is ready defers this work until its
+    // first admitted message. Recovery itself can append to the thread.
+    async fn recover_mailbox(&mut self, was_held: bool) {
+        if was_held && !self.held {
+            self.host.set_queue_held(&self.id, false);
+        }
+        self.settle_interrupted_preparation();
+        self.close_stale_session_signins();
+        self.close_stale_session_work().await;
+        if self.deferred_bot_switch.is_some() && matches!(self.phase, Phase::Idle) {
+            self.apply_deferred_bot_switch().await;
+        }
+    }
 }

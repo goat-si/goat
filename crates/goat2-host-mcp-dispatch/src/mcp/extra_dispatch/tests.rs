@@ -1599,6 +1599,7 @@ async fn queue_list_read_edit_reorder_cancel_and_resume() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -1780,6 +1781,7 @@ async fn self_targeted_queue_write_does_not_deadlock_with_concurrent_stop() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -3559,6 +3561,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -5098,6 +5101,7 @@ async fn pr_link_watch_and_detail_refuse_missing_worktree_and_wiring_checks_prep
             workspace_strategy: None,
             attachments: None,
             context_records: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

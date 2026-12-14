@@ -516,7 +516,7 @@ async fn sender_spoofing_and_member_revocation_close_raft_stream() {
 }
 
 #[tokio::test]
-async fn standalone_host_server_defaults_safely_with_zero_regression() {
+async fn fake_host_does_not_implicitly_start_a_control_plane() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostConfig {
         data_dir: dir.path().to_path_buf(),
@@ -546,10 +546,10 @@ async fn standalone_host_server_defaults_safely_with_zero_regression() {
     assert_eq!(body["ok"], true);
     if std::env::var_os(goat2_host::control_plane::CONTROL_PLANE_ENV).is_none() {
         assert_eq!(body["controlPlane"]["state"], "disabled");
-        // Control plane is opt-in by default: no control/cluster.json is created on a fresh host.
+        // A fake engine must not implicitly create any Raft files.
         assert!(
-            !dir.path().join("control").join("cluster.json").exists(),
-            "default host start must not create control/cluster.json"
+            !dir.path().join("control").exists(),
+            "fake host must not create control/"
         );
     }
 

@@ -82,6 +82,10 @@ async fn open_host(dir: &Path) -> Host {
 /// [`open_host`] whose start takes the Pool switch `pinned` instead of `GOAT2_POOL` (`None`
 /// reads the env, as production does).
 async fn open_host_switched(dir: &Path, pinned: Option<bool>) -> Host {
+    open_host_as(dir, pinned, None).await
+}
+
+async fn open_host_as(dir:&Path,pinned:Option<bool>, identity: Option<&str>) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
         {
@@ -94,6 +98,9 @@ async fn open_host_switched(dir: &Path, pinned: Option<bool>) -> Host {
         StallRecorder::open(dir).unwrap(),
     )
     .unwrap();
+    if let Some(device) = identity {
+        host.set_machine(goat2_contracts::MachineRef{node_id:device.into(),name:device.into()});
+    }
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     if let Some(on) = pinned {
         host.bot_services().pool_switch.set(on).unwrap();
@@ -185,6 +192,7 @@ async fn talk_on(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -1080,3 +1088,84 @@ async fn with_the_switch_off_an_active_control_plane_changes_nothing() {
 /// What clients are told about the Pool (pool_view), on the same record and hosts as the join.
 #[path = "pool_view_tests.rs"]
 mod view;
+
+#[tokio::test]
+async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main() {
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let secondary = open_host_as(a.path(),Some(true),Some("first")).await;
+    let owner = open_host_as(b.path(),Some(true),Some("second")).await;
+    talk_to_main(&secondary, "Older local plan").await;
+    let old = main_of(&secondary).unwrap();
+    let first = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
+        a.path().to_owned(),
+        "first".into(),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        first.is_active(),
+        "fresh production config must start the local Hub"
+    );
+    assert!(secondary.control_plane_slot().set(first.clone()).is_ok());
+    eventually("initial local Home", || {
+        first.fleet_home_device_id().as_deref() == Some("first")
+    })
+    .await;
+    let member = create_member(&owner, "Planner").await;
+    talk_to_main(&owner, "Current plan").await;
+    talk_to(&owner, &member, "Latest activity").await;
+    let second = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
+        b.path().to_owned(),
+        "second".into(),
+    ))
+    .await
+    .unwrap();
+    assert!(owner.control_plane_slot().set(second.clone()).is_ok());
+    eventually("second local Home", || {
+        second.fleet_home_device_id().as_deref() == Some("second")
+    })
+    .await;
+    assert_ne!(
+        first.health_snapshot().await.cluster_id,
+        second.health_snapshot().await.cluster_id
+    );
+    let _mesh = crate::bot::auto_hub::tests::link(&secondary, &owner).await;
+    eventually("secondary archives the original", || {
+        secondary
+            .bot(&old.bot_id)
+            .is_some_and(|profile| profile.archived_at.is_some() && profile.role == BotRole::Member)
+    })
+    .await;
+    eventually("secondary sees the owner", || {
+        super::super::pool_view::for_clients(&secondary).is_some_and(|v| v.node_id == "second")
+    })
+    .await;
+    assert_eq!(
+        first.health_snapshot().await.cluster_id,
+        second.health_snapshot().await.cluster_id
+    );
+    assert_eq!(first.fleet_home_device_id().as_deref(), Some("second"));
+    assert!(said(&log(&secondary, &old), "Older local plan"));
+    assert!(said(&log(&owner, &member), "Latest activity"));
+    crate::bot::auto_hub::tests::move_home(&secondary, &owner).await;
+    eventually("installed roster is available", || {
+        secondary.roster_main().is_some()
+    })
+    .await;
+    let moved = secondary.roster_main().unwrap();
+    assert_eq!(main_of(&secondary).unwrap().bot_id, moved.bot_id);
+    assert_ne!(moved.session_thread_id, old.session_thread_id);
+    assert!(said(&log(&secondary, &moved), "Current plan"));
+    assert!(said(&log(&secondary, &old), "Older local plan"));
+    let planner = secondary
+        .bots_snapshot()
+        .into_iter()
+        .find(|bot| bot.name == "Planner" && bot.archived_at.is_none())
+        .unwrap();
+    assert!(said(&log(&secondary, &planner), "Latest activity"));
+    assert_eq!(second.fleet_home_device_id().as_deref(), Some("first"));
+    secondary.shutdown().await;
+    owner.shutdown().await;
+}

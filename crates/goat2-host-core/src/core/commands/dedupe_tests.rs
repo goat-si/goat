@@ -2072,6 +2072,7 @@ fn rebuilt_dedupe_entry_matches_original_send_and_rejects_mismatched_args() {
         attachments: None,
         workspace_strategy: None,
         context_records: None,
+        expected_pool_owner: None,
         model_override: None,
     };
     let diff_text = Command::SendInput {
@@ -2084,6 +2085,7 @@ fn rebuilt_dedupe_entry_matches_original_send_and_rejects_mismatched_args() {
         attachments: None,
         workspace_strategy: None,
         context_records: None,
+        expected_pool_owner: None,
         model_override: None,
     };
     let diff_cmd = Command::StopThread {

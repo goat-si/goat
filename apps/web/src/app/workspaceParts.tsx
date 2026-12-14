@@ -3,6 +3,8 @@ import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react"
 import { shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { type BotRowData, type HostState } from "../host/store.ts";
+import { botThreadKey } from "../host/cardSelectors.ts";
+import { poolMainReaderFor } from "../bot-home/poolMainBot.ts";
 import { useUi } from "../ui-state/uiState.ts";
 import { useReadBaselines } from "../threads/useReadBaselines.ts";
 import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges, useLocalKeepAwakeSetting } from "../desktop/useDesktopBridges.ts";
@@ -28,7 +30,8 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
   useDesktopBridges({
     readCards: () => client.getSnapshot().state.cards,
     readBots: () => client.getSnapshot().state.bots,
-    hasRunningLocal, rows, activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
+    readPool: poolMainReaderFor(client).snapshot,
+    hasRunningLocal, rows: rows.map((row) => ({ botId: row.botId, threadId: botThreadKey(row) })), activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
     ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });
   // Perf-R1: view changes and stream state for the desktop app's idle memory reclaim; P14-6: and for the page's own

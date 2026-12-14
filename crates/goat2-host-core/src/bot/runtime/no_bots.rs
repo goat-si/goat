@@ -293,6 +293,15 @@ impl BotRuntime for NoBots {
         Err(ReplicaRefusal::PoolOff)
     }
 
+    async fn fleet_hub_request(
+        &self,
+        _: &Host,
+        _: &str,
+        _: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Err(NOT_RUNNING.into())
+    }
+
     fn pool_main_for_clients(&self, _: &Host) -> Option<PoolMainBot> {
         None
     }

@@ -571,11 +571,8 @@ pub struct BotWorkRow {
     pub deliverables: Option<BotWorkDeliverables>,
 }
 
-/// The Pool's main bot when it lives on another machine (`host_status.poolMain`, W2-Pool). A
-/// desktop that lost the Pool's main claim has no main bot of its own: its Bot home opens this
-/// bot's conversation on that machine instead (its session thread comes from `list_bots` with
-/// that machine). Sent only while the Pool switch is on and the main is elsewhere; omitted
-/// otherwise, as a host before this field sends.
+/// The remote main bot and its machine (`host_status.poolMain`). Auto fleets resolve
+/// its physical ID from the applied roster. Omitted on the machine holding the main.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PoolMainBot {

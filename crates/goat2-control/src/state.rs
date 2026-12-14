@@ -26,7 +26,11 @@ pub type MachineId = String;
 /// Version 2 adds the Pool commands ([`pool`]) and nothing else: every other command is still
 /// written and applied as version 1, so a version-1 build keeps reading them. Version 3 adds the
 /// brain commands ([`pool_brain`]); the version-2 commands are still written as version 2.
-pub const ENTRY_VERSION: u16 = 3;
+/// Format 4 adds automatic Hub transitions. Manual commands keep their existing versions.
+pub const ENTRY_VERSION: u16 = HUB_ENTRY_VERSION;
+
+mod hub;
+pub use hub::*;
 
 mod apply;
 mod pool;
@@ -252,6 +256,9 @@ pub struct ControlState {
     /// and snapshots written before it existed read as empty and empty ones encode as before.
     #[serde(default, skip_serializing_if = "PoolBots::is_empty")]
     pub pool: PoolBots,
+    /// Automatic fleets only. Older and manual records omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubState>,
     #[serde(skip)]
     pub(crate) cached_bytes: BudgetCache,
 }
@@ -294,6 +301,11 @@ impl Default for LineageId {
 }
 
 impl LineageId {
+    /// Automatic first lineages carry the cluster UUID. Manual first lineages have no id.
+    pub fn is_auto(&self) -> bool {
+        self.n == 1 && !self.id.is_empty()
+    }
+
     pub fn first() -> Self {
         Self {
             n: 1,
@@ -409,6 +421,9 @@ impl ControlState {
         if let Some(rec) = &self.recovered_from {
             total = total.saturating_add(json_str_len(&rec.lineage.id).saturating_add(64));
         }
+        if let Some(hub) = &self.hub {
+            total = total.saturating_add(hub.bytes());
+        }
         if let Some(main) = &self.pool.main {
             total = total.saturating_add(pool::pool_main_bytes(main));
         }
@@ -450,7 +465,16 @@ impl ControlState {
 
     /// Applies one committed entry at log `index`.
     pub fn apply(&mut self, index: u64, entry: &ControlEntry) -> Response {
-        let resp = self.apply_inner(index, entry);
+        self.apply_with_members(index, entry, &[])
+    }
+
+    pub(crate) fn apply_with_members(
+        &mut self,
+        index: u64,
+        entry: &ControlEntry,
+        members: &[(u64, &str, bool)],
+    ) -> Response {
+        let resp = self.apply_inner(index, entry, members);
         debug_assert_eq!(
             self.estimated_bytes(),
             self.recompute_estimated_bytes(),
@@ -883,3 +907,6 @@ mod pool_tests;
 
 #[cfg(test)]
 mod pool_brain_tests;
+
+#[cfg(test)]
+mod hub_tests;

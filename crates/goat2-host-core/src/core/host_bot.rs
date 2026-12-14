@@ -9,6 +9,9 @@ use super::*;
 /// as `.lock()` did, so every caller keeps its guard scope and its poison handling.
 pub struct BotState {
     bots: Mutex<Vec<BotProfile>>,
+    admission: crate::bot::runtime::Admission,
+    // One staged roster revision per owner. Never hold command_lock over a quorum write.
+    roster_edit: tokio::sync::Mutex<()>,
     /// The bots' runtime state: waits, guards, routes, attention, alerts, the work ledger and the
     /// Pool brain ([crate::bot::BotState]).
     state: crate::bot::BotState,
@@ -40,6 +43,8 @@ impl BotState {
     ) -> Self {
         Self {
             bots: Mutex::new(Vec::new()),
+            admission: Default::default(),
+            roster_edit: tokio::sync::Mutex::new(()),
             state: crate::bot::BotState::with_model_policy(bot_model_policy),
             runtime,
             inbox_feed: inbox_feed::InboxFeed::default(),
@@ -109,6 +114,20 @@ impl BotState {
 }
 
 impl Host {
+    pub(crate) fn try_roster_edit(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.inner.bot.roster_edit.try_lock().ok()
+    }
+
+    pub fn bot_admission(&self) -> &crate::bot::runtime::Admission {
+        &self.inner.bot.admission
+    }
+
+    pub fn is_bot_conversation(&self, id: &ThreadId) -> bool {
+        self.store()
+            .card(id)
+            .is_some_and(|c| c.kind == ThreadKind::Bot)
+    }
+
     /// The bot services this host runs (goat2-host-bot, installed through
     /// [HostOptions::bot_runtime]).
     pub fn bot_runtime(&self) -> &Arc<dyn crate::bot::runtime::BotRuntime> {
@@ -304,10 +323,15 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         let h = Host {
             inner: self.0.upgrade().ok_or("host closed")?,
         };
-        let bot = h
-            .bot(m.target_bot_id.as_ref().unwrap_or(&BotId::new("goat")))
-            .filter(|b| b.archived_at.is_none())
-            .ok_or("bot unavailable")?;
+        // Even the conversation creation and attachment staging precede the
+        // input. Seal them before asking the actor for its own admission.
+        let write = h.bot_runtime().begin_bot_write(&h).await?;
+        let bot = match m.target_bot_id.as_ref() {
+            Some(id) => h.roster_bot(id),
+            None => h.roster_main(),
+        }
+        .filter(|b| b.archived_at.is_none())
+        .ok_or("bot unavailable")?;
         let tid = ThreadId::new(
             m.existing_thread_id
                 .clone()
@@ -364,6 +388,7 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
             )
             .await
         };
+        write.finish(&h).await?;
         let inp = crate::core::actor::NewInput {
             caller_run: None,
             from: m.input_source,
@@ -410,10 +435,16 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         tid: &ThreadId,
         after: u64,
     ) -> Result<(Vec<(u64, String)>, u64), String> {
-        let st = self.0.upgrade().ok_or("host closed")?.store.clone();
+        let host = Host {
+            inner: self.0.upgrade().ok_or("host closed")?,
+        };
+        crate::bot::output_allowed(&host, tid).await?;
+        let st = host.store().clone();
         let id = tid.clone();
         let read = goat2_host_channels::unified_runtime::read_replies;
-        read(move || st.read_after(&id, after), after).await
+        let result = read(move || st.read_after(&id, after), after).await?;
+        crate::bot::output_still_valid(&host, tid)?;
+        Ok(result)
     }
 }
 
@@ -559,6 +590,21 @@ mod bot_channel_sink_tests {
         })
         .await
         .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn persisted_freeze_refuses_channel_before_creating_a_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hub-writes.frozen"), b"1").unwrap();
+        let host = open_host(dir.path()).await;
+        let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
+        let id = "thr_discord_frozen";
+        let result = sink
+            .deliver_inbound(inbound(ChannelPlatform::Discord, id, "blocked"))
+            .await;
+        assert!(result.is_err());
+        assert!(host.store().card(&ThreadId::new(id)).is_none());
+        host.shutdown().await;
     }
 
     /// Live 20261213.4 race: the run's answer sets the card excerpt, `run.finished` wakes the

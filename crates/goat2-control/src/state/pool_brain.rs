@@ -172,6 +172,9 @@ impl ControlState {
 
     /// The newest entry format the Pool state needs every voter to apply (1 when unused).
     pub fn pool_entry_version(&self) -> u16 {
+        if self.lineage.is_auto() {
+            return super::HUB_ENTRY_VERSION;
+        }
         let p = &self.pool;
         if p.brain_lease.is_some() || p.primary_machine.is_some() {
             POOL_BRAIN_ENTRY_VERSION
@@ -349,7 +352,12 @@ impl ControlState {
         wall_ms: u64,
     ) -> Response {
         let lease = self.pool.brain_lease.clone();
-        let live = !skewed(wall_ms, now)
+        let live = (!self.lineage.is_auto()
+            || self
+                .hub
+                .as_ref()
+                .is_some_and(|h| h.ready() && h.owner == machine && !self.pool_is_worker(machine)))
+            && !skewed(wall_ms, now)
             && lease.as_ref().is_some_and(|l| {
                 l.holder_machine == machine
                     && l.fence == fence

@@ -1,7 +1,12 @@
 use super::*;
 
 impl ControlState {
-    pub(super) fn apply_inner(&mut self, index: u64, entry: &ControlEntry) -> Response {
+    pub(super) fn apply_inner(
+        &mut self,
+        index: u64,
+        entry: &ControlEntry,
+        members: &[(u64, &str, bool)],
+    ) -> Response {
         if let Some(origin) = entry.origin.as_ref().filter(|o| **o != self.lineage) {
             return Response::OtherLineage {
                 origin: origin.clone(),
@@ -25,7 +30,11 @@ impl ControlState {
             self.start_term_grace(before, leaderless_ms);
         }
         let now = self.clock_ms;
+        if self.lineage.is_auto() && !self.auto_allows(&cmd) {
+            return hub::refused("automatic Hub authority required");
+        }
         match &cmd {
+            Command::Hub { command } => self.apply_hub(index, command, members),
             Command::TermStart { .. } => Response::TermStarted,
             Command::FenceCheck { key, fence, holder } => Response::Fence {
                 live: self.lease_live(key, holder.as_deref(), *fence, now),

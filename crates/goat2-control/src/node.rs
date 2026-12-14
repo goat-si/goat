@@ -191,6 +191,8 @@ pub enum ProposeError {
 pub enum ControlAccess {
     Propose,
     Watch,
+    /// Append and snapshot traffic from the negotiated leader of a blank auto learner.
+    BootstrapReplication,
 }
 
 /// Authorization predicate for non-member callers invoking `ControlPropose` or `ControlWatch`.
@@ -355,6 +357,14 @@ impl ControlNode {
             campaign,
             authorizer,
         } = node;
+        if lineage.is_auto() {
+            use openraft::type_config::TypeConfigExt;
+            state.bind_auto_lineage(&lineage).await.map_err(|error| {
+                Fatal::StorageError(openraft::StorageError::read_state_machine(
+                    TypeConfig::err_from_error(&error),
+                ))
+            })?;
+        }
         let mut config = timings.config();
         // A witness votes and stores the log but never starts an election on its own (PRD
         // part4/plan.md 4.5 "witness: goat2.raft 투표만"); openraft's per-node switch.

@@ -13,9 +13,7 @@ use goat2_contracts::{
 use goat2_host_core::core::Host;
 
 use super::checkpoint::{CLAIM_RETENTION_MS, ClaimDecision, claim_before_emit, verify_fence_now};
-use super::engine::{
-    MAIN_BOT_ID, MAX_ITEMS_PER_BRIEFING, main_bot_thread_id, publish_status_change,
-};
+use super::engine::{MAX_ITEMS_PER_BRIEFING, main_target, publish_status_change};
 use super::scheduler::{is_quiet_hours_now, local_day_key, resolve_timezone};
 use super::store::{ProactiveStore, sha256_hex};
 use crate::bot::{HostBots, decisions, routing, watchdog};
@@ -303,26 +301,19 @@ async fn evaluate(
     if items.is_empty() {
         return Ok(false);
     }
-    let bot_thread = main_bot_thread_id(host);
+    let (id_main, bot_thread) = main_target(host)?;
+    let bot_id = id_main.as_str();
     let firing_id = format!("unanswered:{}", uuid::Uuid::new_v4().simple());
     let keys: Vec<_> = items.iter().map(|i| i.cause_key.clone()).collect();
-    let claimed = match claim_before_emit(
-        host,
-        bot_thread.as_ref(),
-        MAIN_BOT_ID,
-        &firing_id,
-        &keys,
-        now,
-    )
-    .await?
-    {
-        ClaimDecision::AlreadyClaimed => return Ok(false),
-        ClaimDecision::PoolNotPrimary(_) => {
-            page.arm(now.saturating_add(RETRY_MS));
-            return Ok(false);
-        }
-        ClaimDecision::Claimed(keys) => keys,
-    };
+    let claimed =
+        match claim_before_emit(host, bot_thread.as_ref(), bot_id, &firing_id, &keys, now).await? {
+            ClaimDecision::AlreadyClaimed => return Ok(false),
+            ClaimDecision::PoolNotPrimary(_) => {
+                page.arm(now.saturating_add(RETRY_MS));
+                return Ok(false);
+            }
+            ClaimDecision::Claimed(keys) => keys,
+        };
 
     // The Pool claim can await replication. Re-read the exact open page, deadlines
     // and policy after it returns, without an await between revalidation and insert.
@@ -339,7 +330,7 @@ async fn evaluate(
     let trigger = ProactiveTriggerKind::Schedule;
     let briefing = ProactiveBriefing {
         id: format!("brf_{}", uuid::Uuid::new_v4().simple()),
-        bot_id: MAIN_BOT_ID.to_owned(),
+        bot_id: bot_id.to_owned(),
         kind,
         trigger_kind: trigger,
         firing_id: firing_id.clone(),
@@ -366,7 +357,7 @@ async fn evaluate(
     }
     publish_status_change(host, store);
     store.record_audit(
-        MAIN_BOT_ID,
+        bot_id,
         kind,
         trigger,
         ProactiveAuditOutcome::Surfaced,

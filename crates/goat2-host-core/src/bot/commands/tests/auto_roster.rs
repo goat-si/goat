@@ -1,0 +1,267 @@
+//! Real solo control record. The regular local registry also contains an unrelated profile.
+use super::*;
+use crate::api::WsHost;
+use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+use goat2_contracts::{BotId, ClientFrame};
+use goat2_control::state::{Command, HUB_ENTRY_VERSION, HubCommand, Response};
+
+async fn owner(dir: &std::path::Path) -> (Host, BotId, Arc<ControlPlaneHandle>) {
+    let host = open_test_host(dir).await;
+    host.set_machine(goat2_contracts::MachineRef {
+        node_id: "here".into(),
+        name: "Roster test".into(),
+    });
+    let extra = create_member_bot(&host, "local", "Local only").await;
+    let here = host.this_machine().unwrap().node_id;
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(dir.into(), here.clone()))
+        .await
+        .unwrap();
+    let node = cp.node().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while !node
+            .read(|s| {
+                s.home.as_ref() == Some(&here) && s.entry_format_of(node.id()) >= HUB_ENTRY_VERSION
+            })
+            .await
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("auto solo bootstrap");
+    let claim = Command::PoolMainClaim {
+        machine: here.clone(),
+        bot_id: "goat".into(),
+        node: node.id(),
+    };
+    assert!(matches!(
+        node.propose(claim).await.unwrap().1,
+        Response::PoolMain { won: true, .. }
+    ));
+    let init = HubCommand::Initialize {
+        owner: here.clone(),
+        node: node.id(),
+        roster: [(format!("{here}/goat"), "goat".into())].into(),
+    };
+    assert!(matches!(
+        node.propose(init.into()).await.unwrap().1,
+        Response::HubApplied { .. }
+    ));
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    (host, extra.bot_id, cp)
+}
+
+#[tokio::test]
+async fn snapshots_and_list_exclude_unrelated_local_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, extra, cp) = owner(dir.path()).await;
+    let profiles = host.bots();
+    let listed = run_cmd(
+        &host,
+        ClientFrame::ListBots {
+            machine: None,
+            req_id: "list".into(),
+            client_request_id: "list".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .bots
+    .unwrap();
+    assert!(host.bot(&extra).is_some());
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].bot_id.as_str(), "goat");
+    assert_eq!(*listed, profiles);
+    assert!(host.bot_event_visible(&profiles[0].bot_id));
+    assert!(!host.bot_event_visible(&extra));
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn unrelated_local_bot_cannot_be_managed_as_a_hub_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, extra, cp) = owner(dir.path()).await;
+    let result = super::super::archive_bot(&host, &extra).await;
+    assert!(result.is_err());
+    assert!(host.bot(&extra).unwrap().archived_at.is_none());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn lifecycle_commits_each_revision_without_importing_local_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, extra, cp) = owner(dir.path()).await;
+    let node = cp.node().unwrap();
+    let member = create_member_bot(&host, "new", "Hub member").await;
+    let id = member.bot_id;
+    let key = format!("{}/{id}", host.this_machine().unwrap().node_id);
+    let snapshot = || node.read(|s| s.hub.clone().unwrap());
+    let added = snapshot().await;
+    assert_eq!(added.roster_revision, 2);
+    assert_eq!(added.roster[&key], id.to_string());
+    assert_eq!(added.roster.len(), 2);
+    let archive = ClientFrame::ArchiveBot {
+        machine: None,
+        req_id: "archive".into(),
+        client_request_id: "archive".into(),
+        bot_id: id.clone(),
+    };
+    run_cmd(&host, archive.clone()).await.unwrap();
+    run_cmd(&host, archive).await.unwrap();
+    assert!(!host.bot_event_visible(&id));
+    let archived = snapshot().await;
+    assert_eq!(archived.tombstones[&key], 3);
+    assert!(!archived.roster.contains_key(&key));
+    super::super::restore_bot(&host, &id).await.unwrap();
+    let restored = snapshot().await;
+    assert_eq!(restored.roster_revision, 4);
+    assert_eq!(restored.roster, added.roster);
+    assert!(!restored.tombstones.contains_key(&key));
+    super::super::archive_bot(&host, &id).await.unwrap();
+    super::super::delete_bot(&host, &id).await.unwrap();
+    let deleted = snapshot().await;
+    assert_eq!(deleted.roster_revision, 6);
+    assert_eq!(deleted.roster.len(), 1);
+    assert!(deleted.tombstones.contains_key(&key));
+    assert!(super::super::restore_bot(&host, &id).await.is_err());
+    assert!(host.bot(&extra).is_some());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn learner_cannot_read_or_mutate_its_local_profiles_as_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+    host.set_machine(goat2_contracts::MachineRef {
+        node_id: "here".into(),
+        name: "Roster test".into(),
+    });
+    let extra = create_member_bot(&host, "extra", "Extra").await;
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
+        dir.path().into(),
+        host.this_machine().unwrap().node_id,
+    ))
+    .await
+    .unwrap();
+    let leader =
+        crate::control_plane::ClusterPeerConfig::new(7, "remote").with_pen_node_id("pen-remote");
+    cp.adopt_learner(&uuid::Uuid::new_v4().to_string(), 8, leader)
+        .await
+        .unwrap();
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    assert!(host.bots().is_empty());
+    assert!(host.roster_main().is_none());
+    assert!(
+        super::super::archive_bot(&host, &extra.bot_id)
+            .await
+            .is_err()
+    );
+    let read = run_cmd(
+        &host,
+        ClientFrame::ListBotNotes {
+            req_id: "read".into(),
+            client_request_id: "read".into(),
+            bot_id: extra.bot_id.clone(),
+        },
+    )
+    .await;
+    assert!(read.is_err());
+    let create = run_cmd(
+        &host,
+        ClientFrame::CreateBot {
+            machine: None,
+            req_id: "new".into(),
+            client_request_id: "new".into(),
+            name: "Blocked".into(),
+            purpose: "Test".into(),
+            face: extra.face.clone(),
+            model_selection: extra.default_model_selection.clone(),
+            approved_fallbacks: None,
+            runtime_mode: None,
+            final_confirm: None,
+        },
+    )
+    .await;
+    assert!(create.is_err());
+    assert_eq!(host.bots_snapshot().len(), 2);
+    assert_eq!(host.bot(&extra.bot_id).unwrap(), extra);
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_restore_cannot_claim_a_newer_tombstone_even_with_the_same_physical_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let node = cp.node().unwrap();
+    let bot = create_member_bot(&host, "stale", "Stale").await;
+    let before = node.read(|s| s.hub.clone().unwrap()).await;
+    super::super::archive_bot(&host, &bot.bot_id).await.unwrap();
+    let removed = node.read(|s| s.hub.clone().unwrap()).await;
+    for (roster_revision, roster) in [(3, before.roster), (4, removed.roster)] {
+        let edit = HubCommand::Roster {
+            generation: 1,
+            roster_revision,
+            roster,
+        };
+        assert!(matches!(
+            node.propose(edit.into()).await.unwrap().1,
+            Response::HubApplied { .. }
+        ));
+    }
+    assert!(super::super::restore_bot(&host, &bot.bot_id).await.is_err());
+    assert!(super::super::delete_bot(&host, &bot.bot_id).await.is_err());
+    assert!(host.bot(&bot.bot_id).unwrap().archived_at.is_some());
+    assert_eq!(
+        node.read(|s| s.hub.as_ref().unwrap().roster_revision).await,
+        5
+    );
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_publication_cannot_overwrite_a_newer_roster() {
+    use super::super::roster::{self, Edit};
+    let dir = tempfile::tempdir().unwrap();
+    let (host, extra, cp) = owner(dir.path()).await;
+    let node = cp.node().unwrap();
+    let main = host.roster_main().unwrap();
+    let before = node.read(|s| s.hub.clone().unwrap()).await;
+    let effect = async {
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "Staged".into(),
+            "Test".into(),
+            main.face,
+            main.default_model_selection,
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let competing = HubCommand::Roster {
+            generation: before.generation,
+            roster_revision: before.roster_revision,
+            roster: before.roster.clone(),
+        };
+        assert!(matches!(
+            node.propose(competing.into()).await.unwrap().1,
+            Response::HubApplied { .. }
+        ));
+        Ok::<_, crate::api::CommandError>(crate::api::CommandValue {
+            bot_id: Some(bot.bot_id),
+            ..Default::default()
+        })
+    };
+    let refusal = roster::edit(&host, Edit::Create, effect).await.unwrap_err();
+    assert_eq!(refusal.reason, "brain_fenced");
+    let after = node.read(|s| s.hub.clone().unwrap()).await;
+    assert_eq!(after.roster_revision, 2);
+    assert_eq!(after.roster, before.roster);
+    assert_eq!(host.bots().len(), 1);
+    assert!(host.bot(&extra).is_some());
+    host.shutdown().await;
+    cp.shutdown().await;
+}

@@ -469,6 +469,7 @@ impl McpSurface {
             mode: goat2_contracts::InputMode::Steer,
             attachments: Some(args.attachments.into_iter().map(Into::into).collect()),
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         };
         let reply = crate::core::commands::handle_merge_back_for(

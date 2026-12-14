@@ -56,6 +56,30 @@ pub(super) async fn locked_admission<'a>(
         host.inner.command_lock.lock(command_label).await
     };
     crate::send_trace::mark("command_lock_acquired");
+    // A prior Hub generation's receipt must not satisfy a delayed UI retry.
+    // A remote thread id must never be looked up in our local bot registry.
+    if caller_run.is_none()
+        && let Command::SendInput {
+            thread_id,
+            machine,
+            expected_pool_owner,
+            ..
+        } = &frame
+    {
+        let expected = expected_pool_owner.as_deref();
+        let checked = match machine {
+            Some(machine) if is_remote_control(host, &frame) => expected.map_or(Ok(()), |owner| {
+                send_owner::check_forwarded_owner(host, &machine.node_id, owner)
+            }),
+            _ => send_owner::check_send_owner(host, thread_id, expected),
+        };
+        if let Err(refusal) = checked {
+            return Err(command_error(refusal.code, refusal.message));
+        }
+    }
+    if !is_remote_control(host, &frame) {
+        crate::bot::commands::roster::admit(host, &frame)?;
+    }
     let args = dedupe_args(&frame);
     // An approval is a one-shot decision, even if a client repeats the same command key. Check
     // the durable request before the generic command cache can replay a prior success.
@@ -686,7 +710,10 @@ pub(super) async fn locked_admission<'a>(
         ));
     }
     let remote_control = is_remote_control(host, &frame);
-    let unlocked = remote_control || runs_off_the_command_lock(&frame);
+    let unlocked = remote_control
+        || runs_off_the_command_lock(&frame)
+        || bot_writes::waits_for_actor(host, &frame)
+        || crate::bot::commands::roster::publishes(host, &frame);
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
         drop(guard);

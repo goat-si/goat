@@ -25,6 +25,8 @@ use crate::util::new_id;
 use std::ffi::OsStr;
 use std::io::{self, Read};
 
+pub mod protocol;
+
 /// The largest artifact either way.
 pub const ARTIFACT_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// A read session unused this long ends (its handle closes).

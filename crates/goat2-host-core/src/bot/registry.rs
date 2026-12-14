@@ -518,6 +518,48 @@ fn create_bot_with_id_chosen_by(
     Ok(profile)
 }
 
+/// Register an already durably installed Hub profile. A partial installation can be
+/// resumed after startup loaded some of its records. Never replace a local profile.
+pub fn register_hub_profiles(host: &Host, profiles: &[BotProfile]) -> Result<(), String> {
+    let _write = WRITES.lock().map_err(|_| "bot write lock")?;
+    let mut bots = host
+        .inner
+        .bot
+        .lock_bots()
+        .map_err(|_| "bot registry lock")?;
+    for profile in profiles {
+        if !is_safe_bot_id(&profile.bot_id)
+            || read_bot_record(&bot_path(host, &profile.bot_id))
+                .ok()
+                .is_none_or(|r| r.profile != *profile)
+            || bots
+                .iter()
+                .any(|b| b.bot_id == profile.bot_id && b != profile)
+        {
+            return Err("Hub profile conflict".into());
+        }
+        for thread in std::iter::once(&profile.session_thread_id)
+            .chain(profile.chat_tabs.iter().map(|t| &t.thread_id))
+        {
+            if host.store().card(thread).is_none_or(|c| {
+                c.kind != ThreadKind::Bot || c.bot_id.as_ref() != Some(&profile.bot_id)
+            }) {
+                return Err("missing Hub conversation".into());
+            }
+        }
+    }
+    for profile in profiles {
+        if !bots.iter().any(|b| b.bot_id == profile.bot_id) {
+            bots.push(profile.clone());
+            let _ = host
+                .inner
+                .cards_tx
+                .send(CardUpdate::BotChanged(Arc::new(profile.clone())));
+        }
+    }
+    Ok(())
+}
+
 /// Replace a bot's profile (fields not given stay). Saved, then broadcast as `bot_changed`.
 pub fn update_bot(
     host: &Host,
@@ -1143,6 +1185,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                expected_pool_owner: None,
                 model_override: None,
             })
             .await
@@ -1204,6 +1247,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Steer,
                 attachments: None,
                 workspace_strategy: None,
+                expected_pool_owner: None,
                 model_override: None,
             })
             .await
@@ -1288,6 +1332,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                expected_pool_owner: None,
                 model_override: None,
             })
             .await
@@ -1370,6 +1415,7 @@ mod tests {
                 mode: goat2_contracts::InputMode::Followup,
                 attachments: None,
                 workspace_strategy: None,
+                expected_pool_owner: None,
                 model_override: None,
             })
             .await

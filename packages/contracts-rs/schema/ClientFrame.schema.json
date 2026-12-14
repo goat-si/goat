@@ -2023,6 +2023,39 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "ExpectedPoolOwner": {
+      "additionalProperties": false,
+      "description": "The applied Hub identity the person selected. The destination checks the bot and\nreadiness against its own roster. Counters stay lossless on JavaScript clients.",
+      "properties": {
+        "clusterId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "generation": {
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "rosterRevision": {
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "clusterId",
+        "generation",
+        "rosterRevision",
+        "nodeId"
+      ],
+      "type": "object"
+    },
     "FleetRoutingRequest": {
       "description": "One Fleet > Routing step on the machine named by the frame.",
       "oneOf": [
@@ -15565,6 +15598,10 @@
             "array",
             "null"
           ]
+        },
+        "expectedPoolOwner": {
+          "$ref": "#/$defs/ExpectedPoolOwner",
+          "description": "Mandatory for a pooled bot. Keep the original tuple across every retry."
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"

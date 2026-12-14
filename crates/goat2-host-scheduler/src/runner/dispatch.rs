@@ -3,7 +3,79 @@
 
 use super::*;
 
+fn bot_target(host: &Host, task: &TaskRecord) -> Option<ThreadId> {
+    let id = ThreadId::new(task.bound_thread_id.as_ref()?);
+    host.is_bot_conversation(&id).then_some(id)
+}
+
+async fn check_target(host: &Host, id: &ThreadId) -> Result<(), ScheduleError> {
+    if host.bot_runtime().bot_writes_frozen(host) {
+        return Err(ScheduleError::PermissionDenied(
+            "Hub bot writes are frozen".into(),
+        ));
+    }
+    crate::bot::output_allowed(host, id)
+        .await
+        .map_err(ScheduleError::PermissionDenied)?;
+    crate::bot::output_still_valid(host, id).map_err(ScheduleError::PermissionDenied)
+}
+
 impl Runner {
+    /// Never advance an archived copy or admit a bot firing across cutover.
+    /// The ordinary claim still quarantines corrupt rows and runs unrelated
+    /// timers while the Hub is unavailable. No store lock spans a quorum call.
+    pub(super) async fn claim_due(
+        &self,
+        host: &Host,
+        now: i64,
+    ) -> Result<Vec<TaskRecord>, ScheduleError> {
+        let pending = std::cell::RefCell::new(std::collections::BTreeMap::new());
+        let mut claimed = self
+            .store()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .claim_due_tasks_if(now, |task| {
+                if let Some(id) = bot_target(host, task) {
+                    pending.borrow_mut().insert(task.id.clone(), id);
+                    false
+                } else {
+                    true
+                }
+            })?;
+        let mut allowed = std::collections::BTreeMap::new();
+        for (key, id) in pending.into_inner() {
+            if check_target(host, &id).await.is_ok() {
+                allowed.insert(key, id);
+            }
+        }
+        if allowed.is_empty() {
+            return Ok(claimed);
+        }
+        let Ok(write) = host.bot_runtime().begin_bot_write(host).await else {
+            return Ok(claimed);
+        };
+        let bots = self
+            .store()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .claim_due_tasks_if(now, |task| {
+                allowed.get(&task.id).is_some_and(|id| {
+                    task.bound_thread_id.as_deref() == Some(id.as_str())
+                        && !host.bot_runtime().bot_writes_frozen(host)
+                        && crate::bot::output_still_valid(host, id).is_ok()
+                })
+            });
+        // Replicate the advanced watermark before a turn can have effects.
+        // An uncertain seal must never be compensated by firing the old copy.
+        let sealed = write.finish(host).await;
+        match (bots, sealed) {
+            (Ok(tasks), Ok(())) => claimed.extend(tasks),
+            (Err(err), _) => tracing::warn!(%err,"Hub timer claim failed"),
+            (_, Err(_)) => tracing::warn!("Hub timer claim could not be sealed"),
+        }
+        Ok(claimed)
+    }
+
     pub(super) async fn ticker_loop(self: Arc<Self>, host: Host) {
         let mut last_maintenance_ms = self.now_ms();
         let mut error_backoff: Option<Duration> = None;
@@ -52,10 +124,7 @@ impl Runner {
             {
                 #[cfg(test)]
                 self.tick_claim_attempts().fetch_add(1, Ordering::SeqCst);
-                let claim_result = {
-                    let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-                    store.claim_due_tasks(now_ms)
-                };
+                let claim_result = self.claim_due(&host, now_ms).await;
 
                 match claim_result {
                     Ok(claimed) if !claimed.is_empty() => {
@@ -185,6 +254,18 @@ impl Runner {
         if host.is_shutting_down() {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
+        // This gate also covers manual and webhook dispatches, including
+        // side effects that run before actor admission (gate and team scripts).
+        let _ticket = if let Some(id) = bot_target(host, &task) {
+            let ticket = host
+                .bot_admission()
+                .enter(&host.options().data_dir)
+                .map_err(ScheduleError::PermissionDenied)?;
+            check_target(host, &id).await?;
+            Some(ticket)
+        } else {
+            None
+        };
         // A task deleted after its claim never fires (checked under the guard purge_wakes awaits).
         if (self.store().lock().unwrap_or_else(|p| p.into_inner()))
             .get_task(&task.id)?

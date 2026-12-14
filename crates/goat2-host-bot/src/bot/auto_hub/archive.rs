@@ -1,0 +1,526 @@
+//! Complete, inert Hub snapshots. The coordinator owns the authenticated operation,
+//! the freeze/drain barrier and the committed digest. Nothing here starts a turn.
+//! As in GOAT 1 channelBotPackages.ts:76-132, export only scoped, portable fields.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use goat2_contracts::{BotId, BotProfile, BotRole, ThreadId};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::bot::{
+    notes,
+    proactive::checkpoint::{self, ProactiveClaimLog},
+    registry,
+};
+use crate::core::Host;
+use publication::{directory, publish, read};
+
+pub mod channels;
+mod history;
+mod ledger;
+mod publication;
+mod routines;
+#[cfg(test)]
+mod tests;
+
+pub const MAX_BYTES: usize = 128 * 1024 * 1024;
+const MAX_BLOB: usize = 32 * 1024 * 1024;
+const MAX_CHATS: usize = 2048;
+type Roster = BTreeMap<String, String>;
+type ResultOf<T> = Result<T, String>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    bots: BTreeMap<String, Member>,
+    blobs: BTreeMap<String, String>,
+    ledger: ledger::Rows,
+    routines: Vec<routines::Routine>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    profile: BotProfile,
+    avatar: Option<String>,
+    notes: Option<String>,
+    revision: Option<String>,
+    claims: Option<ProactiveClaimLog>,
+    chats: Vec<history::Chat>,
+    channels: channels::Bindings,
+}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn canonical(value: &impl Serialize) -> ResultOf<Vec<u8>> {
+    let mut value = serde_json::to_value(value).map_err(|_| "cannot encode Hub data")?;
+    value.sort_all_objects();
+    serde_json::to_vec(&value).map_err(|_| "cannot serialize Hub data".into())
+}
+fn valid(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+fn redact(host: &Host, text: &str) -> String {
+    goat2_secret_redaction::redact_text(&host.approval_values().redact(text))
+}
+
+/// Redact strings inside typed objects before encoding. Abort on secret map keys
+/// rather than silently coalescing two independent receipts.
+fn clean<T: Serialize + serde::de::DeserializeOwned>(host: &Host, object: &T) -> ResultOf<T> {
+    fn walk(host: &Host, v: &mut serde_json::Value) -> ResultOf<()> {
+        use serde_json::Value;
+        match v {
+            Value::String(s) => *s = redact(host, s),
+            Value::Array(a) => {
+                for x in a {
+                    walk(host, x)?
+                }
+            }
+            Value::Object(o) => {
+                for (key, x) in o {
+                    if redact(host, key) != *key {
+                        return Err("secret in archive identity".into());
+                    }
+                    walk(host, x)?;
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    let mut value = serde_json::to_value(object).map_err(|_| "invalid archive object")?;
+    walk(host, &mut value)?;
+    serde_json::from_value(value).map_err(|_| "unrepresentable archive object".into())
+}
+
+fn add_blob(host: &Host, blobs: &mut BTreeMap<String, String>, data: &[u8]) -> ResultOf<String> {
+    let key = hash(data);
+    if !blobs.contains_key(&key) {
+        let text = String::from_utf8_lossy(data);
+        if data.len() > MAX_BLOB
+            || redact(host, &text) != text
+            || blobs.values().map(String::len).sum::<usize>() + 2 * data.len() > MAX_BYTES
+        {
+            return Err("nonportable or excessive attachment".into());
+        }
+        const HEX: &[u8] = b"0123456789abcdef";
+        let mut encoded = String::with_capacity(data.len() * 2);
+        for byte in data {
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 15) as usize] as char);
+        }
+        blobs.insert(key.clone(), encoded);
+    }
+    Ok(key)
+}
+fn blob(blobs: &BTreeMap<String, String>, key: &str) -> ResultOf<Vec<u8>> {
+    let hex = blobs.get(key).ok_or("missing Hub blob")?;
+    if hex.len() > 2 * MAX_BLOB || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+        return Err("invalid Hub blob".into());
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid Hub blob")?;
+    if hash(&bytes) != key {
+        return Err("Hub blob digest mismatch".into());
+    }
+    Ok(bytes)
+}
+
+fn scoped(root: &Path, path: &Path) -> ResultOf<Option<Vec<u8>>> {
+    directory(root, path.parent().ok_or("missing archive parent")?, false)?;
+    read(path, MAX_BLOB)
+}
+
+fn capture(host: &Host, roster: &Roster) -> ResultOf<Vec<u8>> {
+    if roster.is_empty() || roster.len() > 256 {
+        return Err("invalid Hub roster".into());
+    }
+    let root = &host.options().data_dir;
+    let mut bots = BTreeMap::new();
+    let mut blobs = BTreeMap::new();
+    let mut remaining = MAX_BYTES;
+    let cards = host.store().cards();
+    let mut threads = BTreeSet::new();
+    for (logical, id) in roster {
+        if !valid(id) || redact(host, logical) != *logical {
+            return Err("invalid Hub bot ID".into());
+        }
+        let bot = host.bot(&BotId::new(id)).ok_or("missing Hub bot")?;
+        let profile_bytes = scoped(root, &root.join("bots").join(format!("{id}.json")))?
+            .ok_or("missing Hub profile record")?;
+        let persisted: BotProfile =
+            serde_json::from_slice(&profile_bytes).map_err(|_| "invalid Hub profile record")?;
+        if persisted != bot {
+            return Err("Hub profile changed".into());
+        }
+        let mut profile: BotProfile = clean(host, &bot)?;
+        if bot.bot_id != profile.bot_id
+            || bot.session_thread_id != profile.session_thread_id
+            || bot.chat_tabs != profile.chat_tabs
+        {
+            return Err("nonportable profile identity".into());
+        }
+        profile.approved_fallbacks.clear();
+        let avatar = if let Some(url) = &profile.face.image_url {
+            let file = url
+                .strip_prefix("/api/bots/avatars/")
+                .filter(|_| goat2_contracts::is_valid_bot_avatar_path(url))
+                .ok_or("invalid bot avatar")?;
+            let image =
+                scoped(root, &root.join("bots/avatars").join(file))?.ok_or("missing bot avatar")?;
+            Some(add_blob(host, &mut blobs, &image)?)
+        } else {
+            None
+        };
+        let path = notes::canonical_notes_path(root, id);
+        let memory = scoped(root, &path)?;
+        let legacy = scoped(root, &notes::legacy_notes_path(root, id))?;
+        if memory.is_some() && legacy.is_some() && memory != legacy {
+            return Err("unmerged legacy bot notes".into());
+        }
+        let notes = memory
+            .or(legacy)
+            .map(|bytes| String::from_utf8(bytes).map(|s| redact(host, &s)))
+            .transpose()
+            .map_err(|_| "invalid bot notes")?;
+        let revision = notes.as_deref().map(notes::revision_of);
+        let claims = if let Some(bytes) = scoped(root, &checkpoint::claim_file_path(root, id))? {
+            let claims: ProactiveClaimLog =
+                serde_json::from_slice(&bytes).map_err(|_| "invalid proactive claims")?;
+            if claims.version != 1 || claims != clean(host, &claims)? {
+                return Err("nonportable claims".into());
+            }
+            Some(claims)
+        } else {
+            None
+        };
+        let mut channels = channels::references(host, &bot.bot_id)?;
+        let mut ids = vec![bot.session_thread_id.clone()];
+        ids.extend(channels.keys().cloned());
+        ids.extend(bot.chat_tabs.iter().map(|t| t.thread_id.clone()));
+        ids.extend(
+            cards
+                .iter()
+                .filter(|c| {
+                    c.machine.is_none()
+                        && c.bot_id.as_ref() == Some(&bot.bot_id)
+                        && history::channel(&c.id)
+                        && !bot.owns_chat(&c.id)
+                })
+                .map(|c| c.id.clone()),
+        );
+        ids.sort();
+        let mut chats = Vec::new();
+        for thread in ids {
+            if !threads.insert(thread.clone()) || threads.len() > MAX_CHATS {
+                return Err("duplicate or excessive Hub chat".into());
+            }
+            if history::channel(&thread) && !bot.owns_chat(&thread) {
+                channels.insert(thread.clone(), channels::capture(host, &thread)?);
+            }
+            chats.push(history::capture(
+                host,
+                &thread,
+                &bot.bot_id,
+                &mut blobs,
+                &mut remaining,
+            )?);
+        }
+        let member = Member {
+            profile,
+            avatar,
+            notes,
+            revision,
+            claims,
+            channels,
+            chats,
+        };
+        remaining = remaining
+            .checked_sub(member.notes.as_ref().map_or(0, String::len))
+            .and_then(|n| n.checked_sub(canonical(&member.claims).ok()?.len()))
+            .and_then(|n| n.checked_sub(canonical(&member.channels).ok()?.len()))
+            .ok_or("Hub memory exceeds budget")?;
+        bots.insert(logical.clone(), member);
+    }
+    let archive = Manifest {
+        version: 1,
+        bots,
+        blobs,
+        ledger: ledger::capture(host, roster, &threads)?,
+        routines: routines::capture(host, &threads)?,
+    };
+    archive.mapping("validation")?;
+    let bytes = canonical(&archive)?;
+    if bytes.len() > MAX_BYTES {
+        return Err("Hub manifest exceeds budget".into());
+    }
+    Ok(bytes)
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Mapping {
+    roster: Roster,
+    bots: BTreeMap<BotId, BotId>,
+    threads: BTreeMap<ThreadId, ThreadId>,
+}
+
+fn local(prefix: &str, operation: &str, key: &str) -> String {
+    let digest = hash(format!("hub-v1/{prefix}/{operation}/{key}").as_bytes());
+    format!("{prefix}_{}", &digest[..32])
+}
+
+impl Manifest {
+    fn mapping(&self, op: &str) -> ResultOf<Mapping> {
+        if self.version != 1
+            || self.bots.len() > 256
+            || self
+                .bots
+                .values()
+                .filter(|b| b.profile.role == BotRole::Main)
+                .count()
+                != 1
+        {
+            return Err("invalid Hub inventory".into());
+        }
+        let mut map = Mapping {
+            roster: Roster::new(),
+            bots: BTreeMap::new(),
+            threads: BTreeMap::new(),
+        };
+        for (logical, member) in &self.bots {
+            let p = &member.profile;
+            if !logical
+                .split_once('/')
+                .is_some_and(|(a, b)| valid(a) && valid(b))
+                || !valid(p.bot_id.as_str())
+                || !p.approved_fallbacks.is_empty()
+                || p.chat_tabs.len() > goat2_contracts::BOT_CHAT_TABS_MAX
+                || member.notes.as_deref().map(notes::revision_of) != member.revision
+                || member.claims.as_ref().is_some_and(|c| c.version != 1)
+                || p.face.image_url.is_some() != member.avatar.is_some()
+                || !registry::instructions_fit(p.instructions.as_deref())
+            {
+                return Err("invalid Hub profile".into());
+            }
+            let id = local("bot", op, logical);
+            map.roster.insert(logical.clone(), id.clone());
+            if map.bots.insert(p.bot_id.clone(), BotId::new(id)).is_some() {
+                return Err("duplicate Hub bot".into());
+            }
+            let mut expected = BTreeSet::from([p.session_thread_id.clone()]);
+            for t in &p.chat_tabs {
+                if !expected.insert(t.thread_id.clone()) {
+                    return Err("duplicate Hub tab".into());
+                }
+            }
+            channels::validate(&member.channels)?;
+            for id in member.channels.keys() {
+                if !expected.insert(id.clone()) {
+                    return Err("duplicate channel binding".into());
+                }
+            }
+            for chat in &member.chats {
+                if !expected.remove(&chat.id)
+                    || !valid(chat.id.as_str())
+                    || map
+                        .threads
+                        .insert(
+                            chat.id.clone(),
+                            ThreadId::new(local("thr", op, chat.id.as_str())),
+                        )
+                        .is_some()
+                    || map.threads.len() > MAX_CHATS
+                {
+                    return Err("unscoped Hub conversation".into());
+                }
+            }
+            if !expected.is_empty() {
+                return Err("missing Hub conversation".into());
+            }
+        }
+        Ok(map)
+    }
+}
+
+fn operation_dir(host: &Host, op: &str, create: bool) -> ResultOf<PathBuf> {
+    if op.is_empty() || op.len() > 512 {
+        return Err("invalid operation".into());
+    }
+    let root = &host.options().data_dir;
+    directory(
+        root,
+        &root.join("hub-archives").join(hash(op.as_bytes())),
+        create,
+    )
+}
+
+fn decode(bytes: &[u8]) -> ResultOf<Manifest> {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return Err("invalid Hub manifest size".into());
+    }
+    let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| "malformed Hub manifest")?;
+    if canonical(&manifest)? != bytes {
+        return Err("noncanonical Hub manifest".into());
+    }
+    Ok(manifest)
+}
+
+fn install(host: &Host, op: &str, bytes: &[u8], activate: bool) -> ResultOf<Roster> {
+    let manifest = decode(bytes)?;
+    let key = hash(op.as_bytes());
+    let map = manifest.mapping(&key)?;
+    let dir = operation_dir(host, op, !activate)?;
+    let receipt = canonical(&(hash(bytes), &map))?;
+    let ready = read(&dir.join("ready"), MAX_BYTES)?;
+    if ready.as_ref().is_some_and(|r| r != &receipt) || (activate && ready.is_none()) {
+        return Err("missing or conflicting Hub receipt".into());
+    }
+    let root = &host.options().data_dir;
+    if let Some(done) = read(&dir.join("active"), MAX_BYTES)? {
+        if done != receipt
+            || ready.is_none()
+            || read(&dir.join("mapping"), MAX_BYTES)?.as_ref() != Some(&receipt)
+            || read(&dir.join("manifest"), MAX_BYTES)?.as_deref() != Some(bytes)
+            || map.bots.values().any(|id| host.bot(id).is_none())
+            || map
+                .threads
+                .values()
+                .any(|id| host.store().card(id).is_none())
+        {
+            return Err("invalid activation receipt".into());
+        }
+        return Ok(map.roster);
+    }
+    let (free, _) = goat2_fleet::probe::read_disk(root).ok_or("unknown Hub storage capacity")?;
+    if free
+        < bytes.len() as u64 * 4
+            + map.threads.len() as u64 * 65536
+            + MAX_BYTES as u64
+            + 16 * 1024 * 1024
+    {
+        return Err("insufficient Hub storage".into());
+    }
+    if !activate {
+        publish(&dir.join("manifest"), bytes)?;
+        publish(&dir.join("mapping"), &receipt)?;
+    } else if read(&dir.join("mapping"), MAX_BYTES)?.as_ref() != Some(&receipt) {
+        return Err("missing Hub mapping".into());
+    }
+    let mut profiles = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut avatars = BTreeMap::new();
+    for member in manifest.bots.values() {
+        let mut p = member.profile.clone();
+        p.bot_id = map.bots[&p.bot_id].clone();
+        p.session_thread_id = map.threads[&p.session_thread_id].clone();
+        for t in &mut p.chat_tabs {
+            t.thread_id = map.threads[&t.thread_id].clone();
+        }
+        if let Some(avatar) = &member.avatar {
+            let image = if used.insert(avatar.clone()) {
+                Some(blob(&manifest.blobs, avatar)?)
+            } else {
+                None
+            };
+            let ext = p
+                .face
+                .image_url
+                .as_deref()
+                .and_then(|s| s.rsplit_once('.'))
+                .ok_or("bad avatar")?
+                .1;
+            let name = format!("av_{}.{}", &avatar[..32], ext);
+            if avatars
+                .insert(avatar.clone(), name.clone())
+                .is_some_and(|n| n != name)
+            {
+                return Err("conflicting avatar format".into());
+            }
+            if activate && let Some(image) = image {
+                let folder = directory(root, &root.join("bots/avatars"), true)?;
+                publish(&folder.join(&name), &image)?;
+            }
+            p.face.image_url = Some(format!("/api/bots/avatars/{name}"));
+        }
+        profiles.push(p);
+    }
+    routines::validate(&manifest.routines, &map)?;
+    ledger::validate(&manifest.ledger, &map)?;
+    history::build(host, &manifest, &map, &mut used, activate, &receipt)?;
+    if used.len() != manifest.blobs.len() {
+        return Err("unreferenced archive blobs".into());
+    }
+    if activate {
+        let bots = directory(root, &root.join("bots"), true)?;
+        for (m, p) in manifest.bots.values().zip(&profiles) {
+            let id = p.bot_id.as_str();
+            channels::install(host, &p.bot_id, &m.channels, &map)?;
+            if let Some(text) = &m.notes {
+                let path = notes::canonical_notes_path(root, id);
+                directory(root, path.parent().ok_or("missing memory parent")?, true)?;
+                publish(&path, text.as_bytes())?;
+            }
+            if let Some(claims) = &m.claims {
+                let path = checkpoint::claim_file_path(root, id);
+                directory(root, path.parent().ok_or("missing claims parent")?, true)?;
+                publish(&path, &canonical(claims)?)?;
+            }
+            publish(&bots.join(format!("{id}.json")), &canonical(p)?)?;
+        }
+        ledger::install(host, &manifest.ledger, &map)?;
+        routines::install(host, &manifest.routines, &map, &key)?;
+        registry::register_hub_profiles(host, &profiles)?;
+        publish(&dir.join("active"), &receipt)?;
+    } else {
+        publish(&dir.join("ready"), &receipt)?;
+    }
+    Ok(map.roster)
+}
+
+pub async fn export(host: &Host, roster: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+    let (host, roster) = (host.clone(), roster.clone());
+    tokio::task::spawn_blocking(move || capture(&host, &roster))
+        .await
+        .map_err(|_| "Hub export interrupted")?
+}
+
+static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub async fn stage(
+    host: &Host,
+    operation: &str,
+    bytes: &[u8],
+) -> Result<BTreeMap<String, String>, String> {
+    if bytes.len() > MAX_BYTES {
+        return Err("Hub manifest exceeds budget".into());
+    }
+    let (host, op, bytes) = (host.clone(), operation.to_owned(), bytes.to_vec());
+    tokio::task::spawn_blocking(move || {
+        let _guard = INSTALL.lock().map_err(|_| "Hub install interrupted")?;
+        install(&host, &op, &bytes, false)
+    })
+    .await
+    .map_err(|_| "Hub staging interrupted")?
+}
+
+pub async fn activate(host: &Host, operation: &str) -> Result<(), String> {
+    let (host, op) = (host.clone(), operation.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let _guard = INSTALL.lock().map_err(|_| "Hub install interrupted")?;
+        let dir = operation_dir(&host, &op, false)?;
+        let bytes = read(&dir.join("manifest"), MAX_BYTES)?.ok_or("missing Hub manifest")?;
+        install(&host, &op, &bytes, true).map(drop)
+    })
+    .await
+    .map_err(|_| "Hub activation interrupted")?
+}

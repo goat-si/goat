@@ -114,3 +114,11 @@ describe("GOAT Bot outbox store (Part 7-02, H-36)", () => {
     expect(await store.load(environmentId)).toEqual([]);
   });
 });
+
+it("retains the exact elected owner and decimal counters over a restart", async () => {
+  const { api } = memoryFiles();
+  const expectedPoolOwner = { clusterId: "c", nodeId: "env-1", generation: "9007199254740993", rosterRevision: "2" };
+  const message = { ...record("fenced"), expectedPoolOwner };
+  await makeGoatBotOutboxStore(api).save(environmentId, [message]);
+  expect(await makeGoatBotOutboxStore(api).load(environmentId)).toEqual([message]);
+});

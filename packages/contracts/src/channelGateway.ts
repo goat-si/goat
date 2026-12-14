@@ -78,6 +78,13 @@ export const ChannelInboundMessage = Schema.Struct({
    * take it (unknown, archived) is refused with `not_found` and `deliverableProblem`, never sent to the current bot.
    */
   targetBotId: Schema.optional(BotId),
+  /** The committed Hub destination when this message entered the phone outbox. */
+  expectedPoolOwner: Schema.optional(Schema.Struct({
+    clusterId: TrimmedNonEmptyString,
+    nodeId: TrimmedNonEmptyString,
+    generation: Schema.String,
+    rosterRevision: Schema.String,
+  })),
 });
 export type ChannelInboundMessage = typeof ChannelInboundMessage.Type;
 

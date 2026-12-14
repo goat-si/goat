@@ -2,6 +2,35 @@
 
 use super::*;
 
+pub(super) fn hub_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    match u8::deserialize(d)? {
+        1 => Ok(1),
+        _ => Err(serde::de::Error::custom("unsupported Hub version")),
+    }
+}
+
+pub(super) fn hub_scope<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let scope = String::deserialize(d)?;
+    if scope.len() == 64
+        && scope
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(scope)
+    } else {
+        Err(serde::de::Error::custom("invalid Hub scope"))
+    }
+}
+
+pub(super) fn hub_request<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
+    let request = Value::deserialize(d)?;
+    if valid_hub_request(&request) {
+        Ok(request)
+    } else {
+        Err(serde::de::Error::custom("invalid Hub request"))
+    }
+}
+
 // The UI operation is closed independently of ClientFrame, whose other variants are not
 // authorized on the peer surface. The target is always local at the receiving host.
 pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
@@ -102,6 +131,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "workspaceStrategy",
             "contextRecords",
             "modelOverride",
+            "expectedPoolOwner",
         ],
         Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("merge_back") => &[

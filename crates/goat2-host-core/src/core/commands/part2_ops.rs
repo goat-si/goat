@@ -58,6 +58,7 @@ pub(super) async fn execute_create_side_chat(
                 format!("{client_request_id}:initial"),
                 None,
                 None,
+                None,
             )
             .await?;
             (sent.input_id, sent.run_id)

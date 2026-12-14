@@ -205,6 +205,7 @@ impl World {
                 attachments: None,
                 mode: InputMode::Followup,
                 workspace_strategy: None,
+                expected_pool_owner: None,
                 model_override: None,
             })
             .await
@@ -314,6 +315,7 @@ async fn unavailable_discovery_keeps_host_skill_and_ordinary_bot_message() {
             attachments: None,
             mode: InputMode::Followup,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

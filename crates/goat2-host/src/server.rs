@@ -595,29 +595,21 @@ async fn start_inner(
     let overflow = mesh_test.then(|| host.overflow_trigger_or_init());
     // This machine's paired phones (R-D phones slice 3b), sent to the node on every registration.
     let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
-    // This host's embedded Raft control plane (`goat2-control`): opt-in / resume-if-present so
-    // standalone local hosts start with zero overhead, fail closed if superseded, and degrade to
-    // `Failed` on startup error without blocking local host startup (review P2-2).
+    // Fresh real hosts form an automatic solo. A failed identity lookup must never
+    // make the display fallback "local" a voter.
     let control_machine_id =
         goat2_fleet::identity::device_id(&data_dir, || uuid::Uuid::new_v4().to_string())
             .unwrap_or_else(|_| "local".to_owned());
-    let control_plane = match Box::pin(crate::control_plane::ControlPlaneHandle::start(
-        crate::control_plane::ControlPlaneConfig::from_env(
+    let control_plane = crate::control_plane::ControlPlaneHandle::start_for_host(
+        crate::control_plane::ControlPlaneConfig::for_host(
             data_dir.clone(),
             control_machine_id.clone(),
+            real_engine,
         ),
-    ))
-    .await
-    {
-        Ok(cp) => cp,
-        Err(err) => {
-            tracing::error!(
-                %err,
-                "control plane failed to start; continuing host with fail-closed control-plane state"
-            );
-            crate::control_plane::ControlPlaneHandle::failed(err.to_string())
-        }
-    };
+        host.pen_links_slot(),
+        host.memory(),
+    )
+    .await;
     let _ = host.set_control_plane(control_plane.clone());
     // Hook authoritative drain-state registry into both live fleet wakeups and Pen PeerAccess.
     let drain_registry = crate::control::machine::drain_registry_for_host(&host);

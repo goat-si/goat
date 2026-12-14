@@ -453,17 +453,24 @@ pub fn fleet_control_router(
                     Ok(snap) => snap,
                     Err(err) => return *err,
                 };
-                let res = host
-                    .control_plane()
-                    .set_hub_home(
-                        &snapshot,
-                        crate::control_plane::SetHubRequest {
-                            node_id: p.node_id,
-                            confirm_switch: p.confirm_switch,
-                            confirm_takeover: p.confirm_takeover,
-                        },
-                    )
-                    .await;
+                let request = crate::control_plane::SetHubRequest {
+                    node_id: p.node_id,
+                    confirm_switch: p.confirm_switch,
+                    confirm_takeover: p.confirm_takeover,
+                };
+                let cp = host.control_plane();
+                let res = if cp.is_auto() {
+                    host.bot_runtime()
+                        .switch_hub(&host, request)
+                        .await
+                        .map_err(|message| crate::control_plane::HubOpError {
+                            kind: crate::control_plane::HubOpErrorKind::FailedPrecondition,
+                            reason: "hub_migration_blocked",
+                            message,
+                        })
+                } else {
+                    cp.set_hub_home(&snapshot, request).await
+                };
                 hub_result_to_surface(&host, res)
             },
         )
@@ -485,6 +492,18 @@ pub fn fleet_control_router(
                     Ok(snap) => snap,
                     Err(err) => return *err,
                 };
+                if host.control_plane().is_auto() {
+                    return hub_result_to_surface(
+                        &host,
+                        Err(crate::control_plane::HubOpError {
+                            kind: crate::control_plane::HubOpErrorKind::FailedPrecondition,
+                            reason: "hub_migration_required",
+                            message:
+                                "Select a ready computer to move the Hub and its conversations."
+                                    .into(),
+                        }),
+                    );
+                }
                 let res = host
                     .control_plane()
                     .step_down_hub_home(

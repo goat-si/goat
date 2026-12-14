@@ -957,6 +957,12 @@ pub async fn handle_peer_rpc_body(
             .await
         }
         PeerRpcBody::RemoteApp { .. } => goat2_host_peer::rpc::remote_app_off_socket(),
+        PeerRpcBody::FleetHub { v, scope, request } => {
+            return Box::pin(fleet_hub::receive(
+                host, peer, access, req_id, v, scope, request,
+            ))
+            .await;
+        }
         PeerRpcBody::PoolReplicaPush { replica } => {
             // Another desktop of the Pool replaces this machine's replica of the main bot: full
             // peers only (checked again here for callers without the stream gate); the Pool fence

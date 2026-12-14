@@ -17,7 +17,7 @@ pub(super) fn handle_bot_list(host: &Host, args: Value) -> SurfaceResult {
     };
 
     let bots: Vec<_> = host
-        .bots_snapshot()
+        .roster_bots()
         .into_iter()
         .filter(|bot| role_filter.is_none_or(|role| bot.role == role))
         .collect();
@@ -39,7 +39,7 @@ pub(super) fn handle_bot_read(host: &Host, args: Value) -> SurfaceResult {
         return invalid_params("botId must be a non-empty string");
     }
     let bot_id = BotId::new(args.bot_id.trim());
-    let Some(bot) = host.bot(&bot_id) else {
+    let Some(bot) = host.roster_bot(&bot_id) else {
         return SurfaceResult::err(
             ErrorCode::NotFound,
             "bot_not_found",
@@ -210,9 +210,33 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
     let profile = if let Some(instructions) = args.instructions
         && !instructions.trim().is_empty()
     {
-        match crate::bot::registry::update_bot(host, &bot_id, |b| {
-            b.instructions = Some(instructions);
-        }) {
+        // Creation and the optional instruction patch have independent receipts.
+        // The latter must recheck membership and protect its own durable revision.
+        let patch = ClientFrame::UpdateBot {
+            machine: None,
+            req_id: "mcp".to_owned(),
+            client_request_id: crate::control::command_key(
+                caller,
+                "bot.create.instructions",
+                &args.client_request_id,
+            ),
+            bot_id: bot_id.clone(),
+            instructions: Some(instructions),
+            name: None,
+            purpose: None,
+            face: None,
+            tools: None,
+            default_model_selection: None,
+            exclude_shared_memory: None,
+            capabilities: None,
+            approved_fallbacks: None,
+            runtime_mode: None,
+            final_confirm: None,
+        };
+        match WsHost::command(host, patch)
+            .await
+            .map(|_| host.roster_bot(&bot_id))
+        {
             Ok(Some(updated)) => updated,
             Ok(None) => {
                 return SurfaceError::new(
@@ -236,7 +260,7 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
                     "bot_update_failed",
                     format!(
                         "Created bot '{bot_id}', but persisting instructions failed: {}. Use bot.update with this botId instead of retrying bot.create.",
-                        crate::control::redact_host_text(host, &err.to_string())
+                        crate::control::redact_host_text(host, &err.message)
                     ),
                     false,
                 )
@@ -249,7 +273,7 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
             }
         }
     } else {
-        match host.bot(&bot_id) {
+        match host.roster_bot(&bot_id) {
             Some(bot) => bot,
             None => {
                 return SurfaceError::new(
@@ -356,7 +380,7 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
     }
 
     let bot_id = BotId::new(args.bot_id.trim());
-    let Some(target) = host.bot(&bot_id) else {
+    let Some(target) = host.roster_bot(&bot_id) else {
         return SurfaceResult::err(
             ErrorCode::NotFound,
             "bot_not_found",
@@ -432,7 +456,7 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
         Err(error) => return crate::control::command_error_to_surface(host, error),
     };
 
-    let Some(profile) = updated.bot.map(|b| *b).or_else(|| host.bot(&bot_id)) else {
+    let Some(profile) = updated.bot.map(|b| *b).or_else(|| host.roster_bot(&bot_id)) else {
         return SurfaceResult::err(
             ErrorCode::NotFound,
             "bot_not_found",

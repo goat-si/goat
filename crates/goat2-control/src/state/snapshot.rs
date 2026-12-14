@@ -71,7 +71,9 @@ pub fn decode_snapshot(bytes: &[u8]) -> std::io::Result<ControlState> {
                 doc.v
             )));
         }
-        return serde_json::from_value(doc.state).map_err(|e| bad(e.to_string()));
+        return serde_json::from_value::<ControlState>(doc.state)
+            .map_err(|e| bad(e.to_string()))?
+            .validate_hub_snapshot();
     }
 
     if bytes.len() > MAX_SNAPSHOT_COMPRESSED_BYTES {
@@ -105,5 +107,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> std::io::Result<ControlState> {
             "snapshot decompressed payload exceeds limit ({MAX_SNAPSHOT_UNCOMPRESSED_BYTES} bytes)"
         )));
     }
-    serde_json::from_slice(&json).map_err(|e| bad(e.to_string()))
+    serde_json::from_slice::<ControlState>(&json)
+        .map_err(|e| bad(e.to_string()))?
+        .validate_hub_snapshot()
 }

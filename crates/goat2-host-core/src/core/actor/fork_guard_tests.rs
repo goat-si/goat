@@ -401,6 +401,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     };
     let refusal = host
@@ -772,6 +773,7 @@ async fn fork_head_failed_reply_releases_real_actor_hold() {
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

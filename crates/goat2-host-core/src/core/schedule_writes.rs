@@ -15,6 +15,73 @@ pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_upda
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 impl Host {
+    fn bot_binding(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| self.is_bot_conversation(&ThreadId::new(id.trim())))
+    }
+
+    // Synchronous schedule effects from MCP hold the calling run's fence. A
+    // bot's own run already holds the transfer guard. A peer owns an outer
+    // write for the same operation before calling into the synchronous path.
+    fn schedule_ticket(
+        &self,
+        protected: bool,
+        caller: Option<&ThreadId>,
+    ) -> Result<Option<crate::bot::runtime::BotWrite>, crate::scheduled_tasks::ScheduleError> {
+        use crate::bot::runtime::BotWrite;
+        use crate::scheduled_tasks::ScheduleError;
+        if !protected {
+            return Ok(None);
+        }
+        if let Some(write) = BotWrite::current(self) {
+            return Ok(Some(write));
+        }
+        let ticket = BotWrite::admit(self).map_err(ScheduleError::PermissionDenied)?;
+        if self
+            .control_plane_slot()
+            .get()
+            .is_some_and(|cp| cp.is_auto())
+        {
+            let thread = caller
+                .filter(|thread| {
+                    self.is_bot_conversation(thread)
+                        && self
+                            .runtime_of(thread)
+                            .is_some_and(|rt| rt.active_run.is_some())
+                })
+                .ok_or_else(|| {
+                    ScheduleError::PermissionDenied(
+                        "Bot schedules require an admitted Hub write".into(),
+                    )
+                })?;
+            crate::bot::output_still_valid(self, thread)
+                .map_err(ScheduleError::PermissionDenied)?;
+        }
+        Ok(Some(ticket))
+    }
+
+    async fn peer_schedule_effect(
+        &self,
+        id: &str,
+        effect: impl std::future::Future<Output = SurfaceResult>,
+    ) -> SurfaceResult {
+        let task = match self.scheduled_tasks().get_task(id) {
+            Ok(task) => task,
+            Err(error) => return schedule_error_to_surface(error),
+        };
+        if !self.bot_binding(task.as_ref().and_then(|t| t.bound_thread_id.as_deref())) {
+            return effect.await;
+        }
+        let write = match self.bot_runtime().begin_bot_write(self).await {
+            Ok(write) => write,
+            Err(why) => return err(ErrorCode::FailedPrecondition, "brain_fenced", why),
+        };
+        let outcome = write.scope(self, effect).await;
+        match write.finish(self).await {
+            Ok(()) => outcome,
+            Err(why) => err(ErrorCode::Unavailable, "unknown_outcome", why),
+        }
+    }
+
     /// A full peer's schedule read here (remote host MCP parity Slice 2): `schedule.list` of
     /// `projectId` or of every project, `schedule.delivery_list` of any task, `scheduler.status`.
     pub async fn peer_schedule_read(&self, path: &str, args: serde_json::Value) -> SurfaceResult {
@@ -118,16 +185,24 @@ impl Host {
             "schedule.update" => match serde_json::from_value::<s::ScheduleUpdateArgs>(args) {
                 Ok(a) => match schedule_update_refusal(&a) {
                     Some(refused) => refused,
-                    None => self.schedule_update_as(a, None, ceiling, None),
+                    None => {
+                        self.peer_schedule_effect(&a.scheduled_task_id.clone(), async {
+                            self.schedule_update_as(a, None, ceiling, None)
+                        })
+                        .await
+                    }
                 },
                 Err(e) => invalid(e),
             },
             "schedule.delete" => match serde_json::from_value::<s::ScheduleDeleteArgs>(args) {
                 Ok(a) => match s::validate_delete(&a) {
                     Ok(()) => {
-                        let deleted = (self.inner.bot.scheduled_tasks())
-                            .delete_task_with_wakes(&a.scheduled_task_id, None);
-                        self.schedule_deleted(&a.scheduled_task_id, deleted).await
+                        self.peer_schedule_effect(&a.scheduled_task_id, async {
+                            let deleted = (self.inner.bot.scheduled_tasks())
+                                .delete_task_with_wakes(&a.scheduled_task_id, None);
+                            self.schedule_deleted(&a.scheduled_task_id, deleted).await
+                        })
+                        .await
                     }
                     Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
                 },
@@ -184,6 +259,11 @@ impl Host {
             gate_timeout_ms: args.gate_timeout_ms,
             ..Default::default()
         };
+        let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
+        let _ticket = self.schedule_ticket(
+            self.bot_binding(req.bound_thread_id.as_deref()),
+            thread.as_ref(),
+        )?;
         self.inner.bot.scheduled_tasks().create_task(req)
     }
 
@@ -346,6 +426,12 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             ..Default::default()
+        };
+        let protected = self.bot_binding(existing.bound_thread_id.as_deref())
+            || self.bot_binding(req.bound_thread_id.as_ref().and_then(|id| id.as_deref()));
+        let _ticket = match self.schedule_ticket(protected, bind_to) {
+            Ok(ticket) => ticket,
+            Err(error) => return schedule_error_to_surface(error),
         };
         match self.inner.bot.scheduled_tasks().update_task(req) {
             Ok(view) => SurfaceResult::ok(view),

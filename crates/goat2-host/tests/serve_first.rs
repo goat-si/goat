@@ -164,6 +164,7 @@ async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes(
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

@@ -264,3 +264,281 @@ async fn a_new_leader_sees_the_pool_entry_of_the_last_one_before_it_changes_vote
         n.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn auto_record_never_superseded_by_request_or_reply() {
+    let cluster = Arc::new(InMemCluster::default());
+    let auto = LineageId {
+        n: 1,
+        id: "00367b68-60ef-4499-831b-c9af71b92617".into(),
+    };
+    let higher = auto.next("other");
+    let mut nodes = vec![];
+    for (id, lineage) in [(1, auto.clone()), (2, higher.clone())] {
+        let node = Arc::new(
+            ControlNode::start(
+                NodeConfig::voter(id, lineage, ControlTimings::direct()),
+                cluster.clone(),
+                MemLogStore::default(),
+                StateMachineStore::default(),
+                crate::node::system_clock(),
+            )
+            .await
+            .unwrap(),
+        );
+        cluster.nodes.lock().unwrap().insert(id, node.clone());
+        nodes.push(node);
+    }
+    let node = &nodes[0];
+    let response = node
+        .handle(RaftRequest {
+            lineage: higher,
+            rpc: crate::RaftRpc::ControlWatch {
+                from: 2,
+                since_index: 0,
+            },
+        })
+        .await;
+    assert!(matches!(response, RaftResponse::OtherLineage { .. }));
+    assert!(node.superseded().borrow().is_none());
+    assert!(matches!(
+        node.watch_from_peer(2, "B", 0).await,
+        Err(crate::WatchError::Transport(_))
+    ));
+    assert!(matches!(
+        node.propose_via_peer(2, "B", claim()).await,
+        Err(crate::ForwardError::Transport(_))
+    ));
+    assert!(node.superseded().borrow().is_none());
+    cluster.nodes.lock().unwrap().clear();
+    for n in nodes {
+        n.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_record_refuses_unsolicited_learner_election() {
+    let cluster = Arc::new(InMemCluster::default());
+    let lineage = LineageId {
+        n: 1,
+        id: "00367b68-60ef-4499-831b-c9af71b92617".into(),
+    };
+    let node = ControlNode::start(
+        NodeConfig::voter(1, lineage.clone(), ControlTimings::direct()),
+        cluster,
+        MemLogStore::default(),
+        StateMachineStore::default(),
+        crate::node::system_clock(),
+    )
+    .await
+    .unwrap();
+    let request = RaftRequest {
+        lineage,
+        rpc: crate::RaftRpc::Vote(openraft::raft::VoteRequest::new(
+            openraft::Vote::new(99, 2),
+            None,
+        )),
+    };
+    let reply = node.handle(request).await;
+    assert!(!matches!(
+        reply,
+        RaftResponse::Reply(crate::RaftReply::Vote(Ok(_)))
+    ));
+    assert_ne!(node.raft().metrics().borrow_watched().current_term, 99);
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_record_committed_learner_only_forwards_own_claims() {
+    use crate::state::{HubCommand, entry_format_key};
+    use crate::{ControlAccess, ControlProposeReply, RaftReply, RaftRpc};
+    let cluster = Arc::new(InMemCluster::default());
+    let lineage = LineageId {
+        n: 1,
+        id: "00367b68-60ef-4499-831b-c9af71b92617".into(),
+    };
+    let mut nodes = vec![];
+    for id in [1, 2] {
+        let mut cfg = NodeConfig::voter(id, lineage.clone(), ControlTimings::direct());
+        cfg.authorizer = Some(Arc::new(|from, access| {
+            from == 1 && access == ControlAccess::BootstrapReplication
+        }));
+        let node = Arc::new(
+            ControlNode::start(
+                cfg,
+                cluster.clone(),
+                MemLogStore::default(),
+                StateMachineStore::default(),
+                crate::node::system_clock(),
+            )
+            .await
+            .unwrap(),
+        );
+        cluster.nodes.lock().unwrap().insert(id, node.clone());
+        nodes.push(node);
+    }
+    let leader = &nodes[0];
+    let learner = &nodes[1];
+    leader
+        .initialize([(1, BasicNode::new("A"))].into())
+        .await
+        .unwrap();
+    retry(async || leader.record_entry_format().await).await;
+    retry(async || leader.add_learner(2, "B").await).await;
+    retry(async || learner.record_entry_format().await).await;
+    assert_eq!(leader.read(|s| s.entry_format_of(2)).await, 4);
+    assert!(
+        learner
+            .watch_from_peer(1, "A", 0)
+            .await
+            .unwrap()
+            .state
+            .is_some()
+    );
+    let before = leader.read(Clone::clone).await;
+    for cmd in [
+        Command::SetHome {
+            machine: "B".into(),
+        },
+        Command::DesiredSet {
+            key: entry_format_key(1),
+            spec_json: "4".into(),
+            expected: None,
+        },
+        Command::DesiredSet {
+            key: "control/auto-membership".into(),
+            spec_json: "{}".into(),
+            expected: None,
+        },
+        Command::PoolMainClaim {
+            machine: "A".into(),
+            node: 2,
+            bot_id: "goat".into(),
+        },
+        Command::PoolBrainAcquire {
+            machine: "A".into(),
+            node: 1,
+            ttl_ms: 1000,
+            wall_ms: leader.now_ms(),
+            waited_ms: 0,
+        },
+        Command::LeaseAcquire {
+            key: "bot".into(),
+            holder: "A".into(),
+            ttl_ms: 1000,
+        },
+        HubCommand::Reserve {
+            generation: 1,
+            machine: "X".into(),
+            candidate: 3,
+        }
+        .into(),
+    ] {
+        let response = leader
+            .handle(RaftRequest {
+                lineage: lineage.clone(),
+                rpc: RaftRpc::ControlPropose {
+                    from: 2,
+                    origin: lineage.clone(),
+                    cmd,
+                },
+            })
+            .await;
+        assert!(matches!(
+            response,
+            RaftResponse::Reply(RaftReply::ControlPropose(
+                ControlProposeReply::Rejected { .. }
+            ))
+        ));
+    }
+    let vote = openraft::Vote::new(999, 2);
+    let request = openraft::raft::VoteRequest::new(vote, None);
+    for rpc in [
+        RaftRpc::Vote(request.clone()),
+        RaftRpc::PreVote(request),
+        RaftRpc::TransferLeader(openraft::raft::TransferLeaderRequest::new(vote, 1, None)),
+        RaftRpc::Snapshot {
+            vote,
+            meta: Default::default(),
+            data: vec![],
+        },
+        RaftRpc::SnapshotChunk {
+            vote,
+            meta: Default::default(),
+            transfer_id: 1,
+            chunk_index: 0,
+            total_chunks: 1,
+            total_bytes: 1,
+            data: vec![0],
+        },
+        RaftRpc::Append(openraft::raft::AppendEntriesRequest {
+            vote,
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit: None,
+        }),
+    ] {
+        assert!(matches!(
+            leader
+                .handle(RaftRequest {
+                    lineage: lineage.clone(),
+                    rpc
+                })
+                .await,
+            RaftResponse::Unauthorized
+        ));
+    }
+    assert_eq!(leader.read(Clone::clone).await, before);
+    assert_ne!(leader.raft().metrics().borrow_watched().current_term, 999);
+    cluster.nodes.lock().unwrap().clear();
+    for n in nodes {
+        n.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_record_prevalidates_snapshot_lineage_before_raft() {
+    use crate::{ControlAccess, RaftReply, RaftRpc, SnapshotChunkReply};
+    let lineage = LineageId {
+        n: 1,
+        id: "00367b68-60ef-4499-831b-c9af71b92617".into(),
+    };
+    let mut cfg = NodeConfig::voter(2, lineage.clone(), ControlTimings::direct());
+    cfg.authorizer = Some(Arc::new(|from, access| {
+        from == 1 && access == ControlAccess::BootstrapReplication
+    }));
+    let node = ControlNode::start(
+        cfg,
+        Arc::new(InMemCluster::default()),
+        MemLogStore::default(),
+        StateMachineStore::default(),
+        crate::node::system_clock(),
+    )
+    .await
+    .unwrap();
+    let vote = openraft::Vote::new_committed(999, 1);
+    let data = crate::state::encode_snapshot(&crate::ControlState::default());
+    let reply = node
+        .handle(RaftRequest {
+            lineage: lineage.clone(),
+            rpc: RaftRpc::SnapshotChunk {
+                vote,
+                meta: Default::default(),
+                transfer_id: 1,
+                chunk_index: 0,
+                total_chunks: 1,
+                total_bytes: data.len() as u64,
+                data,
+            },
+        })
+        .await;
+    assert!(matches!(
+        reply,
+        RaftResponse::Reply(RaftReply::SnapshotChunk(Ok(
+            SnapshotChunkReply::Rejected { .. }
+        )))
+    ));
+    assert_eq!(node.read(|s| s.lineage.clone()).await, lineage);
+    assert_ne!(node.raft().metrics().borrow_watched().current_term, 999);
+    node.shutdown().await;
+}

@@ -1464,6 +1464,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -1517,6 +1518,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -2331,6 +2333,7 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     };
     peer_b
@@ -5089,6 +5092,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -5172,6 +5176,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -7178,6 +7183,7 @@ async fn narrowing_cancels_a_remote_thread_and_holds_its_queue() {
             context_records: None,
             req_id: "r-q".into(),
             client_request_id: "queued-after".into(),
+            expected_pool_owner: None,
             model_override: None,
             thread_id: tid.clone(),
             text: "and then this".into(),
@@ -7390,6 +7396,7 @@ async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
             context_records: None,
             req_id: "r-o".into(),
             client_request_id: "queued-old".into(),
+            expected_pool_owner: None,
             model_override: None,
             thread_id: tid.clone(),
             text: "and then this".into(),

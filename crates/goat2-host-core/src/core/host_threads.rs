@@ -208,8 +208,40 @@ impl Host {
     }
 
     pub fn send(&self, id: &ThreadId, msg: Msg) -> bool {
+        // The scheduler and internal wake producers supply their own oneshot
+        // instead of calling ask. Relay only after the same durable receipt.
+        if matches!(msg, Msg::Input(..) | Msg::Wake(..))
+            && self
+                .control_plane_slot()
+                .get()
+                .is_some_and(|cp| cp.is_auto())
+            && self.is_bot_conversation(id)
+        {
+            let (input, reply, wake) = match msg {
+                Msg::Input(input, reply) => (input, reply, false),
+                Msg::Wake(input, reply) => (input, reply, true),
+                _ => unreachable!("checked input or wake"),
+            };
+            let Ok(answer) = commands::ask_send(self, id, move |tx| {
+                if wake {
+                    Msg::Wake(input, tx)
+                } else {
+                    Msg::Input(input, tx)
+                }
+            }) else {
+                return false;
+            };
+            self.track(&tokio::spawn(async move {
+                let _ = reply.send(answer.await);
+            }));
+            return true;
+        }
+        self.enqueue_actor(id, msg)
+    }
+
+    pub(super) fn enqueue_actor(&self, id: &ThreadId, msg: Msg) -> bool {
         self.actor(id).is_some_and(|tx| {
-            if let Msg::TracedInput(_, _, trace) = &msg {
+            if let Msg::TracedInput(_, _, trace) | Msg::UiInput(_, _, _, Some(trace)) = &msg {
                 trace.mark("mailbox_enqueue_attempt");
             }
             tx.send(msg).is_ok()

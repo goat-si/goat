@@ -1,9 +1,5 @@
 //! Host-bound bot attention events (pure log/queue/paging logic lives in `goat2_host_ports::bot::alerts`).
 
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 #[cfg(test)]
 use goat2_contracts::ChannelAttentionKind;
 use goat2_contracts::{BotProfile, ChannelAttentionEvent, GoatBotAlerts, LogLine, ThreadId};
@@ -79,7 +75,7 @@ pub fn settle(host: &Host) {
         return;
     }
     let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
-    let writer = writer_of(host, &mut a);
+    let writer = writer_of(&host.options().data_dir, &mut a);
     let written = drain(&mut a, writer.as_ref());
     commit(host, a, writer, written);
 }
@@ -98,127 +94,9 @@ pub fn settle_for_shutdown(host: &Host) {
     tracing::warn!(count = a.queue.len(), "attention events lost at shutdown");
 }
 
-fn file(host: &Host) -> PathBuf {
-    host.options().data_dir.join(FILE)
-}
-
-fn seq_file(host: &Host) -> PathBuf {
-    host.options().data_dir.join(SEQ_FILE)
-}
-
 fn ensure_loaded(host: &Host) -> Result<(), AlertsError> {
-    if host.inner.bot.state().alerts.lock().expect("alerts").loaded {
-        return Ok(());
-    }
-    let loaded = read_loaded(host)?;
-    let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
-    if !a.loaded {
-        a.ids = loaded.events.iter().map(|e| e.event_id.clone()).collect();
-        a.events = loaded.events;
-        a.next = loaded.next;
-        a.newest = loaded.newest;
-        a.reserved = Arc::new(AtomicU64::new(loaded.reserved));
-        a.requested = loaded.reserved;
-        a.lost_through = loaded.lost_through;
-        a.lost_ranges = loaded.lost_ranges;
-        a.loaded = true;
-    }
-    // A store loaded after a failed preload: the watch moves to its newest now, not at the next
-    // event (a feed waiting for an all-aged-out gap reads it from here).
-    let newest = a.newest;
-    drop(a);
-    host.inner.bot.state().alerts_seq.send_if_modified(|seq| {
-        if newest > *seq {
-            *seq = newest;
-            true
-        } else {
-            false
-        }
-    });
-    Ok(())
-}
-
-/// Read both files and reserve the first block before any sequence is handed out. Two reads at
-/// once are safe: the one installed first wins and the other is discarded. If the discarded one
-/// read after the winner's reservation it wrote a higher one, which the winner's writer may
-/// later lower; nothing at or above the winner's confirmed reservation was handed out, so no
-/// sequence can repeat. Temp file names are unique, so the writes never tear each other.
-fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
-    let (mut events, seq, torn) = read_store(&file(host), &seq_file(host))?;
-    let newest = events
-        .iter()
-        .map(|e| e.sequence)
-        .max()
-        .unwrap_or(0)
-        .max(seq.newest);
-    let next = (newest + 1).max(seq.reserved).max(1);
-    let reserved = next + SEQ_BLOCK;
-    // Retention at load counts as lost (a skipped reservation block does not).
-    let pruned = prune_events(&mut events);
-    let mut lost_ranges = seq.lost.clone();
-    if lost_ranges.is_empty() && seq.lost_through > 0 {
-        // Written by a build before lost ranges: its summary is the prefix.
-        lost_ranges.push((1, seq.lost_through));
-    }
-    if let Some(removed) = pruned.filter(|r| *r > 0) {
-        add_range(&mut lost_ranges, (1, removed));
-    }
-    // Events inside a lost range (retired by a fold before a restart, still in the file) are
-    // not loaded, so every read agrees with page_after.
-    let before = events.len();
-    events.retain(|e| {
-        !lost_ranges
-            .iter()
-            .any(|&(s, end)| e.sequence >= s && e.sequence <= end)
-    });
-    let retired = events.len() != before;
-    let lost_through = lost_ranges.last().map_or(0, |r| r.1);
-    let record = SeqFile {
-        reserved,
-        newest,
-        lost_through,
-        lost: lost_ranges.clone(),
-    };
-    write_seq(&seq_file(host), &record).map_err(|err| {
-        tracing::warn!(%err, "attention.seq not written");
-        AlertsError::Reserve
-    })?;
-    // A torn line or events past retention leave the file: append never lands after a torn line.
-    if (pruned.is_some() || torn || retired)
-        && let Err(err) = rewrite_events(&file(host), &events)
-    {
-        tracing::warn!(%err, "attention.jsonl not rewritten");
-        return Err(AlertsError::Read);
-    }
-    Ok(Loaded {
-        events,
-        next,
-        newest,
-        reserved,
-        lost_through,
-        lost_ranges,
-    })
-}
-
-fn writer_of(host: &Host, a: &mut Alerts) -> Option<std::sync::mpsc::Sender<FileWrite>> {
-    if !a.loaded {
-        return None;
-    }
-    if a.writer.is_none() {
-        let seq = SeqFile {
-            reserved: a.reserved.load(Ordering::SeqCst),
-            newest: a.newest,
-            lost_through: a.lost_through,
-            lost: a.lost_ranges.clone(),
-        };
-        a.writer = Some(start_writer(
-            file(host),
-            seq_file(host),
-            a.reserved.clone(),
-            seq,
-        ));
-    }
-    a.writer.clone()
+    let state = host.inner.bot.state();
+    load_store(&host.options().data_dir, &state.alerts, &state.alerts_seq)
 }
 
 fn bot_for(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
@@ -260,7 +138,7 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     // Memory only: events that cannot be numbered yet (store not loaded, reservation used up)
     // wait in the queue for [settle]; nothing here reads the disk or waits.
     let mut a = host.inner.bot.state().alerts.lock().expect("alerts");
-    let writer = writer_of(host, &mut a);
+    let writer = writer_of(&host.options().data_dir, &mut a);
     let written = admit(&mut a, writer.as_ref(), incoming);
     commit(host, a, writer, written);
     if waiting(host) {
@@ -335,6 +213,8 @@ pub fn set_alerts_mode(host: &Host, mode: GoatBotAlerts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn ev(id: &str) -> ChannelAttentionEvent {
         let mut e: ChannelAttentionEvent = serde_json::from_str(&line(0)).unwrap();

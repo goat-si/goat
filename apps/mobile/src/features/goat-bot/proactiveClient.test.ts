@@ -237,3 +237,76 @@ describe("mobile proactiveClient", () => {
     });
   });
 });
+
+it("a secondary resolves only a live paired owner with the same applied roster", async () => {
+  const { pickMobileGoatBotHomeEnvironment } = await import("./goatBotHomeMode");
+  const secondary = new FakeSocket();
+  const hub = new FakeSocket();
+  const id = "paired-hub" as EnvironmentId;
+  const entries = [ENV_ID, id].map((environmentId) => ({
+    environmentId, connected: true, supportsChannelLedger: true, primary: false,
+  }));
+  const pick = () => pickMobileGoatBotHomeEnvironment(entries, null, ENV_ID)?.environmentId;
+  const owner = { v: 1, phase: "ready", clusterId: "cluster", nodeId: "paired-hub",
+    generation: "9007199254740993", rosterRevision: "2", roster: { "a/goat": "goat-b" } };
+  const remote = { type: "host_status", poolOwner: owner, poolMain: { nodeId: "paired-hub", botId: "goat-b" } };
+  attachMobileProactiveSocket(secondary, ENV_ID);
+  attachMobileProactiveSocket(hub, id);
+  try {
+    secondary.emitMessage({ type: "phone_hello", environmentId: ENV_ID });
+    hub.emitMessage({ type: "phone_hello", environmentId: id });
+    secondary.emitMessage(remote);
+    expect(pick()).toBeUndefined();
+    hub.emitMessage({ type: "host_status", poolOwner: { ...owner, rosterRevision: "1" } });
+    expect(pick()).toBeUndefined();
+    hub.emitMessage({ type: "host_status", poolOwner: owner });
+    expect(pick()).toBe(id);
+    entries[1]!.connected = false;
+    expect(pick()).toBeUndefined();
+    entries[1]!.connected = true;
+    for (const change of [{ phase: "preparing" }, { phase: "unavailable" }, { v: 2 }, { phase: "future" }]) {
+      secondary.emitMessage({ ...remote, poolOwner: { ...owner, ...change } });
+      expect(pick()).toBeUndefined();
+    }
+    secondary.emitMessage(remote);
+    hub.close();
+    expect(pick()).toBeUndefined();
+  } finally {
+    secondary.close();
+    hub.close();
+  }
+});
+
+it("ignores superseded socket frames and refuses an unpaired, denied or conflicting owner", async () => {
+  const { pickMobileGoatBotHomeEnvironment } = await import("./goatBotHomeMode");
+  const id = "live-hub" as EnvironmentId;
+  const paired = { environmentId: id, connected: true, supportsChannelLedger: true, primary: false };
+  const older = new FakeSocket();
+  const active = new FakeSocket();
+  const owner = {
+    v: 1, phase: "ready", clusterId: "cluster", nodeId: id,
+    generation: "3", rosterRevision: "1", roster: { "a/goat": "mapped" },
+  };
+  const ready = { type: "host_status", poolOwner: owner };
+  const pick = () => pickMobileGoatBotHomeEnvironment([paired], null, id);
+  for (const socket of [older, active]) {
+    attachMobileProactiveSocket(socket, id);
+    socket.emitMessage({ type: "phone_hello", environmentId: id });
+  }
+  try {
+    active.emitMessage(ready);
+    expect(pick()).toBe(paired);
+    expect(pickMobileGoatBotHomeEnvironment([{ ...paired, refused: true }], null, id)).toBeNull();
+    active.emitMessage({ ...ready, poolOwner: { ...owner, generation: "0" } });
+    older.emitMessage(ready);
+    expect(pick()).toBeNull();
+    active.emitMessage({ ...ready, poolMain: { nodeId: "third", botId: "mapped" } });
+    expect(pick()).toBeNull();
+    active.emitMessage(ready);
+    older.close();
+    expect(pick()).toBe(paired);
+  } finally {
+    active.close();
+    older.close();
+  }
+});

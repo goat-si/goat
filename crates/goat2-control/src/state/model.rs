@@ -59,6 +59,9 @@ impl fmt::Display for ControlEntry {
     rename_all_fields = "camelCase"
 )]
 pub enum Command {
+    Hub {
+        command: Box<HubCommand>,
+    },
     /// Written by a new leader as soon as it leads: lease grace counts from here (PRD home.md
     /// "임대 유예는 새 리더의 첫 커밋부터 센다"; the blank entry before it carries no time).
     /// `leaderless_ms` is the longest the record can have been without a leader before this
@@ -209,6 +212,7 @@ impl Command {
     /// keeps applying them).
     pub fn entry_version(&self) -> u16 {
         match self {
+            Self::Hub { .. } => HUB_ENTRY_VERSION,
             _ if self.is_brain() => POOL_BRAIN_ENTRY_VERSION,
             Self::PoolMainClaim { .. } | Self::PoolMemberImport { .. } => POOL_ENTRY_VERSION,
             _ => 1,
@@ -223,6 +227,14 @@ impl Command {
     rename_all_fields = "camelCase"
 )]
 pub enum Response {
+    HubApplied {
+        generation: u64,
+        roster_revision: u64,
+        revision: u64,
+    },
+    HubRefused {
+        reason: String,
+    },
     #[default]
     None,
     LeaseGranted {

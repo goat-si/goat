@@ -162,6 +162,34 @@ impl StateMachineStore {
         })
     }
 
+    pub(crate) async fn bind_auto_lineage(
+        &self,
+        lineage: &crate::state::LineageId,
+    ) -> io::Result<()> {
+        let mut inner = self.inner.lock().await;
+        if inner.last_applied.is_none() && inner.state == ControlState::default() {
+            inner.state = ControlState {
+                lineage: lineage.clone(),
+                ..ControlState::default()
+            };
+        }
+        if &inner.state.lineage != lineage {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "auto control snapshot belongs to another cluster",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn applied_member(&self, node: u64, machine: &str) -> bool {
+        let inner = self.inner.lock().await;
+        inner
+            .membership
+            .nodes()
+            .any(|(id, n)| *id == node && n.addr == machine)
+    }
+
     pub async fn read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
         f(&self.inner.lock().await.state)
     }
@@ -293,6 +321,23 @@ impl RaftStateMachine<C> for StateMachineStore {
                     inner.state.apply_blank();
                     Response::None
                 }
+                EntryPayload::Normal(cmd) if cmd.v == crate::state::HUB_ENTRY_VERSION => {
+                    // Use the membership at this log position, never a leader's local view.
+                    let SmInner {
+                        state, membership, ..
+                    } = &mut *inner;
+                    let members: Vec<_> = membership
+                        .nodes()
+                        .map(|(id, n)| {
+                            (
+                                *id,
+                                n.addr.as_str(),
+                                membership.voter_ids().any(|v| v == *id),
+                            )
+                        })
+                        .collect();
+                    state.apply_with_members(index, cmd, &members)
+                }
                 EntryPayload::Normal(cmd) => inner.state.apply(index, cmd),
                 EntryPayload::Membership(m) => {
                     inner.membership = StoredMembershipOf::<C>::new(Some(entry.log_id), m.clone());
@@ -314,7 +359,16 @@ impl RaftStateMachine<C> for StateMachineStore {
         let data = snapshot.into_inner();
         let state = decode_snapshot(&data)?;
         let _publishing = self.publish.lock().await;
-        let folder = self.inner.lock().await.folder.clone();
+        let folder = {
+            let inner = self.inner.lock().await;
+            if inner.state.lineage.is_auto() && state.lineage != inner.state.lineage {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "auto snapshot lineage mismatch",
+                ));
+            }
+            inner.folder.clone()
+        };
         persist(folder, meta.clone(), data.clone()).await?;
         let mut inner = self.inner.lock().await;
         inner.last_applied = meta.last_log_id;

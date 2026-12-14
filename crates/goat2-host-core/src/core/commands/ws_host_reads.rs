@@ -170,6 +170,56 @@ impl Host {
         // the control record's leader, Home, voters and quorum (P4-15), while it runs
         if let Some(cp) = self.inner.mesh.control_plane().get() {
             (snapshot.control_plane, snapshot.home) = cp.fleet_metadata();
+            if cp.is_auto() && snapshot.control_plane.is_some() {
+                // An empty list means this host coordinates moves but has no safe target.
+                let mut ready = Vec::new();
+                if self.fleet_hub_enabled()
+                    && let Some(node) = cp.node()
+                {
+                    let metrics = node.metrics_view();
+                    let targets = node.try_read(|state| {
+                        let owner = state.hub.as_ref()?;
+                        if !owner.ready()
+                            || owner.grant.is_some()
+                            || owner.dirty.is_some()
+                            || metrics.leader.is_none()
+                            || (metrics.leading && !metrics.quorum_fresh)
+                        {
+                            return None;
+                        }
+                        let online = crate::control_plane::hub_ops::is_machine_online(
+                            &snapshot,
+                            &owner.owner,
+                        );
+                        let mut ids = Vec::new();
+                        for receipt in &owner.clean.as_ref()?.receipts {
+                            let id = &receipt.replica;
+                            let voter = metrics.voters.contains(id);
+                            if receipt.generation == owner.generation
+                                && receipt.revision == owner.revision
+                                && receipt.roster_revision == owner.roster_revision
+                                && id != &owner.owner
+                                && ((online && (voter || metrics.learners.contains(id)))
+                                    || (!online && voter && metrics.voters.len() >= 3))
+                                && crate::control_plane::hub_ops::check_machine_eligibility(
+                                    &snapshot, id,
+                                )
+                                .is_ok()
+                            {
+                                ids.push(id.clone());
+                            }
+                        }
+                        Some(ids)
+                    });
+                    ready = targets.flatten().unwrap_or_default();
+                    ready.sort();
+                    ready.dedup();
+                    ready.truncate(64);
+                }
+                if let Some(control) = &mut snapshot.control_plane {
+                    control.switchable_node_ids = Some(ready);
+                }
+            }
         }
         Some(Ok(snapshot))
     }

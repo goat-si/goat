@@ -365,6 +365,7 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
         mode,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -1173,4 +1174,45 @@ async fn ticker_loop_backs_off_on_claim_error_and_empty_due_claim_and_wakes_on_n
         "shutdown during ticker backoff should wake immediately, took {:?}",
         shutdown_start.elapsed()
     );
+}
+
+#[tokio::test]
+async fn hub_connector_freeze_leaves_bot_due_and_allows_unrelated_timers() {
+    let (_dir, host, _fake) = open_host(true).await;
+    let bot = host.bot(&goat2_contracts::BotId::new("goat")).unwrap();
+    let user = start_user_thread(&host, "unrelated").await;
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let create = |id: &ThreadId| {
+        svc.create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(id.as_str()),
+        ))
+        .unwrap()
+        .scheduled_task_id
+    };
+    let bot_id = create(&bot.session_thread_id);
+    let user_id = create(&user);
+    let due = t0 + HOUR;
+    now.store(due, Ordering::SeqCst);
+    host.bot_admission()
+        .freeze(&host.options().data_dir)
+        .unwrap();
+    assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
+    assert_eq!(
+        svc.get_task(&bot_id).unwrap().unwrap().next_run_at_ms,
+        Some(due)
+    );
+    assert_eq!(
+        svc.get_task(&user_id).unwrap().unwrap().next_run_at_ms,
+        Some(due + HOUR)
+    );
+    assert!(svc.run_now(&host, &bot_id, None).await.is_err());
+    host.bot_admission().thaw(&host.options().data_dir).unwrap();
+    assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
+    assert_eq!(svc.fire_due_for_test(&host, due).await, 0);
+    host.shutdown().await;
 }

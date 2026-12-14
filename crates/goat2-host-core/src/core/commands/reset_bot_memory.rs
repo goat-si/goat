@@ -168,7 +168,7 @@ pub(super) async fn reset_bot_memory(host: &Host, bot_id: &BotId) -> CommandRepl
     let lock = bot_reset_lock(host, bot_id);
     let _guard = lock.lock().await;
 
-    let Some(bot) = host.bot(bot_id) else {
+    let Some(bot) = host.roster_bot(bot_id) else {
         return Err(command_error(Reason::BotNotFound, "bot not found"));
     };
 

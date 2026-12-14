@@ -1,3 +1,4 @@
+import type { ExpectedPoolOwner } from "./mobilePoolOwner";
 /**
  * GOAT Bot's outbox on this phone (Part 7-02, H-36): the messages a bot has not accepted yet, one file
  * per computer under Documents/goat-bot-outbox, so an app kill or restart never drops one. The queue
@@ -22,6 +23,9 @@ import { writeFileAtomically } from "../../lib/atomic-file";
 import { loadFileSystem } from "../../native/lazyNativeModules";
 
 const GoatBotOutboxRecordSchema = Schema.Struct({
+  expectedPoolOwner: Schema.optional(Schema.Struct({
+    clusterId: Schema.String, generation: Schema.String, rosterRevision: Schema.String, nodeId: Schema.String,
+  })),
   clientKey: Schema.String,
   text: Schema.String,
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -41,7 +45,7 @@ const GoatBotOutboxFileSchema = Schema.Struct({
 
 const decodeOutboxFile = Schema.decodeUnknownSync(GoatBotOutboxFileSchema);
 
-export type MobileGoatBotOutboxRecord = GoatBotOutboxRecord<DraftComposerAttachment>;
+export type MobileGoatBotOutboxRecord = GoatBotOutboxRecord<DraftComposerAttachment> & { readonly expectedPoolOwner?: ExpectedPoolOwner };
 
 /** Where the files live; the app uses the document directory, tests keep them in memory. */
 export interface GoatBotOutboxFiles {

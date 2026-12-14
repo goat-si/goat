@@ -3972,6 +3972,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -3997,6 +3998,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

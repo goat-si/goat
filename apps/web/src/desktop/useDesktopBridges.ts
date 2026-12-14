@@ -11,6 +11,7 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // - startFileDrag / pickFolder / getPathForFile: thin safe wrappers for renderer surfaces (e.g. V1FilesSurface)
 import { useEffect, useRef, useState } from "react";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
+import type { PoolSnapshot } from "../bot-home/poolMainBot.ts";
 import { openThreadPatch } from "../notifications/openThreadPatch.ts";
 import { threadKey, threadKeyNodeId } from "../host/threadIdentity.ts";
 import { parseThreadStartPath, type ThreadStartPath } from "../lib/threadAppLinks.ts";
@@ -358,6 +359,7 @@ export type UseDesktopBridgesOptions = (
   | { readonly readCards: () => DesktopCards; readonly hasRunningLocal: boolean }
 ) & {
   readonly readBots?: () => DesktopBots;
+  readonly readPool?: () => PoolSnapshot;
   readonly rows: ReadonlyArray<{ readonly botId: string; readonly threadId: string | null }>;
   readonly activeThreadId: string | null;
   readonly setUi: (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
@@ -431,7 +433,8 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
       if (event.kind === "deep-link") {
         const bots = options.readBots?.() ?? {};
         const bot = options.rows.find((row) => row.threadId === event.threadId);
-        if (bot) {
+        const pool = options.readPool?.();
+        if (bot && !pool) {
           setUi({ mode: "bots", botId: bot.botId, panelThreadId: null });
         } else {
           // P15: a remote thread docked back from a popout before its card arrived opens on that machine by inference;
@@ -439,7 +442,7 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
           if (cards[event.threadId] === undefined && threadKeyNodeId(event.threadId) !== null) markInferredThreadKey(event.threadId);
           // #5910: a link to a thread this app does not hold shows not-found, never the new-thread composer.
           if (cards[event.threadId] === undefined) markLinkedThreadKey(event.threadId);
-          setUi(openThreadPatch(event.threadId, { cards, bots }));
+          setUi(openThreadPatch(event.threadId, { cards, bots }, pool));
         }
         revealWindow();
         return;

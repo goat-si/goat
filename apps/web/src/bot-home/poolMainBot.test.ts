@@ -6,7 +6,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { BotChatTestTransport, makeBotCard } from "./botChatTestHarness.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import { POOL_MAIN_REFRESH_MS, POOL_MAIN_RETRY_MS, createPoolMainReader, poolMainCard, withPoolMainRow, type PoolMain } from "./poolMainBot.ts";
+import { POOL_MAIN_REFRESH_MS, POOL_MAIN_RETRY_MS, createPoolMainReader, poolMainRows, type PoolMain } from "./poolMainBot.ts";
 
 const HOME = { nodeId: "m-home", name: "Home Mac" };
 const OTHER = { nodeId: "m-other", name: "Studio" };
@@ -45,40 +45,29 @@ function travelState(): HostState {
 
 const HOME_MAIN: PoolMain = { machine: { nodeId: HOME.nodeId, name: HOME.nodeId }, profile: profile() };
 
-describe("withPoolMainRow", () => {
-  it("makes the Pool main on another machine this desktop's main row, with its remote card", () => {
+describe("poolMainRows", () => {
+  it("replaces even a live local main and retains each missing session as unavailable", () => {
     const state = travelState();
-    // Without the Pool main, the travel desktop has no main row that opens the home conversation.
-    expect(botRows(state).some((r) => r.role === "main" && r.card?.machine?.nodeId === HOME.nodeId)).toBe(false);
-
-    const card = poolMainCard(state.cards, HOME_MAIN);
-    const rows = withPoolMainRow(botRows(state), state.bots, HOME_MAIN, card);
-
-    expect(rows[0]).toMatchObject({ botId: "goat", role: "main", name: "GOAT", threadId: "thr-home-main", state: "working", line: "answer on Home Mac" });
-    expect(rows[0]?.card?.machine).toEqual(HOME);
-    expect(rows.filter((r) => r.botId === "goat")).toHaveLength(1);
+    state.bots.goat = profile({ sessionThreadId: "thr-local" });
+    expect(botRows(state)[0]?.card?.id).toBe("thr-local");
+    const pool = { ...HOME_MAIN, members: [ops] };
+    const rows = poolMainRows(state.cards, pool);
+    expect(poolMainRows(state.cards, pool)).toBe(rows);
+    expect(rows).toMatchObject([
+      { botId: "goat", role: "main", name: "GOAT", threadId: "thr-home-main", state: "working", line: "answer on Home Mac", card: { machine: HOME } },
+      { botId: "ops", role: "member", card: null, threadId: null },
+    ]);
+    delete state.cards[threadKey("thr-home-main", HOME)];
+    expect(poolMainRows(state.cards, HOME_MAIN)).toMatchObject([{ card: null, threadId: null, role: "main" }]);
   });
 
-  it("leaves the rows as they are until the card arrives, or while this machine still has its own main", () => {
+  it("requires machine, thread, kind and bot to match even under the right key", () => {
     const state = travelState();
-    const rows = botRows(state);
-    expect(withPoolMainRow(rows, state.bots, HOME_MAIN, null)).toBe(rows);
-    expect(withPoolMainRow(rows, state.bots, null, null)).toBe(rows);
-    const ownMain = { goat: profile({ sessionThreadId: "thr-local" }) };
-    expect(withPoolMainRow(rows, ownMain, HOME_MAIN, poolMainCard(state.cards, HOME_MAIN))).toBe(rows);
-  });
-
-  it("answers the same array for the same inputs", () => {
-    const state = travelState();
-    const rows = botRows(state);
-    const card = poolMainCard(state.cards, HOME_MAIN);
-    expect(withPoolMainRow(rows, state.bots, HOME_MAIN, card)).toBe(withPoolMainRow(rows, state.bots, HOME_MAIN, card));
-  });
-
-  it("finds the card only on the Pool main's machine", () => {
-    const state = travelState();
-    expect(poolMainCard(state.cards, { ...HOME_MAIN, machine: { nodeId: "m-gone", name: "m-gone" } })).toBeNull();
-    expect(poolMainCard(state.cards, HOME_MAIN)?.id).toBe("thr-home-main");
+    const key = threadKey("thr-home-main", HOME);
+    for (const patch of [{ machine: OTHER }, { id: "wrong" }, { botId: "other" }, { kind: "worker" as const }, { archivedAt: "2026-12-12" }]) {
+      state.cards = { ...state.cards, [key]: remoteCard("thr-home-main", HOME, patch) };
+      expect(poolMainRows(state.cards, HOME_MAIN)[0]?.card).toBeNull();
+    }
   });
 });
 
@@ -130,10 +119,10 @@ describe("createPoolMainReader", () => {
     expect(listBotsFrames(transport)).toHaveLength(1);
     expect(listBotsFrames(transport)[0]).toMatchObject({ machine: { nodeId: HOME.nodeId } });
 
-    answer(transport, 0, { ok: true, bots: [profile({ botId: "ops", role: "member" }), profile()] });
+    answer(transport, 0, { ok: true, bots: [ops, profile()] });
     await settle();
-    expect(reader.get()).toEqual({ machine: { nodeId: HOME.nodeId, name: HOME.nodeId }, profile: profile() });
-    expect(changes).toBe(1);
+    expect(reader.get()).toMatchObject({ machine: { nodeId: HOME.nodeId, name: HOME.nodeId }, profile: profile(), members: [ops] });
+    expect(changes).toBe(3);
 
     // No new read before the refresh time, also not on another status; then one more, and an equal answer changes nothing.
     emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
@@ -141,9 +130,9 @@ describe("createPoolMainReader", () => {
     expect(listBotsFrames(transport)).toHaveLength(1);
     vi.advanceTimersByTime(1);
     expect(listBotsFrames(transport)).toHaveLength(2);
-    answer(transport, 1, { ok: true, bots: [profile()] });
+    answer(transport, 1, { ok: true, bots: [ops, profile()] });
     await settle();
-    expect(changes).toBe(1);
+    expect(changes).toBe(3);
 
     // The main left this machine's view (it holds the main now, or the Pool is off): no main, no more reads.
     emitStatus(transport, { remoteBots: true });
@@ -264,4 +253,106 @@ it("drops a profile and its outstanding refresh when the same pool main loses re
     client.close();
     vi.useRealTimers();
   }
+});
+
+const owner = (nodeId: string, generation: string, rosterRevision = "1") => ({
+  v: 1, clusterId: "cluster", nodeId, generation, rosterRevision, phase: "ready",
+  roster: { "origin/goat": "goat", "origin/ops": "ops" },
+});
+const ops = profile({ botId: "ops", name: "Hub Ops", role: "member", sessionThreadId: "ops-chat" });
+const hubProfiles = [ops, profile(), profile({ botId: "private", role: "member", sessionThreadId: "private-chat" })];
+
+it("invalidates A → B → A and revision reads, including revoked or unrecognized status", async () => {
+  const { transport, client } = connected();
+  const reader = createPoolMainReader(client);
+  const stop = reader.subscribe(() => {});
+  try {
+    const publish = (poolOwner: { nodeId: string }) => emitStatus(transport, { remoteBots: true, poolOwner, poolMain: { nodeId: poolOwner.nodeId, botId: "goat" } });
+    publish(owner(HOME.nodeId, "1"));
+    publish(owner(OTHER.nodeId, "2"));
+    publish(owner(HOME.nodeId, "3"));
+    expect(listBotsFrames(transport).map((f) => f.machine?.nodeId)).toEqual([HOME.nodeId, OTHER.nodeId, HOME.nodeId]);
+    answer(transport, 2, { ok: true, bots: hubProfiles });
+    answer(transport, 1, { ok: true, bots: [profile({ name: "old B" })] });
+    answer(transport, 0, { ok: true, bots: [profile({ name: "old A" })] });
+    await settle();
+    expect(reader.get()?.profile.name).toBe("GOAT");
+    expect(reader.get()?.members).toEqual([ops]);
+    publish(owner(HOME.nodeId, "3", "2"));
+    expect(reader.get()).toBeNull();
+    expect(listBotsFrames(transport)).toHaveLength(4);
+    for (const patch of [{ phase: "preparing" }, { phase: "unavailable" }, { phase: "unknown" }, { v: 2 }, { rosterRevision: 2 }]) {
+      publish({ ...owner(HOME.nodeId, "3"), ...patch });
+      expect(reader.snapshot()).toBe("waiting");
+    }
+    answer(transport, 3, { ok: true, bots: hubProfiles });
+    await settle();
+    expect(reader.snapshot()).toBe("waiting");
+    expect(listBotsFrames(transport)).toHaveLength(4);
+  } finally { stop(); client.close(); }
+});
+
+it("on the Hub reads local list_bots and maps a renamed main while excluding unrelated profiles", async () => {
+  const { transport, client } = connected();
+  const reader = createPoolMainReader(client);
+  const stop = reader.subscribe(() => {});
+  try {
+    const poolOwner = { ...owner(HOME.nodeId, "9007199254740993"), roster: { "origin/goat": "imported", "origin/ops": "ops" } };
+    emitStatus(transport, { poolOwner });
+    expect(listBotsFrames(transport)).toHaveLength(1);
+    expect(listBotsFrames(transport)[0]).not.toHaveProperty("machine");
+    const imported = profile({ botId: "imported", sessionThreadId: "local-hub" });
+    answer(transport, 0, { ok: true, bots: [...hubProfiles, imported] });
+    await settle();
+    const rows = poolMainRows({ "local-hub": makeBotCard("local-hub", { botId: "imported" }) }, reader.get()!);
+    expect(rows).toMatchObject([
+      { role: "main", botId: "imported", logicalId: "origin/goat", threadId: "local-hub", expectedPoolOwner: { generation: "9007199254740993" } },
+      { role: "member", botId: "ops", logicalId: "origin/ops", threadId: null },
+    ]);
+    emitStatus(transport, { remoteBots: true, poolOwner, poolMain: { nodeId: OTHER.nodeId, botId: "imported" } });
+    expect(reader.snapshot()).toBe("waiting");
+  } finally { stop(); client.close(); }
+});
+
+it("revokes the entire roster on permission loss and does not restore it from a dropped connection", async () => {
+  vi.useFakeTimers();
+  const { transport, client } = connected();
+  const reader = createPoolMainReader(client);
+  const stop = reader.subscribe(() => {});
+  try {
+    emitStatus(transport, { remoteBots: true, poolOwner: owner(HOME.nodeId, "1"), poolMain: { nodeId: HOME.nodeId, botId: "goat" } });
+    answer(transport, 0, { ok: true, bots: hubProfiles });
+    await settle();
+    expect(reader.get()?.members).toEqual([ops]);
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS);
+    const frame = listBotsFrames(transport)[1]!;
+    transport.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "permission_denied", reason: "not_allowed", message: "Permission denied", retryable: false } } as unknown as HostFrame);
+    await settle();
+    expect(reader.snapshot()).toBe("waiting");
+    transport.setState("closed");
+    expect(reader.snapshot()).toBe("waiting");
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS);
+    expect(listBotsFrames(transport)).toHaveLength(2);
+  } finally { stop(); client.close(); vi.useRealTimers(); }
+});
+
+it("does not reopen A's retained card after returning from B until a new card arrives", async () => {
+  const { transport, client } = connected();
+  const reader = createPoolMainReader(client);
+  const stop = reader.subscribe(() => {});
+  const state = travelState();
+  const key = threadKey("thr-home-main", HOME);
+  try {
+    const visit = async (machine: typeof HOME, generation: number) => {
+      emitStatus(transport, { remoteBots: true, poolMain: { nodeId: machine.nodeId, botId: "goat" }, poolOwner: owner(machine.nodeId, String(generation)) });
+      answer(transport, generation - 1, { ok: true, bots: hubProfiles });
+      await settle();
+      return poolMainRows(state.cards, reader.get()!);
+    };
+    expect((await visit(HOME, 1))[0]?.card).toBe(state.cards[key]);
+    expect((await visit(OTHER, 2))[0]?.card).toBeNull();
+    expect((await visit(HOME, 3))[0]?.card).toBeNull();
+    const fresh = remoteCard("thr-home-main", HOME, { cardSeq: 4 });
+    expect(poolMainRows({ ...state.cards, [key]: fresh }, reader.get()!)[0]?.card).toBe(fresh);
+  } finally { stop(); client.close(); }
 });

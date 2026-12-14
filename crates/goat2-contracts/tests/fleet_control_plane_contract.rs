@@ -280,3 +280,36 @@ fn learner_bounds_are_checked_on_read_and_on_write() {
         .reverse();
     assert!(serde_json::to_string(&parsed).is_err());
 }
+
+#[test]
+fn auto_hub_switch_targets_are_explicit_bounded_and_absent_by_default() {
+    let mut cp = control_plane();
+    cp["learnerNodeIds"] = json!(["m4", "m5"]);
+    let legacy: FleetControlPlane = serde_json::from_value(cp.clone()).unwrap();
+    assert_eq!(serde_json::to_value(legacy).unwrap(), cp);
+    cp["switchableNodeIds"] = json!([]);
+    let blocked: FleetControlPlane = serde_json::from_value(cp.clone()).unwrap();
+    assert_eq!(serde_json::to_value(blocked).unwrap(), cp);
+    cp["switchableNodeIds"] = json!(["m3", "m4"]);
+    let mut parsed: FleetControlPlane = serde_json::from_value(cp.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), cp);
+    parsed.switchable_node_ids.as_mut().unwrap().reverse();
+    assert!(serde_json::to_value(parsed).is_err());
+    let schema = codegen::schema_value::<FleetControlPlane>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&cp));
+    for invalid in [
+        Value::Null,
+        json!([""]),
+        json!(["m4", "m4"]),
+        json!(
+            (0..=MAX_FLEET_CONTROL_VOTERS)
+                .map(|n| format!("m{n:03}"))
+                .collect::<Vec<_>>()
+        ),
+    ] {
+        cp["switchableNodeIds"] = invalid;
+        assert!(serde_json::from_value::<FleetControlPlane>(cp.clone()).is_err());
+        assert!(!validator.is_valid(&cp));
+    }
+}

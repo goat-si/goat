@@ -581,6 +581,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         attachments: None,
         mode: InputMode::Followup,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await
@@ -623,6 +624,7 @@ async fn queued_followup_unblocks_on_fresh_resumed_session_when_previous_session
         attachments: None,
         mode: InputMode::Followup,
         workspace_strategy: None,
+        expected_pool_owner: None,
         model_override: None,
     })
     .await

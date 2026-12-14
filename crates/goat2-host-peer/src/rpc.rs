@@ -76,6 +76,23 @@ pub struct PeerBrainFence {
 
 mod body;
 mod validation;
+/// Keep requests and replies comfortably below the peer transport's 8 MiB frame cap.
+pub const FLEET_HUB_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+pub fn valid_hub_request(value: &Value) -> bool {
+    // The coordinator owns the closed set of kinds and their fields. A client
+    // frame must never be accepted here, even with a Hub kind added to it.
+    value.get("type").is_none()
+        && value
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| {
+                !kind.is_empty()
+                    && kind.len() <= 64
+                    && kind.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+            })
+        && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= FLEET_HUB_MAX_BYTES)
+}
 pub use body::PeerRpcBody;
 use validation::deserialize_ui_thread_control;
 
@@ -169,6 +186,7 @@ impl PeerRpcBody {
             // The Pool's replication between hosts: the receiver checks the replica's own fence
             // (`PoolReplica::fence`) against its Pool record before it writes anything.
             | Self::PoolReplicaPush { .. }
+            | Self::FleetHub { .. }
             // Desktop control is a person surface: the owner gates it with remoteLiveAccess.desktop and
             // computer use, not with the Pool brain lease (it never starts, sends to or changes a thread).
             | Self::RemoteApp { .. } => false,

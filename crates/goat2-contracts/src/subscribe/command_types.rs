@@ -8,6 +8,39 @@ use ts_rs::TS;
 use crate::ServerProviderEntry;
 use crate::ids::RequestId;
 
+/// The applied Hub identity the person selected. The destination checks the bot and
+/// readiness against its own roster. Counters stay lossless on JavaScript clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedPoolOwner {
+    #[serde(
+        deserialize_with = "crate::machine::read_id",
+        serialize_with = "crate::machine::write_id"
+    )]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub cluster_id: String,
+    #[serde(with = "crate::pool_owner::counter")]
+    #[ts(type = "string")]
+    #[schemars(with = "String", regex(pattern = r"^[1-9][0-9]{0,19}$"))]
+    pub generation: u64,
+    #[serde(with = "crate::pool_owner::counter")]
+    #[ts(type = "string")]
+    #[schemars(with = "String", regex(pattern = r"^[1-9][0-9]{0,19}$"))]
+    pub roster_revision: u64,
+    #[serde(
+        deserialize_with = "crate::machine::read_id",
+        serialize_with = "crate::machine::write_id"
+    )]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: String,
+}
+
 /// `start_thread.mode`: whether the starter waits for the thread's result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]

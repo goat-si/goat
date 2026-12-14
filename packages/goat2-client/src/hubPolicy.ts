@@ -51,6 +51,7 @@ export type HubDisabledReason =
   | "no_leader"
   | "control_plane_failed"
   | "not_a_voter"
+  | "not_ready"
   | "offline"
   | "switched_off"
   | "outdated"
@@ -69,6 +70,8 @@ export interface WebHubCandidateEvaluation {
   readonly isCurrentHub: boolean;
   readonly isVoter: boolean;
   readonly canSetAsHub: boolean;
+  /** Only an explicitly advertised online migration skips the confirmation panel. */
+  readonly oneClickSwitch: boolean;
   readonly mode: HubPromotionMode;
   readonly disabledReason: HubDisabledReason | null;
   readonly warnings: ReadonlyArray<HubPromotionWarning>;
@@ -83,6 +86,7 @@ export interface FleetHubOverview {
   /** True when only 1 machine exists and no multi-machine control-plane Hub is active. */
   readonly singleMachineQuiet: boolean;
   readonly controlPlanePresent: boolean;
+  readonly coordinated: boolean;
   readonly controlPlaneState: string | null;
   readonly superseded: boolean;
   readonly quorumLost: boolean;
@@ -113,7 +117,7 @@ export function summarizeFleetHub(
   const controlPlanePresent = cp !== undefined;
   const controlPlaneState = cp?.state ?? null;
   const superseded = cp?.superseded === true || cp?.state === "superseded";
-  const quorumLost = cp?.state === "quorum_lost";
+  const quorumLost = cp?.state === "quorum_lost" || cp?.hasQuorum === false;
   const noLeader = cp?.state === "no_leader";
 
   const hubNodeId = home?.nodeId ?? cp?.homeNodeId ?? null;
@@ -132,20 +136,15 @@ export function summarizeFleetHub(
       ? hubMachine.work.running + hubMachine.work.attention
       : hubMachine?.sample?.admission.running ?? 0;
 
-  const voterNodeIds: ReadonlyArray<string> =
-    home?.voterNodeIds && home.voterNodeIds.length > 0
-      ? home.voterNodeIds
-      : cp?.voterNodeIds && cp.voterNodeIds.length > 0
-        ? cp.voterNodeIds
-        : hubNodeId !== null
-          ? [hubNodeId]
-          : [];
+  // An empty list is authoritative. Neither Home nor switch eligibility grants a vote.
+  const voterNodeIds = cp?.voterNodeIds ?? home?.voterNodeIds ?? [];
 
   const singleMachineQuiet = machines.length <= 1 && !controlPlanePresent;
 
   return {
     singleMachineQuiet,
     controlPlanePresent,
+    coordinated: cp !== undefined && "switchableNodeIds" in cp,
     controlPlaneState,
     superseded,
     quorumLost,
@@ -173,6 +172,8 @@ export function evaluateWebHubCandidate(input: {
   const nodeId = machine.status.machine.nodeId;
   const isCurrentHub = overview.hubNodeId !== null && overview.hubNodeId === nodeId;
   const isVoter = overview.voterNodeIds.includes(nodeId);
+  const cp = snapshot?.controlPlane;
+  const targets = cp && "switchableNodeIds" in cp ? cp.switchableNodeIds : undefined;
   const sleepProne = isSleepProneMachine(machine.status.machine.name);
 
   const mode: HubPromotionMode =
@@ -211,7 +212,9 @@ export function evaluateWebHubCandidate(input: {
     disabledReason = "no_leader";
   } else if (overview.controlPlaneState === "failed") {
     disabledReason = "control_plane_failed";
-  } else if (!isVoter) {
+  } else if (overview.controlPlaneState !== "healthy" || cp?.raftServiceHealthy === false) {
+    disabledReason = "reconnecting";
+  } else if (!isVoter && (!overview.coordinated || mode !== "switch")) {
     disabledReason = "not_a_voter";
   } else if (machineIsSwitchedOff(machine)) {
     disabledReason = "switched_off";
@@ -226,12 +229,21 @@ export function evaluateWebHubCandidate(input: {
     disabledReason = "low_disk";
   } else if (!hostControlsAvailable) {
     disabledReason = "host_controls_unavailable";
+  } else if (
+    overview.coordinated &&
+    (mode === "initial" ||
+      !Array.isArray(targets) ||
+      !targets.every((id) => typeof id === "string" && id.length > 0) ||
+      !targets.includes(nodeId))
+  ) {
+    disabledReason = "not_ready";
   }
 
   return {
     isCurrentHub,
     isVoter,
     canSetAsHub: disabledReason === null,
+    oneClickSwitch: disabledReason === null && overview.coordinated && mode === "switch",
     mode,
     disabledReason,
     warnings,
@@ -263,7 +275,9 @@ export function canStepDownWebHub(input: {
     overview.superseded ||
     overview.quorumLost ||
     overview.noLeader ||
-    overview.controlPlaneState === "failed"
+    overview.controlPlaneState !== "healthy" ||
+    snapshot?.controlPlane?.raftServiceHealthy === false ||
+    overview.coordinated
   ) {
     return false;
   }

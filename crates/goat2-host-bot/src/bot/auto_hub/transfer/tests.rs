@@ -1,0 +1,210 @@
+use super::*;
+
+fn receipt() -> HubReceipt {
+    HubReceipt {
+        generation: 1,
+        revision: 5,
+        roster_revision: 3,
+        operation: "op".into(),
+        fence: 23,
+        digest: "a".repeat(64),
+        replica: "B".into(),
+    }
+}
+
+#[test]
+fn no_ack_from_another_revision_or_device_can_clean_the_write() {
+    let expected = receipt();
+    for n in 0..7 {
+        let mut reply = receipt();
+        match n {
+            0 => reply.generation += 1,
+            1 => reply.revision += 1,
+            2 => reply.roster_revision += 1,
+            3 => reply.operation.push('a'),
+            4 => reply.fence += 1,
+            5 => reply.digest = "b".repeat(64),
+            _ => reply.replica = "C".into(),
+        }
+        assert!(validate_receipt(&expected, "B", reply).is_err());
+    }
+    assert!(validate_receipt(&expected, "C", receipt()).is_err());
+    assert_eq!(
+        validate_receipt(&expected, "B", receipt()).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn version_sender_target_and_revision_are_mandatory() {
+    let scope = Scope {
+        v: 1,
+        cluster: "cluster".into(),
+        term: 2,
+        generation: 1,
+        roster_revision: 1,
+        revision: 3,
+        from: "A".into(),
+        to: "B".into(),
+    };
+    let value = serde_json::to_value(Message {
+        scope: scope.clone(),
+        request: Request::Probe {},
+    })
+    .unwrap();
+    assert!(decode(&scope, value.clone()).is_ok());
+    for key in [
+        "term",
+        "generation",
+        "revision",
+        "roster_revision",
+        "v",
+        "extra",
+        "cluster",
+        "from",
+        "to",
+    ] {
+        let mut other = value.clone();
+        other["scope"][key] = serde_json::json!(9);
+        assert!(decode(&scope, other).is_err());
+    }
+    let mut other = value;
+    other["request"]["extra"] = serde_json::json!(true);
+    assert!(decode(&scope, other).is_err());
+}
+
+#[tokio::test]
+async fn solo_must_drain_and_verify_the_exact_seal_before_retirement() {
+    use crate::bot::HostBots as _;
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use goat2_control::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let mut options = HostOptions::new(
+        dir.path().to_owned(),
+        0,
+        "fixture".into(),
+        "/local-only".into(),
+    );
+    options.bot_runtime = Some(crate::BotService::FACTORY);
+    let host = Host::open(
+        options,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.bot_services().pool_switch.set(false).unwrap();
+    host.start(&[]).await.unwrap();
+    let mut config = ControlPlaneConfig::standalone(dir.path().to_owned(), "solo".into());
+    config.mode = ControlPlaneMode::Auto;
+    let cp = ControlPlaneHandle::start(config).await.unwrap();
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    let node = cp.node().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        while !node
+            .read(|s| s.home.as_deref() == Some("solo") && s.entry_format_of(node.id()) >= 4)
+            .await
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("automatic solo Home and format");
+    let claim = node
+        .propose(Command::PoolMainClaim {
+            machine: "solo".into(),
+            bot_id: "goat".into(),
+            node: node.id(),
+        })
+        .await
+        .unwrap()
+        .1;
+    assert!(node.read(|s| s.pool.main.is_some()).await, "{claim:?}");
+    let result = node
+        .propose(
+            HubCommand::Initialize {
+                owner: "solo".into(),
+                node: node.id(),
+                roster: [("solo/goat".into(), "goat".into())].into(),
+            }
+            .into(),
+        )
+        .await
+        .unwrap()
+        .1;
+    assert!(matches!(result, Response::HubApplied { .. }), "{result:?}");
+    let lease = node
+        .propose(Command::PoolBrainAcquire {
+            machine: "solo".into(),
+            node: node.id(),
+            ttl_ms: 60_000,
+            wall_ms: node.now_ms(),
+            waited_ms: 0,
+        })
+        .await
+        .unwrap()
+        .1;
+    assert!(
+        matches!(lease, Response::PoolBrain { granted: true, .. }),
+        "{lease:?}"
+    );
+    let destination = LineageId {
+        n: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let guard = begin(&host).await.unwrap();
+    assert!(
+        seal(&host, destination.clone(), 2, 42, "join")
+            .await
+            .is_err()
+    );
+    assert!(flush(&host).await.is_err());
+    drop(guard);
+    flush(&host).await.unwrap();
+    let grant = seal(&host, destination.clone(), 2, 42, "join")
+        .await
+        .unwrap();
+    assert_eq!(
+        seal(&host, destination.clone(), 2, 42, "join")
+            .await
+            .unwrap(),
+        grant
+    );
+    assert!(seal(&host, destination, 2, 43, "join").await.is_err());
+    for i in 0..8 {
+        let mut changed = grant.clone();
+        match i {
+            0 => changed.grant.generation += 1,
+            1 => changed.grant.operation.push('x'),
+            2 => changed.grant.source.id.push('x'),
+            3 => changed.grant.destination.id.push('x'),
+            4 => changed.grant.machine.push('x'),
+            5 => changed.grant.node += 1,
+            6 => changed.seal_digest.push('x'),
+            _ => changed.grant.digest.push('x'),
+        }
+        assert!(verify_grant(&host, &changed).await.is_err());
+    }
+    verify_grant(&host, &grant).await.unwrap();
+    verify_grant(&host, &grant).await.unwrap();
+    node.propose(Command::ScheduleFire {
+        task_id: "new-task".into(),
+        occurrence: "2026-01-03T00:00:00.000Z".into(),
+        firing_id: "receipt".into(),
+    })
+    .await
+    .unwrap();
+    assert!(
+        verify_grant(&host, &grant).await.is_err(),
+        "inventory changed after sealing"
+    );
+    assert!(switch(&host, "unbound", true).await.is_err());
+    assert!(node.read(|s| s.hub.as_ref().unwrap().ready()).await);
+    host.shutdown().await;
+    cp.shutdown().await;
+}

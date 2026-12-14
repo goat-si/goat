@@ -5,7 +5,7 @@ use goat2_contracts::{
 use goat2_host_core::core::Host;
 
 use super::{
-    MAIN_BOT_ID, build_status_snapshot, main_bot_thread_id, now_ms, publish_status_change,
+    authorize_main, build_status_snapshot, main_target, now_ms, publish_status_change,
     run_proactive_cycle,
 };
 use crate::api::{CommandReply, Reason, command_error};
@@ -22,6 +22,24 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
         .map_err(|e| command_error(Reason::Internal, e))?;
     let now = now_ms();
 
+    let _ticket = if !matches!(
+        &action,
+        ProactiveAction::GetStatus
+            | ProactiveAction::ListBriefings { .. }
+            | ProactiveAction::ListAudit { .. }
+            | ProactiveAction::UpdateDiscordToken { .. }
+    ) {
+        let ticket = goat2_host_core::bot::runtime::BotWrite::admit(host)
+            .map_err(|e| command_error(Reason::NotAllowed, e))?;
+        if crate::bot::pool::automatic(host) {
+            authorize_main(host)
+                .await
+                .map_err(|e| command_error(Reason::NotAllowed, e))?;
+        }
+        Some(ticket)
+    } else {
+        None
+    };
     match action {
         ProactiveAction::GetStatus => {
             let status = build_status_snapshot(host, &store, now)
@@ -57,7 +75,9 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
         ProactiveAction::RunNow {
             force_include_recent,
         } => {
-            let firing_id = format!("manual:{MAIN_BOT_ID}:{}", uuid::Uuid::new_v4().simple());
+            let (bot_id, _) =
+                main_target(host).map_err(|e| command_error(Reason::NotAllowed, e))?;
+            let firing_id = format!("manual:{bot_id}:{}", uuid::Uuid::new_v4().simple());
             let (outcome, briefing, message) = run_proactive_cycle(
                 host,
                 &store,
@@ -124,13 +144,32 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
                 ));
             }
             let _guard = host.bot_services().proactive.run_lock.lock().await;
+            let write = if crate::bot::pool::automatic(host) {
+                Some(
+                    host.bot_runtime()
+                        .begin_bot_write(host)
+                        .await
+                        .map_err(|e| command_error(Reason::NotAllowed, e))?,
+                )
+            } else {
+                None
+            };
+            let (bot_id, _) = authorize_main(host)
+                .await
+                .map_err(|e| command_error(Reason::NotAllowed, e))?;
             let snoozed = store
                 .snooze_cause(&cause_key, until_ms)
                 .map_err(|e| command_error(Reason::Internal, e))?;
             if snoozed {
-                unclaim_cause(&host.options().data_dir, MAIN_BOT_ID, &cause_key, now)
+                unclaim_cause(&host.options().data_dir, bot_id.as_str(), &cause_key, now)
                     .map_err(|e| command_error(Reason::Internal, e))?;
                 host.bot_services().proactive.wake.notify_one();
+            }
+            if let Some(write) = write {
+                write
+                    .finish(host)
+                    .await
+                    .map_err(|e| command_error(Reason::NotAvailable, e))?;
             }
             publish_status_change(host, &store);
             let status = build_status_snapshot(host, &store, now)
@@ -211,7 +250,8 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
             text,
             approved_text_sha256,
         } => {
-            let bot_thread = main_bot_thread_id(host);
+            let (_, bot_thread) =
+                main_target(host).map_err(|e| command_error(Reason::NotAllowed, e))?;
             let draft = send_confirmed_draft(
                 host,
                 &store,

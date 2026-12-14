@@ -4212,3 +4212,96 @@ async fn managed_discord_e2e_oauth_autolink_dm_slash_interaction_outbox_notices_
 
     mgr.shutdown().await;
 }
+
+#[tokio::test]
+async fn hub_connector_reuses_the_local_ledger_and_rejects_a_changed_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let (api, _rx) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), api, None, "http://127.0.0.1:1");
+    let cid = "original";
+    mgr.handle_op(
+        BotChannelOp::ConfigureByob {
+            platform: ChannelPlatform::Discord,
+            connection_id: Some(cid.into()),
+            enabled: true,
+            auth_mode: Some(ChannelAuthMode::Workspace),
+            unlinked_runtime_mode_ceiling: None,
+            channel_scope: Some(ChannelScope::All),
+            allowed_scope_ids: None,
+            bot_bindings: None,
+            credentials: Some(ChannelCredentialsInput {
+                bot_token: Some(SecretPlaintext::new("fixture-only")),
+                ..Default::default()
+            }),
+        },
+        test_ctx(),
+    )
+    .await
+    .unwrap();
+    let id = ThreadId::new("thr_discord_original");
+    let store = mgr.discord().store();
+    let bridge = mgr.supervisor();
+    assert!(bridge.channel_route(&id).is_err());
+    store
+        .insert_or_get_conversation(&crate::discord::config_store::DiscordConversation {
+            connection_id: cid.into(),
+            conversation_key: "original-chat".into(),
+            thread_id: id.to_string(),
+            pinned_bot_id: None,
+            guild_id: Some("guild".into()),
+            channel_id: "original-destination".into(),
+            discord_thread_id: None,
+            notified_seq: 7,
+            created_at_ms: now_ms(),
+        })
+        .unwrap();
+    let line = crate::slack_agent::ReplyLine {
+        text: "one".into(),
+        is_result: true,
+        run_id: None,
+    };
+    let route = bridge.channel_route(&id).unwrap();
+    let mut other = route.clone();
+    other.conversation = "wrong-chat".into();
+    assert!(
+        bridge
+            .queue_hub_reply(&id, &other, 8, &line, None)
+            .await
+            .is_err()
+    );
+    assert!(store.list_outbox(cid).unwrap().is_empty());
+    bridge
+        .queue_hub_reply(&id, &route, 8, &line, None)
+        .await
+        .unwrap();
+    let rows = store.list_outbox(cid).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].channel_id, "original-destination");
+    assert_eq!(rows[0].idempotency_key, "reply:thr_discord_original:8#0");
+    let lease = rows[0].lease_seq;
+    assert_eq!(
+        store
+            .claim_due_outbox(cid, lease, now_ms(), 1)
+            .unwrap()
+            .len(),
+        1
+    );
+    store
+        .mark_outbox_ambiguous(&rows[0].outbox_id, lease, "lost ack", &[], now_ms())
+        .unwrap();
+    assert!(
+        bridge
+            .queue_hub_reply(&id, &route, 8, &line, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(bridge.channel_route(&id).unwrap().notified_seq, 8);
+    assert!(
+        store
+            .claim_due_outbox(cid, lease, now_ms(), 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.list_outbox(cid).unwrap().len(), 1);
+    mgr.shutdown().await;
+}

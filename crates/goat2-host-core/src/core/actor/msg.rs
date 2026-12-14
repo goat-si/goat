@@ -95,7 +95,20 @@ pub(super) type ObservedRefusal = (
     Option<goat2_contracts::SetupScriptApproval>,
 );
 
+/// Only UI SendInput (including remote UI control) carries this admission check.
+/// Preserve an absent expectation through the mailbox in case enrollment finishes in flight.
+pub struct UiSend {
+    pub expected_pool_owner: Option<Box<goat2_contracts::ExpectedPoolOwner>>,
+}
+
 pub enum Msg {
+    /// Askers of a bot wait for the protected write to flush as well as for
+    /// the handler's typed reply. A command may already own the guard.
+    BotReceipt(
+        oneshot::Sender<Result<(), String>>,
+        Option<crate::bot::runtime::BotWrite>,
+        Box<Msg>,
+    ),
     /// A message sent inside an MCP call of the Pool's main bot (GOAT2_POOL=1, [crate::core::commands::ask]
     /// wraps it): handled inside that call's brain deadline, and dropped unanswered (the asker then
     /// refuses it as fenced) when it is dequeued after the deadline.
@@ -125,6 +138,12 @@ pub enum Msg {
     /// Host-only settlement after a person has decided a pending escalation.
     ResolveEscalation(Resolution, Reply<()>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
+    UiInput(
+        NewInput,
+        Reply<InputAck>,
+        UiSend,
+        Option<crate::send_trace::SendTrace>,
+    ),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
     Wake(NewInput, Reply<InputAck>),
@@ -398,8 +417,11 @@ impl std::fmt::Debug for Msg {
             Msg::Input(..)
             | Msg::InputWithCeiling(..)
             | Msg::ApprovedInput(..)
+            | Msg::UiInput(..)
             | Msg::TracedInput(..) => "input",
-            Msg::Fenced(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
+            Msg::BotReceipt(_, _, inner) | Msg::Fenced(_, inner) => {
+                return std::fmt::Debug::fmt(inner.as_ref(), f);
+            }
             Msg::Ceiling(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",

@@ -53,7 +53,7 @@ export {
   type PhoneHelloRefusal,
   type RawHostFrame,
 } from "../handshake.ts";
-export { HostStatusFeed, type HostStatus, type HostStatusEvent } from "../hostStatus.ts";
+export { HostStatusFeed, readyPoolOwner, type HostStatus, type HostStatusEvent } from "../hostStatus.ts";
 export {
   Outbox,
   collectAcceptedClientRequestIds,

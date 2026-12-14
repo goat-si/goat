@@ -29,6 +29,11 @@ voterNodeIds: Array<string>,
  */
 learnerNodeIds?: Array<string>,
 /**
+ * Targets the coordinator currently permits for a Hub switch. An empty list explicitly
+ * disables switching. Absent on hosts without coordinated switching.
+ */
+switchableNodeIds?: Array<string>,
+/**
  * This host's own role, while it is a member of a running record; absent otherwise (null is
  * invalid).
  */

@@ -192,7 +192,7 @@ pub(crate) fn replicated_tail(
             .is_some_and(|b| b.session_thread_id == bot.session_thread_id)
     };
     // A chat tab has its own conversation: only the primary chat continues the replicated one.
-    if !primary_chat() {
+    if super::super::pool::automatic(host) || !primary_chat() {
         return None;
     }
     let replicated = if is_standin(&bot.bot_id) {

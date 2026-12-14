@@ -206,6 +206,11 @@ pub(crate) async fn receive_with(
     peer: &str,
     replica: PoolReplica,
 ) -> Result<PoolReplicaAck, ReplicaRefusal> {
+    if super::pool::automatic(host) {
+        return Err(ReplicaRefusal::Unverified(
+            "automatic Hub refuses version 1 replicas".into(),
+        ));
+    }
     if !pool_on {
         return Err(ReplicaRefusal::PoolOff);
     }
@@ -700,7 +705,7 @@ fn set_absorb_pending(host: &Host, pending: bool) {
 /// never answers without what the stand-in said and noted. Read from the replica file once, then
 /// kept up to date by [`receive_with`] and [`absorb`].
 pub(crate) fn failback_pending(host: &Host, bot: &BotProfile) -> bool {
-    if bot.role != BotRole::Main || is_standin(&bot.bot_id) {
+    if super::pool::automatic(host) || bot.role != BotRole::Main || is_standin(&bot.bot_id) {
         return false;
     }
     let data_dir = host.options().data_dir.clone();
@@ -735,7 +740,7 @@ pub(crate) fn failback_pending(host: &Host, bot: &BotProfile) -> bool {
 /// Hook (the brain keeper, right after a tick): the main bot's own machine that holds the brain
 /// takes in a stand-in's replica at once, before anything else runs.
 pub(crate) async fn absorb_now(host: &Host) {
-    if !host.bot_services().pool_on.load(Ordering::Relaxed) {
+    if super::pool::automatic(host) || !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return;
     }
     let Ok(journal) = read_journal(&host.options().data_dir) else {
@@ -817,7 +822,7 @@ fn snapshot(
 /// snapshot to every desktop that does not have it yet.
 pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncReport {
     let mut report = SyncReport::default();
-    if !host.bot_services().pool_on.load(Ordering::Relaxed) {
+    if super::pool::automatic(host) || !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return report;
     }
     let data_dir = host.options().data_dir.clone();
@@ -931,6 +936,9 @@ pub(crate) async fn replicate_proactive_claims_quorum(
     host: &Host,
     link: &impl ReplicaLink,
 ) -> Result<(), String> {
+    if super::pool::automatic(host) {
+        return Err("automatic Hub does not use v1 claim replication".into());
+    }
     if !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -1031,7 +1039,7 @@ pub(crate) async fn replicate_proactive_claims_quorum(
 /// host, so a tick adds no task however long the host runs.
 pub(crate) fn kick(host: &Host) {
     let state = host.bot_services();
-    if !state.pool_on.load(Ordering::Relaxed) {
+    if super::pool::automatic(host) || !state.pool_on.load(Ordering::Relaxed) {
         return;
     }
     if !state.pool_sync_worker.swap(true, Ordering::AcqRel) {

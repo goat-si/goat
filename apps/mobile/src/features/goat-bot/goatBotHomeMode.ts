@@ -1,3 +1,4 @@
+import { mobilePoolRoute } from "./mobilePoolOwner";
 import {
   pickGoatBotEnvironment,
   resolveGoatBotHomeSelection,
@@ -158,7 +159,7 @@ export function pickMobileGoatBotFailoverTarget(
  * Home claims, the claimed Home (or the candidate while unclaimed), as the chat sends there;
  * otherwise the saved bot or the first connected bot computer.
  */
-export function pickMobileGoatBotHomeEnvironment(
+export function mobileBotSource(
   environments: ReadonlyArray<GoatBotEnvironmentInput>,
   botRef: ChannelBotRef | null,
   pickedEnvironmentId: EnvironmentId | null = null,
@@ -185,4 +186,15 @@ export function mobileGoatBotWorkspaceVisible(presentations: ReadonlyArray<strin
       presentation === "transparentModal" ||
       presentation === "containedTransparentModal",
   );
+}
+
+export function pickMobileGoatBotHomeEnvironment(
+  environments: ReadonlyArray<GoatBotEnvironmentInput>,
+  botRef: ChannelBotRef | null,
+  pickedEnvironmentId: EnvironmentId | null = null,
+): GoatBotEnvironmentInput | null {
+  const source = mobileBotSource(environments, botRef, pickedEnvironmentId);
+  const route = mobilePoolRoute(environments, source);
+  if (route === undefined) return source;
+  return route ? environments.find((entry) => entry.environmentId === route.environmentId) ?? null : null;
 }

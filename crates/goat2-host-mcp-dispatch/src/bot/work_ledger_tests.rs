@@ -3880,6 +3880,7 @@ async fn work_stall_stop_interrupts_the_current_worker_run() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )
@@ -3931,6 +3932,7 @@ async fn stall_send(host: &Host, thread: &ThreadId, key: &str) {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )

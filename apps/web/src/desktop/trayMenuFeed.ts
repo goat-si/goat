@@ -7,10 +7,11 @@ import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
 import { needsYouCount } from '../requests/needsYouCount.ts';
 import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
+import { botThreadKey } from "../host/cardSelectors.ts";
 import { threadKey } from '../host/threadIdentity.ts';
 import { threadProjectLabel } from '../threads/threadProject.ts';
 import type { Project } from '@goat2/contracts-rs';
-import { poolMainCard, poolMainReaderFor, poolMainRows, type PoolMain } from '../bot-home/poolMainBot.ts';
+import { poolMainReaderFor, poolMainRows, type PoolSnapshot } from '../bot-home/poolMainBot.ts';
 import { poolBrainReaderFor, subscribeFailoverDismissals, visibleFailoverHere } from '../bot-home/poolBrain.ts';
 import { t } from '../i18n/index.ts';
 import type { PoolFailoverNotice } from '@goat2/contracts-rs';
@@ -38,7 +39,7 @@ export interface DeriveTrayMenuOptions {
   readonly activeDesktopCursorThreadIds?: ReadonlySet<string>;
   readonly computerUseEmergencyStopped?: boolean;
   /** The Pool's main bot on another desktop (host_status.poolMain): the tray's main row, as in the workspace. */
-  readonly poolMain?: PoolMain | null;
+  readonly poolMain?: PoolSnapshot;
   /** The Pool's failover line, worded (trayPoolNotice). */
   readonly poolNotice?: string | null;
   /** Optional tracked projects for resolving friendly project names in the Tray Thread Hub. */
@@ -178,7 +179,8 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
   }
   if (!hasBotCard && Object.keys(botsRecord).length === 0) return [];
 
-  const localRows = botRows({
+  const poolMain = options?.poolMain ?? null;
+  const rows = poolMain ? poolMainRows(cardRecord, poolMain) : botRows({
     cardsSubId: null,
     cardsCaughtUp: true,
     cardCursor: null,
@@ -187,8 +189,6 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
     threads: {},
     toolOutput: {},
   });
-  const poolMain = options?.poolMain ?? null;
-  const rows = poolMainRows(localRows, botsRecord, poolMain, poolMainCard(cardRecord, poolMain));
   const byId = new Map(rows.map((row) => [row.botId, row]));
   const pinnedSet = new Set<string>([
     ...(options?.pinnedBotIds ?? []),
@@ -213,7 +213,7 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
       name: Array.from(row.name).slice(0, 200).join(''),
       role: row.role,
       ...(pinnedSet.has(row.botId) ? { pinned: true } : {}),
-      ...(machine && poolMain && row.botId === poolMain.profile.botId ? { machine: Array.from(machine.name || machine.nodeId).slice(0, 200).join('') } : {}),
+      ...(machine && poolMain ? { machine: Array.from(machine.name || machine.nodeId).slice(0, 200).join('') } : {}),
     });
   };
 
@@ -244,7 +244,10 @@ export function deriveTrayMenu(
   needsYou: number,
   options?: DeriveTrayMenuOptions,
 ): Payload {
-  const eligible = cards.filter(card => card.archivedAt === null && !card.sideChatOf && !card.parent);
+  const pool = options?.poolMain;
+  const sessions = pool && new Set(poolMainRows(Object.fromEntries(cards.map((card) => [threadKey(card.id, card.machine), card])), pool).map(botThreadKey));
+  const eligible = cards.filter(card => card.archivedAt === null && !card.sideChatOf && !card.parent &&
+    (!sessions || card.kind !== 'bot' || sessions.has(threadKey(card.id, card.machine))));
   const projects = options?.projects ?? [];
   const recentThreads = eligible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 20)
     .map(card => {
@@ -297,8 +300,11 @@ export function routeTrayAction(
   } else if (action.kind === 'new-thread') {
     ui.set({ mode: 'threads', threadId: null });
   } else if (action.kind === 'open-thread') {
-    ui.set(openThreadPatch(action.threadId, client.getSnapshot().state, poolMainReaderFor(client).get()));
+    ui.set(openThreadPatch(action.threadId, client.getSnapshot().state, poolMainReaderFor(client).snapshot()));
   } else if (action.kind === 'open-bot') {
+    const pool = poolMainReaderFor(client).snapshot();
+    if (pool && !poolMainRows(client.getSnapshot().state.cards, pool).some((row) =>
+      row.botId === action.botId && botThreadKey(row) === action.threadId)) return;
     ui.set({ mode: 'bots', botId: action.botId, panelThreadId: null });
   } else if (action.kind === 'stop-all-computer-use') {
     if (typeof client.stopComputerUse === 'function') {
@@ -411,7 +417,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const activeDesktopCursorThreadIds = ready ? collectDesktopCursorThreadIds(cards) : undefined;
     lastCuaSignature = computeCuaReadinessSignature(snapshot, activeDesktopCursorThreadIds);
     const needsYou = ready ? needsYouCount(cards, inboxReader.get()) : 0;
-    const poolMain = poolMainReader.get();
+    const poolMain = poolMainReader.snapshot();
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
       pinnedBotIds: uiState?.pinned ?? [],

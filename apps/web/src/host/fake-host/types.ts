@@ -74,6 +74,8 @@ export interface FakeWorld {
   worktreeHandoffScene?: boolean;
   cleanupPreview?: { requiresConfirmation: boolean };
   bots: BotProfile[];
+  /** Legacy remote Bot Home for the file and artifact link scene. */
+  botHomeNodeId?: string;
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;

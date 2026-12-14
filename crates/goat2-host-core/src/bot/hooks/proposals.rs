@@ -26,6 +26,10 @@ pub async fn resolve(host: &Host, id: &str, accept: bool) -> Result<CommandValue
 }
 
 pub async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
+    let _ticket = match crate::bot::runtime::BotWrite::effect(host, caller) {
+        Ok(ticket) => ticket,
+        Err(refused) => return *refused,
+    };
     host.bot_runtime().propose(host, caller, args).await
 }
 

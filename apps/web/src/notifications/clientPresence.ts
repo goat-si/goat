@@ -23,6 +23,7 @@ export interface ClientPresenceDeps {
   readonly isDesktop: () => boolean;
   readonly bannersDeliverable: () => boolean;
   readonly heartbeatMs?: number;
+  readonly subscribeRoster?: (changed: () => void) => () => void;
 }
 
 const DEFAULT_HEARTBEAT_MS = 25_000;
@@ -67,6 +68,7 @@ export function startClientPresence(deps: ClientPresenceDeps): () => void {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onFocusOrVis);
   }
+  const stopRoster = deps.subscribeRoster?.(() => emit(false));
   const stopUi = deps.ui.subscribe(() => emit(false));
   const stopInbox = subscribeActiveInboxThread(() => emit(false));
   const stopVoice = subscribeVoiceActivity(() => emit(false));
@@ -92,6 +94,7 @@ export function startClientPresence(deps: ClientPresenceDeps): () => void {
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onFocusOrVis);
     }
+    stopRoster?.();
     stopUi();
     stopInbox();
     stopVoice();

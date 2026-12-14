@@ -618,6 +618,7 @@ async fn session(
         &mesh.bindings,
         pen_links.as_deref(),
     );
+    access.set_fleet_hub_mesh(Some(&last_snapshot.mesh));
     mem_sync::notify_memory_mesh_ready(host.memory());
     let mut cp_membership_rx = active_cp.as_ref().map(|cp| cp.watch_membership());
     let mut phones_membership_rx = mesh.phones.watch_membership();
@@ -733,6 +734,7 @@ async fn session(
                     // its registration and its links stay (lane D G1b/G1c: ending the run dropped every link); a bad
                     // line or a refusal ends the run. Reopens keep a floor (lane E P2 on 1720d106688) and wait in
                     // their own branch below, so nothing else in the run waits for them.
+                    access.set_fleet_hub_mesh(None);
                     let stale = match snapshots.take() {
                         Some(mut ended) => (&mut ended.stale).await.ok(),
                         None => None,
@@ -784,6 +786,7 @@ async fn session(
                     &mesh.bindings,
                     pen_links.as_deref(),
                 );
+                access.set_fleet_hub_mesh(Some(&last_snapshot.mesh));
                 if newly_reachable {
                     mem_sync::notify_memory_mesh_ready(host.memory());
                 }

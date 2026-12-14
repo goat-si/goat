@@ -670,6 +670,7 @@ struct PendingGoalControl {
 const SETTLE_AFTER_RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 struct Actor {
+    bot_conversation: bool,
     host: Host,
     id: ThreadId,
     parent: Option<ThreadId>,
@@ -857,6 +858,7 @@ type TurnModelResult = Result<
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 // The actor's free functions and types, by topic, re-exported at their old paths.
+mod bot_write;
 mod msg;
 mod redaction;
 mod refusals;

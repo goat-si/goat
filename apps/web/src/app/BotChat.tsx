@@ -11,6 +11,7 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { shallowEqual, useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { botCanSend, botSendTarget, outboxBelongsToBot, poolDraftKey } from "../bot-home/poolMainBot.ts";
 import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
 import { INITIAL_COMPUTER_USE_STATE, couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder, usageLimitRecovery } from "@goat2/client";
 import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
@@ -74,7 +75,7 @@ import { btn } from "./rail.tsx";
 
 function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
-  const profileSelection = useHostSelector((s) => s.state.bots[bot.botId]?.defaultModelSelection, Object.is);
+  const profileSelection = useHostSelector((s) => (bot.poolProfile ?? s.state.bots[bot.botId])?.defaultModelSelection, Object.is);
   const botModel = useBotModelChange(
     bot.tabThreadId ? null : bot.botId,
     bot.threadId,
@@ -136,7 +137,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     demo: s.demo,
   }));
   const botOutbox = useHostSelector(
-    (s) => s.outbox.filter((e) => (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId)),
+    (s) => s.outbox.filter((e) => outboxBelongsToBot(e.target, bot)),
     shallowEqual,
   );
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
@@ -214,7 +215,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     return out;
   })();
   // A chat tab (#4246) keeps its own draft; the session thread keeps the bot's draft key from before tabs.
-  const botDraftKey = threadKey(bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`, bot.card?.machine);
+  const botDraftKey = poolDraftKey(bot) ?? threadKey(bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`, bot.card?.machine);
   const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
   const composer = useV1ThreadComposerState({
     threadId: bot.threadId,
@@ -248,7 +249,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     threadId: bot.threadId,
     ...(bot.card?.machine ? { machine: bot.card.machine } : {}),
     // Kept answers belong to this bot's thread on its machine (its answers still route as before).
-    draftScope: bot.threadId && bot.card?.machine ? `${bot.card.machine.nodeId}:${bot.threadId}` : bot.threadId,
+    draftScope: bot.poolProfile ? botDraftKey : bot.threadId && bot.card?.machine ? `${bot.card.machine.nodeId}:${bot.threadId}` : bot.threadId,
     openRequests: thread.openRequests,
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,
@@ -285,7 +286,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     cursorNeedsYou: desktopCursor?.needsYou === true,
     dockState: dock.cuaState,
   });
-  const profileSelection = useHostSelector((s) => s.state.bots[bot.botId]?.defaultModelSelection, Object.is);
+  const profileSelection = useHostSelector((s) => (bot.poolProfile ?? s.state.bots[bot.botId])?.defaultModelSelection, Object.is);
   const explicitModelSelection = bot.card?.engine.modelSelection ?? profileSelection ?? null;
   const modelSelection = explicitModelSelection ?? DEFAULT_SELECTION;
   const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
@@ -306,9 +307,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     : dock.active !== null ? webTForLocale("context.answerRequest", undefined, locale)
     : fenced ? webTForLocale("context.cannotAccept", undefined, locale)
     : null;
-  const compaction = useManualCompaction({ threadId: bot.threadId, provider: engineProvider, disabledReason: compactDisabledReason });
+  const compaction = useManualCompaction({ threadId: bot.threadId, machine: bot.card?.machine, target: botSendTarget(bot), canSend: () => botCanSend(client, bot), provider: engineProvider, disabledReason: compactDisabledReason });
   const handleClearBotSession = async () => {
-    if (!bot.threadId || fenced) return;
+    if (!bot.threadId || fenced || !botCanSend(client, bot)) return;
     const res = await client.command({
       type: "clear_session",
       threadId: bot.threadId,
@@ -414,11 +415,11 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         outbox,
         fenced,
         connection: snap.connection,
-        onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(id); },
+        onRetry: (id) => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } if (botCanSend(client, bot)) client.resend(id); },
         onCopyToComposer: (o) => copyOutboxToComposer(o.text),
         onDiscard: (id) => client.discard(id),
       }),
-    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcome, latestDraftSignature, copyOutboxToComposer, bot.threadId, bot.botId],
+    [outbox, thread.starting, handoff.steering, running, fenced, snap.connection, client, welcome, latestDraftSignature, copyOutboxToComposer, bot],
   );
   const hasActiveOutbox = hasActiveOutboxEntries(snap.connection, outbox);
   // The live run already sent its result: the footer stops saying Thinking under the answer (botDeliveredResultAt).
@@ -459,7 +460,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   };
   const editCas = useQueueCasControl({ run: runCommand, threadId: bot.threadId, machine: bot.card?.machine, cardQueueRevision: bot.card?.queueRevision });
   const send = async (options?: { readonly alternateModifier?: boolean; readonly confirmedPreference?: boolean }) => {
-    if (fenced) return;
+    if (fenced || !botCanSend(client, bot)) return;
     if (editing && bot.threadId) {
       const rawText = trimComposerMessage(inputRef.current?.getValue() ?? editingDraft);
       if (!rawText) return;
@@ -511,14 +512,14 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     const endSend = uploads.beginSend?.();
     if (endSend === null) return;
     await (async () => {
-      if (!(await dock.beforeSend(outgoingText))) return;
+      if (!(await dock.beforeSend(outgoingText)) || !botCanSend(client, bot)) return;
       if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
       setError(null);
       // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.
       const quotedReply = polish.reply;
       const sendText = polish.quoteOutgoing(outgoingText, expanded);
       client.sendMessage(
-        bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
+        botSendTarget(bot),
         sendText,
         followUpModeOf(bot.card, {
           followUpBehavior,
@@ -541,7 +542,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   // prompt joins the composer after any text already there, so neither it nor the person's draft is lost.
   const sendVisualFollowUp = ({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
-    if (!text || fenced) return;
+    if (!text || fenced || !botCanSend(client, bot)) return;
     if (welcome.isBlocked() || modelDock.holdsDraft || dock.active !== null || editing !== null || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) {
       const draft = (inputRef.current?.getValue() ?? "").trimEnd();
       if (editing !== null) setEditingDraft(draft ? `${draft}\n${text}` : text);
@@ -551,7 +552,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     }
     setError(null);
     client.sendMessage(
-      bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
+      botSendTarget(bot),
       text,
       followUpModeOf(bot.card, { followUpBehavior, running }),
     );
@@ -587,7 +588,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
           actions={o.status === "unconfirmed" || o.status === "failed" ? <>
             {o.retryable === false ? null : (
-              <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(o.clientRequestId); }} />
+              <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } if (botCanSend(client, bot)) client.resend(o.clientRequestId); }} />
             )}
             <TextButton label={webTForLocale("outbox.copyToComposer", undefined, locale)} onClick={() => copyOutboxToComposer(o.text)} />
             <TextButton label={webTForLocale("outbox.delete", undefined, locale)} onClick={() => client.discard(o.clientRequestId)} />
@@ -829,7 +830,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
   const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(running && bot.threadId && (!hasRunningDraft || stopRequested));
-  const liveAction = useComposerLiveAction({ scopeKey: bot.threadId ?? `bot:${bot.botId}`, mode: "bot_live", threadId: bot.threadId ?? undefined, botId: bot.botId, botName: bot.name, contextLabel: bot.name, disabled: dock.inputDisabled || editing !== null || fenced || dock.active !== null, hasAnyDraftOrAttachment, showStop });
+  const liveAction = useComposerLiveAction({ scopeKey: chatKey ?? `bot:${bot.botId}`, mode: "bot_live", threadId: chatKey ?? undefined, botId: bot.botId, botName: bot.name, contextLabel: bot.name, disabled: dock.inputDisabled || editing !== null || fenced || dock.active !== null, hasAnyDraftOrAttachment, showStop });
   const stopAndSend = <ComposerPrimaryActionButton mode={liveAction.mode} canSend={canSend} sendAriaLabel={sendLabels.ariaLabel} sendTitle={sendLabels.title} onSend={(opts) => void send(opts)} stop={effectiveStopButton} stopDataAttrs={{ "data-bot-stop": "" }} liveMode={liveAction.liveMode} liveAriaLabel={liveAction.liveAriaLabel} liveTitle={liveAction.liveTitle} onLivePrepare={liveAction.onLivePrepare} onLiveAction={liveAction.onLiveAction} />;
 
   return (

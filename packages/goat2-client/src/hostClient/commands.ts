@@ -49,6 +49,8 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   resolveTarget = (t: OutboxTarget): string | null => {
     if (this.cardDraft) this.publishCards();
     if (t.threadId) return t.threadId;
+    // A bare bot id cannot resolve a machine-scoped chat or a previous owner generation.
+    if (t.expectedPoolOwner || t.machine) return null;
     if (t.botId) {
       const bot = this.snapshot.state.bots[t.botId];
       if (bot) return bot.sessionThreadId;
@@ -72,6 +74,8 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   };
 
   private checkOutboxEntryCapability = (entry: OutboxEntry): "defer" | string | null => {
+    const ownerGate = this.hostStatusFeed.checkPoolTarget(entry.target);
+    if (ownerGate) return ownerGate;
     // S5c-C2: a one-reply model override goes only to a host that runs the bot model policy; an older host would
     // ignore the field and answer on the thread's own model, the silent switch B1 forbids.
     if (entry.modelOverride) {

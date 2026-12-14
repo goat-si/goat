@@ -564,4 +564,14 @@ pub enum PeerRpcBody {
     PoolReplicaPush {
         replica: Box<goat2_contracts::pool_replica::PoolReplica>,
     },
+    /// A bounded Hub operation. Its typed payload belongs to the bot coordinator,
+    /// never to the client command router.
+    FleetHub {
+        #[serde(deserialize_with = "validation::hub_version")]
+        v: u8,
+        #[serde(deserialize_with = "validation::hub_scope")]
+        scope: String,
+        #[serde(deserialize_with = "validation::hub_request")]
+        request: Value,
+    },
 }

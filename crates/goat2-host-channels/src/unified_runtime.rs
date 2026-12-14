@@ -57,6 +57,9 @@ use crate::telegram::{
 };
 use zeroize::Zeroizing;
 
+#[path = "hub_connector.rs"]
+mod hub_connector;
+pub use hub_connector::{ChannelRoute, HubConnector};
 #[path = "unified_conversations.rs"]
 mod unified_conversations;
 #[path = "unified_discord_interactions.rs"]
@@ -224,6 +227,7 @@ struct ActiveLeases {
 }
 #[derive(Default)]
 struct SupervisorState {
+    connector: Option<Arc<dyn HubConnector>>,
     started: bool,
     sink: Option<Arc<dyn UnifiedChannelInboundSink>>,
     discord_workers: BTreeMap<String, SupervisedTask>,
@@ -1110,7 +1114,7 @@ async fn process_discord_inbound(
                 attachments,
                 auth_header_value: None,
             };
-            let tid = match sink.deliver_inbound(msg).await {
+            let tid = match deps.deliver(sink.as_ref(), msg).await {
                 Ok(tid) => tid,
                 Err(err) => {
                     if let Some(ref tok) = token_for_rekey {
@@ -1954,7 +1958,7 @@ async fn process_telegram_inbound(
                 attachments,
                 auth_header_value: None,
             };
-            let tid = sink.deliver_inbound(msg).await?;
+            let tid = deps.deliver(sink.as_ref(), msg).await?;
             let conv = TelegramConversation {
                 connection_id: cid,
                 conversation_key: acc.conversation_key,
@@ -2923,7 +2927,7 @@ async fn process_managed_slack_frame(
     };
     let convs = &deps.managed_slack_convs;
     let pre_inserted = convs.insert_new(&suggested_tid_str, new_conv(cid.clone(), addr.clone()));
-    let tid = match sink.deliver_inbound(msg).await {
+    let tid = match deps.deliver(sink.as_ref(), msg).await {
         Ok(tid) => tid,
         Err(err) => {
             if pre_inserted {

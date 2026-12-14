@@ -294,6 +294,17 @@ impl AttachmentUploads {
         Ok((thread_id, attachment_id, upload.clone()))
     }
 
+    /// Internal senders use the same streaming PUT and publication checks as the HTTP route.
+    pub async fn put_stream(
+        self: Arc<Self>,
+        token: String,
+        size: u64,
+        stream: impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static,
+    ) -> Result<ChatAttachment, UploadError> {
+        self.put(token, Some(size), axum::body::Body::from_stream(stream))
+            .await
+    }
+
     /// `PUT /api/attachments/upload/{token}`: stream the body to a part file (no record or host
     /// lock held), stop as soon as it passes `sizeBytes`, then publish it into the thread's blobs
     /// without replacing anything (v1 AttachmentUpload.ts:141-248).

@@ -6,6 +6,7 @@ import {
   type ChatAttachmentInput,
   type ClientFrame,
   type ComposerContextRecord,
+  type ExpectedPoolOwner,
   type InputModeKnown,
   type LogLine,
   type MachineRef,
@@ -21,7 +22,22 @@ export interface OutboxTarget {
   botId?: string;
   threadId?: string;
   machine?: MachineRef;
+  /** Captured with the selected chat. Never replace it with a newer owner on retry. */
+  expectedPoolOwner?: ExpectedPoolOwner;
 }
+
+/** PoolOwner is structurally assignable to ExpectedPoolOwner. Keep roster and phase out of
+ * persisted drafts and the closed send_input object even when a caller passes the full view. */
+function captureTarget(target: OutboxTarget): OutboxTarget {
+  const copy = { ...target };
+  if (copy.machine) copy.machine = { ...copy.machine };
+  if (copy.expectedPoolOwner) {
+    const { clusterId, generation, rosterRevision, nodeId } = copy.expectedPoolOwner;
+    copy.expectedPoolOwner = { clusterId, generation, rosterRevision, nodeId };
+  }
+  return copy;
+}
+
 export interface OutboxEntry {
   clientRequestId: string;
   target: OutboxTarget;
@@ -41,6 +57,10 @@ export interface OutboxEntry {
   /** False when the host rejected the payload permanently (e.g. payload_too_large); Retry is withheld. */
   retryable?: boolean;
   createdAt: string;
+}
+
+function restoreEntry(entry: OutboxEntry): OutboxEntry {
+  return { ...entry, target: captureTarget(entry.target), status: entry.status === "sending" ? "unconfirmed" : entry.status };
 }
 
 export interface OutboxStorage {
@@ -98,7 +118,7 @@ export class Outbox {
     this.now = now;
     this.onTrace = options?.onTrace;
     // A reload while sending means the result may be lost: never guess, ask the person.
-    this.entries = storage.load().map((e) => (e.status === "sending" ? { ...e, status: "unconfirmed" as const } : e));
+    this.entries = storage.load().map(restoreEntry);
     this.persist();
   }
 
@@ -143,7 +163,7 @@ export class Outbox {
   ): OutboxEntry {
     const entry: OutboxEntry = {
       clientRequestId: this.newId(),
-      target,
+      target: captureTarget(target),
       text,
       mode,
       ...(attachments?.length ? { attachments: [...attachments] } : {}),
@@ -196,6 +216,7 @@ export class Outbox {
       clientRequestId: e.clientRequestId,
       threadId,
       ...(e.target.machine ? { machine: e.target.machine } : {}),
+      ...(e.target.expectedPoolOwner ? { expectedPoolOwner: e.target.expectedPoolOwner } : {}),
       text: e.text,
       mode: e.mode,
       ...(e.attachments?.length ? { attachments: e.attachments } : {}),
@@ -252,7 +273,7 @@ export class Outbox {
     for (const e of entries) {
       if (known.has(e.clientRequestId) || e.status === "confirmed") continue;
       known.add(e.clientRequestId);
-      joined.push(e.status === "sending" ? { ...e, status: "unconfirmed" } : { ...e });
+      joined.push(restoreEntry(e));
     }
     if (joined.length === 0) return 0;
     this.entries = [...this.entries, ...joined];

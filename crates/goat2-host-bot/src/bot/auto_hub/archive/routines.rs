@@ -1,0 +1,148 @@
+//! Portable timers bound to transferred chats. Webhook credentials, shell gates,
+//! launch directories and projects cannot follow a chat onto another computer.
+use super::*;
+use crate::scheduled_tasks::{
+    LastRunRecord, LastRunStatus, StoredNotificationPolicy, StoredSchedule, StoredTiming,
+    TaskRecord,
+};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Routine {
+    id: String,
+    thread: ThreadId,
+    title: String,
+    prompt: String,
+    enabled: bool,
+    fresh: bool,
+    schedule: StoredSchedule,
+    notifications: StoredNotificationPolicy,
+    timing: StoredTiming,
+    next: Option<i64>,
+    status: LastRunStatus,
+    last: Option<LastRunRecord>,
+    runs: Vec<LastRunRecord>,
+    count: u64,
+    last_at: Option<i64>,
+    created: i64,
+    updated: i64,
+}
+
+pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec<Routine>> {
+    let store = host
+        .scheduled_tasks()
+        .store()
+        .lock()
+        .map_err(|_| "scheduler lock")?;
+    let mut tasks = Vec::new();
+    for thread in threads {
+        for t in store
+            .list_tasks_by_bound_thread(thread.as_str())
+            .map_err(|_| "cannot read bound tasks")?
+        {
+            if t.gate_script.is_some()
+                || t.schedule.is_webhook()
+                || t.last_run_status == LastRunStatus::Running
+            {
+                return Err("bound routine requires local settlement".into());
+            }
+            if tasks.len() >= 4096 {
+                return Err("too many bound tasks".into());
+            }
+            tasks.push(Routine {
+                id: t.id,
+                thread: thread.clone(),
+                title: t.title,
+                prompt: t.prompt,
+                enabled: t.enabled,
+                fresh: t.fresh_session,
+                schedule: t.schedule,
+                notifications: t.notification_policy,
+                timing: t.timing,
+                next: t.next_run_at_ms,
+                status: t.last_run_status,
+                last: t.last_run,
+                runs: t.recent_runs,
+                count: t.run_count,
+                last_at: t.last_run_at_ms,
+                created: t.created_at_ms,
+                updated: t.updated_at_ms,
+            });
+        }
+    }
+    clean(host, &tasks)
+}
+
+pub(super) fn validate(tasks: &[Routine], map: &Mapping) -> ResultOf<()> {
+    let mut ids = BTreeSet::new();
+    for t in tasks {
+        if !ids.insert(&t.id)
+            || !map.threads.contains_key(&t.thread)
+            || t.schedule.is_webhook()
+            || t.status == LastRunStatus::Running
+            || t.schedule.clone().validate_and_normalize().is_err()
+            || t.count > i64::MAX as u64
+            || tasks.len() > 4096
+        {
+            return Err("invalid Hub routine".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn install(host: &Host, tasks: &[Routine], map: &Mapping, op: &str) -> ResultOf<()> {
+    let mut store = host
+        .scheduled_tasks()
+        .store()
+        .lock()
+        .map_err(|_| "scheduler lock")?;
+    for t in tasks {
+        let thread = map.threads[&t.thread].to_string();
+        let remap = |mut r: LastRunRecord| {
+            if r.thread_id.as_deref() == Some(t.thread.as_str()) {
+                r.thread_id = Some(thread.clone());
+            }
+            r
+        };
+        let task = TaskRecord {
+            id: local("task", op, &t.id),
+            project_id: String::new(),
+            title: t.title.clone(),
+            prompt: t.prompt.clone(),
+            enabled: t.enabled,
+            bound_thread_id: Some(thread.clone()),
+            fresh_session: t.fresh,
+            schedule: t.schedule.clone(),
+            notification_policy: t.notifications,
+            next_run_at_ms: t.next,
+            last_run_status: t.status,
+            last_run: t.last.clone().map(remap),
+            recent_runs: t.runs.iter().cloned().map(remap).collect(),
+            last_run_error: None,
+            run_count: t.count,
+            last_run_at_ms: t.last_at,
+            webhook_token: None,
+            webhook_secret_digest: None,
+            webhook_signature_secret_ref: None,
+            creator_model_selection: None,
+            creator_runtime_mode: None,
+            creator_cwd: None,
+            gate_script: None,
+            gate_timeout_ms: None,
+            timing: t.timing.clone(),
+            created_at_ms: t.created,
+            updated_at_ms: t.updated,
+        };
+        match store
+            .get_task(&task.id)
+            .map_err(|_| "cannot read Hub routine")?
+        {
+            Some(existing) if existing == task => (),
+            Some(_) => return Err("Hub routine collision".into()),
+            None => store
+                .insert_task(&task)
+                .map_err(|_| "cannot install Hub routine")?,
+        }
+    }
+    Ok(())
+}

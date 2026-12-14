@@ -34,7 +34,6 @@ use super::scheduler::{
 use super::store::{DedupStatus, ProactiveStore};
 use crate::bot::HostBots;
 
-pub(super) const MAIN_BOT_ID: &str = "goat";
 pub(super) const MAX_ITEMS_PER_BRIEFING: usize = 12;
 const EVENT_COALESCE_WINDOW: Duration = Duration::from_secs(15);
 const ARMED_SLEEP_GUARD: Duration = Duration::from_secs(30);
@@ -49,9 +48,30 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-pub(super) fn main_bot_thread_id(host: &Host) -> Option<ThreadId> {
-    host.bot(&BotId::from(MAIN_BOT_ID))
-        .map(|b| b.session_thread_id)
+/// Resolve once per operation so the ID used for claims and the thread we fence agree.
+pub(super) fn main_target(host: &Host) -> Result<(BotId, Option<ThreadId>), String> {
+    if host.bot_runtime().bot_writes_frozen(host) {
+        return Err("Hub writes are frozen".into());
+    }
+    if let Some(main) = crate::bot::pool::mapped_main(host) {
+        return Ok((main.bot_id, Some(main.session_thread_id)));
+    }
+    if crate::bot::pool::automatic(host) {
+        return Err("automatic Hub main is not ready on this machine".into());
+    }
+    Ok((BotId::from("goat"), None))
+}
+
+pub(super) async fn authorize_main(host: &Host) -> Result<(BotId, Option<ThreadId>), String> {
+    let target = main_target(host)?;
+    if crate::bot::pool::automatic(host) {
+        let thread = target.1.as_ref().ok_or("no automatic Hub main thread")?;
+        crate::bot::pool_brain::output_allowed(host, thread)
+            .await
+            .map_err(|e| e.to_string())?;
+        verify_fence_now(host, Some(thread))?;
+    }
+    Ok(target)
 }
 
 pub fn build_status_snapshot(
@@ -65,10 +85,14 @@ pub fn build_status_snapshot(
     let (unread_briefings, pending_drafts, last_run_at_ms, last_outcome) =
         store.counts_summary()?;
     let latest_briefing = store.list_briefings(1)?.into_iter().next();
-    let next_briefing_at_ms = next_morning_briefing_slot(&settings, MAIN_BOT_ID, now, |fid| {
-        store.has_firing_id(fid).unwrap_or(false)
-    })
-    .map(|slot| slot.due_at_ms);
+    let next_briefing_at_ms = main_target(host)
+        .ok()
+        .and_then(|(id, _)| {
+            next_morning_briefing_slot(&settings, id.as_str(), now, |fid| {
+                store.has_firing_id(fid).unwrap_or(false)
+            })
+        })
+        .map(|slot| slot.due_at_ms);
 
     Ok(ProactiveStatusSnapshot {
         enabled: settings.enabled,
@@ -131,14 +155,24 @@ pub async fn run_proactive_cycle_at(
     now: i64,
 ) -> Result<(ProactiveAuditOutcome, Option<ProactiveBriefing>, String), String> {
     let _guard = host.bot_services().proactive.run_lock.lock().await;
+    let _ticket = goat2_host_core::bot::runtime::BotWrite::admit(host)?;
     let host_settings = host.settings_store().get();
     let settings = &host_settings.proactive_bot;
-    let bot_thread = main_bot_thread_id(host);
+    let (id, bot_thread) = authorize_main(host).await?;
+    let bot_id = id.as_str();
+    if crate::bot::pool::automatic(host)
+        && !firing_id.split_once(':').is_some_and(|(_, tail)| {
+            tail.strip_prefix(bot_id)
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+    {
+        return Err("proactive firing belongs to a previous Hub main".into());
+    }
 
     if trigger != ProactiveTriggerKind::Manual {
         if !settings.enabled || settings.proactivity_level == ProactiveLevel::Off {
             let _ = store.record_audit(
-                MAIN_BOT_ID,
+                bot_id,
                 kind,
                 trigger,
                 ProactiveAuditOutcome::Paused,
@@ -155,7 +189,7 @@ pub async fn run_proactive_cycle_at(
         }
         if settings.is_paused_at(now) {
             let _ = store.record_audit(
-                MAIN_BOT_ID,
+                bot_id,
                 kind,
                 trigger,
                 ProactiveAuditOutcome::Paused,
@@ -190,7 +224,7 @@ pub async fn run_proactive_cycle_at(
             store.record_completed_firing(&firing_id, ProactiveAuditOutcome::BudgetPaused, now)?;
         }
         let _ = store.record_audit(
-            MAIN_BOT_ID,
+            bot_id,
             kind,
             trigger,
             ProactiveAuditOutcome::BudgetPaused,
@@ -231,6 +265,9 @@ pub async fn run_proactive_cycle_at(
     // Atomically commit harvested candidates, their associated private channel drafts (so
     // quiet-hours-deferred or capped items never lose their drafts), and source watermarks in
     // one SQLite transaction. Any write failure rolls back all watermarks cleanly.
+    if crate::bot::pool::automatic(host) {
+        verify_fence_now(host, bot_thread.as_ref())?;
+    }
     store.commit_harvest_batch_atomic(
         &batch.items,
         &batch.drafts,
@@ -248,7 +285,7 @@ pub async fn run_proactive_cycle_at(
             )?;
         }
         let _ = store.record_audit(
-            MAIN_BOT_ID,
+            bot_id,
             kind,
             trigger,
             ProactiveAuditOutcome::DeferredQuietHours,
@@ -295,7 +332,7 @@ pub async fn run_proactive_cycle_at(
             store.record_completed_firing(&firing_id, ProactiveAuditOutcome::NothingToDo, now)?;
         }
         let _ = store.record_audit(
-            MAIN_BOT_ID,
+            bot_id,
             kind,
             trigger,
             ProactiveAuditOutcome::NothingToDo,
@@ -326,7 +363,7 @@ pub async fn run_proactive_cycle_at(
     let claimed_causes = match claim_before_emit(
         host,
         bot_thread.as_ref(),
-        MAIN_BOT_ID,
+        bot_id,
         &firing_id,
         &cause_keys,
         now,
@@ -343,7 +380,7 @@ pub async fn run_proactive_cycle_at(
                 )?;
             }
             let _ = store.record_audit(
-                MAIN_BOT_ID,
+                bot_id,
                 kind,
                 trigger,
                 ProactiveAuditOutcome::NothingToDo,
@@ -360,7 +397,7 @@ pub async fn run_proactive_cycle_at(
         }
         ClaimDecision::PoolNotPrimary(why) => {
             let _ = store.record_audit(
-                MAIN_BOT_ID,
+                bot_id,
                 kind,
                 trigger,
                 ProactiveAuditOutcome::PoolNotPrimary,
@@ -412,7 +449,7 @@ pub async fn run_proactive_cycle_at(
     let summary = build_concise_summary(&candidates);
     let briefing = ProactiveBriefing {
         id: briefing_id,
-        bot_id: MAIN_BOT_ID.to_owned(),
+        bot_id: bot_id.to_owned(),
         kind,
         trigger_kind: trigger,
         firing_id: firing_id.clone(),
@@ -452,7 +489,7 @@ pub async fn run_proactive_cycle_at(
     }
     let _ = store.add_daily_tokens(&day_key, batch.token_cost_est);
     let _ = store.record_audit(
-        MAIN_BOT_ID,
+        bot_id,
         kind,
         trigger,
         ProactiveAuditOutcome::Surfaced,
@@ -530,13 +567,7 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
     let Ok(store) = ProactiveStore::open(&host.options().data_dir) else {
         return;
     };
-    // Startup crash recovery for in-flight drafts.
-    if let Ok(slack_inflight) = store.recover_inflight_drafts_on_startup() {
-        for rec in slack_inflight {
-            let _ = reconcile_slack_draft(&host, &store, &rec.draft.id);
-        }
-    }
-
+    let mut recovery_pending = true;
     let wake = host.bot_services().proactive.wake.clone();
     let shutdown = host.bot_services().proactive.shutdown.clone();
     let mut settings_rx = host.settings_store().watch();
@@ -552,6 +583,18 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
     loop {
         if shutdown.load(Ordering::Acquire) {
             break;
+        }
+        // Recover only on a machine allowed to update draft delivery receipts. A newly
+        // acquired lease wakes this loop even if the schedule is disabled.
+        if recovery_pending
+            && authorize_main(&host).await.is_ok()
+            && let Ok(_ticket) = goat2_host_core::bot::runtime::BotWrite::admit(&host)
+            && let Ok(slack_inflight) = store.recover_inflight_drafts_on_startup()
+        {
+            for rec in slack_inflight {
+                let _ = reconcile_slack_draft(&host, &store, &rec.draft.id);
+            }
+            recovery_pending = false;
         }
         // Only changed() marks a version seen. A card winning select at the same
         // time as an unmute must not consume the settings wake and lose the rebuild.
@@ -574,6 +617,18 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
             continue;
         }
 
+        let Ok((id, _)) = main_target(&host) else {
+            pending_nudge_at = None;
+            rebuild_deadlines = true;
+            slot_backoff = None;
+            tokio::select! {
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep(ARMED_SLEEP_GUARD) => {}
+                res = settings_rx.changed() => if res.is_err() { break; }
+            }
+            continue;
+        };
+        let bot_id = id.as_str();
         // Rebuild once on activation, resume, settings changes and missed card events.
         // While armed, only changed threads and due pages require a fold read.
         let next_request = if super::unanswered::enabled(&settings, now) {
@@ -589,9 +644,13 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
 
         // Check if today's slot was missed beyond half-period grace and log once quietly.
         if let Some(missed_fid) =
-            missed_today_beyond_grace_firing_id(&settings, MAIN_BOT_ID, now, |fid| {
+            missed_today_beyond_grace_firing_id(&settings, bot_id, now, |fid| {
                 store.has_firing_id(fid).unwrap_or(false)
             })
+            && !missed_logged.contains(&missed_fid)
+            && authorize_main(&host)
+                .await
+                .is_ok_and(|(current, _)| current == id)
             && missed_logged.insert(missed_fid.clone())
         {
             let _ = store.record_completed_firing(
@@ -600,7 +659,7 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
                 now,
             );
             let _ = store.record_audit(
-                MAIN_BOT_ID,
+                bot_id,
                 ProactiveBriefingKind::MorningBriefing,
                 ProactiveTriggerKind::Schedule,
                 ProactiveAuditOutcome::MissedBeyondGrace,
@@ -612,7 +671,7 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
         }
 
         let slot = if !settings.is_paused_at(now) {
-            next_morning_briefing_slot(&settings, MAIN_BOT_ID, now, |fid| {
+            next_morning_briefing_slot(&settings, bot_id, now, |fid| {
                 store.has_firing_id(fid).unwrap_or(false)
             })
         } else {
@@ -739,7 +798,7 @@ pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn()
                     && tokio::time::Instant::now() >= due
                 {
                     pending_nudge_at = None;
-                    let firing_id = format!("event:{MAIN_BOT_ID}:{}", now_ms());
+                    let firing_id = format!("event:{bot_id}:{}", now_ms());
                     let _ = run_proactive_cycle(
                         &host,
                         &store,

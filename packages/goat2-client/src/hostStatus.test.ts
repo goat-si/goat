@@ -1,7 +1,7 @@
 // HostStatusFeed: one subscribe_host_status subscription owned by its watchers, replay, reconnect, refusal.
 import { describe, expect, it } from "vitest";
 import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
-import { HostStatusFeed, type HostStatus, type HostStatusEvent } from "./hostStatus.ts";
+import { readyPoolOwner, HostStatusFeed, type HostStatus, type HostStatusEvent } from "./hostStatus.ts";
 
 function setup() {
   const sent: ClientFrame[] = [];
@@ -97,4 +97,20 @@ describe("HostStatusFeed", () => {
     expect(feed.onFrame(error({ code: "unknown_frame", message: "unknown variant `subscribe_host_status`" }))).toBe(true);
     expect(seen.at(-1)).toEqual([null, "error"]);
   });
+});
+
+
+it("distinguishes legacy, invalid and ready owners, including a local Hub without poolMain", () => {
+  const poolOwner = {
+    v: 1, nodeId: "hub", clusterId: "c", generation: "18446744073709551615", rosterRevision: "1",
+    phase: "ready", roster: { "origin/goat": "goat-2" },
+  };
+  expect(readyPoolOwner(status("s"))).toBeNull();
+  expect(readyPoolOwner(status("s", { poolOwner }))).toEqual(poolOwner);
+  for (const invalid of [
+    null, { ...poolOwner, generation: "18446744073709551616" }, { ...poolOwner, generation: "0" },
+    { ...poolOwner, phase: "preparing" }, { ...poolOwner, v: 2 },
+    { ...poolOwner, roster: { "a/x": "bot", "b/y": "bot" } },
+    { ...poolOwner, roster: { "missing-origin": "bot" } },
+  ]) expect(readyPoolOwner(status("s", { poolOwner: invalid }))).toBe("waiting");
 });

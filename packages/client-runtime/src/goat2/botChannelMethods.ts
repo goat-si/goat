@@ -367,6 +367,7 @@ export function ingestGoat2BotMessage(
       {
         type: "send_input",
         threadId: address.threadId,
+        ...(input.expectedPoolOwner ? { expectedPoolOwner: input.expectedPoolOwner } : {}),
         text: input.text,
         mode: "followup",
         ...(attachments !== undefined ? { attachments } : {}),

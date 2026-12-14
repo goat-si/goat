@@ -244,6 +244,16 @@ pub async fn claim_before_emit(
     cause_keys: &[String],
     now_ms: i64,
 ) -> Result<ClaimDecision, String> {
+    let auto = crate::bot::pool::automatic(host);
+    if auto
+        && !crate::bot::pool::mapped_main(host).is_some_and(|b| {
+            b.bot_id.as_str() == bot_id && Some(&b.session_thread_id) == main_bot_thread
+        })
+    {
+        return Ok(ClaimDecision::PoolNotPrimary(
+            "missing or stale Hub main".into(),
+        ));
+    }
     if let Some(tid) = main_bot_thread
         && let Err(refused) = pool_brain::output_allowed(host, tid).await
     {
@@ -256,24 +266,31 @@ pub async fn claim_before_emit(
     // claimed and unsent. Any other thread (none, or the archived former main bot of a desktop
     // that lost the claim, which the gate does not gate) replicates whenever this machine is in a
     // Pool, so a desktop without the Pool's main bot never emits unreplicated.
-    let replicate = match main_bot_thread {
-        Some(tid) if pool_brain::main_bot_of(host, tid).is_some() => pool_brain::gated(host, tid),
-        _ => pool_brain::in_pool_now(host).await,
-    };
+    // Automatic fleets carry this ledger in the complete Hub transfer. Never read a
+    // previous generation's v1 replica or publish this claim as a stand-in tail.
+    let replicate = !auto
+        && match main_bot_thread {
+            Some(tid) if pool_brain::main_bot_of(host, tid).is_some() => {
+                pool_brain::gated(host, tid)
+            }
+            _ => pool_brain::in_pool_now(host).await,
+        };
 
     let data_dir = host.options().data_dir.clone();
     let path = claim_file_path(&data_dir, bot_id);
     let mut log = read_claim_log(&path)?;
     // Merge any replicated claims held in `<dataDir>/pool/replica.json` fail-closed.
-    let replica_file = pool_sync::read_file(&data_dir)
-        .map_err(|e| format!("unreadable_pool_replica_for_claims: {e}"))?;
-    if let Some(raw) = replica_file
-        .replica
-        .as_ref()
-        .and_then(|r| r.proactive_claims.as_deref())
-    {
-        let replicated = parse_replicated_claim_log(raw)?;
-        log.merge_from(&replicated, now_ms);
+    if !auto {
+        let replica_file = pool_sync::read_file(&data_dir)
+            .map_err(|e| format!("unreadable_pool_replica_for_claims: {e}"))?;
+        if let Some(raw) = replica_file
+            .replica
+            .as_ref()
+            .and_then(|r| r.proactive_claims.as_deref())
+        {
+            let replicated = parse_replicated_claim_log(raw)?;
+            log.merge_from(&replicated, now_ms);
+        }
     }
     log.version = 1;
     log.prune(now_ms);
@@ -291,6 +308,13 @@ pub async fn claim_before_emit(
         return Ok(ClaimDecision::AlreadyClaimed);
     }
 
+    // The complete transfer carries claims. Reserve the protected revision before writing
+    // and wait for its durable acknowledgment before allowing the briefing to appear.
+    let write = if auto {
+        Some(host.bot_runtime().begin_bot_write(host).await?)
+    } else {
+        None
+    };
     // Re-check fence immediately before committing the claim.
     if let Some(tid) = main_bot_thread
         && let Err(refused) = pool_brain::output_still_valid(host, tid)
@@ -305,6 +329,10 @@ pub async fn claim_before_emit(
     }
     log.updated_at_ms = now_ms;
     write_claim_log_atomic(&path, &log)?;
+    if let Some(write) = write {
+        write.finish(host).await?;
+        verify_fence_now(host, main_bot_thread)?;
+    }
 
     // In a Pool, replicate the claim under our live brain fence to a quorum of Pool desktops
     // BEFORE emitting any user-visible output (fail-closed on partition/replication error).
@@ -350,6 +378,12 @@ pub fn unclaim_cause(
 
 /// Verifies the Pool write fence immediately before any side effect lands.
 pub fn verify_fence_now(host: &Host, main_bot_thread: Option<&ThreadId>) -> Result<(), String> {
+    if crate::bot::pool::automatic(host)
+        && crate::bot::pool::mapped_main(host)
+            .is_none_or(|b| Some(&b.session_thread_id) != main_bot_thread)
+    {
+        return Err("missing or stale Hub main".into());
+    }
     if let Some(tid) = main_bot_thread {
         pool_brain::output_still_valid(host, tid)
             .map_err(|r| format!("pool_not_primary: {r:?}"))?;

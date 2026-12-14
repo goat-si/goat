@@ -162,6 +162,7 @@ impl ClusterPeerConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlPlaneMode {
     Disabled,
+    Auto,
     Standalone,
     ClusterMember {
         node_id: NodeId,
@@ -204,16 +205,42 @@ impl fmt::Debug for ControlPlaneConfig {
 }
 
 impl ControlPlaneConfig {
-    /// Builds a config from `GOAT2_CONTROL_PLANE*` environment variables, falling back to resuming
-    /// an existing `<data_dir>/control/cluster.json` as [`ControlPlaneMode::Standalone`] or
-    /// staying [`ControlPlaneMode::Disabled`] when unset.
+    /// Production default. Injectable and fake hosts use [Self::for_host] instead.
     pub fn from_env(data_dir: PathBuf, machine_id: String) -> Self {
-        let existing_cluster = ControlDir::open(&data_dir)
-            .ok()
-            .and_then(|dir| dir.cluster().ok().flatten());
-        let cluster_exists =
-            existing_cluster.is_some() || data_dir.join("control").join("cluster.json").exists();
+        Self::for_host(data_dir, machine_id, true)
+    }
 
+    pub fn for_host(data_dir: PathBuf, machine_id: String, real_engine: bool) -> Self {
+        let setting = std::env::var(CONTROL_PLANE_ENV);
+        let mode_name = setting.as_ref().map(|s| s.trim().to_ascii_lowercase()).ok();
+        if matches!(mode_name.as_deref(), Some("0" | "false" | "off")) {
+            return Self::disabled(data_dir, machine_id);
+        }
+
+        // Reading configuration must never create a control directory. During a
+        // cutover cluster.json may still name the old node or be between renames.
+        let mut config_error = None;
+        let existing_cluster = match auto::read_cluster(&data_dir) {
+            Ok(info) => info,
+            Err(e) => {
+                config_error = Some(format!("unreadable control record: {e}"));
+                None
+            }
+        };
+        let transition = match auto::read_adoption(&data_dir) {
+            Ok(value) => value.is_some(),
+            Err(e) => {
+                config_error = Some(format!("unreadable learner journal: {e}"));
+                false
+            }
+        };
+        let automatic = transition || existing_cluster.as_ref().is_some_and(auto::is_auto);
+        if !real_engine && matches!(setting, Err(std::env::VarError::NotPresent)) {
+            return Self {
+                config_error,
+                ..Self::disabled(data_dir, machine_id)
+            };
+        }
         let transport_mode = std::env::var(CONTROL_PLANE_TRANSPORT_ENV)
             .ok()
             .and_then(|raw| ControlTransportMode::parse(&raw))
@@ -235,9 +262,8 @@ impl ControlPlaneConfig {
             .unwrap_or(true);
 
         let mut bootstrap_initial_voters = false;
-        let mut config_error: Option<String> = None;
-        let mode = match std::env::var(CONTROL_PLANE_ENV) {
-            Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+        let mode = match mode_name.as_deref() {
+            Some(raw) => match raw {
                 "1" | "true" | "standalone" | "on" => ControlPlaneMode::Standalone,
                 "0" | "false" | "off" => ControlPlaneMode::Disabled,
                 "cluster" | "cluster_member" | "member" => {
@@ -278,17 +304,34 @@ impl ControlPlaneConfig {
                         bootstrap_single_voter,
                     }
                 }
-                _ if cluster_exists => ControlPlaneMode::Standalone,
-                _ => ControlPlaneMode::Disabled,
-            },
-            Err(_) => {
-                if cluster_exists {
-                    ControlPlaneMode::Standalone
-                } else {
+                "auto" => ControlPlaneMode::Auto,
+                _ => {
+                    config_error = Some("invalid control plane mode".into());
                     ControlPlaneMode::Disabled
                 }
+            },
+            None if matches!(setting, Err(std::env::VarError::NotUnicode(_))) => {
+                config_error = Some("invalid control plane mode".into());
+                ControlPlaneMode::Disabled
             }
+            None if existing_cluster.is_some() && !automatic => ControlPlaneMode::Standalone,
+            None => ControlPlaneMode::Auto,
         };
+        if automatic && mode != ControlPlaneMode::Auto {
+            config_error = Some("manual configuration conflicts with an automatic record".into());
+        }
+        if mode == ControlPlaneMode::Auto
+            && (!initial_peers.is_empty()
+                || [
+                    CONTROL_PLANE_NODE_ID_ENV,
+                    CONTROL_PLANE_CLUSTER_ID_ENV,
+                    CONTROL_PLANE_BOOTSTRAP_ENV,
+                ]
+                .iter()
+                .any(|k| std::env::var_os(k).is_some()))
+        {
+            config_error = Some("automatic startup conflicts with static cluster settings".into());
+        }
 
         let voter_paths = initial_peers
             .iter()

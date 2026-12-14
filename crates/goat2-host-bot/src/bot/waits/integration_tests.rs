@@ -70,6 +70,7 @@ async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )
@@ -383,6 +384,7 @@ async fn worker_is_limited_to_one_wait() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )
@@ -506,6 +508,7 @@ async fn human_input_with_same_key_does_not_hide_system_wake() {
             mode: InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         },
     )

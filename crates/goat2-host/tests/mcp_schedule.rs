@@ -991,6 +991,7 @@ async fn mcp_schedule_approval_gate_covers_create_update_delete_and_decline() {
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await
@@ -1247,6 +1248,7 @@ async fn mcp_schedule_hard_blocks_recursive_create_from_fresh_and_bound_schedule
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
             workspace_strategy: None,
+            expected_pool_owner: None,
             model_override: None,
         })
         .await

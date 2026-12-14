@@ -6,6 +6,14 @@ import { ChannelTaskId, type BotProfile } from "@goat2/contracts";
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { expect, it, vi } from "vite-plus/test";
 
+const storage = vi.hoisted(() => ({ present: true }));
+vi.mock("../../native/lazyNativeModules", async (original) => ({
+  ...(await original<typeof import("../../native/lazyNativeModules")>()),
+  loadFileSystem: async () => ({
+    Paths: { document: { uri: "file:///documents" } },
+    File: class { exists = storage.present; },
+  }),
+}));
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
 
 import {
@@ -37,7 +45,7 @@ const file = {
   name: "report.pdf",
   mimeType: "application/pdf",
   sizeBytes: 4,
-  fileUri: "file:///documents/report.pdf",
+  fileUri: "file:///documents/t3-composer-attachments/report.pdf",
 };
 const asked: GoatBotRow = {
   ...bot,
@@ -409,6 +417,100 @@ it("a typed answer still answers once the history comes back after sending did (
     await chat.press("Send message");
     expect(screenSession.answer).toHaveBeenCalledWith("Keep it", "task-ask", "q-ask");
   } finally {
+    await chat.close();
+  }
+});
+
+it("parks an elected owner's text and files through disconnect, account change and A to B to A", async () => {
+  setup(main);
+  const a = { owner: "cluster/A/1", account: "first", logicalBot: "origin/goat" };
+  screenSession.draftScope = a;
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    await typeInto(chat.view.container, "For A");
+    await act(async () => picker.onPicked?.([file]));
+    move(null);
+    await chat.view.rerender(<GoatBotScreen visible />);
+    expect(chat.typed()).toBe("");
+    expect(picker.release).not.toHaveBeenCalled();
+    move({ environmentId: "B", threadId: "bot" });
+    screenSession.draftScope = { ...a, owner: "cluster/B/2" };
+    await chat.view.rerender(<GoatBotScreen visible />);
+    expect(chat.typed()).toBe("");
+    expect(chat.button("Restore draft")).toBeUndefined();
+    expect(chat.button("Move draft here")).toBeDefined();
+    await chat.press("Send message");
+    expect(screenSession.send).not.toHaveBeenCalled();
+    move(main);
+    screenSession.draftScope = { ...a, account: "second" };
+    await chat.view.rerender(<GoatBotScreen visible />);
+    expect(chat.button("Restore draft")).toBeUndefined();
+    expect(chat.button("Move draft here")).toBeUndefined();
+    screenSession.draftScope = a;
+    await chat.view.rerender(<GoatBotScreen visible />);
+    expect(chat.typed()).toBe("");
+    await chat.press("Restore draft");
+    expect(chat.typed()).toBe("For A");
+    await chat.press("Send message");
+    expect(screenSession.send).toHaveBeenCalledWith("For A", [file]);
+  } finally {
+    screenSession.draftScope = undefined;
+    await chat.close();
+  }
+});
+
+it("keeps a resolving draft separate and requires a deliberate move even on the same thread", async () => {
+  setup(null);
+  composer.canType = true;
+  screenSession.draftScope = { owner: "pending", account: "early", logicalBot: "origin/goat" };
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    await typeInto(chat.view.container, "Not assigned");
+    move(main);
+    screenSession.draftScope = { ...screenSession.draftScope, owner: "cluster/A/3" };
+    await chat.view.rerender(<GoatBotScreen visible />);
+    expect(chat.typed()).toBe("");
+    await chat.press("Move draft here");
+    expect(chat.typed()).toBe("Not assigned");
+    expect(screenSession.send).not.toHaveBeenCalled();
+    screenSession.draftScope = { ...screenSession.draftScope, owner: "cluster/A/4" };
+    await chat.view.rerender(<GoatBotScreen visible />);
+    expect(chat.typed()).toBe("");
+    expect(chat.button("Restore draft")).toBeUndefined();
+  } finally {
+    screenSession.draftScope = undefined;
+    await chat.close();
+  }
+});
+
+it("parks a pick still being read, and reports a lost file without sending or dropping the text", async () => {
+  setup(main);
+  const a = { owner: "A", account: "picker", logicalBot: "origin/goat" };
+  screenSession.draftScope = a;
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    await typeInto(chat.view.container, "From the picker");
+    await chat.press("Add to message: Photo Library");
+    screenSession.draftScope = { ...a, owner: "B" };
+    await chat.view.rerender(<GoatBotScreen visible />);
+    await act(async () => picker.settle?.([file]));
+    expect(picker.release).not.toHaveBeenCalled();
+    expect(chat.button("Send message")).toBeUndefined();
+    screenSession.draftScope = a;
+    await chat.view.rerender(<GoatBotScreen visible />);
+    storage.present = false;
+    await chat.press("Restore draft");
+    expect(chat.view.container.textContent).toContain("File missing");
+    expect(screenSession.send).not.toHaveBeenCalled();
+    expect(picker.release).not.toHaveBeenCalled();
+    storage.present = true;
+    await chat.press("Restore draft");
+    expect(chat.typed()).toBe("From the picker");
+    await chat.press("Send message");
+    expect(screenSession.send).toHaveBeenCalledWith("From the picker", [file]);
+  } finally {
+    storage.present = true;
+    screenSession.draftScope = undefined;
     await chat.close();
   }
 });

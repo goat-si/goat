@@ -20,6 +20,16 @@ pub enum PenHubState {
 }
 
 impl PenLinks {
+    /// Cancel grants made against a prior device binding.
+    pub fn watch_bindings(&self) -> watch::Receiver<u64> {
+        self.bindings.watch_changes()
+    }
+
+    /// Snapshot identity used to pin automatic enrollment.
+    pub fn local_pen_node_id(&self) -> &str {
+        &self.self_id
+    }
+
     /// Records the verified Pen mesh founder `node_id` (Pen Hub) loaded from `<pen_dir>/mesh.json`.
     pub fn set_founder_node_id(&self, founder_node_id: Option<String>) {
         let normalized = founder_node_id
