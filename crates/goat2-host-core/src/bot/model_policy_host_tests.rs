@@ -757,3 +757,159 @@ async fn another_provider_needs_consent_and_is_not_run_here() {
     );
     host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistence_refuses_unsupported_start_and_change_even_with_policy_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = goat2_contracts::EngineDriver::Codex.driver_kind();
+    let engine = FakeEngine::new(Default::default());
+    engine.set_probe(Ok(probe(&[m("standard", true)])));
+    let host = started(dir.path(), &[(driver, engine)]).await;
+    catalog(&host, "refresh", driver, 1).await;
+    super::set_enabled(&host, false);
+    let selection = sel(driver, "standard");
+    let start = |key: &str, model: Value| {
+        json!({
+            "type":"start_thread", "kind":"user", "reqId": key, "clientRequestId": key,
+            "modelSelection":model
+        })
+    };
+    let tid = command(&host, start("plain", json!(selection)))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    for (index, option) in [
+        json!({"id":"persistenceMode","value":true}),
+        json!({"id":"persistenceMode","value":"true"}),
+        json!({"id":"reasoningEffort","value":"persistent"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut requested = json!(selection);
+        requested["options"] = json!([option]);
+        let key = format!("change-{index}");
+        refusal(
+            command(
+                &host,
+                json!({
+                    "type":"change_thread", "threadId":tid, "reqId":key, "clientRequestId":key,
+                    "modelSelection":requested
+                }),
+            )
+            .await,
+        );
+        assert_eq!(
+            host.store().card(&tid).unwrap().engine.model_selection,
+            selection
+        );
+        refusal(command(&host, start(&format!("start-{index}"), requested)).await);
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistence_is_thread_only_and_disable_survives_catalog_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = goat2_contracts::EngineDriver::Codex.driver_kind();
+    let engine = FakeEngine::new(Default::default());
+    let mut supported = m("standard", true);
+    supported
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .option_descriptors
+        .as_mut()
+        .unwrap()
+        .push(
+            serde_json::from_value(json!({
+                "type":"boolean","id":"persistenceMode","label":"Persistence"
+            }))
+            .unwrap(),
+        );
+    engine.set_probe(Ok(probe(&[supported])));
+    let host = started(dir.path(), &[(driver, engine.clone())]).await;
+    catalog(&host, "ready", driver, 1).await;
+    let pick = |enabled: bool| {
+        json!({"instanceId":driver,"model":"standard","options":[
+            {"id":"reasoningEffort","value":"high"},{"id":"persistenceMode","value":enabled}
+        ]})
+    };
+    let bot = member(&host, "Scout", sel(driver, "standard"));
+    command(&host, json!({
+        "type":"change_thread", "threadId":bot.session_thread_id, "reqId":"enable","clientRequestId":"enable",
+        "modelSelection":pick(true)
+    })).await.unwrap();
+    assert_eq!(
+        json!(
+            host.store()
+                .card(&bot.session_thread_id)
+                .unwrap()
+                .engine
+                .model_selection
+        ),
+        pick(true)
+    );
+    let default = host.bot(&bot.bot_id).unwrap().default_model_selection;
+    assert_eq!(
+        json!(default)["options"],
+        json!([{"id":"reasoningEffort","value":"high"}])
+    );
+    let tid = command(
+        &host,
+        json!({
+            "type":"start_thread", "kind":"user", "reqId":"new","clientRequestId":"new",
+            "modelSelection":pick(true)
+        }),
+    )
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap();
+    let saved = |id: &ThreadId| json!(host.store().card(id).unwrap().engine.model_selection);
+    assert_eq!(saved(&tid), pick(true));
+    let side = command(
+        &host,
+        json!({
+            "type":"start_thread", "kind":"user", "reqId":"side","clientRequestId":"side",
+            "sideChatOf":tid
+        }),
+    )
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap();
+    assert_eq!(
+        saved(&side)["options"],
+        json!([{"id":"reasoningEffort","value":"high"}])
+    );
+    engine.set_probe(Ok(probe(&[m("standard", true), m("other", false)])));
+    catalog(&host, "downgrade", driver, 2).await;
+    super::set_enabled(&host, true);
+    command(
+        &host,
+        json!({
+            "type":"change_thread", "threadId":tid, "reqId":"off","clientRequestId":"off",
+            "modelSelection":pick(false)
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved(&tid), pick(false));
+    command(&host, send(&tid, "dispatch", "ordinary", None))
+        .await
+        .unwrap();
+    eventually("disabled thread dispatched", || {
+        !accepted_runs(&host, &tid).is_empty()
+    })
+    .await;
+    let accepted = accepted_runs(&host, &tid);
+    let execution = accepted[0]
+        .actual_execution
+        .as_deref()
+        .expect("recorded dispatch");
+    assert_eq!(json!(execution.requested), pick(false));
+    assert_eq!(saved(&tid), pick(false));
+    host.shutdown().await;
+}

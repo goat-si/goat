@@ -4,12 +4,10 @@ use std::sync::atomic::Ordering;
 
 #[cfg(test)]
 use goat2_contracts::{
-    ApprovedFallback, ExecutionOptions, ExecutionText, FallbackKind, ServerProviderAuthStatus,
-    ServerProviderEntry, ServerProviderState,
+    ApprovedFallback, ExecutionOptions, ExecutionText, FallbackKind, ModelUnavailableReason,
+    ServerProviderAuthStatus, ServerProviderEntry, ServerProviderState,
 };
-use goat2_contracts::{
-    ConsentScopeKnown, ModelSelection, ModelUnavailable, ModelUnavailableReason, ReplyModelOverride,
-};
+use goat2_contracts::{ConsentScopeKnown, ModelSelection, ModelUnavailable, ReplyModelOverride};
 
 use crate::core::Host;
 
@@ -86,15 +84,12 @@ pub fn explicit_pick(
     selection: &ModelSelection,
     cross_provider: bool,
 ) -> Result<ModelSelection, Box<ModelUnavailable>> {
-    let (sanitized, dropped) =
-        super::models::sanitize_selection_options_reporting(host, selection, cross_provider);
-    if dropped.is_empty() || !enabled(host) {
-        return Ok(sanitized);
-    }
-    Err(Box::new(ModelUnavailable {
-        unsupported_options: dropped,
-        ..refusal(ModelUnavailableReason::OptionsUnsupported, selection, None)
-    }))
+    explicit_pick_with(
+        host.inner.providers.current().as_deref(),
+        selection,
+        cross_provider,
+        enabled(host),
+    )
 }
 
 #[cfg(test)]

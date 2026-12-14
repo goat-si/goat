@@ -463,6 +463,7 @@ pub(super) async fn execute_1(
                 (Some(selection), _) => engine_config(&selection, DEFAULT_RUNTIME_MODE, cwd),
                 (None, Some(card)) => EngineConfig {
                     cwd,
+                    model_selection: card.engine.model_selection.without_persistence(),
                     ..card.engine.clone()
                 },
                 (None, None) => {
@@ -477,6 +478,11 @@ pub(super) async fn execute_1(
                 &host.inner.providers,
                 engine.provider_instance_id.as_str(),
             )?;
+            crate::bot::models::validate_persistence(
+                host.inner.providers.current().as_deref(),
+                &engine.model_selection,
+            )
+            .map_err(|reason| command_error(Reason::InvalidRequest, reason))?;
             let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);

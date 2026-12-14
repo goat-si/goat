@@ -158,7 +158,7 @@ pub fn new_task_record(
         webhook_token,
         webhook_secret_digest,
         webhook_signature_secret_ref,
-        creator_model_selection: req.creator_model_selection,
+        creator_model_selection: req.creator_model_selection.map(|s| s.without_persistence()),
         creator_runtime_mode: req.creator_runtime_mode,
         creator_cwd: req
             .creator_cwd

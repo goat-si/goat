@@ -64,6 +64,17 @@ pub fn check_child_plan_support_now(
     selection: &goat2_contracts::ModelSelection,
     mode: &goat2_contracts::ProviderInteractionMode,
 ) -> Result<(), Box<crate::api::SurfaceResult>> {
+    if let Err(reason) = goat2_host_ports::bot::models::validate_persistence(
+        host.inner.providers.current().as_deref(),
+        selection,
+    ) {
+        return Err(Box::new(crate::api::SurfaceResult::err(
+            crate::api::ErrorCode::InvalidRequest,
+            "invalid_params",
+            reason,
+            false,
+        )));
+    }
     if matches!(mode, goat2_contracts::ProviderInteractionMode::Plan) {
         let support = host
             .inner

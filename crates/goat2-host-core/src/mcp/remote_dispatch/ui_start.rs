@@ -448,7 +448,7 @@ pub(crate) fn resolve_outside_client_model_selection(
         .and_then(|p| p.default_model_selection)
         .filter(|sel| provider_enabled(sel.instance_id.as_str()))
     {
-        return Some(sel);
+        return Some(sel.without_persistence());
     }
     if let Some(sel) = catalog
         .as_deref()
@@ -463,7 +463,7 @@ pub(crate) fn resolve_outside_client_model_selection(
         .map(|b| b.default_model_selection)
         .filter(|sel| provider_enabled(sel.instance_id.as_str()))
     {
-        return Some(sel);
+        return Some(sel.without_persistence());
     }
     for instance_id in host.inner.providers.instance_ids() {
         if let Some(inst) = host.inner.providers.instance(&instance_id)

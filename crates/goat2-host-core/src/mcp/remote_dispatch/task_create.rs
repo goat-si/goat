@@ -131,6 +131,11 @@ pub async fn task_create(
             .as_ref()
             .and_then(|t| t.options.as_ref())
             .map(options_to_vec);
+        if let Some(options) = &requested_options
+            && let Err(reason) = crate::bot::models::validate_persistence_options(options)
+        {
+            return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", reason, false);
+        }
         let caller_is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
         let child_interaction_mode = match crate::core::child_interaction_mode(
             caller_is_plan,
@@ -169,8 +174,8 @@ pub async fn task_create(
                 args.runtime_mode.clone(),
                 Some(&caller_card.engine.runtime_mode),
             );
-            let sel =
-                model_selection.get_or_insert_with(|| caller_card.engine.model_selection.clone());
+            let sel = model_selection
+                .get_or_insert_with(|| caller_card.engine.model_selection.without_persistence());
             if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
                 let plan_opts = crate::core::plan_mode_options_of(&caller_card);
                 if plan_opts.is_empty() {

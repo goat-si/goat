@@ -306,7 +306,7 @@ pub(super) async fn launch_on_remote_peer(
         .pause_point(&format!("remote-launch-vouched:{point}"))
         .await;
     let fallback_model_selection = caller_card
-        .map(|card| card.engine.model_selection.clone())
+        .map(|card| card.engine.model_selection.without_persistence())
         .or_else(|| resolve_outside_client_model_selection(host, None));
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
@@ -449,7 +449,7 @@ pub(super) async fn launch_on_remote_peer(
         let target_selection = value
             .get("modelSelection")
             .and_then(|v| serde_json::from_value::<ModelSelection>(v.clone()).ok())
-            .unwrap_or_else(|| card.engine.model_selection.clone());
+            .unwrap_or_else(|| card.engine.model_selection.without_persistence());
         emit_thread_created_item(
             host,
             caller,

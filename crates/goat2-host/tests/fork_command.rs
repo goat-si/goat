@@ -381,6 +381,67 @@ async fn fork_replay_repairs_failed_child_started_append() {
 }
 
 #[tokio::test]
+async fn forks_keep_the_ordinary_effort_without_the_source_persistence_override() {
+    let t = harness().await;
+    let mut selection = t
+        .host
+        .store()
+        .card(&t.source)
+        .unwrap()
+        .engine
+        .model_selection;
+    selection.options = Some(
+        serde_json::from_value(serde_json::json!([
+            {"id":"reasoningEffort","value":"high"}, {"id":"persistenceMode","value":true}
+        ]))
+        .unwrap(),
+    );
+    t.host
+        .store()
+        .append(
+            &t.source,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    model_selection: Some(selection.clone()),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let target = t
+        .host
+        .command(frame(&t.source, "fresh-mode", None, false))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let fork = t.host.store().card(&target).unwrap();
+    assert_eq!(
+        fork.engine.model_selection.options.as_deref(),
+        Some(&selection.options.unwrap()[..1])
+    );
+    assert_eq!(
+        t.fake
+            .fork_specs()
+            .last()
+            .unwrap()
+            .target_engine
+            .model_selection,
+        fork.engine.model_selection
+    );
+    assert_eq!(
+        t.host
+            .store()
+            .card(&t.source)
+            .unwrap()
+            .engine
+            .model_selection
+            .persistence_mode(),
+        Some(true)
+    );
+}
+
+#[tokio::test]
 async fn fork_runtime_mode_respects_parent_ceiling() {
     use goat2_contracts::RuntimeMode;
     let t = harness().await;
