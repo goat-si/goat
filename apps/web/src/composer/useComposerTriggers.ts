@@ -403,7 +403,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         });
         break;
       case "path":
-        if (item.searchTarget !== undefined && !isPathSuggestionCurrent(item.searchTarget, current, stateRef.current.cwd)) return;
+        if (item.searchTarget !== undefined && (!isPathSuggestionCurrent(item.searchTarget, current, stateRef.current.cwd) ||
+            !stateRef.current.items.some((row) => row.kind === "path" && row.searchTarget === item.searchTarget && row.path === item.path))) return;
         recordMentionPick(item.id, latchQuery);
         editor?.replaceTriggerWithChip(current, {
           type: "composer-mention",

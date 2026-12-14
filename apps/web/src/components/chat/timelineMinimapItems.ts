@@ -5,7 +5,7 @@ import {
   isAttachmentOnlyBootstrapPrompt,
 } from "@goat2/shared/composerContextReferences";
 import type { Nodes } from "mdast";
-import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
+import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -62,12 +62,12 @@ function resolveFinalAssistantTextForTurn(
 const markdownPreviewParser = unified()
   .use(remarkParse)
   .use(remarkGfm)
-  .use(remarkCjkFriendly)
+  .use(remarkCjkEmphasis)
   .freeze();
 const userMarkdownPreviewParser = unified()
   .use(remarkParse)
   .use(remarkGfm, { singleTilde: false })
-  .use(remarkCjkFriendly)
+  .use(remarkCjkEmphasis)
   .freeze();
 
 const INLINE_PARENT_TYPES = new Set<Nodes["type"]>([

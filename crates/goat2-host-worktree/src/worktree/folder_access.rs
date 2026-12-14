@@ -98,21 +98,30 @@ pub fn classify_io(error: &io::Error) -> FolderProblem {
 /// Reads `path` as a folder through the bounded probe: Ok when it can be listed.
 pub async fn probe_folder(path: &Path) -> Result<(), FolderAccessError> {
     let owned = path.to_path_buf();
-    match fs_gate::probe(path, move || read_folder(&owned)).await {
+    let started = std::time::Instant::now();
+    match fs_gate::probe_workspace(path, move || read_folder(&owned)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(FolderAccessError {
             problem: classify_io(&error),
-            detail: error.to_string(),
+            detail: format!(
+                "read_dir failed after {} ms: {error}",
+                started.elapsed().as_millis()
+            ),
         }),
-        Err(FsGateError::NotResponding { .. }) => Err(FolderAccessError {
+        Err(FsGateError::NotResponding { cached: true, .. }) => Err(FolderAccessError {
+            problem: FolderProblem::Io,
+            detail: "an earlier folder check is still pending. No new read was started".into(),
+        }),
+        Err(FsGateError::NotResponding { cached: false, .. }) => Err(FolderAccessError {
             problem: FolderProblem::Io,
             detail: format!(
-                "it did not answer within {} seconds; {}",
+                "it did not answer within {} seconds (read_dir, {} ms elapsed). {}",
                 fs_gate::PROBE_TIMEOUT.as_secs(),
+                started.elapsed().as_millis(),
                 if cfg!(target_os = "macos") {
-                    "its drive or share may be stalled, or macOS may be waiting for an answer to a privacy prompt"
+                    "The drive or share may be stalled, or macOS may be waiting for an answer to a privacy prompt"
                 } else {
-                    "its drive or share may be stalled"
+                    "The drive or share may be stalled"
                 }
             ),
         }),

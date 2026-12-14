@@ -4,12 +4,16 @@
 // with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
+import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
-import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
+import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
 import type { HostClientActions, MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
-import { localStorageOutbox } from "./outbox.ts";
+import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
+import { hostStorageScope, onAccountBoundary } from "./hostIdentity.ts";
+import { memoryStorage, localStorageOutbox } from "./outbox.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
@@ -32,7 +36,7 @@ export interface Goat2HostConfig {
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
 /** `transport` is the woken one (desktop sleep/wake); `rawTransport` is what HostClient talks to. */
-export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null; hostedSession?: HostedSessionController }
+export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null; hostedSession?: HostedSessionController; localSession?: LocalSession }
 const Ctx = createContext<HostContextValue | null>(null);
 
 let activeHostClient: HostClient | null = null;
@@ -46,6 +50,76 @@ function publishActiveHostClient(client: HostClient): void {
   activeHostClient = client;
 }
 
+interface LocalSession {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): HostContextValue;
+}
+
+/** One client per owner. A transient endpoint loss keeps its subscriptions and drafts.
+ * A different credential must retire the old send queue before opening the new socket. */
+function createLocalSession(injected: Goat2HostConfig | undefined, url: string | null, token: string | null, loc: Location): HostContextValue {
+  const desktop = injected !== undefined;
+  const popout = desktop && parseThreadPopoutLocation(loc.pathname, loc.search);
+  const listeners = new Set<() => void>();
+  let current: HostContextValue;
+  let bound: DesktopHostEndpoint | null = null;
+  const replace = (endpoint: DesktopHostEndpoint, pending?: Transport | null) => {
+    current.client.retire();
+    current = make(endpoint, pending);
+    for (const notify of [...listeners]) notify();
+  };
+  const make = (endpoint: DesktopHostEndpoint, pending?: Transport | null): HostContextValue => {
+    const scope = hostStorageScope(desktop, endpoint.wsUrl, endpoint.token);
+    // In-memory identity is independent of storage permission and account readiness.
+    bound = endpoint.wsUrl ? endpoint : null;
+    const socket = pending ?? new WebSocketTransport(null, null, {
+      waiting: endpoint.status === "down" || !injected?.onHostEndpointChanged ? "down" : "pending",
+      subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint((next) => {
+        if (next.wsUrl && bound && (next.wsUrl !== bound.wsUrl || next.token !== bound.token)) {
+          replace(next);
+          return;
+        }
+        if (next.wsUrl) bound = next;
+        listener(next);
+      }, injected),
+    });
+    if (!pending && endpoint.wsUrl && socket instanceof WebSocketTransport) socket.setEndpoint(endpoint.wsUrl, endpoint.token, "pending");
+    const storage = scope && endpoint.token ? snapshotStorage(scope, endpoint.token) : null;
+    const transport = new SwitchableTransport(socket);
+    const client = new HostClient(transport, {
+      outbox: storage ? localStorageOutbox(popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`, () => storage) : memoryStorage(),
+      cache: popout || !storage ? null : localStorageCache(`goat2.cards.v2.${scope}`, undefined, storage),
+      storageScope: scope ?? `volatile:${newId()}`,
+      demo: null,
+    });
+    if (storage) ownerStores.set(client, storage);
+    return { client, transport, rawTransport: transport, now: () => new Date(), desktop, build: injected?.build ?? null };
+  };
+  const endpoint = () => desktopHostEndpoint(injected) ?? { wsUrl: url, token };
+  current = make(endpoint());
+  return { ...current, localSession: {
+    getSnapshot: () => current,
+    subscribe(notify) {
+      listeners.add(notify);
+      const sync = () => {
+        const next = endpoint();
+        const previous = current.client.storageScope;
+        const scope = hostStorageScope(desktop, next.wsUrl, next.token);
+        if (scope === previous) return;
+        const initial = scope && previous?.startsWith("volatile:") && !current.client.getSnapshot().everConnected &&
+          next.wsUrl === bound?.wsUrl && next.token === bound.token;
+        const pending = initial && current.transport instanceof SwitchableTransport ? current.transport.takePendingSocket() : null;
+        replace(next, pending);
+      };
+      const stop = onAccountBoundary(sync);
+      // The account can settle before React commits the route.
+      const latest = endpoint();
+      if (hostStorageScope(desktop, latest.wsUrl, latest.token) && current.client.storageScope?.startsWith("volatile:")) sync();
+      return () => { listeners.delete(notify); stop(); };
+    },
+  } };
+}
+
 /** The host this location names (desktop preload, `?host=`, the hosted origin, or none: offline), or null when it asks
  * for the fake host (`?fake=<scene>`, or the browser prototype's demo), which loadHostFromLocation loads on demand. */
 export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
@@ -53,41 +127,8 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const injected = window.goat2Host;
   const urlToken = captureLocationAuthToken(loc);
   const hostParam = params.get("host");
-  if (injected && typeof injected.onHostEndpointChanged === "function") {
-    // Desktop (P4-A): the window loaded before the host was ready, or will see it start again; one transport binds to
-    // each endpoint the preload hands over, in place, with no reload. Until the first one it is "connecting" while the
-    // host starts and "closed" when it is down; the UI draws the last session's cache meanwhile. SwitchableTransport
-    // (P4-C) sits on top: a send_input made before the host is ready, or across a rebind, is held and written once
-    // when the new endpoint opens, and the "closed" the rebind reports clears what was in flight on the old one.
-    const endpoint = desktopHostEndpoint(injected) ?? { wsUrl: null, token: null };
-    const socket = new WebSocketTransport(endpoint.wsUrl, endpoint.token, {
-      waiting: endpoint.status === "down" ? "down" : "pending",
-      subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint(listener, injected),
-    });
-    const transport = new SwitchableTransport(socket);
-    // P15: a thread popout's client keeps its own outbox and no card cache, so it never overwrites the main window's.
-    const popout = parseThreadPopoutLocation(loc.pathname, loc.search);
-    const client = new HostClient(transport, {
-      outbox: localStorageOutbox(popout ? threadPopoutOutboxKey(popout) : undefined),
-      cache: popout ? null : localStorageCache(),
-      demo: null,
-    });
-    return { client, transport, rawTransport: transport, now: () => new Date(), desktop: true, build: injected.build ?? null };
-  }
-  if (injected && !injected.wsUrl) {
-    // An older desktop preload before the host printed its start line: that shell reloads the window once it has a URL.
-    const client = new HostClient(new OfflineTransport(), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
-    return { client, now: () => new Date(), desktop: true, build: injected.build ?? null };
-  }
   if (injected || hostParam) {
-    const url = injected?.wsUrl ?? hostParam;
-    if (!url) return { client: new HostClient(new OfflineTransport(), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null }), now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
-    const token = injected ? injected.token : (urlToken ?? "");
-    // SwitchableTransport: frames that never left are written once on open, duplicates in flight are dropped, and an
-    // endpoint switch (P4-A) replaces the socket under the same HostClient.
-    const transport = new SwitchableTransport(new WebSocketTransport(url, token));
-    const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
-    return { client, transport, rawTransport: transport, now: () => new Date(), desktop: injected !== undefined, build: injected?.build ?? null };
+    return createLocalSession(injected, hostParam, urlToken, loc);
   }
   const hostedOrigin = isHostedBrowserOrigin(loc);
   if (hostedOrigin && !injected && !hostParam) {
@@ -102,8 +143,8 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
     // No host configured (e.g. a desktop build whose preload failed): show the real disconnected
-    // state with whatever the last session cached. Never a fake host here.
-    const client = new HostClient(new OfflineTransport(), { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
+    // state. An unknown host must not adopt a different session’s data.
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null, storageScope: `volatile:${newId()}` });
     return { client, now: () => new Date(), desktop: false, build: null };
   }
   return null;
@@ -122,16 +163,28 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
   return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
 
-export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
+// The popout does not mount Workspace. Subscribe here too, before either composer
+// can accept text or files, and keep the authenticated shell through later refreshes.
+function InitialAccount({ children, offline }: { children: ReactNode; offline: ReactNode }) {
+  const pending = useInitialAccountPending();
+  const client = useClient();
+  const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
+  if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
+  return closed && offline ? offline : <RouteSuspenseFallback />;
+}
+
+export function HostProvider({ value, children, offline }: { value: HostContextValue; children: ReactNode; offline?: ReactNode }) {
   const hostedSession = value.hostedSession;
   const liveHosted = useSyncExternalStore(
     hostedSession ? hostedSession.subscribe : NOOP_SUBSCRIBE,
     () => (hostedSession ? hostedSession.getSnapshot() : null),
     () => (hostedSession ? hostedSession.getSnapshot() : null),
   );
+  const local = value.localSession;
+  const localValue = useSyncExternalStore(local?.subscribe ?? NOOP_SUBSCRIBE, local?.getSnapshot ?? (() => value));
   const resolvedValue: HostContextValue = liveHosted
     ? { ...liveHosted, ...(hostedSession ? { hostedSession } : {}) }
-    : value;
+    : localValue;
   // Set synchronously so first-render readers and immediate event handlers see the mounted client.
   // A call (not an assignment) so React Compiler compiles the provider; it runs on every render as before.
   publishActiveHostClient(resolvedValue.client);
@@ -157,7 +210,7 @@ export function HostProvider({ value, children }: { value: HostContextValue; chi
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, [resolvedValue.client]);
-  return <Ctx.Provider value={resolvedValue}>{children}</Ctx.Provider>;
+  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{local ? <InitialAccount offline={offline}>{children}</InitialAccount> : children}</Ctx.Provider>;
 }
 
 /**
@@ -424,12 +477,31 @@ export function useThread(threadId: string | null): ThreadResult {
   return withThreadMeta(derived, view?.caughtUp ?? false, view?.hasOlder ?? false);
 }
 
-/** The raw view of a thread (log lines, streaming text) for the v1 timeline; subscribe with useThread. */
+// The timeline also projects requests directly from log lines, independently of
+// the dock. Keep replay cursors and the live fold intact in the client.
+const displayViews = new WeakMap<ThreadView, ThreadView>();
+function displayView(view: ThreadView | undefined, open: boolean) {
+  if (!view || (open && view.caughtUp && !view.subscriptionError)) return view;
+  const saved = displayViews.get(view);
+  if (saved) return saved;
+  const lines = view.lines.filter((line) => line.type !== "request.opened" && line.type !== "request.resolved" &&
+    !(line.type === "item.completed" && (line.item.type === "user_input_request" || line.item.type === "approval_request")))
+    .map((line) => line.type === "checkpoint" ? { ...line, fold: { ...line.fold, openRequests: [] } } : line);
+  const checkpointFold = view.checkpointFold;
+  const safe = { ...view, lines, ...(checkpointFold ? { checkpointFold: { ...checkpointFold, openRequests: [] } } : {}) };
+  displayViews.set(view, safe);
+  return safe;
+}
+
+/** Display view of the thread. Only a live caught-up subscription can show its requests. */
 export function useThreadView(threadId: string | null): ThreadView | undefined {
   // Slice-scoped subscription: streaming deltas on other threads or card updates never wake this hook.
   const { client } = useHostContext();
   return useSyncExternalStore(
     threadSubscriberFor(client, threadId),
-    () => (threadId ? client.getSnapshot().state.threads[threadId] : undefined),
+    () => {
+      const snapshot = client.getSnapshot();
+      return threadId ? displayView(snapshot.state.threads[threadId], snapshot.connection === "open") : undefined;
+    },
   );
 }

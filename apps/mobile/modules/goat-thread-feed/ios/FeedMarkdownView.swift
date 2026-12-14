@@ -180,23 +180,20 @@ enum FeedAttributed {
                    links: inout [(url: String, image: Bool)]) -> NSAttributedString {
     let result = NSMutableAttributedString()
     let paragraph = theme.paragraph(line)
+    // Prefer Korean word boundaries in prose. The code-block view uses its own style.
+    paragraph.lineBreakStrategy.insert(.hangulWordPriority)
     let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: palette.body, .paragraphStyle: paragraph]
     for run in runs {
       var attributes = base
       var text = run.text
+      var mono = false
       switch run.kind {
-      case .text: break
+      case .text:
+        if run.bold { attributes[.foregroundColor] = palette.strong }
       case .code:
-        attributes[.font] = UIFont.monospacedSystemFont(ofSize: max(12, font.pointSize - 1.5), weight: .regular)
+        mono = true
         attributes[.foregroundColor] = palette.codeText
         attributes[.backgroundColor] = palette.codeBackground
-      case .bold:
-        attributes[.font] = UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)
-        attributes[.foregroundColor] = palette.strong
-      case .italic:
-        if let descriptor = font.fontDescriptor.withSymbolicTraits(.traitItalic) {
-          attributes[.font] = UIFont(descriptor: descriptor, size: font.pointSize)
-        }
       case .link, .image:
         links.append((run.url ?? "", run.kind == .image))
         attributes[.link] = URL(string: "goat-feed-link://\(links.count - 1)")
@@ -204,9 +201,25 @@ enum FeedAttributed {
         if run.kind == .image { text = "▧ " + (run.text.isEmpty ? (run.url ?? "") : run.text) }
         if run.kind == .link, text.count > 2, text.hasPrefix("\u{60}"), text.hasSuffix("\u{60}") {
           text = String(text.dropFirst().dropLast())
-          attributes[.font] = UIFont.monospacedSystemFont(ofSize: max(12, font.pointSize - 1.5), weight: .regular)
+          mono = true
         }
       }
+      var face = font
+      if mono {
+        face = UIFont.monospacedSystemFont(ofSize: max(12, font.pointSize - 1.5), weight: run.bold ? .semibold : .regular)
+      } else if run.bold {
+        face = UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)
+      }
+      if run.italic {
+        let traits = face.fontDescriptor.symbolicTraits.union(.traitItalic)
+        if let descriptor = face.fontDescriptor.withSymbolicTraits(traits) {
+          face = UIFont(descriptor: descriptor, size: face.pointSize)
+        } else {
+          attributes[.obliqueness] = 0.2
+        }
+      }
+      attributes[.font] = face
+      if run.strike { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
       result.append(NSAttributedString(string: text, attributes: attributes))
     }
     return result

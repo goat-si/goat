@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from "react";
 import type { BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import type { HostStatus } from "../host/hostStatus.ts";
+import type { HostStatus, HostStatusEvent } from "../host/hostStatus.ts";
 import { botStateOf, type BotRowData } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
@@ -77,7 +77,10 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
       (result) => {
         if (n !== seq) return;
         inFlight = false;
-        if (!result.ok) return failed();
+        if (!result.ok) {
+          if (result.error?.code === "permission_denied" || result.error?.code === "unauthenticated" || result.error?.reason === "not_allowed") set(null);
+          return failed();
+        }
         const profile = (result.value?.bots ?? []).find((bot) => bot.botId === botId && !bot.archivedAt) ?? null;
         set(profile ? { machine, profile } : null);
         if (!profile) return failed();
@@ -97,20 +100,26 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
     inFlight = false;
     failures = 0;
   };
-  const onStatus = (status: HostStatus | null) => {
+  const onStatus = (status: HostStatus | null, event: HostStatusEvent) => {
     // Disconnected: keep what is known; the card shows the machine's state and the next status reads again.
-    if (!status) return;
+    if (!status) {
+      reset();
+      remoteBots = false;
+      if (event === "error") set(null);
+      return;
+    }
     const next = status.poolMain;
     const nextKey = next ? JSON.stringify([next.nodeId, next.botId]) : null;
+    const wasSupported = remoteBots;
     remoteBots = status.remoteBots === true;
-    if (nextKey !== key) {
+    if (nextKey !== key || !remoteBots) {
       key = nextKey;
       main = next ? { botId: next.botId, machine: { nodeId: next.nodeId, name: next.nodeId } } : null;
       reset();
       set(null);
     }
     if (!main || !remoteBots) return clearTimer();
-    if (timer === null && !inFlight && value === null) read();
+    if (timer === null && !inFlight && (!wasSupported || value === null)) read();
   };
   return {
     subscribe: (onChange) => {

@@ -20,7 +20,7 @@ import { find, html } from "property-information";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
-import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
+import { remarkCjkEmphasis } from "./markdownCjkEmphasis.ts";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { remarkGithubAlerts } from "./markdownGithubAlerts.ts";
@@ -272,7 +272,7 @@ const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
 
 export const CHAT_MARKDOWN_REMARK_PLUGINS: PluggableList = [
   remarkGfm,
-  remarkCjkFriendly,
+  remarkCjkEmphasis,
   remarkEndAutolinksAtScriptPunctuation,
   remarkKeepAutolinkSuffixes,
   remarkKeepWindowsPaths,
@@ -288,7 +288,7 @@ export const CHAT_MARKDOWN_REMARK_PLUGINS: PluggableList = [
 
 export const CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS: PluggableList = [
   remarkGfm,
-  remarkCjkFriendly,
+  remarkCjkEmphasis,
   remarkEndAutolinksAtScriptPunctuation,
   remarkKeepAutolinkSuffixes,
   remarkKeepLeadingWhitespace,

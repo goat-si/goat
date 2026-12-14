@@ -657,36 +657,35 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     return result;
   };
 
-  const clearCookies = async (partitions?: ReadonlyArray<string>): Promise<void> => {
-    const selected = selectSessions(partitions);
-    for (const [, entry] of selected) {
-      entry.clearOriginDecisions?.();
-    }
-    const results = await Promise.allSettled(
-      selected.map(async ([, entry]) => {
-        let storageError: unknown = undefined;
-        let hasStorageError = false;
-        try {
-          await entry.session.clearStorageData({
-            storages: [...CLEARABLE_STORAGE_TYPES],
-          });
-        } catch (error) {
-          storageError = error;
-          hasStorageError = true;
-        }
-        // Approvals go even when storage clearing fails, since the user asked to forget them.
-        await revokeCertificates(entry.session);
-        if (hasStorageError) {
-          throw storageError;
-        }
-      }),
-    );
-    for (const result of results) {
-      if (result.status === "rejected") {
-        throw result.reason;
-      }
+  // The default profile may have data on disk before this run opens a preview.
+  const ensureDefaultSessionPrimed = async (): Promise<void> => {
+    if (!sessions.has(GOAT2_BROWSER_PARTITION)) {
+      await getSession({ environmentId: DEFAULT_BROWSER_PROFILE_ID });
     }
   };
+
+  const clearSessions = async (
+    partitions: ReadonlyArray<string> | undefined,
+    clear: (entry: SessionRegistryEntry<TSession>) => Promise<void>,
+  ): Promise<void> => {
+    // A broken default profile must not prevent a global clear from reaching other open profiles.
+    const primed = partitions === undefined ? await Promise.allSettled([ensureDefaultSessionPrimed()]) : [];
+    const results = await Promise.allSettled(selectSessions(partitions).map(([, entry]) => clear(entry)));
+    for (const result of [...primed, ...results]) {
+      if (result.status === "rejected") throw result.reason;
+    }
+  };
+
+  const clearCookies = (partitions?: ReadonlyArray<string>): Promise<void> =>
+    clearSessions(partitions, async (entry) => {
+      entry.clearOriginDecisions?.();
+      try {
+        await entry.session.clearStorageData({ storages: [...CLEARABLE_STORAGE_TYPES] });
+      } finally {
+        // Approvals go even when storage clearing fails, since the user asked to forget them.
+        await revokeCertificates(entry.session);
+      }
+    });
 
   const cookiesCleared = async (browserSession: TSession): Promise<void> => {
     for (const [, entry] of sessions) {
@@ -696,15 +695,8 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     }
   };
 
-  const clearCache = async (partitions?: ReadonlyArray<string>): Promise<void> => {
-    const selected = selectSessions(partitions);
-    const results = await Promise.allSettled(selected.map(([, entry]) => entry.session.clearCache()));
-    for (const result of results) {
-      if (result.status === "rejected") {
-        throw result.reason;
-      }
-    }
-  };
+  const clearCache = (partitions?: ReadonlyArray<string>): Promise<void> =>
+    clearSessions(partitions, async (entry) => entry.session.clearCache());
 
   const handleCertificateError = (
     event: BrowserCertificateErrorEvent,
@@ -737,12 +729,6 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
       return;
     }
     confirmCertificate(contents, trust, approval, certificate, reason, callback);
-  };
-
-  const ensureDefaultSessionPrimed = async (): Promise<void> => {
-    if (!sessions.has(GOAT2_BROWSER_PARTITION)) {
-      await getSession({ environmentId: DEFAULT_BROWSER_PROFILE_ID });
-    }
   };
 
   const listCertificateApprovals = async (): Promise<ReadonlyArray<TrustedCertificateRecord>> => {

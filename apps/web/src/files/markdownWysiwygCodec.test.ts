@@ -146,3 +146,8 @@ describe("markdownWysiwygCodec", () => {
     expect(withAddedBody).toBe("---\ntitle: Spec\n---\nHello");
   });
 });
+
+it("recognizes CJK punctuation next to italic underscores without splitting identifiers", () => {
+  const input = "日本語_「引用」_に 한국어_(설명)_은 foo_bar_baz";
+  expect(markdownBodyToWysiwygHtml(input)).toContain("日本語<em>「引用」</em>に 한국어<em>(설명)</em>은 foo_bar_baz");
+});

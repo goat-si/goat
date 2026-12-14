@@ -39,6 +39,10 @@ describe("markdownDocument incremental streaming cache", () => {
   it("keeps byte-for-byte parity with cold full-document transforms across streaming torture fixtures", () => {
     const fixtures: ReadonlyArray<{ readonly name: string; readonly doc: string }> = [
       {
+        name: "CJK particles after closed marks and inline code",
+        doc: "처음.\n\n잠시 뒤 `.3` 올라가면 거기에 **버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + `IMG_3390~3392` 수정(#6016)**까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.\n\n日本語_「引用」_に ~~취소(1)~~도",
+      },
+      {
         name: "multi-block coordinator reply with fences, tables, paths, HTML, CJK, images, pdf embeds",
         doc: [
           "## Summary",

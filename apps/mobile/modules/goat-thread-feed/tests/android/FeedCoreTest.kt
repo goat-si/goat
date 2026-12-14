@@ -119,6 +119,9 @@ private fun testPolicies() {
 
 private fun runsJson(runs: List<MarkdownRun>) = JsonValue.Arr(runs.map { run ->
   val fields = linkedMapOf<String, JsonValue>("t" to JsonValue.Str(run.kind.wire), "s" to JsonValue.Str(run.text))
+  if (run.bold) fields["bold"] = JsonValue.Bool(true)
+  if (run.italic) fields["italic"] = JsonValue.Bool(true)
+  if (run.strike) fields["strike"] = JsonValue.Bool(true)
   run.url?.let { fields["url"] = JsonValue.Str(it) }
   JsonValue.Obj(fields)
 })
@@ -146,6 +149,8 @@ private fun testMarkdown() {
     if (cache.update(prefix) != FeedMarkdown.parse(prefix)) { check(false) { "markdown cache diverged at " + end }; return }
   }
   check(true) { "markdown cache" }
+  val unmatched = "[ **가 ".repeat(10_000)
+  check(FeedMarkdown.inline(unmatched) == listOf(MarkdownRun(MarkdownRun.Kind.TEXT, unmatched))) { "many unmatched openers" }
 }
 
 private fun testInsertionOrder() {

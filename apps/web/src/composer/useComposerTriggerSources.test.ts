@@ -876,3 +876,36 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
     ]);
   });
 });
+
+it("does not insert a previous thread's path for an identical query and cwd", async () => {
+  vi.useFakeTimers();
+  const root = createRoot(document.createElement("div"));
+  const replace = vi.fn();
+  const editorRef = { current: { replaceTriggerWithChip: replace } as unknown as ComposerEditorHandle };
+  let current!: ReturnType<typeof useComposerTriggers>;
+  const threadId = "same";
+  let nodeId = "a";
+  const pathSearchPort = {
+    search: async () => ({ entries: [{ path: "alpha.ts", kind: "file" as const }], truncated: false }),
+  };
+  function Harness() {
+    const cardsOverride = { same: { id: threadId, machine: { nodeId, name: nodeId } } as ThreadCard };
+    current = useComposerTriggers({ cwd: "/repo", threadId, cardsOverride, sideChatAvailable: false, canFork: false, editorRef, pathSearchPort });
+    return null;
+  }
+  try {
+    act(() => root.render(createElement(Harness)));
+    act(() => current.onTriggerEvent({ type: "edit", trigger: { kind: "path", query: "alpha", rangeStart: 0, rangeEnd: 6, pmFrom: 1, pmTo: 7, hasTrailingSpace: false } }));
+    await act(async () => vi.advanceTimersByTimeAsync(80));
+    const stale = current.items.find((item) => item.kind === "path");
+    expect(stale).toBeDefined();
+    nodeId = "b";
+    act(() => root.render(createElement(Harness)));
+    act(() => current.selectItem(stale!));
+    expect(replace).not.toHaveBeenCalled();
+    expect(current.items.some((item) => item.kind === "path")).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  }
+});

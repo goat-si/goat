@@ -1,3 +1,4 @@
+import { markdownWithCommonMarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import { beforeAll, expect, it } from "@effect/vitest";
 import { toggleNoteCheckbox } from "@goat2/client-runtime/notes";
 import { applyNoteCheckboxEvent, parsedNoteCheckboxes } from "./note-markdown";
@@ -394,4 +395,25 @@ it("keeps task-like starts inside multiline backticks in the identity check", ()
   const body = "    `before\n    - [ ] same\n    after`\n\n- [ ] same";
   expect(nativeTaskTexts(body)).toEqual(["same"]);
   expect(applyNativeEvent(body, { index: 0, checked: true })).toBeNull();
+});
+
+it("matches a rendered CJK task to its original offset without writing display joiners", () => {
+  const source = "- [ ] 한국어__(설명)__은 **완료(1)**까지";
+  const display = markdownWithCommonMarkCjkEmphasis(source);
+  const text = nativeTaskTexts(display)[0]!;
+  expect(applyNoteCheckboxEvent(source, { index: 0, checked: true, text })).toBe(
+    source.replace("[ ]", "[x]"),
+  );
+});
+
+it("matches the actual native label when a linked task is left literal after another repair", () => {
+  const linked = "- [ ] **수정(#6016)**까지 [관련](https://example.com)";
+  for (const source of [linked, "- [ ] **완료(1)**도\n" + linked]) {
+    const display = markdownWithCommonMarkCjkEmphasis(source);
+    const labels = nativeTaskTexts(display);
+    const index = labels.length - 1;
+    expect(applyNoteCheckboxEvent(source, { index, checked: true, text: labels[index]! })).toBe(
+      source.replace(linked, linked.replace("[ ]", "[x]")),
+    );
+  }
 });

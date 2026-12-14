@@ -20,12 +20,12 @@ afterEach(async () => {
   await __releaseComposerAttachmentDraftsForTests();
   history.replaceState({}, "", location.pathname);
 });
-function mount(enabled: boolean, threadId: string | null) {
+function mount(enabled: boolean, threadId: string | null, storageScope: string | null = null) {
   history.replaceState({}, "", "?fake=composer-attachments");
   const host = new FakeHost(demoWorld(), { now: () => new Date().toISOString() });
   // Disabled: a host page that serves HTTP but answers not_available (a host without C5-36).
   if (enabled) host.enableComposerAttachments(); else host.uploadHttpBase = location.origin;
-  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments" });
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments", storageScope });
   const div = document.createElement("div"); document.body.append(div);
   const root = createRoot(div);
   let current: ComposerUploads | undefined;
@@ -484,4 +484,20 @@ it("fits a dropped PNG whose file type the system left empty, as GOAT 1 normaliz
   await expect.poll(() => get().attachments.length, { timeout: 30_000 }).toBe(1);
   const bitmap = await createImageBitmap(await (await fetch(get().items[0]!.previewUrl!)).blob());
   expect(Math.max(bitmap.width, bitmap.height)).toBe(2000);
+});
+
+it("separates IndexedDB attachment bytes for two owners of the same new-chat key", async () => {
+  const first = mount(true, null, "owner-a");
+  await expect.poll(() => first.get()?.available).toBe(true);
+  first.get().add([new File(["private A"], "owner-a.txt", { type: "text/plain" })]);
+  await expect.poll(() => first.get().attachments.length).toBe(1);
+  const { flushDraftPersistence } = await import("./composerDraftIdb.ts");
+  await flushDraftPersistence();
+  const second = mount(true, null, "owner-b");
+  await expect.poll(() => second.get()?.available).toBe(true);
+  second.get().add([new File(["private B"], "owner-b.txt", { type: "text/plain" })]);
+  await expect.poll(() => second.get().items.some(i => i.status === "ready" && i.name === "owner-b.txt")).toBe(true);
+  await flushDraftPersistence();
+  expect(second.get().items.map(i => i.name)).toEqual(["owner-b.txt"]);
+  expect(first.get().items.map(i => i.name)).toEqual(["owner-a.txt"]);
 });

@@ -207,3 +207,26 @@ describe("PR detail header and actions (GOAT 1 parity)", () => {
   });
 });
 
+
+it("purges an old detail and title as soon as a refresh is denied", async () => {
+  const base = createTestForgePort({ enabled: true, detail: PR_DETAIL });
+  const listeners = new Set<() => void>();
+  let version = 0;
+  installForgePort({
+    ...base,
+    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    getVersion: () => version,
+    getPullRequest: async () => {
+      if (version) throw Object.assign(new Error("denied"), { code: "permission_denied" });
+      return { summary: PR_OPEN, detail: PR_DETAIL };
+    },
+  });
+  await act(async () => root.render(<V1Boundary><V1PullRequestDetailSurface cwd="/repo" threadId="t1" reference={PR_OPEN} visible detailTab="summary" onChangeDetailTab={() => {}} onBackToList={() => {}} /></V1Boundary>));
+  await flush();
+  expect(container.textContent).toContain(PR_OPEN.title);
+  await act(async () => { version++; for (const l of listeners) l(); });
+  await flush();
+  expect(container.textContent).toContain("denied");
+  expect(container.textContent).not.toContain(PR_OPEN.title);
+  expect(container.textContent).not.toContain(PR_DETAIL.body);
+});

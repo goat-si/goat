@@ -16,6 +16,10 @@ const body = (start: string, end: string) => {
 const ready = () => body("void app.whenReady().then(async () => {", "\n  app.on(\"activate\"");
 
 describe("desktop boot: post-paint work waits for the first window (SB-01)", () => {
+  it("leaves preview partition creation to the first browser operation", () => {
+    assert.doesNotMatch(ready(), /browserSessions\.getSession\(/u);
+  });
+
   it("syncs the CLI shims only through the first-paint gate", () => {
     const sync = body("function syncCliShimsOnce(", "\n}\n");
     const gate = sync.indexOf("afterFirstPaint.run(");

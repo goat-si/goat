@@ -342,6 +342,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   }, []);
   const providers = useProviderEntries();
   const hostProjects = useHostProjects();
+  const sidebarProjects = hostProjects.projects.length ? hostProjects.projects : client.sidebarProjects ?? hostProjects.projects;
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
@@ -382,7 +383,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // The "Bots · N running" fold's membership, read by the fold and the list alike (useBotCodingFoldKeys.ts).
   const botFoldKeys = useBotCodingFoldKeys();
   const botFoldKeysRef = useLatestRef(botFoldKeys);
-  const projectNames = projectNamesOf(hostProjects.projects);
+  const projectNames = projectNamesOf(sidebarProjects);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
   // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
@@ -555,7 +556,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       list={<>{mux.spacesSection}<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
         <SidebarOrganizeProvider activityActive={effectiveActivityActive} onToggleActivity={effectiveToggleActivity} activityShortcutLabel={effectiveActivityShortcutLabel}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
-        <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={ui.threadId} providers={providers} projects={hostProjects.projects}
+        <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={ui.threadId} providers={providers} projects={sidebarProjects}
           sidebarView={effectiveActivityActive ? "activity" : "projects"}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           snoozedOpen={ui.snoozedShelfOpen ?? false} onSnoozedOpenChange={(snoozedShelfOpen) => setUi({ snoozedShelfOpen })}
