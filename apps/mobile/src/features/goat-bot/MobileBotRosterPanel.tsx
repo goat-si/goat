@@ -316,21 +316,23 @@ export function MobileBotRoster(props: {
   const header = (
     <>
       {props.header}
-      {roster.error && roster.canRetryBots !== false ? (
+      {roster.error ? (
         <View className="flex-row items-center gap-2 px-4">
           <Text className="flex-1 text-danger-foreground">{roster.error}</Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={roster.retryBots}
-            className="min-h-11 min-w-11 justify-center px-2"
-          >
-            <Text className="font-goat-medium text-primary-text">{gt("Retry")}</Text>
-          </Pressable>
+          {roster.canRetryBots !== false ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={roster.retryBots}
+              className="min-h-11 min-w-11 justify-center px-2"
+            >
+              <Text className="font-goat-medium text-primary-text">{gt("Retry")}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
     </>
   );
-  if (roster.restoring) return <>{props.header}</>;
+  if (roster.restoring) return header;
   if (offline || roster.summary) {
     return (
       <Suspense fallback={header}>

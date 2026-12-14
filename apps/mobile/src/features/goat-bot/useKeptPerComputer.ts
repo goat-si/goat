@@ -1,12 +1,14 @@
 import { deadlineStore } from "@goat2/client/clock";
 import { useAtomSet, useAtomValue, RegistryContext } from "@effect/atom-react";
-import { queryDenied } from "../../persistence/queryDenied";
+import type { ConnectionCatalogEntry } from "@goat2/client-runtime/connection";
 import type { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 import { useContext, useEffect, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { queryDenied } from "../../persistence/queryDenied";
+import { samePairings } from "./keptAnswerWrites";
 import { channelEnvironment } from "../../state/channels";
 import { environmentPresentations } from "../../state/presentation";
 import type { EnvironmentQueryView } from "../../state/query";
@@ -109,18 +111,32 @@ export function followKeptPerComputerCatalog(registry: AtomRegistry.AtomRegistry
   setReadRefresher(registry, (environmentId, kind) => {
     for (const read of readsOf(environmentId, kind)) registry.refresh(read);
   });
-  let known = new Set<EnvironmentId>();
+  let known = new Map<EnvironmentId, ConnectionCatalogEntry>();
   const stopCatalog = registry.subscribe(
     environmentCatalog.catalogValueAtom,
     (catalog) => {
-      const now = new Set(catalog.entries.keys());
-      for (const environmentId of known)
-        if (!now.has(environmentId)) {
+      const before = known;
+      known = new Map(catalog.entries);
+      for (const [environmentId, previous] of before) {
+        const current = known.get(environmentId);
+        if (!current) {
           purgeKeptSummary(registry, environmentId);
           registry.set(connectionRefusedAtom(environmentId), false);
           for (const kind of KEPT_KINDS) startOver(registry, environmentId, kind);
+          continue;
         }
-      known = now;
+        // A bearer re-registration can reuse the URL and environment ID while
+        // preparation is absent. Fence warm readers even with no mounted roster.
+        if (samePairings(previous, current)) continue;
+        const stamp = registry.get(keptBotStampAtom(environmentId));
+        if (stamp === null && registry.get(keptAtom("bots", environmentId)) === null) continue;
+        const pairing = getKeptSummaryPersistence(registry)?.pairingAtom?.(environmentId);
+        const route = pairing ? registry.get(pairing) : null;
+        // The old prepared connection may also lag behind the new registration.
+        // Its projection must not be restored while the replacement is pending.
+        startOver(registry, environmentId, "bots", true, route === stamp?.scope ? null : route);
+        startOver(registry, environmentId, "asks");
+      }
     },
     { immediate: true },
   );

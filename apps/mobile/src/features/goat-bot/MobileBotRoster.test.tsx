@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
   appState: "active",
   rosterError: null as string | null,
   cached: false,
+  canRetry: true,
   mainUnreadable: false,
   view: { preview: undefined as string | undefined, mainEnvironmentId: null as string | null },
   // The platform, and the rows the view stand-in draws (each with a long press).
@@ -160,6 +161,7 @@ vi.mock("./useMobileBotRoster", () => ({
     refreshBots: state.roster.refreshBots,
     retryBots: state.roster.refreshBots,
     error: state.rosterError,
+    canRetryBots: state.canRetry,
     summary: state.cached ? { bots: { data: [] } } : null,
   }),
 }));
@@ -911,6 +913,20 @@ it("retains manual retry in the read-only roster when the connected list fails",
     expect(state.roster.refreshBots).toHaveBeenCalledOnce();
   } finally {
     state.cached = false;
+    await view.unmount();
+  }
+});
+
+it("explains a refused directory read without offering Retry", async () => {
+  const view = await newBotRoster();
+  try {
+    state.canRetry = false;
+    state.rosterError = "Not permitted";
+    await view.draw();
+    expect(view.container.textContent).toContain("Not permitted");
+    expect(view.container.textContent).not.toContain("Retry");
+  } finally {
+    state.canRetry = true;
     await view.unmount();
   }
 });

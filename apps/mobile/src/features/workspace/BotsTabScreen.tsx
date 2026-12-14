@@ -444,6 +444,10 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   };
 
   const openBotEntry = (entry: BotRosterEntry) => {
+    if (entry.kind === "member" && !("sessionThreadId" in entry.profile) && roster.error) {
+      Alert.alert(entry.profile.name, roster.error);
+      return;
+    }
     selectDetail({
       name: "GoatBot",
       params: entry.kind === "member"
@@ -508,7 +512,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const homeOffline = roster.environmentId !== null && roster.connected === false;
-  const listFailed = roster.connected && roster.canRetryBots && !!roster.error;
+  const listFailed = roster.connected && !!roster.error;
+  const retryList = listFailed && roster.canRetryBots;
   const loadingHome = roster.connected && roster.membersUnknown;
   const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   const fleetNeedsYouCount = fleetMachines.reduce((sum, machine) => sum + machine.waitingCount, 0);
@@ -744,12 +749,12 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={listFailed ? gt("Try again") : gt("Manage machines")}
-              onPress={listFailed ? roster.retryBots : () => openSettings(navigation, "SettingsEnvironments")}
+              accessibilityLabel={retryList ? gt("Try again") : gt("Manage machines")}
+              onPress={retryList ? roster.retryBots : () => openSettings(navigation, "SettingsEnvironments")}
               className="min-h-11 self-start items-center justify-center rounded-full bg-subtle-strong px-4 py-2 active:opacity-70"
             >
               <Text className="text-sm font-goat-medium text-foreground">
-                {listFailed ? gt("Try again") : gt("Manage machines")}
+                {retryList ? gt("Try again") : gt("Manage machines")}
               </Text>
             </Pressable>
           </View>

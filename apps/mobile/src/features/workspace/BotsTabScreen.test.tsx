@@ -452,6 +452,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.retryBots = vi.fn();
     mocks.roster.connected = true;
     mocks.roster.error = null;
+    mocks.roster.canRetryBots = true;
     mocks.workspace.environments = [];
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
@@ -478,6 +479,35 @@ describe("BotsTabScreen live production data", () => {
       act(() => strip?.querySelector("button")?.click());
       if (connected) expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
       else expect(mocks.openSettings).toHaveBeenCalledOnce();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("explains a refusal without offering a retry", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.error = "Not permitted";
+    mocks.roster.canRetryBots = false;
+    const screen = renderBots();
+    try {
+      expect(screen.host.textContent).toContain("Not permitted");
+      expect(screen.host.textContent).not.toContain("Try again");
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("keeps a failed projected member tap on Home with the error and retry", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.error = "Connection reset";
+    mocks.roster.bots.push({ kind: "member", profile: { botId: "one", name: "Scout" } });
+    const screen = renderBots();
+    try {
+      const row = screen.host.querySelector<HTMLButtonElement>('button[aria-label^="Open Scout"]');
+      act(() => row?.click());
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      expect(mocks.alert).toHaveBeenCalledWith("Scout", "Connection reset");
+      expect(screen.host.textContent).toContain("Try again");
     } finally {
       screen.unmount();
     }

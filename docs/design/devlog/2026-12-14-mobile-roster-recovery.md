@@ -25,3 +25,9 @@ Paths below are relative to `apps/mobile/src` unless otherwise marked. The scree
 At `8541a05315f7a1aff57660c2c2ba63e1b3b67c8a` the first review identified that a bearer re-pair can reuse a route ID. The new same-URL tests failed with an old listing in the new scope, and a follow-up test exposed the held names while preparation was absent. An unprepared answer now requires a new read even for a single route. No unbound full profile goes into memory. Catalog re-registration rechecks bearer authority. A pending write with a known fingerprint still retries when account hydration finishes.
 
 A failed refresh carrying a previous success now yields only display rows. A new transport failure after restart offers retry while keeping prior profiles fenced. Both failed before the repair. The same focused command passed 165/165 and mobile typecheck passed.
+
+## Warm registration replacement
+
+At `04855951f70c6c818ecd25451ca66e713e5d5e33` the unprepared write and previous-success failures were closed. Re-registering after a previously bound success could still expose the warm profile while the route was settling. Mounted and unmounted reproductions both failed. A third test caught the old prepared route still pointing to its own disk rows. The app-wide catalog follower now fences both reads on a registration change, including before a new fingerprint is ready. Pen metadata with unchanged peers is continuous.
+
+Three screen assertions reproduced a missing refusal explanation or a failed member tap opening a loading screen. Both roster surfaces now explain refusal without offering query retry, and tapping a projected row during a list failure leaves recovery on Home. Focused suite 171/171, mobile typecheck and changed-file compiler audit passed.

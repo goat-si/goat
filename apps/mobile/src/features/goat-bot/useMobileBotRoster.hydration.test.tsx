@@ -214,6 +214,7 @@ async function phone(seed = true) {
   return {
     persistence,
     current: () => current,
+    leave: () => act(async () => root.render(null)),
     async remount() {
       await act(async () => root.render(null));
       await act(async () =>
@@ -765,3 +766,54 @@ it("fences a held projection during same-URL bearer re-registration before prepa
   await act(async () => register());
   expect(app.names()).toEqual([]);
 });
+
+it.each([[true, true], [false, true], [true, false]] as const)(
+  "invalidates a previously bound warm profile on bearer replacement (mounted %s, preparation gap %s)",
+  async (mounted, gap) => {
+    await using app = await phone(false);
+    const register = () =>
+      app.registry.set(catalog, {
+        isReady: true,
+        entries: new Map([
+          [
+            env,
+            {
+              enabled: true,
+              target: {
+                _tag: "BearerConnectionTarget",
+                environmentId: env,
+                connectionId: "bearer:home:https://studio.test",
+              },
+              profile: Option.none(),
+            },
+          ],
+        ]),
+      });
+    await act(async () => {
+      register();
+      app.link("connected", true);
+      app.registry.set(query, AsyncResult.success(prior));
+    });
+    expect(app.member().member?.name).toBe("One");
+    await act(async () => {
+      app.link("connected");
+      if (gap) app.registry.set(app.pairing, null);
+    });
+    expect(app.names()).toEqual(["One", "Two"]);
+    if (!mounted) await app.leave();
+    const first = app.commits.length;
+    await act(async () => register());
+    if (!mounted) await app.remount();
+    expect(app.member().member).toBeNull();
+    expect(app.names()).toEqual([]);
+    expect(app.commits.slice(first).flat()).not.toContain("One");
+    await act(async () => {
+      app.registry.set(app.pairing, "b");
+      app.link("connected", true);
+    });
+    expect(app.member().member).toBeNull();
+    await act(async () => app.registry.set(query, AsyncResult.success(next)));
+    expect(app.names()).toEqual(["Renamed", "New"]);
+    expect(app.disk.get("botsb")).toContain("Renamed");
+  },
+);
