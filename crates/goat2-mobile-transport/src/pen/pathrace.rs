@@ -257,6 +257,7 @@ struct DirectAddrCacheInner {
 struct AddressEntry {
     key: [u8; 32],
     at: Instant,
+    relays_at: Instant,
     direct: Vec<String>,
     relays: Vec<String>,
 }
@@ -287,6 +288,25 @@ impl DirectAddrCache {
             .epoch(node)
     }
 
+    // A concurrent lookup may publish a newer answer while this race is running.
+    // Only discard candidates that actually participated in the lost race.
+    pub(crate) fn drop_raced(&self, node: &str, key: [u8; 32], started: Instant, urls: &[String]) {
+        let Ok(mut g) = self.inner.lock() else { return };
+        if let Some(entry) = g.entries.get_mut(node)
+            && entry.key == key
+            && entry.at <= started
+            && entry.direct.iter().any(|a| {
+                a.parse()
+                    .is_ok_and(|addr| urls.contains(&direct_ws_url(addr, node)))
+            })
+        {
+            entry.direct.clear();
+            if entry.relays.is_empty() {
+                g.entries.remove(node);
+            }
+        }
+    }
+
     // Each ask has a 10s deadline, shorter than the per-node minimum gap.
     pub(crate) fn begin_refresh(
         &self,
@@ -301,15 +321,12 @@ impl DirectAddrCache {
         if g.epoch(node) != epoch {
             return false;
         }
-        if let Some(entry) = g.entries.get_mut(node)
-            && entry.key == key
+        if direct
+            && g.entries
+                .get(node)
+                .is_some_and(|e| e.key == key && e.at.elapsed() < REFRESH_AGE)
         {
-            if direct && entry.at.elapsed() < REFRESH_AGE {
-                return false;
-            }
-            if !direct {
-                entry.direct.clear();
-            }
+            return false;
         }
         g.last_ask.retain(|_, t| t.elapsed() < ASK_GAP);
         if g.last_ask.len() >= 4 * CACHE_NODES || g.last_ask.contains_key(node) {
@@ -333,7 +350,14 @@ impl DirectAddrCache {
         if g.epoch(node) != epoch {
             return false;
         }
-        g.entries.remove(node);
+        let old = g.entries.remove(node);
+        let now = Instant::now();
+        let (relays, relays_at) = match old {
+            Some(e) if relays.is_empty() && e.key == key && e.relays_at.elapsed() < CACHE_TTL => {
+                (e.relays, e.relays_at)
+            }
+            _ => (relays, now),
+        };
         if direct.is_empty() && relays.is_empty() {
             return true;
         }
@@ -350,7 +374,8 @@ impl DirectAddrCache {
             node.to_owned(),
             AddressEntry {
                 key,
-                at: Instant::now(),
+                at: now,
+                relays_at,
                 direct,
                 relays,
             },
@@ -365,7 +390,14 @@ impl DirectAddrCache {
         g.entries
             .get(node)
             .filter(|e| e.key == key && e.at.elapsed() < CACHE_TTL)
-            .map(|e| (e.direct.clone(), e.relays.clone()))
+            .map(|e| {
+                let relays = if e.relays_at.elapsed() < CACHE_TTL {
+                    e.relays.clone()
+                } else {
+                    Vec::new()
+                };
+                (e.direct.clone(), relays)
+            })
             .unwrap_or_default()
     }
 
@@ -393,6 +425,57 @@ impl DirectAddrCache {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+    #[test]
+    fn a_late_relay_win_keeps_newer_unraced_addresses() {
+        let cache = DirectAddrCache::new();
+        let key = [7; 32];
+        let epoch = cache.current_epoch("n");
+        let address = "10.0.0.2:42".to_owned();
+        assert!(cache.begin_refresh("n", key, epoch, false));
+        assert!(cache.store_if_current("n", key, epoch, vec![address.clone()], vec![]));
+        assert!(!cache.begin_refresh("n", key, epoch, false));
+        cache.drop_raced(
+            "n",
+            key,
+            Instant::now(),
+            &["ws://10.0.0.1:42/v1/client/n".into()],
+        );
+        assert_eq!(cache.hints("n", key).0, [address]);
+        cache.drop_raced(
+            "n",
+            key,
+            Instant::now(),
+            &["ws://10.0.0.2:42/v1/client/n".into()],
+        );
+        assert!(cache.hints("n", key).0.is_empty());
+    }
+
+    #[test]
+    fn an_address_only_answer_preserves_learned_relays_for_the_same_key() {
+        let cache = DirectAddrCache::new();
+        let epoch = cache.current_epoch("n");
+        let relay = "https://relay.example".to_owned();
+        let update =
+            |key| cache.store_if_current("n", key, epoch, vec!["10.0.0.2:42".into()], vec![]);
+        assert!(cache.store_if_current("n", [7; 32], epoch, vec![], vec![relay.clone()]));
+        let relay_time = || {
+            cache
+                .inner
+                .lock()
+                .expect("cache")
+                .entries
+                .get("n")
+                .expect("entry")
+                .relays_at
+        };
+        let initial = relay_time();
+        assert!(update([7; 32]));
+        assert_eq!(relay_time(), initial);
+        assert_eq!(cache.hints("n", [7; 32]).1, [relay]);
+        assert!(update([8; 32]));
+        assert!(cache.hints("n", [8; 32]).1.is_empty());
+    }
+
     #[test]
     fn unpair_and_reset_fence_delayed_answers() {
         let cache = DirectAddrCache::new();

@@ -666,6 +666,7 @@ async fn dial_session_inner(
     payload: SessionPayload,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
     const MAX_DIRECT_CANDIDATES: usize = 16;
+    let started = Instant::now();
     let mut direct_urls = Vec::new();
     let mut magic_names: Vec<(String, u16)> = Vec::new();
     let push_direct = |urls: &mut Vec<String>, url: String| {
@@ -746,7 +747,7 @@ async fn dial_session_inner(
     let first_attempt =
         run_race_once(candidates, opts, identity, winners, &payload, canceled_flag).await;
 
-    match first_attempt {
+    let result = match first_attempt {
         Ok(res) => Ok(res),
         Err(RaceInternalError::DirectConfirmFailed) if !relay_urls.is_empty() => {
             // Direct winner failed during Confirm(): retry relay-only.
@@ -756,7 +757,13 @@ async fn dial_session_inner(
                 .map_err(RaceInternalError::into_client_error)
         }
         Err(other) => Err(other.into_client_error()),
+    };
+    if let (Ok((_, _, WinningPathKind::Relay)), Some(cache)) = (&result, direct_cache)
+        && payload.stream == "service"
+    {
+        cache.drop_raced(&opts.node_id, opts.remote_noise_pub, started, &direct_urls);
     }
+    result
 }
 
 /// Ask the paired node over a separate authenticated kind-1 control session.
