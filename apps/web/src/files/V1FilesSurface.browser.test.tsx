@@ -445,18 +445,28 @@ it("opens a picked file in v1's viewer: Markdown rendered from the host's read, 
   const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Hello from S14");
   expect(box.textContent).not.toContain("Planned");
-  const header = viewer()?.querySelector<HTMLElement>("[data-surface-subheader]");
-  expect(header?.querySelector("[data-files-root-switcher]")).not.toBeNull();
-  expect(header?.querySelectorAll("[data-current-file-crumb=true]")).toHaveLength(1);
-  expect(header?.querySelector("[data-file-breadcrumbs]")?.textContent).toBe("README.md");
+  const header = viewer()!.querySelector<HTMLElement>("[data-surface-subheader]")!;
+  expect(header.querySelector("[data-files-root-switcher]")).not.toBeNull();
+  expect(header.querySelectorAll("[data-current-file-crumb=true]")).toHaveLength(1);
+  expect(header.querySelector("[data-file-breadcrumbs]")?.textContent).toBe("README.md");
   const search = tree(box)!.querySelector<HTMLInputElement>('[role="searchbox"]')!;
   expect(search.clientWidth).toBeGreaterThan(130);
   for (const width of [720, 520, 480, 320]) {
     box.style.width = width + "px";
     await expect.poll(() => box.getBoundingClientRect().width).toBe(width);
-    if (width === 320 && !treeOpen(box)) toggle(box)!.click();
+    if (width === 320) {
+      await expect.poll(() => treeOpen(box)).toBe(false);
+      toggle(box)!.focus();
+      toggle(box)!.click();
+      await expect.poll(() => document.activeElement === toggle(box)).toBe(true);
+    }
     await expect.poll(() => treeOpen(box)).toBe(true);
-    expect(header!.getBoundingClientRect().height).toBeLessThanOrEqual(38);
+    if (width >= 480) {
+      await expect.poll(() => header.scrollWidth).toBe(header.clientWidth);
+      const tools = viewer()!.querySelector<HTMLElement>(".goat2-md-toolbar")!;
+      await expect.poll(() => tools.scrollWidth).toBe(tools.clientWidth);
+    }
+    expect(header.getBoundingClientRect().height).toBeLessThanOrEqual(38);
     expect(viewer()!.scrollWidth).toBe(viewer()!.clientWidth);
     expect(viewer()!.querySelector(".goat2-md-toolbar")?.clientHeight).toBeLessThanOrEqual(32);
   }
@@ -500,6 +510,28 @@ it("opens a file link at its line, and a new line on the same file reveals it wi
   box.rerender({ initialPath: "src/app.ts", initialLine: 4, initialRevealId: 2 });
   await expect.poll(() => revealedLine(box), { timeout: 10_000 }).toBe("4");
   expect(host.reads).toEqual(["src/app.ts"]);
+});
+
+it("drags the selected breadcrumb using the canonical local workspace path", async () => {
+  const previous = Object.getOwnPropertyDescriptor(window, "goat2Desktop");
+  const dragged: string[] = [];
+  Object.defineProperty(window, "goat2Desktop", {
+    configurable: true,
+    value: { startFileDrag: async (path: string) => { dragged.push(path); return true; } },
+  });
+  cleanups.push(() => {
+    if (previous) Object.defineProperty(window, "goat2Desktop", previous);
+    else Reflect.deleteProperty(window, "goat2Desktop");
+  });
+  const host = new ScriptedHost();
+  host.files.set("docs/README.md", "# Notes");
+  const box = mountScripted(host, { initialPath: "docs/README.md" });
+  const handle = () => box.querySelector<HTMLElement>('[data-current-file-crumb=true] [data-files-drag-handle]');
+  await expect.poll(() => handle()?.textContent).toBe("README.md");
+  expect(handle()!.draggable).toBe(true);
+  handle()!.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true }));
+  expect(dragged).toEqual(["/w/docs/README.md"]);
+  expect(box.querySelectorAll("[data-files-drag-handle]")).toHaveLength(1);
 });
 
 it("opens a PDF in v1's PDF viewer from the host's asset URL (S14)", async () => {

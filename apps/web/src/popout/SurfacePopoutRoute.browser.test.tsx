@@ -142,6 +142,10 @@ describe("Standalone File, Diff & Terminal Popout Windows (Chromium)", () => {
       topbar.getBoundingClientRect().right - 12,
     );
 
+    const crumbs = box.querySelectorAll("[data-file-crumb]");
+    expect(crumbs[0]?.textContent?.length).toBeGreaterThan(0);
+    expect(crumbs[0]?.getAttribute("data-file-path")).toBe("");
+    expect(crumbs[crumbs.length - 1]?.textContent).toBe("billing.ts");
     // Inside a standalone file popout, FileViewMenu must hide its own "Pop out file" trigger.
     expect(box.querySelector('button[aria-label="Pop out file"]')).toBeNull();
   });

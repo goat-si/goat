@@ -22,6 +22,7 @@ import {
   EyeIcon,
   TableIcon,
 } from "~/components/solar";
+import { createPortal } from "react-dom";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
@@ -110,6 +111,7 @@ export function AttachmentFilePreview(props: {
   htmlRender?: boolean;
   threadRef?: ScopedThreadRef;
   origin?: string;
+  actionsTarget?: HTMLElement | null;
   onRemove?: () => void;
   onClose?: () => void;
 }) {
@@ -399,98 +401,105 @@ export function AttachmentFilePreview(props: {
     </div>
   );
 
-  return (
-    <div data-glass-layer className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <div className={cn(FILE_SURFACE_SUBHEADER_CLASS)} data-surface-subheader>
-        <div className="flex min-w-0 flex-1 items-center text-xs">
-          <span className="shrink-0 px-0.5 text-muted-foreground">
-            {props.origin ?? t("files.preview.origin")}
-          </span>
-          <ChevronRightIcon className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
-          <span aria-current="page" className="min-w-0 truncate px-0.5 font-medium text-foreground">
-            {props.name}
-          </span>
-          {props.sizeBytes > 0 ? (
-            <span className="ml-2 shrink-0 text-muted-foreground">
-              {formatAttachmentSize(props.sizeBytes)}
-            </span>
-          ) : null}
-        </div>
-        {renderedMode ? (
-          <FileSurfaceAction
-            label={renderedToggleLabel(t, renderedMode, rendered)}
-            pressed={rendered}
-            onPress={() => setRendered((value) => !value)}
-          >
-            {rendered ? (
-              <CodeIcon className="size-3.5" />
-            ) : renderedMode === "table" ? (
-              <TableIcon className="size-3.5" />
-            ) : (
-              <EyeIcon className="size-3.5" />
-            )}
-          </FileSurfaceAction>
-        ) : null}
-        {showsRawText ? (
-          <FileSurfaceAction
-            label={wordWrap ? t("files.preview.wrapOff") : t("files.preview.wrapOn")}
-            pressed={wordWrap}
-            onPress={() => setWordWrapOverride(!wordWrap)}
-          >
-            <WrapTextIcon className="size-3.5" />
-          </FileSurfaceAction>
-        ) : null}
-        {content || streamsText ? (
-          <FileSurfaceAction
-            label={isCopied ? t("files.preview.copied") : content?.truncated ? t("files.preview.copyPreview") : t("files.preview.copyContents")}
-            onPress={() => {
-              if (content) {
-                void copyToClipboard(content.text, undefined);
-                return;
-              }
-              const copy = copyContents.current;
-              if (!copy) {
+  const actions = (
+    <>
+      {renderedMode ? (
+        <FileSurfaceAction
+          label={renderedToggleLabel(t, renderedMode, rendered)}
+          pressed={rendered}
+          onPress={() => setRendered((value) => !value)}
+        >
+          {rendered ? (
+            <CodeIcon className="size-3.5" />
+          ) : renderedMode === "table" ? (
+            <TableIcon className="size-3.5" />
+          ) : (
+            <EyeIcon className="size-3.5" />
+          )}
+        </FileSurfaceAction>
+      ) : null}
+      {showsRawText ? (
+        <FileSurfaceAction
+          label={wordWrap ? t("files.preview.wrapOff") : t("files.preview.wrapOn")}
+          pressed={wordWrap}
+          onPress={() => setWordWrapOverride(!wordWrap)}
+        >
+          <WrapTextIcon className="size-3.5" />
+        </FileSurfaceAction>
+      ) : null}
+      {content || streamsText ? (
+        <FileSurfaceAction
+          label={isCopied ? t("files.preview.copied") : content?.truncated ? t("files.preview.copyPreview") : t("files.preview.copyContents")}
+          onPress={() => {
+            if (content) {
+              void copyToClipboard(content.text, undefined);
+              return;
+            }
+            const copy = copyContents.current;
+            if (!copy) {
+              toastManager.add({
+                type: "error",
+                title: webT("files.preview.copyFailedTitle"),
+                description: webT("files.preview.copyWait"),
+              });
+              return;
+            }
+            void copy()
+              .then((text) => copyToClipboard(text, undefined))
+              .catch((cause: unknown) =>
                 toastManager.add({
                   type: "error",
                   title: webT("files.preview.copyFailedTitle"),
-                  description: webT("files.preview.copyWait"),
-                });
-                return;
-              }
-              void copy()
-                .then((text) => copyToClipboard(text, undefined))
-                .catch((cause: unknown) =>
-                  toastManager.add({
-                    type: "error",
-                    title: webT("files.preview.copyFailedTitle"),
-                    description: cause instanceof Error ? cause.message : webT("files.preview.tryAgainShort"),
-                  }),
-                );
-            }}
-          >
-            {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-          </FileSurfaceAction>
-        ) : null}
-        {url ? (
-          <FileSurfaceAction
-            label={saving ? t("files.preview.preparing") : t("files.preview.save")}
-            disabled={saving}
-            onPress={save}
-          >
-            <DownloadIcon className="size-3.5" />
-          </FileSurfaceAction>
-        ) : null}
-        {props.onRemove ? (
-          <FileSurfaceAction label={t("files.preview.removeDraft")} onPress={props.onRemove}>
-            <Trash2Icon className="size-3.5" />
-          </FileSurfaceAction>
-        ) : null}
-        {props.onClose ? (
-          <FileSurfaceAction label={t("files.preview.close")} onPress={props.onClose}>
-            <XIcon className="size-3.5" />
-          </FileSurfaceAction>
-        ) : null}
-      </div>
+                  description: cause instanceof Error ? cause.message : webT("files.preview.tryAgainShort"),
+                }),
+              );
+          }}
+        >
+          {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+        </FileSurfaceAction>
+      ) : null}
+      {url ? (
+        <FileSurfaceAction
+          label={saving ? t("files.preview.preparing") : t("files.preview.save")}
+          disabled={saving}
+          onPress={save}
+        >
+          <DownloadIcon className="size-3.5" />
+        </FileSurfaceAction>
+      ) : null}
+      {props.onRemove ? (
+        <FileSurfaceAction label={t("files.preview.removeDraft")} onPress={props.onRemove}>
+          <Trash2Icon className="size-3.5" />
+        </FileSurfaceAction>
+      ) : null}
+      {props.onClose ? (
+        <FileSurfaceAction label={t("files.preview.close")} onPress={props.onClose}>
+          <XIcon className="size-3.5" />
+        </FileSurfaceAction>
+      ) : null}
+    </>
+  );
+  return (
+    <div data-glass-layer className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+      {props.actionsTarget === undefined ? (
+        <div className={cn(FILE_SURFACE_SUBHEADER_CLASS)} data-surface-subheader>
+          <div className="flex min-w-0 flex-1 items-center text-xs">
+            <span className="shrink-0 px-0.5 text-muted-foreground">
+              {props.origin ?? t("files.preview.origin")}
+            </span>
+            <ChevronRightIcon className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
+            <span aria-current="page" className="min-w-0 truncate px-0.5 font-medium text-foreground">
+              {props.name}
+            </span>
+            {props.sizeBytes > 0 ? (
+              <span className="ml-2 shrink-0 text-muted-foreground">
+                {formatAttachmentSize(props.sizeBytes)}
+              </span>
+            ) : null}
+          </div>
+          {actions}
+        </div>
+      ) : props.actionsTarget ? createPortal(actions, props.actionsTarget) : null}
       {content?.truncated ? (
         <FileSurfaceNotice>
           {props.sizeBytes > 0

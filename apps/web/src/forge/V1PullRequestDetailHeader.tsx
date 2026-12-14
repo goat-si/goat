@@ -204,7 +204,7 @@ function PullRequestCopyableCode({
 }
 
 /** v1 PullRequestDetailLayout.tsx PullRequestDetailHeaderBody, fed from the GOAT 2 summary. */
-export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullRequestSummary }) {
+export function V1PullRequestDetailMeta({ summary, status }: { readonly summary: PullRequestSummary; readonly status?: ReactNode }) {
   const t = useWebT();
   const files = summary.changedFiles;
   return (
@@ -213,6 +213,7 @@ export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullReq
         data-pr-detail-author-line=""
         className="flex min-h-5 min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground"
       >
+        {status}
         <PullRequestActorLabel actor={summary.author ?? null} showDisplayName avatarClassName="size-5" />
         {summary.updatedAt ? (
           <>
@@ -223,7 +224,7 @@ export function V1PullRequestDetailMeta({ summary }: { readonly summary: PullReq
           </>
         ) : null}
       </div>
-      <div className="mt-2 flex min-h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
+      <div className="mt-1 flex min-h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
         <span
           data-pr-detail-branches=""
           className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-xs text-muted-foreground/70"

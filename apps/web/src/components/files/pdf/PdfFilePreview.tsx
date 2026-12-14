@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Ref, type ReactNode } from "react";
 import { urlNeedsEnvironmentRoute } from "~/browser/openEnvironmentUrl";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "~/components/solar";
@@ -26,6 +26,7 @@ import { usePdfViewState, type PdfViewState, type PdfReadingPosition } from "./u
 import "./pdfViewer.css";
 
 interface PdfFilePreviewProps {
+  trailingAction?: ReactNode;
   src: string;
   title: string;
   onRetry?: (() => Promise<string | null>) | undefined;
@@ -71,9 +72,10 @@ function PdfResource(props: PdfFilePreviewProps & PdfViewProps) {
       .finally(() => setRetrying(false));
   };
   if (retrying) return <FileSurfaceLoading />;
-  if (error) return <FileSurfaceFailure message={error} onRetry={retry} />;
+  if (error) return <FileSurfaceFailure action={props.trailingAction} message={error} onRetry={retry} />;
   return (
     <PdfSession
+      trailingAction={props.trailingAction}
       key={resource.revision}
       url={resource.url}
       title={props.title}
@@ -89,6 +91,7 @@ function PdfSession(props: {
   url: string;
   title: string;
   retry: () => void;
+  trailingAction?: ReactNode;
   threadRef: ScopedThreadRef | undefined;
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
@@ -96,11 +99,12 @@ function PdfSession(props: {
   const pdf = usePdfDocument(props.url);
   if (pdf.status === "error")
     return (
-      <FileSurfaceFailure message={pdf.error ?? "Could not open this PDF."} onRetry={props.retry} />
+      <FileSurfaceFailure action={props.trailingAction} message={pdf.error ?? "Could not open this PDF."} onRetry={props.retry} />
     );
   if (!pdf.document) return <FileSurfaceLoading />;
   return (
     <PdfDocument
+      trailingAction={props.trailingAction}
       document={pdf.document}
       title={props.title}
       retry={props.retry}
@@ -115,6 +119,7 @@ function PdfDocument(props: {
   document: PDFDocumentProxy;
   title: string;
   retry: () => void;
+  trailingAction?: ReactNode;
   threadRef: ScopedThreadRef | undefined;
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
@@ -231,7 +236,7 @@ function PdfDocument(props: {
     findInput.current?.select();
   };
 
-  if (error) return <FileSurfaceFailure message={error} onRetry={props.retry} />;
+  if (error) return <FileSurfaceFailure action={props.trailingAction} message={error} onRetry={props.retry} />;
   return (
     <div
       ref={root}
@@ -269,6 +274,7 @@ function PdfDocument(props: {
       }}
     >
       <PdfToolbar
+        trailingAction={props.trailingAction}
         page={current + 1}
         count={pages.length}
         scale={scale}

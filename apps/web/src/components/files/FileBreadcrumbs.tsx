@@ -2,7 +2,7 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { Spinner } from "~/components/ui/spinner";
 import type { EnvironmentId } from "@goat2/contracts";
 import { ArrowLeftIcon, ChevronRightIcon } from "~/components/solar";
-import { useState } from "react";
+import { useState, type DragEventHandler } from "react";
 
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import {
@@ -30,7 +30,16 @@ import {
 } from "./filePath";
 import { useProjectEntriesQuery } from "./projectFilesQueryState";
 
-interface FileBreadcrumbsProps {
+export interface FileBreadcrumbOptions {
+  readonly breadcrumbRoot?: string | undefined;
+  readonly selectedFileDragProps?: {
+    readonly "data-files-drag-handle": string;
+    readonly draggable: true;
+    readonly onDragStart: DragEventHandler<HTMLElement>;
+  } | undefined;
+}
+
+interface FileBreadcrumbsProps extends FileBreadcrumbOptions {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   /** Navigates to a folder; an empty path is the workspace root. */
@@ -60,7 +69,7 @@ function BreadcrumbLabel(props: {
           <span
             className={cn(
               "block max-w-40 truncate rounded-sm px-0.5",
-              props.current ? "font-medium text-foreground" : "text-muted-foreground",
+              props.current ? "font-semibold text-foreground" : "text-muted-foreground",
             )}
           />
         }
@@ -294,7 +303,11 @@ function FolderBreadcrumb(props: {
 /** Host paths outside the workspace omit contents menus; the browser already lists their destination. */
 export function FileBreadcrumbs(props: FileBreadcrumbsProps) {
   const hostPath = isHostPath(props.relativePath);
-  const breadcrumbs = fileBreadcrumbs(props.projectName, props.trail);
+  // Only trim the displayed ancestors. Menus, navigation and drag keep their original paths.
+  const trail = fileBreadcrumbs(props.projectName, props.trail);
+  const root = props.breadcrumbRoot === undefined ? null : breadcrumbPathOf(props.breadcrumbRoot);
+  const rootIndex = trail.findIndex((crumb) => crumb.path === root);
+  const breadcrumbs = rootIndex < 0 ? trail : trail.slice(rootIndex);
   const currentPath = breadcrumbPathOf(props.relativePath);
   const currentIndex = breadcrumbs.findIndex((crumb) => crumb.path === currentPath);
 
@@ -309,9 +322,10 @@ export function FileBreadcrumbs(props: FileBreadcrumbsProps) {
               className="flex min-w-0 shrink-0 items-center"
               data-file-crumb
               data-current-file-crumb={current}
+              data-file-path={crumb.path}
             >
-              {current ? (
-                <span aria-current="page">
+              {index === 0 && rootIndex >= 0 ? null : current ? (
+                <span aria-current="page" {...props.selectedFileDragProps}>
                   <BreadcrumbLabel
                     current
                     label={crumb.label}

@@ -703,6 +703,7 @@ export declare const sideChat: {
  * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
  * inside a V1Boundary as the workspace row's last column. */
 export declare const V1ThreadRightPanel: ComponentType<{
+  readonly back?: { readonly label: string; readonly onClick: () => void };
   readonly threadId: string | null;
   /** The thread's workspace folder (terminal and files need one, as v1's active project). */
   readonly cwd: string | null;

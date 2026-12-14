@@ -7,6 +7,7 @@ import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 
 export function WorkspaceDocumentPreview(props: {
+  readonly actionsTarget: HTMLElement | null;
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef;
   readonly draft: boolean;
@@ -60,7 +61,7 @@ export function WorkspaceDocumentPreview(props: {
       sizeBytes={0}
       asset={{ environmentId: props.environmentId, resource }}
       threadRef={props.threadRef}
-      origin="File"
+      actionsTarget={props.actionsTarget}
     />
   );
 }

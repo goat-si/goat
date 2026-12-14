@@ -350,6 +350,8 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(container.querySelector("[data-pr-detail-reviewers]")?.textContent).toContain("reviewer");
     expect(container.querySelector("[data-pr-detail-merge-planned]")).toBeNull();
     expect(container.textContent).not.toContain("Slice 2");
+    expect(container.querySelector("[data-pr-detail-header-row] [data-pr-detail-open-external]")).not.toBeNull();
+    expect(container.querySelectorAll('a[href="https://github.com/goat-si/goat/pull/7712"]')).toHaveLength(1);
     expect(container.querySelector("[data-pr-detail-open-external]")?.textContent).toContain("Open on github.com");
     const tabLabels = [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent?.trim());
     expect(tabLabels).toEqual(["Summary", "Timeline", "Code"]);

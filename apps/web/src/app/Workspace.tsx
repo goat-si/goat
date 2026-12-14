@@ -242,7 +242,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
-  // Shows the bot thread's own right panel in place of the inspector (its Back bar returns to the inspector).
+  // Shows the bot thread's own right panel in place of the inspector (its Back control returns to the inspector).
   const showBotThreadPanel = useStableCallback(() => {
     if (!bot?.threadId) return;
     setBotDiffThreadId(bot.threadId);
@@ -583,13 +583,14 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         ? <WorkerPanelRoute threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
         : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%", minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", padding: "6px 10px", borderBottom: "1px solid var(--goat2-border)", backgroundColor: "var(--goat2-surface)" }}>
-                <button type="button" className="goat2-btn goat2-btn--ghost goat2-btn--sm" onClick={() => setBotDiffThreadId(null)}>
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
-                  {webTForLocale("botHome.peekBack", undefined, locale)}
-                </button>
-              </div>
-              <V1ThreadRightPanel threadId={bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={botPanelRow} siblingMinWidth={BOT_CHAT_MIN_WIDTH} ownsDesktopTitleBar={false} />
+              <V1ThreadRightPanel
+                threadId={botPanelThreadId}
+                cwd={effectiveThreadCwd(bot.card)}
+                container={botPanelRow}
+                siblingMinWidth={BOT_CHAT_MIN_WIDTH}
+                ownsDesktopTitleBar={false}
+                back={{ label: webTForLocale("botHome.peekBack", undefined, locale), onClick: () => setBotDiffThreadId(null) }}
+              />
             </V1Boundary>
           : <DeferredMount key={bot.botId} fallback={<BotPanelSkeleton />}><FeatureSlot slot="thread.sidePanel" context={BOT_PANEL_SLOT} pending={<BotPanelSkeleton />} props={{ bot, scene, hiddenSuggestions: ui.hiddenBotSuggestions ?? [],
               focusWorkNonce: botWorkFocusNonce,

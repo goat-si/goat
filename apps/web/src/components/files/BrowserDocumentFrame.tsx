@@ -29,6 +29,7 @@ import {
   normalizeEventKey,
 } from "@goat2/shared/keybindings";
 import {
+  type ReactNode,
   lazy,
   Suspense,
   useEffect,
@@ -105,6 +106,7 @@ export function BrowserDocumentFrame(props: {
   readonly src: string;
   readonly title: string;
   readonly pdf: boolean;
+  readonly trailingAction?: ReactNode;
   readonly onRetry?: (() => Promise<string | null>) | undefined;
   readonly htmlRender?: boolean;
   readonly threadRef?: ScopedThreadRef | undefined;
@@ -117,6 +119,7 @@ export function BrowserDocumentFrame(props: {
   return props.pdf ? (
     <Suspense fallback={<FileSurfaceLoading />}>
       <PdfFilePreview
+        trailingAction={props.trailingAction}
         key={props.documentId ?? key}
         revision={key}
         documentId={props.documentId}

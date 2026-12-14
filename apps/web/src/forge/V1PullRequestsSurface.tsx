@@ -246,9 +246,41 @@ export function V1PullRequestsSurface({
 
   return (
     <div data-right-panel="pull-requests" className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-      <div className="flex flex-col gap-2 border-b border-border/60 px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-medium text-sm">{webT("nav.pullRequests")}</h3>
+      <div className="shrink-0 border-b border-border/60 px-2 py-1.5">
+        <h3 className="sr-only">{webT("nav.pullRequests")}</h3>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={webT("pullRequest.stateFilter")}>
+            {STATE_FILTERS.map((filter) => {
+              const active = stateFilter === filter.id;
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setStateFilter(filter.id)}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors",
+                    active
+                      ? "bg-accent font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                  )}
+                >
+                  {webT(filter.labelKey)}
+                </button>
+              );
+            })}
+          </div>
+          <div className="min-w-0 flex-1 basis-44">
+            <Input
+              aria-label={webT("pulls.filtersAria")}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={webT("pulls.filtersAria")}
+              aria-description={webT("pullRequest.filterHint")}
+              size="sm"
+            />
+          </div>
           <Tooltip>
             <TooltipTrigger
               render={
@@ -266,37 +298,6 @@ export function V1PullRequestsSurface({
             <TooltipPopup side="bottom">{webT("pulls.refreshAria")}</TooltipPopup>
           </Tooltip>
         </div>
-
-        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={webT("pullRequest.stateFilter")}>
-          {STATE_FILTERS.map((filter) => {
-            const active = stateFilter === filter.id;
-            return (
-              <button
-                key={filter.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setStateFilter(filter.id)}
-                className={cn(
-                  "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors",
-                  active
-                    ? "bg-accent font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                )}
-              >
-                {webT(filter.labelKey)}
-              </button>
-            );
-          })}
-        </div>
-
-        <Input
-          aria-label={webT("pulls.filtersAria")}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={webT("pullRequest.filterHint")}
-          size="sm"
-        />
       </div>
 
       <ScrollArea className="min-h-0 flex-1">

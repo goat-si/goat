@@ -841,15 +841,7 @@ export default function FileBrowserPanel({
             <TooltipPopup>{t("files.newFolder.button")}</TooltipPopup>
           </Tooltip>
         ) : null}
-        <FileSearchField
-          name="project-files-search"
-          ariaLabel={gt("Search {projectName} files", { projectName })}
-          ref={searchInputRef}
-          value={search.value}
-          onValueChange={handleSearchValueChange}
-          onClose={closeSearch}
-          onFocusTree={focusTree}
-        />
+        <span className="flex-1" />
         {directoryPaths.length > 0 && !hostFolder ? (
           <Tooltip>
             <TooltipTrigger
@@ -885,6 +877,17 @@ export default function FileBrowserPanel({
         ) : null}
         <FileShortcutsHelp />
         {headerTrailing}
+      </div>
+      <div className="flex shrink-0 items-center border-b border-border/60 px-2 pb-1">
+        <FileSearchField
+          name="project-files-search"
+          ariaLabel={gt("Search {projectName} files", { projectName })}
+          ref={searchInputRef}
+          value={search.value}
+          onValueChange={handleSearchValueChange}
+          onClose={closeSearch}
+          onFocusTree={focusTree}
+        />
       </div>
       {canCreateFolder && newFolderParent !== null ? (
         <div className="shrink-0 border-b border-border/60">

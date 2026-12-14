@@ -362,7 +362,7 @@ export function V1PullRequestDetailSurface({
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
     >
       {/* Header */}
-      <div className={cn("space-y-2 border-b border-border/60 px-3 pb-2.5", headerInset === "page" ? "pt-5" : "pt-2.5")}>
+      <div className={cn("border-b border-border/60 px-3", headerInset === "page" ? "space-y-2 pt-5 pb-2.5" : "space-y-1.5 py-1.5")}>
         <div data-pr-detail-header-row="" className={cn("flex items-center justify-between gap-2", headerInset === "page" && "min-h-7")}>
           <div className="flex min-w-0 items-center gap-1.5">
             <Tooltip>
@@ -390,6 +390,7 @@ export function V1PullRequestDetailSurface({
             {activeDetail ? <PrMergeBox key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} setSelected={(method) => setMergeSelection({ scope: actionScopeKey, method })} github={provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com"} /> : null}
             {summary && safeSummaryUrl ? (
               <a
+                data-pr-detail-open-external=""
                 href={safeSummaryUrl}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -397,6 +398,7 @@ export function V1PullRequestDetailSurface({
                 className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
+                <span className="sr-only">{webT("threadPr.openOnHost", { host: summary.host })}</span>
               </a>
             ) : null}
             {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} canWrite={canWriteSource} onRefresh={() => setRefreshTick((value) => value + 1)} /> : undefined} /> : null}
@@ -433,38 +435,24 @@ export function V1PullRequestDetailSurface({
               {activeDetail ? <PullRequestTitleEditor key={actionScopeKey} title={summary.title} canEdit={actionPolicy(activeDetail, prActions, port).edit} pending={prActions.pending} onSave={(title) => prActions.perform("update", { title })} /> : <h3 className="min-w-0 flex-1 font-medium text-sm leading-snug">{summary.title}</h3>}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-              <Badge variant="secondary" size="sm">
-                {statePresentation.label}
-              </Badge>
-              {summary.reviewDecision ? (
-                <PullRequestReviewDecisionGlyph decision={summary.reviewDecision} />
-              ) : null}
-              <PullRequestConflictGlyph
-                state={summary.state}
-                isDraft={summary.isDraft}
-                mergeability={summary.mergeability}
-                baseBranch={summary.baseBranch}
-              />
-            </div>
-
-            <V1PullRequestDetailMeta summary={summary} />
+            <V1PullRequestDetailMeta summary={summary} status={
+              <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+                <Badge variant="secondary" size="sm">
+                  {statePresentation.label}
+                </Badge>
+                {summary.reviewDecision ? (
+                  <PullRequestReviewDecisionGlyph decision={summary.reviewDecision} />
+                ) : null}
+                <PullRequestConflictGlyph
+                  state={summary.state}
+                  isDraft={summary.isDraft}
+                  mergeability={summary.mergeability}
+                  baseBranch={summary.baseBranch}
+                />
+              </div>
+            } />
             {activeDetail ? <PrChangeBase key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} canWrite={canWriteSource} github={provider === "github"} scope={cwd ? { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) } : null} onRefresh={() => setRefreshTick((value) => value + 1)} /> : null}
 
-            {safeSummaryUrl ? (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <a
-                  href={safeSummaryUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-pr-detail-open-external=""
-                  className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <ExternalLinkIcon aria-hidden className="size-3" />
-                  <span>{webT("threadPr.openOnHost", { host: summary.host })}</span>
-                </a>
-              </div>
-            ) : null}
           </>
         ) : null}
 
@@ -475,13 +463,17 @@ export function V1PullRequestDetailSurface({
         {people.labelError ? <div role="alert" className="text-xs text-destructive">{people.labelError} {!people.labelUnavailable ? <Button size="xs" variant="outline" onClick={() => void people.retryLabels()}>{webT("pullRequestPanel.retryLabels")}</Button> : null}</div> : null}
         {prActions.message ? <p role="alert" className="text-xs text-destructive">{prActions.message}</p> : null}
         {prActions.permissionError ? <div role="alert" className="text-xs text-destructive">{prActions.permissionError} {prActions.ownerUnavailable !== "permissions" ? <Button size="xs" variant="outline" onClick={prActions.retryPermissions}>{webT("pullRequestPanel.retryPermissions")}</Button> : null}</div> : null}
-        {activeDetail && !supportsCapabilities ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.permissionsUnavailable")}</p> : null}
-        {activeDetail && !supportsRunAction ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.actionsUnavailable")}</p> : null}
-        {activeDetail && !supportsUpdate ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.editingUnavailable")}</p> : null}
+        {activeDetail && (!supportsCapabilities || !supportsRunAction || !supportsUpdate) ? (
+          <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+            {!supportsCapabilities ? <span>{webT("pullRequestPanel.permissionsUnavailable")}</span> : null}
+            {!supportsRunAction ? <span>{webT("pullRequestPanel.actionsUnavailable")}</span> : null}
+            {!supportsUpdate ? <span>{webT("pullRequestPanel.editingUnavailable")}</span> : null}
+          </div>
+        ) : null}
         {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
         {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && (!machine || machineWorktree === "yes") && !checkout.worktreeUnavailable && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} worktreeUnavailableOn={machine && (machineWorktree === "no" || checkout.worktreeUnavailable) ? machine.name || machine.nodeId : undefined} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
-        <div className="flex items-center gap-1 pt-1" role="tablist" aria-label={webT("pullRequest.sections")}>
+        <div className="flex items-center gap-1 overflow-x-auto" role="tablist" aria-label={webT("pullRequest.sections")}>
           {DETAIL_TABS.map((tab) => {
             const active = effectiveTab === tab.id;
             return (

@@ -15,7 +15,9 @@ import type { DiffFileStat, LogLine } from "../host/wire.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useHideTestFiles } from "../components/diffs/useHideTestFiles";
-import { RotateCcwIcon } from "../components/solar";
+import { Button } from "../components/ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
+import { ListFilterIcon, RotateCcwIcon } from "../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import {
   type DiffPanelSelection,
@@ -182,12 +184,54 @@ export function ChangesFilterToolbar({
   const counts = countChangesByStatus(visibleFiles);
   const matchingFiles = filterChangeFiles(visibleFiles, effectiveFilter);
 
+  const activeStatus = STATUS_OPTIONS.find((option) => option.value === filter.status);
+  const filterControls = (
+    <>
+      <div role="group" aria-label={t("changes.statusFilter")} className="flex flex-wrap items-center gap-1">
+        {STATUS_OPTIONS.map((option) => {
+          const pressed = filter.status === option.value;
+          const count = counts[option.value];
+          return (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={pressed}
+              data-status-filter={option.value}
+              onClick={() => setStatus(threadId, option.value)}
+              className={
+                pressed
+                  ? "inline-flex h-6 items-center gap-1 rounded-md border border-border bg-accent px-2 font-medium text-accent-foreground"
+                  : "inline-flex h-6 items-center gap-1 rounded-md border border-transparent px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+              }
+            >
+              <span>{t(option.labelKey)}</span>
+              <span className="tabular-nums opacity-75">{count}</span>
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        aria-pressed={filter.hideGenerated}
+        data-filter-toggle="hide-generated"
+        onClick={() => toggleHideGenerated(threadId)}
+        className={
+          filter.hideGenerated
+            ? "inline-flex h-6 items-center rounded-md border border-border bg-accent px-2 font-medium text-accent-foreground"
+            : "inline-flex h-6 items-center rounded-md border border-border/60 px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+        }
+      >
+        {t("changes.hideGenerated")}
+      </button>
+    </>
+  );
+
   return (
     <div
       data-changes-frontier-filters=""
       role="region"
       aria-label={t("changes.findFiles")}
-      className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
+      className="@container/changes flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-background px-2.5 py-1 text-xs"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <input
@@ -206,42 +250,19 @@ export function ChangesFilterToolbar({
           }}
           className="h-6 min-w-32 flex-1 rounded-md border border-border bg-muted/40 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
         />
-        <div role="group" aria-label={t("changes.statusFilter")} className="flex items-center gap-1">
-          {STATUS_OPTIONS.map((option) => {
-            const pressed = filter.status === option.value;
-            const count = counts[option.value];
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={pressed}
-                data-status-filter={option.value}
-                onClick={() => setStatus(threadId, option.value)}
-                className={
-                  pressed
-                    ? "inline-flex h-6 items-center gap-1 rounded-md border border-border bg-accent px-2 font-medium text-accent-foreground"
-                    : "inline-flex h-6 items-center gap-1 rounded-md border border-transparent px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                }
-              >
-                <span>{t(option.labelKey)}</span>
-                <span className="tabular-nums opacity-75">{count}</span>
-              </button>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          aria-pressed={filter.hideGenerated}
-          data-filter-toggle="hide-generated"
-          onClick={() => toggleHideGenerated(threadId)}
-          className={
-            filter.hideGenerated
-              ? "inline-flex h-6 items-center rounded-md border border-border bg-accent px-2 font-medium text-accent-foreground"
-              : "inline-flex h-6 items-center rounded-md border border-border/60 px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-          }
-        >
-          {t("changes.hideGenerated")}
-        </button>
+        <div className="hidden items-center gap-1.5 @3xl/changes:flex">{filterControls}</div>
+        <Popover>
+          <PopoverTrigger render={
+            <Button size="xs" variant="ghost" className="@3xl/changes:hidden"
+              aria-label={t("changes.statusFilter")} data-changes-filter-menu="">
+              <ListFilterIcon aria-hidden className="size-3.5" />
+              {t(activeStatus?.labelKey ?? "fleet.filter.all")}
+            </Button>
+          } />
+          <PopoverPopup align="end" padding="compact">
+            <div className="flex flex-col items-start gap-1.5">{filterControls}</div>
+          </PopoverPopup>
+        </Popover>
         {filterActive ? (
           <div className="ml-auto flex items-center gap-1.5">
             <span data-changes-match-count="" className="tabular-nums text-muted-foreground">
@@ -563,13 +584,6 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
           onSelectFile={handleSelectFile}
           trailingAction={headerTrailing}
         />
-      ) : headerTrailing ? (
-        <div
-          data-changes-checkpoint-bar=""
-          className="flex shrink-0 items-center justify-end gap-1.5 border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
-        >
-          {headerTrailing}
-        </div>
       ) : null}
       <ReviewCommentBatchBar
         threadId={threadId}
@@ -606,6 +620,14 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
             <DiffPanel
               key={threadKey}
               mode="embedded"
+              checkpointControls={!showsFilterToolbar && headerTrailing ? (
+                <div
+                  data-changes-checkpoint-bar=""
+                  className="flex shrink-0 items-center gap-1.5 text-xs"
+                >
+                  {headerTrailing}
+                </div>
+              ) : null}
               composerDraftTarget={threadRef}
               workspaceMutationId={diffMutationRevision}
               visible={visible}

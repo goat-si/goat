@@ -1,5 +1,7 @@
 // Compact monochrome 3-way Markdown view mode switcher (WYSIWYG [default] | Preview | Source)
 // for the Right Panel Files subheader.
+import { CodeIcon, EyeIcon, PencilIcon } from "../components/solar";
+import { HintTooltip } from "../HintTooltip";
 import { useWebT } from "../i18n/index.ts";
 import "./fileMarkdownWysiwyg.css";
 
@@ -26,34 +28,26 @@ export function FileMarkdownModeSwitcher({
       aria-label={t("files.markdown.modeGroupAria")}
       data-markdown-mode-switcher=""
     >
-      <button
-        type="button"
-        className="goat2-md-mode-btn"
-        data-markdown-mode-btn="wysiwyg"
-        aria-pressed={activeMode === "wysiwyg"}
-        disabled={readOnly}
-        onClick={() => onChange("wysiwyg")}
-      >
-        {t("files.markdown.mode.wysiwyg")}
-      </button>
-      <button
-        type="button"
-        className="goat2-md-mode-btn"
-        data-markdown-mode-btn="preview"
-        aria-pressed={activeMode === "preview"}
-        onClick={() => onChange("preview")}
-      >
-        {t("files.markdown.mode.preview")}
-      </button>
-      <button
-        type="button"
-        className="goat2-md-mode-btn"
-        data-markdown-mode-btn="source"
-        aria-pressed={activeMode === "source"}
-        onClick={() => onChange("source")}
-      >
-        {t("files.markdown.mode.source")}
-      </button>
+      {([
+        ["wysiwyg", t("files.markdown.mode.wysiwyg"), PencilIcon],
+        ["preview", t("files.markdown.mode.preview"), EyeIcon],
+        ["source", t("files.markdown.mode.source"), CodeIcon],
+      ] as const).map(([value, label, Icon]) => (
+        <HintTooltip key={value} label={label}>
+          <button
+            type="button"
+            className="goat2-md-mode-btn"
+            data-markdown-mode-btn={value}
+            aria-label={label}
+            aria-pressed={activeMode === value}
+            disabled={readOnly && value === "wysiwyg"}
+            onClick={() => onChange(value)}
+          >
+            <Icon aria-hidden className="hidden size-3.5 @max-md/file-header:block" />
+            <span className="@max-md/file-header:hidden">{label}</span>
+          </button>
+        </HintTooltip>
+      ))}
     </div>
   );
 }

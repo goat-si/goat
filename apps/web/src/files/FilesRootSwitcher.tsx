@@ -580,7 +580,7 @@ export function FilesRootSwitcher({
                 type="button"
                 variant="ghost"
                 size="xs"
-                className="h-7 min-w-0 max-w-[180px] gap-1 px-1.5"
+                className="h-7 min-w-0 max-w-36 gap-1 px-1.5"
                 aria-label={t("files.rootSwitcher.switchLabel")}
                 data-files-root-switcher
               />

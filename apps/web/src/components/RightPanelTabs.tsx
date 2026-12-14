@@ -92,6 +92,7 @@ import {
 export { surfaceShortcutActionForKey, surfaceShortcutTargetsTypingContext };
 
 export interface RightPanelTabsProps {
+  readonly leadingControl?: ReactNode;
   mode: PreviewPanelMode;
   maximized?: boolean;
   open?: boolean;
@@ -470,7 +471,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
     >
       <div
         className={cn(
-          "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
+          "@container/panel-tabs flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
           props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
           ownsDesktopTitleBar && "drag-region",
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
@@ -483,6 +484,12 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
           if (!event.currentTarget.contains(event.relatedTarget)) releaseTabLayout();
         }}
       >
+        {props.leadingControl ? (
+          <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+            {props.leadingControl}
+            <span aria-hidden className="h-4 w-px bg-border" />
+          </div>
+        ) : null}
         <ScrollArea
           radius="none"
           ref={attachTabList}

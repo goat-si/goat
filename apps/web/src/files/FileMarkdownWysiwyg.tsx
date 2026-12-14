@@ -15,6 +15,9 @@ import {
 import StarterKit from "@tiptap/starter-kit";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
+import { observeResize } from "../lib/observeResize";
+import { EllipsisIcon, ListIcon, ListOrderedIcon, ListTodoIcon, MinusIcon, QuoteIcon, UndoIcon, RedoIcon } from "../components/solar";
+import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { ScrollArea } from "../components/ui/scroll-area";
 import type { DraftId } from "../composerDraftStore";
 import { FileMarkdownSelectionToolbar } from "../components/files/FileMarkdownSelectionToolbar";
@@ -346,14 +349,107 @@ export function FileMarkdownWysiwyg({
     },
   });
 
+  const [compactTools, setCompactTools] = useState(false);
+  const measureTools = (node: HTMLDivElement | null) => {
+    if (!node) return;
+    return observeResize(node, ([entry]) => {
+      if (entry) setCompactTools(entry.contentRect.width < 440);
+    });
+  };
   const keepFocus = (event: React.MouseEvent) => {
     event.preventDefault();
   };
 
+  const extraTools = editor && toolbarState ? (
+    <>
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn"
+        aria-label={t("files.markdown.tool.bulletList")}
+        aria-pressed={toolbarState.bulletList}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().toggleBulletList().run()}
+      >
+        <ListIcon aria-hidden className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn"
+        aria-label={t("files.markdown.tool.orderedList")}
+        aria-pressed={toolbarState.orderedList}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().toggleOrderedList().run()}
+      >
+        <ListOrderedIcon aria-hidden className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn"
+        aria-label={t("files.markdown.tool.taskList")}
+        aria-pressed={toolbarState.taskList}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().toggleTaskList().run()}
+      >
+        <ListTodoIcon aria-hidden className="size-3.5" />
+      </button>
+      <span className="goat2-md-toolbar-sep" aria-hidden="true" />
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn"
+        aria-label={t("files.markdown.tool.quote")}
+        aria-pressed={toolbarState.blockquote}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().toggleBlockquote().run()}
+      >
+        <QuoteIcon aria-hidden className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn font-mono"
+        aria-label={t("files.markdown.tool.codeBlock")}
+        aria-pressed={toolbarState.codeBlock}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+      >
+        {"{}"}
+      </button>
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn"
+        aria-label={t("files.markdown.tool.divider")}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().setHorizontalRule().run()}
+      >
+        <MinusIcon aria-hidden className="size-3.5" />
+      </button>
+      <span className="goat2-md-toolbar-sep" aria-hidden="true" />
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn"
+        aria-label={t("files.markdown.tool.undo")}
+        disabled={!toolbarState.canUndo}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().undo().run()}
+      >
+        <UndoIcon aria-hidden className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        className="goat2-md-toolbar-btn"
+        aria-label={t("files.markdown.tool.redo")}
+        disabled={!toolbarState.canRedo}
+        onMouseDown={keepFocus}
+        onClick={() => editor.chain().focus().redo().run()}
+      >
+        <RedoIcon aria-hidden className="size-3.5" />
+      </button>
+    </>
+  ) : null;
+
   return (
     <div className="goat2-md-wysiwyg-root" data-file-markdown-wysiwyg="">
       {!readOnly && editor && toolbarState ? (
-        <div className="goat2-md-toolbar" role="toolbar" aria-label={t("files.markdown.toolbarAria")}>
+        <div ref={measureTools} className="goat2-md-toolbar" role="toolbar" aria-label={t("files.markdown.toolbarAria")}>
           <button
             type="button"
             className="goat2-md-toolbar-btn"
@@ -426,87 +522,16 @@ export function FileMarkdownWysiwyg({
             {"</>"}
           </button>
           <span className="goat2-md-toolbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn"
-            aria-label={t("files.markdown.tool.bulletList")}
-            aria-pressed={toolbarState.bulletList}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().toggleBulletList().run()}
-          >
-            •
-          </button>
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn"
-            aria-label={t("files.markdown.tool.orderedList")}
-            aria-pressed={toolbarState.orderedList}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().toggleOrderedList().run()}
-          >
-            1.
-          </button>
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn"
-            aria-label={t("files.markdown.tool.taskList")}
-            aria-pressed={toolbarState.taskList}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().toggleTaskList().run()}
-          >
-            ☑
-          </button>
-          <span className="goat2-md-toolbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn"
-            aria-label={t("files.markdown.tool.quote")}
-            aria-pressed={toolbarState.blockquote}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().toggleBlockquote().run()}
-          >
-            “
-          </button>
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn font-mono"
-            aria-label={t("files.markdown.tool.codeBlock")}
-            aria-pressed={toolbarState.codeBlock}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().toggleCodeBlock().run()}
-          >
-            {"{}"}
-          </button>
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn"
-            aria-label={t("files.markdown.tool.divider")}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().setHorizontalRule().run()}
-          >
-            —
-          </button>
-          <span className="goat2-md-toolbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn"
-            aria-label={t("files.markdown.tool.undo")}
-            disabled={!toolbarState.canUndo}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().undo().run()}
-          >
-            ↶
-          </button>
-          <button
-            type="button"
-            className="goat2-md-toolbar-btn"
-            aria-label={t("files.markdown.tool.redo")}
-            disabled={!toolbarState.canRedo}
-            onMouseDown={keepFocus}
-            onClick={() => editor.chain().focus().redo().run()}
-          >
-            ↷
-          </button>
+          {compactTools ? (
+            <Popover>
+              <PopoverTrigger render={<button type="button" className="goat2-md-toolbar-btn" aria-label={t("sidebar.menu.more")} onMouseDown={keepFocus} />}>
+                <EllipsisIcon aria-hidden className="size-3.5" />
+              </PopoverTrigger>
+              <PopoverPopup padding="none" align="end">
+                <div className="goat2-md-toolbar-extra">{extraTools}</div>
+              </PopoverPopup>
+            </Popover>
+          ) : extraTools}
         </div>
       ) : null}
 

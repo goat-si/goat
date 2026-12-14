@@ -1148,7 +1148,7 @@ html[data-glass-solid] {
     @apply flex h-10 min-h-10 shrink-0 items-center border-b border-border/60 bg-background;
   }
 
-  [data-preview-panel-mode="inline"] [data-right-panel-surface-content] [data-surface-subheader] {
+  [data-preview-panel-mode="inline"] [data-right-panel-surface-content] [data-surface-subheader]:not([data-file-header]) {
     height: calc(var(--spacing) * 7);
     min-height: calc(var(--spacing) * 7);
     margin-bottom: calc(var(--spacing) * 3);

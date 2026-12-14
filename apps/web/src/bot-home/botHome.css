@@ -341,10 +341,10 @@
 .bh-inspector-hero {
   align-items: center;
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  justify-content: center;
   flex-shrink: 0;
-  gap: 8px;
-  padding-top: 2px;
+  gap: 0.5rem;
   text-align: center;
 }
 .bh-inspector-hero-face {
@@ -362,7 +362,7 @@
   letter-spacing: -0.02em;
   line-height: 22px;
   margin: 0;
-  max-width: 100%;
+  max-width: calc(100% - 6rem);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1232,9 +1232,8 @@ button.bh-group-row:focus-visible,
   border-radius: 16px;
   cursor: pointer;
   display: inline-flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px 10px 4px;
+  position: relative;
+  padding: 0;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 .bh-inspector-hero-btn:hover,
@@ -1247,6 +1246,12 @@ button.bh-group-row:focus-visible,
   outline-offset: 2px;
 }
 .bh-inspector-hero-edit-pill {
+  position: absolute;
+  inset-block-end: 0;
+  background: var(--surface-popover);
+  padding-inline: 0.25rem;
+  border-radius: 0.25rem;
+  white-space: nowrap;
   color: var(--goat2-muted, #5D5D5D);
   font-size: 12px;
   line-height: 16px;

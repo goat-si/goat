@@ -223,15 +223,6 @@ export function isPathInsideBrowseRoot(
   return stripSelectedPathForRoot(filePath, activeRoot, subRel) !== null;
 }
 
-/** Formats the active file path for the viewer header relative to `activeRoot` when inside it. */
-export function displaySelectedPathForRoot(
-  selectedPath: string,
-  activeRoot: string,
-  subRel: string | null,
-): string {
-  return stripSelectedPathForRoot(selectedPath, activeRoot, subRel) ?? selectedPath;
-}
-
 /** Safely joins a relative path under an in-workspace subdir, rejecting any `..` escape. */
 export function joinSubdirRelativePath(subRel: string, childPath: string): string | null {
   const cleanChild = childPath.replace(/^[/\\]+/, "").replace(/[/\\]+$/, "");

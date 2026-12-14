@@ -1,12 +1,13 @@
-import { CopyIcon, CheckIcon, ExternalLinkIcon } from "~/components/solar";
+import { EllipsisIcon, CopyIcon, CheckIcon, ExternalLinkIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectReadFileResult, ScopedThreadRef } from "@goat2/contracts";
 import {
   resolveEditorCommandFromKeyboardEvent,
   resolveFindAgainShortcut,
 } from "@pierre/diffs/edit";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "~/components/ui/menu";
 import { toastManager } from "~/components/ui/toast";
@@ -74,6 +75,7 @@ export function keepsEditorFindAgain(
  * its own rows in its own capture listener.
  */
 export function FileViewMenu(props: {
+  children?: ReactNode;
   filePath: string;
   workspaceRoot: string;
   environmentId: EnvironmentId;
@@ -215,30 +217,6 @@ export function FileViewMenu(props: {
           }}
         />
       ) : null}
-      <FileShortcutsHelp />
-      {copyableContents ? (
-        <FileSurfaceAction
-          label={isCopied ? "Copied" : "Copy contents"}
-          onPress={() => copyToClipboard(copyableContents, undefined)}
-        >
-          {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-        </FileSurfaceAction>
-      ) : null}
-      {canPopOutFile ? (
-        <FileSurfaceAction
-          label={t("popout.surface.openFile")}
-          onPress={() =>
-            void popOutSurface({
-              surface: "file",
-              environmentId: props.environmentId,
-              threadKey: props.threadRef.threadId,
-              targetPath: props.filePath,
-            })
-          }
-        >
-          <ExternalLinkIcon className="size-3.5" />
-        </FileSurfaceAction>
-      ) : null}
       <Menu>
         <Tooltip>
           <TooltipTrigger
@@ -279,6 +257,45 @@ export function FileViewMenu(props: {
             : null}
         </MenuPopup>
       </Menu>
+      <Popover>
+        <Tooltip>
+          <TooltipTrigger render={
+            <PopoverTrigger render={<Button variant="ghost-muted" size="icon-xs" aria-label={t("sidebar.menu.more")} />} />
+          }>
+            <EllipsisIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>{t("sidebar.menu.more")}</TooltipPopup>
+        </Tooltip>
+        <PopoverPopup align="end" padding="compact" keepMounted>
+          <div className="flex items-center gap-1">
+            <FileShortcutsHelp />
+            {copyableContents ? (
+              <FileSurfaceAction
+                label={isCopied ? "Copied" : "Copy contents"}
+                onPress={() => copyToClipboard(copyableContents, undefined)}
+              >
+                {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+              </FileSurfaceAction>
+            ) : null}
+            {canPopOutFile ? (
+              <FileSurfaceAction
+                label={t("popout.surface.openFile")}
+                onPress={() =>
+                  void popOutSurface({
+                    surface: "file",
+                    environmentId: props.environmentId,
+                    threadKey: props.threadRef.threadId,
+                    targetPath: props.filePath,
+                  })
+                }
+              >
+                <ExternalLinkIcon className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+            {props.children}
+          </div>
+        </PopoverPopup>
+      </Popover>
     </>
   );
 }

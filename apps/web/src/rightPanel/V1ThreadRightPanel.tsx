@@ -26,6 +26,7 @@ import {
   ArchiveIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ChevronLeftIcon,
   EllipsisIcon,
   ExternalLinkIcon,
   MessagesSquareIcon,
@@ -132,6 +133,7 @@ function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, {
 }
 
 export interface V1ThreadRightPanelProps {
+  readonly back?: { readonly label: string; readonly onClick: () => void };
   readonly threadId: string | null;
   /** The thread's workspace folder; v1 offers terminal and files only with an active project. */
   readonly cwd: string | null;
@@ -744,6 +746,17 @@ function PresentRightPanel(
   );
   const tabs = (mode: "inline" | "sheet") => (
     <RightPanelTabs
+      leadingControl={props.back && (
+        <Tooltip>
+          <TooltipTrigger render={
+            <Button size="xs" variant="ghost" aria-label={props.back.label} onClick={props.back.onClick}>
+              <ChevronLeftIcon className="size-3.5" aria-hidden />
+              <span className="hidden @lg/panel-tabs:inline">{webT("split.back")}</span>
+            </Button>
+          } />
+          <TooltipPopup side="bottom">{props.back.label}</TooltipPopup>
+        </Tooltip>
+      )}
       mode={mode}
       open={open}
       ownsDesktopTitleBar={props.ownsDesktopTitleBar}

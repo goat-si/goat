@@ -227,6 +227,22 @@ it("defaults worker/bot threads to This turn, and keeps sticky user scope on hum
   await expect.poll(() => human.row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
 });
 
+it("keeps the finder on one row at 520px and exposes status filters by keyboard", async () => {
+  const { row } = mount("t-narrow-filter", "open", { kind: "user", parent: null });
+  row.style.width = "520px";
+  const toggle = () => row.querySelector<HTMLButtonElement>("[data-changes-filter-menu]");
+  await expect.poll(() => toggle()?.checkVisibility()).toBe(true);
+  expect(row.querySelector<HTMLElement>("[data-changes-frontier-filters]")!.offsetHeight).toBeLessThanOrEqual(40);
+  toggle()!.focus();
+  await userEvent.keyboard("{Enter}");
+  const option = () => document.querySelector<HTMLButtonElement>('[data-slot="popover-popup"] [data-status-filter="added"]');
+  await expect.poll(() => option()?.checkVisibility()).toBe(true);
+  await userEvent.click(option()!);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => toggle()?.textContent).toContain("Added");
+  await expect.poll(() => document.activeElement === toggle()).toBe(true);
+});
+
 it("ChangesFilterToolbar actually filters rendered DiffPanel files, shows cyan modified badge, and handles empty filter state", async () => {
   const { host, row } = mount("t-changes-filter-live", "open", { kind: "user", parent: null });
   await expect.poll(() => patches(host).length).toBe(3);

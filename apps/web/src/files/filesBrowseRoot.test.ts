@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   browseMachineKey,
   browsePathsEqual,
-  displaySelectedPathForRoot,
   folderDisplayName,
   hasParentDirSegment,
   isPathInsideBrowseRoot,
@@ -95,7 +94,7 @@ describe("filesBrowseRoot path normalization and containment", () => {
 
     expect(stripSelectedPathForRoot("/other/docs/guide.md", "/other", null)).toBe("docs/guide.md");
     expect(stripSelectedPathForRoot("/elsewhere/guide.md", "/other", null)).toBeNull();
-    expect(displaySelectedPathForRoot("/other/docs/guide.md", "/other", null)).toBe("docs/guide.md");
+    expect(stripSelectedPathForRoot("/other-project/guide.md", "/other", null)).toBeNull();
 
     expect(joinSubdirRelativePath("apps/web", "src/App.tsx")).toBe("apps/web/src/App.tsx");
     expect(joinSubdirRelativePath("apps/web", "../secret.txt")).toBeNull();

@@ -36,7 +36,7 @@ import {
 } from "~/components/solar";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "~/components/solar";
 import * as Schema from "effect/Schema";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useDiffViewControls } from "./diffs/useDiffViewControls";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { useFileContextMenuHandler } from "../fileContextMenu";
@@ -124,6 +124,7 @@ const DIFF_FILE_TREE_STORAGE_KEY = "goat.diffFileTreeOpen";
 const EMPTY_COLLAPSED_DIFF_FILE_KEYS: ReadonlySet<string> = new Set();
 
 interface DiffPanelProps {
+  checkpointControls?: ReactNode;
   mode?: DiffPanelMode;
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
@@ -155,6 +156,7 @@ const LATEST_TURN = "goat2:latest-turn" as RunId;
 const LATEST_TURN_SELECTION = { kind: "turn", turnId: LATEST_TURN, filePath: null, revealRequestId: 0 } as const;
 
 export default function DiffPanel({
+  checkpointControls,
   mode = "inline",
   composerDraftTarget,
   workspaceMutationId,
@@ -965,6 +967,11 @@ export default function DiffPanel({
           </div>
         ) : null}
       </div>
+      {checkpointControls ? (
+        <div className="flex min-w-0 items-center overflow-x-auto [scrollbar-width:none]">
+          {checkpointControls}
+        </div>
+      ) : null}
       <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
         {codeViewFiles.length > 0 || (isGitSelection && selectedGitSource?.files?.length) ? (
           <DiffStatLabel

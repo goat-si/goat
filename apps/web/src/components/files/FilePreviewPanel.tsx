@@ -1,7 +1,8 @@
 import { useTimelineThreadId } from "~/state/queries";
 // GOAT 2 adaptation (P3-F, owner decision 2026-11-30 "keep GOAT 2's tree", scripts/v1-lift.d/files.txt): the optional
 // hideExplorerBesideFile prop keeps the explorer beside an open file and its toolbar toggle off where the host surface
-// draws its own tree (the Files tab). Otherwise verbatim.
+// draws its own tree (the Files tab). It also supplies the root switcher and a single header for workspace previews.
+import { createPortal } from "react-dom";
 import { Button } from "~/components/ui/button";
 import { DownloadIcon, CopyIcon, CheckIcon } from "~/components/solar";
 import { CodeIcon, EyeIcon, TableIcon } from "~/components/solar";
@@ -56,7 +57,7 @@ import {
   TextWrapIcon as WrapTextIcon,
 } from "~/components/solar";
 import * as Schema from "effect/Schema";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { type ReactNode, lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
@@ -97,7 +98,7 @@ import { AudioPreview } from "./AudioPreview";
 import { isPdfPreviewFile } from "./BrowserDocumentFrame";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import FileBrowserPanel from "./FileBrowserPanel";
-import { FileBreadcrumbs } from "./FileBreadcrumbs";
+import { FileBreadcrumbs, type FileBreadcrumbOptions } from "./FileBreadcrumbs";
 import { FileViewMenu } from "./FileViewMenu";
 import { claimAwaitedEditorFocus } from "./sourceEditorContent";
 import { WorkspaceBrowserPreview } from "./WorkspaceBrowserPreview";
@@ -119,7 +120,6 @@ import {
 import { installFileEditorDismissal } from "./fileEditorDismissal";
 import {
   FILE_LINK_REVEAL_UNSAFE_CSS,
-  FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
   FileSurfaceFailure,
   FileSurfaceLoading,
@@ -152,7 +152,9 @@ import {
 
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
-interface FilePreviewPanelProps {
+interface FilePreviewPanelProps extends FileBreadcrumbOptions {
+  leadingControl?: ReactNode;
+  trailingControl?: ReactNode;
   environmentId: EnvironmentId;
   cwd: string;
   projectName: string;
@@ -1059,6 +1061,10 @@ function initialExplorerOpen(): boolean {
 }
 
 export default function FilePreviewPanel({
+  leadingControl,
+  trailingControl,
+  breadcrumbRoot,
+  selectedFileDragProps,
   environmentId,
   cwd,
   projectName,
@@ -1182,6 +1188,7 @@ export default function FilePreviewPanel({
   const [handledReveal, setHandledReveal] = useState<{ path: string; requestId: number } | null>(
     null,
   );
+  const [documentActions, setDocumentActions] = useState<HTMLDivElement | null>(null);
   const breadcrumbRef = useRef<HTMLDivElement>(null);
   const isMarkdown = previewPath ? isMarkdownPreviewFile(previewPath) : false;
   const isMermaid = previewPath !== null && /\.(mmd|mermaid)$/i.test(previewPath);
@@ -1296,8 +1303,8 @@ export default function FilePreviewPanel({
     breadcrumbRef.current
       ?.querySelector<HTMLElement>("[data-current-file-crumb='true']")
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A new path or trail re-renders the crumbs, so the current one scrolls back into view.
-  }, [breadcrumbPath, breadcrumbTrail]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Keep the current crumb visible after a root, path or trail change.
+  }, [breadcrumbPath, breadcrumbTrail, breadcrumbRoot]);
 
   const toggleExplorer = () => {
     setExplorerOpen((current) => {
@@ -1337,18 +1344,19 @@ export default function FilePreviewPanel({
   };
 
   if (attachment === undefined && !canReadFiles) {
-    if (fileAccess.isPending) {
-      return (
-        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Spinner className="size-4" />
-          Checking file access...
-        </div>
-      );
-    }
     return (
-      <div className="p-4 text-sm text-muted-foreground">
-        {fileAccess.error ?? "This connection cannot read host files."}
-      </div>
+      <>
+        {leadingControl && (
+          <div className="flex h-9.5 shrink-0 items-center justify-between px-2">
+            {leadingControl}
+            {trailingControl}
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
+          {fileAccess.isPending ? <><Spinner className="size-4" />Checking file access...</> :
+            (fileAccess.error ?? "This connection cannot read host files.")}
+        </div>
+      </>
     );
   }
   return (
@@ -1360,17 +1368,20 @@ export default function FilePreviewPanel({
       tabIndex={-1}
     >
       {breadcrumbPath !== null && breadcrumbTrail !== null ? (
-        <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
+        <div className="@container/file-header flex h-9.5 min-h-9.5 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border/60 bg-background px-1.5 [scrollbar-width:none]" data-surface-subheader data-file-header>
+          {leadingControl}
           <ScrollArea
             radius="none"
             ref={breadcrumbRef}
             hideScrollbars
             scrollFade
-            className="min-w-0 flex-1"
+            className="min-w-16 flex-1"
             data-file-breadcrumbs
           >
             <div className="flex h-full w-max min-w-full items-center text-xs">
               <FileBreadcrumbs
+                breadcrumbRoot={breadcrumbRoot}
+                selectedFileDragProps={selectedFileDragProps}
                 cwd={cwd}
                 environmentId={environmentId}
                 onNavigateFolder={navigateToFolder}
@@ -1382,26 +1393,6 @@ export default function FilePreviewPanel({
               />
             </div>
           </ScrollArea>
-          <FileViewMenu
-            filePath={breadcrumbPath}
-            workspaceRoot={cwd}
-            environmentId={environmentId}
-            threadRef={threadRef}
-            readResult={isMedia || isPdf || isDocument ? null : file.data}
-            onRefresh={refreshOpenFile}
-          />
-          {absolutePath && canOpenIn ? (
-            <OpenInPicker
-              environmentId={environmentId}
-              keybindings={keybindings}
-              availableEditors={serverConfig?.availableEditors ?? availableEditors}
-              enableShortcut={openInShortcutEnabled}
-              openInCwd={absolutePath}
-              openInCwdIsFile={file.isFile}
-              compact
-              revealFileManager={revealsInFileManager}
-            />
-          ) : null}
           {canToggleRendered && renderedMode === "markdown" ? (
             <FileMarkdownModeSwitcher
               mode={effectiveMarkdownMode}
@@ -1447,11 +1438,33 @@ export default function FilePreviewPanel({
               <WrapTextIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
-          {canOpenInBrowser ? (
-            <FileSurfaceAction label="Open file in preview browser" onPress={handleOpenInBrowser}>
-              <Globe2 className="size-3.5" />
-            </FileSurfaceAction>
-          ) : null}
+          <div ref={setDocumentActions} className="flex shrink-0 items-center empty:hidden" />
+          <FileViewMenu
+            filePath={breadcrumbPath}
+            workspaceRoot={cwd}
+            environmentId={environmentId}
+            threadRef={threadRef}
+            readResult={isMedia || isPdf || isDocument ? null : file.data}
+            onRefresh={refreshOpenFile}
+          >
+            {absolutePath && canOpenIn ? (
+              <OpenInPicker
+                environmentId={environmentId}
+                keybindings={keybindings}
+                availableEditors={serverConfig?.availableEditors ?? availableEditors}
+                enableShortcut={openInShortcutEnabled}
+                openInCwd={absolutePath}
+                openInCwdIsFile={file.isFile}
+                compact
+                revealFileManager={revealsInFileManager}
+              />
+            ) : null}
+            {canOpenInBrowser ? (
+              <FileSurfaceAction label="Open file in preview browser" onPress={handleOpenInBrowser}>
+                <Globe2 className="size-3.5" />
+              </FileSurfaceAction>
+            ) : null}
+          </FileViewMenu>
           {!isHostFile && previewPath !== null && !hideExplorerBesideFile ? (
             <FileSurfaceAction
               label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
@@ -1461,6 +1474,7 @@ export default function FilePreviewPanel({
               <FolderTree className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
+          {trailingControl}
         </div>
       ) : null}
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (
@@ -1549,6 +1563,7 @@ export default function FilePreviewPanel({
             !isMermaid &&
             !isHtml ? (
             <WorkspaceLargeTextPreview
+              actionsTarget={documentActions}
               key={`${absolutePath}:${renderTable}:${fileRefreshRevision}`}
               environmentId={environmentId}
               threadRef={threadRef}
@@ -1564,6 +1579,7 @@ export default function FilePreviewPanel({
             absolutePath &&
             (isDocument || file.readError?.failure === "binary_file") ? (
             <WorkspaceDocumentPreview
+              actionsTarget={documentActions}
               key={`${environmentId}:${absolutePath}`}
               environmentId={environmentId}
               threadRef={threadRef}
@@ -1717,6 +1733,7 @@ export default function FilePreviewPanel({
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 export function WorkspaceLargeTextPreview(props: {
+  actionsTarget: HTMLElement | null;
   environmentId: EnvironmentId;
   threadRef: ScopedThreadRef;
   absolutePath: string;
@@ -1771,8 +1788,8 @@ export function WorkspaceLargeTextPreview(props: {
   const src = `${loaded.url}${loaded.url.includes("?") ? "&" : "?"}revision=${encodeURIComponent(loaded.revision)}`;
   return (
     <>
-      <div className={FILE_SURFACE_SUBHEADER_CLASS} data-glass-layer>
-        <span className="min-w-0 flex-1 text-xs text-muted-foreground">Full file</span>
+      {props.actionsTarget ? createPortal(<>
+        <span className="sr-only">Full file</span>
         <FileSurfaceAction
           label={isCopied ? "Copied" : "Copy contents"}
           onPress={() => {
@@ -1808,7 +1825,7 @@ export function WorkspaceLargeTextPreview(props: {
         >
           <DownloadIcon className="size-3.5" />
         </FileSurfaceAction>
-      </div>
+      </>, props.actionsTarget) : null}
       <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading…</div>}>
         <LargeTextViewer
           key={`${src}:${revision}`}

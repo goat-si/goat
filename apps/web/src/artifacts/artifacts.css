@@ -214,6 +214,14 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   .artifact-actions-menu-items .artifact-menu-compact { display: block; }
 }
 
+/* In a panel the kind icon already identifies the format. Reserve room for the editable title. */
+.artifact-viewer[data-placement="panel"] .artifact-viewer-header { padding: 0.25rem 0.625rem; }
+@container artifact-viewer (max-width: 38rem) {
+  [data-placement="panel"] .artifact-viewer-title-row { gap: 0.25rem; }
+  [data-placement="panel"] .artifact-kind-badge { display: none; }
+  [data-placement="panel"] .artifact-segment { padding-inline: 0.375rem; }
+}
+
 /* Too narrow for the title and the view switch on one line: the switch takes its own row, full width. */
 @container artifact-viewer (max-width: 30rem) {
   .artifact-viewer-title-row { flex-wrap: wrap; row-gap: 0.5rem; }

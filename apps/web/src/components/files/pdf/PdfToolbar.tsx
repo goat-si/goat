@@ -10,6 +10,7 @@ import {
   RefreshCwIcon,
   SearchIcon,
 } from "~/components/solar";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -60,7 +61,7 @@ export function PdfPageInput(props: {
         event.preventDefault();
         commit();
       }}
-      className="w-14"
+      className="w-10 shrink-0 @sm/pdf:w-14"
     >
       <Input
         aria-label="PDF page number"
@@ -84,6 +85,7 @@ export function PdfToolbar(props: {
   zoom: (zoom: PdfZoom) => void;
   find: () => void;
   reload: () => void;
+  trailingAction?: ReactNode;
 }) {
   const gt = useGT();
   return (
@@ -91,60 +93,75 @@ export function PdfToolbar(props: {
       role="toolbar"
       aria-label="PDF controls"
       data-glass-layer
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background px-2 py-1 text-xs"
+      className="@container/pdf flex h-9 shrink-0 items-center border-b border-border bg-background px-1 text-xs"
     >
-      <PdfIconButton
-        label="Previous PDF page"
-        disabled={props.page <= 1}
-        onClick={() => props.navigate(props.page - 1)}
-      >
-        <ChevronLeftIcon />
-      </PdfIconButton>
-      <PdfPageInput
-        key={props.page}
-        page={props.page}
-        count={props.count}
-        navigate={props.navigate}
-      />
-      <span aria-label={`${props.count} pages`} className="shrink-0 tabular-nums">
-        / {props.count}
-      </span>
-      <PdfIconButton
-        label="Next PDF page"
-        disabled={props.page >= props.count}
-        onClick={() => props.navigate(props.page + 1)}
-      >
-        <ChevronRightIcon />
-      </PdfIconButton>
-      <PdfIconButton
-        label="Zoom out"
-        disabled={props.scale <= 0.1}
-        onClick={() => props.zoom(props.scale / 1.25)}
-      >
-        <MinusIcon />
-      </PdfIconButton>
-      <span className="w-10 shrink-0 text-center tabular-nums">
-        {Math.round(props.scale * 100)}%
-      </span>
-      <PdfIconButton
-        label="Zoom in"
-        disabled={props.scale >= 5}
-        onClick={() => props.zoom(props.scale * 1.25)}
-      >
-        <PlusIcon />
-      </PdfIconButton>
-      <PdfIconButton label="Fit width" onClick={() => props.zoom("fit-width")}>
-        <ArrowRightLeftIcon />
-      </PdfIconButton>
-      <PdfIconButton label="Fit page" onClick={() => props.zoom("fit-page")}>
-        <MaximizeIcon />
-      </PdfIconButton>
+      <div className="flex min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap [scrollbar-width:none] @sm/pdf:gap-1">
+        <PdfIconButton
+          label="Previous PDF page"
+          disabled={props.page <= 1}
+          onClick={() => props.navigate(props.page - 1)}
+        >
+          <ChevronLeftIcon />
+        </PdfIconButton>
+        <PdfPageInput
+          key={props.page}
+          page={props.page}
+          count={props.count}
+          navigate={props.navigate}
+        />
+        <span aria-label={`${props.count} pages`} className="shrink-0 tabular-nums">
+          / {props.count}
+        </span>
+        <PdfIconButton
+          label="Next PDF page"
+          disabled={props.page >= props.count}
+          onClick={() => props.navigate(props.page + 1)}
+        >
+          <ChevronRightIcon />
+        </PdfIconButton>
+        <PdfIconButton
+          label="Zoom out"
+          disabled={props.scale <= 0.1}
+          onClick={() => props.zoom(props.scale / 1.25)}
+        >
+          <MinusIcon />
+        </PdfIconButton>
+        <Menu>
+          <MenuTrigger render={<Button variant="ghost" size="xs" className="w-10 px-0 tabular-nums" />}>
+            {Math.round(props.scale * 100)}%
+          </MenuTrigger>
+          <MenuPopup>
+            <MenuItem onClick={() => props.zoom("fit-width")}><ArrowRightLeftIcon />Fit width</MenuItem>
+            <MenuItem onClick={() => props.zoom("fit-page")}><MaximizeIcon />Fit page</MenuItem>
+          </MenuPopup>
+        </Menu>
+        <PdfIconButton
+          label="Zoom in"
+          disabled={props.scale >= 5}
+          onClick={() => props.zoom(props.scale * 1.25)}
+        >
+          <PlusIcon />
+        </PdfIconButton>
+        <div className="hidden items-center gap-1 @sm/pdf:flex">
+          <PdfIconButton label="Fit width" onClick={() => props.zoom("fit-width")}>
+            <ArrowRightLeftIcon />
+          </PdfIconButton>
+          <PdfIconButton label="Fit page" onClick={() => props.zoom("fit-page")}>
+            <MaximizeIcon />
+          </PdfIconButton>
+        </div>
+      </div>
       <PdfIconButton label={gt("Find")} onClick={props.find}>
         <SearchIcon />
       </PdfIconButton>
       <PdfIconButton label="Reload PDF" onClick={props.reload}>
         <RefreshCwIcon />
       </PdfIconButton>
+      {props.trailingAction ? (
+        <div className="ml-1 flex shrink-0 items-center border-l border-border pl-1">
+          {props.trailingAction}
+        </div>
+      ) : null}
     </div>
   );
 }
