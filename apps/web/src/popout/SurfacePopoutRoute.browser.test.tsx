@@ -147,7 +147,9 @@ describe("Standalone File, Diff & Terminal Popout Windows (Chromium)", () => {
     expect(crumbs[0]?.getAttribute("data-file-path")).toBe("");
     expect(crumbs[crumbs.length - 1]?.textContent).toBe("billing.ts");
     // Inside a standalone file popout, FileViewMenu must hide its own "Pop out file" trigger.
-    expect(box.querySelector('button[aria-label="Pop out file"]')).toBeNull();
+    box.querySelector<HTMLButtonElement>('[data-file-header] button[aria-label="More"]')!.click();
+    await expect.poll(() => document.querySelector('[data-slot="popover-popup"] button[aria-label="File keyboard shortcuts"]')?.checkVisibility()).toBe(true);
+    expect(document.querySelector('button[aria-label="Pop out file"]')).toBeNull();
   });
 
   it("installs timelineHostAtom so binary/image previews resolve workspace_asset_url in standalone File popouts", async () => {

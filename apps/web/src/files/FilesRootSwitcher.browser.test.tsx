@@ -274,6 +274,17 @@ it("switches base folder to another folder, reads files under it, rejects traver
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Other Project Guide");
   await expect.poll(() => rowAttribute(box, "guide.md", "aria-selected"), { timeout: 5_000 }).toBe("true");
 
+  // The root crumb opens the active folder without resetting the switcher or dropping the return trail.
+  const openRoot = box.querySelector<HTMLButtonElement>("[data-files-open-root]");
+  expect(openRoot).not.toBeNull();
+  await userEvent.click(openRoot!);
+  await expect.poll(() => box.querySelector("[data-current-file-crumb=true]")?.getAttribute("data-file-path")).toBe("/other-project");
+  expect(box.querySelector("[data-files-active-root]")?.getAttribute("data-files-active-root")).toBe("/other-project");
+  const backToFile = box.querySelector<HTMLButtonElement>('[data-file-path="/other-project/guide.md"] button');
+  expect(backToFile?.textContent).toBe("guide.md");
+  await userEvent.click(backToFile!);
+  await expect.poll(() => deepText(viewer())).toContain("Other Project Guide");
+
   // 1-click Reset returns immediately to default workspace root and restores New folder.
   box.querySelector<HTMLButtonElement>("[data-files-reset-root]")!.click();
   await expect
