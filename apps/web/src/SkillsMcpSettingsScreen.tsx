@@ -1,3 +1,4 @@
+import "./i18n/groups/settings.ts";
 import { HostErrorText } from "./i18n/HostErrorText";
 // Settings › Skills & MCP page (/settings/integrations):
 // - AgentToolsSection (agentToolListing, enableAgentThemeWrites, disabledBuiltInSkills via HostSettings / update_settings)
