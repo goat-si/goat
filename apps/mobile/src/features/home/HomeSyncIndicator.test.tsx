@@ -8,7 +8,7 @@ import type {
   EnvironmentThreadShell,
 } from "@goat2/client-runtime/state/shell";
 import { type Atom, AtomRegistry } from "effect/reactivity";
-import { act, createContext, type ComponentProps, type ReactNode } from "react";
+import { act, createContext, Profiler, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
@@ -27,6 +27,7 @@ const THREAD_ID = ThreadId.make("thr-main");
 const fixture = vi.hoisted(() => {
   Object.assign(globalThis, { __DEV__: false });
   return {
+    terminalStatuses: [] as string[],
     catalogState: null as unknown as WorkspaceState,
     environments: [] as ReadonlyArray<WorkspaceEnvironment>,
   };
@@ -36,10 +37,19 @@ function Box(props: { readonly children?: ReactNode; readonly testID?: string })
   return <div data-testid={props.testID}>{props.children}</div>;
 }
 
-// MUX-4 children render nothing here.
-vi.mock("../workspace/ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
+vi.mock("../terminal/useTerminalSummariesAcross", () => ({
+  useTerminalSummariesAcross: () => fixture.terminalStatuses.map((status, index) => ({
+    environmentId: ENV_ID,
+    summary: { threadId: THREAD_ID, status, terminalId: String(index), cwd: "/workspace" },
+  })),
+}));
+vi.mock("../terminal/openThreadTerminal", () => ({ openTerminalInThread: vi.fn() }));
+vi.mock("../../state/entities", () => ({ useThreadShells: () => [] }));
+vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeVariables: {} }),
+}));
 vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
-vi.mock("../workspace/ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 // Other machines' live rows render as a probe so the test can see where Home puts them.
 vi.mock("../threads/ThreadListLiveHeads", () => ({
   ThreadListLiveHeads: () => <div data-testid="live-heads-probe">Other machines</div>,
@@ -173,6 +183,7 @@ vi.mock("../../i18n/safeGT", () => ({
     vars ? text.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? "") : text,
 }));
 vi.mock("../../state/workspace", () => ({
+  useWorkspaceEnvironments: () => fixture.environments,
   useWorkspaceState: () => ({
     environments: fixture.environments,
     state: fixture.catalogState,
@@ -320,7 +331,11 @@ vi.mock("./home-launch-splash", () => ({
   settleLaunchSplashHomeRows: () => {},
 }));
 vi.mock("./ThreadListFilters", () => ({
-  ThreadListFilters: () => <div data-testid="thread-list-filters">Filters</div>,
+  ThreadListFilters: ({ terminals }: { terminals?: { count: number | null; selected: boolean; onToggle: () => void } }) => (
+    <button data-testid="thread-list-filters" aria-selected={terminals?.selected} onClick={terminals?.onToggle}>
+      Filters {terminals?.count}
+    </button>
+  ),
 }));
 vi.mock("../decisions/DecisionInboxRow", () => ({ DecisionInboxRow: () => null }));
 vi.mock("../settings/settings-navigation", () => ({ openSettings: vi.fn() }));
@@ -342,6 +357,7 @@ vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light" },
 }));
 
+import { resetThreadsTabFilterForTests } from "../workspace/threadsTabFilter";
 import { ThreadsTabHeader } from "../workspace/ThreadsTabHeader";
 vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFace: () => null, GoatBotFaceAvatar: () => null }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: [] }) }));
@@ -488,6 +504,7 @@ function PhoneThreadsHomeHarness(props: {
           <ThreadsTabHeader onOpenAccountMenu={noop} />
           <WorkspaceTabHeaderAboveContext value>
             <HomeScreen
+              onNewTerminal={noop}
               {...makeHomeProps(props.catalogState, props.threads)}
               {...props.list}
               {...(props.onSelectThread ? { onSelectThread: props.onSelectThread } : {})}
@@ -515,6 +532,7 @@ describe("Phone Threads home sync indicator parity (never two Syncing… indicat
   beforeEach(() => {
     vi.useFakeTimers();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    fixture.terminalStatuses = [];
     fixture.environments = [
       {
         environmentId: ENV_ID,
@@ -534,6 +552,7 @@ describe("Phone Threads home sync indicator parity (never two Syncing… indicat
 
   afterEach(() => {
     act(() => root?.unmount());
+    resetThreadsTabFilterForTests();
     root = null;
     container.remove();
     vi.useRealTimers();
@@ -697,6 +716,45 @@ describe("Phone Threads home sync indicator parity (never two Syncing… indicat
     },
   ];
 
+  it("keeps the same filter row mounted above either list, including empty terminals", () => {
+    fixture.catalogState = makeWorkspaceState();
+    const commits: Array<{ selected: string | null; loading: boolean; hasContent: boolean }> = [];
+    const recordCommit = () => {
+      commits.push({
+        selected: container.querySelector('[data-testid="thread-list-filters"]')?.getAttribute("aria-selected") ?? null,
+        loading: container.querySelector('[data-testid="transition-rows"]') !== null,
+        hasContent: container.querySelector('[data-testid="thread-row"], [data-testid^="threads-terminal-"], [data-testid="empty-state"]') !== null,
+      });
+    };
+    const render = () => act(() => root!.render(
+      <Profiler id="phone" onRender={recordCommit}>
+        <PhoneThreadsHomeHarness catalogState={fixture.catalogState} />
+      </Profiler>,
+    ));
+    render();
+    const row = container.querySelector<HTMLButtonElement>('[data-testid="thread-list-filters"]')!;
+    expect(row.closest('[data-testid="home-list-header"]')).toBeNull();
+    expect(container.textContent).toContain("Main thread");
+    commits.length = 0;
+    act(() => row.click());
+    expect(commits[0]).toEqual({ selected: "true", loading: true, hasContent: false });
+    expect(container.contains(row)).toBe(true);
+    expect(row.getAttribute("aria-selected")).toBe("true");
+    expect(row.textContent).toContain("0");
+    expect(container.textContent).toContain("No terminals");
+    fixture.terminalStatuses = ["starting", "running", "exited"];
+    render();
+    expect(row.textContent).toContain("2");
+    expect(container.querySelectorAll('[data-testid^="threads-terminal-"]')).toHaveLength(3);
+    expect(container.textContent).not.toContain("Main thread");
+    commits.length = 0;
+    act(() => row.click());
+    expect(commits[0]).toEqual({ selected: "false", loading: true, hasContent: false });
+    expect(container.contains(row)).toBe(true);
+    expect(row.getAttribute("aria-selected")).toBe("false");
+    expect(container.textContent).toContain("Main thread");
+  });
+
   it.each(connectionStates)(
     "renders at most one connection/sync indicator in state: $name",
     async ({ state, threads, expectedHeaderLabel, expectedSyncingCount }) => {
@@ -720,6 +778,7 @@ describe("Phone Threads home sync indicator parity (never two Syncing… indicat
       const header = container.querySelector('[data-testid="workspace-tab-header"]')!;
       const listHeader = container.querySelector('[data-testid="home-list-header"]');
       expect(header).not.toBeNull();
+      expect(container.querySelectorAll('[data-testid="thread-list-filters"]')).toHaveLength(1);
 
       // Total "Syncing…" labels on the entire Threads home screen must never exceed 1.
       const totalSyncing = countOccurrences(container, "Syncing…");

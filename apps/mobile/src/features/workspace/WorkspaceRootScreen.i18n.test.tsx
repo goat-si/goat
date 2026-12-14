@@ -9,6 +9,7 @@ import { SafeGTContext, type SafeGTFn } from "../../i18n/safeGT";
 import ko from "../../i18n/translations/ko.json";
 
 const state = vi.hoisted(() => ({
+  device: "pad",
   settingsOpen: false,
   selectedTab: "threads" as "bots" | "threads" | "inbox" | "library",
   enabledTabs: ["bots", "threads", "inbox", "library"] as string[],
@@ -23,10 +24,7 @@ const state = vi.hoisted(() => ({
   appStateListeners: new Set<() => void>(),
 }));
 
-// MUX-4 children render nothing here.
-vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
-vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("expo", () => ({
   requireOptionalNativeModule: (name: string) =>
     name === "GoatNativeControls"
@@ -96,16 +94,18 @@ vi.mock("../../native/v5-workspace-context", async () => {
   const React = await import("react");
   return { NativePrimaryColumnContext: React.createContext(null) };
 });
-vi.mock("../../lib/device-type", () => ({ isDuoDevice: () => false }));
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
 vi.mock("./useWorkspaceSurface", () => ({ useWorkspaceSurface: () => ({ className: "" }) }));
 vi.mock("../../native/native-layout-metrics", () => ({
-  useDeviceType: () => "pad",
+  useDeviceType: () => state.device,
   useDuoBottomBarInset: () => 0,
   useNativeColumnLayoutMetrics: () => null,
   useNativeLayoutMetrics: () => null,
 }));
-vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
+vi.mock("../home/HomeRouteScreen", () => ({
+  HomeRouteScreen: ({ onNewTerminal }: { onNewTerminal?: () => void }) =>
+    createElement("div", { "data-testid": onNewTerminal ? "phone-home" : "native-home" }),
+}));
 vi.mock("../keyboard/hardwareKeyboardCommands", () => ({
   dispatchHardwareKeyboardCommand: vi.fn(),
 }));
@@ -208,6 +208,21 @@ describe("WorkspaceRootScreen V-22 iOS native title localization", () => {
 
   afterEach(() => {
     container.remove();
+  });
+
+  it.each(["pad", "duo-unfolded", "duo-folded"])("keeps a single native home on %s", async (device) => {
+    state.device = device;
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(createElement(SafeGTContext, { value: koGT }, createElement(WorkspaceRootScreen))),
+      );
+      expect(container.querySelectorAll('[data-testid="native-home"]')).toHaveLength(1);
+      expect(container.querySelector('[data-testid="phone-home"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      state.device = "pad";
+    }
   });
 
   it("localizes iOS native title, optionsVersion, and brand accessibilityLabel for tabs, Settings, and Navigation", async () => {

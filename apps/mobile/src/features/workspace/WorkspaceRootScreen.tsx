@@ -43,7 +43,6 @@ import { InboxTabScreen } from "./InboxTabScreen";
 import { LibraryTabScreen } from "./LibraryTabScreen";
 import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
-import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
 import { NewTerminalSheet } from "../terminal/NewTerminalSheet";
 import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
@@ -401,16 +400,8 @@ function WorkspaceRootBody(props: {
                 {/* The header above already takes the top safe area. */}
                 <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                   <WorkspaceTabHeaderAboveContext value>
-                    <WorkspaceTabBody
-                      key={threadsFilter === "terminals" ? "terminals" : "threads"}
-                      tab="threads"
-                      onOpenAccountMenu={openAccountMenu}
-                    >
-                      {threadsFilter === "terminals" ? (
-                        <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
-                      ) : (
-                        <HomeRouteScreen />
-                      )}
+                    <WorkspaceTabBody tab="threads" onOpenAccountMenu={openAccountMenu}>
+                      <HomeRouteScreen onNewTerminal={openTerminalLauncher} />
                     </WorkspaceTabBody>
                   </WorkspaceTabHeaderAboveContext>
                 </SafeAreaInsetsContext>

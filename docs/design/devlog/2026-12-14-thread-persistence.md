@@ -121,3 +121,27 @@ imports and the media feature measured 18,538 bytes gzip. Sharing one registry
 export for registration and lookup restored it to 18,433 bytes. The existing
 CI bundle script passed without budget changes. The split thread measured
 2,912,102 bytes gzip and the terminal drawer measured 2,955,532 bytes.
+
+## Streaming regression in the web composer
+
+Release run `49271562906` reported a regression after `b84fd89571f`. On
+`d236f43eac01`, the first test in
+`apps/web/src/perf/timelineStreamingRenders.browser.test.tsx:148` reproduced
+523 renders for ten deltas, including ten each for the composer and primary
+button. React's commit diagnostics showed changes to the drop handler, send
+element and live action. The picker stayed stable.
+
+At `806d17b01888`, `apps/web/src/threads/thread-mode/ThreadColumn.tsx:733`
+builds the shortcut scope when the ref attaches. The compiler now caches
+the drop handler and live action input. This alone reduced the count to 463.
+Line 949 passes the new-thread toolbar directly, avoiding a new empty spread
+when the terminal handler changes in an existing thread. The persistence
+lock, selection, status and shortcut cleanup are unchanged.
+
+Observed with `pnpm --filter @goat2/web exec vitest run --project browser src/perf/timelineStreamingRenders.browser.test.tsx --reporter=verbose` on the
+fix before commit. All three passed, with 373 renders for ten deltas and zero
+for the composer, primary action, banners and history control. A temporary
+probe with the demo provider and Running persistence status also measured
+373 renders. No test thresholds changed.
+
+NOT RUN: The coordinator owns the release CI rerun after merge.

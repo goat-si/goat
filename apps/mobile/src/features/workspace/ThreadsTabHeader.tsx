@@ -10,7 +10,7 @@ import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands
 import { openSettings } from "../settings/settings-navigation";
 import { WorkspaceSearchField } from "./WorkspaceSearchField";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
-import { ThreadsTabFilterChips } from "./ThreadsTabFilterChips";
+import { setThreadsTabFilter } from "./threadsTabFilter";
 import { androidInlineSearchBackAction } from "./workspace-tabs-state";
 import {
   WORKSPACE_TAB_HEADER,
@@ -50,6 +50,7 @@ export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void
       input.current?.focus();
       return true;
     }
+    setThreadsTabFilter("all");
     workspace.dispatch({
       type: "scroll",
       tab: "threads",
@@ -112,9 +113,7 @@ export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void
             }}
           />
         </View>
-      ) : (
-        <ThreadsTabFilterChips />
-      )}
+      ) : null}
     </WorkspaceTabHeader>
   );
 }

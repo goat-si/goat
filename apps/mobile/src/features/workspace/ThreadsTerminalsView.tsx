@@ -1,4 +1,7 @@
+import { terminalsChipCount } from "@goat2/client";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
+import { useDeferredValue } from "react";
 import { ScrollView, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -6,25 +9,55 @@ import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
+import { machineTransportId } from "../../lib/fleetMachineKey";
 import { useThreadShells } from "../../state/entities";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { basename } from "../terminal/terminalMenu";
 import { openTerminalInThread } from "../terminal/openThreadTerminal";
 import { useTerminalSummariesAcross } from "../terminal/useTerminalSummariesAcross";
+import { setThreadsTabFilter, terminalMatchesMachine, useThreadsTabFilter } from "./threadsTabFilter";
+
+/** The button and list share one live subscription and one machine scope. */
+export function useThreadsTabTerminals(selectedMachine: EnvironmentId | null) {
+  const selected = useThreadsTabFilter() === "terminals";
+  const transport = selectedMachine === null ? null : machineTransportId(selectedMachine);
+  const environments = useWorkspaceEnvironments().filter(
+    (environment) =>
+      environment.isEnabled &&
+      environment.connectionState === "connected" &&
+      (transport === null || environment.environmentId === transport),
+  );
+  const ready = useDeferredValue(true, false);
+  const summaries = useTerminalSummariesAcross(
+    ready ? environments.map((environment) => environment.environmentId) : [],
+  );
+  const terminals = summaries.filter(({ environmentId, summary }) =>
+    terminalMatchesMachine(selectedMachine, environmentId, summary.threadId),
+  );
+  return {
+    environments,
+    terminals,
+    toggle: {
+      selected,
+      count: ready ? terminalsChipCount(terminals.map(({ summary }) => summary)) : null,
+      onToggle: () => setThreadsTabFilter(selected ? "all" : "terminals"),
+    },
+  };
+}
 
 /**
  * The Threads tab's Terminals view (Part 7 MUX-4): every terminal on the connected machines, grouped by machine. A row
  * opens that terminal on its own screen. With none running, the empty card opens the terminal launcher.
  */
-export function ThreadsTerminalsView(props: { readonly onNewTerminal: () => void }) {
+export function ThreadsTerminalsView(props: {
+  readonly onNewTerminal: () => void;
+  readonly scope: ReturnType<typeof useThreadsTabTerminals>;
+}) {
   const gt = useSafeGT();
   const navigation = useNavigation();
   const { themeVariables } = useAppearancePreferences();
-  const environments = useWorkspaceEnvironments().filter(
-    (environment) => environment.isEnabled && environment.connectionState === "connected",
-  );
-  const terminals = useTerminalSummariesAcross(environments.map((environment) => environment.environmentId));
+  const { environments, terminals } = props.scope;
   const shells = useThreadShells();
   const titleOf = (environmentId: string, threadId: string) =>
     shells.find((shell) => shell.environmentId === environmentId && shell.id === threadId)?.title ?? gt("Thread");

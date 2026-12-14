@@ -11,8 +11,6 @@ const mocks = vi.hoisted(() => ({
   selectedTab: "threads" as "bots" | "threads" | "inbox" | "library",
 }));
 
-// MUX-4 children render nothing here.
-vi.mock("../workspace/ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "18.0" },

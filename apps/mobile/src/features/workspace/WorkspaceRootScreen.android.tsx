@@ -19,7 +19,6 @@ import { AccountMenuPopover } from "./AccountMenuPopover";
 import { androidFallbackBackTab } from "./android-workspace-tabs";
 import { BotsTabScreen } from "./BotsTabScreen";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
-import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
 import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
 import { WorkspaceFloatingDockClearanceContext } from "./workspace-bottom-clearance-context";
@@ -132,16 +131,8 @@ export function WorkspaceRootScreen(props: {
                   {/* The header above already takes the top safe area. */}
                   <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                     <WorkspaceTabHeaderAboveContext value>
-                      <WorkspaceTabBody
-                        key={threadsFilter === "terminals" ? "terminals" : "threads"}
-                        tab="threads"
-                        onOpenAccountMenu={openAccountMenu}
-                      >
-                        {threadsFilter === "terminals" ? (
-                          <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
-                        ) : (
-                          <HomeRouteScreen />
-                        )}
+                      <WorkspaceTabBody tab="threads" onOpenAccountMenu={openAccountMenu}>
+                        <HomeRouteScreen onNewTerminal={openTerminalLauncher} />
                       </WorkspaceTabBody>
                     </WorkspaceTabHeaderAboveContext>
                   </SafeAreaInsetsContext>

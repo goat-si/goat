@@ -5,7 +5,7 @@ import { WorkspaceTabHeader, WorkspaceTabHeaderTitle } from "./WorkspaceTabHeade
 import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import type { WorkspaceTab } from "./workspace-tabs-state";
 
-/** Threads keeps its real search and chips above this boundary. */
+/** Threads keeps its real title and search above the cold body. Its filter row stays mounted inside Home. */
 export function WorkspaceTabBody(props: {
   readonly tab: WorkspaceTab | "settings";
   readonly onOpenAccountMenu: () => void;

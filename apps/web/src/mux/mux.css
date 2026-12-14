@@ -86,6 +86,10 @@
   white-space: nowrap;
 }
 
+[data-single-terminal] > .goat-mux-pane-header { cursor: default; }
+[data-single-terminal] .goat-mux-pane-title:first-child { flex: 0 1 auto; max-width: 40%; }
+[data-single-terminal] .goat-mux-location { color: var(--fg-muted); }
+
 .goat-mux-zoom-pill {
   flex-shrink: 0;
   padding: 0 8px;

@@ -27,7 +27,7 @@ export interface TerminalPaneActions {
   readonly onRetry: () => void;
   readonly onRestart: () => void;
   readonly onClose: () => void;
-  readonly onAttachLastLines: () => void;
+  readonly onAttachLastLines: (() => void) | null;
   readonly onDismissNotice: () => void;
 }
 
@@ -138,7 +138,7 @@ export function TerminalPaneChrome({ threadId, terminalId, reach, machineName, c
       <div className="goat-mux-term-bar" data-terminal-bar={ux} role="status">
         {ux === "exited_error" ? <span className="goat-mux-exit-badge" data-terminal-exit-badge="">{runtime.signal ?? runtime.exitCode ?? "!"}</span> : null}
         <span>{message}</span>
-        {ux === "exited_error" ? <button type="button" className="goat-mux-ghost" data-terminal-attach-last="" onClick={actions.onAttachLastLines}>{t("mux.terminal.attachLast")}</button> : null}
+        {ux === "exited_error" && actions.onAttachLastLines ? <button type="button" className="goat-mux-ghost" data-terminal-attach-last="" onClick={actions.onAttachLastLines}>{t("mux.terminal.attachLast")}</button> : null}
         <button type="button" className="goat-mux-ghost" data-terminal-restart="" onClick={actions.onRestart}>{t("mux.terminal.restart")}</button>
         <button type="button" className="goat-mux-ghost" data-terminal-close="" onClick={actions.onClose}>{t("mux.terminal.close", { shortcut: closeShortcut })}</button>
       </div>

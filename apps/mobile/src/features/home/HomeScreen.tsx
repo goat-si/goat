@@ -1,6 +1,6 @@
 import { TransitionRows } from "../../components/ui/TransitionRows";
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
-import { filterPriorityListItems, useThreadsTabFilter } from "../workspace/threadsTabFilter";
+import { ThreadsTerminalsView, useThreadsTabTerminals } from "../workspace/ThreadsTerminalsView";
 import { machineTransportId, threadMachineLabel } from "../fleet/threadMachine";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
@@ -128,6 +128,8 @@ import { deriveHomeEmptyState } from "./home-empty-state";
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. Absent means on screen. */
   readonly visible?: boolean;
+  /** Only the phone workspace has the terminal launcher and a persistent filter row. */
+  readonly onNewTerminal?: (() => void) | undefined;
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
@@ -227,6 +229,43 @@ function renderHomeScrollView(props: ScrollViewProps) {
 }
 
 export function HomeScreen(props: HomeScreenProps) {
+  return props.onNewTerminal ? (
+    <PhoneThreadsHome {...props} onNewTerminal={props.onNewTerminal} />
+  ) : (
+    <HomeThreadList {...props} />
+  );
+}
+
+function PhoneThreadsHome(props: HomeScreenProps & { readonly onNewTerminal: () => void }) {
+  const scope = useThreadsTabTerminals(props.selectedEnvironmentId);
+  // Commit the pill and dock first. Unmount the old actions while the new list is deferred.
+  const settledTerminals = useDeferredValue(scope.toggle.selected);
+  const switching = settledTerminals !== scope.toggle.selected;
+  const searching = useWorkspaceTabs()?.state.tabs.threads.searchMode !== "resting";
+  return (
+    <>
+      <ThreadListFilters
+        gutter={0}
+        environments={props.environments}
+        projects={props.projectOptions ?? []}
+        selectedEnvironmentId={props.selectedEnvironmentId}
+        selectedProjectKey={props.selectedProjectKey}
+        onEnvironmentChange={props.onEnvironmentChange}
+        onProjectChange={props.onProjectChange}
+        terminals={searching && !scope.toggle.selected ? undefined : scope.toggle}
+      />
+      {switching || (scope.toggle.selected && scope.toggle.count === null) ? (
+        <TransitionRows />
+      ) : scope.toggle.selected ? (
+        <ThreadsTerminalsView scope={scope} onNewTerminal={props.onNewTerminal} />
+      ) : (
+        <HomeThreadList {...props} />
+      )}
+    </>
+  );
+}
+
+function HomeThreadList(props: HomeScreenProps) {
   const gt = useSafeGT();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const workspace = useWorkspaceTabs();
@@ -446,7 +485,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,
-    items: threadListV2AllItems,
+    items: threadListV2Items,
     contentOnlyThreadKeys,
     paging,
     priorityRead,
@@ -475,13 +514,6 @@ export function HomeScreen(props: HomeScreenProps) {
     settledShelfExpanded,
     selectedThreadKey,
   });
-  // MUX-4: the phone Threads tab's Priority chip lists only the Priority section.
-  const selectedFilter = useThreadsTabFilter();
-  const threadsFilter = useDeferredValue(selectedFilter);
-  const threadListV2Items = useMemo(
-    () => (threadsFilter === "priority" ? filterPriorityListItems(threadListV2AllItems) : threadListV2AllItems),
-    [threadsFilter, threadListV2AllItems],
-  );
   const nextSnoozeWakeAt = threadListV2Layout.nextSnoozeWakeAt;
   useEffect(() => {
     if (!paneVisible || nextSnoozeWakeAt === null) return;
@@ -878,7 +910,7 @@ export function HomeScreen(props: HomeScreenProps) {
 
   // WorkspaceConnectionTitle in the home/tab header owns the single sync and connection status
   // indicator, matching GOAT 1 mobile (v1 apps/mobile/src/features/home/HomeScreen.tsx:770-785).
-  const threadFilters = workspace ? (
+  const threadFilters = workspace && !props.onNewTerminal ? (
     <ThreadListFilters
       gutter={primaryColumn ? 8 : 0}
       environments={props.environments}
@@ -1008,8 +1040,6 @@ export function HomeScreen(props: HomeScreenProps) {
                       alwaysBounceVertical: true,
                     }
                   : {})}
-                accessibilityElementsHidden={selectedFilter !== threadsFilter}
-                importantForAccessibility={selectedFilter === threadsFilter ? "auto" : "no-hide-descendants"}
                 data={threadListV2Items}
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
@@ -1022,7 +1052,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 ListHeaderComponent={v2ListHeader}
                 ListFooterComponent={
                   <>
-                    {threadsFilter !== "priority" && (paging.more || paging.less) ? (
+                    {paging.more || paging.less ? (
                       <ThreadListV2ShowMoreRow paging={paging} />
                     ) : null}
                     {otherMachines}
@@ -1063,11 +1093,6 @@ export function HomeScreen(props: HomeScreenProps) {
             </GestureDetector>
           </ThreadListPaneVisibleContext>
         </SwipeableScrollGateProvider>
-        {threadsFilter !== selectedFilter ? (
-          <View className="absolute inset-0 bg-screen">
-            <TransitionRows />
-          </View>
-        ) : null}
       </View>
     </View>
   );

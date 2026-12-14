@@ -1,7 +1,7 @@
 // The New chat composer's quiet "Open terminal (Cmd+J)" ghost at the footer's right end (MUX-2). A terminal runs in a
 // thread's folder and the host opens one only for an existing thread (terminal_open, goat2-host-ports terminal/ws.rs),
-// so (MUX-3 case 1) the click, like Cmd+J, starts the chat without a first message and opens a terminal beside it,
-// [New chat | Terminal]. Without the multiplexer's runner it says why it is unavailable.
+// so (MUX-3 case 1) the click, like Cmd+J, starts the chat without a first message and shows only the terminal.
+// Without the multiplexer's runner it says why it is unavailable.
 import { useEffect, useSyncExternalStore } from "react";
 import { useThreadTerminalDrawer } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";

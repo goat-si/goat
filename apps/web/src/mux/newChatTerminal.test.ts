@@ -1,5 +1,5 @@
 // The sidebar's [>_] New terminal keycap beside + New chat (MUX-2/MUX-4): it opens a terminal in the open chat's folder,
-// and on the New chat screen it starts that chat and opens a terminal beside it, so it is never a dead button there.
+// and on the New chat screen it starts that chat and shows only the terminal, so it is never a dead button there.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -20,7 +20,7 @@ describe("resolveQuickTerminal", () => {
     expect(resolveQuickTerminal({ threadReady: true, newChatReady: true })).toBe("thread");
   });
 
-  it("starts the New chat with a terminal beside it when no chat is open", () => {
+  it("starts the New chat with a standalone terminal when no chat is open", () => {
     expect(resolveQuickTerminal({ threadReady: false, newChatReady: true })).toBe("new_chat");
   });
 

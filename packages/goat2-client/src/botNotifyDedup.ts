@@ -2,6 +2,7 @@
 // Lives in @goat2/client so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
 // share identical logic without going through the web surfaces barrel.
 import type { LogLine } from "@goat2/contracts-rs";
+import { utf8ByteLength } from "./utf8.ts";
 
 export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";
 
@@ -17,6 +18,7 @@ export function normalizeBotBubbleText(text: string): string {
 const SILENT_PREFIX = "[SILENT]";
 const SILENT_EXACT_LIST = ["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply"] as const;
 const SILENT_EXACT = new Set<string>(SILENT_EXACT_LIST);
+const SILENT_EXACT_MAX_LENGTH = Math.max(...SILENT_EXACT_LIST.map((marker) => marker.length));
 const NO_REPLY_PHRASE_LIST = [
   "no response",
   "no reply",
@@ -29,36 +31,49 @@ const NO_REPLY_PHRASE_LIST = [
 ] as const;
 const NO_REPLY_PHRASES = new Set<string>(NO_REPLY_PHRASE_LIST);
 // Brackets, emphasis, quotes and closing punctuation; never backticks (a marker quoted as code is ordinary text).
-const NO_REPLY_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+|[\s()[\]<>*_"'.!…\-—–。]+$/gu;
+// One character of that class; non-global, so `test` keeps no lastIndex. Every member is one BMP unit.
+const NO_REPLY_WRAPPING_CHAR = /[\s()[\]<>*_"'.!…\-—–。]/u;
 const NO_REPLY_LEADING_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+/u;
 const NO_REPLY_ALL_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]*$/u;
 const NO_REPLY_NON_SEP_WRAPPING = /[()[\]<>*."'!…—–。]/u;
 const NO_REPLY_TRAILING_SEP = /[\s_-]$/u;
+/**
+ * Non-space code points in the longest phrase. Stripping wrapping, turning `_`/`-` into spaces, lowercasing and
+ * collapsing whitespace never drop a code point outside the wrapping class (lowercasing maps one code point to one or
+ * more, never to whitespace), so a text with more of those than this cannot be a phrase.
+ */
+const NO_REPLY_CORE_MAX_CODE_POINTS = Math.max(
+  ...NO_REPLY_PHRASE_LIST.map((phrase) => Array.from(phrase.replace(/\s/gu, "")).length),
+);
 
 /** Upper bound on UTF-8 bytes held while an incomplete prefix could still become a bot no-reply placeholder. */
 export const BOT_NO_REPLY_HOLD_MAX_BYTES = 64;
 
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code <= 0x7f) {
-      bytes += 1;
-    } else if (code <= 0x7ff) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
+/**
+ * Whether `text` has more code points outside the wrapping class than any phrase has letters. Stops at the first one
+ * over the budget, so an ordinary answer is rejected after a few dozen characters whatever its length.
+ */
+function exceedsNoReplyCoreBudget(text: string): boolean {
+  let significant = 0;
+  for (const char of text) {
+    if (NO_REPLY_WRAPPING_CHAR.test(char)) continue;
+    significant += 1;
+    if (significant > NO_REPLY_CORE_MAX_CODE_POINTS) return true;
   }
-  return bytes;
+  return false;
+}
+
+/** `text` without its leading and trailing wrapping runs; a linear scan (a `[...]+$` regex is quadratic on long runs). */
+function stripNoReplyWrapping(text: string): string {
+  let start = 0;
+  while (start < text.length && NO_REPLY_WRAPPING_CHAR.test(text.charAt(start))) start += 1;
+  let end = text.length;
+  while (end > start && NO_REPLY_WRAPPING_CHAR.test(text.charAt(end - 1))) end -= 1;
+  return text.slice(start, end);
+}
+
+function noReplyCore(text: string): string {
+  return text.replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
 }
 
 function isAscii(text: string): boolean {
@@ -77,10 +92,12 @@ function isAscii(text: string): boolean {
 export function isBotNoReplyPlaceholder(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length === 0) return false;
-  if (isAscii(trimmed) && SILENT_EXACT.has(trimmed.toLowerCase())) return true;
+  if (trimmed.length <= SILENT_EXACT_MAX_LENGTH && isAscii(trimmed) && SILENT_EXACT.has(trimmed.toLowerCase())) {
+    return true;
+  }
   if (trimmed === SILENT_PREFIX || /^\[SILENT\]\s/u.test(trimmed)) return true;
-  const core = trimmed.replace(NO_REPLY_WRAPPING, "").replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
-  return NO_REPLY_PHRASES.has(core);
+  if (exceedsNoReplyCoreBudget(trimmed)) return false;
+  return NO_REPLY_PHRASES.has(noReplyCore(stripNoReplyWrapping(trimmed)));
 }
 
 function couldBeSilentPrefix(text: string): boolean {
@@ -108,10 +125,9 @@ function couldBeNoReplyPhrasePrefix(text: string): boolean {
     const body = rest.slice(0, splitIdx);
     const tail = rest.slice(splitIdx);
     if (!NO_REPLY_ALL_WRAPPING.test(tail)) return false;
-    const core = body.replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
-    return NO_REPLY_PHRASES.has(core);
+    return NO_REPLY_PHRASES.has(noReplyCore(body));
   }
-  const coreTrimmed = rest.replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
+  const coreTrimmed = noReplyCore(rest);
   if (NO_REPLY_PHRASES.has(coreTrimmed)) return true;
   const normalized = NO_REPLY_TRAILING_SEP.test(rest) ? `${coreTrimmed} ` : coreTrimmed;
   return NO_REPLY_PHRASE_LIST.some((phrase) => phrase.startsWith(normalized));
@@ -124,7 +140,7 @@ function couldBeNoReplyPhrasePrefix(text: string): boolean {
  */
 export function couldBeBotNoReplyPlaceholderPrefix(text: string): boolean {
   if (isBotNoReplyPlaceholder(text)) return true;
-  if (utf8ByteLength(text) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
+  if (utf8ByteLength(text, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
   return couldBeSilentPrefix(text) || couldBeNoReplyPhrasePrefix(text);
 }
 
