@@ -457,7 +457,7 @@ export function useMuxTerminals(input: {
             <span className="goat-mux-pane-title goat-mux-location">{machine} · {cwd}</span>
           </HintTooltip>
           {headerExtras(entity)}
-          <button type="button" className="goat-mux-ghost" data-open-chat="" onClick={() => input.onShowSingle(chat(entity.threadKey))}>{t("mux.terminal.openChat")}</button>
+          <button type="button" className="goat-mux-ghost" data-open-chat="" onClick={() => input.onShowSingle(chat(entity.threadKey))}>{t("chat.openChat")}</button>
           <button type="button" className="goat-mux-ghost" data-single-restart="" onClick={restart}>{t("mux.terminal.restart")}</button>
           <HintTooltip label={closeLabel} side="bottom">
             <button type="button" className="goat-mux-icon-button" data-single-close="" aria-label={closeLabel} onClick={close}><CloseGlyph /></button>

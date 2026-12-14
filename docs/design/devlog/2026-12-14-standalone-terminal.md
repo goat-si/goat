@@ -20,3 +20,7 @@ On `goat/5796812c`, `e1dadb0060` keeps the standalone selection local to the thr
 - Observed on the implementation tree committed as `e1dadb0060` with `pnpm --filter @goat2/web test src/mux/ spaces newChatTerminal useThreadMux SidebarTerminals terminal src/test/entryIsolation.test.ts src/i18n/catalogGroups.test.ts`. 383 tests passed across 52 files.
 - `pnpm --filter @goat2/web exec playwright test e2e/mux-spaces.spec.ts --workers=2` passed 13 Chromium cases on the demo host. Light and dark captures show one full-stage terminal. `pnpm check:i18n` found no missing keys across nine languages.
 - NOT RUN: mobile simulator, device and live host tests. The browser exercises the rendered app with its demo host. Final head checks and reviews are recorded in the PR.
+
+## Entry size and navigation check
+
+At `9ec235988c` the entry budget passed, but the duplicate Open chat key raised compressed entry JS by 3 bytes over `d236f43eac01`. Reusing the existing `chat.openChat` translation and updating the New chat hint across all nine mux catalogs brought the measured entry from 4,822,975 to 4,822,964 bytes raw and from 1,420,661 to 1,420,645 bytes gzip. The thread route adds about 1 KiB gzip within its first-frame budget. A separate Chromium pass on `9ec235988c` verified rename, reselecting the same thread, another thread, bot and settings round trips, and New chat.
