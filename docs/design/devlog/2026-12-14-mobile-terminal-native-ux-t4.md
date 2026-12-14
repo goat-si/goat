@@ -42,7 +42,7 @@ Upgrade GOAT 2 Mobile's native `libghostty` terminal (`apps/mobile/modules/goat-
 
 | Branch | Owner | Scope | Tip SHA (date) |
 |---|---|---|---|
-| `feat/mobile-terminal-native-ux-t4` | Lane T4 | Mobile native terminal perf, iOS resize convergence, wake cursor resume, standalone mobile terminal UX | Pending final commit (2026-12-14) |
+| `feat/mobile-terminal-native-ux-t4` | Lane T4 | Mobile native terminal perf, iOS resize convergence, wake cursor resume, standalone mobile terminal UX | `c695e509eeb8` + CI fix commit (2026-12-14) |
 
 ## Verification Proofs
 
@@ -66,6 +66,10 @@ Upgrade GOAT 2 Mobile's native `libghostty` terminal (`apps/mobile/modules/goat-
   - Verified live Compose sheet -> `Send & Enter` bracketed paste execution (`ls -la && uname -a`) rendering cleanly on the native Metal `libghostty` surface across keyboard show/hide transitions with zero dropped/blank frames.
   - Verified Read-only Browse Mode toggle: soft keyboard dismissed cleanly, Metal surface converged with zero blank frame, and recessed Browse mode bar (`Browse mode · Scroll and inspect without typing`, `Attach output`, `Type`) rendered over populated terminal output.
   - Real simulator screenshots uploaded to the PR via `scripts/pr-evidence-upload.sh` from the final pushed head SHA; `GOAT Dev iPhone` shut down cleanly by UDID after capture.
+- **CI fix follow-up (`PR Mobile (opt-in) (1-of-2)` on `c695e50`)**:
+  - `apps/mobile/src/freezeGuard.test.ts`: added `"goat-terminal/android view-async-main flushComposition"` and `"goat-terminal/ios view-async-main flushComposition"` to `REVIEWED_NATIVE_ENTRIES` (constant-time in-memory IME composition flush on main, zero I/O or blocking locks). Verified PASS (`4/4`).
+  - `apps/mobile/src/features/threads/ThreadRouteScreen.resolved-creation.test.tsx`: reproduced locally (`ReferenceError: __DEV__ is not defined` inside `expo`). Root cause: moving `useTerminalAccess`/`readLiveTerminalSessions` into `terminalRouteHelpers.ts` pulled `state/session` -> `expo-crypto` -> `expo` transitively into `ThreadRouteScreen.tsx` (which imports pure `firstRouteParam`). Fixed by keeping `terminalRouteHelpers.ts` 100% pure and moving session helpers into `apps/mobile/src/features/terminal/terminalRouteSession.ts` (imported only by `ThreadTerminalRouteScreen.tsx`). Verified PASS locally.
+  - `apps/mobile/src/features/goat-bot/MobileBotLibrary.test.tsx`: passed `23/23` locally (no overlap with Lane T4 files; CI runner flake).
 
 ### NOT RUN
 

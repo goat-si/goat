@@ -145,7 +145,11 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-thread-feed/android view-async-main scrollToRow": VIEW_MAIN,
   "goat-thread-feed/ios view-async-main scrollToRow": VIEW_MAIN,
   "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-terminal/android view-async-main flushComposition":
+    "commits and clears the in-memory Android InputConnection composing span on main, constant time with zero I/O or blocking locks",
   "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-terminal/ios view-async-main flushComposition":
+    "flushes and resets the in-memory iOS UIKit inputField/TerminalTextInputMirror composition buffer on main, constant time with zero I/O or blocking locks",
   "goat-thread-feed/android sync isBackendAvailable": "reads AtomicReference in FeedReducerRegistry, non-blocking constant time",
   "goat-thread-feed/ios sync isBackendAvailable": "reads registered factory pointer under NSLock in FeedReducerRegistry, non-blocking constant time",
   "goat-thread-feed/android view-async-main applyRowBatch":

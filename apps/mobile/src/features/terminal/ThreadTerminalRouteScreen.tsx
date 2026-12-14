@@ -3,10 +3,12 @@ import {
   firstRouteParam,
   inferHostPlatform,
   pickRunningTerminalSessionForBootstrap,
+} from "./terminalRouteHelpers";
+import {
   readLiveTerminalSessions,
   TerminalClipboardReadError,
   useTerminalAccess,
-} from "./terminalRouteHelpers";
+} from "./terminalRouteSession";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   AuthTerminalReadScope,
