@@ -80,7 +80,7 @@ describe("phone pull request actions on a GOAT 2 host", () => {
   });
   it("gates viewed reads and ordered per-file writes on the two advertised commands", async () => {
     const at = "2026-11-01T00:00:00Z";
-    const viewed = { files: [{ path: "one", state: "viewed" }], truncated: true };
+    const viewed = { files: [{ path: "one", state: "viewed" as const }], truncated: true };
     const host = makeHostDouble({
       subscriptions: {
         subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 0 } }],

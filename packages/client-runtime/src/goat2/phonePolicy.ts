@@ -40,6 +40,7 @@ export const GOAT2_PHONE_FRAME_POLICY_SCOPES: ReadonlySet<AuthEnvironmentScope> 
 
 // v1 apps/server/src/auth/RpcAuthorization.ts:223-230; these reads use orchestration:read.
 export const GOAT2_PHONE_PR_READ_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  [WS_METHODS.pullRequestsFilesViewed, AuthOrchestrationReadScope],
   ["pullRequests.activity", AuthOrchestrationReadScope],
   ["pullRequests.diff", AuthOrchestrationReadScope],
   ["pullRequests.diffFileContents", AuthOrchestrationReadScope],
@@ -50,6 +51,7 @@ export const GOAT2_PHONE_PR_READ_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironm
 
 // v1 packages/contracts/src/clientRpcPermissions.ts:138-148.
 export const GOAT2_PHONE_PR_WRITE_METHOD_SCOPES: ReadonlyMap<string, AuthEnvironmentScope> = new Map([
+  [WS_METHODS.pullRequestsSetFilesViewed, AuthSourceControlWriteScope],
   ["pullRequests.runAction", AuthSourceControlWriteScope],
   ["pullRequests.update", AuthSourceControlWriteScope],
   ["pullRequests.comment", AuthSourceControlWriteScope],

@@ -1,9 +1,9 @@
 // v1 reference: packages/contracts/src/pullRequest.ts:698-764, apps/server/src/ws.ts:2564-2572.
-// These handlers are intentionally not registered until the host exposes their commands.
+// The session gates each handler on the command advertised in host_status.
 import {
   PullRequestActivity, PullRequestDiffInput, PullRequestDiffResult, PullRequestDiffFileContentsInput,
   PullRequestDiffFileContentsResult, PullRequestLinkedThreadsResult, PullRequestOperationError,
-  PullRequestRef, WS_METHODS,
+  PullRequestFilesViewedResult, PullRequestRef, WS_METHODS,
 } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -62,6 +62,14 @@ function withThread<T extends object>(value: T, original: unknown): T & { readon
 }
 
 export const registerGoat2PrReadMethods = () => ({
+  [WS_METHODS.pullRequestsFilesViewed]: (wire: Goat2Wire, input: unknown) =>
+    read(wire, withThread(Schema.decodeUnknownSync(PullRequestRef)(input), input),
+      "filesViewed", "pull_request_viewed_files", "pullRequestViewedFiles").pipe(
+      Effect.flatMap((value) => Effect.try({
+        try: () => Schema.decodeUnknownSync(PullRequestFilesViewedResult)(value),
+        catch: (cause) => decodeError("filesViewed", cause),
+      })),
+    ),
   [WS_METHODS.pullRequestsActivity]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestTimeline(wire, withThread(Schema.decodeUnknownSync(PullRequestRef)(input), input)),
   [WS_METHODS.pullRequestsLinkedThreads]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestLinkedThreads(wire, withThread(Schema.decodeUnknownSync(PullRequestRef)(input), input)),
   [WS_METHODS.pullRequestsDiffFileContents]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestDiffFileContents(wire, withThread(Schema.decodeUnknownSync(PullRequestDiffFileContentsInput)(input), input)),

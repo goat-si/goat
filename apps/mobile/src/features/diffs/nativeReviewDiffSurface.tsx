@@ -126,6 +126,7 @@ export interface NativeReviewDiffViewProps extends ViewProps {
   readonly tokensResetKey?: string;
   readonly contentResetKey?: string;
   readonly collapsedFileIdsJson?: string;
+  readonly showsViewedCheckbox?: boolean;
   readonly viewedFileIdsJson?: string;
   readonly selectedRowIdsJson?: string;
   readonly collapsedCommentIdsJson?: string;

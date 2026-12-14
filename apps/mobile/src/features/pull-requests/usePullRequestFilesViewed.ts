@@ -9,16 +9,20 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { pullRequestTarget, type PullRequestParams } from "./usePullRequestDiff";
 import { pullRequestReviewKey } from "./pullRequestReviewDrafts";
 
+function unsupportedViewedMethod(message: string | null): boolean {
+  return /Method "pullRequests\.(?:filesViewed|setFilesViewed)" is not supported by this host/.test(message ?? "");
+}
+
 export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullRequestDetail | null) {
   const target = pullRequestTarget(params);
   const scopeKey = pullRequestReviewKey(params);
-  const supported = Boolean(pr?.capabilities.viewedFiles);
+  const advertised = Boolean(pr?.capabilities.viewedFiles);
   const permission = useAtomValue(
     composerPullRequests.setFilesViewed.permissionAtom(target.environmentId),
   );
   const connected = usePullRequestConnected(params.environmentId);
   const allowed = connected && permission;
-  const query = useEnvironmentQuery(supported ? composerPullRequests.filesViewed(target) : null);
+  const query = useEnvironmentQuery(advertised ? composerPullRequests.filesViewed(target) : null);
   const refresh = useAtomRefresh(composerPullRequests.filesViewed(target));
   const write = useAtomCommand(composerPullRequests.setFilesViewed, { reportFailure: false });
   const [state, setState] = useState<{
@@ -28,6 +32,7 @@ export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullReq
   }>({ key: scopeKey, overlay: {}, error: null });
   const overlay = state.key === scopeKey ? state.overlay : {};
   const error = state.key === scopeKey ? state.error : null;
+  const supported = advertised && !unsupportedViewedMethod(query.error) && !unsupportedViewedMethod(error);
   const setOverlay = useCallback(
     (overlay: Record<string, boolean>) =>
       setState((current) => ({
@@ -110,9 +115,9 @@ export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullReq
   return {
     supported,
     canToggle: supported && allowed && Boolean(query.data),
-    isViewed,
+    isViewed: (path: string) => supported && isViewed(path),
     toggle,
-    error: error ?? query.error,
-    truncated: query.data?.truncated,
+    error: supported ? error ?? query.error : null,
+    truncated: supported && query.data?.truncated,
   };
 }

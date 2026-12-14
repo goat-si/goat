@@ -1,7 +1,7 @@
 // v1 RPC shapes: packages/contracts/src/rpc.ts:1374-1470 and pullRequest.ts:838-969.
-// Kept unregistered until the host frames and capability switch land.
+// Each write requires its own advertised host command.
 import {
-  PullRequestCapabilities, PullRequestDetail, PullRequestOperationError, PullRequestReviewerCandidateList,
+  PullRequestSetFilesViewedInput, WS_METHODS, PullRequestCapabilities, PullRequestDetail, PullRequestOperationError, PullRequestReviewerCandidateList,
   PullRequestLabelCandidateList, PullRequestSummary, PullRequestViewerPermissions,
   type PullRequestActionInput, type PullRequestCommentInput, type PullRequestCommentUpdateInput,
   type PullRequestLabelChangeInput, type PullRequestReactionInput, type PullRequestRef,
@@ -17,7 +17,7 @@ import { getGoat2ProjectRoot, type Goat2Wire } from "./threadRegistry.ts";
 import { Goat2CommandError, Goat2ResultUnknownError, Goat2WireClosedError } from "./wire.ts";
 
 export type PullRequestWriteCommandName =
-  | "pull_request_run_action" | "pull_request_update" | "pull_request_comment"
+  | "pull_request_set_file_viewed" | "pull_request_run_action" | "pull_request_update" | "pull_request_comment"
   | "pull_request_update_comment" | "pull_request_submit_review" | "pull_request_reply_thread"
   | "pull_request_set_thread_resolution" | "pull_request_set_reaction" | "pull_request_reviewer_candidates"
   | "pull_request_request_reviewers" | "pull_request_label_candidates" | "pull_request_set_labels";
@@ -132,6 +132,14 @@ export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullReque
       ...(input.expectedAccountId === undefined ? {} : { expectedAccountId: input.expectedAccountId }) };
     return wire.command(command as unknown as Parameters<Goat2Wire["command"]>[0]).pipe(
       Effect.flatMap((value) => Effect.try({ try: () => applyGoat2PullRequestPermissions(detail, (value as unknown as Response)?.pullRequestCapabilities), catch: (error) => failure("capabilities", error) })),
+      // GOAT 2 has no v1 environment-local viewed store. GitHub reports host-backed state.
+      Effect.map((result) => {
+        if (result.capabilities.viewedFiles === "host" &&
+          wire.supportsPullRequestMethod("pull_request_viewed_files") &&
+          wire.supportsPullRequestMethod("pull_request_set_file_viewed")) return result;
+        const { viewedFiles: _unused, ...capabilities } = result.capabilities;
+        return { ...result, capabilities };
+      }),
       Effect.mapError((error) => failure("capabilities", error)),
     );
   });
@@ -139,6 +147,21 @@ export function getGoat2PullRequestPermissions(wire: Goat2Wire, input: PullReque
 
 // GOAT 1 packages/contracts/src/pullRequestMethods.ts:21-36; session gates each command by host status.
 export const registerGoat2PrWriteMethods = () => ({
+  [WS_METHODS.pullRequestsSetFilesViewed]: (wire: Goat2Wire, input: unknown) => Effect.gen(function* () {
+    if (input && typeof input === "object" && "threadId" in input && input.threadId) {
+      return yield* Effect.fail(new PullRequestOperationError({
+        operation: "setFilesViewed", detail: "Cannot update viewed files outside the current project.",
+      }));
+    }
+    const { files, ...ref } = yield* Effect.try({
+      try: () => Schema.decodeUnknownSync(PullRequestSetFilesViewedInput)(input),
+      catch: (error) => failure("setFilesViewed", error),
+    });
+    for (const { path, viewed } of files) {
+      const file = { ...ref, path, viewed };
+      yield* voidWrite(wire, "pull_request_set_file_viewed", file);
+    }
+  }),
   "pullRequests.runAction": (wire: Goat2Wire, input: unknown) => runGoat2PullRequestAction(wire, input as PullRequestActionInput),
   "pullRequests.update": (wire: Goat2Wire, input: unknown) => updateGoat2PullRequest(wire, input as PullRequestUpdateInput),
   "pullRequests.comment": (wire: Goat2Wire, input: unknown) => commentOnGoat2PullRequest(wire, input as PullRequestCommentInput),

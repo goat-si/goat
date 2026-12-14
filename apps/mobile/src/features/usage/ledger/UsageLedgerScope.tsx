@@ -37,20 +37,20 @@ export function machineStatusText(entry: UsageLedgerMachineReport, gt: SafeGTFn)
 
 /**
  * Picks whose usage Tokens & cost shows. All machines and single machines are read through a connected host that
- * reaches them over Pen; the machine list comes from that host's latest All machines answer.
+ * reaches them over Pen; live Pen membership is available before the first All machines answer.
  */
 export function UsageScopePicker(props: {
   readonly scope: UsageScope;
-  readonly machines: readonly UsageLedgerMachineReport[];
+  readonly machines: readonly MachineRef[];
   readonly viaLabel: string | null;
   readonly onSelect: (scope: UsageScope) => void;
 }) {
   const gt = useSafeGT();
   const { scope } = props;
   const machineIsListed = (nodeId: string) =>
-    props.machines.some((entry) => entry.machine.nodeId === nodeId);
+    props.machines.some((entry) => entry.nodeId === nodeId);
   const machines: readonly MachineRef[] = [
-    ...props.machines.map((entry) => entry.machine),
+    ...props.machines,
     ...(scope.kind === "machine" && !machineIsListed(scope.machine.nodeId) ? [scope.machine] : []),
   ];
   const actions = [
