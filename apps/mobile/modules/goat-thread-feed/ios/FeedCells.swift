@@ -7,6 +7,9 @@ protocol FeedCellHost: AnyObject {
   func isCollapsed(_ row: FeedRow) -> Bool
   /// Parsed blocks for the row's text plus how many leading blocks are unchanged since the last call.
   func markdown(rowId: String, text: String) -> (blocks: [MarkdownBlock], unchangedPrefix: Int)
+  /// Zero-copy split blocks + monotonic text version for hot streaming and reuse cache lookups.
+  func markdownSplit(rowId: String, text: String) -> (stable: [MarkdownBlock], tail: [MarkdownBlock], unchangedPrefix: Int, textVersion: UInt64)
+  var renderCache: FeedMarkdownRenderCache { get }
   var webViews: FeedWebViewPool { get }
 }
 
@@ -54,6 +57,24 @@ class FeedCell: UICollectionViewCell {
     self.theme = theme
     self.host = host
     render(row)
+  }
+
+  func setRow(_ row: FeedRow) {
+    self.row = row
+  }
+
+  /// Auto Layout self-sizing at exact layout width so all Auto Layout subclasses size accurately
+  /// under `FeedCollectionViewLayout` (never unwrapping multi-line labels or collapsing width).
+  override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    let fitted = attributes.copy() as! UICollectionViewLayoutAttributes
+    let target = CGSize(width: attributes.size.width, height: UIView.layoutFittingCompressedSize.height)
+    let size = contentView.systemLayoutSizeFitting(
+      target,
+      withHorizontalFittingPriority: .required,
+      verticalFittingPriority: .fittingSizeLevel
+    )
+    fitted.size = CGSize(width: attributes.size.width, height: max(1, ceil(size.height)))
+    return fitted
   }
 
   /// Streaming text changed; the default redraws the row, cells with text views override this.
@@ -164,18 +185,38 @@ class FeedManualCell: FeedCell {
   static let vertical: CGFloat = 6
 
   /// Height of the content at `width` (the cell's width minus the gutters).
-  private var renderedRowId: String?
-  private var renderedTheme = false
+  private var renderedRowId: ExactRowID?
 
   func contentHeight(width: CGFloat) -> CGFloat { 0 }
 
-  /// Re-renders only changed blocks when the same row streams; a reused cell renders in full.
-  func renderMarkdown(_ view: FeedMarkdownView, _ row: FeedRow, palette: MarkdownPalette) {
-    guard let parsed = host?.markdown(rowId: row.id, text: row.text?.value ?? "") else { return }
-    let sameRow = renderedRowId == row.id
-    view.render(parsed.blocks, theme: theme, palette: palette, unchangedPrefix: sameRow ? parsed.unchangedPrefix : 0,
-                force: !sameRow)
-    renderedRowId = row.id
+  /// Re-renders only changed blocks when the same row streams; a reused cell consults the bounded LRU render cache.
+  func renderMarkdown(_ view: FeedMarkdownView, _ row: FeedRow, palette: MarkdownPalette, paletteKind: MarkdownPaletteKind) {
+    guard let host else { return }
+    let parsed = host.markdownSplit(rowId: row.id, text: row.text?.value ?? "")
+    let key = ExactRowID(row.id)
+    let sameRow = renderedRowId == key
+    if sameRow {
+      view.renderSplit(
+        stable: parsed.stable,
+        tail: parsed.tail,
+        theme: theme,
+        palette: palette,
+        unchangedPrefix: parsed.unchangedPrefix,
+        force: false
+      )
+    } else {
+      view.renderCached(
+        rowId: key,
+        textVersion: parsed.textVersion,
+        stable: parsed.stable,
+        tail: parsed.tail,
+        theme: theme,
+        palette: palette,
+        paletteKind: paletteKind,
+        cache: host.renderCache
+      )
+    }
+    renderedRowId = key
   }
 
   override func configure(_ row: FeedRow, theme: FeedTheme, host: FeedCellHost) {
@@ -215,8 +256,14 @@ final class FeedUserCell: FeedManualCell {
     bubble.backgroundColor = theme.color("userBubble")
     bubble.alpha = row.bool("pending") ? 0.6 : 1
     body.onLink = linkHandler()
-    renderMarkdown(body, row, palette: .user(theme))
+    renderMarkdown(body, row, palette: .user(theme), paletteKind: .user)
     footer.configure(row, theme: theme) { [weak self] actionId in self?.emit("onRowAction", ["actionId": actionId]) }
+    setNeedsLayout()
+  }
+
+  override func updateText(_ row: FeedRow, lane: FeedLaneName) {
+    setRow(row)
+    renderMarkdown(body, row, palette: .user(theme), paletteKind: .user)
     setNeedsLayout()
   }
 
@@ -250,8 +297,14 @@ final class FeedAssistantCell: FeedManualCell {
   override func render(_ row: FeedRow) {
     body.onLink = linkHandler()
     body.onCopyCode = { [weak self] code in self?.emit("onCopyCode", ["code": code]) }
-    renderMarkdown(body, row, palette: .assistant(theme))
+    renderMarkdown(body, row, palette: .assistant(theme), paletteKind: .assistant)
     footer.configure(row, theme: theme) { [weak self] actionId in self?.emit("onRowAction", ["actionId": actionId]) }
+    setNeedsLayout()
+  }
+
+  override func updateText(_ row: FeedRow, lane: FeedLaneName) {
+    setRow(row)
+    renderMarkdown(body, row, palette: .assistant(theme), paletteKind: .assistant)
     setNeedsLayout()
   }
 
@@ -264,11 +317,23 @@ final class FeedAssistantCell: FeedManualCell {
 }
 
 /// The meta text and small action buttons under a message (copy, edit, fork). Empty rows take no height.
+/// Pools excess `UIButton` instances off-hierarchy and skips subview churn when actions/meta/theme match.
 final class FeedMessageFooter: UIView {
   enum Alignment { case leading, trailing }
+  private struct ActionSpec: Equatable {
+    let id: String
+    let label: String
+    let symbol: String?
+  }
+
   private let alignment: Alignment
   private let meta = UILabel()
   private var buttons: [UIButton] = []
+  private var buttonPool: [UIButton] = []
+  private var actionSpecs: [ActionSpec] = []
+  private var lastMeta: String?
+  private var lastThemeVersion: UInt64 = .max
+  private var onAction: ((String) -> Void)?
   private(set) var height: CGFloat = 0
   private static let rowHeight: CGFloat = 30
 
@@ -281,33 +346,80 @@ final class FeedMessageFooter: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is unused") }
 
+  @objc private func actionTapped(_ sender: UIButton) {
+    let idx = sender.tag
+    guard actionSpecs.indices.contains(idx) else { return }
+    onAction?(actionSpecs[idx].id)
+  }
+
   func configure(_ row: FeedRow, theme: FeedTheme, onAction: @escaping (String) -> Void) {
-    buttons.forEach { $0.removeFromSuperview() }
-    buttons = (row.fields["actions"]?.array ?? []).compactMap { item in
-      guard let id = item["id"]?.string, let label = item["label"]?.string else { return nil }
+    self.onAction = onAction
+    let rawActions = row.fields["actions"]?.array ?? []
+    var nextSpecs: [ActionSpec] = []
+    nextSpecs.reserveCapacity(rawActions.count)
+    for item in rawActions {
+      guard let id = item["id"]?.string, let label = item["label"]?.string else { continue }
+      nextSpecs.append(ActionSpec(id: id, label: label, symbol: item["symbol"]?.string))
+    }
+    let nextMeta = row.string("meta")
+    if lastThemeVersion == theme.version && lastMeta == nextMeta && actionSpecs == nextSpecs {
+      return
+    }
+    let themeChanged = lastThemeVersion != theme.version
+    lastThemeVersion = theme.version
+    lastMeta = nextMeta
+    actionSpecs = nextSpecs
+
+    while buttons.count > nextSpecs.count {
+      let extra = buttons.removeLast()
+      extra.removeFromSuperview()
+      buttonPool.append(extra)
+    }
+    while buttons.count < nextSpecs.count {
+      let button: UIButton
+      if let reused = buttonPool.popLast() {
+        button = reused
+      } else {
+        button = UIButton(type: .system)
+        button.addAction(UIAction { [weak self, weak button] _ in
+          guard let self, let button else { return }
+          self.actionTapped(button)
+        }, for: .touchUpInside)
+      }
+      addSubview(button)
+      buttons.append(button)
+    }
+
+    let iconSubtle = theme.color("iconSubtle")
+    let symbolConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+    for (index, spec) in nextSpecs.enumerated() {
+      let button = buttons[index]
+      button.tag = index
       var config = UIButton.Configuration.plain()
       config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
-      config.baseForegroundColor = theme.color("iconSubtle")
-      if let symbol = item["symbol"]?.string, let image = UIImage(systemName: symbol) {
+      config.baseForegroundColor = iconSubtle
+      if let symbol = spec.symbol, let image = UIImage(systemName: symbol) {
         config.image = image
-        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        config.preferredSymbolConfigurationForImage = symbolConfig
       } else {
-        config.title = label
+        config.title = spec.label
+        let metaFont = theme.styles.metaFont
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
           var next = attributes
-          next.font = theme.font(theme.small.size - 2, .medium)
+          next.font = metaFont
           return next
         }
       }
-      let button = UIButton(configuration: config, primaryAction: UIAction { _ in onAction(id) })
-      button.accessibilityLabel = label
-      addSubview(button)
-      return button
+      button.configuration = config
+      button.accessibilityLabel = spec.label
     }
-    meta.text = row.string("meta")
-    meta.font = theme.font(theme.small.size - 2, .medium)
-    meta.textColor = theme.color("foregroundSecondary")
-    meta.isHidden = meta.text?.isEmpty ?? true
+
+    meta.text = nextMeta
+    if themeChanged || meta.font == nil {
+      meta.font = theme.styles.metaFont
+      meta.textColor = theme.color("foregroundSecondary")
+    }
+    meta.isHidden = nextMeta?.isEmpty ?? true
     height = buttons.isEmpty && meta.isHidden ? 0 : Self.rowHeight
     isHidden = height == 0
     setNeedsLayout()
@@ -365,8 +477,15 @@ final class FeedReasoningCell: FeedManualCell {
     body.isHidden = collapsed
     if !collapsed {
       body.onLink = linkHandler()
-      renderMarkdown(body, row, palette: .muted(theme))
+      renderMarkdown(body, row, palette: .muted(theme), paletteKind: .muted)
     }
+    setNeedsLayout()
+  }
+
+  override func updateText(_ row: FeedRow, lane: FeedLaneName) {
+    setRow(row)
+    guard !collapsed else { return }
+    renderMarkdown(body, row, palette: .muted(theme), paletteKind: .muted)
     setNeedsLayout()
   }
 
@@ -435,8 +554,12 @@ final class FeedToolCell: FeedCell {
     if !outputWell.isHidden { setOutput(row) }
   }
 
+  var isOutputHidden: Bool { outputWell.isHidden }
+
   override func updateText(_ row: FeedRow, lane: FeedLaneName) {
+    setRow(row)
     guard lane == .output, !outputWell.isHidden || (row.output?.value.isEmpty == false && !(host?.isCollapsed(row) ?? true)) else {
+      if lane == .output && (host?.isCollapsed(row) ?? true) { return }
       return super.updateText(row, lane: lane)
     }
     outputWell.isHidden = false
@@ -444,9 +567,7 @@ final class FeedToolCell: FeedCell {
   }
 
   private func setOutput(_ row: FeedRow) {
-    output.attributedText = NSAttributedString(string: row.output?.value ?? "", attributes: [
-      .font: theme.mono(), .foregroundColor: theme.color("mdCodeText"), .paragraphStyle: theme.paragraph(theme.code.line),
-    ])
+    output.attributedText = NSAttributedString(string: row.output?.value ?? "", attributes: theme.styles.toolOutputAttributes)
   }
 }
 

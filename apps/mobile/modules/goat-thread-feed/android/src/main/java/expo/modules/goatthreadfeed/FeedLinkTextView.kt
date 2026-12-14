@@ -9,13 +9,20 @@ import android.widget.TextView
 import kotlin.math.abs
 
 /** Leave selection and drag handling to TextView. LinkMovementMethod activates on UP alone. */
-internal class FeedLinkTextView(context: Context) : TextView(context) {
-  private val slop = ViewConfiguration.get(context).scaledTouchSlop
+internal class FeedLinkTextView(
+  context: Context,
+  private val slop: Int = ViewConfiguration.get(context).scaledTouchSlop,
+) : TextView(context) {
   private var downX = 0f
   private var downY = 0f
   private var pressedLink: ClickableSpan? = null
 
   init { setTextIsSelectable(true) }
+
+  internal fun resetForPool() {
+    pressedLink = null
+    text = ""
+  }
 
   private fun linkAt(event: MotionEvent): ClickableSpan? {
     val value = text as? Spanned ?: return null

@@ -1,14 +1,188 @@
 import UIKit
 
+/// Thread-safe monotonic version generator for decoded themes so caches key cleanly on `FeedTheme.version`.
+private enum FeedThemeVersionCounter {
+  private static let lock = NSLock()
+  private static var current: UInt64 = 0
+
+  static func next() -> UInt64 {
+    lock.lock()
+    current &+= 1
+    let value = current
+    lock.unlock()
+    return value
+  }
+}
+
+/// Pre-resolved immutable typography, paragraph styles, and palettes for one `FeedTheme` so hot scroll
+/// and streaming paths avoid per-run `UIFont` / `UIFontDescriptor` / `NSMutableParagraphStyle` allocations.
+final class FeedThemeStyles: @unchecked Sendable {
+  let bodyFont: UIFont
+  let bodyBoldFont: UIFont
+  let bodyItalicFont: UIFont
+  let bodyBoldItalicFont: UIFont
+  let smallFont: UIFont
+  let smallMediumFont: UIFont
+  let smallSemiboldFont: UIFont
+  let metaFont: UIFont
+  let monoFont: UIFont
+  let monoSmallFont: UIFont
+  let monoSmallMediumFont: UIFont
+  let inlineCodeBodyFont: UIFont
+  let inlineCodeBodyBoldFont: UIFont
+  let inlineCodeBodyItalicFont: UIFont
+  let inlineCodeBodyBoldItalicFont: UIFont
+  let headingFonts: [UIFont]
+  let headingItalicFonts: [UIFont]
+  let headingCodeFonts: [UIFont]
+  let headingCodeBoldFonts: [UIFont]
+  let headingCodeItalicFonts: [UIFont]
+  let headingCodeBoldItalicFonts: [UIFont]
+
+  /// Prose styles include `.hangulWordPriority`; code/tool styles keep default line breaking.
+  let bodyProseParagraph: NSParagraphStyle
+  let headingProseParagraphs: [NSParagraphStyle]
+  let listItemParagraph: NSParagraphStyle
+  let codeParagraph: NSParagraphStyle
+  let toolOutputAttributes: [NSAttributedString.Key: Any]
+  let codeBlockAttributes: [NSAttributedString.Key: Any]
+
+  let assistantPalette: MarkdownPalette
+  let userPalette: MarkdownPalette
+  let mutedPalette: MarkdownPalette
+
+  init(
+    colors: [String: UIColor],
+    body: (size: CGFloat, line: CGFloat),
+    small: (size: CGFloat, line: CGFloat),
+    headings: [CGFloat],
+    code: (size: CGFloat, line: CGFloat)
+  ) {
+    func color(_ role: String) -> UIColor { colors[role] ?? .label }
+    func italicize(_ base: UIFont) -> UIFont {
+      let traits = base.fontDescriptor.symbolicTraits.union(.traitItalic)
+      if let descriptor = base.fontDescriptor.withSymbolicTraits(traits) {
+        return UIFont(descriptor: descriptor, size: base.pointSize)
+      }
+      return base
+    }
+    func makeProseParagraph(_ line: CGFloat) -> NSParagraphStyle {
+      let style = NSMutableParagraphStyle()
+      style.minimumLineHeight = line
+      style.maximumLineHeight = line
+      style.alignment = .natural
+      style.lineBreakStrategy.insert(.hangulWordPriority)
+      return style.copy() as! NSParagraphStyle
+    }
+
+    let bodyRegular = UIFont.systemFont(ofSize: body.size, weight: .regular)
+    let bodySemi = UIFont.systemFont(ofSize: body.size, weight: .semibold)
+    bodyFont = bodyRegular
+    bodyBoldFont = bodySemi
+    bodyItalicFont = italicize(bodyRegular)
+    bodyBoldItalicFont = italicize(bodySemi)
+
+    smallFont = UIFont.systemFont(ofSize: small.size, weight: .regular)
+    smallMediumFont = UIFont.systemFont(ofSize: small.size, weight: .medium)
+    smallSemiboldFont = UIFont.systemFont(ofSize: small.size, weight: .semibold)
+    metaFont = UIFont.systemFont(ofSize: small.size - 2, weight: .medium)
+
+    monoFont = UIFont.monospacedSystemFont(ofSize: code.size, weight: .regular)
+    monoSmallFont = UIFont.monospacedSystemFont(ofSize: small.size, weight: .regular)
+    monoSmallMediumFont = UIFont.monospacedSystemFont(ofSize: small.size, weight: .medium)
+
+    let inlineCodeSize = max(12, body.size - 1.5)
+    let inlineMono = UIFont.monospacedSystemFont(ofSize: inlineCodeSize, weight: .regular)
+    let inlineMonoBold = UIFont.monospacedSystemFont(ofSize: inlineCodeSize, weight: .semibold)
+    inlineCodeBodyFont = inlineMono
+    inlineCodeBodyBoldFont = inlineMonoBold
+    inlineCodeBodyItalicFont = italicize(inlineMono)
+    inlineCodeBodyBoldItalicFont = italicize(inlineMonoBold)
+
+    headingFonts = headings.map { UIFont.systemFont(ofSize: $0, weight: .semibold) }
+    headingItalicFonts = headingFonts.map(italicize)
+    headingCodeFonts = headings.map { UIFont.monospacedSystemFont(ofSize: max(12, $0 - 1.5), weight: .regular) }
+    headingCodeBoldFonts = headings.map { UIFont.monospacedSystemFont(ofSize: max(12, $0 - 1.5), weight: .semibold) }
+    headingCodeItalicFonts = headingCodeFonts.map(italicize)
+    headingCodeBoldItalicFonts = headingCodeBoldFonts.map(italicize)
+
+    bodyProseParagraph = makeProseParagraph(body.line)
+    headingProseParagraphs = headings.map { makeProseParagraph(ceil($0 * 1.3)) }
+
+    let listStyle = NSMutableParagraphStyle()
+    listStyle.minimumLineHeight = body.line
+    listStyle.maximumLineHeight = body.line
+    listStyle.headIndent = 22
+    listStyle.tabStops = [NSTextTab(textAlignment: .left, location: 22)]
+    listStyle.paragraphSpacing = 4
+    listStyle.lineBreakStrategy.insert(.hangulWordPriority)
+    listItemParagraph = listStyle.copy() as! NSParagraphStyle
+
+    let rawCodeStyle = NSMutableParagraphStyle()
+    rawCodeStyle.minimumLineHeight = code.line
+    rawCodeStyle.maximumLineHeight = code.line
+    rawCodeStyle.alignment = .natural
+    codeParagraph = rawCodeStyle.copy() as! NSParagraphStyle
+
+    let assistant = MarkdownPalette(
+      body: color("mdBody"), strong: color("mdStrong"), link: color("mdLink"),
+      codeText: color("mdCodeText"), codeBackground: color("mdCodeBg"),
+      quoteBackground: color("mdBlockquoteBg"), quoteBorder: color("mdBlockquoteBorder"),
+      rule: color("mdHr")
+    )
+    assistantPalette = assistant
+
+    var user = assistant
+    user.body = color("userBubbleForeground")
+    user.strong = color("userBubbleForeground")
+    user.codeText = color("userBubbleForegroundMuted")
+    userPalette = user
+
+    var muted = assistant
+    muted.body = color("foregroundMuted")
+    muted.strong = color("foregroundSecondary")
+    mutedPalette = muted
+
+    let codeAttrs: [NSAttributedString.Key: Any] = [
+      .font: monoFont,
+      .foregroundColor: color("mdCodeText"),
+      .paragraphStyle: codeParagraph,
+    ]
+    toolOutputAttributes = codeAttrs
+    codeBlockAttributes = codeAttrs
+  }
+}
+
 /// Colors and type sizes from the React Native theme payload (`src/theme.ts`). Only sRGB hex and
 /// `rgb()` / `rgba()` strings are accepted, the same as the TS `parseFeedColor`.
 struct FeedTheme {
+  let version: UInt64
   var dark: Bool
   var colors: [String: UIColor]
   var body: (size: CGFloat, line: CGFloat)
   var small: (size: CGFloat, line: CGFloat)
   var headings: [CGFloat]
   var code: (size: CGFloat, line: CGFloat)
+  let styles: FeedThemeStyles
+
+  init(
+    version: UInt64 = FeedThemeVersionCounter.next(),
+    dark: Bool,
+    colors: [String: UIColor],
+    body: (size: CGFloat, line: CGFloat),
+    small: (size: CGFloat, line: CGFloat),
+    headings: [CGFloat],
+    code: (size: CGFloat, line: CGFloat)
+  ) {
+    self.version = version
+    self.dark = dark
+    self.colors = colors
+    self.body = body
+    self.small = small
+    self.headings = headings
+    self.code = code
+    self.styles = FeedThemeStyles(colors: colors, body: body, small: small, headings: headings, code: code)
+  }
 
   static func parseColor(_ value: String) -> UIColor? {
     let trimmed = value.trimmingCharacters(in: .whitespaces)
@@ -37,6 +211,7 @@ struct FeedTheme {
     guard let root = JSONValue.parse(Data(json.utf8)), let rawColors = root["colors"]?.object,
           let typography = root["typography"] else { return nil }
     var colors: [String: UIColor] = [:]
+    colors.reserveCapacity(rawColors.count)
     for (role, value) in rawColors {
       guard let string = value.string, let color = parseColor(string) else { return nil }
       colors[role] = color
@@ -65,9 +240,11 @@ struct FeedTheme {
   /// Weights stop at semibold (DESIGN.md: 400 / 500 / 600 only).
   func font(_ size: CGFloat, _ weight: UIFont.Weight = .regular) -> UIFont { .systemFont(ofSize: size, weight: weight) }
   func mono(_ size: CGFloat? = nil, _ weight: UIFont.Weight = .regular) -> UIFont {
-    .monospacedSystemFont(ofSize: size ?? code.size, weight: weight)
+    if size == nil && weight == .regular { return styles.monoFont }
+    return .monospacedSystemFont(ofSize: size ?? code.size, weight: weight)
   }
 
+  /// Always returns a fresh mutable copy so callers cannot mutate shared paragraph styles across prose/code.
   func paragraph(_ line: CGFloat, alignment: NSTextAlignment = .natural) -> NSMutableParagraphStyle {
     let style = NSMutableParagraphStyle()
     style.minimumLineHeight = line
@@ -87,6 +264,7 @@ struct FeedTheme {
 
   /// Neutral fallback used until React Native sends the real theme (matches the shipped dark values).
   static let fallback = FeedTheme(
+    version: 0,
     dark: true,
     colors: [:],
     body: (16, 23), small: (14, 19), headings: [21, 19, 17, 15, 15, 15], code: (13, 19))

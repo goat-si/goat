@@ -11,12 +11,31 @@ public struct ExactRowID: Hashable, Sendable {
   }
 
   public static func == (lhs: ExactRowID, rhs: ExactRowID) -> Bool {
-    lhs.raw.utf8.elementsEqual(rhs.raw.utf8)
+    let lUtf8 = lhs.raw.utf8
+    let rUtf8 = rhs.raw.utf8
+    let count = lUtf8.count
+    if count != rUtf8.count { return false }
+    if count == 0 { return true }
+    let fast = lUtf8.withContiguousStorageIfAvailable { lBuf -> Bool? in
+      rUtf8.withContiguousStorageIfAvailable { rBuf -> Bool in
+        guard let lb = lBuf.baseAddress, let rb = rBuf.baseAddress else { return true }
+        return lb == rb || memcmp(lb, rb, count) == 0
+      }
+    }
+    if let matched = fast ?? nil { return matched }
+    return lUtf8.elementsEqual(rUtf8)
   }
 
   public func hash(into hasher: inout Hasher) {
-    for byte in raw.utf8 {
-      hasher.combine(byte)
+    let utf8 = raw.utf8
+    let hashed = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+      hasher.combine(bytes: UnsafeRawBufferPointer(buf))
+      return true
+    }
+    if hashed == nil {
+      // Bridged NSString fallback: feed the exact same combine(bytes:) path so Hashable stays invariant.
+      let bytes = Array(utf8)
+      bytes.withUnsafeBytes { hasher.combine(bytes: $0) }
     }
   }
 }

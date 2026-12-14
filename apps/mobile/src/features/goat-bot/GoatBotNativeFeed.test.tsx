@@ -461,6 +461,31 @@ it("resends when the view never answers a batch", async () => {
   expect(rows().map((row) => row.id)).toEqual(["u1"]);
 });
 
+it("leaves the stable history alone while a single reply streams and releases on rich text", async () => {
+  let reads = 0;
+  const past = { ...bot("past", "Earlier reply"), get id() { reads += 1; return "past"; } };
+  const items = [past, user("u", "Go"), bot("tail", "", { renderKey: "reply:0" })];
+  const frame = props(items, {
+    streaming: new Set(["tail"]),
+    streamingSources: new Map([["tail", "source"]]),
+  });
+  live.text.set("tail", "One");
+  await show(frame);
+  expect(rows().at(-1)?.text?.value).toBe("One");
+  reads = 0;
+  live.text.set("tail", "One more");
+  await show(frame);
+  expect(rows().at(-1)).toMatchObject({ id: "reply:0", text: { value: "One more" } });
+  expect(reads).toBe(0);
+  const relabeled = { ...frame, captions: new Map([["tail", "Model B"], ["past", "Model A"]]) };
+  await show(relabeled);
+  expect(rows()[0]).toMatchObject({ model: "Model A" });
+  expect(rows().at(-1)).toMatchObject({ model: "Model B" });
+  live.text.set("tail", "| A | B |\n| --- | --- |\n| 1 | 2 |");
+  await show(relabeled);
+  expect(byTestId("rn-feed")).not.toBeNull();
+});
+
 it("checks only new text for rich content across streaming and task updates", async () => {
   const history = Array.from({ length: 110 }, (_, i) => [
     user("u" + i, "Question " + i), bot("b" + i, "Completed **reply** " + i),

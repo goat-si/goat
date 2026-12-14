@@ -462,6 +462,32 @@ describe("buildThreadFeed", () => {
     },
   );
 
+  it("skips input scans and reuses complete output even when a run crosses the prompt", () => {
+    const cache = createThreadFeedCache();
+    let reads = 0;
+    const tool = command();
+    const rows = [
+      { ...projected(tool, 0), get item() { reads += 1; return tool; } },
+      projected(userMessage(), 1),
+      projected(assistantMessage(), 2),
+    ];
+    const feed = buildThreadFeed(rows, { cache });
+    reads = 0;
+    expect(buildThreadFeed(rows, { cache })).toBe(feed);
+    expect(reads).toBe(0);
+    const expanded = new Set<RunId>();
+    const present = () => deriveThreadFeedPresentation(feed, null, expanded, new Set(), null, false, cache);
+    const first = present();
+    expect(cache.presentation?.restarts).toHaveLength(0);
+    const fold = first.find((row) => row.type === "run-fold");
+    expect(fold).toBeDefined();
+    expect(present().find((row) => row.type === "run-fold")).toBe(fold);
+    expanded.add(runId);
+    const fresh = deriveThreadFeedPresentation(feed, null, expanded);
+    expect(fresh).not.toEqual(first);
+    expect(present()).toEqual(fresh);
+  });
+
   it("returns the cached feed when its rows have not changed", () => {
     const message = (id: string, role: "user" | "assistant"): OrchestrationV2TurnItem => ({
       ...(role === "user" ? userMessage() : assistantMessage()),

@@ -184,4 +184,42 @@ describe("createNativeFeedSender", () => {
     await flush();
     expect(view.sent.at(-1)).toEqual({ fromRevision: 4, revision: 5, hasMore: false, ops: [{ op: "resetWindow", rows: [] }] });
   });
+
+  it("reports idsChanged=false for text-only and field-only batches and true for structural batches", async () => {
+    const view = fakeView();
+    const acceptedEvents: Array<{ readonly len: number; readonly idsChanged: boolean | undefined }> = [];
+    const sender = createNativeFeedSender({
+      apply: (batch) => view.apply(batch),
+      onFallback: () => {},
+      onAccepted: (rows, idsChanged) => acceptedEvents.push({ len: rows.length, idsChanged }),
+    });
+    const r1: FeedRow = { id: "a", kind: "assistant", text: { base: 0, value: "H" }, streaming: true };
+    const r2: FeedRow = { id: "a", kind: "assistant", text: { base: 0, value: "Hi" }, streaming: true };
+    const r3: FeedRow = { id: "a", kind: "assistant", text: { base: 0, value: "Hi" }, streaming: false };
+    const r4: FeedRow = { id: "b", kind: "assistant", text: { base: 0, value: "Next" } };
+
+    sender.submit([r1]);
+    view.settle();
+    await flush();
+    sender.submit([r2]);
+    view.settle();
+    await flush();
+    sender.submit([r3]);
+    view.settle();
+    await flush();
+    sender.submit([r3, r4]);
+    view.settle();
+    await flush();
+    sender.submit([r3]);
+    view.settle();
+    await flush();
+
+    expect(acceptedEvents).toEqual([
+      { len: 1, idsChanged: true },
+      { len: 1, idsChanged: false },
+      { len: 1, idsChanged: false },
+      { len: 2, idsChanged: true },
+      { len: 1, idsChanged: true },
+    ]);
+  });
 });

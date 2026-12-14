@@ -7,8 +7,10 @@ import { createElement, type ComponentType } from "react";
 export function deferredScreen<Props extends object>(
   load: () => ComponentType<Props>,
 ): ComponentType<Props> {
+  let Resolved: ComponentType<Props> | undefined;
   function DeferredRouteScreen(props: Props) {
-    return createElement(load(), props);
+    Resolved ??= load();
+    return createElement(Resolved, props);
   }
   return DeferredRouteScreen;
 }

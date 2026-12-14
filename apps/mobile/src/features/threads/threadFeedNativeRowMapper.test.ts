@@ -373,3 +373,107 @@ it("reuses history while diffing 15 text appends and 15 tool completions", () =>
   expect(state.rows).toEqual(held);
   expect(rebuilt).toBe(0);
 });
+
+describe("long-thread streaming & diffing regressions", () => {
+  it("reuses unchanged non-message rows across projections while invalidating on expanded/label/id/detail changes", () => {
+    let dynamicDetail = "first detail";
+    const dynamicActivity = activity("act-dyn", "Run check", {
+      detail: "short",
+      getFullDetail: () => dynamicDetail,
+    });
+    const staticActivity = activity("act-static", "Read file", { detail: "const x = 1;" });
+    const group = entry({
+      type: "activity-group",
+      id: "grp-1",
+      activities: [staticActivity, dynamicActivity],
+    });
+    const toggle = entry({
+      type: "work-toggle",
+      id: "wt-1",
+      groupId: "grp-1",
+      hiddenCount: 2,
+      expanded: false,
+      summary: "Ran 2 commands",
+      hasFailure: false,
+      live: false,
+      lineCounts: { additions: 4, deletions: 1 },
+    });
+    const fold = entry({ type: "run-fold", id: "rf-1", runId: "run_1", label: "Worked for 5s", expanded: false });
+    const thinking = entry({ type: "thinking", id: "live-activity-row" });
+    const sent = entry({ type: "sent-message", id: "sent-1", text: "Sent note" });
+    const checkpoint = {
+      runId: "run_1",
+      status: "ready",
+      files: [
+        { path: "a.ts", kind: "modified", additions: 3, deletions: 1 },
+        { path: "b.ts", kind: "modified", additions: 2, deletions: 0 },
+      ],
+    };
+    const msgWithDiff = { ...message("m-diff", "assistant", "Done"), checkpointSummary: checkpoint } as unknown as ThreadFeedRow;
+    const window = [group, toggle, fold, thinking, sent, msgWithDiff];
+
+    const first = mapThreadFeedRows(window, context);
+    const second = mapThreadFeedRows(window, context);
+    expect(second).toHaveLength(first.length);
+    for (let i = 0; i < first.length; i += 1) {
+      expect(second[i], `row ${i} (${first[i]!.id}) should keep identity`).toBe(first[i]);
+    }
+
+    // Expanding dynamicActivity must call getFullDetail and rebuild only that row.
+    const expanded = mapThreadFeedRows(window, { ...context, expandedWorkRows: { "act-dyn": true } });
+    expect(expanded[0]).toBe(first[0]);
+    expect(expanded[1]).not.toBe(first[1]);
+    expect(expanded[1]).toMatchObject({ id: "act-dyn", collapsed: false, output: { base: 0, value: "first detail" } });
+
+    // Dynamic getFullDetail change must invalidate the expanded cached row.
+    dynamicDetail = "updated detail";
+    const expandedUpdated = mapThreadFeedRows(window, { ...context, expandedWorkRows: { "act-dyn": true } });
+    expect(expandedUpdated[1]).toMatchObject({ id: "act-dyn", collapsed: false, output: { base: 0, value: "updated detail" } });
+
+    // Localized label changes invalidate thinking and multi-file diff rows.
+    const relabeled = mapThreadFeedRows(window, {
+      ...context,
+      labels: { thinking: "생각 중", changedFiles: (count) => `${count}개 파일` },
+    });
+    expect(relabeled[4]).toMatchObject({ id: "live-activity-row", label: "생각 중" });
+    expect(relabeled[7]).toMatchObject({ id: "m-diff:diff", path: "2개 파일" });
+
+    // Moving the same checkpointSummary onto another entry must update the diff row id.
+    const movedDiffEntry = { ...fold, checkpointSummary: checkpoint } as unknown as ThreadFeedRow;
+    const moved = mapThreadFeedRows([movedDiffEntry], context);
+    expect(moved[1]).toMatchObject({ id: "rf-1:diff", path: "2 files", additions: 5, deletions: 1, turnId: "run_1" });
+  });
+
+  it("overlayLiveTexts returns the same array reference when no streaming assistant text changed", () => {
+    const rows: ReadonlyArray<FeedRow> = [
+      { id: "u1", kind: "user", text: { base: 0, value: "hi" } },
+      { id: "m1", kind: "assistant", text: { base: 0, value: "Hello" }, streaming: true },
+    ];
+    expect(overlayLiveTexts(rows, new Map([["m1", "Hello"]]))).toBe(rows);
+    expect(overlayLiveTexts(rows, new Map([["other", "Hello"]]))).toBe(rows);
+  });
+
+  it("planRowBatch detects reorders even when row IDs contain NUL characters", () => {
+    const a: FeedRow = { id: "a\u0000a", kind: "user", text: { base: 0, value: "1" } };
+    const b: FeedRow = { id: "a", kind: "user", text: { base: 0, value: "2" } };
+    const batch = planRowBatch([a, b], [b, a], 1);
+    expect(batch?.ops).toEqual([{ op: "resetWindow", rows: [b, a] }]);
+  });
+
+  it("planRowBatch compares nested PlanRow item text fields while ignoring top-level lanes", () => {
+    const before: FeedRow = {
+      id: "plan-1",
+      kind: "plan",
+      title: "Steps",
+      items: [{ text: "Step A", state: "pending" }],
+    };
+    const after: FeedRow = {
+      id: "plan-1",
+      kind: "plan",
+      title: "Steps",
+      items: [{ text: "Step B", state: "pending" }],
+    };
+    const batch = planRowBatch([before], [after], 2);
+    expect(batch?.ops).toEqual([{ op: "updateItem", row: after }]);
+  });
+});

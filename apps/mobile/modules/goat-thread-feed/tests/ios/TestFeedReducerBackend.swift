@@ -7,7 +7,7 @@ final class TestFeedReducerBackend: FeedReducerBackend, @unchecked Sendable {
   private var revision = 0
   private var rows: [FeedRow] = []
 
-  static func make() -> any FeedReducerBackend { TestFeedReducerBackend() }
+  @Sendable static func make() -> any FeedReducerBackend { TestFeedReducerBackend() }
 
   func reset() throws {
     lock.lock()
@@ -51,7 +51,13 @@ final class TestFeedReducerBackend: FeedReducerBackend, @unchecked Sendable {
     var isReset = false
     var removedSet: Set<ExactRowID> = []
     var updatedSet: Set<ExactRowID> = []
+    struct ExactLaneKey: Hashable {
+      let id: ExactRowID
+      let lane: FeedLaneName
+    }
     var textTouched: [(ExactRowID, FeedLaneName)] = []
+    var pureAppends: [ExactLaneKey: (text: String, base: Int)] = [:]
+    var replacedLanes: Set<ExactLaneKey> = []
 
     func parseRow(_ raw: JSONValue) -> FeedRow? {
       guard let obj = raw.object, let id = obj["id"]?.string, !id.isEmpty,
@@ -83,6 +89,8 @@ final class TestFeedReducerBackend: FeedReducerBackend, @unchecked Sendable {
         removedSet.removeAll()
         updatedSet.removeAll()
         textTouched.removeAll()
+        pureAppends.removeAll()
+        replacedLanes.removeAll()
 
       case "insert":
         guard let rawRows = op["rows"]?.array, let afterVal = op["afterId"] else {
@@ -141,12 +149,24 @@ final class TestFeedReducerBackend: FeedReducerBackend, @unchecked Sendable {
         let end = current.base + current.value.utf16.count
         if offset != end { return .rejected(revision: revision, reason: .offsetMismatch, opIndex: idx) }
         current.value += text
-        if base > current.base {
+        let laneKey = ExactLaneKey(id: ExactRowID(id), lane: lane)
+        let trimmed = base > current.base
+        if trimmed {
           let drop = base - current.base
           let utf16 = current.value.utf16
           if let cut = utf16.index(utf16.startIndex, offsetBy: drop, limitedBy: utf16.endIndex) {
             current.value = String(current.value[cut...])
             current.base = base
+          }
+          replacedLanes.insert(laneKey)
+          pureAppends.removeValue(forKey: laneKey)
+        } else if !replacedLanes.contains(laneKey) {
+          if var existing = pureAppends[laneKey] {
+            existing.text += text
+            existing.base = current.base
+            pureAppends[laneKey] = existing
+          } else {
+            pureAppends[laneKey] = (text, current.base)
           }
         }
         next[pos].setLane(lane, current)
@@ -159,6 +179,9 @@ final class TestFeedReducerBackend: FeedReducerBackend, @unchecked Sendable {
           return .rejected(revision: revision, reason: .invalid, opIndex: idx)
         }
         next[pos].setLane(lane, TextLane(base: base, value: text))
+        let laneKey = ExactLaneKey(id: ExactRowID(id), lane: lane)
+        replacedLanes.insert(laneKey)
+        pureAppends.removeValue(forKey: laneKey)
         textTouched.append((ExactRowID(id), lane))
 
       default:
@@ -246,17 +269,21 @@ final class TestFeedReducerBackend: FeedReducerBackend, @unchecked Sendable {
     removed.reverse()
 
     let excludedText = Set((inserted + reloaded + updated).map(ExactRowID.init))
-    var seenText: Set<String> = []
+    var seenText: Set<ExactLaneKey> = []
     var textKeys: [String] = []
     var textUpdates: [FeedTextLaneUpdate] = []
     var textDeltas: [FeedTextLaneDelta] = []
     for (key, lane) in textTouched {
       guard !excludedText.contains(key), let (pos, row) = newById[key], let laneVal = row.lane(lane) else { continue }
-      let k = "\(row.id):\(lane.rawValue)"
-      if seenText.insert(k).inserted {
-        textKeys.append(k)
+      let laneKey = ExactLaneKey(id: key, lane: lane)
+      if seenText.insert(laneKey).inserted {
+        textKeys.append("\(row.id):\(lane.rawValue)")
         textUpdates.append(FeedTextLaneUpdate(id: row.id, lane: lane, position: pos))
-        textDeltas.append(.replace(id: row.id, lane: lane, position: pos, base: laneVal.base, value: laneVal.value))
+        if let appended = pureAppends[laneKey] {
+          textDeltas.append(.append(id: row.id, lane: lane, position: pos, text: appended.text, base: appended.base))
+        } else {
+          textDeltas.append(.replace(id: row.id, lane: lane, position: pos, base: laneVal.base, value: laneVal.value))
+        }
       }
     }
 

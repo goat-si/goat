@@ -28,7 +28,10 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
   private(set) var model = FeedModel()
   let collectionView: FeedCollectionView
+  private let feedLayout: FeedCollectionViewLayout
   private var dataSource: UICollectionViewDiffableDataSource<Int, ExactRowID>!
+  /// Always clean (no sticky reconfigure/reload marks); local copies carry transient reconfigure/reload flags.
+  private var baseSnapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
   private let decodeQueue = DispatchQueue(label: "si.goat.thread-feed.decode", qos: .userInitiated)
   private let pipelineLock = NSLock()
   /// Latched terminal pipeline failure: once tripped by a poison, unexpected bridge throw, or commit
@@ -37,8 +40,11 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var backend: (any FeedReducerBackend)?
   private(set) var anchor = PinnedTailAnchor()
   let webViews = FeedWebViewPool()
+  let renderCache = FeedMarkdownRenderCache(capacity: 128)
   private(set) var theme = FeedTheme.fallback
   private var markdownCaches: [ExactRowID: MarkdownCache] = [:]
+  /// Off-screen rows whose text grew while unmounted; re-measured lazily on display or flushed on scrollToBottom.
+  private var staleOffscreenRows: Set<ExactRowID> = []
   /// Local collapse state until React Native echoes it back through `updateItem`.
   private var collapsedOverrides: [ExactRowID: Bool] = [:]
   private var programmaticScroll = false
@@ -51,7 +57,8 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var observers: [NSObjectProtocol] = []
 
   required init(appContext: AppContext? = nil) {
-    collectionView = FeedCollectionView(frame: .zero, collectionViewLayout: Self.makeLayout(sideInsets))
+    feedLayout = FeedCollectionViewLayout(sideInsets: sideInsets)
+    collectionView = FeedCollectionView(frame: .zero, collectionViewLayout: feedLayout)
     super.init(appContext: appContext)
     // Cells measure themselves after they appear; a pinned feed follows every content size change.
     collectionView.onContentSizeChange = { [weak self] in self?.contentSizeChanged() }
@@ -69,12 +76,22 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
             let cell = view.dequeueReusableCell(withReuseIdentifier: row.kind.rawValue, for: indexPath) as? FeedCell else {
         return UICollectionViewCell()
       }
+      self.staleOffscreenRows.remove(id)
       cell.configure(row, theme: self.theme, host: self)
       return cell
     }
-    var snapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
-    snapshot.appendSections([0])
-    dataSource.apply(snapshot, animatingDifferences: false)
+    feedLayout.itemIdProvider = { [weak self] item in
+      self?.dataSource.itemIdentifier(for: IndexPath(item: item, section: 0))
+    }
+    feedLayout.onInitialPinnedSnap = { [weak self] targetY in
+      guard let self, self.anchor.pinned else { return }
+      self.programmaticScroll = true
+      self.collectionView.contentOffset.y = targetY
+      self.programmaticScroll = false
+    }
+    baseSnapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
+    baseSnapshot.appendSections([0])
+    dataSource.apply(baseSnapshot, animatingDifferences: false)
     webViews.onEvicted = { [weak self] rowId in self?.webViewEvicted(rowId) }
     webViews.onMessage = { [weak self] rowId, data in self?.emit("onWebViewMessage", ["rowId": rowId, "data": data]) }
     webViews.onOpenLink = { [weak self] rowId, url in self?.emit("onOpenLink", ["rowId": rowId, "url": url]) }
@@ -85,17 +102,6 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-
-  private static func makeLayout(_ insets: FeedSideInsets) -> UICollectionViewLayout {
-    UICollectionViewCompositionalLayout { _, _ in
-      let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
-      let item = NSCollectionLayoutItem(layoutSize: size)
-      let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
-      let section = NSCollectionLayoutSection(group: group)
-      section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: insets.extraLeft, bottom: 0, trailing: insets.extraRight)
-      return section
-    }
-  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -108,6 +114,8 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
     if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+      renderCache.removeAll()
+      feedLayout.invalidateAllHeights()
       collectionView.collectionViewLayout.invalidateLayout()
     }
   }
@@ -121,14 +129,22 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     theme = next
     webViews.theme = next
     backgroundColor = next.color("canvas")
-    var snapshot = dataSource.snapshot()
-    snapshot.reconfigureItems(snapshot.itemIdentifiers)
-    dataSource.apply(snapshot, animatingDifferences: false)
+    renderCache.removeAll()
+    feedLayout.invalidateAllHeights()
+    var snapshot = baseSnapshot
+    let allItems = snapshot.itemIdentifiers
+    if !allItems.isEmpty {
+      snapshot.reconfigureItems(allItems)
+      dataSource.apply(snapshot, animatingDifferences: false)
+    }
   }
 
   func setContentInsets(top: CGFloat? = nil, bottom: CGFloat? = nil) {
-    if let top { insetTop = top }
-    if let bottom { insetBottom = bottom }
+    let nextTop = top ?? insetTop
+    let nextBottom = bottom ?? insetBottom
+    guard abs(nextTop - insetTop) > 0.01 || abs(nextBottom - insetBottom) > 0.01 else { return }
+    insetTop = nextTop
+    insetBottom = nextBottom
     collectionView.contentInset = UIEdgeInsets(top: insetTop, left: 0, bottom: insetBottom, right: 0)
     collectionView.verticalScrollIndicatorInsets = collectionView.contentInset
     let result = anchor.insetChanged(contentHeight: collectionView.contentSize.height, viewport: viewportHeight)
@@ -140,17 +156,25 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   func setContentPadding(left: CGFloat? = nil, right: CGFloat? = nil) {
     let changed = sideInsets.update(left: left, right: right)
     guard changed else { return }
+    renderCache.removeAll()
+    feedLayout.invalidateAllHeights()
     collectionView.collectionViewLayout.invalidateLayout()
     collectionView.layoutIfNeeded()
     followTailIfPinned()
   }
 
   func setKeyboardDismissMode(_ mode: String) {
-    collectionView.keyboardDismissMode = mode == "interactive" ? .interactive : mode == "onDrag" ? .onDrag : .none
+    let next: UIScrollView.KeyboardDismissMode = mode == "interactive" ? .interactive : mode == "onDrag" ? .onDrag : .none
+    if collectionView.keyboardDismissMode != next {
+      collectionView.keyboardDismissMode = next
+    }
   }
 
   func setKeyboardLiftMode(_ mode: String) {
-    anchor.liftMode = KeyboardLiftMode(rawValue: mode) ?? .whenAtEnd
+    let next = KeyboardLiftMode(rawValue: mode) ?? .whenAtEnd
+    if anchor.liftMode != next {
+      anchor.liftMode = next
+    }
   }
 
   // MARK: Batches
@@ -323,95 +347,262 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
   private func commitAndUpdate(_ delta: FeedAppliedDelta) -> Bool {
     let commands = delta.commands
+    let oldCount = model.rows.count
     let held = (commands.structural && commands.prepended && !anchor.pinned) ? visibleAnchor() : nil
     guard model.commit(delta) else { return false }
-    update(with: delta, held: held)
+    update(with: delta, oldCount: oldCount, held: held)
     return true
   }
 
-  private func update(with delta: FeedAppliedDelta, held: (id: String, top: CGFloat)?) {
-    let diff = delta.diff
-    let commands = delta.commands
-    var snapshot = dataSource.snapshot()
-    if commands.reset {
-      for id in commands.resetForgottenIds { forgetRow(id) }
-      markdownCaches.removeAll()
-      collapsedOverrides.removeAll()
-      let newIds = model.rows.map { ExactRowID($0.id) }
-      let changedKindSet = Set(commands.resetKindChangedIds.map(ExactRowID.init))
-      let keptSet = Set(snapshot.itemIdentifiers).intersection(newIds)
-      snapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
-      snapshot.appendSections([0])
-      snapshot.appendItems(newIds)
-      let reconfigured = Array(keptSet.subtracting(changedKindSet))
-      let reloaded = Array(keptSet.intersection(changedKindSet))
-      if !reconfigured.isEmpty { snapshot.reconfigureItems(reconfigured) }
-      if !reloaded.isEmpty { snapshot.reloadItems(reloaded) }
-    } else if commands.structural {
-      diff.removed.forEach(forgetRow)
-      diff.reloaded.forEach(forgetRow)
-      if !(diff.removed.isEmpty && diff.inserted.isEmpty && diff.reloaded.isEmpty) {
-        snapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(model.rows.map { ExactRowID($0.id) })
-      }
-      if !diff.reloaded.isEmpty { snapshot.reloadItems(diff.reloaded.map(ExactRowID.init)) }
-      if !diff.updated.isEmpty {
-        for id in diff.updated {
-          let key = ExactRowID(id)
-          markdownCaches[key] = nil
-          collapsedOverrides[key] = nil
-        }
-        snapshot.reconfigureItems(diff.updated.map(ExactRowID.init))
-      }
-    } else if !diff.updated.isEmpty {
-      for id in diff.updated {
-        let key = ExactRowID(id)
-        markdownCaches[key] = nil
-        collapsedOverrides[key] = nil
-      }
-      snapshot.reconfigureItems(diff.updated.map(ExactRowID.init))
+  private func isStrictSmallTailAppend(diff: FeedDiff, commands: FeedViewCommands, oldCount: Int) -> Bool {
+    guard !commands.reset,
+          diff.removed.isEmpty,
+          diff.reloaded.isEmpty,
+          !diff.inserted.isEmpty,
+          diff.inserted.count <= 32,
+          commands.insertedPositionsAsc.count == diff.inserted.count,
+          oldCount + diff.inserted.count == model.rows.count else {
+      return false
     }
-
-    let applySnapshot = commands.reset || commands.structural || !diff.updated.isEmpty
-    if let held, let position = model.position(of: held.id) {
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      programmaticScroll = true
-      dataSource.apply(snapshot, animatingDifferences: false)
-      restore(position: position, top: held.top)
-      programmaticScroll = false
-      CATransaction.commit()
-    } else if applySnapshot {
-      dataSource.apply(snapshot, animatingDifferences: false)
+    for (offset, item) in commands.insertedPositionsAsc.enumerated() {
+      if item.position != oldCount + offset { return false }
     }
-    if !commands.textUpdates.isEmpty { updateTextInPlace(commands.textUpdates) }
-    if commands.changesContentSize { followTailIfPinned() }
-    emitVisibleRange()
+    return true
   }
 
-  /// Streaming: the visible cell takes the new text itself; only that item's height is measured again.
-  private func updateTextInPlace(_ updates: [FeedTextLaneUpdate]) {
-    let context = UICollectionViewLayoutInvalidationContext()
-    var invalidated: [IndexPath] = []
+  private func update(with delta: FeedAppliedDelta, oldCount: Int, held: (id: String, top: CGFloat)?) {
+    let diff = delta.diff
+    let commands = delta.commands
+    let applySnapshot = commands.reset || commands.structural || !diff.updated.isEmpty
+
+    // Advance already-initialized markdown caches BEFORE `dataSource.apply` so a row mounting
+    // during a mixed structural + appendText batch never initializes from committed text and then double-appends.
+    if !delta.textDeltas.isEmpty {
+      advanceMarkdownCaches(from: delta.textDeltas)
+    }
+
+    if applySnapshot {
+      var appliedSnapshot: NSDiffableDataSourceSnapshot<Int, ExactRowID>
+      if commands.reset {
+        for id in commands.resetForgottenIds { forgetRow(id) }
+        markdownCaches.removeAll(keepingCapacity: true)
+        collapsedOverrides.removeAll(keepingCapacity: true)
+        renderCache.removeAll()
+        staleOffscreenRows.removeAll(keepingCapacity: true)
+        feedLayout.invalidateAllHeights()
+
+        let previousIds = baseSnapshot.itemIdentifiers
+        let newIds = model.rows.map { ExactRowID($0.id) }
+        let changedKindSet = Set(commands.resetKindChangedIds.map(ExactRowID.init))
+        let keptSet = Set(previousIds).intersection(newIds)
+
+        var nextBase = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
+        nextBase.appendSections([0])
+        nextBase.appendItems(newIds)
+        baseSnapshot = nextBase
+        appliedSnapshot = nextBase
+
+        let reconfigured = Array(keptSet.subtracting(changedKindSet))
+        let reloaded = Array(keptSet.intersection(changedKindSet))
+        if !reconfigured.isEmpty { appliedSnapshot.reconfigureItems(reconfigured) }
+        if !reloaded.isEmpty { appliedSnapshot.reloadItems(reloaded) }
+      } else if commands.structural {
+        diff.removed.forEach(forgetRow)
+        diff.reloaded.forEach(forgetRow)
+        if isStrictSmallTailAppend(diff: diff, commands: commands, oldCount: oldCount) {
+          let insertedIds = commands.insertedPositionsAsc.map { ExactRowID($0.id) }
+          baseSnapshot.appendItems(insertedIds, toSection: 0)
+          feedLayout.noteTailAppended(count: insertedIds.count)
+          appliedSnapshot = baseSnapshot
+        } else {
+          if !(diff.removed.isEmpty && diff.inserted.isEmpty && diff.reloaded.isEmpty) {
+            var nextBase = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
+            nextBase.appendSections([0])
+            nextBase.appendItems(model.rows.map { ExactRowID($0.id) })
+            baseSnapshot = nextBase
+            feedLayout.markStructuralRebuild()
+          }
+          appliedSnapshot = baseSnapshot
+          if !diff.reloaded.isEmpty { appliedSnapshot.reloadItems(diff.reloaded.map(ExactRowID.init)) }
+        }
+        if !diff.updated.isEmpty {
+          let updatedKeys = diff.updated.map(ExactRowID.init)
+          for key in updatedKeys {
+            markdownCaches[key] = nil
+            collapsedOverrides[key] = nil
+            renderCache.remove(key)
+            staleOffscreenRows.remove(key)
+            feedLayout.invalidateHeight(for: key)
+          }
+          appliedSnapshot.reconfigureItems(updatedKeys)
+        }
+      } else {
+        appliedSnapshot = baseSnapshot
+        let updatedKeys = diff.updated.map(ExactRowID.init)
+        for key in updatedKeys {
+          markdownCaches[key] = nil
+          collapsedOverrides[key] = nil
+          renderCache.remove(key)
+          staleOffscreenRows.remove(key)
+          feedLayout.invalidateHeight(for: key)
+        }
+        appliedSnapshot.reconfigureItems(updatedKeys)
+      }
+
+      if oldCount == 0 && anchor.pinned && held == nil && !model.rows.isEmpty {
+        feedLayout.snapToBottomOnNextPrepare = true
+      }
+      if let held, let position = model.position(of: held.id) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        programmaticScroll = true
+        dataSource.apply(appliedSnapshot, animatingDifferences: false)
+        restore(position: position, top: held.top)
+        programmaticScroll = false
+        CATransaction.commit()
+      } else {
+        dataSource.apply(appliedSnapshot, animatingDifferences: false)
+      }
+    }
+
+    var textInvalidatedLayout = false
+    if !commands.textUpdates.isEmpty {
+      textInvalidatedLayout = updateTextInPlace(commands.textUpdates)
+    }
+
+    let layoutChanged = applySnapshot || textInvalidatedLayout
+    var didFollowTail = false
+    if commands.changesContentSize && anchor.pinned {
+      if layoutChanged || !isWithinBottomTolerance() {
+        followTailIfPinned()
+        didFollowTail = true
+      }
+    }
+    if layoutChanged || didFollowTail || !commands.changesContentSize {
+      emitVisibleRange()
+    }
+  }
+
+  private func advanceMarkdownCaches(from deltas: [FeedTextLaneDelta]) {
+    for laneDelta in deltas {
+      switch laneDelta {
+      case let .append(id, lane, _, text, _):
+        guard lane == .text else { continue }
+        let key = ExactRowID(id)
+        renderCache.remove(key)
+        if var cache = markdownCaches[key], cache.isInitialized {
+          cache.append(text)
+          markdownCaches[key] = cache
+        }
+      case let .replace(id, lane, _, _, value):
+        guard lane == .text else { continue }
+        let key = ExactRowID(id)
+        renderCache.remove(key)
+        if var cache = markdownCaches[key] {
+          cache.replace(value)
+          markdownCaches[key] = cache
+        }
+      }
+    }
+  }
+
+  private func isWithinBottomTolerance() -> Bool {
+    guard collectionView.bounds.height > 0 else { return true }
+    let targetY = CGFloat(max(0, Double(collectionView.contentSize.height) - viewportHeight)) - insetTop
+    return abs(collectionView.contentOffset.y - targetY) <= 0.5
+  }
+
+  /// Streaming: refreshes visible cells in place, skipping `collectionViewLayout` invalidation
+  /// when height is unchanged or the row is off-screen. Returns `true` iff collection view layout was invalidated.
+  private func updateTextInPlace(_ updates: [FeedTextLaneUpdate]) -> Bool {
+
+    let itemWidth = feedLayout.currentItemWidth
+    var invalidationStart: Int?
+    var totalDeltaH: CGFloat = 0
+    var fallbackInvalidated: [IndexPath] = []
+
     for update in updates {
       let key = ExactRowID(update.id)
-      guard let row = model.row(exactId: key),
-            let indexPath = dataSource.indexPath(for: key) else { continue }
-      if let cell = collectionView.cellForItem(at: indexPath) as? FeedCell {
-        cell.updateText(row, lane: update.lane)
+      let indexPath: IndexPath
+      let row: FeedRow
+      if update.position >= 0, update.position < model.rows.count,
+         ExactRowID(model.rows[update.position].id) == key {
+        row = model.rows[update.position]
+        indexPath = IndexPath(item: update.position, section: 0)
+      } else if let foundRow = model.row(exactId: key), let foundPath = dataSource.indexPath(for: key) {
+        row = foundRow
+        indexPath = foundPath
+      } else {
+        continue
       }
-      invalidated.append(indexPath)
+
+      renderCache.remove(key)
+      guard let cell = collectionView.cellForItem(at: indexPath) as? FeedCell else {
+        // Row is off-screen: clear cached height & mark stale; do not invalidate active layout/scroll per token.
+        feedLayout.invalidateHeight(for: key)
+        staleOffscreenRows.insert(key)
+        continue
+      }
+
+      if let manual = cell as? FeedManualCell {
+        let oldHeight = feedLayout.height(at: indexPath.item) ?? manual.frame.height
+        manual.updateText(row, lane: update.lane)
+        let contentW = max(0, itemWidth - 2 * FeedManualCell.gutter)
+        let newHeight = max(1, ceil(manual.contentHeight(width: contentW) + 2 * FeedManualCell.vertical))
+        if let deltaH = feedLayout.updateMeasuredHeight(at: indexPath.item, exactId: key, to: newHeight) {
+          totalDeltaH += deltaH
+          invalidationStart = min(invalidationStart ?? indexPath.item, indexPath.item)
+        } else if abs(newHeight - oldHeight) <= 0.5 {
+          // Height unchanged: update cell's own subviews (e.g. FeedUserCell bubble widening) without re-laying out collectionView.
+          manual.layoutIfNeeded()
+        }
+      } else if let tool = cell as? FeedToolCell {
+        let wasHidden = tool.isOutputHidden
+        tool.updateText(row, lane: update.lane)
+        if wasHidden && tool.isOutputHidden {
+          // Collapsed tool streaming output: height cannot change.
+          continue
+        }
+        feedLayout.invalidateHeight(for: key)
+        fallbackInvalidated.append(indexPath)
+      } else {
+        cell.updateText(row, lane: update.lane)
+        feedLayout.invalidateHeight(for: key)
+        fallbackInvalidated.append(indexPath)
+      }
     }
-    guard !invalidated.isEmpty else { return }
-    context.invalidateItems(at: invalidated)
-    collectionView.collectionViewLayout.invalidateLayout(with: context)
+
+    if invalidationStart == nil && fallbackInvalidated.isEmpty {
+      return false
+    }
+
+    let context = UICollectionViewLayoutInvalidationContext()
+    var paths: [IndexPath] = []
+    if let start = invalidationStart {
+      paths.append(contentsOf: feedLayout.affectedIndexPaths(from: start))
+    }
+    if !fallbackInvalidated.isEmpty {
+      for path in fallbackInvalidated where !paths.contains(path) {
+        paths.append(path)
+      }
+    }
+    if !paths.isEmpty {
+      context.invalidateItems(at: paths)
+    }
+    if abs(totalDeltaH) > 0.5 {
+      context.contentSizeAdjustment = CGSize(width: 0, height: totalDeltaH)
+    }
+    feedLayout.invalidateLayout(with: context)
+    return true
   }
 
   private func forgetRow(_ id: String) {
     let key = ExactRowID(id)
     markdownCaches[key] = nil
     collapsedOverrides[key] = nil
+    renderCache.remove(key)
+    staleOffscreenRows.remove(key)
+    feedLayout.invalidateHeight(for: key)
     webViews.remove(id)
   }
 
@@ -470,11 +661,38 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   func scrollToBottom(animated: Bool) {
+    flushStaleOffscreenRows()
     collectionView.layoutIfNeeded()
     // Re-arms the pin even after the user scrolled away, so the next streamed rows are followed.
     let result = anchor.repin(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight)
     if let target = result.target { scrollTo(anchorOffset: target, animated: animated) }
+    if !animated {
+      // Second pass settles newly mounted tail cells after jumping from afar.
+      collectionView.layoutIfNeeded()
+      if let settled = anchor.contentChanged(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight) {
+        scrollTo(anchorOffset: settled, animated: false)
+      }
+    }
     if let event = result.emit { emitScroll(event) }
+  }
+
+  /// Re-measures stale off-screen rows whose text grew while unmounted before jumping to the tail.
+  private func flushStaleOffscreenRows() {
+    guard !staleOffscreenRows.isEmpty else { return }
+    let stale = staleOffscreenRows
+    staleOffscreenRows.removeAll(keepingCapacity: true)
+    var minItem: Int?
+    for key in stale {
+      feedLayout.invalidateHeight(for: key)
+      if let pos = model.position(of: key) {
+        minItem = min(minItem ?? pos, pos)
+      }
+    }
+    if let minItem {
+      let context = UICollectionViewLayoutInvalidationContext()
+      context.invalidateItems(at: feedLayout.affectedIndexPaths(from: minItem))
+      feedLayout.invalidateLayout(with: context)
+    }
   }
 
   func setHistoryMode(_ mode: String) {
@@ -564,20 +782,43 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
   /// First and last rows at least partly inside the viewport; sent only when they change.
   private func emitVisibleRange() {
-    reportHistory()
-    let top = collectionView.contentOffset.y + insetTop
-    let bottom = collectionView.contentOffset.y + collectionView.bounds.height - insetBottom
-    let ids = collectionView.indexPathsForVisibleItems
-      .filter { indexPath in
-        guard let frame = collectionView.layoutAttributesForItem(at: indexPath)?.frame else { return false }
-        return min(frame.maxY, bottom) - max(frame.minY, top) > 1
+    let y = collectionView.contentOffset.y
+    let top = y + insetTop
+    let bottom = y + collectionView.bounds.height - insetBottom
+    let sortedPaths = collectionView.indexPathsForVisibleItems.sorted()
+
+    var firstAnchor: (id: ExactRowID, top: CGFloat)?
+    var firstVisible: ExactRowID?
+    var lastVisible: ExactRowID?
+
+    for path in sortedPaths {
+      guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
+            let id = dataSource.itemIdentifier(for: path) else { continue }
+      if firstAnchor == nil && frame.maxY > top {
+        firstAnchor = (id, frame.minY - y)
       }
-      .sorted()
-      .compactMap { dataSource.itemIdentifier(for: $0) }
-    let range = (ids.first, ids.last)
+      if min(frame.maxY, bottom) - max(frame.minY, top) > 1 {
+        if firstVisible == nil { firstVisible = id }
+        lastVisible = id
+      }
+    }
+
+    if historyMode != "none", let held = firstAnchor {
+      let distance = top
+      if distance > 160 { earlierArmed = true }
+      let atStart = distance <= 1
+      if let last = reportedHistory, last == (held.id, held.top, atStart) {
+        // unchanged
+      } else {
+        reportedHistory = (held.id, held.top, atStart)
+        onHistoryEdge(["rowId": held.id.raw, "top": held.top, "atStart": atStart, "action": "position"])
+      }
+    }
+
+    let range = (firstVisible, lastVisible)
     if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1 { return }
     lastVisibleRange = range
-    onVisibleRangeChange(["firstRowId": ids.first?.raw ?? NSNull(), "lastRowId": ids.last?.raw ?? NSNull()])
+    onVisibleRangeChange(["firstRowId": firstVisible?.raw ?? NSNull(), "lastRowId": lastVisible?.raw ?? NSNull()])
   }
 
   @objc private func backgroundTapped(_ recognizer: UITapGestureRecognizer) {
@@ -604,7 +845,11 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     ]
     for (name, pressure) in pairs {
       observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        self?.webViews.setPressure(pressure)
+        guard let self else { return }
+        self.webViews.setPressure(pressure)
+        if pressure != .normal {
+          self.renderCache.removeAll()
+        }
       })
     }
   }
@@ -647,16 +892,31 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   func toggle(row: FeedRow, collapsed: Bool) {
     let key = ExactRowID(row.id)
     collapsedOverrides[key] = collapsed
-    var snapshot = dataSource.snapshot()
-    snapshot.reconfigureItems([key])
-    dataSource.apply(snapshot, animatingDifferences: false)
+    renderCache.remove(key)
+    staleOffscreenRows.remove(key)
+    feedLayout.invalidateHeight(for: key)
+    var snapshot = baseSnapshot
+    if snapshot.indexOfItem(key) != nil {
+      snapshot.reconfigureItems([key])
+      dataSource.apply(snapshot, animatingDifferences: false)
+    }
     emit("onToggleRow", ["rowId": row.id, "collapsed": collapsed])
   }
 
   func markdown(rowId: String, text: String) -> (blocks: [MarkdownBlock], unchangedPrefix: Int) {
+    let parsed = markdownSplit(rowId: rowId, text: text)
+    return (parsed.stable + parsed.tail, parsed.unchangedPrefix)
+  }
+
+  func markdownSplit(rowId: String, text: String) -> (stable: [MarkdownBlock], tail: [MarkdownBlock], unchangedPrefix: Int, textVersion: UInt64) {
     let key = ExactRowID(rowId)
-    let blocks = markdownCaches[key, default: MarkdownCache()].update(text)
-    return (blocks, markdownCaches[key]?.unchangedPrefix ?? 0)
+    if let existing = markdownCaches[key], existing.isInitialized {
+      return (existing.stableBlocks, existing.tailBlocks, existing.unchangedPrefix, existing.version)
+    }
+    var cache = markdownCaches[key] ?? MarkdownCache()
+    cache.replace(text)
+    markdownCaches[key] = cache
+    return (cache.stableBlocks, cache.tailBlocks, cache.unchangedPrefix, cache.version)
   }
 }
 

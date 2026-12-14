@@ -5,6 +5,7 @@ import {
 import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { useSafeGT } from "../../i18n/safeGT";
 import {
+  createElement,
   memo,
   useCallback,
   useEffect,
@@ -12,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import { View, useWindowDimensions, type NativeSyntheticEvent } from "react-native";
@@ -37,9 +39,23 @@ import { useCompactWorkspaceTabs, useSystemWorkspaceTabBar } from "./useSystemWo
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useDeviceType } from "../../native/native-layout-metrics";
-import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
+
+type SidebarTabsProps = {
+  readonly compact?: boolean;
+  readonly reserveComposeSpace?: boolean;
+  readonly onNewTask?: (() => void) | undefined;
+};
+let workspaceSidebarTabsComponent: ComponentType<SidebarTabsProps> | undefined;
+function loadWorkspaceSidebarTabs(): ComponentType<SidebarTabsProps> {
+  workspaceSidebarTabsComponent ??= (
+    require("./WorkspaceSidebarTabs") as {
+      readonly WorkspaceSidebarTabs: ComponentType<SidebarTabsProps>;
+    }
+  ).WorkspaceSidebarTabs;
+  return workspaceSidebarTabsComponent;
+}
 
 type SlotWorkspace = NonNullable<ReturnType<typeof useWorkspaceTabs>>;
 type TabDestination = WorkspaceTab | "settings";
@@ -235,8 +251,11 @@ export function WorkspaceNativeTabs(props: {
   const request = { selectedScreenKey: visibleScreenKey, baseProvenance: provenance };
   // Compact slots bypass readySlots. Remember visits as well as idle mounts so a
   // tap overtaking the queue never schedules a second mount of the same controller.
-  const [warmed, setWarmed] = useState<readonly string[]>([]);
+  // Lazy initializer avoids a guaranteed synchronous mount-time render retry on iPhone.
   const selectedIdentity = selectedController?.identity;
+  const [warmed, setWarmed] = useState<readonly string[]>(() =>
+    compactTabs && selectedIdentity ? [selectedIdentity] : [],
+  );
   if (compactTabs && selectedIdentity && !warmed.includes(selectedIdentity)) {
     setWarmed([...warmed, selectedIdentity]);
   }
@@ -347,15 +366,14 @@ export function WorkspaceNativeTabs(props: {
             height: 128,
           }}
         >
-          <WorkspaceSidebarTabs
-            compact={compactSidebarTabs}
-            reserveComposeSpace={compactSidebarTabs}
-            onNewTask={
+          {createElement(loadWorkspaceSidebarTabs(), {
+            compact: compactSidebarTabs,
+            reserveComposeSpace: compactSidebarTabs,
+            onNewTask:
               compactSidebarTabs && !workspace.settingsOpen && selectedTab === "threads"
                 ? startNewTask
-                : undefined
-            }
-          />
+                : undefined,
+          })}
         </View>
       ) : null}
     </View>

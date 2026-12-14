@@ -1,22 +1,134 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="560" viewBox="0 0 1280 560" role="img" aria-labelledby="t" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"><title id="t">Diagram: desktop, browser and phone clients connect over WebSocket to goat2-host on your machine, which manages bots, file-first threads, multi-engine drivers, Markdown memory, Computer Use and progressive MCP, and links peer machines over the Pen 2 zero-hub encrypted mesh</title>
-<rect width="1280" height="560" rx="24" fill="#18181b"/>
-<text x="40" y="48" font-size="15" fill="#a1a1aa" font-weight="600">CLIENTS</text><text x="450" y="48" font-size="15" fill="#a1a1aa" font-weight="600">YOUR MACHINE</text><text x="940" y="48" font-size="15" fill="#a1a1aa" font-weight="600">PEN 2 ZERO-HUB MESH</text>
-<rect x="40" y="72" width="300" height="84" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="60" y="106" font-size="20" fill="#fafafa" font-weight="600">Desktop app</text><text x="60" y="132" font-size="16" fill="#a1a1aa">Electron shell · macOS, Win, Linux</text><path d="M340 114L450 174" stroke="#3f3f46" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<rect x="40" y="184" width="300" height="84" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="60" y="218" font-size="20" fill="#fafafa" font-weight="600">Browser</text><text x="60" y="244" font-size="16" fill="#a1a1aa">React UI over WebSocket (/ws)</text><path d="M340 226L450 214" stroke="#3f3f46" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<rect x="40" y="296" width="300" height="84" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="60" y="330" font-size="20" fill="#fafafa" font-weight="600">Phone</text><text x="60" y="356" font-size="16" fill="#a1a1aa">Expo companion · iOS &amp; Android</text><path d="M340 338L450 254" stroke="#3f3f46" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<rect x="450" y="72" width="380" height="308" rx="18" fill="#27272a" stroke="#60a5fa" stroke-width="2.5"/>
-<g transform="translate(470 86)"><rect width="38" height="38" rx="9" fill="#18181b"/><g transform="translate(5.7 5.7) scale(1.33) translate(-2 -2)"><path d="M5.5 13 a6.5 7.1 0 1 1 13 0 a6.5 7.1 0 1 1 -13 0 Z M6.2 10.4 C5.7 11.2 4.9 12.1 4 12.4 C3.5 12.55 2.95 12.4 2.75 11.9 C2.55 11.4 2.75 10.6 3.1 10 C3.7 9 4.9 8.1 6 7.6 C6.8 7.25 7.6 7.05 8.6 7.1 Z M15.4 7.1 C16.4 7.05 17.2 7.25 18 7.6 C19.1 8.1 20.3 9 20.9 10 C21.25 10.6 21.45 11.4 21.25 11.9 C21.05 12.4 20.5 12.55 20 12.4 C19.1 12.1 18.3 11.2 17.8 10.4 Z M8.3 7.8 C8.1 6.2 8.3 4.7 9 3.6 C9.8 4.5 10.5 5.6 10.9 6.9 Z M13.1 6.9 C13.5 5.6 14.2 4.5 15 3.6 C15.7 4.7 15.9 6.2 15.7 7.8 Z" fill="#f4f4f5"/><path d="M8.104 11.361 A0.9 0.9 0 0 1 9.894 11.549 L9.696 13.439 A0.9 0.9 0 0 1 7.906 13.251 Z M14.106 11.549 A0.9 0.9 0 0 1 15.896 11.361 L16.094 13.251 A0.9 0.9 0 0 1 14.304 13.439 Z" fill="#18181b"/></g></g>
-<text x="520" y="112" font-size="22" fill="#fafafa" font-weight="700">goat2-host (Rust)</text><text x="470" y="146" font-size="15.5" fill="#a1a1aa">standalone engine host &amp; goat2 CLI</text>
-<rect x="470" y="168" width="340" height="38" rx="10" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/><text x="486" y="192" font-size="15.5" fill="#fafafa">Bots &amp; file-first threads (goat.jsonl)</text>
-<rect x="470" y="218" width="340" height="38" rx="10" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/><text x="486" y="242" font-size="15.5" fill="#fafafa">Engines: Codex, Claude, ACP, SDK</text>
-<rect x="470" y="268" width="340" height="38" rx="10" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/><text x="486" y="292" font-size="15.5" fill="#fafafa">Memory (Markdown + FTS5) &amp; CUA</text>
-<rect x="470" y="318" width="340" height="38" rx="10" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/><text x="486" y="342" font-size="15.5" fill="#fafafa">Progressive MCP (/mcp · describe/call)</text>
-<rect x="940" y="72" width="300" height="84" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="960" y="106" font-size="20" fill="#fafafa" font-weight="600">Peer machines</text><text x="960" y="132" font-size="16" fill="#a1a1aa">E2E encrypted via goat2-pen</text><path d="M830 174L940 114" stroke="#60a5fa" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<rect x="940" y="184" width="300" height="84" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="960" y="218" font-size="20" fill="#fafafa" font-weight="600">Fleet &amp; placement</text><text x="960" y="244" font-size="16" fill="#a1a1aa">OpenRaft leases &amp; remote panels</text><path d="M830 214L940 226" stroke="#60a5fa" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<rect x="940" y="296" width="300" height="84" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="960" y="330" font-size="20" fill="#fafafa" font-weight="600">Synced memory</text><text x="960" y="356" font-size="16" fill="#a1a1aa">multi-device Markdown sync</text><path d="M830 254L940 338" stroke="#60a5fa" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<rect x="450" y="430" width="180" height="100" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="470" y="464" font-size="17" fill="#fafafa" font-weight="600">Outside agents</text><text x="470" y="490" font-size="15.5" fill="#a1a1aa">over /mcp HTTP</text><text x="470" y="512" font-size="15.5" fill="#a1a1aa">or stdio bridge</text>
-<rect x="650" y="430" width="180" height="100" rx="14" fill="#27272a" stroke="#3f3f46" stroke-width="2"/><text x="670" y="464" font-size="17" fill="#fafafa" font-weight="600">Channels</text><text x="670" y="490" font-size="15.5" fill="#a1a1aa">Slack &amp; pluggable</text><text x="670" y="512" font-size="15.5" fill="#a1a1aa">channel sidecars</text>
-<path d="M540 430L540 380" stroke="#3f3f46" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M740 430L740 380" stroke="#3f3f46" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<rect x="940" y="430" width="300" height="100" rx="14" fill="#27272a" stroke="#6366f1" stroke-width="2" stroke-dasharray="6 6"/><text x="960" y="464" font-size="19" fill="#fafafa" font-weight="600">Isolated side-by-side</text><text x="960" y="490" font-size="15.5" fill="#a1a1aa">Nightly ~/.goat2 (separate</text><text x="960" y="512" font-size="15.5" fill="#a1a1aa">from GOAT 1 ~/.goat)</text>
-<path d="M830 355H885V480H940" stroke="#6366f1" stroke-width="2.5" fill="none" stroke-dasharray="7 7" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="580" viewBox="0 0 1280 580" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, Liberation Sans, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<title id="title">GOAT 2 architecture</title>
+<desc id="desc">Clients connect to the Rust host on your machine. Pen 2 links peers. MCP, bot channels and update verification sit below.</desc>
+<rect x="0.5" y="0.5" width="1279" height="579" rx="22" fill="#0E1117" stroke="#232832"/>
+<!-- Sections and recessed wells -->
+<text x="34" y="48" font-size="14" font-weight="700" fill="#CFD2DA" letter-spacing="2">CLIENTS</text>
+<rect x="32.5" y="70.5" width="316" height="358" rx="16" fill="#11151C" stroke="#2B313C"/>
+<text x="406" y="48" font-size="14" font-weight="700" fill="#CFD2DA" letter-spacing="2">YOUR MACHINE</text>
+<rect x="404.5" y="70.5" width="456" height="358" rx="16" fill="#171B22" stroke="#2B313C"/>
+<text x="918" y="48" font-size="14" font-weight="700" fill="#CFD2DA" letter-spacing="2">PEN 2 ZERO-HUB MESH</text>
+<rect x="916.5" y="70.5" width="332" height="358" rx="16" fill="#11151C" stroke="#2B313C"/>
+<circle cx="561" cy="43" r="4" fill="#3B9EFF"/>
+<!-- Client surfaces -->
+<rect x="56" y="99" width="42" height="42" rx="11" fill="#F1F2F4" stroke="none" opacity=".065"/>
+<rect x="56" y="97" width="42" height="42" rx="11" fill="#171B22" stroke="#2B313C"/>
+<path d="M58 108q0 -9 9 -9h20q9 0 9 9" stroke="#F1F2F4" stroke-width="1" fill="none" opacity=".075"/>
+<g transform="translate(65 106) scale(1)">
+<path d="M1 2H23V17H1ZM12 17V22M6 22H18" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="116" y="116" font-size="19" font-weight="600" fill="#F1F2F4">Desktop</text>
+<text x="116" y="139" font-size="16" font-weight="400" fill="#CFD2DA">Electron shell</text>
+<path d="M56 162H324" stroke="#2B313C" stroke-width="1" fill="none"/>
+<rect x="56" y="187" width="42" height="42" rx="11" fill="#F1F2F4" stroke="none" opacity=".065"/>
+<rect x="56" y="185" width="42" height="42" rx="11" fill="#171B22" stroke="#2B313C"/>
+<path d="M58 196q0 -9 9 -9h20q9 0 9 9" stroke="#F1F2F4" stroke-width="1" fill="none" opacity=".075"/>
+<g transform="translate(65 194) scale(1)">
+<path d="M1 3H23V21H1ZM1 9H23M5 6H6M9 6H10" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="116" y="204" font-size="19" font-weight="600" fill="#F1F2F4">Web UI</text>
+<text x="116" y="227" font-size="16" font-weight="400" fill="#CFD2DA">React</text>
+<path d="M56 250H324" stroke="#2B313C" stroke-width="1" fill="none"/>
+<rect x="56" y="275" width="42" height="42" rx="11" fill="#F1F2F4" stroke="none" opacity=".065"/>
+<rect x="56" y="273" width="42" height="42" rx="11" fill="#171B22" stroke="#2B313C"/>
+<path d="M58 284q0 -9 9 -9h20q9 0 9 9" stroke="#F1F2F4" stroke-width="1" fill="none" opacity=".075"/>
+<g transform="translate(65 282) scale(1)">
+<path d="M7 1H17Q19 1 19 3V21Q19 23 17 23H7Q5 23 5 21V3Q5 1 7 1ZM10 19H14M10 4H14" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="116" y="292" font-size="19" font-weight="600" fill="#F1F2F4">Mobile</text>
+<text x="116" y="315" font-size="16" font-weight="400" fill="#CFD2DA">Expo · UniFFI · Pen 2</text>
+<path d="M56 338H324" stroke="#2B313C" stroke-width="1" fill="none"/>
+<rect x="56" y="363" width="42" height="42" rx="11" fill="#F1F2F4" stroke="none" opacity=".065"/>
+<rect x="56" y="361" width="42" height="42" rx="11" fill="#171B22" stroke="#2B313C"/>
+<path d="M58 372q0 -9 9 -9h20q9 0 9 9" stroke="#F1F2F4" stroke-width="1" fill="none" opacity=".075"/>
+<g transform="translate(65 370) scale(1)">
+<path d="M2 4H9V3A3 3 0 0 1 15 3V4H21V10H22A3 3 0 1 1 22 16H21V22H14V21A3 3 0 1 0 8 21V22H2V15H3A3 3 0 0 0 3 9H2Z" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="116" y="380" font-size="19" font-weight="600" fill="#F1F2F4">Chrome MV3</text>
+<text x="116" y="403" font-size="16" font-weight="400" fill="#CFD2DA">Native Messaging</text>
+<!-- Host and subsystems -->
+<text x="430" y="120" font-size="28" font-weight="700" fill="#F1F2F4" letter-spacing="-.7">goat2-host</text>
+<text x="589" y="119" font-size="18" font-weight="400" fill="#CFD2DA">(Rust · 64 crates)</text>
+<rect x="425" y="148" width="414" height="44" rx="9" fill="#1F252F" stroke="#232832"/>
+<g transform="translate(441 160) scale(0.85)">
+<path d="M6 1a3 3 0 1 0 .01 0M18 8a3 3 0 1 0 .01 0M18 17a3 3 0 1 0 .01 0M6 7V17Q6 20 9 20H15M6 11H15" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="477" y="176" font-size="17" font-weight="500" fill="#F1F2F4">Bots, threads &amp; runtime stamps</text>
+<rect x="425" y="201" width="414" height="44" rx="9" fill="#1F252F" stroke="#232832"/>
+<g transform="translate(441 213) scale(0.85)">
+<path d="M1 3H23V21H1ZM6 8L10 12L6 16M13 16H18" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="477" y="229" font-size="17" font-weight="500" fill="#F1F2F4">Native engine drivers</text>
+<rect x="425" y="254" width="414" height="44" rx="9" fill="#1F252F" stroke="#232832"/>
+<g transform="translate(441 266) scale(0.85)">
+<path d="M3 2H10L13 6H21V20H3ZM3 10H21" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="477" y="282" font-size="17" font-weight="500" fill="#F1F2F4">Thread logs &amp; search</text>
+<rect x="425" y="307" width="414" height="44" rx="9" fill="#1F252F" stroke="#232832"/>
+<g transform="translate(441 319) scale(0.85)">
+<path d="M12 5Q7 1 1 3V20Q7 18 12 22Q17 18 23 20V3Q17 1 12 5V22" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="477" y="335" font-size="17" font-weight="500" fill="#F1F2F4">Markdown memory &amp; repo map</text>
+<rect x="425" y="360" width="414" height="44" rx="9" fill="#1F252F" stroke="#232832"/>
+<g transform="translate(441 372) scale(0.85)">
+<path d="M2 2L10 22L13 14L22 11ZM16 16L22 22" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="477" y="388" font-size="17" font-weight="500" fill="#F1F2F4">Computer, browser &amp; phone use</text>
+<!-- Peer mesh -->
+<text x="940" y="113" font-size="21" font-weight="700" fill="#F1F2F4" letter-spacing="-.3">Noise IK + ML-KEM-768</text>
+<text x="940" y="139" font-size="16" font-weight="400" fill="#CFD2DA">Negotiated hybrid exchange</text>
+<path d="M940 155H1224" stroke="#2B313C" stroke-width="1" fill="none"/>
+<g transform="translate(940 185) scale(1)">
+<path d="M12 1a3.4 3.4 0 1 0 .01 0M4 16a3.4 3.4 0 1 0 .01 0M20 16a3.4 3.4 0 1 0 .01 0M10 7L5 16M14 7L19 16M8 20H16" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="982" y="196" font-size="18" font-weight="600" fill="#F1F2F4">Peer machines</text>
+<text x="982" y="219" font-size="16" font-weight="400" fill="#CFD2DA">Direct or via a relay</text>
+<path d="M940 242H1224" stroke="#2B313C" stroke-width="1" fill="none"/>
+<g transform="translate(940 272) scale(1)">
+<path d="M1 7L12 1L23 7L12 13ZM1 12L12 18L23 12M1 17L12 23L23 17" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="982" y="283" font-size="18" font-weight="600" fill="#F1F2F4">OpenRaft fleet &amp; control</text>
+<text x="982" y="306" font-size="16" font-weight="400" fill="#CFD2DA">Leases and placement</text>
+<path d="M940 329H1224" stroke="#2B313C" stroke-width="1" fill="none"/>
+<g transform="translate(940 359) scale(1)">
+<path d="M2 10A10 10 0 0 1 21 7M21 1V8H14M22 14A10 10 0 0 1 3 17M3 23V16H10" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="982" y="370" font-size="18" font-weight="600" fill="#F1F2F4">Synced memory</text>
+<text x="982" y="393" font-size="16" font-weight="400" fill="#CFD2DA">Remote panels and files</text>
+<!-- Port-to-port links -->
+<path d="M349 250H404" stroke="#9EA3B0" stroke-width="1.5" fill="none"/>
+<circle cx="349" cy="250" r="4.5" fill="#9EA3B0"/>
+<circle cx="349" cy="250" r="2" fill="#0E1117"/>
+<circle cx="404" cy="250" r="4.5" fill="#9EA3B0"/>
+<circle cx="404" cy="250" r="2" fill="#0E1117"/>
+<g transform="translate(371 245) scale(1)">
+<path d="M0 0L5 5L0 10" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<path d="M861 250H916" stroke="#9EA3B0" stroke-width="1.5" fill="none"/>
+<circle cx="861" cy="250" r="4.5" fill="#9EA3B0"/>
+<circle cx="861" cy="250" r="2" fill="#0E1117"/>
+<circle cx="916" cy="250" r="4.5" fill="#9EA3B0"/>
+<circle cx="916" cy="250" r="2" fill="#0E1117"/>
+<g transform="translate(883 245) scale(1)">
+<path d="M0 0L5 5L0 10" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<!-- Integration rail -->
+<rect x="32.5" y="460.5" width="1216" height="89" rx="16" fill="#11151C" stroke="#2B313C"/>
+<path d="M376 481V529" stroke="#2B313C" stroke-width="1" fill="none"/>
+<path d="M888 481V529" stroke="#2B313C" stroke-width="1" fill="none"/>
+<g transform="translate(58 493) scale(1)">
+<path d="M6 2V8M16 2V8M3 8H19V10Q19 17 11 17Q3 17 3 10ZM11 17V20Q11 23 14 23H21" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="100" y="500" font-size="18" font-weight="600" fill="#F1F2F4">Outside agents</text>
+<text x="100" y="524" font-size="16" font-weight="400" fill="#CFD2DA">/mcp · Code Mode</text>
+<g transform="translate(430 493) scale(1)">
+<path d="M2 2H22V17H11L5 22V17H2ZM7 8H17M7 12H13" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="472" y="500" font-size="18" font-weight="600" fill="#F1F2F4">Bot channels</text>
+<text x="472" y="524" font-size="16" font-weight="400" fill="#CFD2DA">Slack · Discord · Telegram</text>
+<g transform="translate(916 493) scale(1)">
+<path d="M4 2L12 0L20 2V11Q20 18 12 23Q4 18 4 11ZM8 11L11 14L16 8" stroke="#CFD2DA" stroke-width="1.75" fill="none"/>
+</g>
+<text x="958" y="500" font-size="18" font-weight="600" fill="#F1F2F4">Cryptographic trust</text>
+<text x="958" y="524" font-size="16" font-weight="400" fill="#CFD2DA" textLength="268" lengthAdjust="spacingAndGlyphs">Ed25519 + ML-DSA-65 · OS sandbox</text>
 </svg>

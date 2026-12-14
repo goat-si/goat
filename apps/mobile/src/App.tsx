@@ -1,10 +1,7 @@
-import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
-import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
-import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
-import { createElement, useCallback, useEffect, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { AppState, Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -13,10 +10,9 @@ import {
   createStaticNavigation,
   getActionFromState,
   getStateFromPath,
+  type NavigationState,
 } from "@react-navigation/native";
 
-import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
-import { ThreadArrangementHost } from "./features/threads/ThreadArrangementHost";
 import * as Dialog from "./components/ui/Dialog";
 import { accountPenPairing } from "./features/cloud";
 import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";
@@ -24,6 +20,13 @@ import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider"
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { AppProviders } from "./AppProviders";
 import { RootStack } from "./Stack";
+import {
+  POST_PAINT_DEFER_MS,
+  cancelNextFrame,
+  scheduleNextFrame,
+  useAfterFirstFrameReady,
+  usePostPaintReady,
+} from "./deferred-startup-coordinators";
 import { appAtomRegistry } from "./state/atom-registry";
 import {
   foregroundResumeCoordinator,
@@ -48,6 +51,7 @@ import "./connection/cache-persistence-flush";
 import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import {
+  findLinkedRoute,
   shouldHandleAppLink,
   restoreDraftLinkState,
   restoreWorkspaceTabLinkState,
@@ -58,7 +62,6 @@ import {
 import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
 import { afterFirstFrameAndIdle, createColdLinkDeferral } from "./lib/coldPairingLink";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
-import { takeScheduledTaskNewLink } from "./features/settings/scheduled-task-editor-state";
 import {
   disposeOnFoundationReplace,
   type FoundationHotModule,
@@ -84,13 +87,11 @@ import {
   recordWorkspaceSelections,
   settingsLinkPage,
 } from "./features/workspace/workspace-selection-store";
-import { recoverPendingComposerCameraPhoto } from "./state/composerCameraRecovery";
 import { workspaceDetailLinkAction } from "./features/workspace/workspace-detail-selection";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 
 import { attachRootNavigation, rootNavigationRef as navigationRef } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
-import { pruneNewTaskBranchCheckouts } from "./features/threads/new-task-branch-checkout-store";
 import { installMobilePerfHarness } from "./perf/perfHarness";
 import { penTransportLaunch } from "./connection/penTransportSwitch";
 import "../global.css";
@@ -103,7 +104,6 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
-void recoverPendingComposerCameraPhoto();
 // Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
 // Freeze the experimental mobile Pen transport selection once per launch (default "go").
@@ -121,6 +121,102 @@ const coldLinks = createColdLinkDeferral({
   },
   afterFirstFrame: afterFirstFrameAndIdle,
 });
+
+let scheduledTaskLinkModule:
+  | { readonly takeScheduledTaskNewLink: <T>(state: T) => T }
+  | undefined;
+function applyScheduledTaskNewLink<T>(state: T): T {
+  scheduledTaskLinkModule ??= require("./features/settings/scheduled-task-editor-state") as {
+    readonly takeScheduledTaskNewLink: <T>(state: T) => T;
+  };
+  return scheduledTaskLinkModule.takeScheduledTaskNewLink(state);
+}
+
+let branchCheckoutStoreModule:
+  | { readonly pruneNewTaskBranchCheckouts: (state: NavigationState) => void }
+  | undefined;
+function runPruneNewTaskBranchCheckouts(state: NavigationState): void {
+  branchCheckoutStoreModule ??= require("./features/threads/new-task-branch-checkout-store") as {
+    readonly pruneNewTaskBranchCheckouts: (state: NavigationState) => void;
+  };
+  branchCheckoutStoreModule.pruneNewTaskBranchCheckouts(state);
+}
+
+let projectChipIconComponent: ComponentType | undefined;
+function loadProjectChipIconRasterizer(): ComponentType {
+  projectChipIconComponent ??= (
+    require("./native/ProjectChipIconImages") as {
+      readonly ProjectChipIconRasterizer: ComponentType;
+    }
+  ).ProjectChipIconRasterizer;
+  return projectChipIconComponent;
+}
+function DeferredProjectChipIconRasterizer() {
+  const ready = useAfterFirstFrameReady();
+  return ready ? createElement(loadProjectChipIconRasterizer()) : null;
+}
+
+let threadArrangementHostComponent: ComponentType | undefined;
+function loadThreadArrangementHost(): ComponentType {
+  threadArrangementHostComponent ??= (
+    require("./features/threads/ThreadArrangementHost") as {
+      readonly ThreadArrangementHost: ComponentType;
+    }
+  ).ThreadArrangementHost;
+  return threadArrangementHostComponent;
+}
+function DeferredThreadArrangementHost() {
+  const ready = usePostPaintReady();
+  return ready ? createElement(loadThreadArrangementHost()) : null;
+}
+
+function useDeferredAppServices(): void {
+  // oxlint-disable-next-line goat/react-effect-budget -- installs outbox delivery, attachment uploads, Android camera recovery, and permission notices after Frame-0 paint
+  useEffect(() => {
+    let disposed = false;
+    let disposeOutbox: (() => void) | undefined;
+    let disposeUploads: (() => void) | undefined;
+
+    const frame = scheduleNextFrame(() => {
+      if (disposed) return;
+      const { installThreadOutboxDelivery } = require("./state/threadOutboxDelivery") as {
+        readonly installThreadOutboxDelivery: () => () => void;
+      };
+      const { installComposerAttachmentUploads } =
+        require("./state/composer-attachment-uploads") as {
+          readonly installComposerAttachmentUploads: () => () => void;
+        };
+      disposeOutbox = installThreadOutboxDelivery();
+      disposeUploads = installComposerAttachmentUploads();
+      if (Platform.OS === "android") {
+        const { recoverPendingComposerCameraPhoto } =
+          require("./state/composerCameraRecovery") as {
+            readonly recoverPendingComposerCameraPhoto: () => Promise<void>;
+          };
+        void recoverPendingComposerCameraPhoto();
+      }
+    });
+
+    let disposePermissionNotice: (() => void) | undefined;
+    const noticeTimer = setTimeout(() => {
+      if (disposed) return;
+      const { installPermissionUpdateNotice } =
+        require("./features/connection/permissionUpdateNotice") as {
+          readonly installPermissionUpdateNotice: () => () => void;
+        };
+      disposePermissionNotice = installPermissionUpdateNotice();
+    }, POST_PAINT_DEFER_MS);
+
+    return () => {
+      disposed = true;
+      cancelNextFrame(frame);
+      clearTimeout(noticeTimer);
+      disposeOutbox?.();
+      disposeUploads?.();
+      disposePermissionNotice?.();
+    };
+  }, []);
+}
 
 const appLinking = {
   prefixes: [Linking.createURL("/"), ...APP_SCHEMES.map((scheme) => `${scheme}://`)],
@@ -143,16 +239,18 @@ const appLinking = {
       getActionFromState(state, options)
     );
   },
-  getStateFromPath: (path: string, options: Parameters<typeof getStateFromPath>[1]) =>
-    takeScheduledTaskNewLink(
-      restoreSettingsLinkState(
-        restoreWorkspaceTabLinkState(
-          restoreDraftLinkState(withoutPairingTarget(getStateFromPath(path, options)), path),
-          path,
-        ),
-        settingsLinkPage(),
+  getStateFromPath: (path: string, options: Parameters<typeof getStateFromPath>[1]) => {
+    const restored = restoreSettingsLinkState(
+      restoreWorkspaceTabLinkState(
+        restoreDraftLinkState(withoutPairingTarget(getStateFromPath(path, options)), path),
+        path,
       ),
-    ),
+      settingsLinkPage(),
+    );
+    return findLinkedRoute(restored, ["SettingsScheduledTaskNew"])
+      ? applyScheduledTaskNewLink(restored)
+      : restored;
+  },
 };
 
 const Navigation = createStaticNavigation(RootStack);
@@ -161,9 +259,6 @@ declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
 const appServiceDisposers = [
   installForegroundResumeCoordinator(AppState, Platform.OS),
-  installPermissionUpdateNotice(),
-  installThreadOutboxDelivery(),
-  installComposerAttachmentUploads(),
   installKeptSummaryPersistence(appAtomRegistry, mobileKeptSummaryPersistence, accountPenPairing),
   installCloudAccountService(),
   followKeptPerComputerCatalog(appAtomRegistry),
@@ -272,6 +367,7 @@ function DeferredSubscriptionUsageCoordinator() {
 
 export default function App() {
   useUiRuntimeMemoryWarningGc();
+  useDeferredAppServices();
   useEffect(
     () =>
       subscribeComposerDraftModelReconciliation({
@@ -294,6 +390,22 @@ export default function App() {
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
+  const hasSeenDraftRef = useRef(false);
+
+  const pruneDraftState = useCallback((state: NavigationState) => {
+    pruneNewTaskFlowStates(state);
+    if (
+      hasSeenDraftRef.current ||
+      state.routes.some(
+        (route) =>
+          route.name === "Thread" &&
+          Boolean((route.params as { readonly draft?: unknown } | undefined)?.draft),
+      )
+    ) {
+      hasSeenDraftRef.current = true;
+      runPruneNewTaskBranchCheckouts(state);
+    }
+  }, []);
 
   // oxlint-disable-next-line goat/react-effect-budget -- synchronize the Android navigation bar with the app theme and retry after foreground resume settles
   useEffect(() => {
@@ -335,8 +447,7 @@ function AppContent() {
                           markInteractive({ source: "navigation-ready-non-home" });
                         }
                         if (state) {
-                          pruneNewTaskFlowStates(state);
-                          pruneNewTaskBranchCheckouts(state);
+                          pruneDraftState(state);
                         }
                       }}
                       theme={navigationTheme}
@@ -347,15 +458,14 @@ function AppContent() {
                           settleLaunchSplashHomeRows();
                         }
                         if (state) {
-                          pruneNewTaskFlowStates(state);
-                          pruneNewTaskBranchCheckouts(state);
+                          pruneDraftState(state);
                         }
                       }}
                     />
                   </IncomingShareProvider>
                   <Dialog.Host />
-                  <ThreadArrangementHost />
-                  <ProjectChipIconRasterizer />
+                  <DeferredThreadArrangementHost />
+                  <DeferredProjectChipIconRasterizer />
                   <DeferredHostAppearanceBridge />
                 </NativeLayoutMetricsProvider>
               </GlobalVoiceInputControl>

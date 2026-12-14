@@ -1,4 +1,3 @@
-import { useNotesOutboxWorker } from "./features/notes/notes-state";
 import { isDraftThreadRoute } from "./features/threads/thread-route-state";
 import { createWorkspaceStackNavigator } from "./features/layout/createWorkspaceStackNavigator";
 import {
@@ -13,7 +12,7 @@ import {
   createNativeStackScreen,
   type NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
-import { useEffect, useRef, type ReactNode } from "react";
+import { createElement, useEffect, useRef, type ComponentType, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
 import { useResolveClassNames } from "uniwind";
 import { AppText as Text } from "./components/ui/AppText";
@@ -27,14 +26,12 @@ import { useSafeGT } from "./i18n/safeGT";
 import { getCompactBrandHeaderOptions } from "./components/CompactBrandTitle";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/workspace/WorkspaceRootScreen";
-import { ArtifactNotice } from "./features/artifacts/ArtifactNotice";
 import { AndroidWorkspaceTabsProvider } from "./features/workspace/AndroidWorkspaceTabsProvider";
 import {
   RenderErrorBoundary,
   RenderFailureView,
   type RenderFailureProps,
 } from "./components/RenderErrorBoundary";
-import { useAgentNotificationNavigation } from "./features/agent-awareness/notificationNavigation";
 import { AdaptiveWorkspaceLayout } from "./features/layout/AdaptiveWorkspaceLayout";
 import { selectedPullRequestKey } from "./features/pull-requests/pullRequestSelection";
 import {
@@ -44,10 +41,14 @@ import {
 import { ExistingThreadSettingsRouteProvider } from "./features/threads/existing-thread-settings-route";
 import { draftRouteFlowProps } from "./draft-route-flow";
 import * as Deferred from "./deferred-route-screens";
+import {
+  useAfterFirstFrameReady,
+  usePostPaintReady,
+} from "./deferred-startup-coordinators";
+import { resolveRootStackLocations } from "./root-stack-locations";
 import { registerMobileMediaStudioNavigation } from "./features/media-gen/events";
 import { rootNavigationRef } from "./lib/rootNavigation";
 import { NewTaskFlowProvider } from "./features/threads/new-task-flow-provider";
-import { MobileGoatBotHomeWorker } from "./features/goat-bot/MobileGoatBotHomeWorker";
 import { goatSettingsScreens } from "./features/settings/goat-settings-screens";
 import { SettingsEnvironmentFilterProvider } from "./features/settings/settings-environment-filter";
 import { openSettings, settingsOpenIn } from "./features/settings/settings-navigation";
@@ -56,12 +57,6 @@ import {
   isWorkspaceOverlayRoute,
   registerPresentedRoutes,
 } from "./features/layout/workspace-overlay-routes";
-import { ShowcaseCaptureCoordinator } from "./features/showcase/ShowcaseCaptureCoordinator";
-import {
-  SettingsLegalDocumentCloseHeaderButton,
-  SettingsLegalDocumentExternalHeaderButton,
-} from "./features/settings/components/SettingsLegalDocumentHeaderButtons";
-import { useAppShortcuts } from "./features/shortcuts/useAppShortcuts";
 import { useIncomingShare } from "./features/sharing/IncomingShareProvider";
 import {
   EMPTY_INCOMING_SHARE_PRESENTATION_STATE,
@@ -140,12 +135,123 @@ const SHEET_GLASS_HEADER_OPTIONS: AppScreenOptions = {
   unstable_navigationItemStyle: undefined,
 };
 
+const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
+
+let legalHeaderButtonsModule:
+  | {
+      readonly SettingsLegalDocumentCloseHeaderButton: ComponentType;
+      readonly SettingsLegalDocumentExternalHeaderButton: ComponentType;
+    }
+  | undefined;
+function loadLegalHeaderButtons() {
+  legalHeaderButtonsModule ??= require("./features/settings/components/SettingsLegalDocumentHeaderButtons") as {
+    readonly SettingsLegalDocumentCloseHeaderButton: ComponentType;
+    readonly SettingsLegalDocumentExternalHeaderButton: ComponentType;
+  };
+  return legalHeaderButtonsModule;
+}
+function DeferredSettingsLegalDocumentCloseHeaderButton() {
+  return createElement(loadLegalHeaderButtons().SettingsLegalDocumentCloseHeaderButton);
+}
+function DeferredSettingsLegalDocumentExternalHeaderButton() {
+  return createElement(loadLegalHeaderButtons().SettingsLegalDocumentExternalHeaderButton);
+}
+
+let notificationNavigationModule:
+  | { readonly useAgentNotificationNavigation: (pathname: string, state: NavigationState) => void }
+  | undefined;
+function ActiveAgentNotificationCoordinator(props: {
+  readonly pathname: string;
+  readonly state: NavigationState;
+}) {
+  notificationNavigationModule ??= require("./features/agent-awareness/notificationNavigation") as {
+    readonly useAgentNotificationNavigation: (pathname: string, state: NavigationState) => void;
+  };
+  notificationNavigationModule.useAgentNotificationNavigation(props.pathname, props.state);
+  return null;
+}
+function DeferredAgentNotificationCoordinator(props: {
+  readonly pathname: string;
+  readonly state: NavigationState;
+}) {
+  const ready = useAfterFirstFrameReady();
+  return ready ? (
+    <ActiveAgentNotificationCoordinator pathname={props.pathname} state={props.state} />
+  ) : null;
+}
+
+let appShortcutsModule: { readonly useAppShortcuts: (state: NavigationState) => void } | undefined;
+function ActiveAppShortcutsCoordinator(props: { readonly state: NavigationState }) {
+  appShortcutsModule ??= require("./features/shortcuts/useAppShortcuts") as {
+    readonly useAppShortcuts: (state: NavigationState) => void;
+  };
+  appShortcutsModule.useAppShortcuts(props.state);
+  return null;
+}
+function DeferredAppShortcutsCoordinator(props: { readonly state: NavigationState }) {
+  const ready = useAfterFirstFrameReady();
+  return ready ? <ActiveAppShortcutsCoordinator state={props.state} /> : null;
+}
+
+let notesOutboxModule: { readonly useNotesOutboxWorker: () => void } | undefined;
+function ActiveNotesOutboxWorker() {
+  notesOutboxModule ??= require("./features/notes/notes-state") as {
+    readonly useNotesOutboxWorker: () => void;
+  };
+  notesOutboxModule.useNotesOutboxWorker();
+  return null;
+}
+function DeferredNotesOutboxWorker() {
+  const ready = usePostPaintReady();
+  return ready ? <ActiveNotesOutboxWorker /> : null;
+}
+
+let goatBotHomeWorkerComponent: ComponentType | undefined;
+function loadMobileGoatBotHomeWorker(): ComponentType {
+  goatBotHomeWorkerComponent ??= (
+    require("./features/goat-bot/MobileGoatBotHomeWorker") as {
+      readonly MobileGoatBotHomeWorker: ComponentType;
+    }
+  ).MobileGoatBotHomeWorker;
+  return goatBotHomeWorkerComponent;
+}
+function DeferredMobileGoatBotHomeWorker() {
+  const ready = usePostPaintReady();
+  return ready ? createElement(loadMobileGoatBotHomeWorker()) : null;
+}
+
+let artifactNoticeComponent: ComponentType | undefined;
+function loadArtifactNotice(): ComponentType {
+  artifactNoticeComponent ??= (
+    require("./features/artifacts/ArtifactNotice") as { readonly ArtifactNotice: ComponentType }
+  ).ArtifactNotice;
+  return artifactNoticeComponent;
+}
+function DeferredArtifactNotice() {
+  const ready = usePostPaintReady();
+  return ready ? createElement(loadArtifactNotice()) : null;
+}
+
+let showcaseCoordinatorComponent: ComponentType<{ readonly pathname: string }> | undefined;
+function loadShowcaseCaptureCoordinator(): ComponentType<{ readonly pathname: string }> {
+  showcaseCoordinatorComponent ??= (
+    require("./features/showcase/ShowcaseCaptureCoordinator") as {
+      readonly ShowcaseCaptureCoordinator: ComponentType<{ readonly pathname: string }>;
+    }
+  ).ShowcaseCaptureCoordinator;
+  return showcaseCoordinatorComponent;
+}
+function DeferredShowcaseCaptureCoordinator(props: { readonly pathname: string }) {
+  if (!SHOWCASE_ENABLED) return null;
+  return createElement(loadShowcaseCaptureCoordinator(), props);
+}
+
 const LEGAL_DOCUMENT_HEADER_OPTIONS: AppScreenOptions = {
   ...SHEET_SOLID_HEADER_OPTIONS,
   headerShown: Platform.OS !== "android",
   headerBackVisible: false,
-  headerLeft: SettingsLegalDocumentCloseHeaderButton,
-  headerRight: () => <SettingsLegalDocumentExternalHeaderButton />,
+  headerLeft: () => <DeferredSettingsLegalDocumentCloseHeaderButton />,
+  headerRight: () => <DeferredSettingsLegalDocumentExternalHeaderButton />,
   presentation: "fullScreenModal",
 };
 
@@ -412,25 +518,6 @@ const SETTINGS_SCREENS = {
 // iOS 26 header morphing requires one UINavigationBar; nested stacks make the whole screen slide.
 const THREAD_LINKING_PREFIX = "threads/:environmentId/:threadId";
 
-function workspaceLocationFromState(state: NavigationState) {
-  const routes = state.routes.filter((route) => !isWorkspaceOverlayRoute(route.name));
-  const effectiveState =
-    routes.length > 0 && routes.length !== state.routes.length
-      ? ({ ...state, routes, index: routes.length - 1 } as NavigationState)
-      : state;
-  const path = getPathFromState(effectiveState, navigationPathConfig);
-  return {
-    pathname: path.startsWith("/") ? path : `/${path}`,
-    routeKey: effectiveState.routes[effectiveState.index]?.key,
-  };
-}
-
-// Isolate subscriptions so streaming updates cannot re-render RootStackLayout and every screen.
-function NotesOutboxWorker() {
-  useNotesOutboxWorker();
-  return null;
-}
-
 function RootStackLayout(props: {
   readonly children: React.ReactNode;
   readonly state: NavigationState;
@@ -438,9 +525,12 @@ function RootStackLayout(props: {
   const navigation = useNavigation();
   const { pendingShare } = useIncomingShare();
   const sharePresentationRef = useRef(EMPTY_INCOMING_SHARE_PRESENTATION_STATE);
-  const path = getPathFromState(props.state, navigationPathConfig);
-  const pathname = path.startsWith("/") ? path : `/${path}`;
-  const workspaceLocation = workspaceLocationFromState(props.state);
+  const pathConfig = getNavigationPathConfig();
+  const locations = resolveRootStackLocations(
+    props.state,
+    (target) => getPathFromState(target, pathConfig),
+    isWorkspaceOverlayRoute,
+  );
   const settingsOpen = settingsOpenIn(
     props.state.routes
       .slice(0, props.state.index + 1)
@@ -448,8 +538,6 @@ function RootStackLayout(props: {
   );
   const draftFlowProps = draftRouteFlowProps(props.state);
   const activeRouteName = props.state.routes[props.state.index]?.name;
-  useAgentNotificationNavigation(workspaceLocation.pathname, props.state);
-  useAppShortcuts(props.state);
   // oxlint-disable-next-line goat/react-effect-budget -- schedules one-shot idle warmup of lightweight detail routes once Thread or GoatBot opens
   useEffect(() => {
     if (activeRouteName === "Thread") {
@@ -477,22 +565,27 @@ function RootStackLayout(props: {
 
   return (
     <NewTaskFlowProvider {...draftFlowProps}>
-      <HardwareKeyboardCommandProvider pathname={pathname}>
-        <NotesOutboxWorker />
-        <MobileGoatBotHomeWorker />
-        <ShowcaseCaptureCoordinator pathname={pathname} />
+      <HardwareKeyboardCommandProvider pathname={locations.pathname}>
+        <DeferredAgentNotificationCoordinator
+          pathname={locations.workspacePathname}
+          state={props.state}
+        />
+        <DeferredAppShortcutsCoordinator state={props.state} />
+        <DeferredNotesOutboxWorker />
+        <DeferredMobileGoatBotHomeWorker />
+        <DeferredShowcaseCaptureCoordinator pathname={locations.pathname} />
         <SettingsEnvironmentFilterProvider open={settingsOpen}>
           <ExistingThreadSettingsRouteProvider>
             <WorkspaceConnectionStatusProvider>
               <AndroidWorkspaceTabsProvider state={props.state}>
                 <AdaptiveWorkspaceLayout
-                  pathname={workspaceLocation.pathname}
-                  workspaceRouteKey={workspaceLocation.routeKey}
+                  pathname={locations.workspacePathname}
+                  workspaceRouteKey={locations.workspaceRouteKey}
                   selectedPullRequestKey={selectedPullRequestKey(props.state)}
                 >
                   {props.children}
                   <HardwareKeyboardCommandOverlay />
-                  <ArtifactNotice />
+                  <DeferredArtifactNotice />
                 </AdaptiveWorkspaceLayout>
               </AndroidWorkspaceTabsProvider>
             </WorkspaceConnectionStatusProvider>
@@ -1089,9 +1182,15 @@ export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navig
 
 type RootStackType = typeof RootStack;
 
-const navigationPathConfig = {
-  screens: createPathConfigForStaticNavigation(RootStack) ?? {},
-};
+let cachedNavigationPathConfig:
+  | { readonly screens: NonNullable<ReturnType<typeof createPathConfigForStaticNavigation>> }
+  | undefined;
+function getNavigationPathConfig() {
+  cachedNavigationPathConfig ??= {
+    screens: createPathConfigForStaticNavigation(RootStack) ?? {},
+  };
+  return cachedNavigationPathConfig;
+}
 
 declare module "@react-navigation/native" {
   interface RootNavigator extends RootStackType {}

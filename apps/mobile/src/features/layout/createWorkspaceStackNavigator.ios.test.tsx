@@ -26,10 +26,17 @@ const harness = vi.hoisted(() => {
     tabsHost: null as TabsHostProps | null,
     dismissInspector: vi.fn(),
     selectTab: vi.fn(),
+    homeRenders: 0,
+    tabsHostRenders: 0,
+    cardStackRenders: 0,
+    onRootVisibilityChange: null as ((visible: boolean) => void) | null,
+    detailRoutes: [] as Array<{ name: string; key: string }>,
+    extraDescriptors: {} as Record<string, { route: { name: string; key: string }; navigation: object; options: object; render: () => ReactNode }>,
   };
 });
 
 function TestHomeScreen() {
+  harness.homeRenders += 1;
   const workspace = useWorkspaceTabs();
   if (harness.throwInTab !== null && workspace?.state.selectedTab === harness.throwInTab) {
     throw new Error(`Simulated crash in ${harness.throwInTab} tab`);
@@ -62,13 +69,27 @@ vi.mock("@react-navigation/native", () => ({
   NavigationContext: createContext(undefined),
   NavigationRouteContext: createContext(undefined),
   StackRouter: () => null,
-  useNavigationBuilder: () => ({
-    state,
-    navigation,
-    descriptors,
-    describe: () => homeDescriptor,
-    NavigationContent: harness.passthrough,
-  }),
+  useNavigationBuilder: () => {
+    if (harness.detailRoutes.length === 0) {
+      return {
+        state,
+        navigation,
+        descriptors,
+        describe: () => homeDescriptor,
+        NavigationContent: harness.passthrough,
+      };
+    }
+    const routes = [home, ...harness.detailRoutes];
+    const liveState = { ...state, routes, index: routes.length - 1 };
+    const liveDescriptors = { ...descriptors, ...harness.extraDescriptors };
+    return {
+      state: liveState,
+      navigation: { ...navigation, getState: () => liveState },
+      descriptors: liveDescriptors,
+      describe: () => homeDescriptor,
+      NavigationContent: harness.passthrough,
+    };
+  },
 }));
 vi.mock("@react-navigation/native-stack", () => ({
   NativeStackView: ({ state, descriptors }: ViewProps) =>
@@ -99,6 +120,7 @@ vi.mock("react-native-gesture-handler", () => ({ GestureHandlerRootView: harness
 vi.mock("react-native-screens", () => ({
   Tabs: {
     Host: (props: TabsHostProps) => {
+      harness.tabsHostRenders += 1;
       harness.tabsHost = props;
       return props.children;
     },
@@ -161,8 +183,15 @@ vi.mock("../../native/NativeColumnContent.ios", () => ({
 }));
 vi.mock("../../native/V5StackHeader.ios", () => ({ V5StackHeader: () => null }));
 vi.mock("../../native/createV5StackNavigator.ios", () => ({
-  V5CardStackView: ({ state, descriptors }: ViewProps) =>
-    descriptors[state.routes[state.index]!.key]?.render(),
+  V5CardStackView: ({
+    state,
+    descriptors,
+    onRootVisibilityChange,
+  }: ViewProps & { readonly onRootVisibilityChange?: (visible: boolean) => void }) => {
+    harness.cardStackRenders += 1;
+    harness.onRootVisibilityChange = onRootVisibilityChange ?? null;
+    return descriptors[state.routes[state.index]!.key]?.render();
+  },
   V5StackView: () => null,
   modalEnvelopeOptions: () => ({}),
 }));
@@ -201,6 +230,12 @@ function setup() {
   harness.dismissInspector.mockClear();
   harness.selectTab.mockClear();
   harness.tabsHost = null;
+  harness.homeRenders = 0;
+  harness.tabsHostRenders = 0;
+  harness.cardStackRenders = 0;
+  harness.onRootVisibilityChange = null;
+  harness.detailRoutes = [];
+  harness.extraDescriptors = {};
   const frameJobs = new Map<number, FrameRequestCallback>();
   const idleJobs = new Map<number, IdleRequestCallback>();
   let nextJob = 0;
@@ -466,4 +501,46 @@ it("times the final tap even when a burst ends back at the same committed tab", 
   } finally {
     setPerfTracingEnabled(false);
   }
+});
+
+it("avoids re-rendering TabRenderSlot on unrelated WorkspaceStackView updates (primaryVisible flip)", () => {
+  using screen = setup();
+  harness.compactTabs = true;
+  screen.render();
+  // Select Inbox ("third"), which uses V5CardStackView and reports onRootVisibilityChange.
+  screen.tapUnreadyTab("third");
+  expect(harness.cardStackRenders).toBe(1);
+  const rendersBefore = harness.homeRenders;
+
+  // Flipping primaryVisible in WorkspaceStackView must not invalidate renderWorkspaceTab or re-render TabRenderSlot.
+  act(() => harness.onRootVisibilityChange?.(true));
+  expect(harness.cardStackRenders).toBe(1);
+  expect(harness.homeRenders).toBe(rendersBefore);
+});
+
+it("updates active tab on detail push and preserves inactive tab's retained detail stack across switches", () => {
+  using screen = setup();
+  harness.compactTabs = true;
+  const botDetail = { name: "GoatBot", key: "bot-1" };
+  const threadDetail = { name: "Thread", key: "thread-1" };
+  harness.extraDescriptors = {
+    "bot-1": { route: botDetail, navigation, options: {}, render: () => <span>Detail:bot-1</span> },
+    "thread-1": { route: threadDetail, navigation, options: {}, render: () => <span>Detail:thread-1</span> },
+  };
+  screen.render();
+  expect(screen.slot("first")?.textContent).toContain("Home:bots");
+
+  // Push detail on active Tab 1 ("first").
+  harness.detailRoutes = [botDetail];
+  screen.render();
+  expect(screen.slot("first")?.textContent).toContain("Detail:bot-1");
+
+  // Switch to Tab 2 ("second") and push a different detail route.
+  harness.detailRoutes = [];
+  screen.tapUnreadyTab("second");
+  harness.detailRoutes = [threadDetail];
+  screen.render();
+  expect(screen.slot("second")?.textContent).toContain("Detail:thread-1");
+  // Inactive Tab 1 must retain its own frozen detail tree (never mutated to Detail:thread-1).
+  expect(screen.slot("first")?.textContent).toContain("Detail:bot-1");
 });

@@ -342,21 +342,66 @@ const LAZY_NATIVE_FILES = [
   "apps/mobile/modules/goat-pen/index.ts",
   "apps/mobile/src/native/lazy/penNative.ts",
 ];
-// These still start through other modules: expo-audio through the audio session that video previews
-// in Markdown use (workspace Library -> artifacts -> goat-bot Markdown), composerImages through the
-// composer draft and upload state and the Android camera recovery App.tsx runs at launch. Voice input
-// and incoming share must not become importers again.
+// These still start through other modules: composerImages only through composerContextClipboard
+// (attachmentUpload, composer-attachment-uploads and composerCameraRecovery are now deferred);
+// expo-notifications only through CloudAuthProvider -> remoteRegistration (notificationNavigation
+// is now deferred past Frame-0).
 const SHARED_STARTUP_IMPORTERS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
-  ["expo-audio", ["apps/mobile/src/lib/audioSession.ts"]],
+  [
+    "expo-notifications",
+    ["apps/mobile/src/features/agent-awareness/remoteRegistration.ts"],
+  ],
+  [
+    "apps/mobile/src/features/fleet/FleetSwitcherSheet.tsx",
+    ["apps/mobile/src/features/home/ThreadListFilters.tsx"],
+  ],
   [
     "apps/mobile/src/lib/composerImages.ts",
-    [
-      "apps/mobile/src/lib/attachmentUpload.ts",
-      "apps/mobile/src/lib/composerContextClipboard.ts",
-      "apps/mobile/src/state/composer-attachment-uploads.ts",
-      "apps/mobile/src/state/composerCameraRecovery.ts",
-    ],
+    ["apps/mobile/src/lib/composerContextClipboard.ts"],
   ],
+];
+
+const DEFERRED_WORKSPACE_AND_NAV_FILES = [
+  // Non-initial workspace tabs, conditional chrome, and modals stay off synchronous app start.
+  "apps/mobile/src/features/workspace/InboxTabScreen.tsx",
+  "apps/mobile/src/features/workspace/LibraryTabScreen.tsx",
+  "apps/mobile/src/features/settings/SettingsRouteScreen.tsx",
+  "apps/mobile/src/features/workspace/ThreadsTabDemoView.tsx",
+  // Post-paint root coordinators and showcase/legal helpers stay off synchronous app start.
+  "apps/mobile/src/features/showcase/ShowcaseCaptureCoordinator.tsx",
+  "apps/mobile/src/features/settings/components/SettingsLegalDocumentHeaderButtons.tsx",
+  "apps/mobile/src/features/agent-awareness/notificationNavigation.ts",
+  "apps/mobile/src/features/shortcuts/useAppShortcuts.ts",
+  "apps/mobile/src/features/notes/notes-state.ts",
+  "apps/mobile/src/features/goat-bot/MobileGoatBotHomeWorker.tsx",
+  "apps/mobile/src/features/artifacts/ArtifactNotice.tsx",
+  "apps/mobile/src/state/threadOutboxDelivery.ts",
+  "apps/mobile/src/state/composer-attachment-uploads.ts",
+  "apps/mobile/src/state/composerCameraRecovery.ts",
+  "apps/mobile/src/features/threads/new-task-branch-checkout-store.ts",
+  "apps/mobile/src/features/settings/scheduled-task-editor-state.ts",
+  "apps/mobile/src/features/connection/permissionUpdateNotice.ts",
+  "apps/mobile/src/features/threads/ThreadArrangementHost.tsx",
+];
+const DEFERRED_IOS_ONLY_WORKSPACE_FILES = [
+  "apps/mobile/src/features/workspace/WorkspaceSidebarTabs.ios.tsx",
+  "apps/mobile/src/lib/highlights.ts",
+  "apps/mobile/src/features/settings/SettingsMemoryEntryPoints.tsx",
+];
+const DEFERRED_ANDROID_ONLY_WORKSPACE_FILES = [
+  "apps/mobile/src/features/workspace/BotsTabScreen.tsx",
+];
+const DEFERRED_STARTUP_PACKAGES = [
+  "expo-quick-actions",
+];
+const DEFERRED_IOS_STARTUP_PACKAGES = [
+  ...DEFERRED_STARTUP_PACKAGES,
+  "expo-audio",
+  "expo-video",
+  "react-native-enriched-markdown",
+  "@pierre/diffs",
+  "micromark-util-decode-string",
+  "remark-math",
 ];
 
 describe("mobile startup module graph", { timeout: 120_000 }, () => {
@@ -369,10 +414,11 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
     for (const reached of [
       "apps/mobile/src/Stack.tsx",
       "apps/mobile/src/deferred-route-screens.ts",
+      "apps/mobile/src/deferred-startup-coordinators.tsx",
       "apps/mobile/src/features/workspace/WorkspaceRootScreen.tsx",
+      "apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.tsx",
+      "apps/mobile/src/features/workspace/WorkspaceMuseDock.tsx",
       "apps/mobile/src/i18n/I18nProvider.tsx",
-      "apps/mobile/src/lib/highlights.ts",
-      "apps/mobile/src/features/settings/SettingsMemoryEntryPoints.tsx",
       "packages/shared/src/composerInlineTokens.ts",
       "apps/mobile/src/lib/markdownMathDeferred.ts",
     ]) {
@@ -413,6 +459,20 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
     },
   );
 
+  it.each([...DEFERRED_WORKSPACE_AND_NAV_FILES, ...DEFERRED_IOS_ONLY_WORKSPACE_FILES])(
+    "keeps deferred workspace/nav module %s out of iOS app start",
+    (file) => {
+      expect(files.has(file), chain(file)).toBe(false);
+    },
+  );
+
+  it.each(DEFERRED_IOS_STARTUP_PACKAGES)(
+    "keeps heavy package %s out of iOS app start",
+    (name) => {
+      expect(packages.has(name), chain(name)).toBe(false);
+    },
+  );
+
   it("keeps react-native-webview out of app start", () => {
     // Sees workspace files that import the package directly (iOS resolution); node_modules is not
     // walked. scripts/measure-startup-modules.mts on a real export covers third-party paths too.
@@ -447,4 +507,18 @@ describe("Android startup module graph", { timeout: 120_000 }, () => {
   it.each(LAZY_NATIVE_FILES)("loads %s on first use, not at app start", (file) => {
     expect(graph.files.has(file), graph.chain(file)).toBe(false);
   });
+
+  it.each([...DEFERRED_WORKSPACE_AND_NAV_FILES, ...DEFERRED_ANDROID_ONLY_WORKSPACE_FILES])(
+    "keeps deferred workspace/nav module %s out of Android app start",
+    (file) => {
+      expect(graph.files.has(file), graph.chain(file)).toBe(false);
+    },
+  );
+
+  it.each(DEFERRED_STARTUP_PACKAGES)(
+    "keeps heavy package %s out of Android app start",
+    (name) => {
+      expect(graph.packages.has(name), graph.chain(name)).toBe(false);
+    },
+  );
 });

@@ -3,18 +3,26 @@ import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { useSafeGT } from "../../i18n/safeGT";
-import { SettingsRouteScreen } from "../settings/SettingsRouteScreen";
-import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
 import { requireOptionalNativeModule } from "expo";
 import * as Linking from "expo-linking";
 import { useNavigation } from "@react-navigation/native";
-import { use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import {
+  createElement,
+  use,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { CompactBrandTitle } from "../../components/CompactBrandTitle";
-import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { isDuoDevice } from "../../lib/device-type";
@@ -39,11 +47,10 @@ import {
 } from "../showcase/mobilePreviewDemo";
 import { AccountAvatarButton, AccountMenuPopover } from "./AccountMenuPopover";
 import { BotsTabScreen } from "./BotsTabScreen";
-import { InboxTabScreen } from "./InboxTabScreen";
-import { LibraryTabScreen } from "./LibraryTabScreen";
-import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
 import { NewTerminalSheet } from "../terminal/NewTerminalSheet";
+import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
+import { WorkspaceToolbar } from "./WorkspaceToolbar";
 import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
@@ -52,7 +59,6 @@ import {
   WorkspaceTabsProvider,
   useWorkspaceTabs,
 } from "./WorkspaceTabsContext";
-import { WorkspaceToolbar } from "./WorkspaceToolbar";
 import {
   WORKSPACE_DOCK,
   workspaceSearchBottomClearance,
@@ -62,7 +68,6 @@ import {
 } from "./workspace-tabs-state";
 import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
 import { useAppActive } from "../../lib/appState";
-import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import {
   useCompactWorkspaceTabs,
   useSidebarWorkspaceTabs,
@@ -71,6 +76,71 @@ import {
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useConnectionSurfaceTab } from "./connection-surface";
+
+type TabWithAccountMenuProps = { readonly onOpenAccountMenu: () => void };
+type DemoViewProps = {
+  readonly onOpenAccountMenu: () => void;
+  readonly onNewTask: () => void;
+};
+type AndroidHeaderProps = {
+  readonly title: string;
+  readonly titleContent?: ReactNode;
+  readonly actions?: ReadonlyArray<{
+    readonly accessibilityLabel: string;
+    readonly icon: string;
+    readonly onPress: () => void;
+  }>;
+};
+
+let settingsRouteScreenComponent: ComponentType | undefined;
+function DeferredSettingsRouteScreen() {
+  settingsRouteScreenComponent ??= (
+    require("../settings/SettingsRouteScreen") as { readonly SettingsRouteScreen: ComponentType }
+  ).SettingsRouteScreen;
+  return createElement(settingsRouteScreenComponent);
+}
+
+let inboxTabScreenComponent: ComponentType<TabWithAccountMenuProps> | undefined;
+function DeferredInboxTabScreen(props: TabWithAccountMenuProps) {
+  inboxTabScreenComponent ??= (
+    require("./InboxTabScreen") as { readonly InboxTabScreen: ComponentType<TabWithAccountMenuProps> }
+  ).InboxTabScreen;
+  return createElement(inboxTabScreenComponent, props);
+}
+
+let libraryTabScreenComponent: ComponentType<TabWithAccountMenuProps> | undefined;
+function DeferredLibraryTabScreen(props: TabWithAccountMenuProps) {
+  libraryTabScreenComponent ??= (
+    require("./LibraryTabScreen") as { readonly LibraryTabScreen: ComponentType<TabWithAccountMenuProps> }
+  ).LibraryTabScreen;
+  return createElement(libraryTabScreenComponent, props);
+}
+
+let threadsTabDemoViewComponent: ComponentType<DemoViewProps> | undefined;
+function DeferredThreadsTabDemoView(props: DemoViewProps) {
+  threadsTabDemoViewComponent ??= (
+    require("./ThreadsTabDemoView") as { readonly ThreadsTabDemoView: ComponentType<DemoViewProps> }
+  ).ThreadsTabDemoView;
+  return createElement(threadsTabDemoViewComponent, props);
+}
+
+let workspaceSidebarTabsComponent: ComponentType | undefined;
+function DeferredWorkspaceSidebarTabs() {
+  workspaceSidebarTabsComponent ??= (
+    require("./WorkspaceSidebarTabs") as { readonly WorkspaceSidebarTabs: ComponentType }
+  ).WorkspaceSidebarTabs;
+  return createElement(workspaceSidebarTabsComponent);
+}
+
+let androidScreenHeaderComponent: ComponentType<AndroidHeaderProps> | undefined;
+function DeferredAndroidScreenHeader(props: AndroidHeaderProps) {
+  androidScreenHeaderComponent ??= (
+    require("../../components/ui/AndroidScreenHeader") as {
+      readonly AndroidScreenHeader: ComponentType<AndroidHeaderProps>;
+    }
+  ).AndroidScreenHeader;
+  return createElement(androidScreenHeaderComponent, props);
+}
 
 function WorkspaceRootTitle(props: {
   readonly maxWidth: number;
@@ -349,7 +419,7 @@ function WorkspaceRootBody(props: {
             }}
           />
         ) : (
-          <AndroidScreenHeader
+          <DeferredAndroidScreenHeader
             title="GOAT"
             titleContent={renderHeaderTitle()}
             actions={[
@@ -357,7 +427,7 @@ function WorkspaceRootBody(props: {
                 ? [
                     {
                       accessibilityLabel: gt("Search threads"),
-                      icon: "magnifyingglass" as const,
+                      icon: "magnifyingglass",
                       onPress: () => {
                         dispatchHardwareKeyboardCommand("focusSearch");
                       },
@@ -383,7 +453,7 @@ function WorkspaceRootBody(props: {
         >
           {settingsOpen ? (
             <WorkspaceTabBody tab="settings" onOpenAccountMenu={openAccountMenu}>
-              <SettingsRouteScreen />
+              <DeferredSettingsRouteScreen />
             </WorkspaceTabBody>
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
@@ -393,7 +463,7 @@ function WorkspaceRootBody(props: {
             </WorkspaceTabBody>
           ) : state.selectedTab === "threads" ? (
             demoEnabled ? (
-              <ThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
+              <DeferredThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
             ) : usesCustomHeader ? (
               <View className="flex-1">
                 <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
@@ -411,16 +481,16 @@ function WorkspaceRootBody(props: {
             )
           ) : state.selectedTab === "inbox" ? (
             <WorkspaceTabBody tab="inbox" onOpenAccountMenu={openAccountMenu}>
-              <InboxTabScreen onOpenAccountMenu={openAccountMenu} />
+              <DeferredInboxTabScreen onOpenAccountMenu={openAccountMenu} />
             </WorkspaceTabBody>
           ) : (
             <WorkspaceTabBody tab="library" onOpenAccountMenu={openAccountMenu}>
-              <LibraryTabScreen onOpenAccountMenu={openAccountMenu} />
+              <DeferredLibraryTabScreen onOpenAccountMenu={openAccountMenu} />
             </WorkspaceTabBody>
           )}
         </SafeAreaInsetsContext>
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
-          <WorkspaceSidebarTabs />
+          <DeferredWorkspaceSidebarTabs />
         ) : null}
         {usesMuseDock ? (
           <WorkspaceMuseDock

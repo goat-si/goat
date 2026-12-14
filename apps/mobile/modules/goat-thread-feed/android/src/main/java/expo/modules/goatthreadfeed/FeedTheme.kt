@@ -2,6 +2,24 @@ package expo.modules.goatthreadfeed
 
 import android.graphics.Color
 
+/** Colors one markdown surface draws with (assistant prose, user bubble, reasoning). */
+data class MarkdownPalette(
+  val body: Int,
+  val strong: Int,
+  val link: Int,
+  val codeText: Int,
+  val codeBackground: Int,
+  val quoteBackground: Int,
+  val quoteBorder: Int,
+  val rule: Int,
+) {
+  companion object {
+    fun assistant(t: FeedTheme): MarkdownPalette = t.assistantPalette
+    fun user(t: FeedTheme): MarkdownPalette = t.userPalette
+    fun muted(t: FeedTheme): MarkdownPalette = t.mutedPalette
+  }
+}
+
 /** Colors and type sizes from the React Native theme payload (`src/theme.ts`). */
 class FeedTheme(
   val dark: Boolean,
@@ -11,13 +29,94 @@ class FeedTheme(
   val headings: List<Float>,
   val code: Pair<Float, Float>,
 ) {
-  fun color(role: String): Int = colors[role] ?: if (dark) Color.WHITE else Color.BLACK
+  private val fallbackColor: Int = if (dark) Color.WHITE else Color.BLACK
+
+  private fun resolve(role: String): Int = colors[role] ?: fallbackColor
+
+  val canvasColor: Int = resolve("canvas")
+  val foregroundColor: Int = resolve("foreground")
+  val foregroundSecondaryColor: Int = resolve("foregroundSecondary")
+  val foregroundMutedColor: Int = resolve("foregroundMuted")
+  val iconSubtleColor: Int = resolve("iconSubtle")
+  val borderColor: Int = resolve("border")
+  val borderSubtleColor: Int = resolve("borderSubtle")
+  val separatorColor: Int = resolve("separator")
+  val cardColor: Int = resolve("card")
+  val userBubbleColor: Int = resolve("userBubble")
+  val userBubbleForegroundColor: Int = resolve("userBubbleForeground")
+  val userBubbleForegroundMutedColor: Int = resolve("userBubbleForegroundMuted")
+  val mdBodyColor: Int = resolve("mdBody")
+  val mdStrongColor: Int = resolve("mdStrong")
+  val mdLinkColor: Int = resolve("mdLink")
+  val mdBlockquoteBorderColor: Int = resolve("mdBlockquoteBorder")
+  val mdBlockquoteBgColor: Int = resolve("mdBlockquoteBg")
+  val mdCodeBgColor: Int = resolve("mdCodeBg")
+  val mdCodeTextColor: Int = resolve("mdCodeText")
+  val mdHrColor: Int = resolve("mdHr")
+  val dangerColor: Int = resolve("danger")
+  val warningColor: Int = resolve("warning")
+  val attentionSurfaceColor: Int = resolve("attentionSurface")
+  val statusRunningColor: Int = resolve("statusRunning")
+  val statusDoneColor: Int = resolve("statusDone")
+  val statusFailedColor: Int = resolve("statusFailed")
+
+  val assistantPalette: MarkdownPalette = MarkdownPalette(
+    body = mdBodyColor,
+    strong = mdStrongColor,
+    link = mdLinkColor,
+    codeText = mdCodeTextColor,
+    codeBackground = mdCodeBgColor,
+    quoteBackground = mdBlockquoteBgColor,
+    quoteBorder = mdBlockquoteBorderColor,
+    rule = mdHrColor,
+  )
+
+  val userPalette: MarkdownPalette = assistantPalette.copy(
+    body = userBubbleForegroundColor,
+    strong = userBubbleForegroundColor,
+    codeText = userBubbleForegroundMutedColor,
+  )
+
+  val mutedPalette: MarkdownPalette = assistantPalette.copy(
+    body = foregroundMutedColor,
+    strong = foregroundSecondaryColor,
+  )
+
+  fun color(role: String): Int = when (role) {
+    "canvas" -> canvasColor
+    "foreground" -> foregroundColor
+    "foregroundSecondary" -> foregroundSecondaryColor
+    "foregroundMuted" -> foregroundMutedColor
+    "iconSubtle" -> iconSubtleColor
+    "border" -> borderColor
+    "borderSubtle" -> borderSubtleColor
+    "separator" -> separatorColor
+    "card" -> cardColor
+    "userBubble" -> userBubbleColor
+    "userBubbleForeground" -> userBubbleForegroundColor
+    "userBubbleForegroundMuted" -> userBubbleForegroundMutedColor
+    "mdBody" -> mdBodyColor
+    "mdStrong" -> mdStrongColor
+    "mdLink" -> mdLinkColor
+    "mdBlockquoteBorder" -> mdBlockquoteBorderColor
+    "mdBlockquoteBg" -> mdBlockquoteBgColor
+    "mdCodeBg" -> mdCodeBgColor
+    "mdCodeText" -> mdCodeTextColor
+    "mdHr" -> mdHrColor
+    "danger" -> dangerColor
+    "warning" -> warningColor
+    "attentionSurface" -> attentionSurfaceColor
+    "statusRunning" -> statusRunningColor
+    "statusDone" -> statusDoneColor
+    "statusFailed" -> statusFailedColor
+    else -> colors[role] ?: fallbackColor
+  }
 
   fun statusColor(status: String?): Int = when (status) {
-    "running" -> color("statusRunning")
-    "done" -> color("statusDone")
-    "failed" -> color("statusFailed")
-    else -> color("warning")
+    "running" -> statusRunningColor
+    "done" -> statusDoneColor
+    "failed" -> statusFailedColor
+    else -> warningColor
   }
 
   companion object {
@@ -58,7 +157,7 @@ class FeedTheme(
       val root = JsonValue.parse(json) ?: return null
       val rawColors = root["colors"]?.obj ?: return null
       val typography = root["typography"] ?: return null
-      val colors = HashMap<String, Int>()
+      val colors = HashMap<String, Int>(maxOf(4, (rawColors.size * 4) / 3 + 1))
       for ((role, value) in rawColors) colors[role] = parseColor(value.string ?: return null) ?: return null
       if (REQUIRED_ROLES.any { it !in colors }) return null
       fun style(key: String): Pair<Float, Float>? {

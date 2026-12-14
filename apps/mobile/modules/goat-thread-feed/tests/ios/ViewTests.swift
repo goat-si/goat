@@ -217,13 +217,34 @@ func runViewTests() {
     check(cell?.output.text == "running 34 tests", "streamed output on a colon id: \(String(describing: cell?.output.text))")
   }
 
+  // UTF-16 code units vs UTF-8 byte lengths, and ExactRowID byte-exact NFC vs NFD identity in UICollectionView.
+  do {
+    let feed = makeFeed()
+    let nfc = "caf\u{00E9}"
+    let nfd = "cafe\u{0301}"
+    let initial = "한글 🚀"
+    check(initial.utf16.count == 5 && initial.utf8.count == 11, "UTF-16 units (5) differ from UTF-8 bytes (11)")
+    let ins = feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"\#(nfc)","kind":"assistant","text":{"base":0,"value":"\#(initial)"}},{"id":"\#(nfd)","kind":"assistant","text":{"base":0,"value":"NFD"}}]}"#))
+    check(ins["accepted"] as? Bool == true, "NFC and NFD rows insert distinctly: \(ins)")
+    let rawIds = listedIds(feed)
+    check(rawIds.count == 2 && ExactRowID(rawIds[0]) == ExactRowID(nfc) && ExactRowID(rawIds[1]) == ExactRowID(nfd),
+          "diffable data source preserves exact UTF-8 NFC/NFD row IDs: \(rawIds)")
+    let badOffset = feed.apply(batch(1, 2, #"{"op":"appendText","id":"\#(nfc)","lane":"text","offset":\#(initial.utf8.count),"text":"!","base":0}"#))
+    check(badOffset["accepted"] as? Bool == false && badOffset["reason"] as? String == "offset_mismatch",
+          "UTF-8 byte offset rejected when UTF-16 unit offset expected: \(badOffset)")
+    let goodOffset = feed.apply(batch(1, 2, #"{"op":"appendText","id":"\#(nfc)","lane":"text","offset":\#(initial.utf16.count),"text":" 끝","base":0}"#))
+    check(goodOffset["accepted"] as? Bool == true, "UTF-16 unit offset accepted: \(goodOffset)")
+    check(feed.model.row(exactId: ExactRowID(nfc))?.text?.value == "한글 🚀 끝", "NFC row received streamed suffix")
+    check(feed.model.row(exactId: ExactRowID(nfd))?.text?.value == "NFD", "NFD row untouched by NFC append")
+  }
+
   do {
     let feed = makeFeed()
     feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"}]}"#))
     let result = feed.apply(batch(1, 2, #"{"op":"remove","ids":["A","B"]},{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"},{"id":"I","kind":"separator","label":"New"}]}"#))
     check(result["accepted"] as? Bool == true, "reload batch accepted: \(result)")
     let shown = (0..<feed.collectionView.numberOfItems(inSection: 0)).compactMap {
-      (feed.collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>)?.itemIdentifier(for: IndexPath(item: $0, section: 0))
+      (feed.collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, ExactRowID>)?.itemIdentifier(for: IndexPath(item: $0, section: 0))?.raw
     }
     check(shown == feed.model.rows.map(\.id), "list order after reload batch: \(shown) vs \(feed.model.rows.map(\.id))")
   }
@@ -262,7 +283,8 @@ func runViewTests() {
     for index in 0..<40 { rows.append(#"{"id":"m\#(index)","kind":"assistant","text":{"base":0,"value":"Message \#(index) with enough text to wrap onto a second line in the feed."}}"#) }
     feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
     check(atBottom(feed), "pinned after the first window")
-    var offset = feed.model.row(id: "m39")!.text!.units
+    let tailLane = feed.model.row(id: "m39")!.text!
+    var offset = tailLane.base + tailLane.value.utf16.count
     var revision = 1
     for _ in 0..<20 {
       let chunk = " more streamed words"
@@ -301,7 +323,8 @@ func runViewTests() {
     check(visibleCell(feed, "m5") != nil && !feed.anchor.pinned, "jumped row visible and the tail unpinned")
     let range = feed.onVisibleRangeChange.sent.last
     check(range?["firstRowId"] as? String == "m5", "visible range starts at the jumped row: \(String(describing: range))")
-    let offset = feed.model.row(id: "m39")!.text!.units
+    let jumpTailLane = feed.model.row(id: "m39")!.text!
+    let offset = jumpTailLane.base + jumpTailLane.value.utf16.count
     feed.apply(batch(1, 2, #"{"op":"appendText","id":"m39","lane":"text","offset":\#(offset),"text":" more","base":0}"#))
     check(!atBottom(feed) && visibleCell(feed, "m5") != nil, "streaming after a jump leaves the reader in place")
   }
@@ -399,8 +422,8 @@ func checkCatchUpBatch() {
 /// The data source's identifiers, in list order.
 func listedIds(_ feed: GoatThreadFeedView) -> [String] {
   (0..<feed.collectionView.numberOfItems(inSection: 0)).compactMap { item -> String? in
-    (feed.collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>)?
-      .itemIdentifier(for: IndexPath(item: item, section: 0))
+    (feed.collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, ExactRowID>)?
+      .itemIdentifier(for: IndexPath(item: item, section: 0))?.raw
   }
 }
 
@@ -423,7 +446,8 @@ func measureStreaming() {
   let feed = makeFeed()
   let long = String(repeating: "A paragraph of earlier assistant output that already settled.\\n\\n", count: 300)
   feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"a","kind":"assistant","text":{"base":0,"value":"\#(long)"}}]}"#))
-  var offset = feed.model.row(id: "a")!.text!.units
+  let initialLane = feed.model.row(id: "a")!.text!
+  var offset = initialLane.base + initialLane.value.utf16.count
   var revision = 1
   var samples: [Double] = []
   for _ in 0..<200 {

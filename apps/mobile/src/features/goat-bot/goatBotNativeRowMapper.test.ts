@@ -11,6 +11,7 @@ import {
   dispatchGoatBotNativeEvent,
   goatBotFeedOps,
   GoatBotFeedBatcher,
+  createNativeChatMapper,
   goatBotNativeAnswerId,
   goatBotNativeFeedFallback,
   goatBotNativeFeedTheme,
@@ -82,6 +83,62 @@ afterEach(() => {
 });
 
 describe("mapGoatBotNativeRows", () => {
+  it.each([
+    ["| a | b |\n| - | - |\n| 1 | 2 |", "table"],
+    ["```live-html\n<p>hi</p>\n```", "live-visual"],
+    ["![example](https://example.com/a.png)", "markdown-media"],
+  ])("rechecks a live reply that grows into %s", (rich, reason) => {
+    const project = createNativeChatMapper();
+    const stable = input([user("u", "Hello"), bot("b", "")], { streaming: new Set(["b"]) });
+    const frame = (text: string) => project({ ...stable, liveText: new Map([["b", text]]) });
+    const first = frame("Hi");
+    const next = frame("Hi there");
+    expect(next.rows[0]).toBe(first.rows[0]);
+    expect(next.rows.at(-1)?.text?.value).toBe("Hi there");
+    expect(first.rows.at(-1)?.text?.value).toBe("Hi");
+    expect(frame("Hi there\n\n" + rich).fallback).toBe(reason);
+  });
+
+  it("keeps attachments, docked rows and event actions current during streaming", () => {
+    for (const earlier of [
+      user("doc", "read", { attachments: [{ id: "f", type: "file", name: "notes.pdf" }] }),
+      user("failed", "retry", { delivery: { state: "failed" } }),
+      event("e", "Paused Daily brief", { subject: routine }),
+    ]) {
+      const project = createNativeChatMapper();
+      const stable = input([earlier, bot("b", "")], { streaming: new Set(["b"]) });
+      project({ ...stable, liveText: new Map([["b", "draft"]]) });
+      const frame = { ...stable, liveText: new Map([["b", "updated"]]), opensEvent: () => false };
+      expect(project(frame)).toEqual({ ...mapGoatBotNativeRows(frame), fallback: null });
+    }
+  });
+
+  it("rechecks every affected row when a source changes or live text stops", () => {
+    const project = createNativeChatMapper();
+    const items = [bot("a", "first"), bot("b", "second")];
+    const stable = input(items, { streaming: new Set(["b"]) });
+    for (const liveText of [
+      new Map([["b", "draft"]]),
+      new Map([["b", "draft 2"]]),
+      new Map([["a", "first edit"], ["b", "draft 3"]]),
+      new Map([["b", "draft 4"]]),
+      new Map<string, string>(),
+    ]) {
+      const frame = { ...stable, liveText };
+      expect(project(frame)).toEqual({ ...mapGoatBotNativeRows(frame), fallback: null });
+    }
+  });
+
+  it("uses source ids for live overrides even when two different render keys share an id", () => {
+    const project = createNativeChatMapper();
+    const items = [bot("shared", "", { renderKey: "r:0" }), bot("shared", "", { renderKey: "r:1" })];
+    const stable = input(items, { streaming: new Set(["shared"]) });
+    for (const text of ["start", "updated"]) {
+      const mapped = project({ ...stable, liveText: new Map([["shared", text]]) });
+      expect(mapped.rows.map((row) => row.text?.value)).toEqual([text, text]);
+    }
+  });
+
   it("maps every GOAT Bot row kind to its native row", () => {
     const items: GoatBotChatItem[] = [
       { kind: "day", id: "day-1", at },
@@ -264,6 +321,57 @@ describe("goatBotNativeFeedViewAvailable", () => {
 describe("GoatBotFeedBatcher", () => {
   const rowsOf = (items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNativeMapInput> = {}) =>
     mapGoatBotNativeRows(input(items, extra)).rows;
+
+  it("does not reindex unchanged history on a token or revisit an acknowledged window", () => {
+    let idReads = 0;
+    let rowReads = 0;
+    const history = rowsOf([user("u", "question")])[0]!;
+    const held = { ...history, get id() { idReads += 1; return history.id; } };
+    const batcher = new GoatBotFeedBatcher();
+    batcher.next([held, ...rowsOf([bot("b", "🐐")])]);
+    batcher.accepted();
+    const rows = new Proxy([held, ...rowsOf([bot("b", "🐐한")])], {
+      get(target, key, receiver) {
+        rowReads += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    idReads = 0;
+    expect(batcher.next(rows)?.ops).toEqual([
+      { op: "appendText", id: "b", lane: "text", offset: 2, base: 0, text: "한" },
+    ]);
+    expect(idReads).toBe(0);
+    batcher.accepted();
+    rowReads = 0;
+    expect(batcher.next(rows)).toBeNull();
+    expect(rowReads).toBe(0);
+    expect(batcher.revision).toBe(2);
+  });
+
+  it("keeps field and text operations together and discards tentative edits on a late mismatch", () => {
+    const before = rowsOf([bot("a", "🐐"), bot("b", "old"), user("u", "question")]);
+    const after = rowsOf([bot("a", "🐐한"), bot("b", "new"), user("u", "question")], {
+      streaming: new Set(["a", "b"]),
+    });
+    const edits = [
+      { op: "updateItem", row: { id: "a", kind: "assistant", streaming: true } },
+      { op: "appendText", id: "a", lane: "text", offset: 2, base: 0, text: "한" },
+      { op: "updateItem", row: { id: "b", kind: "assistant", streaming: true } },
+      { op: "replaceText", id: "b", lane: "text", base: 0, text: "new" },
+    ];
+    expect(goatBotFeedOps(before, after)).toEqual(edits);
+    for (const replacement of [bot("u", "changed kind"), user("v", "new id")]) {
+      const inserted = rowsOf([replacement]);
+      const next = [...after.slice(0, 2), ...inserted];
+      const batcher = new GoatBotFeedBatcher();
+      const state = replay(emptyFeedState(), batcher.next(before));
+      const batch = batcher.next(next);
+      expect(batch?.ops).toEqual([
+        { op: "remove", ids: ["u"] }, ...edits, { op: "insert", afterId: "b", rows: inserted },
+      ]);
+      expect(replay(state, batch).rows).toEqual(next);
+    }
+  });
 
   it("streams a reply as text appends only: no window, insert or row update per token", () => {
     const batcher = new GoatBotFeedBatcher();

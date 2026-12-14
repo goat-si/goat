@@ -7,7 +7,16 @@ import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
 import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
-import { use, useDeferredValue, useContext, useLayoutEffect, useRef, useState } from "react";
+import {
+  createElement,
+  use,
+  useDeferredValue,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentType,
+} from "react";
 import { Alert, AppState, Platform, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -25,7 +34,6 @@ import { decisionInbox } from "../../state/threads";
 import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 import { useWorkspaceState } from "../../state/workspace";
 import { selectFleetMachine, togglePinFleetMachine, useFleetUiState } from "../fleet/fleetModel";
-import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { GoatBotFace } from "../goat-bot/GoatBotFace";
@@ -55,6 +63,30 @@ import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
+
+type FleetSwitcherSheetProps = {
+  readonly open: boolean;
+  readonly machines: ReadonlyArray<unknown>;
+  readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly pinnedIds: ReadonlyArray<EnvironmentId>;
+  readonly recentIds: ReadonlyArray<EnvironmentId>;
+  readonly allowAllOption?: boolean;
+  readonly onClose: () => void;
+  readonly onSelectMachine: (id: EnvironmentId | null) => void;
+  readonly onTogglePin: (id: EnvironmentId) => void;
+  readonly onPairMachine: () => void;
+};
+
+// FleetSwitcherSheet pulls @legendapp/list; load it on first open rather than at cold start.
+let fleetSwitcherSheetComponent: ComponentType<FleetSwitcherSheetProps> | undefined;
+function loadFleetSwitcherSheet(): ComponentType<FleetSwitcherSheetProps> {
+  fleetSwitcherSheetComponent ??= (
+    require("../fleet/FleetSwitcherSheet") as {
+      readonly FleetSwitcherSheet: ComponentType<FleetSwitcherSheetProps>;
+    }
+  ).FleetSwitcherSheet;
+  return fleetSwitcherSheetComponent;
+}
 
 type BotRosterEntry = ReturnType<typeof useMobileBotRoster>["bots"][number];
 
@@ -804,18 +836,20 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
       </ScrollView>
       )}
 
-      <FleetSwitcherSheet
-        open={fleetSheetOpen}
-        machines={fleetMachines}
-        selectedEnvironmentId={selectedEnvId}
-        pinnedIds={fleetUi.pinnedIds}
-        recentIds={fleetUi.recentIds}
-        allowAllOption
-        onClose={() => setFleetSheetOpen(false)}
-        onSelectMachine={selectFleetMachine}
-        onTogglePin={togglePinFleetMachine}
-        onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
-      />
+      {fleetSheetOpen
+        ? createElement(loadFleetSwitcherSheet(), {
+            open: fleetSheetOpen,
+            machines: fleetMachines,
+            selectedEnvironmentId: selectedEnvId,
+            pinnedIds: fleetUi.pinnedIds,
+            recentIds: fleetUi.recentIds,
+            allowAllOption: true,
+            onClose: () => setFleetSheetOpen(false),
+            onSelectMachine: selectFleetMachine,
+            onTogglePin: togglePinFleetMachine,
+            onPairMachine: () => openSettings(navigation, "SettingsEnvironmentNew"),
+          })
+        : null}
 
       {newBotOn !== null ? (
         <BotsTabNewBotSheet

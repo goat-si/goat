@@ -105,7 +105,7 @@ export function goatBotNativeFeedFallback(
 
 // Timeline projection can replace even unchanged row objects. Retain only
 // the current window of exact reply strings, including the live override.
-export function createBotEligibilityCheck() {
+function createBotEligibilityCheck() {
   let previous = new Map<string, GoatBotNativeFallback | null>();
   return (items: ReadonlyArray<GoatBotChatItem>, liveText: ReadonlyMap<string, string>) => {
     const next = new Map<string, GoatBotNativeFallback | null>();
@@ -400,6 +400,45 @@ export function mapGoatBotNativeRows(input: GoatBotNativeMapInput, cache?: GoatB
 
 const checked = (mapped: MappedItem): CheckedItem => ({ ...mapped, valid: goatBotNativeRowsValid(mapped.rows) });
 
+/** Keep one verified, immutable chat window while its last reply streams.
+ * Event actions, multiple sources and structural changes use the full mapper. */
+export function createNativeChatMapper() {
+  const cache: GoatBotNativeRowCache = new WeakMap();
+  const check = createBotEligibilityCheck();
+  let held: (Pick<GoatBotNativeMapInput, "items" | "streaming" | "captions"> & {
+    readonly mapped: GoatBotNativeMapped;
+  }) | undefined;
+
+  return (input: GoatBotNativeMapInput) => {
+    const { items, streaming, captions, liveText } = input;
+    const last = items.at(-1);
+    const single = last?.kind === "bot" && last.answer === undefined && last.options.length === 0 &&
+      streaming.size === 1 && streaming.has(last.id) && liveText.size === 1 && liveText.has(last.id);
+    if (single && held && held.items === items && held.streaming === streaming && held.captions === captions) {
+      const mapped = held.mapped;
+      const tail = mapItem(last, itemInputs(last, input), input).rows[0];
+      if (tail && tail.id === mapped.rows.at(-1)?.id && validateRow(tail) !== null) {
+        const rows = mapped.rows.slice();
+        rows[rows.length - 1] = tail;
+        return { ...mapped, rows, fallback: replyFallback(liveText.get(last.id)!) };
+      }
+    }
+
+    const mapped = mapGoatBotNativeRows(input, cache);
+    const fallback = check(items, liveText);
+    // The live map uses source ids. Distinct native keys can share a source,
+    // in which case the same token must update more than one row.
+    const reusable = single && mapped.valid && fallback === null && items.every((item, i) => {
+      if (i !== items.length - 1 && item.id === last.id) return false;
+      if (item.kind === "day") return true;
+      if (item.kind === "user") return !item.attachments?.length && !goatBotNativeDocked(item);
+      return item.kind === "bot" && !goatBotNativeDocked(item);
+    });
+    held = reusable ? { items, streaming, captions, mapped } : undefined;
+    return { ...mapped, fallback };
+  };
+}
+
 /** True when every row passes the native schema (the reference reducer's validateRow, which Swift and Kotlin share). */
 export function goatBotNativeRowsValid(rows: ReadonlyArray<FeedRow>): boolean {
   return rows.every((row) => validateRow(row) !== null);
@@ -455,8 +494,8 @@ function withoutLanes(row: FeedRow): FeedRow {
 
 const fieldsKey = (row: FeedRow) => JSON.stringify(withoutLanes(row));
 
-function laneOps(previous: FeedRow, next: FeedRow): RowOp[] {
-  const ops: RowOp[] = [];
+function pushRowChanges(ops: RowOp[], previous: FeedRow, next: FeedRow): void {
+  if (fieldsKey(previous) !== fieldsKey(next)) ops.push({ op: "updateItem", row: withoutLanes(next) });
   for (const name of lanesOf(next)) {
     const held = previous[name]?.value ?? "";
     const value = next[name]?.value ?? "";
@@ -468,7 +507,6 @@ function laneOps(previous: FeedRow, next: FeedRow): RowOp[] {
       ops.push({ op: "replaceText", id: next.id, lane: name, base: 0, text: value });
     }
   }
-  return ops;
 }
 
 /**
@@ -477,6 +515,25 @@ function laneOps(previous: FeedRow, next: FeedRow): RowOp[] {
  * them in `next` (kept, or inserted earlier in the same batch). Rows that are the same object are skipped unread.
  */
 export function goatBotFeedOps(previous: ReadonlyArray<FeedRow>, next: ReadonlyArray<FeedRow>): RowOp[] | null {
+  // The sender checks again after each acknowledgement, even if no new window arrived.
+  if (previous === next) return [];
+  // The mapper supplies immutable rows with unique ids. A streaming reply usually
+  // changes just one row, so avoid rebuilding indexes for the entire chat.
+  if (previous.length === next.length) {
+    const changes: RowOp[] = [];
+    for (let i = 0; i < next.length; i += 1) {
+      const old = previous[i]!;
+      const row = next[i]!;
+      if (old === row) continue;
+      if (old.id !== row.id || old.kind !== row.kind) return structuralFeedOps(previous, next);
+      pushRowChanges(changes, old, row);
+    }
+    return changes;
+  }
+  return structuralFeedOps(previous, next);
+}
+
+function structuralFeedOps(previous: ReadonlyArray<FeedRow>, next: ReadonlyArray<FeedRow>): RowOp[] | null {
   const before = new Map(previous.map((row) => [row.id, row]));
   const kept = new Set<string>();
   for (const row of next) {
@@ -492,8 +549,7 @@ export function goatBotFeedOps(previous: ReadonlyArray<FeedRow>, next: ReadonlyA
   for (const row of next) {
     const old = before.get(row.id);
     if (!kept.has(row.id) || old === row || old === undefined) continue;
-    if (fieldsKey(old) !== fieldsKey(row)) ops.push({ op: "updateItem", row: withoutLanes(row) });
-    ops.push(...laneOps(old, row));
+    pushRowChanges(ops, old, row);
   }
   let run: FeedRow[] = [];
   let anchor: string | null = null;
