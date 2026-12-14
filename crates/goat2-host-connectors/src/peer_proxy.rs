@@ -11,7 +11,8 @@
 //!   another machine or public fallback).
 //! - Zero raw tokens, client secrets, or host internal env cross Pen 2.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Maximum concurrent remote MCP proxy slots on one executing host.
@@ -122,10 +123,109 @@ struct PoolSlot {
     tool_count: usize,
 }
 
-/// Bounded 16-slot LRU pool isolating remote MCP sessions by `(connector_id, account_id, scope_fingerprint)`.
+/// Bounded 16-slot LRU pool isolating remote MCP sessions by `(connector_id, account_id, scope_fingerprint)`
+/// plus a host-authoritative, disk-persisted peer-to-bot authorization table (`bot_id -> allowed peer node IDs`).
 #[derive(Default)]
 pub struct PeerMcpProxyPool {
     slots: Mutex<VecDeque<PoolSlot>>,
+    bindings_path: Option<PathBuf>,
+    peer_bot_bindings: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    corrupt_bindings: Mutex<bool>,
+}
+
+impl PeerMcpProxyPool {
+    /// Opens (or initializes) `<data_dir>/connectors/peer_bot_bindings.json`.
+    /// Missing file starts empty (fail-closed: no peer authorized until explicitly bound).
+    /// Corrupt/unreadable file marks `corrupt_bindings = true` and fails closed for all peer calls.
+    pub fn open(data_dir: &Path) -> Self {
+        let path = data_dir.join("connectors").join("peer_bot_bindings.json");
+        let (bindings, corrupt) = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, BTreeSet<String>>>(&bytes)
+            {
+                Ok(map) => (map, false),
+                Err(_) => (BTreeMap::new(), true),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (BTreeMap::new(), false),
+            Err(_) => (BTreeMap::new(), true),
+        };
+        Self {
+            slots: Mutex::new(VecDeque::new()),
+            bindings_path: Some(path),
+            peer_bot_bindings: Mutex::new(bindings),
+            corrupt_bindings: Mutex::new(corrupt),
+        }
+    }
+
+    /// Replaces the authorized peer node IDs for `bot_id`, persisting atomically BEFORE updating
+    /// in-memory state. Empty slice revokes all remote peers for `bot_id`.
+    pub fn set_bot_authorized_peers(
+        &self,
+        bot_id: &str,
+        peer_node_ids: &[String],
+    ) -> Result<(), String> {
+        let mut next_peers = BTreeSet::new();
+        for raw in peer_node_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_whitespace)
+            {
+                return Err(format!("invalid peer node id: '{raw}'"));
+            }
+            next_peers.insert(trimmed.to_owned());
+        }
+        let mut guard = self
+            .peer_bot_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut next_map = guard.clone();
+        if next_peers.is_empty() {
+            next_map.remove(bot_id);
+        } else {
+            next_map.insert(bot_id.to_owned(), next_peers);
+        }
+        if let Some(path) = &self.bindings_path {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let data = serde_json::to_vec_pretty(&next_map).map_err(|e| e.to_string())?;
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            }
+            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        }
+        *guard = next_map;
+        *self
+            .corrupt_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = false;
+        Ok(())
+    }
+
+    /// Returns `true` ONLY if the authenticated `peer_node_id` is explicitly authorized on this
+    /// executing host to invoke remote connectors on behalf of `bot_id`.
+    pub fn is_peer_authorized_for_bot(&self, peer_node_id: &str, bot_id: &str) -> bool {
+        if *self
+            .corrupt_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return false;
+        }
+        let trimmed = peer_node_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let guard = self
+            .peer_bot_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(bot_id)
+            .is_some_and(|allowed| allowed.contains(trimmed))
+    }
 }
 
 impl PeerMcpProxyPool {

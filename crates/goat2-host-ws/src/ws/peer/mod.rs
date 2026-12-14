@@ -164,12 +164,17 @@ struct PeerApp {
 async fn require_peer_capability(
     State((access, cap)): State<(Arc<PeerAccess>, PeerCapability)>,
     ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if !access.peer_may(&peer.node_id, cap) {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
+    request
+        .extensions_mut()
+        .insert(crate::peer_mcp_proxy::AuthenticatedPeerNode(
+            peer.node_id.clone(),
+        ));
     next.run(request).await
 }
 

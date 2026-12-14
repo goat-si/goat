@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
@@ -33,6 +33,11 @@ use sha2::{Digest, Sha256};
 
 use crate::account_http::{attach_no_store_headers, json_response, read_bounded_body};
 use crate::api::WsHost;
+
+/// Cryptographically authenticated Pen 2 peer node identity inserted strictly by
+/// `ws::peer::require_peer_capability` from `ConnectInfo<PeerAddr>` (never from HTTP headers/body).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedPeerNode(pub String);
 
 #[derive(Clone)]
 struct PeerMcpProxyState {
@@ -76,9 +81,21 @@ fn no_store_json(status: StatusCode, body: Value) -> Response {
 async fn handle_peer_mcp_proxy(
     State(state): State<PeerMcpProxyState>,
     Path(connector_id): Path<String>,
+    peer_ext: Option<Extension<AuthenticatedPeerNode>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let Some(Extension(AuthenticatedPeerNode(peer_node_id))) =
+        peer_ext.filter(|e| !e.0.0.trim().is_empty())
+    else {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "peer_identity_required",
+                "message": "Authenticated Pen 2 peer identity is required."
+            }),
+        );
+    };
     if !is_valid_connector_id(&connector_id) {
         return no_store_json(
             StatusCode::BAD_REQUEST,
@@ -173,6 +190,24 @@ async fn handle_peer_mcp_proxy(
             }),
         );
     }
+    // Bind authenticated calling peer (`ConnectInfo<PeerAddr>`) strictly to the executing host's
+    // authorized peer->bot table so a peer holding `ExecuteRemoteMcp` can NEVER impersonate an
+    // arbitrary local bot via the JSON request body!
+    if !svc
+        .proxy_pool
+        .is_peer_authorized_for_bot(&peer_node_id, bot.bot_id.as_str())
+    {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "peer_bot_not_authorized",
+                "message": format!(
+                    "Authenticated peer '{peer_node_id}' is not authorized to invoke connectors as bot '{}'.",
+                    bot.bot_id
+                )
+            }),
+        );
+    }
     let authoritative_bindings = bot.connectors.unwrap_or(BotConnectorBindings {
         default_access: ConnectorAccessLevel::Off,
         policy_version: 0,
@@ -232,15 +267,7 @@ async fn handle_peer_mcp_proxy(
             }),
         );
     };
-    let Some(oauth_api) = state.host.mcp_oauth_api() else {
-        return no_store_json(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({
-                "code": "oauth_broker_unavailable",
-                "message": "Executing peer OAuth broker and NetGuard are unavailable."
-            }),
-        );
-    };
+    let oauth_api_opt = state.host.mcp_oauth_api();
 
     // D5 enforcement on executing peer (A1-P1-7):
     // - Permanent email deletion -> hard 403
@@ -298,19 +325,20 @@ async fn handle_peer_mcp_proxy(
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
-                    let resolved_draft = if let Some(did) = draft_id {
-                        oauth_api
-                            .resolve_peer_draft(
-                                &connector_id,
-                                active_account.as_deref(),
-                                allow_legacy_fallback,
-                                &upstream_url,
-                                did,
-                            )
-                            .await
-                    } else {
-                        None
-                    };
+                    let resolved_draft =
+                        if let (Some(did), Some(oauth_api)) = (draft_id, oauth_api_opt.as_ref()) {
+                            oauth_api
+                                .resolve_peer_draft(
+                                    &connector_id,
+                                    active_account.as_deref(),
+                                    allow_legacy_fallback,
+                                    &upstream_url,
+                                    did,
+                                )
+                                .await
+                        } else {
+                            None
+                        };
                     let verified = match ConnectorService::build_effective_email_payload_verified(
                         &connector_id,
                         acct_str,
@@ -455,13 +483,25 @@ async fn handle_peer_mcp_proxy(
             .unwrap_or(envelope.payload)
     };
 
-    // Acquire an isolated pool slot keyed by (connector_id, account_id, scope_fingerprint).
+    let Some(oauth_api) = oauth_api_opt else {
+        return no_store_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "code": "oauth_broker_unavailable",
+                "message": "Executing peer OAuth broker and NetGuard are unavailable."
+            }),
+        );
+    };
+
+    // Acquire an isolated pool slot keyed by (peer, bot, connector_id, account_id, scope_fingerprint).
     let slot_key = ProxySlotKey {
         connector_id: connector_id.clone(),
         account_id: acct_str.to_owned(),
-        scope_fingerprint: envelope
-            .scope_fingerprint
-            .unwrap_or_else(|| "default".to_owned()),
+        scope_fingerprint: format!(
+            "peer:{peer_node_id}|bot:{}|{}",
+            bot.bot_id,
+            envelope.scope_fingerprint.as_deref().unwrap_or("default")
+        ),
     };
     if let Err(err) = svc.proxy_pool.acquire_slot(slot_key, tool_meta.len(), now) {
         return no_store_json(

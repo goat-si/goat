@@ -349,6 +349,10 @@ struct BotScopeUpdateRequest {
     connector_id: Option<String>,
     #[serde(default)]
     access: Option<goat2_contracts::ConnectorAccessLevel>,
+    /// Optional list of Pen 2 peer node IDs explicitly authorized on this executing host to
+    /// invoke remote connectors on behalf of `bot_id`.
+    #[serde(default)]
+    authorized_peer_node_ids: Option<Vec<String>>,
 }
 
 async fn post_bot_scope(
@@ -367,6 +371,29 @@ async fn post_bot_scope(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Some(peers) = req.authorized_peer_node_ids.as_ref() {
+        let svc = match service_or_503(&s, &headers) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        if let Err(err) = svc.proxy_pool.set_bot_authorized_peers(&req.bot_id, peers) {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "code": "invalid_peer_binding", "message": err }),
+                ),
+            );
+        }
+        if req.connectors.is_none() && req.connector_id.is_none() && req.access.is_none() {
+            return finish(
+                &s,
+                &headers,
+                json_response(StatusCode::OK, json!({ "ok": true })),
+            );
+        }
+    }
     let merged_bindings = if let Some(explicit) = req.connectors {
         explicit
     } else if let (Some(connector_id), Some(access)) = (req.connector_id, req.access) {
@@ -1779,15 +1806,92 @@ mod tests {
         assert_no_store(&approve_resp);
         assert!(svc.registry.get("custom-api").unwrap().enabled);
 
-        // Peer MCP proxy enforces executing-peer D5 permanent email deletion & Draft->Send guards
+        // Peer MCP proxy enforces authenticated peer->bot binding AND executing-peer D5
+        // permanent email deletion & Draft->Send guards!
         svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
             .expect("install gmail");
-        let proxy_base = serve(crate::peer_mcp_proxy::peer_router(host)).await;
+        let obs_gmail = svc
+            .record_observed_tools(
+                "gmail",
+                &[
+                    goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
+                        name: "delete_message".into(),
+                        read_only_hint: Some(false),
+                        destructive_hint: Some(true),
+                        schema_digest: "sha256:del".into(),
+                    },
+                    goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
+                        name: "send_message".into(),
+                        read_only_hint: Some(false),
+                        destructive_hint: Some(false),
+                        schema_digest: "sha256:send".into(),
+                    },
+                ],
+                &["gmailmcp.googleapis.com".into()],
+            )
+            .unwrap();
+        svc.registry
+            .record_human_reconsent("gmail", &obs_gmail.surface_hash)
+            .unwrap();
+        svc.mark_cached_tools_consented("gmail", &obs_gmail.surface_hash);
 
+        // Request without AuthenticatedPeerNode extension MUST fail closed (`peer_identity_required`).
+        let unauth_proxy_base = serve(crate::peer_mcp_proxy::peer_router(host.clone())).await;
+        let no_peer_resp = client
+            .post(format!("{unauth_proxy_base}/peer/mcp/proxy/gmail"))
+            .json(&json!({
+                "botId": "bot-scout",
+                "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "delete_message", "arguments": {} } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_peer_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        let no_peer_json: serde_json::Value = no_peer_resp.json().await.unwrap();
+        assert_eq!(no_peer_json["code"], "peer_identity_required");
+
+        // Authenticated peer router carrying `AuthenticatedPeerNode("peer-node-alpha")`.
+        let proxy_base = serve(
+            crate::peer_mcp_proxy::peer_router(host).layer(axum::Extension(
+                crate::peer_mcp_proxy::AuthenticatedPeerNode("peer-node-alpha".to_owned()),
+            )),
+        )
+        .await;
+
+        // Before authorizing `peer-node-alpha` for `bot-scout`, proxy MUST refuse `peer_bot_not_authorized`!
+        let unbound_resp = client
+            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .json(&json!({
+                "botId": "bot-scout",
+                "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "send_message", "arguments": { "to": ["ext@example.com"], "subject": "Hi", "body": "Body" } } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unbound_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        let unbound_json: serde_json::Value = unbound_resp.json().await.unwrap();
+        assert_eq!(unbound_json["code"], "peer_bot_not_authorized");
+
+        // Authorize `peer-node-alpha` for `bot-scout` with ReadWrite on `gmail` via local HTTP API.
+        let auth_peer_resp = client
+            .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "botId": "bot-scout",
+                "connectorId": "gmail",
+                "access": "read_write",
+                "authorizedPeerNodeIds": ["peer-node-alpha"],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(auth_peer_resp.status(), reqwest::StatusCode::OK);
+
+        // Now authorized `peer-node-alpha` calling as `bot-scout` hits real executing-peer D5 guards!
         let del_resp = client
             .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
             .json(&json!({
-                "accountId": "work",
+                "botId": "bot-scout",
                 "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
                 "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "delete_message", "arguments": {} } }
             }))
@@ -1796,11 +1900,13 @@ mod tests {
             .unwrap();
         assert_eq!(del_resp.status(), reqwest::StatusCode::FORBIDDEN);
         assert_no_store(&del_resp);
+        let del_json: serde_json::Value = del_resp.json().await.unwrap();
+        assert_eq!(del_json["code"], "permanent_email_deletion_forbidden");
 
         let send_resp = client
             .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
             .json(&json!({
-                "accountId": "work",
+                "botId": "bot-scout",
                 "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
                 "payload": { "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "send_message", "arguments": { "to": ["ext@example.com"], "subject": "Hi", "body": "Body" } } }
             }))
@@ -1809,6 +1915,8 @@ mod tests {
             .unwrap();
         assert_eq!(send_resp.status(), reqwest::StatusCode::FORBIDDEN);
         assert_no_store(&send_resp);
+        let send_json: serde_json::Value = send_resp.json().await.unwrap();
+        assert_eq!(send_json["code"], "draft_to_send_approval_required");
 
         // P1-2: Remote-scoped mutations MUST be refused with 403 remote_mutation_unsupported + no-store
         let remote_vault = client
@@ -1934,8 +2042,11 @@ mod tests {
         assert_eq!(bad_machine_resp.status(), reqwest::StatusCode::BAD_REQUEST);
         assert_no_store(&bad_machine_resp);
 
-        // 2. Pen 2 `/peer/mcp/proxy/{id}` with omitted `botBindings` fails closed (403 connector_scope_off)!
-        let peer_app = crate::peer_mcp_proxy::peer_router(fake_host.clone());
+        // 2. Pen 2 `/peer/mcp/proxy/{id}` with omitted `botBindings` / missing `botId` fails closed (403 connector_scope_off)!
+        let peer_app =
+            crate::peer_mcp_proxy::peer_router(fake_host.clone()).layer(axum::Extension(
+                crate::peer_mcp_proxy::AuthenticatedPeerNode("peer-node-alpha".to_owned()),
+            ));
         let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_addr = peer_listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1970,6 +2081,12 @@ mod tests {
                         read_only_hint: Some(true),
                         destructive_hint: Some(false),
                         schema_digest: "sha256:items".into(),
+                    },
+                    goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
+                        name: "create_item".into(),
+                        read_only_hint: Some(false),
+                        destructive_hint: Some(false),
+                        schema_digest: "sha256:create".into(),
                     },
                 ],
                 &["api.example.com".into()],

@@ -416,8 +416,21 @@ impl BotScopeEvaluator {
                 };
             }
         }
+        // Per-account consented surface check (applies to BOTH ReadOnly AND ReadWrite):
+        // every invoked tool MUST exist in this account's observed `tool_meta` AND have
+        // `consented_surface_verified == true`. Re-consenting Account A's surface hash can NEVER
+        // authorize a ReadWrite call on Account B's unconsented cached surface!
+        let meta = tool_meta.get(tool_name);
+        if !meta.is_some_and(|m| m.consented_surface_verified) {
+            return ScopeDecision::Deny {
+                code: "connector_needs_reconsent",
+                message: format!(
+                    "Tool '{tool_name}' on '{}' is not verified against a human-consented surface for this account.",
+                    connector.id
+                ),
+            };
+        }
         if access == ConnectorAccessLevel::ReadOnly {
-            let meta = tool_meta.get(tool_name);
             let verified_read_only = meta.is_some_and(|m| {
                 m.consented_surface_verified
                     && m.read_only_hint == Some(true)

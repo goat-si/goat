@@ -114,7 +114,7 @@ impl ConnectorService {
             provenance: RunProvenanceTracker::default(),
             approvals: HumanConnectorApprovalStore::default(),
             health: ConnectorHealthMonitor::default(),
-            proxy_pool: PeerMcpProxyPool::default(),
+            proxy_pool: PeerMcpProxyPool::open(data_dir),
             tool_meta_cache: std::sync::Mutex::new(BTreeMap::new()),
             draft_send_receipts: std::sync::Mutex::new(BTreeMap::new()),
             dispatch_bound_receipts: std::sync::Mutex::new(BTreeMap::new()),
@@ -1659,6 +1659,108 @@ mod tests {
                 .record_human_reconsent(&rec.id, &initial.surface_hash),
             Err(RegistryError::NotNeedsReconsent(_))
         ));
+        // Phase C R4 P1-3 proof: Re-consenting Account A's surface hash (`work`) MUST NOT allow
+        // ReadWrite calls on Account B (`personal`) whose observed surface hash differs!
+        let acct_a = svc
+            .record_observed_tools_for_account(
+                &rec.id,
+                Some("work"),
+                &[ToolSurfaceDescriptor {
+                    name: "list_messages".into(),
+                    read_only_hint: Some(true),
+                    destructive_hint: Some(false),
+                    schema_digest: "d1".into(),
+                }],
+                &["gmailmcp.googleapis.com".into()],
+            )
+            .unwrap();
+        assert_eq!(acct_a.onboarding_state, ConnectorOnboardingState::Connected);
+        let acct_b = svc
+            .record_observed_tools_for_account(
+                &rec.id,
+                Some("personal"),
+                &[
+                    ToolSurfaceDescriptor {
+                        name: "list_messages".into(),
+                        read_only_hint: Some(true),
+                        destructive_hint: Some(false),
+                        schema_digest: "d1".into(),
+                    },
+                    ToolSurfaceDescriptor {
+                        name: "send_message".into(),
+                        read_only_hint: Some(false),
+                        destructive_hint: Some(false),
+                        schema_digest: "d2".into(),
+                    },
+                ],
+                &["gmailmcp.googleapis.com".into()],
+            )
+            .unwrap();
+        assert_eq!(
+            acct_b.onboarding_state,
+            ConnectorOnboardingState::NeedsReconsent
+        );
+        // Re-observe Account A (`d1` only) and re-consent H1 so global state returns to `Connected`.
+        let acct_a_again = svc
+            .record_observed_tools_for_account(
+                &rec.id,
+                Some("work"),
+                &[ToolSurfaceDescriptor {
+                    name: "list_messages".into(),
+                    read_only_hint: Some(true),
+                    destructive_hint: Some(false),
+                    schema_digest: "d1".into(),
+                }],
+                &["gmailmcp.googleapis.com".into()],
+            )
+            .unwrap();
+        assert_eq!(
+            acct_a_again.onboarding_state,
+            ConnectorOnboardingState::Connected
+        );
+        svc.mark_cached_tools_consented(&rec.id, &acct_a_again.surface_hash);
+        let rw_bindings = BotConnectorBindings {
+            default_access: ConnectorAccessLevel::ReadWrite,
+            policy_version: 1,
+            connectors: BTreeMap::new(),
+        };
+        let work_meta = svc.cached_tool_meta_for_account(&rec.id, Some("work"));
+        let pers_meta = svc.cached_tool_meta_for_account(&rec.id, Some("personal"));
+        let rw_call = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": { "name": "send_message", "arguments": {} }
+        });
+        assert!(matches!(
+            BotScopeEvaluator::evaluate_jsonrpc_body(
+                &acct_a_again,
+                Some("personal"),
+                Some(&rw_bindings),
+                &pers_meta,
+                &rw_call
+            ),
+            ScopeDecision::Deny {
+                code: "connector_needs_reconsent",
+                ..
+            }
+        ));
+        let ro_call = json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": { "name": "list_messages", "arguments": {} }
+        });
+        assert_eq!(
+            BotScopeEvaluator::evaluate_jsonrpc_body(
+                &acct_a_again,
+                Some("work"),
+                Some(&rw_bindings),
+                &work_meta,
+                &ro_call
+            ),
+            ScopeDecision::Allow
+        );
         let updated = svc
             .record_observed_tools(
                 &rec.id,
