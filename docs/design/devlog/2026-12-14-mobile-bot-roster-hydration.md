@@ -35,3 +35,21 @@ honors false. Mobile conflated unknown and false.
   `node scripts/check-discipline.ts 385c147bec HEAD` reported zero findings.
 - NOT RUN: Release Hermes simulator and screenshot upload. The coordinator owns verification on
   the final PR head before merge. No merge or CI labels in this lane.
+
+## Review corrections
+
+At `36fdcc76ed` the wider suite exposed two compatibility cases. Settings expects an enabled,
+idled query to load again. A legacy server without profiles can admit a main-chat preview again
+on reconnect. At `b7c4f19b2c` explicit disabled reads and a separate summary restart guard passed
+the expanded mobile suite including Settings, previews, i18n, render isolation and compiler coverage
+(3,600 tests in 178 files).
+
+The first Astra review also found that Pen uses null HTTP authorization
+(`packages/client-runtime/src/connection/driver.ts:338-345` on the base) and that a transient
+missing route could overwrite the retained pairing. Both reproduced before the fix with
+`pnpm --filter @goat/mobile test --maxWorkers=6 keptSummaryPersistence useMobileBotRoster.hydration`
+(2 failed, 26 passed). At `c6ebdc1981` Pen verifies a listed, matching machine and its current
+keychain item before saving or reading a summary. Only digests reach the cache key. A retained
+answer keeps its original route through a gap. The same command plus `src/startupModuleGraph
+src/connection/penMachines src/connection/penPairing` passed 118 tests in 6 files, including
+the SQLite relaunch, connected render before config, key rotation, refusal and removal.
