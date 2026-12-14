@@ -7,6 +7,7 @@ use super::*;
 #[derive(Clone, Default)]
 pub struct CodexEngineFactory {
     pub options: CodexEngineOptions,
+    warm: Option<Arc<prewarm::Reservation>>,
     /// Sign-in flows by provider instance (src/auth.rs).
     auth: std::sync::Arc<crate::auth::AuthFlows>,
     /// The model endpoint each instance's last probe read when it leaves OpenAI
@@ -20,6 +21,7 @@ impl CodexEngineFactory {
     pub fn new(options: CodexEngineOptions) -> Self {
         Self {
             options,
+            warm: None,
             auth: Default::default(),
             routes: Default::default(),
             hooks_generations: Default::default(),
@@ -68,6 +70,7 @@ impl CodexEngineFactory {
             Arc::clone(&self.auth.rejected),
             None,
             Arc::clone(&self.hooks_generations),
+            self.warm.clone(),
         )
         .await
     }
@@ -75,6 +78,15 @@ impl CodexEngineFactory {
 
 #[async_trait]
 impl EngineFactory for CodexEngineFactory {
+    fn prewarm_new_thread(&self, spec: &SessionSpec) -> Option<Arc<dyn EngineFactory>> {
+        let home = crate::hooks::resolved_config_home(&self.options, spec.instance.as_ref());
+        let warm = prewarm::Reservation::start(self, spec, self.hooks_generations.current(&home))?;
+        Some(Arc::new(Self {
+            warm: Some(warm),
+            ..self.clone()
+        }))
+    }
+
     fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
         true
     }
@@ -85,6 +97,7 @@ impl EngineFactory for CodexEngineFactory {
             Arc::clone(&self.auth.rejected),
             None,
             Arc::clone(&self.hooks_generations),
+            self.warm.clone(),
         )
         .await
     }
@@ -113,6 +126,7 @@ impl EngineFactory for CodexEngineFactory {
             Arc::clone(&self.auth.rejected),
             Some(allowed_goat_mcp_tools),
             Arc::clone(&self.hooks_generations),
+            None,
         )
         .await
     }

@@ -24,6 +24,12 @@ pub trait EngineFactory: Send + Sync + 'static {
     /// Attach the host's private sign-in environment store for drivers that support in-app
     /// credential/token methods (Claude, Cursor, etc.). Default is a no-op.
     fn set_sign_in_environment_store(&self, _store: std::sync::Arc<dyn SignInEnvironmentStore>) {}
+    /// Optional single-start factory. Only an admitted new user thread may overlap a
+    /// bare process launch with session preparation. No protocol writes before start.
+    fn prewarm_new_thread(&self, _spec: &SessionSpec) -> Option<std::sync::Arc<dyn EngineFactory>> {
+        None
+    }
+
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
     /// Whether [Self::start_gated] passes the session's instructions through its gate. Default
     /// false: the gate would be ignored (fails open), so the host passes none and relies on its

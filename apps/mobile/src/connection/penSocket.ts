@@ -443,6 +443,8 @@ export class PenSocket implements Socket.WebSocketLike {
    * corresponding decoder/offer hook; a bridge without binary zstd support stays on plain JSON.
    */
   private startNegotiation(Pen: typeof PenModule, socketId: string): void {
+    // Stage 4 Rust Pen must supply its own raw ingress. Never borrow GoatPenRs's direct
+    // WebSocket codec here: Go RecvText rejects Z1 before our reader sees any bytes.
     const zstdBridge = this.options.clientWsZstd === true ? clientWsZstdNative(Pen) : undefined;
     const sbBridge = schemaBinaryNative(Pen);
     const offer = localOffer(Pen, { clientWsZstd: zstdBridge !== undefined });

@@ -1,4 +1,4 @@
-const { WarningAggregator, withPodfile, withSettingsGradle } = require("expo/config-plugins");
+const { WarningAggregator, withPodfile, withSettingsGradle, withAppBuildGradle, withXcodeProject } = require("expo/config-plugins");
 
 const { MODULE_NAME, decideLink } = require("../modules/goat-pen-rs/scripts/link-state.cjs");
 
@@ -9,7 +9,7 @@ const MARKER = "@generated goat-pen-rs exclude";
  * Links goat-pen-rs (the phone's Rust library: the Rust client core and the conversation cache) only into builds whose
  * native artifacts match the sources (modules/goat-pen-rs/scripts/link-state.cjs). Otherwise Expo autolinking leaves
  * the module out and the app runs as it did before goat-pen-rs was linked; GOAT_MOBILE_REQUIRE_PEN_RS=1 (or
- * GOAT_MOBILE_LINK_PEN_RS=1) makes that a prebuild error instead, GOAT_MOBILE_LINK_PEN_RS=0 always leaves it out.
+ * GOAT_MOBILE_LINK_PEN_RS=1) makes that a prebuild error instead, Debug builds can opt out with GOAT_MOBILE_LINK_PEN_RS=0. Release checks run on the app itself.
  */
 function excludeFromPodfile(contents) {
   if (contents.includes(MARKER)) return contents;
@@ -52,6 +52,14 @@ function decide(decideFn, platform, env) {
 /** props.decideLink replaces link-state.cjs's decision (tests only). */
 function withGoatPenRs(config, props = {}) {
   const decideFn = props.decideLink || decideLink;
+  config = withXcodeProject(config, (next) => {
+    addReleasePhase(next.modResults);
+    return next;
+  });
+  config = withAppBuildGradle(config, (next) => {
+    next.modResults.contents = addGradleGate(next.modResults.contents);
+    return next;
+  });
   config = withPodfile(config, (next) => {
     const contents = next.modResults.contents;
     next.modResults.contents = decide(decideFn, "ios", process.env).link ? includeInPodfile(contents) : excludeFromPodfile(contents);
@@ -71,3 +79,53 @@ module.exports.excludeFromPodfile = excludeFromPodfile;
 module.exports.excludeFromSettingsGradle = excludeFromSettingsGradle;
 module.exports.includeInPodfile = includeInPodfile;
 module.exports.includeInSettingsGradle = includeInSettingsGradle;
+
+// App-level checks run even when a previous Debug prebuild excluded the optional native module.
+const PHASE = "Verify Rust client core";
+const IOS_GATE = [
+  'set -eu',
+  'case "$CONFIGURATION" in *Release*|*Beta*|*TestFlight*) ;; *) exit 0 ;; esac',
+  'if [ -f "$SRCROOT/.xcode.env" ]; then . "$SRCROOT/.xcode.env"; fi',
+  'if [ -f "$SRCROOT/.xcode.env.local" ]; then . "$SRCROOT/.xcode.env.local"; fi',
+  '"${NODE_BINARY:-node}" "$SRCROOT/../modules/goat-pen-rs/scripts/link-state.cjs" release ios',
+  'if ! grep -q "^  - GoatPenRs (" "$SRCROOT/Pods/Manifest.lock"; then',
+  '  echo "error: GoatClientCoreFFI.xcframework is excluded. Rerun Expo prebuild and pod install with GOAT_MOBILE_REQUIRE_CLIENT_CORE=1." >&2',
+  '  exit 1',
+  'fi',
+].join("\n");
+
+function addReleasePhase(project) {
+  const application = project.getTarget("com.apple.product-type.application");
+  if (!application) throw new Error(PLUGIN + ": no application target for " + PHASE);
+  const { uuid, target: firstTarget } = application;
+  if (firstTarget.buildPhases.some((phase) => phase.comment === PHASE)) return;
+  const phase = project.addBuildPhase([], "PBXShellScriptBuildPhase", PHASE, uuid, {
+    shellPath: "/bin/sh",
+    shellScript: IOS_GATE,
+  });
+  project.hash.project.objects.PBXShellScriptBuildPhase[phase.uuid].alwaysOutOfDate = 1;
+  const phases = firstTarget.buildPhases;
+  const index = phases.findIndex((item) => item.value === phase.uuid);
+  if (index < 0) throw new Error(PLUGIN + ": could not attach " + PHASE);
+  phases.unshift(...phases.splice(index, 1));
+}
+
+const GRADLE_GATE = `
+def verifyGoatClientCore = tasks.register("verifyGoatClientCore", Exec) {
+    def linked = rootProject.findProject(":goat-pen-rs") != null
+    commandLine "node", rootProject.file("../modules/goat-pen-rs/scripts/link-state.cjs"), "release", "android"
+    doLast {
+        if (!linked) throw new GradleException("Rust client core jniLibs excluded. Rerun Expo prebuild with GOAT_MOBILE_REQUIRE_CLIENT_CORE=1.")
+    }
+}
+tasks.configureEach {
+    if (name ==~ /(?i)pre.*(release|beta).*Build/) dependsOn(verifyGoatClientCore)
+}
+`;
+
+function addGradleGate(contents) {
+  return contents.includes('tasks.register("verifyGoatClientCore"') ? contents : contents + GRADLE_GATE;
+}
+
+module.exports.addReleasePhase = addReleasePhase;
+module.exports.addGradleGate = addGradleGate;
