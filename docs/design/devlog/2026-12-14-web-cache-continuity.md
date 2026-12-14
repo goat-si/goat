@@ -2,7 +2,7 @@
 
 ## Baseline and decisions
 
-Audited on 973a4c685092eac47bb9da5b938c1e8a79f5ecac. Red checkpoint d72d386bdb. First implementation e33b8ec599. Phase C red 468b7000e7. Revisions e6615c26bc and 6d4e9ae8b4.
+Audited on 973a4c685092eac47bb9da5b938c1e8a79f5ecac. Red checkpoint d72d386bdb. First implementation e33b8ec599. Phase C red 468b7000e7. Revisions e6615c26bc, 6d4e9ae8b4 and defb0ce76f.
 References below use that implementation unless stated. Web paths are relative to apps/web/src.
 The packaged Desktop loads the Web renderer. main.tsx:49 and host/HostProvider.tsx:58 select
 the initial owner before mounting. packages/goat2-client/src/hostClient/core.ts:21 hydrates once.
@@ -94,7 +94,7 @@ It cannot prove every indirect callback safe. Line numbers and call names suppor
 - `artifacts/artifactMachines.ts` — `watchFleet` 70
 - `artifacts/artifactPng.ts` — `querySelectorAll` 4, 5
 - `auth/CloudAuthGate.tsx` — `querySelector` 336, `querySelectorAll` 345
-- `auth/cloudAccountClient.ts` — `subscribeDesktopHostEndpoint` 869
+- `auth/cloudAccountClient.ts` — `subscribeDesktopHostEndpoint` 855
 - `auth/signInReconcile.ts` — `request` 85
 - `auth/webSessionsStore.ts` — `subscribeTemporaryWebSessionAlert` 369, `subscribeBase` 373, `subscribeWithClient` 393
 - `bot-home/BotChatTabs.tsx` — `command` 28, 38
@@ -313,7 +313,7 @@ It cannot prove every indirect callback safe. Line numbers and call names suppor
 - `hooks/usePullRequestLinking.ts` — `readThreadShellPullRequests` 205
 - `hooks/useTheme.ts` — `subscribeAppearancePalette` 170
 - `hooks/useThreadActionMenu.ts` — `command` 110, 351, `requestThreadRename` 291
-- `host/HostProvider.tsx` — `subscribeDesktopHostEndpoint` 75, `watchMachineOpenState` 237, `subscribeThread` 330, `watchThread` 453, `useMachineInterest` 460
+- `host/HostProvider.tsx` — `subscribeDesktopHostEndpoint` 77, `watchMachineOpenState` 247, `subscribeThread` 340, `watchThread` 463, `useMachineInterest` 470
 - `host/botModelPolicyCapability.ts` — `watchBotModelPolicyCapability` 17
 - `host/botToolsCapability.ts` — `watchBotToolsCapability` 16
 - `host/computerUseApps.ts` — `readComputerUseAppsChecked` 20
@@ -583,6 +583,16 @@ verified storage port. The record name is authenticated along with the payload. 
 the same verified identity restores both. An owner switch restores neither. Volatile history is
 in memory. The first account answer is required even on a previously visited endpoint, so a renderer
 may initially show a loading state. No silent migration of unbound legacy data was attempted.
+
+## Popout and socket-first ordering
+
+At cd6f36fddb the socket-first test mounted an editable composer under a temporary identity.
+The popout had issued zero account reads. In defb0ce76f the local provider subscribes to the same
+account store on both routes. auth/cloudAccountClient.ts:937 and host/HostProvider.tsx:168 delay
+the temporary editor until the first status settles. The popout test then closes the renderer
+and checks the main client adopts its encrypted pending send. The additional Playwright
+thread-popout spec first exposed a missing window listing on an unbound host. Window discovery
+now runs independently of permission to adopt queues. All three Playwright cases passed.
 
 ## Verification
 
