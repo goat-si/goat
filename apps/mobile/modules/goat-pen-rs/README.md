@@ -135,12 +135,12 @@ armv7-linux-androideabi i686-linux-android x86_64-linux-android` on the Android 
   5.17.0 brings a 16 KB-aligned `libjnidispatch.so`. Gradle's `verifyGoatPenRsNativeLibs` fails a build that packages an ABI
   without its library.
 
-Whether a build links it (`plugins/withGoatPenRs.cjs`, at prebuild, and the release scripts):
+Local development linking during Expo prebuild follows these settings.
 
 | Setting | Artifacts match the sources | Missing or stale |
 |---|---|---|
 | default (`GOAT_MOBILE_LINK_PEN_RS` unset or `auto`) | linked | left out of autolinking, with a warning naming the build command |
-| `GOAT_MOBILE_REQUIRE_PEN_RS=1` (or `GOAT_MOBILE_LINK_PEN_RS=1`) | linked | prebuild fails |
+| `GOAT_MOBILE_REQUIRE_CLIENT_CORE=1` (also `GOAT_MOBILE_REQUIRE_PEN_RS=1` or `GOAT_MOBILE_LINK_PEN_RS=1`) | linked | prebuild fails |
 | `GOAT_MOBILE_LINK_PEN_RS=0` | left out | left out |
 
 `GoatPenRs.podspec` never depends on the artifacts when CocoaPods evaluates it: autolinking evaluates every module's podspec
@@ -148,11 +148,21 @@ before it applies an exclude (expo-widgets' `use_expo_modules_widgets!` for the 
 goat-pen-rs out still reads it. A build that does compile the pod without its artifacts fails in its script phase
 (`scripts/check-ios-artifacts.sh`, before compile).
 
-Without the native modules, JavaScript handles socket frames and the hot-shell KV store holds thread baselines.
-`scripts/mobile-testflight.ts` (TestFlight and `--simulator`) and `scripts/android-build.sh` (Android Beta)
-build the artifacts when the machine has the Rust targets,
-leave the module out in auto mode when it does not, and fail when a build that started fails or when strict mode cannot
-build. `android-build.sh` also checks every `.so` in the APKs for 16 KB pages and fails on `libgoat2_client_ffi.so`.
+TestFlight, Release simulator evidence and Android Release/Beta builds require the Rust client core.
+The scripts set `GOAT_MOBILE_REQUIRE_CLIENT_CORE=1`. The generated Xcode application phase and Gradle
+pre-build tasks recheck the source fingerprint, bindings, platform slices and actual module inclusion.
+After a Debug prebuild excluded the library, build the artifacts and rerun Expo prebuild before Release.
+Run `node scripts/link-state.cjs release ios` or `node scripts/link-state.cjs release android` from this
+module to diagnose a missing file or stale fingerprint.
+
+## Z1 frames
+
+`crates/goat2-client-ffi/src/zstd_bridge.rs` owns the pinned dictionary framing and bounded decoder.
+The two synchronous Expo calls on `GoatPenRs` are `offerClientWsZstd` and `decodeClientWsZstd`.
+A direct socket can use `apps/mobile/src/connection/directWsZstd.ts` after capability discovery.
+Only a matching grant enables decoding. The current Go Pen reader rejects Z1 before Expo can see it,
+including on a direct Pen path. Keep negotiation off there until the Stage 4 Rust transport passes
+the granted mode and raw bytes to `zstd_bridge::decode_z1` before routing the resulting text.
 
 ## Transport bridge (Part 9 P9-1)
 

@@ -758,6 +758,7 @@ async function main(): Promise<void> {
   const env: NodeJS.ProcessEnv = {
     ...repoEnv,
     APP_VARIANT: options.variant,
+    GOAT_MOBILE_REQUIRE_CLIENT_CORE: "1",
     GOAT_MOBILE_BUILD_NUMBER: options.buildNumber,
     PEN_CHANNEL: penChannel,
     EXPO_NO_GIT_STATUS: "1",
@@ -771,14 +772,21 @@ async function main(): Promise<void> {
   if (!options.dryRun) NodeFS.mkdirSync(output, { recursive: true });
   const at = { cwd: MOBILE_ROOT, env, dryRun: options.dryRun };
 
-  // goat-pen-rs: built here when this Mac can, otherwise left out (auto) or a failure (GOAT_MOBILE_REQUIRE_PEN_RS=1).
+  // Release and simulator evidence must exercise the same Rust library.
   // Prebuild then gets the outcome as strict settings, so the plugin links exactly what was decided here.
   let penRsPlan: GoatPenRsPlan;
   try {
+    const state = goatPenRsLinkState.artifactState("ios");
     penRsPlan = planGoatPenRs({
       mode: goatPenRsLinkState.linkMode(env),
-      ready: goatPenRsLinkState.artifactState("ios").ready,
-      preflight: () => goatPenRsPreflight(env),
+      ready: state.ready,
+      preflight: () => {
+        const check = goatPenRsPreflight(env);
+        return check.ok ? check : {
+          ok: false,
+          reason: `GoatClientCoreFFI.xcframework / fingerprint (${state.problems.join(", ")}). ${check.reason}`,
+        };
+      },
     });
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
