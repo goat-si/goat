@@ -450,11 +450,9 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     preparing.current = true;
     void view.prepareForHistory().then((held) => {
       preparing.current = false;
-      if (view !== handleRef.current) return;
-      if (!held) {
-        setFailed(true);
-        return;
-      }
+      // As on Thread, a layout without a visible row can be retried.
+      // Switching to RN without a position would jump to the end.
+      if (view !== handleRef.current || !held) return;
       const latest = latestHistory.current;
       if (!latest?.hasMoreHistory || latest.loading || latest.cursor !== history.cursor ||
           (!manual && latest.error !== null)) return;

@@ -19,7 +19,7 @@ const feed = vi.hoisted(() => ({
   batches: [] as unknown[],
   ack: null as Promise<void> | null,
   measure: null as null | ((event: unknown) => void),
-  prepare: vi.fn(async () => ({ rowId: "b1", top: 21 })),
+  prepare: vi.fn(async (): Promise<{ rowId: string; top: number } | null> => ({ rowId: "b1", top: 21 })),
   refuse: false,
   /** Calls that throw, as applyRowBatch does before the native view is attached. */
   throwsLeft: 0,
@@ -565,4 +565,16 @@ it("ignores duplicate edges and stale native prepares across a cursor change", a
   await nativeEvent("onHistoryEdge", edge);
   expect(byTestId("rn-feed")).not.toBeNull();
   expect(history.onLoadEarlier).not.toHaveBeenCalled();
+});
+
+it("stays native and permits retry when layout has no visible history anchor yet", async () => {
+  const history = { cursor: "p", hasMoreHistory: true, loading: false, error: null,
+    onLoadEarlier: vi.fn(), onLoadThrough: async () => true };
+  await show(props([bot("b1", "Current")], { history }));
+  feed.prepare.mockResolvedValueOnce(null);
+  await nativeEvent("onHistoryEdge", { atStart: true, rowId: "b1", top: 21, action: "earlier" });
+  expect(history.onLoadEarlier).not.toHaveBeenCalled();
+  expect(byTestId("native-feed")).not.toBeNull();
+  await act(async () => container().querySelector("button")!.click());
+  expect(history.onLoadEarlier).toHaveBeenCalledOnce();
 });

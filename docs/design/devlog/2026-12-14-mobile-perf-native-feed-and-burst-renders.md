@@ -46,3 +46,5 @@ NOT RUN: Release Hermes simulator and screenshot. The coordinator owns that chec
 ## Follow-up verification
 
 The full mobile run at `9427fadfdae9aef321fe7b1d497e855fc3ff241b` passed 10,276 tests with the existing opt-in Fleet benchmark skipped. Two stronger probes then failed at that head. Recreating history objects on every Bot update rendered 1,665 rows instead of 15. A native load followed by returning to the bottom and receiving a table left RN end-follow disabled. The screen now compares all fields of projected messages within the same chat and clears the above-end flag when native pins. The tests also change delivery, grouping and question choices to prove those updates still reach the list.
+
+Astra High (default tier) and Grok 4.7 independently reviewed the implementation at `16eaa8ecf4`. Astra found no blocker. Grok's P1 was the end-follow failure reproduced above and fixed in `f8b77a4ebf5f586c693294bf82416f4972ac5341`. Its remaining P2 reproduced on that commit when layout returned no visible anchor. Like Thread, Bot now leaves the view mounted and permits retry. A rejected native call still releases to RN.
