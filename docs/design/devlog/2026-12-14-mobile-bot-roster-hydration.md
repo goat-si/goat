@@ -53,3 +53,19 @@ keychain item before saving or reading a summary. Only digests reach the cache k
 answer keeps its original route through a gap. The same command plus `src/startupModuleGraph
 src/connection/penMachines src/connection/penPairing` passed 118 tests in 6 files, including
 the SQLite relaunch, connected render before config, key rotation, refusal and removal.
+
+## Same-account reconnect and Pen account changes
+
+At `abe269fa7a`, Grok identified a sticky restart after transient relay detach. Two new checks
+reproduced it with disk and warm profiles. Three more reproduced an independent sign-out path
+for account-approved Pen machines before catalog removal. The persistence and hydration tests
+failed five cases and passed 28 before correction.
+
+At `021cacbe0bed0831f756bea0e06ac746e26642fe`, keep the last non-null relay identity for
+comparison on reattach and clear both reads when the account changes. The app wires its separate
+Pen account subscription into the cache installer. Only machines using that account's phone
+key are refused on sign-out, replacement or individual revocation. A direct feature import
+would have created a frontend cycle. Wiring through the app keeps the layers intact.
+Observed 306 passing tests in 23 files (focused command above plus Settings, preview, startup
+graph, mobile cloud session, Pen machines, splash and cloud provider), mobile typecheck exit 0,
+and zero new frontend layer violations.
