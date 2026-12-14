@@ -35,10 +35,12 @@ import {
 } from "./botMethods.ts";
 import {
   controlGoat2Goal,
+  controlGoat2Persistence,
   dispatchGoat2Command,
   forkGoat2Thread,
   getGoat2TurnItem,
   GOAT2_GOAL_CONTROL_METHOD,
+  GOAT2_PERSISTENCE_CONTROL_METHOD,
   launchGoat2Thread,
   stopGoat2HeldTurn,
   type Goat2GoalControlInput,
@@ -1150,5 +1152,6 @@ export const registerGoat2Methods = () => ({
     stopGoat2HeldTurn(wire, input as OrchestrationV2StopHeldTurnInput),
   [GOAT2_GOAL_CONTROL_METHOD]: (wire: Wire, input: unknown) =>
     controlGoat2Goal(wire, input as Goat2GoalControlInput),
+  [GOAT2_PERSISTENCE_CONTROL_METHOD]: controlGoat2Persistence,
   ...registerGoat2DecisionMethods(),
 });

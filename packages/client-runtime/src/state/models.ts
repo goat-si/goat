@@ -194,6 +194,7 @@ export interface EnvironmentThreadShell {
   readonly nativeSubagents?: NonNullable<OrchestrationV2ThreadShell["nativeSubagents"]>;
   readonly providerInstanceHistory: ReadonlyArray<ProviderInstanceId>;
   readonly goal: OrchestrationV2ProviderGoal | null;
+  readonly persistencePausedRunId?: RunId | null;
   readonly itemCount: number;
   readonly visibleItemCount: number;
   readonly createdAt: string;
@@ -376,6 +377,7 @@ export function presentThreadShell(
     nativeSubagents: thread.nativeSubagents ?? [],
     providerInstanceHistory: thread.providerInstanceHistory ?? [],
     goal: thread.goal ?? null,
+    persistencePausedRunId: thread.persistencePausedRunId ?? null,
     itemCount: thread.itemCount,
     visibleItemCount: thread.visibleItemCount,
     createdAt: iso(thread.createdAt),

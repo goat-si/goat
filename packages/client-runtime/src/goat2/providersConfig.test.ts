@@ -766,6 +766,19 @@ it("drops unsafe provider sign-in and documentation links on the phone like the 
   }
 });
 
+it("retains the boolean persistenceMode descriptor and its explicit false default in the phone inventory", () => {
+  const entry = makeProviderEntry("local", "local");
+  const descriptor = { type: "boolean", id: "persistenceMode", label: "Persistence", currentValue: false } as const;
+  const provider = toV1ServerProvider({
+    ...entry,
+    probe: {
+      ...entry.probe,
+      models: [{ slug: "model", name: "Model", isCustom: false, capabilities: { optionDescriptors: [descriptor] } }],
+    },
+  });
+  expect(provider.models[0]?.capabilities?.optionDescriptors).toEqual([descriptor]);
+});
+
 it("preserves model videoInput capabilities through v1 ServerProvider decoding", () => {
   const videoInput = {
     maxBytes: 20 * 1024 * 1024,
