@@ -1,3 +1,4 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
 import { filterPriorityListItems, useThreadsTabFilter } from "../workspace/threadsTabFilter";
 import { machineTransportId, threadMachineLabel } from "../fleet/threadMachine";
@@ -475,7 +476,8 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedThreadKey,
   });
   // MUX-4: the phone Threads tab's Priority chip lists only the Priority section.
-  const threadsFilter = useThreadsTabFilter();
+  const selectedFilter = useThreadsTabFilter();
+  const threadsFilter = useDeferredValue(selectedFilter);
   const threadListV2Items = useMemo(
     () => (threadsFilter === "priority" ? filterPriorityListItems(threadListV2AllItems) : threadListV2AllItems),
     [threadsFilter, threadListV2AllItems],
@@ -1006,6 +1008,8 @@ export function HomeScreen(props: HomeScreenProps) {
                       alwaysBounceVertical: true,
                     }
                   : {})}
+                accessibilityElementsHidden={selectedFilter !== threadsFilter}
+                importantForAccessibility={selectedFilter === threadsFilter ? "auto" : "no-hide-descendants"}
                 data={threadListV2Items}
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
@@ -1059,6 +1063,11 @@ export function HomeScreen(props: HomeScreenProps) {
             </GestureDetector>
           </ThreadListPaneVisibleContext>
         </SwipeableScrollGateProvider>
+        {threadsFilter !== selectedFilter ? (
+          <View className="absolute inset-0 bg-screen">
+            <TransitionRows />
+          </View>
+        ) : null}
       </View>
     </View>
   );

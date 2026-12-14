@@ -5,8 +5,8 @@ import {
 } from "@goat2/client-runtime/goatBot";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { startTransition, use, useLayoutEffect, useMemo, useOptimistic, useState } from "react";
-import { I18nManager, Keyboard, Platform, Pressable, View } from "react-native";
+import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { I18nManager, Platform, Pressable, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useReducedMotion } from "react-native-reanimated";
@@ -87,8 +87,8 @@ export function WorkspaceMuseDock(props: {
   // has one dock and no slot context).
   const drivesPill = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const committedTab = workspace && !workspace.settingsOpen ? workspace.state.selectedTab : null;
-  // The tab the dock shows: the tapped one from the press until the switch commits (or is dropped).
-  const [shownTab, showTab] = useOptimistic<NavigationTab | null>(committedTab);
+  // A burst can return to the committed tab before React renders the intermediate choices.
+  const lastPress = useRef(committedTab);
   const [row, setRow] = useState(() => lastRow);
   const rowWidth = row.width;
   const indicator = dockIndicator();
@@ -133,9 +133,10 @@ export function WorkspaceMuseDock(props: {
   const committedIndex = committedTab === null ? -1 : NAVIGATION_TAB_ORDER.indexOf(committedTab);
   // oxlint-disable-next-line goat/react-effect-budget -- moves the shared UI-thread pill when the tab changes without a dock tap (deep link, Back, another bar)
   useLayoutEffect(() => {
-    if (!drivesPill || shownTab !== committedTab) return;
+    if (!drivesPill) return;
+    lastPress.current = committedTab;
     syncDockIndicator(committedIndex, { animate: !reduceMotion });
-  }, [drivesPill, shownTab, committedTab, committedIndex, workspace, reduceMotion]);
+  }, [drivesPill, committedTab, committedIndex, workspace, reduceMotion]);
 
   if (!workspace || keyboardVisible) return null;
 
@@ -170,24 +171,12 @@ export function WorkspaceMuseDock(props: {
   const handleSelectTab = (tab: NavigationTab) => {
     // Every press is counted, a re-tap included, so the UI-thread and JS tap counts stay aligned.
     pressDockIndicator(NAVIGATION_TAB_ORDER.indexOf(tab), { animate: !reduceMotion });
-    // Compare with the shown tab: going back to the committed tab while a switch is pending is a real tap.
-    if (tab === shownTab) return;
+    if (tab === lastPress.current) return;
+    lastPress.current = tab;
     if (Platform.OS === "ios") {
       void Haptics.selectionAsync().catch(() => {});
     }
-    Keyboard.dismiss();
-    // Leaving Settings also closes its route in the navigation store, which React always renders at once; selecting
-    // the tab in the same render keeps the two in one commit.
-    if (settingsOpen) {
-      selectTab(tab);
-      return;
-    }
-    // The switch renders as a transition: the dock paints the tapped tab first, and a later tap interrupts
-    // a switch that is still rendering instead of waiting behind it.
-    startTransition(() => {
-      showTab(tab);
-      selectTab(tab);
-    });
+    selectTab(tab);
   };
 
   const bottomPadding = Math.max(insets.bottom, 12);
@@ -241,7 +230,7 @@ export function WorkspaceMuseDock(props: {
                   );
                 }}
               >
-                {shownTab !== null && rowWidth > 0 ? (
+                {committedTab !== null && rowWidth > 0 ? (
                   <Animated.View
                     testID="muse-tab-indicator"
                     pointerEvents="none"
@@ -252,7 +241,7 @@ export function WorkspaceMuseDock(props: {
                   />
                 ) : null}
                 {NAVIGATION_TAB_ORDER.map((tab) => {
-                  const selected = shownTab === tab;
+                  const selected = committedTab === tab;
                   const showAttentionDot = tab === "inbox" && needsYouCount > 0;
                   const tabLabel = localizedWorkspaceTabLabel(tab, gt) || WORKSPACE_TAB_LABELS[tab];
                   return (

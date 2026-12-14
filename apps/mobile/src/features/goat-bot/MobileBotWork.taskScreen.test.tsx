@@ -1,4 +1,5 @@
 import "./goatBotNativeModules.testkit";
+import "./mobileBotWorkSafeArea.testkit";
 import { useState } from "react";
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -14,10 +15,10 @@ import { AsyncResult } from "effect/reactivity";
 const nativePlatform = vi.hoisted(() => ({ OS: "ios" as "ios" | "android" }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
-}));
+// Vite does not resolve Metro's .android suffix on the Android branch.
+vi.mock("./MobileSheetSafeArea", () => import("./MobileSheetSafeArea.android"));
 vi.mock("react-native", () => ({
+  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div data-keyboard>{children}</div>,
   Platform: nativePlatform,
   AccessibilityInfo: { announceForAccessibility: () => {} },
   Easing: { linear: (value: number) => value },
@@ -68,10 +69,11 @@ vi.mock("react-native", () => ({
     <input aria-label={props.accessibilityLabel} />
   ),
   Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) =>
-    visible ? <div>{children}</div> : null,
+    visible ? <div data-modal>{children}</div> : null,
   Alert: { alert: vi.fn() },
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: ({
+    className,
     children,
     onPress,
     disabled,
@@ -81,6 +83,7 @@ vi.mock("react-native", () => ({
     onAccessibilityAction,
   }: {
     children?: ReactNode;
+    className?: string;
     onPress?: () => void;
     disabled?: boolean;
     accessibilityState?: { selected?: boolean; expanded?: boolean };
@@ -89,6 +92,7 @@ vi.mock("react-native", () => ({
     onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
   }) => (
     <button
+      className={className}
       onClick={onPress}
       disabled={disabled}
       aria-pressed={accessibilityState?.selected}
@@ -319,6 +323,7 @@ let root: ReturnType<typeof createRoot> | undefined;
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
+  nativePlatform.OS = "ios";
   container.remove();
 });
 
@@ -815,7 +820,8 @@ it("a task's own screen names its coding threads by title, as Show work does (#3
   expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id: "thread-a" });
 });
 
-it("shows a chore task screen with one title and a scoped Details link", async () => {
+it.each(["ios", "android"] as const)("protects the %s chore controls when the parent consumed both insets", async (os) => {
+  nativePlatform.OS = os;
   reset();
   state.openThread.mockReset();
   state.task.data = { rows: [
@@ -828,6 +834,19 @@ it("shows a chore task screen with one title and a scoped Details link", async (
   await show("task-a");
   expect(text().match(/Travel guide/gu)).toHaveLength(1);
   expect(text()).toContain("Getting ready");
+  const safe = container.querySelector<HTMLElement>("[data-modal] [data-safe-provider] [data-safe-view]");
+  expect(safe?.style.paddingTop).toBe("59px");
+  expect(safe?.style.paddingBottom).toBe("34px");
+  expect(safe?.textContent).toContain("Travel guide");
+  for (const label of ["‹ Back", "Details"]) {
+    const control = button(label);
+    expect(control?.closest("[data-safe-view]")).toBe(safe);
+    expect(!!control?.closest("[data-keyboard]")).toBe(os === "android");
+    expect(control?.classList.contains("min-h-14")).toBe(true);
+    expect(control?.classList.contains("min-w-14")).toBe(true);
+  }
   await press("Details");
   expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id: "guide-worker" });
+  await press("‹ Back");
+  expect(button("Details")).toBeUndefined();
 });

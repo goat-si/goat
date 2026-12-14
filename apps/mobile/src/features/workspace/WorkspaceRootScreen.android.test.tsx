@@ -75,6 +75,10 @@ vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => null }));
 vi.mock("./WorkspaceTabPanes", () => ({ WorkspaceTabPanes: () => null }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
     mocks.dock = props;

@@ -77,6 +77,10 @@ vi.mock("../showcase/mobilePreviewDemo", () => ({
 }));
 vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
     mocks.dock = props;

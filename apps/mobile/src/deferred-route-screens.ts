@@ -1,22 +1,33 @@
 // Route screens that load on first navigation. Each loader calls require() with a literal path so
 // Metro still bundles the module; its code and imports run when the route first renders instead of at
 // app start. Stack.tsx keeps the initial Home screen as a static import.
-import { createElement, type ComponentProps } from "react";
+import { createElement, type ComponentProps, type ComponentType } from "react";
 import { deferredScreen } from "./features/layout/deferredRouteScreen";
+
+import { AfterFirstPaint } from "./components/ui/TransitionRows";
+
+// Full-size destinations only. Draft removal guards and content-sized sheet
+// measurements must be installed by their very first commit.
+function pageScreen<Props extends object>(load: () => ComponentType<Props>) {
+  const Screen = deferredScreen(load);
+  return function PageScreen(props: Props) {
+    return createElement(AfterFirstPaint, { children: createElement(Screen, props) });
+  };
+}
 
 const loadNotesRouteScreen = () =>
   require("./features/notes/NotesRouteScreen") as typeof import("./features/notes/NotesRouteScreen");
-export const NotesRouteScreen = deferredScreen(() => loadNotesRouteScreen().NotesRouteScreen);
+export const NotesRouteScreen = pageScreen(() => loadNotesRouteScreen().NotesRouteScreen);
 const loadMobileMediaStudioScreen = () => require("./features/media-gen/MobileMediaStudioScreen") as typeof import("./features/media-gen/MobileMediaStudioScreen");
 export const MobileMediaStudioScreen = deferredScreen(() => loadMobileMediaStudioScreen().MobileMediaStudioScreen);
 
 const loadArtifactViewerScreen = () =>
   require("./features/artifacts/ArtifactViewerScreen") as typeof import("./features/artifacts/ArtifactViewerScreen");
-export const ArtifactViewerScreen = deferredScreen(() => loadArtifactViewerScreen().ArtifactViewerScreen);
+export const ArtifactViewerScreen = pageScreen(() => loadArtifactViewerScreen().ArtifactViewerScreen);
 
 const loadNoteRouteScreen = () =>
   require("./features/notes/NoteRouteScreen") as typeof import("./features/notes/NoteRouteScreen");
-export const NoteRouteScreen = deferredScreen(() => loadNoteRouteScreen().NoteRouteScreen);
+export const NoteRouteScreen = pageScreen(() => loadNoteRouteScreen().NoteRouteScreen);
 
 const loadNoteConflictRouteScreen = () =>
   require("./features/notes/NoteConflictRouteScreen") as typeof import("./features/notes/NoteConflictRouteScreen");
@@ -70,7 +81,7 @@ const loadPullRequestRouteScreen = () =>
 export const PullRequestRouteScreen = deferredScreen(
   () => loadPullRequestRouteScreen().PullRequestRouteScreen,
 );
-export const PullRequestFileRouteScreen = deferredScreen(
+export const PullRequestFileRouteScreen = pageScreen(
   () => loadPullRequestRouteScreen().PullRequestFileRouteScreen,
 );
 
@@ -130,10 +141,10 @@ export const AttachmentFileScreen = deferredScreen(
 
 const loadThreadFilesRouteScreen = () =>
   require("./features/files/ThreadFilesRouteScreen") as typeof import("./features/files/ThreadFilesRouteScreen");
-export const ThreadFilesTreeScreen = deferredScreen(
+export const ThreadFilesTreeScreen = pageScreen(
   () => loadThreadFilesRouteScreen().ThreadFilesTreeScreen,
 );
-export const ThreadFileScreen = deferredScreen(() => loadThreadFilesRouteScreen().ThreadFileScreen);
+export const ThreadFileScreen = pageScreen(() => loadThreadFilesRouteScreen().ThreadFileScreen);
 
 const loadReviewCommentComposerSheet = () =>
   require("./features/review/ReviewCommentComposerSheet") as typeof import("./features/review/ReviewCommentComposerSheet");
@@ -266,13 +277,13 @@ export const NewTaskEnvironmentPickerRouteScreen = deferredScreen(
 
 const loadThreadSettingsSheet = () =>
   require("./features/threads/ThreadSettingsSheet") as typeof import("./features/threads/ThreadSettingsSheet");
-export const ExistingThreadModelPickerRouteScreen = deferredScreen(
+export const ExistingThreadModelPickerRouteScreen = pageScreen(
   () => loadThreadSettingsSheet().ExistingThreadModelPickerRouteScreen,
 );
 export const ExistingThreadSettingsRouteScreen = deferredScreen(
   () => loadThreadSettingsSheet().ExistingThreadSettingsRouteScreen,
 );
-export const NewTaskModelPickerRouteScreen = deferredScreen(
+export const NewTaskModelPickerRouteScreen = pageScreen(
   () => loadThreadSettingsSheet().NewTaskModelPickerRouteScreen,
 );
 export const NewTaskThreadSettingsRouteScreen = deferredScreen(
@@ -281,74 +292,74 @@ export const NewTaskThreadSettingsRouteScreen = deferredScreen(
 
 const loadNewTaskRouteScreen = () =>
   require("./features/threads/NewTaskRouteScreen") as typeof import("./features/threads/NewTaskRouteScreen");
-export const NewTaskRouteScreen = deferredScreen(() => loadNewTaskRouteScreen().NewTaskRouteScreen);
+export const NewTaskRouteScreen = pageScreen(() => loadNewTaskRouteScreen().NewTaskRouteScreen);
 
 const loadSettingsNavigationRouteScreen = () =>
   require("./features/settings/SettingsNavigationRouteScreen") as typeof import("./features/settings/SettingsNavigationRouteScreen");
-export const SettingsNavigationRouteScreen = deferredScreen(
+export const SettingsNavigationRouteScreen = pageScreen(
   () => loadSettingsNavigationRouteScreen().SettingsNavigationRouteScreen,
 );
 
 const loadSettingsAppearanceRouteScreen = () =>
   require("./features/settings/SettingsAppearanceRouteScreen") as typeof import("./features/settings/SettingsAppearanceRouteScreen");
-export const SettingsAppearanceRouteScreen = deferredScreen(
+export const SettingsAppearanceRouteScreen = pageScreen(
   () => loadSettingsAppearanceRouteScreen().SettingsAppearanceRouteScreen,
 );
 
 const loadSettingsClientStorageRouteScreen = () =>
   require("./features/settings/SettingsClientStorageRouteScreen") as typeof import("./features/settings/SettingsClientStorageRouteScreen");
-export const SettingsClientStorageRouteScreen = deferredScreen(
+export const SettingsClientStorageRouteScreen = pageScreen(
   () => loadSettingsClientStorageRouteScreen().SettingsClientStorageRouteScreen,
 );
 
 const loadSettingsDiagnosticsRouteScreen = () =>
   require("./features/diagnostics/SettingsDiagnosticsRouteScreen") as typeof import("./features/diagnostics/SettingsDiagnosticsRouteScreen");
-export const SettingsDiagnosticsRouteScreen = deferredScreen(
+export const SettingsDiagnosticsRouteScreen = pageScreen(
   () => loadSettingsDiagnosticsRouteScreen().SettingsDiagnosticsRouteScreen,
 );
 
 const loadSettingsProviderAccountsRouteScreen = () =>
   require("./features/settings/SettingsProviderAccountsRouteScreen") as typeof import("./features/settings/SettingsProviderAccountsRouteScreen");
-export const SettingsProviderAccountsRouteScreen = deferredScreen(
+export const SettingsProviderAccountsRouteScreen = pageScreen(
   () => loadSettingsProviderAccountsRouteScreen().SettingsProviderAccountsRouteScreen,
 );
 
 const loadSettingsEnvironmentDetailRouteScreen = () =>
   require("./features/settings/SettingsEnvironmentDetailRouteScreen") as typeof import("./features/settings/SettingsEnvironmentDetailRouteScreen");
-export const SettingsEnvironmentDetailRouteScreen = deferredScreen(
+export const SettingsEnvironmentDetailRouteScreen = pageScreen(
   () => loadSettingsEnvironmentDetailRouteScreen().SettingsEnvironmentDetailRouteScreen,
 );
 
 const loadSettingsEnvironmentsRouteScreen = () =>
   require("./features/settings/SettingsEnvironmentsRouteScreen") as typeof import("./features/settings/SettingsEnvironmentsRouteScreen");
-export const SettingsEnvironmentsRouteScreen = deferredScreen(
+export const SettingsEnvironmentsRouteScreen = pageScreen(
   () => loadSettingsEnvironmentsRouteScreen().SettingsEnvironmentsRouteScreen,
 );
 
 const loadSettingsFollowUpRouteScreen = () =>
   require("./features/settings/SettingsFollowUpRouteScreen") as typeof import("./features/settings/SettingsFollowUpRouteScreen");
-export const SettingsFollowUpRouteScreen = deferredScreen(
+export const SettingsFollowUpRouteScreen = pageScreen(
   () => loadSettingsFollowUpRouteScreen().SettingsFollowUpRouteScreen,
 );
 
 const loadSettingsLanguageRouteScreen = () =>
   require("./features/settings/SettingsLanguageRouteScreen") as typeof import("./features/settings/SettingsLanguageRouteScreen");
-export const SettingsLanguageRouteScreen = deferredScreen(
+export const SettingsLanguageRouteScreen = pageScreen(
   () => loadSettingsLanguageRouteScreen().SettingsLanguageRouteScreen,
 );
 
 const loadSettingsServerControlsRouteScreen = () =>
   require("./features/settings/SettingsServerControlsRouteScreen") as typeof import("./features/settings/SettingsServerControlsRouteScreen");
-export const SettingsEnvironmentAgentBehaviorRouteScreen = deferredScreen(
+export const SettingsEnvironmentAgentBehaviorRouteScreen = pageScreen(
   () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentAgentBehaviorRouteScreen,
 );
-export const SettingsEnvironmentMaintenanceRouteScreen = deferredScreen(
+export const SettingsEnvironmentMaintenanceRouteScreen = pageScreen(
   () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentMaintenanceRouteScreen,
 );
-export const SettingsEnvironmentNewThreadsRouteScreen = deferredScreen(
+export const SettingsEnvironmentNewThreadsRouteScreen = pageScreen(
   () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentNewThreadsRouteScreen,
 );
-export const SettingsEnvironmentSourceControlRouteScreen = deferredScreen(
+export const SettingsEnvironmentSourceControlRouteScreen = pageScreen(
   () => loadSettingsServerControlsRouteScreen().SettingsEnvironmentSourceControlRouteScreen,
 );
 
@@ -375,40 +386,40 @@ export const ScheduledTaskBranchPickerRouteScreen = deferredScreen(
 
 const loadSettingsKeyboardRouteScreen = () =>
   require("./features/settings/SettingsKeyboardRouteScreen") as typeof import("./features/settings/SettingsKeyboardRouteScreen");
-export const SettingsKeyboardRouteScreen = deferredScreen(
+export const SettingsKeyboardRouteScreen = pageScreen(
   () => loadSettingsKeyboardRouteScreen().SettingsKeyboardRouteScreen,
 );
 
 const loadSettingsLegalRouteScreen = () =>
   require("./features/settings/SettingsLegalRouteScreen") as typeof import("./features/settings/SettingsLegalRouteScreen");
-export const SettingsLegalRouteScreen = deferredScreen(
+export const SettingsLegalRouteScreen = pageScreen(
   () => loadSettingsLegalRouteScreen().SettingsLegalRouteScreen,
 );
 
 const loadSettingsMicrophoneRouteScreen = () =>
   require("./features/settings/SettingsMicrophoneRouteScreen") as typeof import("./features/settings/SettingsMicrophoneRouteScreen");
-export const SettingsMicrophoneRouteScreen = deferredScreen(
+export const SettingsMicrophoneRouteScreen = pageScreen(
   () => loadSettingsMicrophoneRouteScreen().SettingsMicrophoneRouteScreen,
 );
 
 const loadSettingsOpenSourceLicensesRouteScreen = () =>
   require("./features/settings/SettingsOpenSourceLicensesRouteScreen") as typeof import("./features/settings/SettingsOpenSourceLicensesRouteScreen");
-export const SettingsOpenSourceLicenseRouteScreen = deferredScreen(
+export const SettingsOpenSourceLicenseRouteScreen = pageScreen(
   () => loadSettingsOpenSourceLicensesRouteScreen().SettingsOpenSourceLicenseRouteScreen,
 );
-export const SettingsOpenSourceLicensesRouteScreen = deferredScreen(
+export const SettingsOpenSourceLicensesRouteScreen = pageScreen(
   () => loadSettingsOpenSourceLicensesRouteScreen().SettingsOpenSourceLicensesRouteScreen,
 );
 
 const loadSettingsProjectGroupingRouteScreen = () =>
   require("./features/settings/SettingsProjectGroupingRouteScreen") as typeof import("./features/settings/SettingsProjectGroupingRouteScreen");
-export const SettingsProjectGroupingRouteScreen = deferredScreen(
+export const SettingsProjectGroupingRouteScreen = pageScreen(
   () => loadSettingsProjectGroupingRouteScreen().SettingsProjectGroupingRouteScreen,
 );
 
 const loadSettingsProjectOverviewRouteScreen = () =>
   require("./features/settings/SettingsProjectOverviewRouteScreen") as typeof import("./features/settings/SettingsProjectOverviewRouteScreen");
-export const SettingsProjectOverviewRouteScreen = deferredScreen(
+export const SettingsProjectOverviewRouteScreen = pageScreen(
   () => loadSettingsProjectOverviewRouteScreen().SettingsProjectOverviewRouteScreen,
 );
 
@@ -420,17 +431,17 @@ export const UsageLimitAccountScreen = deferredScreen(
 
 const loadUsageRouteScreen = () =>
   require("./features/usage/UsageRouteScreen") as typeof import("./features/usage/UsageRouteScreen");
-export const UsageRouteScreen = deferredScreen(() => loadUsageRouteScreen().UsageRouteScreen);
+export const UsageRouteScreen = pageScreen(() => loadUsageRouteScreen().UsageRouteScreen);
 
 const loadSettingsAboutRouteScreen = () =>
   require("./features/settings/SettingsAboutRouteScreen") as typeof import("./features/settings/SettingsAboutRouteScreen");
-export const SettingsAboutRouteScreen = deferredScreen(
+export const SettingsAboutRouteScreen = pageScreen(
   () => loadSettingsAboutRouteScreen().SettingsAboutRouteScreen,
 );
 
 const loadSettingsNotificationsRouteScreen = () =>
   require("./features/settings/SettingsNotificationsRouteScreen") as typeof import("./features/settings/SettingsNotificationsRouteScreen");
-export const SettingsNotificationsRouteScreen = deferredScreen(
+export const SettingsNotificationsRouteScreen = pageScreen(
   () => loadSettingsNotificationsRouteScreen().SettingsNotificationsRouteScreen,
 );
 
@@ -439,8 +450,9 @@ const loadGoatBotRouteScreen = () =>
 // Compose the two features here so the bot screen never imports Inbox or its navigation tree.
 const BotQuestions = deferredScreen(() => loadDecisionsRouteScreen().MobileBotQuestions);
 type BotRouteProps = ComponentProps<ReturnType<typeof loadGoatBotRouteScreen>["GoatBotRouteScreen"]>;
+const BotPage = pageScreen(() => loadGoatBotRouteScreen().GoatBotRouteScreen);
 export function GoatBotRouteScreen(props: Omit<BotRouteProps, "questionCards">) {
-  return createElement(loadGoatBotRouteScreen().GoatBotRouteScreen, { ...props, questionCards: BotQuestions });
+  return createElement(BotPage, { ...props, questionCards: BotQuestions });
 }
 
 /** The routes a workspace list row opens, which run their modules ahead of the first tap. */
@@ -513,12 +525,12 @@ export function resetDetailRoutePreloadsForTests(): void {
 
 const loadSettingsRouteScreen = () =>
   require("./features/settings/SettingsRouteScreen") as typeof import("./features/settings/SettingsRouteScreen");
-export const SettingsRouteScreen = deferredScreen(
+export const SettingsRouteScreen = pageScreen(
   () => loadSettingsRouteScreen().SettingsRouteScreen,
 );
 
 const loadSettingsThreadsRouteScreen = () =>
   require("./features/settings/SettingsThreadsRouteScreen") as typeof import("./features/settings/SettingsThreadsRouteScreen");
-export const SettingsThreadsRouteScreen = deferredScreen(
+export const SettingsThreadsRouteScreen = pageScreen(
   () => loadSettingsThreadsRouteScreen().SettingsThreadsRouteScreen,
 );

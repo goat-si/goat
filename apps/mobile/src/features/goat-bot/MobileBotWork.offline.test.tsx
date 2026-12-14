@@ -1,4 +1,5 @@
 import "./goatBotNativeModules.testkit";
+import "./mobileBotWorkSafeArea.testkit";
 import { useState } from "react";
 import { act, useEffect, useImperativeHandle, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
@@ -24,9 +25,6 @@ const nativeAlert = vi.hoisted(() => vi.fn());
 const nativePlatform = vi.hoisted(() => ({ OS: "ios" as "ios" | "android" }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
-}));
 vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
   Platform: nativePlatform,
@@ -984,6 +982,11 @@ it("opens a GOAT 2 chore in Home before any activity and keeps its scoped thread
   expect(container.textContent).toContain("Task started");
   expect(container.textContent).toContain("Getting ready");
   expect(button("Go to thread")).toBeUndefined();
+  expect(container.querySelectorAll("[data-safe-view]")).toHaveLength(1);
+  expect(button("‹ Back")?.closest("[data-safe-view]")).toBe(home()?.closest("[data-safe-view]"));
+  await press("‹ Back");
+  expect(button("Details")).toBeUndefined();
+  await press("Prepare a travel guide");
   await act(async () => { await import("./MobileGeneralThreadActions"); });
   await press("Pin");
   expect(state.threadAction).toHaveBeenCalledWith("pin", { environmentId: "env", input: { threadId: id } });
@@ -1011,6 +1014,9 @@ it("keeps the active command inside the native detail sheet and closes it on Bac
   expect(container.textContent).not.toContain("cat notes.txt");
   await press("Gathering information");
   expect(container.textContent).toContain("cat notes.txt");
+  const detail = container.querySelector<HTMLElement>("[data-safe-provider] [data-safe-provider] [data-safe-view]");
+  expect(detail?.textContent).toContain("cat notes.txt");
+  expect(detail?.style.paddingBottom).toBe("34px");
   const back = [...container.querySelectorAll('button[aria-label="System back"]')].at(-1);
   await act(async () => (back as HTMLButtonElement).click());
   expect(container.textContent).not.toContain("cat notes.txt");

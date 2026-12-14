@@ -532,7 +532,7 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
     const destination = slotWorkspace.settingsOpen
       ? "settings"
       : slotWorkspace.state.selectedTab;
-    const page = prewarming
+    const page = prewarming && usesSplitView
       ? workspaceTabPage(
           { routes: [primaryRoute] },
           destination,

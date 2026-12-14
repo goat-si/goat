@@ -9,7 +9,7 @@ import {
 } from "@goat2/contracts";
 import { makeWindow } from "@goat2/shared/usageFormat";
 import { mergeUsage } from "@goat2/shared/usageMerge";
-import { act, type ReactNode } from "react";
+import { Profiler, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -519,12 +519,12 @@ function makeFilteredPeriodSummary(): UsageSummary {
   };
 }
 
-function renderScreen() {
+function renderScreen(onCommit?: (host: HTMLDivElement) => void) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
   act(() => {
-    root.render(<UsageRouteScreen />);
+    root.render(<Profiler id="usage" onRender={() => onCommit?.(container)}><UsageRouteScreen /></Profiler>);
   });
   return {
     container,
@@ -572,9 +572,16 @@ describe("UsageRouteScreen", () => {
 
   it("opens a populated iOS token chart from Remaining", () => {
     mockState.usageView = makeUsageView({ summary: makeUsageSummary("goat2:usage-ledger") });
-    const view = renderScreen();
+    const commits: boolean[] = [];
+    const view = renderScreen((host) => {
+      if (findButton(host, "Tokens & cost")?.getAttribute("aria-selected") === "true") {
+        commits.push(Boolean(host.querySelector('[data-testid="usage-daily-chart"]')));
+      }
+    });
     try {
       act(() => findButton(view.container, "Tokens & cost")?.click());
+      expect(commits[0]).toBe(false);
+      expect(commits.at(-1)).toBe(true);
       expect(view.container.querySelector('[data-testid="usage-daily-chart"] button')).not.toBeNull();
     } finally {
       view.cleanup();

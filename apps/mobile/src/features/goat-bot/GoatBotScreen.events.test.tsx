@@ -1,4 +1,5 @@
 import "./goatBotNativeModules.testkit";
+import "./mobileBotWorkSafeArea.testkit";
 import { act, useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
@@ -244,9 +245,6 @@ vi.mock("react-native-reanimated", () => ({
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   useReanimatedKeyboardAnimation: () => ({ progress: { value: 0 } }),
-}));
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ bottom: 0, top: 0 }),
 }));
 vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
 vi.mock("../settings/SettingsMemoryEntryPoints", () => ({ MemoryReportLink: () => null }));

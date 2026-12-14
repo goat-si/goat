@@ -1,3 +1,4 @@
+import { WorkspaceTabBody } from "./WorkspaceTabBody";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
@@ -382,11 +383,15 @@ function WorkspaceRootBody(props: {
           }
         >
           {settingsOpen ? (
-            <SettingsRouteScreen />
+            <WorkspaceTabBody tab="settings" onOpenAccountMenu={openAccountMenu}>
+              <SettingsRouteScreen />
+            </WorkspaceTabBody>
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
           ) : state.selectedTab === "bots" ? (
-            <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+            <WorkspaceTabBody tab="bots" onOpenAccountMenu={openAccountMenu}>
+              <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+            </WorkspaceTabBody>
           ) : state.selectedTab === "threads" ? (
             demoEnabled ? (
               <ThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
@@ -396,11 +401,17 @@ function WorkspaceRootBody(props: {
                 {/* The header above already takes the top safe area. */}
                 <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                   <WorkspaceTabHeaderAboveContext value>
-                    {threadsFilter === "terminals" ? (
-                      <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
-                    ) : (
-                      <HomeRouteScreen />
-                    )}
+                    <WorkspaceTabBody
+                      key={threadsFilter === "terminals" ? "terminals" : "threads"}
+                      tab="threads"
+                      onOpenAccountMenu={openAccountMenu}
+                    >
+                      {threadsFilter === "terminals" ? (
+                        <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
+                      ) : (
+                        <HomeRouteScreen />
+                      )}
+                    </WorkspaceTabBody>
                   </WorkspaceTabHeaderAboveContext>
                 </SafeAreaInsetsContext>
               </View>
@@ -408,9 +419,13 @@ function WorkspaceRootBody(props: {
               <HomeRouteScreen />
             )
           ) : state.selectedTab === "inbox" ? (
-            <InboxTabScreen onOpenAccountMenu={openAccountMenu} />
+            <WorkspaceTabBody tab="inbox" onOpenAccountMenu={openAccountMenu}>
+              <InboxTabScreen onOpenAccountMenu={openAccountMenu} />
+            </WorkspaceTabBody>
           ) : (
-            <LibraryTabScreen onOpenAccountMenu={openAccountMenu} />
+            <WorkspaceTabBody tab="library" onOpenAccountMenu={openAccountMenu}>
+              <LibraryTabScreen onOpenAccountMenu={openAccountMenu} />
+            </WorkspaceTabBody>
           )}
         </SafeAreaInsetsContext>
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (

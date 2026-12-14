@@ -62,6 +62,10 @@ vi.mock("./WorkspaceTabPanes", () => ({
   },
 }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", async () => {
   const { WorkspaceFloatingDockClearanceContext } = await import(
     "./workspace-bottom-clearance-context"

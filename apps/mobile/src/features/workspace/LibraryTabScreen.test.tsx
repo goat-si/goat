@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { EnvironmentId } from "@goat2/contracts";
-import { act, type ReactNode } from "react";
+import { Activity, Profiler, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -329,11 +329,15 @@ import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-function renderLibrary() {
+function renderLibrary(onCommit?: (host: HTMLDivElement) => void) {
   const host = document.createElement("div");
   const root = createRoot(host);
   act(() => {
-    root.render(<LibraryTabScreen onOpenAccountMenu={() => {}} />);
+    root.render(
+      <Profiler id="library" onRender={() => onCommit?.(host)}>
+        <LibraryTabScreen onOpenAccountMenu={() => {}} />
+      </Profiler>,
+    );
   });
   return {
     host,
@@ -555,7 +559,12 @@ describe("LibraryTabScreen live production data", () => {
       { environmentId: "env-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
     ];
     mocks.phoneCapabilitiesById.set("env-mac", []);
-    const { host, unmount } = renderLibrary();
+    const commits: boolean[] = [];
+    const { host, unmount } = renderLibrary((view) => {
+      if (view.querySelector('[data-testid="library-segment-artifacts"][aria-selected="true"]')) {
+        commits.push(Boolean(view.querySelector('[data-testid="artifacts-browser"]')));
+      }
+    });
     const segments = [...host.querySelectorAll('[data-testid^="library-segment-"]')].map((el) =>
       el.getAttribute("data-testid"),
     );
@@ -564,6 +573,8 @@ describe("LibraryTabScreen live production data", () => {
     act(() => {
       (host.querySelector('[data-testid="library-segment-artifacts"]') as HTMLButtonElement).click();
     });
+    expect(commits[0]).toBe(false);
+    expect(commits.at(-1)).toBe(true);
     const browser = host.querySelector('[data-testid="artifacts-browser"]') as HTMLButtonElement;
     expect(browser.textContent).toBe("env-mac:connected");
     act(() => {
@@ -935,6 +946,43 @@ describe("LibraryTabScreen live production data", () => {
     const { host, unmount } = renderLibrary();
     expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toBe("B");
     unmount();
+  });
+
+  it("keeps a local pick on reveal but never revives it after the shared machine changes", () => {
+    mocks.workspace.environments = ["A", "B", "C"].map((id) => ({
+      environmentId: id, environmentLabel: "Mac " + id, connectionState: "connected",
+    }));
+    selectFleetMachine(EnvironmentId.make("A"));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const render = (mode: "visible" | "hidden") => act(() => root.render(
+      <Activity mode={mode}><LibraryTabScreen onOpenAccountMenu={() => {}} /></Activity>,
+    ));
+    const pill = () => host.querySelector<HTMLButtonElement>('[data-testid="library-machine-pill"]')!;
+    try {
+      render("visible");
+      act(() => pill().click());
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="fleet-machine-B"]')!.click());
+      expect(pill().textContent).toContain("Mac B");
+      render("hidden");
+      render("visible");
+      expect(pill().textContent).toContain("Mac B");
+      render("hidden");
+      act(() => {
+        selectFleetMachine(EnvironmentId.make("C"));
+        selectFleetMachine(EnvironmentId.make("A"));
+      });
+      render("visible");
+      expect(pill().textContent).toContain("Mac A");
+      act(() => pill().click());
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="fleet-machine-B"]')!.click());
+      act(() => selectFleetMachine(EnvironmentId.make("C")));
+      expect(pill().textContent).toContain("Mac C");
+      act(() => selectFleetMachine(EnvironmentId.make("A")));
+      expect(pill().textContent).toContain("Mac A");
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("searches fleets larger than eight and keeps a single-machine shared filter unchanged", () => {
