@@ -385,14 +385,17 @@ pub fn orchestration_for_session(
 /// strictly on the implemented `pull_request.*` paths this host serves.
 pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if listed("pull_request.link") {
+    if listed("pull_request.create") {
         parts.push(
-            "`pull_request.link` each PR you create, take over or push to (full URL, each stack layer; say if linking fails; skip PRs you only read or review)."
+            "Open PRs with `pull_request.create` (host forge, auto-link). No connectors or CLI."
                 .to_owned(),
         );
     }
+    if listed("pull_request.link") {
+        parts.push("`pull_request.link` unlinked PRs you create, take over or push to (full URL per layer). Report failures. Skip read-only PRs.".to_owned());
+    }
     if listed("pull_request.watch") && listed("pull_request.unwatch") {
-        parts.push("`pull_request.watch` when asked to monitor a PR or work waits on checks/reviews, then end the turn; `pull_request.unwatch` when handing back. Children do not watch.".to_owned());
+        parts.push("`pull_request.watch` to monitor or await CI/reviews, then end turn. Children never watch. `pull_request.unwatch` on handback.".to_owned());
     }
     let read_paths: Vec<&str> = [
         "pull_request.list",
@@ -409,7 +412,7 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
     }
     if listed("pull_request.action") {
         // Which states it changes is in its catalog description (goat_describe).
-        parts.push("`pull_request.action` changes PR state, never a forge CLI: pass the head SHA you read; reconcile an unknown outcome first.".to_owned());
+        parts.push("`pull_request.action` changes state via host forge, never CLI. Pass the head SHA you read. Reconcile unknowns first.".to_owned());
     }
     if parts.is_empty() {
         return None;

@@ -311,8 +311,6 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
     // A link stores only a folder on this host: a thread folder from another machine (empty,
     // relative or another OS's form) is replaced by the host's own credential context.
     let cwd = host.forge().credential_context_cwd(&thread_cwd).await;
-    let data_dir = host.options().data_dir.clone();
-
     // Check run liveness before any forge network I/O, then release the fence across the
     // network round-trip so a Stop never blocks on forge latency; re-acquire the fence
     // below before committing the link.
@@ -361,9 +359,31 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
         }
     };
 
+    if let Err(error) = persist_pr_link(host, caller, &card, cwd, &summary).await {
+        return error;
+    }
+    let url = summary.url.clone();
+    SurfaceResult::ok(json!({
+        "linked": true,
+        "threadId": card.id,
+        "pullRequest": summary,
+        "url": url,
+    }))
+}
+
+/// Commit an already resolved PR under the same run fence and watch lock for
+/// explicit links and for a create whose approval includes the link.
+pub(super) async fn persist_pr_link(
+    host: &Host,
+    caller: &Caller,
+    card: &ThreadCard,
+    cwd: PathBuf,
+    summary: &PullRequestSummary,
+) -> Result<(), SurfaceResult> {
+    let data_dir = host.options().data_dir.clone();
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
-        Err(e) => return *e,
+        Err(e) => return Err(*e),
     };
     {
         // Both link writes happen under pr_watch_lock: a watch start writes the same two stores
@@ -373,12 +393,12 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
             host.forge()
                 .try_link_thread_pr(card.id.clone(), cwd.clone(), summary.clone())
         {
-            return SurfaceResult::err(
+            return Err(SurfaceResult::err(
                 ErrorCode::Internal,
                 "storage_failed",
                 format!("Failed to persist pull request link: {err}"),
                 true,
-            );
+            ));
         }
         let persisted = PersistedPrLink {
             thread_id: card.id.clone(),
@@ -389,23 +409,17 @@ pub(super) async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) ->
         let write_res =
             tokio::task::spawn_blocking(move || save_pr_link(&data_dir, persisted)).await;
         if let Err(err) = write_res.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string()))) {
-            return SurfaceResult::err(
+            return Err(SurfaceResult::err(
                 ErrorCode::Internal,
                 "storage_failed",
                 format!("Failed to persist pull request link: {err}"),
                 true,
-            );
+            ));
         }
     }
 
     host.refresh_pr_card(&card.id);
-    let url = summary.url.clone();
-    SurfaceResult::ok(json!({
-        "linked": true,
-        "threadId": card.id,
-        "pullRequest": summary,
-        "url": url,
-    }))
+    Ok(())
 }
 
 pub(super) async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {

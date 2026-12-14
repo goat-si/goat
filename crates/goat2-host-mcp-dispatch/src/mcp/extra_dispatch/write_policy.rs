@@ -572,6 +572,13 @@ pub(crate) async fn authorize_extra_write(
                 parse_pr_url(raw).map_err(invalid_params)?;
             }
         }
+        // Replays still require target access. Only a new reservation resolves the checkout
+        // and opens a per-call approval, before any authenticated forge request.
+        "pull_request.create" => {
+            return pr_create::validate(host, caller, args)
+                .map(|_| ())
+                .map_err(|r| *r);
+        }
         "pull_request.action" => {
             let (_, _, policy) = validate_pr_action(host, caller, args)?;
             return enforce_extra_write_policy(host, caller, path, policy).await;
