@@ -17,3 +17,9 @@ GOAT 1 at `bd37d35b333b` used a separate Swift chart (`apps/mobile/src/features/
 - RED `3b6750aabe` against the base. The runtime selection failed 6 tests, including the exact unsupported-method message and an unadvertised fleet subscription. The mobile selection failed 19 tests including the token tab, Korean and English quota rows, peer visibility and the back action.
 - GREEN development runs through `1e045bebb2` and the refinements in `475c2068ee`. Mobile Usage, viewed hook, catalogs, color coverage and fleet session checks passed 103 tests. Client-runtime PR, policy and fleet usage checks passed 59. Focused typechecks passed. The PR records the final head gates.
 - NOT RUN: Release Hermes simulator verification and evidence upload belong to the coordinator on the reviewed head. Check both populated Usage tabs, the filter, and PR Files before merge. React DOM tests exercise line limits and layout structure, without measuring iOS text.
+
+## Independent review follow-up
+
+The first Astra review of `62eaa9c687` found two blockers. At `b2f7dbf80f`, `pnpm --filter @goat/mobile test --maxWorkers=6 UsageRouteScreen.test` failed three cases. After dropping a relay, both a Pen peer and a ledger-only machine were sent to a second host. A hidden peer also reappeared in an aggregate report. `pnpm --filter @goat2/client-runtime test --maxWorkers=6 prMethods.reads` sent one request when the caller required a viewer guard the read frame cannot carry.
+
+Retain the chosen relay for each machine selection, require live membership for peers, filter hidden or switched-off report rows and stop the read when its route disappears. Reject account-guarded reads before dispatch. Use compact reset durations even in the last minute. The two focused selections with the scoped hook suite passed 28 mobile and 6 adapter tests after the corrections. Re-run both reviews on the corrected head.

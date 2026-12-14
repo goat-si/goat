@@ -42,11 +42,11 @@ import { withNativeGlassHeaderItem } from "../layout/native-glass-header-items";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import {
-  CONNECTED_SCOPE,
   machineReportOf,
   scopedLedgerUsage,
   usageScopeTarget,
   type UsageScope,
+  type MachineRef,
 } from "./ledger/scopedLedgerView";
 import {
   scopedNoticeText,
@@ -92,6 +92,10 @@ const UsageFleetSection = lazy(() => import("./fleet/UsageFleetSection"));
 
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_LABEL[provider];
 
+type RoutedScope =
+  | Exclude<UsageScope, { kind: "machine" }>
+  | { kind: "machine"; machine: MachineRef; via: EnvironmentId; source: "peer" | "report" };
+
 export function UsageRouteScreen(props: { readonly workspace?: boolean }) {
   const route = useRoute<RouteProp<{ Usage: { tab?: string } | undefined }, "Usage">>();
   return <UsageScreen workspace={props.workspace} tabParam={route.params?.tab} />;
@@ -120,7 +124,7 @@ function UsageScreen(props: {
   const [metric, setMetric] = useState<UsageChartMetric>("tokens");
   const [chartKind, setChartKind] = useState<UsageChartKind>("bar");
   const [longRangeView, setLongRangeView] = useState<"heatmap" | "chart">("heatmap");
-  const [scope, setScope] = useState<UsageScope>(CONNECTED_SCOPE);
+  const [scope, setScope] = useState<RoutedScope>({ kind: "connected" });
   const { range, window } = windowSelection;
   const isPast24Hours = range === "1d";
   const heatmapRange = heatmapRangeOf(range);
@@ -149,12 +153,12 @@ function UsageScreen(props: {
     fleetVisible,
   });
   const selectedPeer = scope.kind === "machine"
-    ? peers.find((peer) => peer.machine.nodeId === scope.machine.nodeId)
+    ? peers.find((peer) => peer.via === scope.via && peer.machine.nodeId === scope.machine.nodeId)
     : undefined;
   // A fleet ledger also lists the relay itself. Its limits are already on the direct board.
   const directMachine = scope.kind === "machine"
     ? connectedIds.find((id) => snapshots.some((route) =>
-        route.environmentId === id && route.localNodeId === scope.machine.nodeId))
+        id === scope.via && route.environmentId === id && route.localNodeId === scope.machine.nodeId))
     : undefined;
   const directFilter = directMachine ? new Set([directMachine]) : selectedEnvironmentIds;
   const showDirect = scope.kind !== "machine" || directMachine !== undefined;
@@ -235,13 +239,33 @@ function UsageScreen(props: {
     .filter((environment) => environment.isConnected && environment.canReadDiagnostics)
     .map((environment) => ({ environmentId: environment.environmentId, label: environment.label }));
   const readScopedLedger = useScopedUsageLedgerReader();
-  const relay = selectedPeer?.via ?? directMachine;
-  const targetHosts = relay ? ledgerHosts.filter((host) => host.environmentId === relay) : ledgerHosts;
+  // Never send a peer's name or id to a different paired host if its relay goes away.
+  const hiddenOn = (via: EnvironmentId, nodeId: string) =>
+    snapshots.find((route) => route.environmentId === via)?.machines.some(({ status }) =>
+      status.machine.nodeId === nodeId && (status.hidden || status.enabled === false),
+    ) === true;
+  const targetHosts = scope.kind === "machine"
+    ? ledgerHosts.filter((host) => host.environmentId === scope.via &&
+        (scope.source === "peer" ? selectedPeer !== undefined : !hiddenOn(scope.via, scope.machine.nodeId)))
+    : ledgerHosts;
+  const lostRoute = scope.kind === "machine" && targetHosts.length === 0;
   const scoped = useScopedUsageLedger(
     readScopedLedger,
     targetHosts,
     showingTokens ? usageScopeTarget(scope) : null,
   );
+  const reportHost = scoped.fleetVia?.environmentId;
+  const reported = reportHost === undefined ? [] : scoped.machines.filter(
+    (entry) => !hiddenOn(reportHost, entry.machine.nodeId),
+  );
+  const selectMachine = (machine: MachineRef) => {
+    const peer = peers.find((candidate) => candidate.machine.nodeId === machine.nodeId);
+    if (peer) {
+      setScope({ kind: "machine", machine: peer.machine, via: peer.via, source: "peer" });
+    } else if (reportHost && reported.some((entry) => entry.machine.nodeId === machine.nodeId)) {
+      setScope({ kind: "machine", machine, via: reportHost, source: "report" });
+    }
+  };
   const scopedMode = scope.kind !== "connected";
   const viaLabel = scoped.via?.label ?? targetHosts[0]?.label ?? null;
   const selectedReport =
@@ -265,7 +289,7 @@ function UsageScreen(props: {
     scopedUsage !== null && !scopedUsage.hourly
       ? groupChartColumns(scopedUsage.chartKeys, scopedUsage.chartTotals)
       : null;
-  const scopedNotice =
+  const scopedNotice = lostRoute ? gt("Offline") :
     scope.kind === "connected" || scoped.status === "local"
       ? null
       : scopedNoticeText({ scope, status: scoped.status, viaLabel, entry: selectedReport, gt });
@@ -404,17 +428,17 @@ function UsageScreen(props: {
     const peer = peers.find((entry) => `peer:${entry.machine.nodeId}` === value);
     if (peer) {
       setSelectedEnvironmentIds(null);
-      setScope({ kind: "machine", machine: peer.machine });
+      selectMachine(peer.machine);
       return;
     }
     if (value === "all") {
-      setScope(CONNECTED_SCOPE);
+      setScope({ kind: "connected" });
       setSelectedEnvironmentIds(null);
       return;
     }
     const id = environments.find((env) => env.environmentId === value)?.environmentId;
     if (!id) return;
-    setScope(CONNECTED_SCOPE);
+    setScope({ kind: "connected" });
     setSelectedEnvironmentIds((selected) =>
       hasPeers && (selected === null || scopedMode || (selected.size === 1 && selected.has(id)))
         ? new Set([id])
@@ -484,9 +508,9 @@ function UsageScreen(props: {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         refreshControl={
-          showingTokens && scopedMode ? (
+          showingTokens && scopedMode && !lostRoute ? (
             <RefreshControl refreshing={scoped.refreshing} onRefresh={() => void scoped.refresh()} />
-          ) : !showingFleet && (showingLimits ? showDirect : canReadDiagnostics) ? (
+          ) : !showingFleet && !lostRoute && (showingLimits ? showDirect : canReadDiagnostics) ? (
             <RefreshControl
               refreshing={showingLimits ? limits.refreshing : refreshingUsage}
               onRefresh={showingLimits ? () => void limits.refresh() : refreshWindow}
@@ -509,7 +533,7 @@ function UsageScreen(props: {
                   className="min-h-11 flex-row items-center justify-between"
                   onPress={() => {
                     setSelectedEnvironmentIds(null);
-                    setScope({ kind: "machine", machine });
+                    selectMachine(machine);
                     setTab("usage");
                   }}
                 >
@@ -586,11 +610,11 @@ function UsageScreen(props: {
                   machines={[
                     ...peers.filter((peer) => ledgerHosts.some((host) => host.environmentId === peer.via))
                       .map((peer) => peer.machine),
-                    ...scoped.machines.filter((entry) => !peers.some((peer) => peer.machine.nodeId === entry.machine.nodeId))
+                    ...reported.filter((entry) => !peers.some((peer) => peer.machine.nodeId === entry.machine.nodeId))
                       .map((entry) => entry.machine),
                   ]}
                   viaLabel={viaLabel}
-                  onSelect={setScope}
+                  onSelect={(next) => next.kind === "machine" ? selectMachine(next.machine) : setScope(next)}
                 />
               ) : null}
               {scope.kind !== "connected" ? (
@@ -624,10 +648,10 @@ function UsageScreen(props: {
                     />
                     {scope.kind === "fleet" && scoped.ledger !== null ? (
                       <UsageMachinesBreakdown
-                        report={scoped.ledger.scope}
+                        report={{ ...scoped.ledger.scope, machines: reported }}
                         range={range}
                         metric={metric}
-                        onSelectMachine={(machine) => setScope({ kind: "machine", machine })}
+                        onSelectMachine={selectMachine}
                       />
                     ) : null}
                     <ProviderSection

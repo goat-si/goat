@@ -1,5 +1,5 @@
 import type { ServerProviderUsageWindow } from "@goat2/contracts";
-import { formatResetsIn, remainingPercent } from "@goat2/shared/usageLimits";
+import { formatDuration, remainingPercent } from "@goat2/shared/usageLimits";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -24,7 +24,10 @@ export function UsageQuotaRow({
 }) {
   const gt = useSafeGT();
   const remaining = remainingPercent(window);
-  const reset = formatResetsIn(window, now)?.replace("resets in ", "↻ ");
+  const delay = window.resetsAt ? Date.parse(window.resetsAt) - now : NaN;
+  const reset = Number.isFinite(delay)
+    ? `↻ ${delay <= 0 ? "0m" : delay < 60_000 ? "<1m" : formatDuration(delay)}`
+    : null;
   return (
     <View className="gap-1.5">
       <View className="flex-row flex-wrap items-baseline justify-between gap-x-2 gap-y-1">

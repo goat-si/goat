@@ -47,12 +47,7 @@ export function UsageScopePicker(props: {
 }) {
   const gt = useSafeGT();
   const { scope } = props;
-  const machineIsListed = (nodeId: string) =>
-    props.machines.some((entry) => entry.nodeId === nodeId);
-  const machines: readonly MachineRef[] = [
-    ...props.machines,
-    ...(scope.kind === "machine" && !machineIsListed(scope.machine.nodeId) ? [scope.machine] : []),
-  ];
+  const machines = props.machines;
   const actions = [
     {
       id: CONNECTED_ACTION,

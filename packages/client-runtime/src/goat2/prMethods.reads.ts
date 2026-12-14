@@ -62,14 +62,21 @@ function withThread<T extends object>(value: T, original: unknown): T & { readon
 }
 
 export const registerGoat2PrReadMethods = () => ({
-  [WS_METHODS.pullRequestsFilesViewed]: (wire: Goat2Wire, input: unknown) =>
-    read(wire, withThread(Schema.decodeUnknownSync(PullRequestRef)(input), input),
-      "filesViewed", "pull_request_viewed_files", "pullRequestViewedFiles").pipe(
+  [WS_METHODS.pullRequestsFilesViewed]: (wire: Goat2Wire, input: unknown) => {
+    const ref = withThread(Schema.decodeUnknownSync(PullRequestRef)(input), input);
+    // The read frame has no account guard. Never fall through to a different viewer's marks.
+    if (ref.expectedAccountId !== undefined) {
+      return Effect.fail(new PullRequestOperationError({
+        operation: "filesViewed", detail: "This host cannot verify the requested viewer for viewed files.",
+      }));
+    }
+    return read(wire, ref, "filesViewed", "pull_request_viewed_files", "pullRequestViewedFiles").pipe(
       Effect.flatMap((value) => Effect.try({
         try: () => Schema.decodeUnknownSync(PullRequestFilesViewedResult)(value),
         catch: (cause) => decodeError("filesViewed", cause),
       })),
-    ),
+    );
+  },
   [WS_METHODS.pullRequestsActivity]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestTimeline(wire, withThread(Schema.decodeUnknownSync(PullRequestRef)(input), input)),
   [WS_METHODS.pullRequestsLinkedThreads]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestLinkedThreads(wire, withThread(Schema.decodeUnknownSync(PullRequestRef)(input), input)),
   [WS_METHODS.pullRequestsDiffFileContents]: (wire: Goat2Wire, input: unknown) => getGoat2PullRequestDiffFileContents(wire, withThread(Schema.decodeUnknownSync(PullRequestDiffFileContentsInput)(input), input)),
