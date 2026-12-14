@@ -102,7 +102,7 @@ for (const theme of ["light", "dark"] as const) {
 
     await stop.click();
     await expect(toggle).toBeEnabled();
-    await expect(status.getByRole("status")).toHaveText("Persistence mode · On");
+    await expect(status.getByRole("status")).toHaveText("Persistence mode · Stopped");
     await expect(resume).toHaveCount(0);
     const stopped = await snapshot(page);
     expect(stopped.stops).toMatchObject([{ threadId }]);

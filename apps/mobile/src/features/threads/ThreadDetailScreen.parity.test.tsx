@@ -529,6 +529,9 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       });
       const onStopThread = vi.fn();
       await show({ ...persistent("running-2", null), onStopThread });
+      await act(async () => button("Pause")?.click());
+      expect(button("Pause")).toBeNull();
+      expect(button("Stop")).not.toBeNull();
       await act(async () => button("Stop")?.click());
       expect(onStopThread).toHaveBeenCalledOnce();
       expect(button("Pause")).toBeNull();

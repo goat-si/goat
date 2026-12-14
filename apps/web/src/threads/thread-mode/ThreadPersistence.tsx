@@ -34,7 +34,8 @@ export function useThreadPersistence(props: PersistenceProps) {
   const supported = Boolean(provider && supportsPersistence(descriptors) && provider.probe.status === "ready" &&
     isProviderReadyForSelection(provider) && resolveCatalogFreshness(provider) === "live");
   const visible = card?.kind !== "bot" && selection !== null && (enabled || supported);
-  const goal = goalPending || card?.goal?.status === "active" || card?.goal?.status === "activating";
+  const goal = goalPending || (card?.goal != null &&
+    !["paused", "blocked", "usage_limited", "budget_limited", "complete"].includes(card.goal.status));
   const paused = !running && card?.persistencePausedRunId;
   const scope = JSON.stringify([card?.machine?.nodeId, card?.id, card?.epoch, activeRunId, paused, enabled]);
   const [request, setRequest] = useState<Pending | null>(null);
@@ -83,6 +84,7 @@ export function useThreadPersistence(props: PersistenceProps) {
     : card.needsYou ? t("thread.persistence.waiting")
     : running ? t("thread.persistence.running")
     : paused ? t("thread.persistence.paused")
+    : card.latestRunOutcome === "stopped_by_person" ? t("agents.status.stopped")
     : card.latestRunOutcome === "completed" ? t("thread.persistence.completed")
     : t("thread.persistence.on");
   const status = (
@@ -93,7 +95,7 @@ export function useThreadPersistence(props: PersistenceProps) {
       {running && supported && !goal && activeRunId && (
         <button type="button" disabled={!canPause} onClick={() => void submit("pause", activeRunId)}>{t("thread.persistence.pause")}</button>
       )}
-      {running && <button type="button" disabled={stopping || Boolean(pending) || locked} onClick={stop}>{t("thread.persistence.stop")}</button>}
+      {running && <button type="button" disabled={stopping || locked} onClick={stop}>{t("thread.persistence.stop")}</button>}
       {paused && supported && !goal && !hasQueue && (
         <button type="button" disabled={!canResume} onClick={() => void submit("resume", paused)}>{t("thread.persistence.resume")}</button>
       )}

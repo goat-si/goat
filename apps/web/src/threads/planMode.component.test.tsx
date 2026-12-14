@@ -676,7 +676,7 @@ describe("thread persistence", () => {
       error: { code: "permission_denied", reason: "not_allowed", message: "refused", retryable: false } }));
     expect(host.textContent).toContain("refused");
     expect(action("Pause")?.disabled).toBe(false);
-    for (const status of ["active", "activating"]) {
+    for (const status of ["active", "activating", "future"]) {
       renderCard({ ...card, goal: { objective: "Keep working", status } });
       expect(action("Pause")).toBeUndefined();
       expect(action("Stop")?.disabled).toBe(false);
@@ -728,6 +728,7 @@ describe("thread persistence", () => {
     const controls = () => transport.sent.filter((f): f is Extract<ClientFrame, { type: "persistence_control" }> => f.type === "persistence_control");
     expect(controls()).toMatchObject([{ threadId: card.id, action: "pause", expectedRunId: "run-a" }]);
     expect(action("Resume")).toBeUndefined();
+    expect(action("Stop")?.disabled).toBe(false);
     const pause = controls()[0]!;
     await act(async () => transport.emit({ type: "command_result", reqId: pause.reqId, ok: true }));
     expect(action("Pause")?.disabled).toBe(true);

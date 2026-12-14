@@ -1925,7 +1925,7 @@ function ThreadDetailBody(
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
-                        canStopThread={props.canStopThread && persistence.pending !== "pause"}
+                        canStopThread={props.canStopThread}
                         environmentId={props.environmentId}
                         projectCwd={threadWorkspaceCwd({
                           threadCwd: props.threadCwd,

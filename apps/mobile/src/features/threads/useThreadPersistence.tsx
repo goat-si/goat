@@ -237,7 +237,7 @@ export function useThreadPersistence(
             }}
           />
         ) : null}
-        {live && running && matchesDetail && props.canStopThread && !input.stopping && !pending ? (
+        {live && running && matchesDetail && props.canStopThread && !input.stopping && (!pending || pending === "pause") ? (
           <Action label={gt("Stop")} onPress={input.stop} />
         ) : null}
       </View>

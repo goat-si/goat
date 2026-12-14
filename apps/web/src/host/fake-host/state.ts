@@ -610,7 +610,7 @@ export abstract class FakeHostState {
     this.queueHeldByThread.set(t.card.id, true);
     this.bumpQueueRevision(t);
     // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
-    this.touch(t, { ...goalPatch, status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
+    this.touch(t, { ...goalPatch, status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: pause || !persistenceEnabled(t.card.engine.modelSelection) ? "interrupted" : "stopped_by_person" } : {}) });
   }
   /** One stop_agents target (ClientFrame StopAgents rules). The demo has no native subagent stop; a thread target stops
    * only the run the client saw, then holds that child's queue like stop_thread. The demo's runs end at once, so it never
