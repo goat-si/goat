@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { onPhoneUnlisted } from "./offlineRevocation";
+
+const wipe = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./revocation-wipe", () => ({ wipeRevokedEnvironment: wipe }));
 
 const native = vi.hoisted(() => ({
   openSocket: vi.fn(),
@@ -788,6 +792,33 @@ describe("mobile Pen socket and the offline approval data (P9-2)", () => {
     native.closeSocket.mockReset().mockResolvedValue(undefined);
     native.onSocketMessage.mockReset().mockImplementation(() => ({ remove() {} }));
     native.onSocketClose.mockReset().mockImplementation(() => ({ remove() {} }));
+  });
+
+  it("notifies mounted drafts on explicit unlisting before the wipe settles, never for plain 4401", async () => {
+    const retired = vi.fn();
+    const stop = onPhoneUnlisted(retired);
+    const pending = Promise.withResolvers<void>();
+    wipe.mockReturnValueOnce(pending.promise);
+    const dial = (message: string) => {
+      native.openSocket.mockRejectedValueOnce(Object.assign(new Error(message), { code: "ERR_PEN_REFUSED" }));
+      return createMobilePenSocket({
+        nodeId: "draft-node", noisePub: "fixture", relays: ["wss://relay.example"],
+        phoneKeyRef: "fixture-key", environmentId: "draft-env",
+      }, { capEnabled: false, loadNoiseKey: async () => "fixture-key" });
+    };
+    try {
+      const plain = dial("ERR_PEN_REFUSED: refused (4401)");
+      await vi.waitFor(() => expect(plain.readyState).toBe(3));
+      expect(retired).not.toHaveBeenCalled();
+      expect(wipe).not.toHaveBeenCalled();
+      const gone = dial("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed");
+      await vi.waitFor(() => expect(gone.readyState).toBe(3));
+      expect(retired).toHaveBeenCalledExactlyOnceWith("draft-env");
+      await vi.waitFor(() => expect(wipe).toHaveBeenCalledExactlyOnceWith("draft-env", "ws-4401"));
+    } finally {
+      pending.resolve();
+      stop();
+    }
   });
 
   it("fails the machine's offline data closed only when the machine no longer lists this phone", async () => {

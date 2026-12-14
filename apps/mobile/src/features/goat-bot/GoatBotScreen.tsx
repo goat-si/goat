@@ -78,6 +78,7 @@ import { MobileProactiveBriefingCard } from "./MobileProactiveBriefingCard";
 import { matchesProactiveBotId, useMobileProactiveState } from "./proactiveClient";
 import { PoolFailoverBanner, useHasVisiblePoolFailover } from "./pool/PoolFailoverBanner";
 import { MobileBotChatSwitcher, useMobileBotChatTabs, type MobileBotChatTabRun } from "./MobileBotChatSwitcher";
+import { useBotDraftRecovery } from "./useBotDraftRecovery";
 import { GoatBotComposerPane, type GoatBotComposerPaneHandle } from "./GoatBotComposerPane";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import {
@@ -288,6 +289,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const homeError = homeSettings.error;
   const topInset = Platform.OS === "ios" && NATIVE_LIQUID_GLASS_SUPPORTED ? headerHeight : 0;
   const [homeOpen, setHomeOpen] = useState(false);
+  const { recovery, generation } = useBotDraftRecovery();
+  const denied = session.refusedBy != null || session.availability === "permission";
   const composerPaneRef = useRef<GoatBotComposerPaneHandle>(null);
   // Each time the chat puts the caret in the message box; a tap on the chat that asked for it keeps
   // the keyboard (see the feed's touch handlers below).
@@ -1156,7 +1159,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           />
         </View>
         <GoatBotComposerPane
-          key={session.refusedBy == null ? "composer" : "refused"}
+          key={`${generation}:${denied ? "refused" : "composer"}`}
+          recovery={recovery}
+          denied={denied}
+          requestedTaskId={props.taskId}
           ref={composerPaneRef}
           title={title}
           visible={props.visible}

@@ -1,3 +1,4 @@
+import { onDraftBoundary } from "../../persistence/pairedDisplayCache";
 import { RegistryContext } from "@effect/atom-react";
 import {
   BearerConnectionCredential,
@@ -706,7 +707,10 @@ it("keeps a verified account Pen alternative across a direct-address refresh and
   }
 });
 
-it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion", "refusal", "removed"])("clears account-approved Pen rows before catalog removal on %s", async (change) => {
+it.each(
+  ["sign-out", "revoked", "switched", "alternate", "rotation", "deletion", "refusal", "removed"]
+    .flatMap(change => [false, true].map(alreadyRefused => ({ change, alreadyRefused }))),
+)("clears account-approved Pen rows on $change (already refused $alreadyRefused)", async ({ change, alreadyRefused }) => {
   using device = phone();
   const session = createMobileCloudSessionController();
   const nodeId = "a".repeat(26);
@@ -736,6 +740,13 @@ it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion",
   expect(keptRows(device)).toHaveLength(1);
   app.registry.set(keptAtom("bots", env), { bots: [bot] });
   expect(app.registry.get(connectionRefusedAtom(env))).toBe(false);
+  // The refusal flag can already be true when the key or account is removed.
+  // A second true write will not notify its subscribers.
+  if (alreadyRefused) refuseConnection(app.registry, env, "temporary");
+  const retired: string[] = [];
+  const stopDraft = onDraftBoundary((id, temporary) => {
+    if (!temporary && id === env) retired.push(id);
+  });
   if (change === "rotation") await nativeSecretStore.setItemAsync(machine.phoneKeyRef, "replacement");
   else if (change === "deletion") await nativeSecretStore.deleteItemAsync(machine.phoneKeyRef);
   else if (change === "refusal")
@@ -744,6 +755,8 @@ it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion",
   else if (change === "sign-out") await session.signOut();
   else if (change === "revoked" || change === "alternate") await session.markMachineRevoked(nodeId, now);
   else await session.applySignedInPayload({ ...account, accountId: "second" });
+  stopDraft();
+  expect(retired).toContain(env);
   expect(app.registry.get(connectionRefusedAtom(env))).toBe(true);
   expect(app.registry.get(keptAtom("bots", env))).toBeNull();
   await vi.waitFor(() => expect(keptRows(device)).toHaveLength(0));

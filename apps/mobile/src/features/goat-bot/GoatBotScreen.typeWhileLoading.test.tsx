@@ -15,7 +15,16 @@ vi.mock("./MobileBotChatSwitcher", async (importOriginal) => {
         : { chats: [chatTab.current], selected: chatTab.current, chatThreadId: chatTab.current, supported: true, canReopen: false, busy: false, select: () => {}, open: () => {}, close: () => {}, reopen: () => {} },
   };
 });
-import { bot, list, composer, render, screenSession, setupComposer, typeInto } from "./goatBotScreenTestHarness";
+import { act } from "react";
+import { offlineRevocation } from "../../connection/offlineRevocation";
+import { isComposerAttachmentFileRetained } from "../../lib/composerAttachmentFiles";
+import { ChannelTaskId, type BotProfile } from "@goat2/contracts";
+
+const wipe = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../../connection/revocation-wipe", () => ({ wipeRevokedEnvironment: wipe }));
+import { clearDisplayData, installDisplayStore } from "../../persistence/pairedDisplayCache";
+import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
+import { bot, list, composer, picker, render, screenSession, setupComposer, typeInto } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
 it("keeps a connecting draft until the same destination is ready while Send stays disabled", async () => {
@@ -180,3 +189,120 @@ it("never lets a chat picked while the bot is still connecting adopt text typed 
   } finally { await view.unmount(); setupComposer(); screenSession.sending = undefined; chatTab.current = null; }
 });
 
+
+const localFile = {
+  type: "file" as const, id: "note", name: "note.txt", fileUri: "file:///documents/note.txt",
+  mimeType: "text/plain", sizeBytes: 12,
+};
+
+it.each([
+  "same", "permission", "revoked", "logout", "other identity", "no identity",
+  "other thread", "other host", "other chat", "other bot", "other task", "unlisted during proof",
+])(
+  "hides a refused draft until verified re-admission (%s)",
+  async (outcome) => {
+    let identity = ["paired-a"];
+    let checking = false;
+    const proof = Promise.withResolvers<string[]>();
+    const pendingWipe = Promise.withResolvers<void>();
+    const stop = installDisplayStore({
+      kv: createMemoryKvBackend(), now: Date.now,
+      scopes: async () => checking ? proof.promise : identity, seal: async (s) => s, open: async (s) => s,
+    });
+    setupComposer();
+    screenSession.send.mockClear();
+    const home = { environmentId: "env", threadId: "main" };
+    Object.assign(screenSession, home, { availability: "ready", refusedBy: null, sending: home });
+    const view = await render(<GoatBotScreen visible />);
+    let changed = false;
+    const draw = () => view.rerender(<GoatBotScreen
+      visible
+      {...(changed && outcome === "other task" ? { taskId: ChannelTaskId.make("changed") } : {})}
+      main={changed && outcome === "other bot" ? { botId: "other" } as BotProfile : null}
+    />);
+    const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')!;
+    const files = () => view.container.querySelector('[aria-label="Attachments"]');
+    const press = (label: string) => act(async () => {
+      view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)?.click();
+    });
+    try {
+      await typeInto(view.container, "다시 보낼 내용");
+      await press("Add to message: Photo Library");
+      const upload = { ...localFile, fileUri: "file:///documents/old.txt", id: "old", uploadedAttachmentId: "stale" };
+      await act(async () => picker.settle?.([localFile, upload]));
+      expect(files()).not.toBeNull();
+      await press("Add to message: Photo Library");
+      const late = picker.settle;
+      composer.canSend = false;
+      composer.canType = false;
+      Object.assign(screenSession, { environmentId: null, threadId: null, sending: null, availability: "offline", refusedBy: "Home" });
+      if (outcome === "permission") {
+        screenSession.refusedBy = null;
+        screenSession.availability = "permission";
+      } else {
+        await act(async () => clearDisplayData("env", undefined, "connection-refusal"));
+      }
+      await draw();
+      expect(box().readOnly).toBe(true);
+      expect(box().value).toBe("");
+      expect(files()).toBeNull();
+      expect(isComposerAttachmentFileRetained(localFile.fileUri)).toBe(true);
+      expect(isComposerAttachmentFileRetained(upload.fileUri)).toBe(false);
+      await act(async () => late?.([{ ...localFile, id: "late", fileUri: "file:///documents/late.txt" }]));
+      if (outcome === "revoked") await act(async () => clearDisplayData("env"));
+      if (outcome === "logout") await act(async () => clearDisplayData());
+      if (outcome === "other identity") identity = ["paired-b"];
+      if (outcome === "no identity") identity = [];
+      if (outcome === "other chat") chatTab.current = "other";
+      if (outcome === "other task") screenSession.supportsTaskThreads = true;
+      changed = true;
+      checking = outcome === "unlisted during proof";
+      composer.canType = true;
+      Object.assign(screenSession, home, { refusedBy: null, availability: "connecting" });
+      await draw();
+      expect(box().value).toBe("");
+      expect(files()).toBeNull();
+      if (outcome === "same") expect(box().readOnly).toBe(true);
+      const admitted = {
+        environmentId: outcome === "other host" ? "other" : "env",
+        threadId: outcome === "other thread" ? "new" : "main",
+      };
+      composer.canSend = true;
+      Object.assign(screenSession, admitted, { availability: "ready", sending: admitted });
+      await draw();
+      expect(screenSession.send).not.toHaveBeenCalled();
+      if (checking) {
+        expect(box().readOnly).toBe(true);
+        wipe.mockReturnValueOnce(pendingWipe.promise);
+        let revocation: Promise<void> | undefined;
+        await act(async () => {
+          revocation = offlineRevocation.refused("env", "fixture-phone");
+          proof.resolve(["paired-a"]);
+        });
+        expect(wipe).toHaveBeenCalledWith("env", "ws-4401");
+        expect(isComposerAttachmentFileRetained(localFile.fileUri)).toBe(false);
+        expect(box().value).toBe("");
+        pendingWipe.resolve();
+        await revocation;
+      }
+      if (outcome === "same" || outcome === "permission") {
+        expect(box().value).toBe("다시 보낼 내용");
+        expect(files()?.getAttribute("data-count")).toBe("1");
+        await press("Send message");
+        expect(screenSession.send).toHaveBeenCalledExactlyOnceWith("다시 보낼 내용", [localFile]);
+      } else {
+        expect(box().value).toBe("");
+        expect(files()).toBeNull();
+        expect(picker.release).toHaveBeenCalledWith([localFile]);
+      }
+    } finally {
+      await view.unmount();
+      stop();
+      chatTab.current = null;
+      screenSession.supportsTaskThreads = false;
+      setupComposer();
+      screenSession.refusedBy = null;
+      screenSession.sending = undefined;
+    }
+  },
+);

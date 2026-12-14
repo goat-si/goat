@@ -165,11 +165,23 @@ export function invalidateDisplayReaders() {
   displayStore?.resetReaders();
   for (const listener of listeners) listener();
 }
-export function clearDisplayData(id?: string, kind?: string) {
+// Only mounted editors subscribe. No text, files or credentials enter the display cache.
+const draftListeners = new Set<(id: string | undefined, temporary: boolean) => void>();
+export function onDraftBoundary(listener: (id: string | undefined, temporary: boolean) => void) {
+  draftListeners.add(listener);
+  return () => { draftListeners.delete(listener); };
+}
+export function retireLocalDrafts(id?: string) {
+  for (const listener of draftListeners) listener(id, false);
+}
+
+export function clearDisplayData(id?: string, kind?: string, source?: "connection-refusal") {
   try {
     displayStore?.clear(id, kind);
     displayStore?.invalidate?.(id);
   } finally {
+    // The refusal writer separately retires confirmed removals, including repeated ones.
+    for (const listener of draftListeners) listener(id, source === "connection-refusal");
     for (const listener of listeners) listener();
   }
 }

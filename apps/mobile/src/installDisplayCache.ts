@@ -142,7 +142,7 @@ export function installDisplayCache<L>(
             dispose: registry.subscribe(
               connectionRefusedAtom(id),
               (refused) => {
-                if (refused) clearDisplayData(id);
+                if (refused) clearDisplayData(id, undefined, "connection-refusal");
               },
               { immediate: true },
             ),

@@ -1,5 +1,5 @@
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat2/contracts";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { retainComposerAttachmentFile } from "../../lib/composerAttachmentFiles";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
@@ -50,6 +50,20 @@ export function useGoatBotDraftAttachments(shown: boolean, owner: number) {
       setIntake(0);
     };
   }, [pickingIn]);
+  const restore = useCallback((kept: readonly DraftComposerAttachment[]) => {
+    for (const attachment of kept) {
+      held.current.set(attachment.id, attachment);
+      if (attachment.fileUri !== undefined) {
+        draftFiles.current.set(
+          attachment.id,
+          retainComposerAttachmentFile(attachment.fileUri, () =>
+            releaseGoatBotAttachments([attachment]),
+          ),
+        );
+      }
+    }
+    if (kept.length > 0) setAttachments((current) => [...current, ...kept]);
+  }, []);
   const target = (maxUploadBytes: number | null): GoatBotAttachmentPickTarget => ({
     existingCount: attachments.length,
     maxUploadBytes,
@@ -63,18 +77,7 @@ export function useGoatBotDraftAttachments(shown: boolean, owner: number) {
       const fresh = picked.filter((attachment) => !held.current.has(attachment.id));
       const room = Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - held.current.size);
       const kept = fresh.slice(0, room);
-      for (const attachment of kept) {
-        held.current.set(attachment.id, attachment);
-        if (attachment.fileUri !== undefined) {
-          draftFiles.current.set(
-            attachment.id,
-            retainComposerAttachmentFile(attachment.fileUri, () =>
-              releaseGoatBotAttachments([attachment]),
-            ),
-          );
-        }
-      }
-      if (kept.length > 0) setAttachments((current) => [...current, ...kept]);
+      restore(kept);
       if (kept.length === fresh.length) return null;
       releaseGoatBotAttachments(fresh.slice(room));
       return `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} files per message.`;
@@ -95,5 +98,5 @@ export function useGoatBotDraftAttachments(shown: boolean, owner: number) {
     releaseAll();
     setAttachments([]);
   };
-  return { attachments, intake, target, remove, sent };
+  return { attachments, intake, target, remove, sent, restore };
 }

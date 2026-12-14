@@ -106,3 +106,20 @@ Root `pnpm check:i18n` on `fc79b8be1f8` checked web catalogs only.
 NOT RUN: Real Wi-Fi and cellular handoff, network latency, power measurement, native scrolling,
 Release Hermes, simulator, screenshots, full mobile suite and CI. Device and transport
 verification belong to integration. No PR, merge or release in this lane.
+
+## 2026-12-15 · Temporary refusal and re-admission
+
+Base `3cf94598073cc07016ba954348d0472d552aa6f1`. The previous editor key at
+`apps/mobile/src/features/goat-bot/GoatBotScreen.tsx:1159` discarded the draft.
+The member route drops the screen at `GoatBotRouteScreen.tsx:151`. Mounted
+tests on both paths failed before the fix, with seven negative controls passing.
+The old blank-on-denial assertion did not cover returning to the conversation.
+
+The distinction is documented at `apps/mobile/src/connection/offlineRevocation.ts:4-11`.
+A plain 4401 does not prove removal. `penSocket.ts:668-671` forwards an explicit
+not-listed answer to `platform.ts:125`. The display cache still clears on every
+refusal (`apps/mobile/src/installDisplayCache.ts:145`). The independent audit
+identified a second retirement while already refused as a necessary separate event.
+Keep only local edits and local file leases on one mounted route, verify both live
+pairing fingerprints and conversation ownership, and invalidate before asynchronous
+revocation work. Do not retain a member profile or server authorization.

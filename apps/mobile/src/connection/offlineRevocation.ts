@@ -14,6 +14,7 @@
 export interface OfflineRevocationDeps {
   readonly wipeRevoked: (environmentId: string) => Promise<unknown>;
   readonly reinstate: (environmentId: string) => Promise<void>;
+  readonly onUnlisted?: (environmentId: string) => void;
   readonly onError?: (operation: "wipe" | "reinstate", error: unknown) => void;
 }
 
@@ -31,6 +32,9 @@ export function createOfflineRevocation(deps: OfflineRevocationDeps): OfflineRev
   const applied = new Map<string, { readonly answer: "refused" | "admitted"; readonly phoneKeyRef: string }>();
   /** The key each machine last named this phone under. */
   const admittedKeys = new Map<string, string>();
+  // Record the latest admission at enqueue time too: a previous wipe can still
+  // be running when a late refusal for a replaced key arrives.
+  const latestAdmission = new Map<string, string>();
   const run = (
     environmentId: string,
     answer: "refused" | "admitted",
@@ -63,17 +67,38 @@ export function createOfflineRevocation(deps: OfflineRevocationDeps): OfflineRev
   return {
     refused: async (environmentId, phoneKeyRef) => {
       if (!environmentId) return;
+      const admitted = latestAdmission.get(environmentId);
+      if (admitted === undefined || admitted === phoneKeyRef) deps.onUnlisted?.(environmentId);
       await run(environmentId, "refused", phoneKeyRef, () => deps.wipeRevoked(environmentId));
     },
     admitted: async (environmentId, phoneKeyRef) => {
       if (!environmentId) return;
+      latestAdmission.set(environmentId, phoneKeyRef);
       await run(environmentId, "admitted", phoneKeyRef, () => deps.reinstate(environmentId));
     },
   };
 }
 
+// Notify the mounted editor before the lazy wipe import or an earlier queued wipe
+// can delay a definite removal. Never pass the phone key to a UI subscriber.
+const unlisted = new Set<(environmentId: string) => void>();
+export function onPhoneUnlisted(listener: (environmentId: string) => void) {
+  unlisted.add(listener);
+  return () => { unlisted.delete(listener); };
+}
+
 /** The app's instance: the store and the wipe load on first use, never at startup. */
 export const offlineRevocation: OfflineRevocation = createOfflineRevocation({
+  onUnlisted: (id) => {
+    for (const listener of unlisted) {
+      try {
+        listener(id);
+      } catch {
+        // A UI observer must never block the security wipe.
+        console.warn("Could not retire a local draft on revocation.");
+      }
+    }
+  },
   wipeRevoked: async (environmentId) =>
     (await import("./revocation-wipe")).wipeRevokedEnvironment(environmentId, "ws-4401"),
   reinstate: async (environmentId) =>

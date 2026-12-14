@@ -7,6 +7,7 @@ import { Atom, type AtomRegistry } from "effect/reactivity";
 import { useContext, useEffect, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { retireLocalDrafts } from "../../persistence/pairedDisplayCache";
 import { queryDenied } from "../../persistence/queryDenied";
 import { samePairings } from "./keptAnswerWrites";
 import { channelEnvironment } from "../../state/channels";
@@ -120,6 +121,7 @@ export function followKeptPerComputerCatalog(registry: AtomRegistry.AtomRegistry
       for (const [environmentId, previous] of before) {
         const current = known.get(environmentId);
         if (!current) {
+          retireLocalDrafts(environmentId);
           purgeKeptSummary(registry, environmentId);
           registry.set(connectionRefusedAtom(environmentId), false);
           for (const kind of KEPT_KINDS) startOver(registry, environmentId, kind);
@@ -128,6 +130,7 @@ export function followKeptPerComputerCatalog(registry: AtomRegistry.AtomRegistry
         // A bearer re-registration can reuse the URL and environment ID while
         // preparation is absent. Fence warm readers even with no mounted roster.
         if (samePairings(previous, current)) continue;
+        retireLocalDrafts(environmentId);
         const stamp = registry.get(keptBotStampAtom(environmentId));
         if (stamp === null && registry.get(keptAtom("bots", environmentId)) === null) continue;
         const pairing = getKeptSummaryPersistence(registry)?.pairingAtom?.(environmentId);
@@ -162,7 +165,7 @@ export function followKeptPerComputerCatalog(registry: AtomRegistry.AtomRegistry
         connected.delete(environmentId);
         const reason = "failure" in connection ? connection.failure?.reason : null;
         if ((reason === "authentication" || reason === "permission") && !registry.get(refused))
-          refuseConnection(registry, environmentId);
+          refuseConnection(registry, environmentId, "temporary");
       }
     },
     { immediate: true },

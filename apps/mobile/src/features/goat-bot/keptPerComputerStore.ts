@@ -5,6 +5,7 @@ import { createAnswerWrites, type AnswerPersistence } from "./keptAnswerWrites";
 import * as Equal from "effect/Equal";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
+import { retireLocalDrafts } from "../../persistence/pairedDisplayCache";
 import { environmentCatalog } from "../../connection/catalog";
 import { KEPT_KINDS, type KeptKind } from "./keptSummaryStore";
 
@@ -98,7 +99,8 @@ export function installKeptSummaryPersistence(
     purgeKeptSummaries(registry);
   });
   const stopPairings = persistence.followPairings?.(registry, (id) => {
-    if (!registry.get(connectionRefusedAtom(id))) refuseConnection(registry, id);
+    if (registry.get(connectionRefusedAtom(id))) retireLocalDrafts(id);
+    else refuseConnection(registry, id);
   });
   const stopPen = penAccount && followPenAccount(registry, penAccount);
   const stopMaintenance = persistence.startMaintenance?.(() => {
@@ -232,7 +234,9 @@ export function startOver(
 export function refuseConnection(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
+  reason: "removed" | "temporary" = "removed",
 ) {
+  if (reason === "removed") retireLocalDrafts(environmentId);
   registry.set(connectionRefusedAtom(environmentId), true);
   purgeKeptSummary(registry, environmentId);
   for (const kind of KEPT_KINDS) startOver(registry, environmentId, kind);
