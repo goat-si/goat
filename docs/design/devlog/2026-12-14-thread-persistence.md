@@ -60,3 +60,16 @@ Observed during integration, with fake sessions and isolated data:
 
 NOT RUN: paid provider execution, packaged desktop launch, cross-machine live mesh,
 Release simulator, full CI and release. The coordinator owns final mobile evidence.
+
+## Review follow-up
+
+The first code audit of `9b6d34544058` identified three races. Two host regressions
+failed before `cfa131f8f30` and passed afterwards. A stalled continuation can no longer
+become an ordinary input on Retry. The finish write compares the run's original selection
+to the locked card before recording a pause. `ca7a2a9b751` stores the whole turn setting
+in the existing allocation after Clippy caught the size increase. In `1d2324d1c06`,
+a cold continuation waits for the bounded goal read and an unknown result blocks it.
+The focused engine integration run passed 21 tests including delayed and invalid answers.
+The host run passed 16 including goal and queue regressions. In `fb3bfff1704`, Stop
+remains available during a pending pause request. The web label distinguishes an explicit
+stop, and the keyboard and both theme scenarios passed in Chromium.
