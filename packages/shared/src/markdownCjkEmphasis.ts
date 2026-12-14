@@ -203,16 +203,25 @@ function blockEdits(source: string, block: Node): Edit[] {
       // A price can precede code containing a dollar. Keep edits provisional
       // until a matching run *outside* code proves this was a formula. MD4C
       // can recognize that pair even when remark exposes its contents.
-      // Mirror MD4C's flanking check: a dollar followed by a letter
-      // cannot close the price in "$5, $x ...$".
+      // Protect a formula before a CJK particle even when MD4C falls
+      // back to text. A price followed by a new opener ("$5, $한 ...")
+      // must still let that second run open the actual formula.
       const before = charBefore(source, i);
       const after = charAt(source, j);
-      if (width === dollar && (!after || /[\s\p{P}\p{S}]/u.test(after))) {
+      const canOpen = !before || /[\s\p{P}\p{S}]/u.test(before);
+      const canClose = !after || /[\s\p{P}\p{S}]/u.test(after);
+      if (width === dollar && canClose) {
         pending.length = beforeFormula;
         dollar = 0;
-      } else if (width <= 2 && (!before || /[\s\p{P}\p{S}]/u.test(before))) {
-        dollar = width;
-        beforeFormula = pending.length;
+      } else {
+        if (width === dollar && CJK.test(after) && !/\s/.test(before)) {
+          pending.length = beforeFormula;
+          dollar = 0;
+        }
+        if (width <= 2 && canOpen) {
+          dollar = width;
+          beforeFormula = pending.length;
+        }
       }
       syntax.lastIndex = j - start;
       continue;

@@ -80,3 +80,20 @@ it.each([
     prefix + " **완료(1)\u2060**도",
   );
 });
+
+it("preserves apparent math before a CJK particle even when MD4C shows it as text", () => {
+  for (const marker of ["$", "$$"]) {
+    for (const particle of ["까지", "の", "的"]) {
+      for (const price of ["", "가격 $5, "]) {
+        for (const first of ["x", "한"]) {
+          const formula = marker + first + " `b$ c` 한국어__(설명)__은 d" + marker;
+          const prefix = price + formula + particle;
+          expect(markdownWithCommonMarkCjkEmphasis(prefix)).toBe(prefix);
+          expect(markdownWithCommonMarkCjkEmphasis(prefix + " **확인(1)**도")).toBe(
+            prefix + " **확인(1)\u2060**도",
+          );
+        }
+      }
+    }
+  }
+});
