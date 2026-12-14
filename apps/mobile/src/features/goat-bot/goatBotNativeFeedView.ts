@@ -1,4 +1,8 @@
-import { GOAT_THREAD_FEED, goatThreadFeedViewRegistered } from "../../native/goatThreadFeedView";
+import {
+  GOAT_THREAD_FEED,
+  goatThreadFeedBackendAvailable,
+  goatThreadFeedViewRegistered,
+} from "../../native/goatThreadFeedView";
 
 /**
  * Whether this build registered the native thread feed's Expo view (modules/goat-thread-feed: GoatThreadFeedModule
@@ -6,7 +10,11 @@ import { GOAT_THREAD_FEED, goatThreadFeedViewRegistered } from "../../native/goa
  */
 export const GOAT_THREAD_FEED_VIEW = GOAT_THREAD_FEED;
 
-/** The native feed view is linked into this build (never in Jest/Vitest or a build without the module). */
+/**
+ * The native feed view is linked and has an active reducer backend in this build (never in
+ * Jest/Vitest, a build without the module, or a build where `GOAT_MOBILE_LINK_PEN_RS=0` left the
+ * Rust reducer unlinked).
+ */
 export function goatBotNativeFeedViewAvailable(): boolean {
-  return goatThreadFeedViewRegistered();
+  return goatThreadFeedViewRegistered() && goatThreadFeedBackendAvailable();
 }

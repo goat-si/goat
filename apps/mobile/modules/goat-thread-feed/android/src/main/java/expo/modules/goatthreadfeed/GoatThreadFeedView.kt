@@ -11,13 +11,16 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.ReadableType
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /** Payload for an in-place streaming rebind: the holder keeps its views and takes the new text. */
 private data class TailPayload(val lane: FeedLane)
@@ -67,6 +70,9 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private val model = FeedModel()
   private val decoder = Executors.newSingleThreadExecutor()
   private val main = Handler(Looper.getMainLooper())
+  private val pipelineGeneration = AtomicLong(0L)
+  private var backend: FeedReducerBackend? = null
+  private var backendGeneration = -1L
   private val anchor = PinnedTailAnchor()
   override var theme: FeedTheme = FeedTheme.FALLBACK
     private set
@@ -223,65 +229,122 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   // Batches
 
-  /** Parses off the main thread, then applies on main; exactly one of resolve or reject is called, always. */
+  private fun acquireBackend(generation: Long): FeedReducerBackend {
+    val existing = backend
+    if (existing != null && backendGeneration == generation) return existing
+    val created = FeedReducerRegistry.makeBackend()
+      ?: throw FeedBackendException("ERR_FEED_BACKEND_UNAVAILABLE", "GoatThreadFeed Rust reducer backend is unavailable")
+    backend = created
+    backendGeneration = generation
+    return created
+  }
+
+  private fun invalidatePipeline() {
+    pipelineGeneration.incrementAndGet()
+  }
+
+  /** Reduces a legacy JSON batch off the main thread in Rust, then commits precomputed commands on main. */
   fun applyRowBatch(json: String, resolve: (Map<String, Any>) -> Unit, reject: (code: String, message: String) -> Unit) {
     runRowBatch(
-      json,
+      payload = json,
       decoder = decoder::execute,
       main = main::post,
-      parse = { text -> JsonValue.parse(text) },
-      apply = { decoded -> apply(decoded) },
+      currentGeneration = pipelineGeneration::get,
+      invalidate = ::invalidatePipeline,
+      reduce = { generation, raw -> acquireBackend(generation).applyBatchJson(raw) },
+      commitOnMain = ::commitOutcomeOnMain,
       settlement = BatchSettlement(resolve, reject),
       log = { message -> Log.w(LOG_TAG, message) },
     )
   }
 
+  /** Reduces a structured ReadableMap batch off the main thread in Rust (zero JSON.stringify), then commits on main. */
+  fun applyRowBatch(batch: ReadableMap, resolve: (Map<String, Any>) -> Unit, reject: (code: String, message: String) -> Unit) {
+    // Snapshot ReadableMap on the calling JSI/Expo module thread before handing off to the decoder executor.
+    val structured = readableMapToBridgeMap(batch)
+    runRowBatch(
+      payload = structured,
+      decoder = decoder::execute,
+      main = main::post,
+      currentGeneration = pipelineGeneration::get,
+      invalidate = ::invalidatePipeline,
+      reduce = { generation, map -> acquireBackend(generation).applyBatchStructured(map) },
+      commitOnMain = ::commitOutcomeOnMain,
+      settlement = BatchSettlement(resolve, reject),
+      log = { message -> Log.w(LOG_TAG, message) },
+    )
+  }
+
+  /** Synchronous helper for isolated Robolectric UI tests (`GoatThreadFeedViewTest.kt`). */
   fun apply(decoded: JsonValue?): Map<String, Any> {
-    // O(1) snapshot reference: FeedModel.apply never mutates the previous rows list in place.
-    val beforeRows = model.rows
-    val held = if (anchor.pinned) null else visibleAnchor()
-    return when (val outcome = model.apply(decoded)) {
-      is FeedBatchOutcome.Rejected ->
+    if (decoded == null) {
+      return mapOf("accepted" to false, "revision" to model.revision, "reason" to FeedRejection.INVALID.wire, "opIndex" to -1)
+    }
+    val generation = pipelineGeneration.get()
+    val outcome = try {
+      val map = decoded.toBridgeValue() as? Map<String, Any?>
+        ?: return mapOf("accepted" to false, "revision" to model.revision, "reason" to FeedRejection.INVALID.wire, "opIndex" to -1)
+      acquireBackend(generation).applyBatchStructured(map)
+    } catch (_: Throwable) {
+      return mapOf("accepted" to false, "revision" to model.revision, "reason" to FeedRejection.INVALID.wire, "opIndex" to -1)
+    }
+    return commitOutcomeOnMain(generation, outcome)
+  }
+
+  private fun commitOutcomeOnMain(generation: Long, outcome: FeedBackendOutcome): Map<String, Any> {
+    if (pipelineGeneration.get() != generation) {
+      throw FeedBackendException("ERR_FEED_SYNC", "GoatThreadFeed pipeline invalidated before commit")
+    }
+    return when (outcome) {
+      is FeedBackendOutcome.Rejected ->
         mapOf("accepted" to false, "revision" to outcome.revision, "reason" to outcome.reason.wire, "opIndex" to outcome.opIndex)
-      is FeedBatchOutcome.Applied -> {
-        update(beforeRows, outcome.diff)
-        if (held != null && (beforeRows.firstOrNull()?.let { model.position(it.id) } ?: 0) > 0) {
+      is FeedBackendOutcome.Applied -> {
+        val delta = outcome.delta
+        val beforeCount = model.rows.size
+        val held = if (anchor.pinned || !delta.commands.prepended) null else visibleAnchor()
+        if (!model.commit(delta)) {
+          invalidatePipeline()
+          resetViewState()
+          throw FeedBackendException("ERR_FEED_SYNC", "GoatThreadFeed view mirror diverged from reducer")
+        }
+        update(beforeCount, delta)
+        if (held != null) {
           model.position(held.first)?.let { layout.scrollToPositionWithOffset(it, held.second - list.paddingTop) }
         }
-        mapOf("accepted" to true, "revision" to outcome.revision)
+        mapOf("accepted" to true, "revision" to delta.revision)
       }
     }
   }
 
-  private fun update(beforeRows: List<FeedRow>, diff: FeedDiff) {
-    if (diff.reset) {
-      val after = model.rows
-      // One map for the whole reset: building a set per row made a reset O(rows^2) on the main thread.
-      val afterById = HashMap<String, FeedRow>(after.size * 2)
-      for (row in after) afterById[row.id] = row
-      var keptSameKind = 0
-      for (old in beforeRows) {
-        val next = afterById[old.id]
-        if (next == null || next.kind != old.kind) {
-          forget(old.id)
-        } else {
-          keptSameKind++
-        }
-      }
+  private fun resetViewState() {
+    val previousCount = model.rows.size
+    for (row in model.rows) forget(row.id)
+    model.reset()
+    if (previousCount > 0) adapter.notifyItemRangeRemoved(0, previousCount)
+  }
+
+  private fun update(beforeCount: Int, delta: FeedAppliedDelta) {
+    val diff = delta.diff
+    val commands = delta.commands
+    if (commands.reset) {
+      for (id in commands.resetForgottenIds) forget(id)
       markdownCaches.clear()
       collapsedOverrides.clear()
-      if (keptSameKind == 0) {
-        // Completely disjoint reset (e.g. thread switch): avoid O((N+M)*D) Myers diff on main.
-        if (beforeRows.isNotEmpty()) adapter.notifyItemRangeRemoved(0, beforeRows.size)
-        if (after.isNotEmpty()) adapter.notifyItemRangeInserted(0, after.size)
+      if (commands.resetKeptSameKindCount == 0) {
+        // Completely disjoint reset (e.g. thread switch): O(1) range replace.
+        if (beforeCount > 0) adapter.notifyItemRangeRemoved(0, beforeCount)
+        if (model.rows.isNotEmpty()) adapter.notifyItemRangeInserted(0, model.rows.size)
       } else {
-        DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-          override fun getOldListSize() = beforeRows.size
-          override fun getNewListSize() = after.size
-          override fun areItemsTheSame(oldItem: Int, newItem: Int) =
-            beforeRows[oldItem].id == after[newItem].id && beforeRows[oldItem].kind == after[newItem].kind
-          override fun areContentsTheSame(oldItem: Int, newItem: Int) = false
-        }, false).dispatchUpdatesTo(adapter)
+        // Overlapping reset: apply Rust precomputed O(N log N) LIS edit script with zero main-thread DiffUtil.
+        if (commands.resetRemovedPositionsDesc.isNotEmpty()) {
+          notifyDescendingRemovals(commands.resetRemovedPositionsDesc)
+        }
+        if (commands.resetInsertedPositionsAsc.isNotEmpty()) {
+          notifyAscendingInsertions(commands.resetInsertedPositionsAsc)
+        }
+        for (pos in commands.resetReboundPositionsAsc) {
+          adapter.notifyItemChanged(pos)
+        }
       }
       followTailIfPinned()
       // A scroll asked for inside the layout that binds the new rows is dropped; follow again once they are measured.
@@ -289,29 +352,23 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       return
     }
     // Removals by old position (last first), then inserts by new position (first first), then changes.
-    if (diff.removed.isNotEmpty() || diff.reloaded.isNotEmpty()) {
-      val oldPositions = HashMap<String, Int>(beforeRows.size * 2)
-      beforeRows.forEachIndexed { index, row -> oldPositions[row.id] = index }
-      val gone = (diff.removed + diff.reloaded).mapNotNull { oldPositions[it] }.sortedDescending()
-      notifyDescendingRemovals(gone)
+    if (commands.removedPositionsDesc.isNotEmpty()) {
+      notifyDescendingRemovals(commands.removedPositionsDesc)
       diff.removed.forEach(::forget)
       diff.reloaded.forEach(::forget)
     }
-    // Ascending new position: every index already exists when it is announced.
-    if (diff.inserted.isNotEmpty() || diff.reloaded.isNotEmpty()) {
-      notifyAscendingInsertions(model.listInsertions(diff))
+    if (commands.insertedPositionsAsc.isNotEmpty()) {
+      notifyAscendingInsertions(commands.insertedPositionsAsc)
     }
-    for (id in diff.updated) {
-      markdownCaches.remove(id)
-      collapsedOverrides.remove(id)
-      model.position(id)?.let { adapter.notifyItemChanged(it) }
+    for (item in commands.updatedPositions) {
+      markdownCaches.remove(item.id)
+      collapsedOverrides.remove(item.id)
+      adapter.notifyItemChanged(item.position)
     }
-    for (key in diff.text) {
-      val id = key.substringBeforeLast(':')
-      val lane = FeedLane.of(key.substringAfterLast(':')) ?: continue
-      model.position(id)?.let { adapter.notifyItemChanged(it, TailPayload(lane)) }
+    for (textUpdate in commands.textUpdates) {
+      adapter.notifyItemChanged(textUpdate.position, TailPayload(textUpdate.lane))
     }
-    if (diff.changesContentSize) {
+    if (commands.changesContentSize) {
       followTailIfPinned()
       // Rebound rows are measured in the next layout pass; follow again once their height is known.
       list.post { followTailIfPinned() }
@@ -335,12 +392,12 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /** Coalesces strictly ascending insertion positions into maximal contiguous range insertions. */
-  private fun notifyAscendingInsertions(insertions: List<Pair<String, Int>>) {
+  private fun notifyAscendingInsertions(insertions: List<FeedRowPosition>) {
     var index = 0
     while (index < insertions.size) {
-      val runStart = insertions[index].second
+      val runStart = insertions[index].position
       var count = 1
-      while (index + count < insertions.size && insertions[index + count].second == runStart + count) {
+      while (index + count < insertions.size && insertions[index + count].position == runStart + count) {
         count++
       }
       adapter.notifyItemRangeInserted(runStart, count)
@@ -544,4 +601,44 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       for (tail in tails.distinct()) holder.updateText(model.rows[position], tail.lane)
     }
   }
+}
+
+/**
+ * Converts a React Native `ReadableMap` into a plain Kotlin `Map<String, Any?>` preserving explicit
+ * nested `null` values (such as `afterId: null`) as well as missing keys, without tripping Expo's
+ * `Map<String, Any?>` JSI converter crash on nested nulls.
+ */
+internal fun readableMapToBridgeMap(map: ReadableMap): Map<String, Any?> {
+  val out = LinkedHashMap<String, Any?>()
+  val iter = map.keySetIterator()
+  while (iter.hasNextKey()) {
+    val key = iter.nextKey()
+    out[key] = when (map.getType(key)) {
+      ReadableType.Null -> null
+      ReadableType.Boolean -> map.getBoolean(key)
+      ReadableType.Number -> map.getDouble(key)
+      ReadableType.String -> map.getString(key)
+      ReadableType.Map -> map.getMap(key)?.let(::readableMapToBridgeMap)
+      ReadableType.Array -> map.getArray(key)?.let(::readableArrayToBridgeList)
+    }
+  }
+  return out
+}
+
+internal fun readableArrayToBridgeList(array: ReadableArray): List<Any?> {
+  val size = array.size()
+  val out = ArrayList<Any?>(size)
+  for (i in 0 until size) {
+    out.add(
+      when (array.getType(i)) {
+        ReadableType.Null -> null
+        ReadableType.Boolean -> array.getBoolean(i)
+        ReadableType.Number -> array.getDouble(i)
+        ReadableType.String -> array.getString(i)
+        ReadableType.Map -> array.getMap(i)?.let(::readableMapToBridgeMap)
+        ReadableType.Array -> array.getArray(i)?.let(::readableArrayToBridgeList)
+      },
+    )
+  }
+  return out
 }

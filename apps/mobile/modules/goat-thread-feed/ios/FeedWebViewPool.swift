@@ -6,9 +6,9 @@ import WebKit
 /// messages pass through unchanged (the secret checks stay in the existing TypeScript).
 final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
   private(set) var lru = WebViewLru()
-  private var views: [String: WKWebView] = [:]
-  private var rows: [String: FeedRow] = [:]
-  private var rowIdByView: [ObjectIdentifier: String] = [:]
+  private var views: [ExactRowID: WKWebView] = [:]
+  private var rows: [ExactRowID: FeedRow] = [:]
+  private var rowIdByView: [ObjectIdentifier: ExactRowID] = [:]
   private var lastTouchEndAt: Date = .distantPast
   /// Rows whose WebView was taken away; their cells show the restore control.
   var onEvicted: ((String) -> Void)?
@@ -22,15 +22,16 @@ final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
 
   /// A live WebView for the row, or nil while the pool cannot grant one.
   func acquire(_ row: FeedRow) -> WKWebView? {
+    let key = ExactRowID(row.id)
     let result = lru.touch(row.id)
     evict(result.evicted)
     guard result.granted else { return nil }
-    if let view = views[row.id], rows[row.id] == row { return view }
-    if let stale = views.removeValue(forKey: row.id) { tearDown(stale) }
+    if let view = views[key], rows[key] == row { return view }
+    if let stale = views.removeValue(forKey: key) { tearDown(stale) }
     let view = makeWebView(for: row)
-    views[row.id] = view
-    rows[row.id] = row
-    rowIdByView[ObjectIdentifier(view)] = row.id
+    views[key] = view
+    rows[key] = row
+    rowIdByView[ObjectIdentifier(view)] = key
     load(row, into: view)
     return view
   }
@@ -38,13 +39,14 @@ final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
   func setPressure(_ pressure: WebViewPressure) { evict(lru.setPressure(pressure)) }
 
   func remove(_ rowId: String) {
+    let key = ExactRowID(rowId)
     lru.remove(rowId)
-    rows[rowId] = nil
-    if let view = views.removeValue(forKey: rowId) { tearDown(view) }
+    rows[key] = nil
+    if let view = views.removeValue(forKey: key) { tearDown(view) }
   }
 
   func evaluate(_ rowId: String, script: String, completion: @escaping (Bool) -> Void) {
-    guard let view = views[rowId] else { return completion(false) }
+    guard let view = views[ExactRowID(rowId)] else { return completion(false) }
     view.evaluateJavaScript(script) { _, error in completion(error == nil) }
   }
 
@@ -52,8 +54,9 @@ final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
 
   private func evict(_ ids: [String]) {
     for id in ids {
-      rows[id] = nil
-      if let view = views.removeValue(forKey: id) { tearDown(view) }
+      let key = ExactRowID(id)
+      rows[key] = nil
+      if let view = views.removeValue(forKey: key) { tearDown(view) }
       onEvicted?(id)
     }
   }
@@ -120,7 +123,7 @@ final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     guard let rowId = rowIdByView[ObjectIdentifier(webView)], rows[rowId]?.kind == .htmlRender,
           Date().timeIntervalSince(lastTouchEndAt) <= 1.5, let url = action.request.url?.absoluteString,
           feedIsHttpUrl(url) else { return nil }
-    onOpenLink?(rowId, url)
+    onOpenLink?(rowId.raw, url)
     return nil
   }
 
@@ -133,16 +136,16 @@ final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     // Reloading here loops when the system keeps killing the process under memory pressure. Release the view
     // and let the row show its restore control (the same as Android's render-process-gone handling).
     guard let rowId = rowIdByView[ObjectIdentifier(webView)], rows[rowId] != nil else { return }
-    lru.remove(rowId)
+    lru.remove(rowId.raw)
     rows[rowId] = nil
     if let view = views.removeValue(forKey: rowId) { tearDown(view) }
-    onEvicted?(rowId)
+    onEvicted?(rowId.raw)
   }
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
     guard message.frameInfo.isMainFrame, let webView = message.webView,
           let rowId = rowIdByView[ObjectIdentifier(webView)], let data = message.body as? String else { return }
-    onMessage?(rowId, data)
+    onMessage?(rowId.raw, data)
   }
 }
 

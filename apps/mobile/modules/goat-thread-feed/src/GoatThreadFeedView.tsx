@@ -1,4 +1,4 @@
-import { requireNativeView } from "expo";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { forwardRef, useImperativeHandle, useMemo, useRef, type ComponentType, type Ref } from "react";
 import type { NativeSyntheticEvent, StyleProp, ViewStyle } from "react-native";
 
@@ -62,12 +62,27 @@ export interface GoatThreadFeedViewProps extends EventProps {
   readonly style?: StyleProp<ViewStyle>;
 }
 
+interface NativeThreadFeedModule {
+  readonly structuredBatch?: boolean;
+  isBackendAvailable?(): boolean;
+}
+
 interface NativeHandle {
   prepareForHistory(): Promise<Partial<HistoryAnchor>>;
-  applyRowBatch(batchJson: string): Promise<NativeRowBatchResult>;
+  applyRowBatch(batch: RowBatch | string): Promise<NativeRowBatchResult>;
   scrollToBottom(animated: boolean): Promise<void>;
   scrollToRow(rowId: string, position: string, animated: boolean): Promise<boolean>;
   evaluateInWebView(rowId: string, script: string): Promise<boolean>;
+}
+
+/**
+ * Current native builds advertise `structuredBatch: true` and accept structured `RowBatch` objects
+ * directly over JSI without `JSON.stringify`. Only pre-refactor OTA native binaries (where the
+ * module is present without `structuredBatch: true`) fall back to the legacy JSON string payload.
+ */
+function shouldUseLegacyJsonBatch(): boolean {
+  const mod = requireOptionalNativeModule<NativeThreadFeedModule>("GoatThreadFeed");
+  return mod !== null && mod.structuredBatch !== true;
 }
 
 type NativeProps = Omit<GoatThreadFeedViewProps, "theme"> & {
@@ -94,9 +109,10 @@ export const GoatThreadFeedView = forwardRef<GoatThreadFeedHandle, GoatThreadFee
         },
         applyRowBatch: async (batch) => {
           // Large payloads go through an async call, never a Fabric prop (props are diffed on the main thread).
+          // Structured objects pass straight into JSI -> Rust without JSON.stringify on current native binaries.
           const view = native.current;
           if (view === null) throw new Error("GoatThreadFeed is not mounted");
-          return view.applyRowBatch(JSON.stringify(batch));
+          return view.applyRowBatch(shouldUseLegacyJsonBatch() ? JSON.stringify(batch) : batch);
         },
         scrollToBottom: async (animated) => native.current?.scrollToBottom(animated),
         scrollToRow: async (rowId, position, animated) =>

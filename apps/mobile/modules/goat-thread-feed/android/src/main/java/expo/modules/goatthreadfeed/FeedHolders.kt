@@ -426,8 +426,8 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
       FeedKind.DIFF -> {
         boxed()
         val path = label(theme.small.first, theme.color("foreground")).apply { typeface = Typeface.MONOSPACE; text = row.string("path"); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
-        val added = label(theme.small.first, theme.color("statusDone")).apply { typeface = Typeface.MONOSPACE; text = "+" + (row.fields["additions"]?.count ?: 0) }
-        val removed = label(theme.small.first, theme.color("danger")).apply { typeface = Typeface.MONOSPACE; text = "  −" + (row.fields["deletions"]?.count ?: 0) }
+        val added = label(theme.small.first, theme.color("statusDone")).apply { typeface = Typeface.MONOSPACE; text = "+" + (row.fields["additions"]?.count ?: 0L) }
+        val removed = label(theme.small.first, theme.color("danger")).apply { typeface = Typeface.MONOSPACE; text = "  −" + (row.fields["deletions"]?.count ?: 0L) }
         card.addView(row(path, added, removed).apply { (path.layoutParams as LinearLayout.LayoutParams).weight = 1f })
         row.string("turnId")?.let { turnId -> card.setOnClickListener { emit("onOpenTurnDiff", mapOf("turnId" to turnId)) } }
       }

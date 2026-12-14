@@ -10,8 +10,8 @@
 use super::ids::{child_row_id, follow_row_id, live_row_id, named_row_id};
 use super::queue::OpQueue;
 use super::row::{
-    FeedRow, FeedRowKind, InvalidRowReason, RowBatch, RowBody, RowOp, TextLane, TextLaneName,
-    WorkStatus,
+    DrainBoundsError, DrainLimits, FeedRow, FeedRowKind, InvalidRowReason, RowBatch, RowBody,
+    RowOp, TextLane, TextLaneName, WorkStatus,
 };
 use crate::ClientCore;
 use crate::changes::{Change, ChangeBatch};
@@ -46,7 +46,7 @@ pub struct LiveBinding {
 }
 
 /// One caller row. Its id is [named_row_id] of `key`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EntryRow {
     pub key: String,
     pub body: RowBody,
@@ -98,7 +98,7 @@ impl EntryRow {
 }
 
 /// One entry of the structural list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason UniFFI records cannot hold a Box; entries are built once per structural change
 pub enum FeedEntry {
     Row(EntryRow),
@@ -226,7 +226,7 @@ struct Stream {
     nonblank: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Listed {
     body: RowBody,
     text: Option<TextLane>,
@@ -631,6 +631,16 @@ impl RowProjector {
     /// and what follows it in the same pass) always go together.
     pub fn drain(&mut self, byte_budget: u64) -> Option<RowBatch> {
         self.queue.drain(byte_budget)
+    }
+
+    /// Bounded, lossless drain: validates `byte_budget` and the planned batch against `limits`
+    /// before popping from the queue or advancing `issued_revision`.
+    pub fn try_drain_bounded(
+        &mut self,
+        byte_budget: u64,
+        limits: &DrainLimits,
+    ) -> Result<Option<RowBatch>, DrainBoundsError> {
+        self.queue.try_drain_bounded(byte_budget, limits)
     }
 
     /// After the native feed refused a batch: forget the queue (and every batch drained after the refused one) and send
@@ -1311,6 +1321,13 @@ impl RowProjector {
                 ..
             } => {
                 let key = (item.clone(), *lane);
+                let text_len = utf16_len(text);
+                if base.checked_add(text_len).is_none() {
+                    self.drop_stream(&key);
+                    return Err(ProjectionError::TextMismatch {
+                        item_id: item.item_id.clone(),
+                    });
+                }
                 match self.streams.get_mut(&key) {
                     Some(stream) => {
                         if stream.settled {
@@ -1345,10 +1362,13 @@ impl RowProjector {
                 ..
             } => {
                 let key = (item.clone(), *lane);
-                let continues = self.streams.get(&key).is_some_and(|stream| {
-                    stream.text.end() == *offset
-                        && *base >= stream.text.base()
-                        && *base <= offset + utf16_len(text)
+                let next_end = offset.checked_add(utf16_len(text));
+                let continues = next_end.is_some_and(|end| {
+                    self.streams.get(&key).is_some_and(|stream| {
+                        stream.text.checked_end() == Some(*offset)
+                            && *base >= stream.text.base()
+                            && *base <= end
+                    })
                 });
                 if !continues {
                     self.drop_stream(&key);
@@ -1367,7 +1387,7 @@ impl RowProjector {
                 stream.text.push_str(text);
                 let cut = *base > stream.text.base();
                 if cut {
-                    let keep = stream.text.end() - base;
+                    let keep = stream.text.end().saturating_sub(*base);
                     stream.text.keep_tail(keep);
                 }
                 stream.kind = kind.clone();
@@ -1539,6 +1559,8 @@ impl RowProjector {
             RowBody::Assistant {
                 streaming: Some(!stream.settled),
                 model: None,
+                meta: None,
+                actions: None,
             },
             Some((TextLaneName::Text, stream)),
         ))

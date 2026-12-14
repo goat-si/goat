@@ -57,11 +57,15 @@ fn thread_entries(w: &Workload, tools: &[ToolState]) -> Vec<FeedEntry> {
                 RowBody::User {
                     pending: None,
                     timestamp: None,
+                    meta: None,
+                    actions: None,
                 }
             } else {
                 RowBody::Assistant {
                     streaming: None,
                     model: Some("stress".into()),
+                    meta: None,
+                    actions: None,
                 }
             };
             EntryRow::new(&m.id, body).with_text(&m.text).into()
@@ -90,6 +94,8 @@ fn thread_entries(w: &Workload, tools: &[ToolState]) -> Vec<FeedEntry> {
         RowBody::Assistant {
             streaming: Some(true),
             model: None,
+            meta: None,
+            actions: None,
         },
     )
     .with_text("")
@@ -117,6 +123,8 @@ fn bot_entries(w: &Workload) -> Vec<FeedEntry> {
             RowBody::User {
                 pending: None,
                 timestamp: None,
+                meta: None,
+                actions: None,
             },
         )
         .with_text("status?")
@@ -126,6 +134,8 @@ fn bot_entries(w: &Workload) -> Vec<FeedEntry> {
             RowBody::Assistant {
                 streaming: Some(true),
                 model: None,
+                meta: None,
+                actions: None,
             },
         )
         .with_live(&w.thread_id, &w.stream_message_id, None)

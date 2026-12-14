@@ -2205,6 +2205,315 @@
      }
     }
    ]
+  },
+  {
+   "name": "boundary numerics, first-error precedence, unicode ids, and overlapping reset",
+   "steps": [
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "resetWindow",
+        "rows": [
+         {
+          "id": "hr1",
+          "kind": "htmlRender",
+          "uri": "https://host.local/chart",
+          "title": "Fractional height",
+          "height": 0.5
+         },
+         {
+          "id": "mcp1",
+          "kind": "mcpApp",
+          "title": "Large height",
+          "appUri": "https://app.example/ui",
+          "document": "<html></html>",
+          "frameDomains": [],
+          "height": 4294967296
+         },
+         {
+          "id": "maxbase",
+          "kind": "assistant",
+          "text": {
+           "base": 9007199254740991,
+           "value": "x"
+          }
+         },
+         {
+          "id": "caf\u00e9",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "NFC"
+          }
+         },
+         {
+          "id": "cafe\u0301",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "NFD"
+          }
+         },
+         {
+          "id": "ns:row:1",
+          "kind": "assistant",
+          "text": {
+           "base": 0,
+           "value": "colon"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 1,
+      "rows": [
+       {
+        "id": "hr1",
+        "kind": "htmlRender"
+       },
+       {
+        "id": "mcp1",
+        "kind": "mcpApp"
+       },
+       {
+        "id": "maxbase",
+        "kind": "assistant",
+        "text": [
+         9007199254740991,
+         "x"
+        ]
+       },
+       {
+        "id": "caf\u00e9",
+        "kind": "user",
+        "text": [
+         0,
+         "NFC"
+        ]
+       },
+       {
+        "id": "cafe\u0301",
+        "kind": "user",
+        "text": [
+         0,
+         "NFD"
+        ]
+       },
+       {
+        "id": "ns:row:1",
+        "kind": "assistant",
+        "text": [
+         0,
+         "colon"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": true,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "remove",
+        "ids": [
+         "absent"
+        ]
+       },
+       {
+        "op": "insert",
+        "afterId": "hr1",
+        "rows": [
+         {
+          "id": "badmeta",
+          "kind": "user",
+          "meta": 7
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "unknown_id",
+      "opIndex": 0,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 9007199254740992,
+      "revision": 9007199254740993,
+      "hasMore": false,
+      "ops": []
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": -1,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 99,
+      "revision": 100,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "bad",
+          "kind": "htmlRender",
+          "uri": "https://host.local/x",
+          "title": "Zero",
+          "height": 0
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "revision_gap",
+      "opIndex": -1,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "neg",
+          "kind": "htmlRender",
+          "uri": "https://host.local/x",
+          "title": "Negative",
+          "height": -1
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "resetWindow",
+        "rows": [
+         {
+          "id": "cafe\u0301",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "NFD updated"
+          }
+         },
+         {
+          "id": "fresh",
+          "kind": "separator",
+          "label": "New"
+         },
+         {
+          "id": "hr1",
+          "kind": "status",
+          "tone": "info",
+          "text": {
+           "base": 0,
+           "value": "Kind changed"
+          }
+         },
+         {
+          "id": "caf\u00e9",
+          "kind": "user",
+          "text": {
+           "base": 0,
+           "value": "NFC kept"
+          }
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 2,
+      "rows": [
+       {
+        "id": "cafe\u0301",
+        "kind": "user",
+        "text": [
+         0,
+         "NFD updated"
+        ]
+       },
+       {
+        "id": "fresh",
+        "kind": "separator"
+       },
+       {
+        "id": "hr1",
+        "kind": "status",
+        "text": [
+         0,
+         "Kind changed"
+        ]
+       },
+       {
+        "id": "caf\u00e9",
+        "kind": "user",
+        "text": [
+         0,
+         "NFC kept"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": true,
+       "inserted": [],
+       "removed": [],
+       "reloaded": [],
+       "updated": [],
+       "text": []
+      }
+     }
+    }
+   ]
   }
  ]
 }

@@ -1,7 +1,7 @@
 //! JSON in the feed contract's shape (camelCase field names, optional fields left out), so the native view's
 //! `applyRowBatch(json)` takes a batch unchanged. Dependency-free: the crate stays plain data and pure functions.
 
-use super::row::{FeedRow, RowBatch, RowBody, RowOp, TextLane};
+use super::row::{FeedRow, MAX_SAFE_INTEGER, MessageAction, RowBatch, RowBody, RowOp, TextLane};
 
 impl RowBatch {
     /// The batch as contract JSON.
@@ -100,6 +100,36 @@ impl<'a> Obj<'a> {
         self.key(key).push_str(&s);
     }
 
+    fn f64_num(&mut self, key: &str, value: f64) {
+        let out = self.key(key);
+        if value.is_finite()
+            && value >= 0.0
+            && value.fract() == 0.0
+            && value <= MAX_SAFE_INTEGER as f64
+        {
+            out.push_str(&(value as u64).to_string());
+        } else {
+            out.push_str(&value.to_string());
+        }
+    }
+
+    fn opt_actions(&mut self, key: &str, actions: &Option<Vec<MessageAction>>) {
+        let Some(actions) = actions else { return };
+        let out = self.key(key);
+        out.push('[');
+        for (i, action) in actions.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let mut it = Obj::new(out);
+            it.str("id", &action.id);
+            it.str("label", &action.label);
+            it.opt_str("symbol", &action.symbol);
+            it.end();
+        }
+        out.push(']');
+    }
+
     fn opt_bool(&mut self, key: &str, value: Option<bool>) {
         if let Some(value) = value {
             self.key(key).push_str(if value { "true" } else { "false" });
@@ -150,13 +180,27 @@ fn write_row(out: &mut String, row: &FeedRow) {
     o.str("id", &row.id);
     o.str("kind", row.kind().as_wire());
     match &row.body {
-        RowBody::User { pending, timestamp } => {
+        RowBody::User {
+            pending,
+            timestamp,
+            meta,
+            actions,
+        } => {
             o.opt_bool("pending", *pending);
             o.opt_str("timestamp", timestamp);
+            o.opt_str("meta", meta);
+            o.opt_actions("actions", actions);
         }
-        RowBody::Assistant { streaming, model } => {
+        RowBody::Assistant {
+            streaming,
+            model,
+            meta,
+            actions,
+        } => {
             o.opt_bool("streaming", *streaming);
             o.opt_str("model", model);
+            o.opt_str("meta", meta);
+            o.opt_actions("actions", actions);
         }
         RowBody::Reasoning { collapsed, label } => {
             o.opt_bool("collapsed", *collapsed);
@@ -286,7 +330,7 @@ fn write_row(out: &mut String, row: &FeedRow) {
         } => {
             o.str("uri", uri);
             o.str("title", title);
-            o.num("height", u64::from(*height));
+            o.f64_num("height", *height);
             o.opt_str("preloadScript", preload_script);
             o.opt_str("themeScript", theme_script);
             o.opt_str("restoreLabel", restore_label);
@@ -303,7 +347,7 @@ fn write_row(out: &mut String, row: &FeedRow) {
             o.str("appUri", app_uri);
             o.str("document", document);
             o.strs("frameDomains", frame_domains.iter().map(String::as_str));
-            o.num("height", u64::from(*height));
+            o.f64_num("height", *height);
             o.opt_str("restoreLabel", restore_label);
         }
     }

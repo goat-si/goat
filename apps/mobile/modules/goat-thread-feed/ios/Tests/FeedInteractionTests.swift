@@ -5,6 +5,7 @@ import UIKit
 @main
 enum FeedInteractionTests {
   static func main() {
+    FeedReducerRegistry.shared.register(TestFeedReducerBackend.make)
     let feed = makeFeed(height: 330)
     feed.setContentInsets(top: 45, bottom: 33)
     func rows(_ prefix: String) -> String {

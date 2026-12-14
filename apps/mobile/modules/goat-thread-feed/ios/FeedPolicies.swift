@@ -1,5 +1,22 @@
 import Foundation
 
+/// An http(s) URL with a host and no user info, control characters or whitespace.
+/// Kept in `FeedPolicies.swift` so WebView popup guards work even when Rust is unlinked.
+public func feedIsHttpUrl(_ value: String) -> Bool {
+  let lower = value.lowercased()
+  let rest: Substring
+  if lower.hasPrefix("https://") {
+    rest = value.dropFirst(8)
+  } else if lower.hasPrefix("http://") {
+    rest = value.dropFirst(7)
+  } else {
+    return false
+  }
+  if value.utf16.contains(where: { $0 <= 0x20 || $0 == 0x7f }) { return false }
+  let authority = rest.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+  return !authority.isEmpty && !authority.contains("@")
+}
+
 /// WebView navigation rules, the same as the TS reference and the current RN WebViews.
 enum FeedNavigationPolicy {
   static func withoutFragment(_ url: String) -> Substring {
@@ -79,7 +96,8 @@ struct WebViewLru: Sendable {
   static let MEMORY_WARNING_CAP = 1
   static let BACKGROUND_CAP = 0
 
-  private(set) var live: [String] = []
+  private var liveIds: [ExactRowID] = []
+  var live: [String] { liveIds.map(\.raw) }
   private(set) var pressure = WebViewPressure.normal
 
   static func cap(_ pressure: WebViewPressure) -> Int {
@@ -93,8 +111,9 @@ struct WebViewLru: Sendable {
   mutating func touch(_ id: String) -> (granted: Bool, evicted: [String]) {
     let cap = Self.cap(pressure)
     if cap == 0 { return (false, []) }
-    live.removeAll { $0 == id }
-    live.insert(id, at: 0)
+    let key = ExactRowID(id)
+    liveIds.removeAll { $0 == key }
+    liveIds.insert(key, at: 0)
     return (true, trim(cap))
   }
 
@@ -104,12 +123,13 @@ struct WebViewLru: Sendable {
   }
 
   mutating func remove(_ id: String) {
-    live.removeAll { $0 == id }
+    let key = ExactRowID(id)
+    liveIds.removeAll { $0 == key }
   }
 
   private mutating func trim(_ cap: Int) -> [String] {
     var evicted: [String] = []
-    while live.count > cap { evicted.append(live.removeLast()) }
+    while liveIds.count > cap { evicted.append(liveIds.removeLast().raw) }
     return evicted
   }
 }

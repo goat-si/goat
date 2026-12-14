@@ -87,9 +87,14 @@ impl Utf16Text {
         self.units
     }
 
-    /// Stream offset just past the held text (`base + len`).
+    /// Stream offset just past the held text (`base + len`), saturating on `u64` overflow.
     pub fn end(&self) -> u64 {
-        self.base + self.units
+        self.base.saturating_add(self.units)
+    }
+
+    /// Checked stream offset just past the held text (`None` on `u64` overflow).
+    pub fn checked_end(&self) -> Option<u64> {
+        self.base.checked_add(self.units)
     }
 
     /// True when no text is held.
@@ -107,6 +112,7 @@ impl Utf16Text {
         let mut unit = self.end();
         let mut since = self.since_mark;
         let offset = self.buf.len();
+        let mut added = 0u64;
         for (byte, c) in text.char_indices() {
             if since >= MARK_STRIDE {
                 self.marks.push(Mark {
@@ -116,11 +122,12 @@ impl Utf16Text {
                 since = 0;
             }
             let n = c.len_utf16() as u64;
-            unit += n;
-            since += n;
+            unit = unit.saturating_add(n);
+            added = added.saturating_add(n);
+            since = since.saturating_add(n);
         }
         self.buf.push_str(text);
-        self.units = unit - self.base;
+        self.units = self.units.saturating_add(added);
         self.since_mark = since;
     }
 
@@ -150,13 +157,13 @@ impl Utf16Text {
                 });
             }
             let n = c.len_utf16() as u64;
-            if at + n > unit {
+            if at.saturating_add(n) > unit {
                 return Some(Located {
                     byte: from + byte,
                     mid_pair: true,
                 });
             }
-            at += n;
+            at = at.saturating_add(n);
         }
         Some(Located {
             byte: self.buf.len(),
