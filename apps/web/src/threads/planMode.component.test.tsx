@@ -591,3 +591,16 @@ it("updates a displayed command failure when the language changes", async () => 
     act(() => setWebLocaleForTest(null));
   }
 });
+
+it("keeps the draft and file picker scope on the machine that owns a colliding thread id", () => {
+  const card = startedCard({ id: "collision" });
+  const { host, renderCard } = mountThreadColumn({ card });
+  const draft = () => host.querySelector('[data-testid="composer-editor"]')?.textContent;
+  write("local only");
+  expect(draft()).toContain("local only");
+  renderCard({ ...card, machine: { nodeId: "other", name: "Other" } });
+  expect(draft()).not.toContain("local only");
+  write("remote only");
+  renderCard(card);
+  expect(draft()).toContain("local only");
+});

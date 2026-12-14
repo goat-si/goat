@@ -100,3 +100,30 @@ describe("desktop host endpoint handover (P4-A)", () => {
     delete window.goat2Host;
   });
 });
+
+it.each(["", "?host=ws://localhost:1/ws&token=fixture"])("never hydrates unscoped cards from another host at %s", (search) => {
+  localStorage.setItem("goat2.cards.v1", JSON.stringify({ cards: {}, bots: { prior: { name: "prior" } } }));
+  const host = createHostFromLocation(loc(search))!;
+  try {
+    expect(host.client.getSnapshot().state.bots).toEqual({});
+  } finally {
+    host.client.close();
+    localStorage.removeItem("goat2.cards.v1");
+  }
+});
+
+it("scopes persisted shell snapshots to the same endpoint and credential only", () => {
+  const create = (port: number, token: string) => createHostFromLocation(loc(`?host=ws://localhost:${port}/ws&token=${token}`))!;
+  const prior = create(1, "first-fixture");
+  const cache = (prior.client as unknown as { cache: import("./client.ts").CacheStorage }).cache;
+  cache.save({ cards: {}, bots: {} });
+  window.dispatchEvent(new Event("pagehide"));
+  const clients = [create(1, "first-fixture"), create(2, "first-fixture"), create(1, "second-fixture")];
+  try {
+    expect(clients.map((host) => host.client.getSnapshot().fromCache)).toEqual([true, false, false]);
+    expect(JSON.stringify(localStorage)).not.toContain("first-fixture");
+  } finally {
+    cache.clear?.();
+    for (const host of [prior, ...clients]) host.client.close();
+  }
+});

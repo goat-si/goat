@@ -130,6 +130,9 @@ describe("InboxBridge on the host's subscribe_inbox stream", () => {
       for (const cb of (transport as unknown as { states: Set<(s: ConnectionState) => void> }).states) cb("closed");
       transport.open();
     });
+    // Neither the socket nor the card snapshot authorizes yesterday's private requests.
+    expect(source().inbox).toBeNull();
+    expect([...(source().unwatched ?? [])].sort()).toEqual([keys.local, keys.listed, keys.unlisted].sort());
     const resubscribed = snapshot();
     expect(threadSubscriptions(transport)).toEqual([]);
     expect(source().unwatched).toEqual([keys.unlisted]);

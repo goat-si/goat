@@ -400,3 +400,22 @@ describe("HostClient SubscribeInbox multi-part reassembly bounds, validation & s
     stop2();
   });
 });
+
+it("drops private replay for a new reader until this connection answers, including empty", () => {
+  const transport = new ScriptedTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  transport.open();
+  const stop = client.watchInbox(() => {});
+  const send = (items: DecisionItem[]) => transport.emit({ type: "inbox", subId: subscribeInboxFrames(transport).at(-1)!.subId, items });
+  send([makeInboxItem(1)]);
+  transport.close();
+  transport.open();
+  const late = vi.fn();
+  const end = client.watchInbox(late);
+  expect(late).not.toHaveBeenCalled();
+  send([]);
+  expect(late).toHaveBeenCalledWith(expect.objectContaining({ items: [], loaded: true }));
+  end();
+  stop();
+  client.close();
+});
