@@ -2,7 +2,7 @@
 
 ## Baseline and decisions
 
-Audited on 973a4c685092eac47bb9da5b938c1e8a79f5ecac. Red checkpoint d72d386bdb. First implementation e33b8ec599. Phase C red 468b7000e7. Revisions e6615c26bc, 6d4e9ae8b4 and defb0ce76f.
+Audited on 973a4c685092eac47bb9da5b938c1e8a79f5ecac. Red checkpoint d72d386bdb. First implementation e33b8ec599. Phase C red 468b7000e7. Revisions e6615c26bc, 6d4e9ae8b4, defb0ce76f and ee7d94a5b9.
 References below use that implementation unless stated. Web paths are relative to apps/web/src.
 The packaged Desktop loads the Web renderer. main.tsx:49 and host/HostProvider.tsx:58 select
 the initial owner before mounting. packages/goat2-client/src/hostClient/core.ts:21 hydrates once.
@@ -313,7 +313,7 @@ It cannot prove every indirect callback safe. Line numbers and call names suppor
 - `hooks/usePullRequestLinking.ts` — `readThreadShellPullRequests` 205
 - `hooks/useTheme.ts` — `subscribeAppearancePalette` 170
 - `hooks/useThreadActionMenu.ts` — `command` 110, 351, `requestThreadRename` 291
-- `host/HostProvider.tsx` — `subscribeDesktopHostEndpoint` 77, `watchMachineOpenState` 247, `subscribeThread` 340, `watchThread` 463, `useMachineInterest` 470
+- `host/HostProvider.tsx` — `subscribeDesktopHostEndpoint` 77, `watchMachineOpenState` 249, `subscribeThread` 342, `watchThread` 465, `useMachineInterest` 472
 - `host/botModelPolicyCapability.ts` — `watchBotModelPolicyCapability` 17
 - `host/botToolsCapability.ts` — `watchBotToolsCapability` 16
 - `host/computerUseApps.ts` — `readComputerUseAppsChecked` 20
@@ -354,6 +354,7 @@ It cannot prove every indirect callback safe. Line numbers and call names suppor
 - `lib/previewFocus.ts` — `querySelector` 18
 - `lib/syntaxHighlighting.ts` — `querySelector` 60
 - `lib/workspaceFocus.ts` — `querySelectorAll` 150, 159, 166, 180, 216, 250, 254, 267, 302, `querySelector` 178, 230, 236, `request` 451
+- `main.tsx` — `requestAnimationFrame` 67
 - `markdown-clipboard.ts` — `querySelectorAll` 111, 247, 248, 273, 540, 795, 799, 802, 925, `querySelector` 135, 142, 205, 207, 892, 893
 - `media-gen/MediaLightbox.tsx` — `querySelector` 26
 - `media-gen/api.ts` — `requestJson` 128, 138, 148, 157, 169
@@ -593,6 +594,15 @@ the temporary editor until the first status settles. The popout test then closes
 and checks the main client adopts its encrypted pending send. The additional Playwright
 thread-popout spec first exposed a missing window listing on an unbound host. Window discovery
 now runs independently of permission to adopt queues. All three Playwright cases passed.
+
+At 4d2c1a04a6 a pending preload still mounted the editor, overlapping status requests
+dropped the second endpoint, and a delayed browser observation found a cached question in a
+timeline notice even though the dock was absent. The tests now cover those states. In ee7d94a5b9
+the first endpoint is part of the wait and concurrent account checks coalesce only under the
+same configuration. host/HostProvider.tsx filters request lines and checkpoint asks on the
+display path until the subscription is caught up. The stored replay cursor remains intact.
+The Chromium probe was repeated after the editor and fonts settled. Seven rows remained, the
+notice and dock were absent, and a ticket refusal removed the stored snapshot.
 
 ## Verification
 
