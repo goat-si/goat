@@ -49,7 +49,12 @@ enum FeedMarkdown {
   }
 
   static func parse(_ source: String) -> [MarkdownBlock] {
-    let text = source.replacingOccurrences(of: "\r\n", with: "\n")
+    let text = source.utf8.contains(13) ? source.replacingOccurrences(of: "\r\n", with: "\n") : source
+    return parseNormalized(Substring(text))
+  }
+
+  /// Parses text whose `\r\n` sequences have already been normalized to `\n` (avoids double-normalizing `\r\r\n`).
+  static func parseNormalized(_ text: Substring) -> [MarkdownBlock] {
     var blocks: [MarkdownBlock] = []
     var paragraph: [Substring] = []
     var quote: [Substring] = []
@@ -169,16 +174,24 @@ enum FeedMarkdown {
   private static func inlineEnds(_ chars: [Unicode.Scalar]) -> [Int: Int] {
     var ends: [Int: Int] = [:]
     var previous: [Int: Int] = [:]
+    var hasTick = false
+    var hasAngle = false
+    for c in chars {
+      if c == "`" { hasTick = true }
+      else if c == "<" { hasAngle = true }
+    }
     // Code has priority over math. A backslash inside a span is literal,
     // so index all runs before skipping escapes in the prose pass.
-    var tick = 0
-    while tick < chars.count {
-      guard chars[tick] == "`" else { tick += 1; continue }
-      let end = runEnd(chars, tick)
-      if let last = previous.updateValue(tick, forKey: end - tick) { ends[last] = tick }
-      tick = end
+    if hasTick {
+      var tick = 0
+      while tick < chars.count {
+        guard chars[tick] == "`" else { tick += 1; continue }
+        let end = runEnd(chars, tick)
+        if let last = previous.updateValue(tick, forKey: end - tick) { ends[last] = tick }
+        tick = end
+      }
+      previous.removeAll(keepingCapacity: true)
     }
-    previous.removeAll(keepingCapacity: true)
     var labels: [Int] = []
     var parens: [Int] = []
     var math: [Unicode.Scalar: [Int]] = [:]
@@ -217,35 +230,37 @@ enum FeedMarkdown {
     }
 
     // Tags, quoted attributes, angle autolinks and matching raw HTML elements.
-    var tags: [String: [Int]] = [:]
-    i = 0
-    while i + 1 < chars.count {
-      guard chars[i] == "<", chars[i + 1].properties.isAlphabetic || "/!?".unicodeScalars.contains(chars[i + 1]) else {
+    if hasAngle {
+      var tags: [String: [Int]] = [:]
+      i = 0
+      while i + 1 < chars.count {
+        guard chars[i] == "<", chars[i + 1].properties.isAlphabetic || "/!?".unicodeScalars.contains(chars[i + 1]) else {
+          i += 1
+          continue
+        }
+        let start = i
         i += 1
-        continue
-      }
-      let start = i
-      i += 1
-      let closing = chars[i] == "/"
-      if closing { i += 1 }
-      let name = i
-      while i < chars.count && (CharacterSet.alphanumerics.contains(chars[i]) || chars[i] == "-") { i += 1 }
-      let tag = String(String.UnicodeScalarView(chars[name..<i])).lowercased()
-      var quote: Unicode.Scalar?
-      while i < chars.count {
-        let c = chars[i]
-        if let active = quote { if c == active { quote = nil } }
-        else if c == "\"" || c == "'" { quote = c }
-        else if c == ">" { break }
+        let closing = chars[i] == "/"
+        if closing { i += 1 }
+        let name = i
+        while i < chars.count && (CharacterSet.alphanumerics.contains(chars[i]) || chars[i] == "-") { i += 1 }
+        let tag = String(String.UnicodeScalarView(chars[name..<i])).lowercased()
+        var quote: Unicode.Scalar?
+        while i < chars.count {
+          let c = chars[i]
+          if let active = quote { if c == active { quote = nil } }
+          else if c == "\"" || c == "'" { quote = c }
+          else if c == ">" { break }
+          i += 1
+        }
+        if i == chars.count { break }
+        ends[start] = i
+        if !tag.isEmpty {
+          if closing, let open = tags[tag]?.popLast() { ends[open] = i }
+          else if !closing && chars[i - 1] != "/" { tags[tag, default: []].append(start) }
+        }
         i += 1
       }
-      if i == chars.count { break }
-      ends[start] = i
-      if !tag.isEmpty {
-        if closing, let open = tags[tag]?.popLast() { ends[open] = i }
-        else if !closing && chars[i - 1] != "/" { tags[tag, default: []].append(start) }
-      }
-      i += 1
     }
     return ends
   }
@@ -260,7 +275,14 @@ enum FeedMarkdown {
 
   static func inline(_ text: String) -> [MarkdownRun] {
     if text.isEmpty { return [] }
-    guard text.utf8.contains(where: { "*_~`[".utf8.contains($0) }) else {
+    var hasMarker = false
+    for byte in text.utf8 {
+      if byte == 0x2A || byte == 0x5F || byte == 0x7E || byte == 0x60 || byte == 0x5B {
+        hasMarker = true
+        break
+      }
+    }
+    guard hasMarker else {
       return [MarkdownRun(kind: .text, text: text)]
     }
     let chars = Array(text.unicodeScalars)
@@ -366,37 +388,114 @@ enum FeedMarkdown {
 }
 
 /// Re-parses only the text after the last blank line outside a fence, so a streaming append costs
-/// the open tail, not the whole message. Offsets are UTF-8 bytes (O(1) on native strings).
+/// the open tail, not the whole message. Supports O(chunk_len) streaming appends without retaining
+/// `FeedModel`'s full `String` buffer (preserving unique COW ownership) and without copying
+/// `stableBlocks` on every delta.
 struct MarkdownCache: Sendable {
   private var stableText = ""
   private var stableBytes = 0
-  private var stableBlocks: [MarkdownBlock] = []
-  private(set) var blocks: [MarkdownBlock] = []
-  /// Leading blocks of the last `update` that are identical to the previous update's output.
+  private(set) var stableBlocks: [MarkdownBlock] = []
+  private(set) var tailBlocks: [MarkdownBlock] = []
+  private var tailText = ""
+  private var lastByteWasCR = false
+  private var initialized = false
+  /// Leading blocks of the last update/append that are identical to the previous output.
   private(set) var unchangedPrefix = 0
+  /// Monotonic generation incremented whenever parsed blocks change.
+  private(set) var version: UInt64 = 0
 
+  var blocks: [MarkdownBlock] { stableBlocks + tailBlocks }
+  var totalCount: Int { stableBlocks.count + tailBlocks.count }
+  var isInitialized: Bool { initialized }
+
+  /// Full replacement (cold parse or `replaceText`). Does NOT retain the caller's full source buffer.
+  mutating func replace(_ source: String) {
+    stableText = ""
+    stableBytes = 0
+    stableBlocks.removeAll(keepingCapacity: true)
+    let normalized = source.utf8.contains(13) ? source.replacingOccurrences(of: "\r\n", with: "\n") : source
+    lastByteWasCR = normalized.utf8.last == 0x0D
+    let fullSub = Substring(normalized)
+    let boundary = Self.lastStableBoundary(fullSub)
+    if boundary > 0 {
+      let cut = fullSub.utf8.index(fullSub.utf8.startIndex, offsetBy: boundary)
+      stableBlocks = FeedMarkdown.parseNormalized(fullSub[..<cut])
+      tailText = String(fullSub[cut...])
+    } else {
+      tailText = normalized
+    }
+    tailBlocks = FeedMarkdown.parseNormalized(Substring(tailText))
+    unchangedPrefix = 0
+    initialized = true
+    version &+= 1
+  }
+
+  /// True O(chunk + tail) streaming append driven by `FeedTextLaneDelta.append`.
+  /// Handles `\r` + `\n` across chunk boundaries identically to full-string `\r\n -> \n` without
+  /// double-normalizing `\r\r\n`, and never scans or copies `stableBlocks`.
+  mutating func append(_ chunk: String) {
+    guard initialized else {
+      replace(chunk)
+      return
+    }
+    if chunk.isEmpty {
+      unchangedPrefix = stableBlocks.count + tailBlocks.count
+      return
+    }
+    let previousStableCount = stableBlocks.count
+    let rawStartsWithLF = chunk.utf8.first == 0x0A
+    let chunkNormalized = chunk.utf8.contains(13) ? chunk.replacingOccurrences(of: "\r\n", with: "\n") : chunk
+    if lastByteWasCR && rawStartsWithLF {
+      // Previous chunk ended with '\r' and this raw chunk starts with '\n': collapse only that single cross-chunk '\r\n'.
+      if tailText.utf8.last == 0x0D {
+        tailText.removeLast()
+      }
+    }
+    tailText.append(chunkNormalized)
+    lastByteWasCR = chunk.utf8.last == 0x0D
+
+    let tailSub = Substring(tailText)
+    let boundary = Self.lastStableBoundary(tailSub)
+    if boundary > 0 {
+      let cut = tailSub.utf8.index(tailSub.utf8.startIndex, offsetBy: boundary)
+      let settled = tailSub[..<cut]
+      let settledBlocks = FeedMarkdown.parseNormalized(settled)
+      stableBlocks.append(contentsOf: settledBlocks)
+      tailText = String(tailSub[cut...])
+    }
+    tailBlocks = FeedMarkdown.parseNormalized(Substring(tailText))
+    unchangedPrefix = previousStableCount
+    version &+= 1
+  }
+
+  /// Standalone full-string incremental update (used by `FeedCoreTests` and legacy callers).
   mutating func update(_ source: String) -> [MarkdownBlock] {
-    var text = source
-    if text.utf8.contains(13) { text = text.replacingOccurrences(of: "\r\n", with: "\n") }
-    if stableBytes > 0, !Self.hasPrefix(text, stableText) {
+    let text = source.utf8.contains(13) ? source.replacingOccurrences(of: "\r\n", with: "\n") : source
+    if !initialized || (stableBytes > 0 && !Self.hasPrefix(text, stableText)) {
       stableText = ""
       stableBytes = 0
-      stableBlocks = []
+      stableBlocks.removeAll(keepingCapacity: true)
+      tailBlocks.removeAll(keepingCapacity: true)
     }
-    unchangedPrefix = min(stableBlocks.count, blocks.count)
+    let previousCount = stableBlocks.count + tailBlocks.count
+    unchangedPrefix = min(stableBlocks.count, previousCount)
     let utf8 = text.utf8
     var tail = Substring(text)[utf8.index(utf8.startIndex, offsetBy: stableBytes)...]
     let boundary = Self.lastStableBoundary(tail)
     if boundary > 0 {
       let cut = tail.utf8.index(tail.utf8.startIndex, offsetBy: boundary)
       let settled = String(tail[..<cut])
-      stableBlocks += FeedMarkdown.parse(settled)
+      stableBlocks += FeedMarkdown.parseNormalized(Substring(settled))
       stableText += settled
       stableBytes += boundary
       tail = tail[cut...]
     }
-    blocks = stableBlocks + FeedMarkdown.parse(String(tail))
-    return blocks
+    tailText = String(tail)
+    lastByteWasCR = tailText.utf8.last == 0x0D
+    tailBlocks = FeedMarkdown.parseNormalized(tail)
+    initialized = true
+    version &+= 1
+    return stableBlocks + tailBlocks
   }
 
   private static func hasPrefix(_ text: String, _ prefix: String) -> Bool {

@@ -5164,3 +5164,27 @@ async fn pr_link_watch_and_detail_refuse_missing_worktree_and_wiring_checks_prep
         "ChildReported must be persisted on parent even when parent worktree is missing"
     );
 }
+
+#[tokio::test]
+async fn pr_create_is_dispatched_and_refuses_plan_before_git() {
+    let (host, codex, dir) = make_host().await;
+    codex.set_supports_plan_mode(true);
+    let (_, caller) = start_thread_with_options(
+        &host,
+        &codex,
+        "pr-create-plan",
+        &dir.path().display().to_string(),
+        RuntimeMode::FullAccess,
+        None,
+        Some(goat2_contracts::ProviderInteractionMode::Plan),
+    )
+    .await;
+    let args = json!({"title":"Fix drift", "clientRequestId":"create-plan"});
+    let res = handle_host(&host, &caller, "pull_request.create", args)
+        .await
+        .expect("served");
+    assert!(
+        matches!(&res, SurfaceResult::Error { error } if error.reason == "plan_mode_read_only"),
+        "{res:?}"
+    );
+}

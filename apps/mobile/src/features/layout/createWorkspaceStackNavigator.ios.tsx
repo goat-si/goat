@@ -503,16 +503,24 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
   // when the primary screen starts appearing, including interactive back gestures.
   const [primaryVisible, setPrimaryVisible] = useState(false);
   const metrics = useNativeLayoutMetrics();
-  const projection = projectWorkspaceStack(props.state, (route) => {
-    const presentation = props.descriptors[route.key]?.options.presentation;
-    return presentation !== undefined && presentation !== "card";
-  });
+  const projection = useMemo(
+    () =>
+      projectWorkspaceStack(props.state, (route) => {
+        const presentation = props.descriptors[route.key]?.options.presentation;
+        return presentation !== undefined && presentation !== "card";
+      }),
+    [props.state, props.descriptors],
+  );
   // Detail-only histories must stay single-stack: placeholder descriptors cannot own sidebar actions or setOptions.
   const primaryRoute = projection.primary;
-  const overlays = partitionStackPresentations(projection.overlays, (route) => {
-    const presentation = props.descriptors[route.key]?.options.presentation;
-    return presentation !== undefined && presentation !== "card";
-  });
+  const overlays = useMemo(
+    () =>
+      partitionStackPresentations(projection.overlays, (route) => {
+        const presentation = props.descriptors[route.key]?.options.presentation;
+        return presentation !== undefined && presentation !== "card";
+      }),
+    [projection.overlays, props.descriptors],
+  );
   // Focus also blurs under form sheets, although the workspace remains visible.
   // Use the actual presentation envelopes so pushed sheet pages keep that visibility.
   const presentationVisible = mobileGoatBotWorkspaceVisible(
@@ -520,58 +528,65 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
   );
   const usesSplitView = layout.usesSplitView;
   const detailRoutes = projection.detail;
-  const renderWorkspaceTab = (
-    slotWorkspace: NonNullable<ReturnType<typeof useWorkspaceTabs>>,
-    prewarming: boolean,
-  ) => {
-    if (!primaryRoute) return null;
-    const usesColumns = workspaceUsesColumns(
-      slotWorkspace.state.selectedTab,
-      slotWorkspace.settingsOpen,
-    );
-    const destination = slotWorkspace.settingsOpen
-      ? "settings"
-      : slotWorkspace.state.selectedTab;
-    const page = prewarming && usesSplitView
-      ? workspaceTabPage(
-          { routes: [primaryRoute] },
-          destination,
-          currentWorkspaceSelections(),
-          {
-            columns: usesSplitView,
-            check: workspaceSelectionCheck,
-            seedPullRequest: withKnownPullRequestSummary,
-          },
-        )
-      : undefined;
-    const detail = prewarming ? (page ? [page] : []) : detailRoutes;
-    const slotDescriptors =
-      page && !props.descriptors[page.key]
-        ? { ...props.descriptors, [page.key]: props.describe(page, true) }
-        : props.descriptors;
-    return props.nativeColumns && usesColumns ? (
-      <WorkspaceColumns
-        {...props}
-        descriptors={slotDescriptors}
-        primary={primaryRoute}
-        detail={detail}
-        presentationVisible={presentationVisible && !prewarming}
-      />
-    ) : (
-      <V5CardStackView
-        {...props}
-        onRootVisibilityChange={setPrimaryVisible}
-        onNativePopChange={setNativelyPoppingWorkspaceRoute}
-        descriptors={slotDescriptors}
-        state={{
-          ...props.state,
-          routes: [primaryRoute, ...detail],
-          index: detail.length,
-          preloadedRoutes: [],
-        }}
-      />
-    );
-  };
+  // Memoized on exact snapshot inputs so unrelated WorkspaceStackView updates (e.g. primaryVisible
+  // or metrics) do not invalidate TabRenderSlot or trigger redundant RetainedWorkspaceTab updates,
+  // while active pushes/pops and per-tab retained detail stacks always snapshot their own routes.
+  const renderWorkspaceTab = useCallback(
+    (
+      slotWorkspace: NonNullable<ReturnType<typeof useWorkspaceTabs>>,
+      prewarming: boolean,
+    ) => {
+      if (!primaryRoute) return null;
+      const usesColumns = workspaceUsesColumns(
+        slotWorkspace.state.selectedTab,
+        slotWorkspace.settingsOpen,
+      );
+      const destination = slotWorkspace.settingsOpen
+        ? "settings"
+        : slotWorkspace.state.selectedTab;
+      const page =
+        prewarming && usesSplitView
+          ? workspaceTabPage(
+              { routes: [primaryRoute] },
+              destination,
+              currentWorkspaceSelections(),
+              {
+                columns: usesSplitView,
+                check: workspaceSelectionCheck,
+                seedPullRequest: withKnownPullRequestSummary,
+              },
+            )
+          : undefined;
+      const detail = prewarming ? (page ? [page] : []) : detailRoutes;
+      const slotDescriptors =
+        page && !props.descriptors[page.key]
+          ? { ...props.descriptors, [page.key]: props.describe(page, true) }
+          : props.descriptors;
+      return props.nativeColumns && usesColumns ? (
+        <WorkspaceColumns
+          {...props}
+          descriptors={slotDescriptors}
+          primary={primaryRoute}
+          detail={detail}
+          presentationVisible={presentationVisible && !prewarming}
+        />
+      ) : (
+        <V5CardStackView
+          {...props}
+          onRootVisibilityChange={setPrimaryVisible}
+          onNativePopChange={setNativelyPoppingWorkspaceRoute}
+          descriptors={slotDescriptors}
+          state={{
+            ...props.state,
+            routes: [primaryRoute, ...detail],
+            index: detail.length,
+            preloadedRoutes: [],
+          }}
+        />
+      );
+    },
+    [props, primaryRoute, detailRoutes, usesSplitView, presentationVisible],
+  );
   if (!primaryRoute) return <V5StackView {...props} />;
   const primaryDescriptor = props.descriptors[primaryRoute.key]!;
   const baseRoute = { key: `${props.state.key}:workspace`, name: "Workspace" };

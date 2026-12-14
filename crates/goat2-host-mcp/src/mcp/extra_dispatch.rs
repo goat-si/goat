@@ -36,6 +36,9 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "pull_request.action" => Some(check_decode::<goat2_contracts::PullRequestActionMcpInput>(
             args,
         )),
+        "pull_request.create" => Some(check_decode::<goat2_contracts::PullRequestCreateMcpInput>(
+            args,
+        )),
         // Review findings
         "review_findings.record" => Some(check_decode::<ReviewFindingsRecordMcpInput>(args)),
         "review_findings.export" => Some(check_decode::<ReviewFindingsExportArgs>(args)),
@@ -149,6 +152,7 @@ pub async fn dispatch(
         | "pull_request.checks"
         | "pull_request.activity"
         | "pull_request.action"
+        | "pull_request.create"
         | "review_findings.record"
         | "review_findings.export"
         | "computer_use.request"

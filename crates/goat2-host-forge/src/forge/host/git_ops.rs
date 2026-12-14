@@ -1,8 +1,23 @@
 //! Serialized Git mutations: init, delete branch, run action and pull.
 
 use super::*;
+use crate::forge::git_actions::pr_create::{self, PrTarget, TargetError};
 
 impl ForgeHost {
+    pub async fn resolve_pr_create_target(
+        &self,
+        cwd: &Path,
+        head: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<PrTarget, TargetError> {
+        pr_create::resolve(&self.git, cwd, head, base).await
+    }
+
+    /// Serialize the duplicate check and POST with other writes in this repo.
+    pub async fn lock_pr_create(&self, target: &PrTarget) -> tokio::sync::OwnedMutexGuard<()> {
+        self.repo_lock(target.common.clone()).lock_owned().await
+    }
+
     /// Apply one patch to the index or the working tree (`git_apply_patch`), serialized with the
     /// other writes to the same repository. `git apply --check` runs first, so a patch that no
     /// longer applies changes nothing.

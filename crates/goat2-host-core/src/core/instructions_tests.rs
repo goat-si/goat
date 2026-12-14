@@ -1701,3 +1701,14 @@ fn final_confirm_block_is_omitted_by_default_and_appended_only_when_enabled() {
         "bot sessions receive <final_confirm> via bot brief, never duplicated in system prompt"
     );
 }
+
+#[test]
+fn pr_create_guidance_tracks_host_support() {
+    let only = pull_requests(|p| p == "pull_request.create").expect("create guidance");
+    assert!(only.contains("`pull_request.create`"));
+    assert!(only.contains("host forge"));
+    assert!(!only.contains("pull_request.action"));
+    let old = pull_requests(|p| p != "pull_request.create").unwrap();
+    assert!(!old.contains("pull_request.create"));
+    assert!(old.contains("pull_request.action"));
+}

@@ -16,6 +16,10 @@ public class GoatTerminalModule: Module {
         view.writeOutput(data, reset: reset)
       }
 
+      AsyncFunction("flushComposition") { (view: GoatTerminalView) -> String in
+        view.flushInputComposition(emit: false)
+      }.runOnQueue(.main)
+
       Prop("terminalKey") { (view: GoatTerminalView, terminalKey: String) in
         view.terminalKey = terminalKey
       }

@@ -37,4 +37,13 @@ struct TerminalTextInputMirror {
   mutating func reset(to text: String = "") {
     mirrored = text
   }
+
+  /// Commits any pending field delta (e.g. active Korean/CJK IME composition not yet mirrored)
+  /// before a hardware key, sticky toolbar key, paste, or Return, then clears the mirror context
+  /// so subsequent typing starts cleanly without deleting across the inserted control/paste.
+  mutating func flush(currentText: String) -> String {
+    let pending = update(to: currentText)
+    mirrored = ""
+    return pending
+  }
 }

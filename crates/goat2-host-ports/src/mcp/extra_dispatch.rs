@@ -513,6 +513,7 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
         path,
         "pull_request.link"
             | "pull_request.action"
+            | "pull_request.create"
             | "queue.edit"
             | "thread.queue.edit"
             | "queue.cancel"

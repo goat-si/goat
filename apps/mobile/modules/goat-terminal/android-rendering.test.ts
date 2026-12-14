@@ -45,6 +45,33 @@ describe("Android terminal rendering", () => {
     expect(block(canvas, "private val cursorBlink = object : Runnable")).toContain("if (!renderingActive) return");
     expect(block(canvas, "fun setFrame(")).not.toContain("postDelayed");
     expect(block(canvas, "private fun restartCursorBlink(")).toContain("renderingActive &&");
+    const activeBlock = block(canvas, "fun setRenderingActive(");
+    expect(activeBlock).toContain("scroller.forceFinished(true)");
+    expect(activeBlock).toContain("removeCallbacks(flingRunnable)");
+  });
+
+  it("guards theme, font, and mode setters against redundant prop churn and coalesces sharedGrid resizes", () => {
+    for (const prop of [
+      "var fontSize: Float",
+      "var themeConfig: String",
+      "var readOnly: Boolean",
+      "var backgroundColorHex: String",
+      "var foregroundColorHex: String",
+      "var mutedForegroundColorHex: String",
+    ]) {
+      const propIndex = view.indexOf(prop);
+      expect(propIndex, prop).toBeGreaterThanOrEqual(0);
+      const setter = block(view.slice(propIndex), "set(value)");
+      expect(setter, `${prop} equality guard`).toContain("if (field == value) return");
+    }
+    const autoFocusIndex = view.indexOf("var autoFocus: Boolean");
+    expect(autoFocusIndex).toBeGreaterThanOrEqual(0);
+    expect(block(view.slice(autoFocusIndex), "set(value)")).toContain(
+      "if (autoFocusInitialized && field == value) return",
+    );
+    const applyGrid = block(view, "private fun applyGrid(");
+    expect(applyGrid).toContain("renderScheduler.invalidate()");
+    expect(block(view, "fun flushComposition(")).toContain("clearComposingText()");
   });
 
   it("registers its memory trim callback only while attached", () => {

@@ -141,6 +141,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
     schema_file::<PullRequestActionMcpInput>(&mut files, "PullRequestActionMcpInput");
     schema_file::<PullRequestActionMcpResult>(&mut files, "PullRequestActionMcpResult");
+    schema_file::<PullRequestCreateMcpInput>(&mut files, "PullRequestCreateMcpInput");
+    schema_file::<PullRequestCreateMcpResult>(&mut files, "PullRequestCreateMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
     schema_file::<MachineDecommissionRecord>(&mut files, "MachineDecommissionRecord");
     schema_file::<MachineDecommissionOptions>(&mut files, "MachineDecommissionOptions");

@@ -267,6 +267,19 @@ impl CredentialSnapshot {
         state: &Arc<Mutex<State>>,
         action: impl FnOnce() -> T,
     ) -> Result<T, CredentialError> {
+        self.dispatch_if_current(|| {
+            if let Some(fence) = &self.fence {
+                fence.store.subscribe(state);
+            }
+            action()
+        })
+    }
+
+    /// Fence synchronous dispatch without subscribing a one-shot operation to cache updates.
+    pub(super) fn dispatch_if_current<T>(
+        &self,
+        action: impl FnOnce() -> T,
+    ) -> Result<T, CredentialError> {
         if let Some(fence) = &self.fence {
             let lock = fence.store.store.consume_lock();
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -284,7 +297,6 @@ impl CredentialSnapshot {
             {
                 return Err(CredentialError::Changed);
             }
-            fence.store.subscribe(state);
             Ok(action())
         } else {
             Ok(action())

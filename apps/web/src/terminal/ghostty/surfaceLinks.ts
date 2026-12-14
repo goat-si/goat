@@ -1,5 +1,5 @@
 import { collectWrappedTerminalLinkLine, extractTerminalLinks } from "../../terminal-links";
-import { GHOSTTY_CELL_WIDE, type GhosttyCell, type GhosttySnapshot } from "./core";
+import { GHOSTTY_CELL_WIDE, type GhosttyCell, type GhosttySnapshot, type GhosttyTerminalCore } from "./core";
 import type { GhosttyCellRange } from "./renderer";
 
 function terminalCellText(cell: GhosttyCell): string {
@@ -123,4 +123,46 @@ export function terminalLinkAtPositionWithRange(
     }
   }
   return null;
+}
+
+/** Explicit hyperlinks take precedence over links detected in the displayed text. */
+export function terminalLinkAtCell(
+  core: GhosttyTerminalCore,
+  rowData: GhosttySnapshot["rowData"],
+  cols: number,
+  rows: number,
+  cell: { x: number; y: number },
+): TerminalLinkWithRange | null {
+  const explicitHyperlink = core.hyperlinkAt(cell.x, cell.y);
+  if (explicitHyperlink) {
+    const start = { ...cell };
+    const end = { ...cell };
+    while (true) {
+      const previous =
+        start.x > 0
+          ? { x: start.x - 1, y: start.y }
+          : start.y > 0 && rowData[start.y]?.isWrapContinuation
+            ? { x: cols - 1, y: start.y - 1 }
+            : null;
+      if (!previous || core.hyperlinkAt(previous.x, previous.y) !== explicitHyperlink) break;
+      start.x = previous.x;
+      start.y = previous.y;
+    }
+    while (true) {
+      const next =
+        end.x + 1 < cols
+          ? { x: end.x + 1, y: end.y }
+          : end.y + 1 < rows && rowData[end.y]?.wrapsToNext
+            ? { x: 0, y: end.y + 1 }
+            : null;
+      if (!next || core.hyperlinkAt(next.x, next.y) !== explicitHyperlink) break;
+      end.x = next.x;
+      end.y = next.y;
+    }
+    return {
+      text: explicitHyperlink,
+      range: { start, end },
+    };
+  }
+  return terminalLinkAtPositionWithRange(rowData, cell.y, cell.x);
 }

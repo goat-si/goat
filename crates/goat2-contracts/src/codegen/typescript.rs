@@ -66,6 +66,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ReviewFindingsRecordMcpResult>(&cfg)?;
         export::<PullRequestActionMcpInput>(&cfg)?;
         export::<PullRequestActionMcpResult>(&cfg)?;
+        export::<PullRequestCreateMcpInput>(&cfg)?;
+        export::<PullRequestCreateMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
         export::<MachineDecommissionRecord>(&cfg)?;
         export::<MachineDecommissionOptions>(&cfg)?;

@@ -6,6 +6,7 @@ import {
   cacheTerminalGridSize,
   getCachedTerminalGridSize,
   resetTerminalUiStateCaches,
+  shouldShowFitTerminalPill,
 } from "./terminalUiState";
 
 const target = (terminalId: string) => ({
@@ -28,4 +29,52 @@ it("keeps the grid of the terminals sized most recently, never one entry per ter
   expect(getCachedTerminalGridSize(target("term-1"))).toBeNull();
   expect(getCachedTerminalGridSize(target("term-2"))).toEqual({ cols: 82, rows: 24 });
   expect(getCachedTerminalGridSize(target("term-new"))).toEqual({ cols: 100, rows: 30 });
+});
+
+it("shows the fit pill when another viewer controls the PTY grid or host reports leads=false", () => {
+  expect(
+    shouldShowFitTerminalPill({
+      sharedGrid: { cols: 140, rows: 42 },
+      localGrid: { cols: 48, rows: 24 },
+      canOperate: true,
+      isRunning: true,
+    }),
+  ).toBe(true);
+
+  expect(
+    shouldShowFitTerminalPill({
+      sharedGrid: { cols: 48, rows: 24 },
+      localGrid: { cols: 48, rows: 24 },
+      canOperate: true,
+      isRunning: true,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldShowFitTerminalPill({
+      sharedGrid: { cols: 48, rows: 24 },
+      localGrid: { cols: 48, rows: 24 },
+      leads: false,
+      canOperate: true,
+      isRunning: true,
+    }),
+  ).toBe(true);
+
+  expect(
+    shouldShowFitTerminalPill({
+      sharedGrid: { cols: 140, rows: 42 },
+      localGrid: { cols: 48, rows: 24 },
+      canOperate: false,
+      isRunning: true,
+    }),
+  ).toBe(false);
+
+  expect(
+    shouldShowFitTerminalPill({
+      sharedGrid: { cols: 140, rows: 42 },
+      localGrid: { cols: 48, rows: 24 },
+      canOperate: true,
+      isRunning: false,
+    }),
+  ).toBe(false);
 });

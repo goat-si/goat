@@ -384,4 +384,102 @@ describe("terminal session reducers", () => {
       data: writes.slice(100).join(""),
     });
   });
+
+  it("tracks monotonic UTF-8 byteCursor across snapshot and output chunks", () => {
+    const initial = applyTerminalAttachStreamEvent(nextTerminalAttachSeedState(), {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, history: "안녕" }, // 6 UTF-8 bytes
+    });
+    expect(initial.byteCursor).toBe(6);
+
+    const next = applyTerminalAttachStreamEvent(initial, {
+      type: "output",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+      data: "🙂!", // 4 + 1 = 5 UTF-8 bytes
+    });
+    expect(next.byteCursor).toBe(11);
+    expect(combineTerminalSessionState(null, next).byteCursor).toBe(11);
+  });
+
+  it("passes optional T3 programState and leads through without breaking legacy payloads", () => {
+    const withState = applyTerminalAttachStreamEvent(nextTerminalAttachSeedState(), {
+      type: "snapshot",
+      snapshot: {
+        ...BASE_SNAPSHOT,
+        cols: 120,
+        rows: 40,
+        programState: {
+          state: "blocked",
+          blockedKind: "permission",
+          title: "Approve tool",
+          message: "Run git push?",
+        },
+        leads: false,
+      } as TerminalSessionSnapshot,
+    });
+    expect(withState.programState).toEqual({
+      state: "blocked",
+      blockedKind: "permission",
+      title: "Approve tool",
+      message: "Run git push?",
+    });
+    expect(withState.leads).toBe(false);
+
+    // Activity omitting programState clears previous programState when key is present as undefined.
+    const cleared = applyTerminalAttachStreamEvent(withState, {
+      type: "activity",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+      hasRunningSubprocess: true,
+      label: "Terminal 1",
+      programState: undefined,
+      leads: true,
+    } as never);
+    expect(cleared.programState).toBeUndefined();
+    expect(cleared.leads).toBe(true);
+
+    // Summary-level programState merges into combined session state when buffer has none.
+    const combined = combineTerminalSessionState(
+      {
+        threadId: BASE_SNAPSHOT.threadId,
+        terminalId: BASE_SNAPSHOT.terminalId,
+        cwd: BASE_SNAPSHOT.cwd,
+        worktreePath: null,
+        status: "running",
+        pid: 123,
+        exitCode: null,
+        exitSignal: null,
+        hasRunningSubprocess: true,
+        label: "Terminal 1",
+        updatedAt: BASE_SNAPSHOT.updatedAt,
+        programState: { state: "working", title: "Building", progress: 42 },
+      } as never,
+      cleared,
+    );
+    expect(combined.programState).toEqual({ state: "working", title: "Building", progress: 42 });
+    expect(combined.leads).toBe(true);
+  });
+
+  it("increments restartVersion when a snapshot replaces the host PTY id", () => {
+    const first = applyTerminalAttachStreamEvent(nextTerminalAttachSeedState(), {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, hostTerminalId: "host-pty-1" } as TerminalSessionSnapshot,
+    });
+    expect(first.hostTerminalId).toBe("host-pty-1");
+    expect(first.restartVersion).toBe(0);
+
+    const samePtyReconnect = applyTerminalAttachStreamEvent(first, {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, hostTerminalId: "host-pty-1" } as TerminalSessionSnapshot,
+    });
+    expect(samePtyReconnect.restartVersion).toBe(0);
+
+    const replacedPty = applyTerminalAttachStreamEvent(samePtyReconnect, {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, hostTerminalId: "host-pty-2" } as TerminalSessionSnapshot,
+    });
+    expect(replacedPty.hostTerminalId).toBe("host-pty-2");
+    expect(replacedPty.restartVersion).toBe(1);
+  });
 });

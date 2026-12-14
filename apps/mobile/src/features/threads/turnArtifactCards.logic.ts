@@ -70,8 +70,11 @@ export function collectFeedTurnArtifacts(feed: ReadonlyArray<ThreadFeedEntry>): 
 }
 
 export function createTurnArtifactsCache() {
+  let lastFeed: ReadonlyArray<ThreadFeedEntry> | null = null;
   let previous: ReadonlyMap<string, readonly Target[]> = new Map();
   return (feed: ReadonlyArray<ThreadFeedEntry>) => {
+    if (feed === lastFeed) return previous;
+    lastFeed = feed;
     const next = collectFeedTurnArtifacts(feed);
     const equal = previous.size === next.size && [...previous].every(([run, targets]) => {
       const other = next.get(run);

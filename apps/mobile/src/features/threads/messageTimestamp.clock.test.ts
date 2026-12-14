@@ -28,3 +28,46 @@ it("updates a cached formatter when the system time zone changes", () => {
     else process.env.TZ = previous;
   }
 });
+
+it("caches same-day timestamp formatting and invalidates immediately at midnight rollover", () => {
+  const previous = process.env.TZ;
+  vi.useFakeTimers({ now: Date.parse("2026-11-08T23:59:59.600Z") });
+  const parseSpy = vi.spyOn(Date, "parse");
+  try {
+    process.env.TZ = "UTC";
+    const clock = createMessageTimeFormatter(true, "en-US");
+    const earlierToday = "2026-11-08T10:15:00.000Z";
+    const expectedDatePrefix = new Intl.DateTimeFormat(undefined, {
+      month: "numeric",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(Date.parse(earlierToday));
+    expect(clock(earlierToday)).toBe("10:15");
+
+    parseSpy.mockClear();
+    for (let i = 0; i < 200; i += 1) {
+      expect(clock(earlierToday)).toBe("10:15");
+    }
+    // Same-second cache hit: zero repeated Date.parse / Intl formatting calls for cached ISO timestamps.
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    // Advance 500ms across midnight (23:59:59.600 -> 00:00:00.100, less than ZONE_RECHECK_MS = 1000ms):
+    // must immediately roll over to show date + time.
+    vi.advanceTimersByTime(500);
+    const afterMidnight = `${expectedDatePrefix} 10:15`;
+    expect(clock(earlierToday)).toBe(afterMidnight);
+
+    // Explicit nowMs must bypass the default-clock cache without corrupting it.
+    expect(clock(earlierToday, Date.parse("2026-11-08T12:00:00.000Z"))).toBe("10:15");
+    expect(formatMessageTimestamp("invalid", Number.NaN)).toBe("");
+    expect(clock("invalid", Number.NaN)).toBe("");
+    parseSpy.mockClear();
+    expect(clock(earlierToday)).toBe(afterMidnight);
+    expect(parseSpy).not.toHaveBeenCalled();
+  } finally {
+    parseSpy.mockRestore();
+    vi.useRealTimers();
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});

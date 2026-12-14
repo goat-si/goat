@@ -218,6 +218,47 @@
     }
   },
   {
+    "path": "pull_request.create",
+    "name": "goat_pull_request_create",
+    "summary": "Open a pull request from a pushed branch",
+    "description": "Open a GitHub pull request from the target thread's local checkout using this host's forge account. Push the branch first. The host links the new pull request to the thread unless link is false.",
+    "effect": "write",
+    "capability": "pr.open",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "pull_request.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["title", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Open and link a draft for a pushed branch",
+        "args": {
+          "title": "Fix paging",
+          "head": "fix/paging",
+          "base": "main",
+          "expectedHeadSha": "0123456789abcdef0123456789abcdef01234567",
+          "draft": true,
+          "clientRequestId": "create-paging-1"
+        }
+      }
+    ],
+    "guide": "Pass a single-line title and a unique clientRequestId. Omit threadId for your own thread. Use short branch names. The head defaults to the checked-out branch and the base to the primary remote's tracking HEAD. Pass base if that default is unavailable. Supply expectedHeadSha to check the pushed head immediately before creation. A push can still race creation. The body defaults to empty, draft to false and link to true. In approval-required mode a person approves creation and the requested link per call. After approval retry with identical arguments and the same key. On unknown_outcome use pull_request.list with scope search, relation all and repositories containing the base owner/name. Inspect the forge if unconfirmed. Never resend with a new key after an uncertain outcome. If linkError is present the pull request exists. Repair with pull_request.link using the returned URL.",
+    "annotations": {
+      "title": "Open a pull request",
+      "idempotentHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "path": "pull_request.action",
     "name": "goat_pull_request_action",
     "summary": "Change a pull request, re-run checks or restack, fold or retarget one GitHub layer",

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   chunkTerminalWrite,
+  encodeBracketedTerminalPaste,
   encodeTerminalPaste,
   resolveModifiedTerminalInput,
   TERMINAL_NAVIGATION_KEYS,
@@ -120,6 +121,29 @@ describe("encodeTerminalPaste", () => {
 
   it("never lets a bracketed-paste end marker reach the shell", () => {
     expect(encodeTerminalPaste(`safe${ESC}[201~; rm -rf /\n`)).toBe("safe [201~; rm -rf /\r");
+  });
+});
+
+describe("encodeBracketedTerminalPaste", () => {
+  it("wraps Korean and multi-line text in bracketed paste markers with optional CR", () => {
+    expect(encodeBracketedTerminalPaste("안녕하세요\n두 번째 줄", { sendEnter: true })).toBe(
+      `${ESC}[200~안녕하세요\r두 번째 줄${ESC}[201~\r`,
+    );
+    expect(encodeBracketedTerminalPaste("echo hi", { sendEnter: false })).toBe(
+      `${ESC}[200~echo hi${ESC}[201~`,
+    );
+  });
+
+  it("strips embedded bracketed paste markers and unsafe controls while keeping tabs", () => {
+    expect(
+      encodeBracketedTerminalPaste(`ok${ESC}[201~bad${ESC}[200~\tline\r\nnext`, {
+        sendEnter: false,
+      }),
+    ).toBe(`${ESC}[200~okbad\tline\rnext${ESC}[201~`);
+  });
+
+  it("returns empty string for empty input", () => {
+    expect(encodeBracketedTerminalPaste("", { sendEnter: true })).toBe("");
   });
 });
 

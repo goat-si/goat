@@ -6,9 +6,11 @@ import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.LruCache
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -25,7 +27,14 @@ import java.util.concurrent.atomic.AtomicReference
 /** Payload for an in-place streaming rebind: the holder keeps its views and takes the new text. */
 private data class TailPayload(val lane: FeedLane)
 
+private val TAIL_TEXT = TailPayload(FeedLane.TEXT)
+private val TAIL_OUTPUT = TailPayload(FeedLane.OUTPUT)
+
+private fun tailPayload(lane: FeedLane): TailPayload =
+  if (lane == FeedLane.TEXT) TAIL_TEXT else TAIL_OUTPUT
+
 private const val LOG_TAG = "GoatThreadFeed"
+private const val BLOCK_TEXT_CACHE_MAX_CHARS = 256 * 1024
 
 /**
  * The native thread / GOAT Bot feed: every row is a native view; React Native only sends row batches and
@@ -79,6 +88,11 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     private set
   override val webViews = FeedWebViewPool(context)
   private val markdownCaches = HashMap<String, MarkdownCache>()
+  private val blockTextCache = object : LruCache<Any, CharSequence>(BLOCK_TEXT_CACHE_MAX_CHARS) {
+    override fun sizeOf(key: Any, value: CharSequence): Int = maxOf(1, value.length)
+  }
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private val markdownViewPool = MarkdownBlockViewPool(touchSlop)
   private val collapsedOverrides = HashMap<String, Boolean>()
   private val stableIds = HashMap<String, Long>()
   private var nextStableId = 1L
@@ -90,6 +104,28 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private var lastVisibleRange: Pair<String?, String?>? = null
   private var lastThemeJson: String? = null
 
+  private val density = resources.displayMetrics.density
+  private val dp1 = (1f * density).toInt()
+  private val dp16 = (16f * density).toInt()
+  private val dp40 = (40f * density).toInt()
+  private val dp72 = (72f * density).toInt()
+  private val dp80 = (80f * density).toInt()
+  private val dp160 = (160f * density).toInt()
+
+  private var pendingFollowTail = false
+  private var pendingVisibleRange = false
+  private var framePostScheduled = false
+  private val framePostRunnable = Runnable {
+    framePostScheduled = false
+    val doFollow = pendingFollowTail
+    val doVisible = pendingVisibleRange
+    pendingFollowTail = false
+    pendingVisibleRange = false
+    // Always follow tail before computing/emitting the visible range.
+    if (doFollow) followTailIfPinned()
+    if (doVisible) emitVisibleRange()
+  }
+
   private val layout = LinearLayoutManager(context).apply { stackFromEnd = true }
   private val adapter = FeedAdapter()
   private val list = RecyclerView(context).apply {
@@ -98,15 +134,29 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     itemAnimator = null
     clipToPadding = false
     overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+    setItemViewCacheSize(8)
+    for (kind in FeedKind.ENTRIES) {
+      if (!kind.isWebView) {
+        recycledViewPool.setMaxRecycledViews(kind.ordinal, 16)
+      }
+    }
   }
 
   private val memory = object : ComponentCallbacks2 {
     override fun onTrimMemory(level: Int) {
+      if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        blockTextCache.evictAll()
+        markdownViewPool.clear()
+      }
       webViewPressureForTrimLevel(level)?.let(webViews::setPressure)
     }
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
     @Deprecated("Deprecated in Java")
-    override fun onLowMemory() = webViews.setPressure(WebViewPressure.MEMORY_WARNING)
+    override fun onLowMemory() {
+      blockTextCache.evictAll()
+      markdownViewPool.clear()
+      webViews.setPressure(WebViewPressure.MEMORY_WARNING)
+    }
   }
 
   init {
@@ -130,7 +180,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       }
 
       override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-        if (historyMode == "earlier" && !earlierArmed && distanceFromStart() > context.dp(160f)) earlierArmed = true
+        if (historyMode == "earlier" && !earlierArmed && distanceFromStart() > dp160) earlierArmed = true
         val event = anchor.scrolled(
           recyclerView.computeVerticalScrollOffset().toDouble(),
           recyclerView.computeVerticalScrollRange().toDouble(),
@@ -161,6 +211,22 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     webViews.onOpenLink = { rowId, url -> emit("onOpenLink", mapOf("rowId" to rowId, "url" to url)) }
   }
 
+  private fun scheduleFramePost(followTail: Boolean = false, visibleRange: Boolean = false) {
+    if (followTail) pendingFollowTail = true
+    if (visibleRange) pendingVisibleRange = true
+    if (!framePostScheduled) {
+      framePostScheduled = true
+      list.post(framePostRunnable)
+    }
+  }
+
+  private fun clearPendingFramePosts() {
+    list.removeCallbacks(framePostRunnable)
+    framePostScheduled = false
+    pendingFollowTail = false
+    pendingVisibleRange = false
+  }
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     context.registerComponentCallbacks(memory)
@@ -168,6 +234,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   override fun onDetachedFromWindow() {
+    clearPendingFramePosts()
     context.unregisterComponentCallbacks(memory)
     webViews.suspendViews()
     super.onDetachedFromWindow()
@@ -189,6 +256,9 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   fun cleanup() {
     // shutdown() (not shutdownNow()) lets a queued batch run, so its promise is still answered.
+    clearPendingFramePosts()
+    blockTextCache.evictAll()
+    markdownViewPool.clear()
     decoder.shutdown()
     webViews.suspendViews()
   }
@@ -200,15 +270,23 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     if (json == lastThemeJson) return
     theme = FeedTheme.decode(json) ?: return
     lastThemeJson = json
-    setBackgroundColor(theme.color("canvas"))
+    blockTextCache.evictAll()
+    setBackgroundColor(theme.canvasColor)
     adapter.notifyItemRangeChanged(0, model.rows.size)
   }
 
   fun setContentInsets(top: Int? = null, bottom: Int? = null) {
+    val nextLeft = sidePadding(paddingLeftPx)
+    val nextTop = top ?: list.paddingTop
+    val nextRight = sidePadding(paddingRightPx)
+    val nextBottom = bottom ?: list.paddingBottom
+    if (nextLeft == list.paddingLeft && nextTop == list.paddingTop &&
+      nextRight == list.paddingRight && nextBottom == list.paddingBottom
+    ) return
     // The last page removes the control. RecyclerView can otherwise shift
     // the visible children again while settling its new padding.
-    val held = if (!anchor.pinned && top != null && top != list.paddingTop) visibleAnchor() else null
-    list.setPadding(sidePadding(paddingLeftPx), top ?: list.paddingTop, sidePadding(paddingRightPx), bottom ?: list.paddingBottom)
+    val held = if (!anchor.pinned && nextTop != list.paddingTop) visibleAnchor() else null
+    list.setPadding(nextLeft, nextTop, nextRight, nextBottom)
     val result = anchor.insetChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
     if (result.target != null) scrollToEnd()
     else if (held != null) model.position(held.first)?.let { layout.scrollToPositionWithOffset(it, held.second - list.paddingTop) }
@@ -219,10 +297,13 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   fun setContentPadding(left: Int? = null, right: Int? = null) {
     paddingLeftPx = left ?: paddingLeftPx
     paddingRightPx = right ?: paddingRightPx
-    list.setPadding(sidePadding(paddingLeftPx), list.paddingTop, sidePadding(paddingRightPx), list.paddingBottom)
+    val nextLeft = sidePadding(paddingLeftPx)
+    val nextRight = sidePadding(paddingRightPx)
+    if (nextLeft == list.paddingLeft && nextRight == list.paddingRight) return
+    list.setPadding(nextLeft, list.paddingTop, nextRight, list.paddingBottom)
   }
 
-  private fun sidePadding(total: Int): Int = maxOf(0, total - (16 * resources.displayMetrics.density).toInt())
+  private fun sidePadding(total: Int): Int = maxOf(0, total - dp16)
 
   fun setKeyboardDismissMode(mode: String) { keyboardDismissMode = mode }
 
@@ -307,9 +388,29 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
         val delta = outcome.delta
         val beforeCount = model.rows.size
         val held = if (anchor.pinned || !delta.commands.prepended) null else visibleAnchor()
+        // Capture pre-commit text reference for single-row streaming TEXT append so MarkdownCache verifies in O(1).
+        val singleAppend = if (
+          !delta.diff.reset &&
+          !delta.commands.structural &&
+          delta.commands.updatedPositions.isEmpty() &&
+          delta.textDeltas.size == 1
+        ) {
+          delta.textDeltas[0] as? FeedTextLaneDelta.Append
+        } else {
+          null
+        }
+        val singleAppendPrev = if (singleAppend != null && singleAppend.lane == FeedLane.TEXT) {
+          model.row(singleAppend.id)?.text?.value
+        } else {
+          null
+        }
         if (!model.commit(delta)) {
           latchPipelineFailure("ERR_FEED_APPLY")
           throw FeedBackendException("ERR_FEED_APPLY", "GoatThreadFeed view mirror diverged from reducer")
+        }
+        if (singleAppend != null && singleAppendPrev != null) {
+          val next = model.rows.getOrNull(singleAppend.position)?.text?.value
+          if (next != null) markdownCaches[singleAppend.id]?.markExactAppend(singleAppendPrev, next)
         }
         update(beforeCount, delta)
         if (held != null) {
@@ -330,23 +431,25 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       } else {
         emptySet()
       }
-      markdownCaches.clear()
       collapsedOverrides.clear()
       if (commands.resetKeptSameKindCount == 0) {
-        // Completely disjoint reset (e.g. thread switch): O(1) range replace.
+        // Completely disjoint reset (e.g. thread switch): O(1) range replace and full cache clear.
+        markdownCaches.clear()
         if (beforeCount > 0) adapter.notifyItemRangeRemoved(0, beforeCount)
         if (model.rows.isNotEmpty()) adapter.notifyItemRangeInserted(0, model.rows.size)
       } else {
-        // Overlapping reset: apply Rust precomputed O(N log N) LIS edit script without main-thread diffing.
+        // Overlapping reset: apply Rust precomputed O(N log N) LIS edit script while preserving
+        // warm MarkdownCache entries for unchanged surviving rows.
         if (commands.resetRemovedPositionsDesc.isNotEmpty()) {
           notifyDescendingRemovals(commands.resetRemovedPositionsDesc)
         }
         if (commands.resetInsertedPositionsAsc.isNotEmpty()) {
           notifyAscendingInsertions(commands.resetInsertedPositionsAsc)
         }
-        val alreadyRebound = HashSet<Int>(commands.resetReboundPositionsAsc.size * 2)
+        val alreadyRebound = HashSet<Int>(maxOf(4, (commands.resetReboundPositionsAsc.size * 4) / 3 + 1))
         for (pos in commands.resetReboundPositionsAsc) {
           alreadyRebound.add(pos)
+          model.rows.getOrNull(pos)?.id?.let(markdownCaches::remove)
           adapter.notifyItemChanged(pos)
         }
         if (clearedOverrides.isNotEmpty()) {
@@ -361,7 +464,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       }
       followTailIfPinned()
       // A scroll asked for inside the layout that binds the new rows is dropped; follow again once they are measured.
-      list.post { followTailIfPinned(); emitVisibleRange() }
+      scheduleFramePost(followTail = true, visibleRange = true)
       return
     }
     // Removals by old position (last first), then inserts by new position (first first), then changes.
@@ -379,14 +482,15 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       adapter.notifyItemChanged(item.position)
     }
     for (textUpdate in commands.textUpdates) {
-      adapter.notifyItemChanged(textUpdate.position, TailPayload(textUpdate.lane))
+      adapter.notifyItemChanged(textUpdate.position, tailPayload(textUpdate.lane))
     }
     if (commands.changesContentSize) {
       followTailIfPinned()
       // Rebound rows are measured in the next layout pass; follow again once their height is known.
-      list.post { followTailIfPinned() }
+      scheduleFramePost(followTail = true, visibleRange = true)
+    } else {
+      scheduleFramePost(visibleRange = true)
     }
-    list.post { emitVisibleRange() }
   }
 
   /** Coalesces strictly descending removal positions into maximal contiguous range removals. */
@@ -438,7 +542,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     val held = visibleAnchor() ?: return emptyMap()
     earlierArmed = false
     anchor.unpin()?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
-    return mapOf("rowId" to held.first, "top" to held.second / resources.displayMetrics.density)
+    return mapOf("rowId" to held.first, "top" to held.second / density)
   }
 
   private fun distanceFromStart(): Int {
@@ -450,19 +554,19 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     if (historyMode == "none") return
     val held = visibleAnchor() ?: return
     val distance = distanceFromStart()
-    if (distance > context.dp(160f)) earlierArmed = true
-    val position = Triple(held.first, held.second, distance <= context.dp(1f))
+    if (distance > dp160) earlierArmed = true
+    val position = Triple(held.first, held.second, distance <= dp1)
     if (action == "position" && position == reportedHistory) return
     reportedHistory = position
     onHistoryEdge(mapOf(
-      "rowId" to held.first, "top" to held.second / resources.displayMetrics.density,
+      "rowId" to held.first, "top" to held.second / density,
       "atStart" to position.third, "action" to action,
     ))
   }
 
   private fun finishHistoryDrag() {
-    if (historyMode != "earlier" || !earlierArmed || anchor.pinned || distanceFromStart() > context.dp(80f)) return
-    if (list.computeVerticalScrollRange() - list.computeVerticalScrollExtent() <= context.dp(40f)) return
+    if (historyMode != "earlier" || !earlierArmed || anchor.pinned || distanceFromStart() > dp80) return
+    if (list.computeVerticalScrollRange() - list.computeVerticalScrollExtent() <= dp40) return
     earlierArmed = false
     reportHistory("earlier")
   }
@@ -474,13 +578,13 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> refreshStart = null
       MotionEvent.ACTION_MOVE -> refreshStart?.let { (x, y) ->
         val dx = kotlin.math.abs(event.x - x)
-        if (dx > android.view.ViewConfiguration.get(context).scaledTouchSlop && dx > event.y - y) refreshStart = null
+        if (dx > touchSlop && dx > event.y - y) refreshStart = null
       }
       MotionEvent.ACTION_UP -> {
         val start = refreshStart ?: return
         refreshStart = null
         val dy = event.y - start.second
-        if (dy >= context.dp(72f) && dy > kotlin.math.abs(event.x - start.first) && !list.canScrollVertically(-1)) {
+        if (dy >= dp72 && dy > kotlin.math.abs(event.x - start.first) && !list.canScrollVertically(-1)) {
           reportHistory("refresh")
         }
       }
@@ -517,7 +621,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       else -> 0
     }
     layout.scrollToPositionWithOffset(index, offset)
-    list.post { emitVisibleRange() }
+    scheduleFramePost(visibleRange = true)
     return true
   }
 
@@ -581,6 +685,16 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     return blocks to cache.unchangedPrefix
   }
 
+  override fun cachedBlockText(key: Any): CharSequence? = blockTextCache.get(key)
+
+  override fun putCachedBlockText(key: Any, value: CharSequence) {
+    if (value.length <= BLOCK_TEXT_CACHE_MAX_CHARS) {
+      blockTextCache.put(key, value)
+    }
+  }
+
+  override fun blockViewPool(): MarkdownBlockViewPool = markdownViewPool
+
   private inner class FeedAdapter : RecyclerView.Adapter<FeedHolder>() {
     override fun getItemCount() = model.rows.size
 
@@ -591,7 +705,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FeedHolder {
       val host = this@GoatThreadFeedView
-      return when (val kind = FeedKind.values()[viewType]) {
+      return when (val kind = FeedKind.ENTRIES[viewType]) {
         FeedKind.USER, FeedKind.ASSISTANT, FeedKind.REASONING -> MarkdownHolder(host, kind)
         FeedKind.TOOL -> ToolHolder(host)
         FeedKind.HTML_RENDER, FeedKind.MCP_APP -> WebViewHolder(host)
@@ -606,12 +720,33 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     override fun onBindViewHolder(holder: FeedHolder, position: Int) = holder.bind(model.rows[position])
 
     override fun onBindViewHolder(holder: FeedHolder, position: Int, payloads: MutableList<Any>) {
-      val tails = payloads.filterIsInstance<TailPayload>()
-      if (payloads.isEmpty() || tails.size != payloads.size || holder.row?.id != model.rows[position].id) {
-        holder.bind(model.rows[position])
+      val row = model.rows[position]
+      val count = payloads.size
+      if (count == 1) {
+        val single = payloads[0]
+        if (single is TailPayload && holder.row?.id == row.id) {
+          holder.updateText(row, single.lane)
+          return
+        }
+        holder.bind(row)
         return
       }
-      for (tail in tails.distinct()) holder.updateText(model.rows[position], tail.lane)
+      if (count == 0 || holder.row?.id != row.id) {
+        holder.bind(row)
+        return
+      }
+      var hasText = false
+      var hasOutput = false
+      for (i in 0 until count) {
+        val p = payloads[i]
+        if (p !is TailPayload) {
+          holder.bind(row)
+          return
+        }
+        if (p.lane == FeedLane.TEXT) hasText = true else hasOutput = true
+      }
+      if (hasText) holder.updateText(row, FeedLane.TEXT)
+      if (hasOutput) holder.updateText(row, FeedLane.OUTPUT)
     }
   }
 }

@@ -27,14 +27,12 @@ import {
   goatBotNativeDocked,
   goatBotNativeAnswerId,
   goatBotNativeFilesId,
-  createBotEligibilityCheck,
+  createNativeChatMapper,
   goatBotNativeFeedTheme,
-  mapGoatBotNativeRows,
   type GoatBotNativeAction,
   type GoatBotNativeEvent,
   type GoatBotNativeEventContext,
   type GoatBotNativeHandlers,
-  type GoatBotNativeRowCache,
 } from "./goatBotNativeRowMapper";
 import type { ThreadSelection } from "./goatBotScreenProps";
 import type { GoatBotChatItem } from "./GoatBotUnreadMarker";
@@ -262,8 +260,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const [settledProposals, setSettledProposals] = useState<ReadonlySet<string>>(() => new Set());
   // Decisions on their way, checked and set in the tap itself, so a second tap before the next render is ignored.
   const [deciding] = useState(() => new Set<string>());
-  const [checkEligibility] = useState(createBotEligibilityCheck);
-  const [cache] = useState<GoatBotNativeRowCache>(() => new WeakMap());
+  const [mapChat] = useState(createNativeChatMapper);
   const [heldFirst, setHeldFirst] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [sender] = useState(() => new GoatBotFeedSender(() => setFailed(true), setHeldFirst));
@@ -302,27 +299,25 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   // is gone the committed row is the reply, even before the reader's cleanup has run.
   const liveText = new Map([...heldLiveText].filter(([itemId]) => streamingSources.has(itemId)));
   const theme = goatBotNativeFeedTheme(themeVariables, appearance.baseFontSize);
-  const mapped = mapGoatBotNativeRows(
-    {
-      items: mode === "rn" ? [] : items,
-      liveText,
-      streaming,
-      captions,
-      settledProposals,
-      opensEvent: (subject) => onOpenEvent(subject) !== undefined,
-      now: Date.now,
-      labels: {
-        newMessages: "New",
-        contextCleared: gt("Context cleared"),
-        botSessionReset: gt("Bot session reset"),
-        accept: "Accept",
-        dismiss: "Dismiss",
-        artifact: gt("Artifact"),
-        formatTime: goatBotTime,
-      },
+  const mapped = mapChat({
+    items: mode === "rn" ? [] : items,
+    liveText,
+    streaming,
+    captions,
+    settledProposals,
+    opensEvent: (subject) => onOpenEvent(subject) !== undefined,
+    now: Date.now,
+    labels: {
+      newMessages: "New",
+      contextCleared: gt("Context cleared"),
+      botSessionReset: gt("Bot session reset"),
+      accept: "Accept",
+      dismiss: "Dismiss",
+      artifact: gt("Artifact"),
+      formatTime: goatBotTime,
     },
-    cache,
-  );
+  });
+  const docked = useMemo(() => items.filter(goatBotNativeDocked), [items]);
   const paging = history && (history.hasMoreHistory || history.loading || history.error !== null);
   // A same-day prepend can remove the leading stamp. Both native views
   // restore only if the old first row survives. Hand that page to RN.
@@ -337,7 +332,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     return page.some((item) => item.kind === "bot" && keys.has(item.id) && keys.get(item.id) !== goatBotRenderKey(item));
   }, [items, page]);
   const drawable = mode !== "rn" && !failed && !released && theme.ok && mapped.valid && (!paging || (canPage && first !== undefined)) &&
-    !lostStart && !shiftedReply && checkEligibility(items, liveText) === null;
+    !lostStart && !shiftedReply && mapped.fallback === null;
   const reserve = paging || (height > 0 && changingStart);
   const refresh = reserve ? null : pullRefresh;
   // Chosen when the first rows arrive (an empty chat shows the RN empty state); after that only native -> RN. A chat
@@ -486,7 +481,6 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     );
   }
   const top = Platform.OS === "ios" ? props.contentInsetTop : 0;
-  const docked = items.filter(goatBotNativeDocked);
   return (
     <>
       <View testID="goat-bot-native-feed" style={{ flex: 1 }}>

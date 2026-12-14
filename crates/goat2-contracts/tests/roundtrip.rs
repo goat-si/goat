@@ -38,6 +38,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "review_findings_record_mcp_result" => roundtrip::<ReviewFindingsRecordMcpResult>(value),
         "pull_request_action_mcp_input" => roundtrip::<PullRequestActionMcpInput>(value),
         "pull_request_action_mcp_result" => roundtrip::<PullRequestActionMcpResult>(value),
+        "pull_request_create_mcp_input" => roundtrip::<PullRequestCreateMcpInput>(value),
+        "pull_request_create_mcp_result" => roundtrip::<PullRequestCreateMcpResult>(value),
         "direct_route" => roundtrip::<DirectRoute>(value),
         "host_engine_group" => roundtrip::<HostEngineGroup>(value),
         "machine_ref" => roundtrip::<MachineRef>(value),
@@ -439,6 +441,8 @@ fn schema(root: &str) -> Value {
         "review_findings_record_mcp_result" => s!(ReviewFindingsRecordMcpResult),
         "pull_request_action_mcp_input" => s!(PullRequestActionMcpInput),
         "pull_request_action_mcp_result" => s!(PullRequestActionMcpResult),
+        "pull_request_create_mcp_input" => s!(PullRequestCreateMcpInput),
+        "pull_request_create_mcp_result" => s!(PullRequestCreateMcpResult),
         "direct_route" => s!(DirectRoute),
         "host_engine_group" => s!(HostEngineGroup),
         "machine_ref" => s!(MachineRef),
@@ -850,6 +854,79 @@ fn request_secret_input_schema_and_serde_reject_the_same_inputs() {
             "serde accepts {ms}"
         );
     }
+}
+
+#[test]
+fn pull_request_create_rejects_missing_null_and_extra_arguments() {
+    use serde_json::json;
+    let root = "pull_request_create_mcp_input";
+    let schema = validator(root);
+    let minimal = json!({"title": "Fix paging", "clientRequestId": "create-1"});
+    assert_eq!(decode(root, minimal.clone()).unwrap(), minimal);
+    assert!(schema.is_valid(&minimal));
+    let reject = |value: Value| {
+        assert!(!schema.is_valid(&value), "schema accepted {value}");
+        assert!(
+            decode(root, value.clone()).is_err(),
+            "serde accepted {value}"
+        );
+    };
+    for required in ["title", "clientRequestId"] {
+        let mut missing = minimal.clone();
+        missing.as_object_mut().unwrap().remove(required);
+        reject(missing);
+    }
+    for field in [
+        "threadId",
+        "body",
+        "base",
+        "head",
+        "expectedHeadSha",
+        "draft",
+        "link",
+    ] {
+        let mut null = minimal.clone();
+        null[field] = Value::Null;
+        reject(null);
+    }
+    for field in ["host", "repository", "url", "token"] {
+        let mut extra = minimal.clone();
+        extra[field] = json!("unexpected");
+        reject(extra);
+    }
+    for (field, value) in [
+        ("title", " ".to_owned()),
+        ("title", "one\ntwo".to_owned()),
+        ("title", "x".repeat(257)),
+        ("clientRequestId", " ".to_owned()),
+        ("clientRequestId", "x".repeat(257)),
+        ("head", "x".repeat(256)),
+        ("base", String::new()),
+        ("body", "x".repeat(65537)),
+        ("expectedHeadSha", "x".repeat(40)),
+        ("expectedHeadSha", "a".repeat(64)),
+    ] {
+        let mut bad = minimal.clone();
+        bad[field] = json!(value);
+        assert!(!schema.is_valid(&bad), "schema accepted invalid {field}");
+    }
+}
+
+#[test]
+fn pull_request_create_link_failure_preserves_the_created_summary() {
+    let root = "pull_request_create_mcp_result";
+    let schema = validator(root);
+    let mut result: Value = serde_json::from_str(include_str!(
+        "fixtures/pull_request_create_mcp_result/linked.json"
+    ))
+    .unwrap();
+    result["linked"] = Value::Bool(false);
+    result["linkError"] = Value::from("Could not link the pull request.");
+    assert!(schema.is_valid(&result));
+    assert_eq!(decode(root, result.clone()).unwrap(), result);
+    result["linkError"] = Value::Null;
+    assert!(!schema.is_valid(&result));
+    assert!(decode(root, result).is_err());
 }
 
 #[test]

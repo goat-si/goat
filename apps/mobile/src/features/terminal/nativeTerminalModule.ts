@@ -44,6 +44,7 @@ export interface NativeTerminalSurfaceProps extends ViewProps {
 
 export interface NativeTerminalSurfaceHandle {
   readonly writeOutput: (data: string, reset: boolean) => Promise<void>;
+  readonly flushComposition?: () => Promise<string>;
 }
 
 let cachedNativeTerminalSurfaceView: ComponentType<NativeTerminalSurfaceProps> | undefined;

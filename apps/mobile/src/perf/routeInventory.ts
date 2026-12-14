@@ -104,6 +104,7 @@ const ROUTE_GROUPS = {
     "SettingsMemory",
     "SettingsGoatBot",
     "SettingsChannels",
+    "SettingsConnectors",
     "SettingsHubNodes",
     "SettingsDecisionInbox",
   ],

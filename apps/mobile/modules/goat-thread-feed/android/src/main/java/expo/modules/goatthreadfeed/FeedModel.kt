@@ -22,7 +22,8 @@ enum class FeedKind(val wire: String, val lanes: List<FeedLane>) {
   val isWebView: Boolean get() = this == HTML_RENDER || this == MCP_APP
 
   companion object {
-    private val byWire = values().associateBy { it.wire }
+    internal val ENTRIES: Array<FeedKind> = values()
+    private val byWire = ENTRIES.associateBy { it.wire }
     fun of(wire: String?): FeedKind? = wire?.let { byWire[it] }
   }
 }
@@ -173,9 +174,9 @@ val FEED_APPROVAL_DECISIONS = listOf("accept", "acceptForSession", "decline", "c
 class FeedModel {
   var revision: Long = 0L
     private set
-  private val heldRows = ArrayList<FeedRow>()
+  private var heldRows = ArrayList<FeedRow>()
   val rows: List<FeedRow> get() = heldRows
-  private val positions = HashMap<String, Int>()
+  private var positions = HashMap<String, Int>()
 
   fun row(id: String): FeedRow? = positions[id]?.let { heldRows[it] }
 
@@ -187,40 +188,151 @@ class FeedModel {
     positions.clear()
   }
 
-  /** Commits a Rust-projected delta into the local view mirror. Returns `false` if `fromRevision` does not match. */
+  private fun mapCapacity(expectedSize: Int): Int = maxOf(4, (expectedSize * 4) / 3 + 1)
+
+  /** Commits a Rust-projected delta into the local view mirror. Returns `false` atomically on mismatch. */
   fun commit(delta: FeedAppliedDelta): Boolean {
     if (delta.fromRevision != revision) return false
 
     if (delta.diff.reset) {
-      heldRows.clear()
-      heldRows.addAll(delta.resetRows)
-      positions.clear()
-      for (i in heldRows.indices) {
-        positions[heldRows[i].id] = i
+      val nextRows = ArrayList<FeedRow>(delta.resetRows.size)
+      nextRows.addAll(delta.resetRows)
+      val nextPositions = HashMap<String, Int>(mapCapacity(nextRows.size))
+      for (i in nextRows.indices) {
+        nextPositions[nextRows[i].id] = i
       }
+      heldRows = nextRows
+      positions = nextPositions
       revision = delta.revision
       return true
     }
 
     if (!delta.commands.structural) {
-      val changedById = HashMap<String, FeedRow>(delta.changedRows.size * 2)
-      for (row in delta.changedRows) changedById[row.id] = row
-      for (item in delta.commands.updatedPositions) {
-        if (item.position !in heldRows.indices) return false
-        val updated = changedById[item.id] ?: return false
-        heldRows[item.position] = updated
+      val updatedPositions = delta.commands.updatedPositions
+      val textDeltas = delta.textDeltas
+      // Zero-allocation fast path for pure streaming text deltas.
+      if (updatedPositions.isEmpty()) {
+        for (i in textDeltas.indices) {
+          if (!canApplyTextDelta(textDeltas[i], heldRows.size) { pos -> heldRows[pos].id }) return false
+        }
+        for (i in textDeltas.indices) {
+          applyTextDelta(textDeltas[i], heldRows)
+        }
+        revision = delta.revision
+        return true
       }
-      for (laneDelta in delta.textDeltas) {
-        if (!applyTextDelta(laneDelta, heldRows)) return false
+
+      val resolvedUpdates = Array<FeedRow?>(updatedPositions.size) { null }
+      if (updatedPositions.size == 1 && delta.changedRows.size == 1) {
+        val item = updatedPositions[0]
+        val row = delta.changedRows[0]
+        if (item.position !in heldRows.indices || heldRows[item.position].id != item.id || row.id != item.id) return false
+        resolvedUpdates[0] = row
+      } else {
+        val changedById = HashMap<String, FeedRow>(mapCapacity(delta.changedRows.size))
+        for (row in delta.changedRows) changedById[row.id] = row
+        for (i in updatedPositions.indices) {
+          val item = updatedPositions[i]
+          if (item.position !in heldRows.indices || heldRows[item.position].id != item.id) return false
+          val updated = changedById[item.id] ?: return false
+          resolvedUpdates[i] = updated
+        }
+      }
+      // Pre-validate textDeltas against post-update row identities before mutating heldRows.
+      for (i in textDeltas.indices) {
+        if (!canApplyTextDelta(textDeltas[i], heldRows.size) { pos ->
+            var id = heldRows[pos].id
+            for (u in updatedPositions.indices) {
+              if (updatedPositions[u].position == pos) {
+                id = resolvedUpdates[u]!!.id
+                break
+              }
+            }
+            id
+          }
+        ) return false
+      }
+      for (i in updatedPositions.indices) {
+        heldRows[updatedPositions[i].position] = resolvedUpdates[i]!!
+      }
+      for (i in textDeltas.indices) {
+        applyTextDelta(textDeltas[i], heldRows)
       }
       revision = delta.revision
       return true
     }
 
-    val changedById = HashMap<String, FeedRow>(delta.changedRows.size * 2)
+    // O(inserted + updated + textDeltas) atomic fast path for append-only tail inserts.
+    val commands = delta.commands
+    val insertedPositions = commands.insertedPositionsAsc
+    val baseSize = heldRows.size
+    if (
+      commands.removedPositionsDesc.isEmpty() &&
+      delta.diff.removed.isEmpty() &&
+      delta.diff.reloaded.isEmpty() &&
+      insertedPositions.isNotEmpty() &&
+      delta.orderedIds.size == baseSize + insertedPositions.size &&
+      isContiguousTailInsert(baseSize, insertedPositions, delta.orderedIds)
+    ) {
+      val changedById = HashMap<String, FeedRow>(mapCapacity(delta.changedRows.size))
+      for (row in delta.changedRows) changedById[row.id] = row
+      val resolvedInserts = Array<FeedRow?>(insertedPositions.size) { null }
+      val seenNewIds = if (insertedPositions.size > 1) HashSet<String>(mapCapacity(insertedPositions.size)) else null
+      for (k in insertedPositions.indices) {
+        val id = insertedPositions[k].id
+        if (positions.containsKey(id)) return false
+        if (seenNewIds != null && !seenNewIds.add(id)) return false
+        val row = changedById[id] ?: return false
+        resolvedInserts[k] = row
+      }
+      val updatedPositions = commands.updatedPositions
+      val resolvedUpdates = Array<FeedRow?>(updatedPositions.size) { null }
+      for (i in updatedPositions.indices) {
+        val item = updatedPositions[i]
+        if (item.position !in 0 until baseSize || heldRows[item.position].id != item.id) return false
+        val row = changedById[item.id] ?: return false
+        resolvedUpdates[i] = row
+      }
+      val finalSize = baseSize + insertedPositions.size
+      val textDeltas = delta.textDeltas
+      for (i in textDeltas.indices) {
+        if (!canApplyTextDelta(textDeltas[i], finalSize) { pos ->
+            if (pos >= baseSize) {
+              resolvedInserts[pos - baseSize]!!.id
+            } else {
+              var id = heldRows[pos].id
+              for (u in updatedPositions.indices) {
+                if (updatedPositions[u].position == pos) {
+                  id = resolvedUpdates[u]!!.id
+                  break
+                }
+              }
+              id
+            }
+          }
+        ) return false
+      }
+      // All validations passed: commit atomically in O(inserted + updated + textDeltas).
+      heldRows.ensureCapacity(finalSize)
+      for (k in resolvedInserts.indices) {
+        val row = resolvedInserts[k]!!
+        positions[row.id] = baseSize + k
+        heldRows.add(row)
+      }
+      for (i in updatedPositions.indices) {
+        heldRows[updatedPositions[i].position] = resolvedUpdates[i]!!
+      }
+      for (i in textDeltas.indices) {
+        applyTextDelta(textDeltas[i], heldRows)
+      }
+      revision = delta.revision
+      return true
+    }
+
+    val changedById = HashMap<String, FeedRow>(mapCapacity(delta.changedRows.size))
     for (row in delta.changedRows) changedById[row.id] = row
     val nextRows = ArrayList<FeedRow>(delta.orderedIds.size)
-    val nextPositions = HashMap<String, Int>(delta.orderedIds.size * 2)
+    val nextPositions = HashMap<String, Int>(mapCapacity(delta.orderedIds.size))
     for (i in delta.orderedIds.indices) {
       val id = delta.orderedIds[i]
       val resolved = changedById[id] ?: positions[id]?.let { heldRows[it] } ?: return false
@@ -230,12 +342,34 @@ class FeedModel {
     for (laneDelta in delta.textDeltas) {
       if (!applyTextDelta(laneDelta, nextRows)) return false
     }
-    heldRows.clear()
-    heldRows.addAll(nextRows)
-    positions.clear()
-    positions.putAll(nextPositions)
+    heldRows = nextRows
+    positions = nextPositions
     revision = delta.revision
     return true
+  }
+
+  private fun isContiguousTailInsert(
+    baseSize: Int,
+    insertedPositions: List<FeedRowPosition>,
+    orderedIds: List<String>,
+  ): Boolean {
+    for (k in insertedPositions.indices) {
+      val expectedPos = baseSize + k
+      val item = insertedPositions[k]
+      if (item.position != expectedPos || orderedIds[expectedPos] != item.id) return false
+    }
+    return true
+  }
+
+  private inline fun canApplyTextDelta(
+    laneDelta: FeedTextLaneDelta,
+    size: Int,
+    idAt: (Int) -> String,
+  ): Boolean {
+    return when (laneDelta) {
+      is FeedTextLaneDelta.Append -> laneDelta.position in 0 until size && idAt(laneDelta.position) == laneDelta.id
+      is FeedTextLaneDelta.Replace -> laneDelta.position in 0 until size && idAt(laneDelta.position) == laneDelta.id
+    }
   }
 
   private fun applyTextDelta(laneDelta: FeedTextLaneDelta, target: ArrayList<FeedRow>): Boolean {

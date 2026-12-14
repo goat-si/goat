@@ -13,17 +13,34 @@ pub(super) fn classify_gh_stderr(raw_stderr: &str) -> GitActionError {
         || redacted.contains("unauthorized")
         || redacted.contains("401")
     {
-        return GitActionError::Precondition(
-            "Forge provider is not authenticated. Sign in with `gh auth login` first.".to_owned(),
-        );
+        return pr_create::auth_error();
     }
     if redacted.contains("rate limit") || redacted.contains("429") {
-        return GitActionError::ForgeFailed("Forge rate limit reached.".to_owned());
+        return GitActionError::ForgeFailed(PR_CREATE_RATE_LIMIT.into());
+    }
+    if redacted.contains("http 403") || redacted.contains("forbidden") {
+        return GitActionError::ForgeFailed(PR_CREATE_FORBIDDEN.into());
     }
     if redacted.contains("already exists") {
-        return GitActionError::ForgeFailed(
-            "A pull request for this branch already exists.".to_owned(),
-        );
+        return GitActionError::ForgeFailed(PR_CREATE_DUPLICATE.into());
+    }
+    if [
+        "timeout",
+        "timed out",
+        "dial tcp",
+        "connection refused",
+        "connection reset",
+        "could not connect",
+        "error connecting",
+        "no such host",
+        "network is unreachable",
+        "http 408",
+        "http 50",
+    ]
+    .iter()
+    .any(|pattern| redacted.contains(pattern))
+    {
+        return pr_create::transient();
     }
     if redacted.contains("not found") || redacted.contains("could not resolve") {
         return GitActionError::ForgeFailed("Pull request or repository not found.".to_owned());
@@ -37,6 +54,7 @@ pub(super) fn classify_gh_stderr(raw_stderr: &str) -> GitActionError {
 pub struct GhCliPrDriver {
     pub(super) program: PathBuf,
     pub(super) credentials: Option<Arc<CliCredentials>>,
+    pub(super) pin: Option<Arc<pr_create::PrCreatePin>>,
 }
 
 impl Default for GhCliPrDriver {
@@ -44,6 +62,7 @@ impl Default for GhCliPrDriver {
         Self {
             program: PathBuf::from("gh"),
             credentials: None,
+            pin: None,
         }
     }
 }
@@ -53,6 +72,7 @@ impl GhCliPrDriver {
         Self {
             program: program.into(),
             credentials: None,
+            pin: None,
         }
     }
 
@@ -60,6 +80,7 @@ impl GhCliPrDriver {
         Self {
             program: program.into(),
             credentials: Some(credentials),
+            pin: None,
         }
     }
 
@@ -83,7 +104,20 @@ impl GhCliPrDriver {
         args: &[&str],
         stdin_body: Option<&str>,
     ) -> Result<GhProcessOutput, GitActionError> {
-        let binding = if let Some(cli) = &self.credentials
+        let binding = if let Some(pin) = &self.pin {
+            let (host, _) = pr_create::repository_parts(&pin.base)?;
+            let allowed = match args {
+                ["api", ..] => args.windows(2).any(|pair| pair == ["--hostname", host]),
+                ["pr", "list", ..] => args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--repo" && pin.base.eq_ignore_ascii_case(pair[1])),
+                _ => false,
+            };
+            if !allowed {
+                return Err(pr_create::auth_error());
+            }
+            Some((host.to_owned(), pin.snapshot.clone()))
+        } else if let Some(cli) = &self.credentials
             && cli.has_account_choices()
         {
             let target = if args.starts_with(&["repo", "create"]) {
@@ -115,6 +149,8 @@ impl GhCliPrDriver {
         };
         // env_clear changes the child's PATH, and std then forks for a bare name such as the default
         // `gh`: resolve it against the PATH the child gets (goat2_engine_api::path_env::resolve_program).
+        // Pinned commands use explicit targets and never run in an untrusted checkout.
+        let cwd = self.pin.as_ref().map_or(cwd, |pin| pin.config.path());
         let child_path = GH_ENV_ALLOWLIST
             .contains(&"PATH")
             .then(|| std::env::var_os("PATH"))
@@ -144,14 +180,18 @@ impl GhCliPrDriver {
         if args.starts_with(&["repo", "create"]) {
             cmd.env("GH_HOST", "github.com");
         }
+        if let Some(pin) = &self.pin {
+            cmd.env("GH_CONFIG_DIR", pin.config.path())
+                .env("GH_NO_UPDATE_NOTIFIER", "1");
+        }
         if let Some((host, snapshot)) = &binding {
+            cmd.env("GH_HOST", host);
             let secret = snapshot.value().ok_or_else(|| {
                 GitActionError::Unavailable("GitHub CLI credential unavailable.".into())
             })?;
             if crate::forge::cli_credentials::uses_gh_token(host) {
                 cmd.env("GH_TOKEN", secret.expose());
             } else {
-                cmd.env("GH_HOST", host);
                 cmd.env("GH_ENTERPRISE_TOKEN", secret.expose());
             }
         }
@@ -170,14 +210,21 @@ impl GhCliPrDriver {
         #[cfg(unix)]
         cmd.process_group(0);
         // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-        let mut child =
-            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
-                } else {
-                    GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
-                }
-            })?;
+        let mut spawn = || goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+        let mut child = if let Some(pin) = &self.pin {
+            pin.snapshot
+                .dispatch_if_current(spawn)
+                .map_err(|_| pr_create::auth_error())?
+        } else {
+            spawn()
+        }
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
+            } else {
+                GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
+            }
+        })?;
         let mut guard = GroupGuard::new(child.id());
         if let (Some(body), Some(mut stdin)) = (stdin_body, child.stdin.take()) {
             let owned = body.to_owned();
@@ -214,9 +261,7 @@ impl GhCliPrDriver {
             Err(_) => {
                 guard.kill();
                 let _ = child.kill().await;
-                return Err(GitActionError::ForgeFailed(
-                    "Forge CLI command timed out.".to_owned(),
-                ));
+                return Err(pr_create::transient());
             }
         };
         let readings = tokio::time::timeout(GH_CLI_TIMEOUT, async {
@@ -254,7 +299,7 @@ impl GhCliPrDriver {
         let args = if push {
             vec!["remote", "get-url", "--push", "--all", "--", remote]
         } else {
-            vec!["remote", "get-url", "--", remote]
+            vec!["remote", "get-url", "--all", "--", remote]
         };
         let url = Git::default()
             .stdout("forge.pr_remote_url", cwd, &args)
@@ -287,123 +332,6 @@ impl GhCliPrDriver {
             ));
         }
         Ok(format!("{host}/{repository}"))
-    }
-
-    /// The REST endpoint accepts an explicit head repository, including renamed and
-    /// organization-owned forks that `gh pr create --head` cannot address reliably.
-    async fn create_fork_pr(
-        &self,
-        cwd: &Path,
-        input: &CreatePrInput,
-        target: &str,
-        head: &str,
-    ) -> Result<PullRequestSummary, GitActionError> {
-        let invalid = || {
-            GitActionError::Precondition(
-                "Could not identify the fork and parent repositories.".into(),
-            )
-        };
-        let (host, base_repository) = target.split_once('/').ok_or_else(invalid)?;
-        let (head_host, head_repository) = head.split_once('/').ok_or_else(invalid)?;
-        let (head_owner, _) = head_repository.split_once('/').ok_or_else(invalid)?;
-        if host.starts_with('-') || !host.eq_ignore_ascii_case(head_host) {
-            return Err(invalid());
-        }
-        let endpoint = format!("repos/{base_repository}/pulls");
-        let payload = serde_json::to_string(&json!({
-            "title": input.title, "body": input.body, "base": input.base_branch,
-            "head": format!("{head_owner}:{}", input.head_branch), "head_repo": head_repository,
-            "draft": input.draft, "maintainer_can_modify": true,
-        }))
-        .map_err(|_| GitActionError::ForgeFailed("Could not encode the pull request.".into()))?;
-        let output = self
-            .run_gh(
-                cwd,
-                &[
-                    "api",
-                    "--method",
-                    "POST",
-                    "--hostname",
-                    host,
-                    &endpoint,
-                    "--input",
-                    "-",
-                ],
-                Some(&payload),
-            )
-            .await?;
-        let unknown = || {
-            GitActionError::ForgeFailed("A pull request may have been created, but its returned identity could not be verified. Check GitHub before retrying.".into())
-        };
-        let response: Value = serde_json::from_str(&output).map_err(|_| unknown())?;
-        let raw_url = response
-            .get("html_url")
-            .and_then(Value::as_str)
-            .ok_or_else(unknown)?;
-        let parsed = url::Url::parse(raw_url).map_err(|_| unknown())?;
-        if parsed.scheme() != "https"
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-            || parsed
-                .path_segments()
-                .map(|p| p.filter(|part| !part.is_empty()).count())
-                != Some(4)
-        {
-            return Err(unknown());
-        }
-        let (actual_host, actual_repo, number) =
-            parse_pr_url_identity(raw_url).ok_or_else(unknown)?;
-        let matches = |value: Option<&str>, expected: &str| {
-            value.is_some_and(|value| value.eq_ignore_ascii_case(expected))
-        };
-        if !format!("{actual_host}/{actual_repo}").eq_ignore_ascii_case(target)
-            || response.get("number").and_then(Value::as_u64) != Some(u64::from(number.get()))
-            || !matches(
-                response
-                    .pointer("/base/repo/full_name")
-                    .and_then(Value::as_str),
-                base_repository,
-            )
-            || !matches(
-                response
-                    .pointer("/head/repo/full_name")
-                    .and_then(Value::as_str),
-                head_repository,
-            )
-            || response.pointer("/base/ref").and_then(Value::as_str)
-                != Some(input.base_branch.as_str())
-            || response.pointer("/head/ref").and_then(Value::as_str)
-                != Some(input.head_branch.as_str())
-        {
-            return Err(unknown());
-        }
-        Ok(PullRequestSummary {
-            host: actual_host,
-            repository: actual_repo,
-            number,
-            url: raw_url.to_owned(),
-            state: PullRequestState::Open,
-            title: input.title.clone(),
-            head_branch: input.head_branch.clone(),
-            base_branch: input.base_branch.clone(),
-            is_draft: input.draft,
-            updated_at: None,
-            synced_at: now_rfc3339(),
-            author: None,
-            additions: None,
-            deletions: None,
-            changed_files: None,
-            review_decision: None,
-            checks_state: None,
-            mergeability: None,
-            rebase_required: None,
-            labels: None,
-            viewer_review_requested: None,
-            merged_at: None,
-            closed_at: None,
-        })
     }
 
     pub(super) fn github_head_selector(
@@ -487,6 +415,13 @@ impl GhCliPrDriver {
         let full_page = expected_head.is_some() && list.len() >= 100;
         let mut results = Vec::with_capacity(list.len());
         for item in list {
+            if self.pin.is_some()
+                && (item.head_ref_name != head_branch
+                    || base_branch.is_some_and(|base| item.base_ref_name != base)
+                    || !item.state.eq_ignore_ascii_case("open"))
+            {
+                continue;
+            }
             if let Some(expected) = expected_head {
                 let owner = item
                     .head_repository_owner
@@ -517,6 +452,16 @@ impl GhCliPrDriver {
             {
                 return Err(GitActionError::ForgeFailed(
                     "Forge returned a pull request from a different repository.".into(),
+                ));
+            }
+            if self.pin.is_some()
+                && (item.number != parsed_number.get()
+                    || !item.url.eq_ignore_ascii_case(&format!(
+                        "https://{host}/{repo_name}/pull/{parsed_number}"
+                    )))
+            {
+                return Err(GitActionError::ForgeFailed(
+                    "Invalid pull request identity.".into(),
                 ));
             }
             let number = NonZeroU32::new(item.number).unwrap_or(parsed_number);
@@ -721,7 +666,31 @@ impl ForgePrDriver for GhCliPrDriver {
             ssh_url: format!("git@github.com:{repository}.git"),
         })
     }
+    async fn remote_branch_sha(
+        &self,
+        cwd: &Path,
+        repository: &str,
+        branch: &str,
+    ) -> Result<Option<String>, GitActionError> {
+        self.live_branch(cwd, repository, branch).await
+    }
+
     async fn check_ready(&self, cwd: &Path) -> Result<(), GitActionError> {
+        if let Some(pin) = &self.pin {
+            let (_, repo) = pr_create::repository_parts(&pin.base)?;
+            let body = self.read_pr_api(cwd, &pin.base, "").await?;
+            if !body
+                .as_ref()
+                .and_then(|b| b.get("full_name"))
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+            {
+                return Err(GitActionError::Precondition(
+                    "The PR base repository could not be verified.".into(),
+                ));
+            }
+            return Ok(());
+        }
         self.run_gh(cwd, &["auth", "status"], None)
             .await
             .map(|_| ())
@@ -736,6 +705,17 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         base_remote: &str,
     ) -> Result<(), GitActionError> {
+        if let Some(pin) = &self.pin {
+            let base = self
+                .github_repository_for_remote(cwd, base_remote, false)
+                .await?;
+            if !pin.base.eq_ignore_ascii_case(&base) {
+                return Err(GitActionError::Precondition(
+                    "The PR base remote changed.".into(),
+                ));
+            }
+            return self.check_ready(cwd).await;
+        }
         if let Some(provider) = non_github_base_provider(cwd, base_remote).await? {
             return Err(GitActionError::Precondition(format!(
                 "GOAT cannot create pull requests on {} yet, so nothing was committed or pushed. Push the branch and open the request on {} instead.",
@@ -832,9 +812,25 @@ impl ForgePrDriver for GhCliPrDriver {
                 "The fork or parent remote changed before creating the pull request.".into(),
             ));
         }
+        if (self.pin.is_some() || input.expected_head_sha.is_some())
+            && (self
+                .pin
+                .as_ref()
+                .is_some_and(|pin| !pin.base.eq_ignore_ascii_case(&target_repository))
+                || input.expected_base_repository.is_none()
+                || input.expected_head_repository.is_none()
+                || !input
+                    .expected_head_sha
+                    .as_deref()
+                    .is_some_and(pr_create::valid_sha))
+        {
+            return Err(GitActionError::Precondition(
+                "Missing or changed pull request target.".into(),
+            ));
+        }
         if input.expected_base_repository.is_some() && input.expected_head_repository.is_some() {
             return self
-                .create_fork_pr(cwd, &input, &target_repository, &head_repository)
+                .create_rest_pr(cwd, &input, &target_repository, &head_repository)
                 .await;
         }
         let head =

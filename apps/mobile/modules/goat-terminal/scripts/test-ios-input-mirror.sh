@@ -12,6 +12,7 @@ swiftc -O \
   "$MODULE_DIR/ios/TerminalTextInputMirror.swift" \
   "$MODULE_DIR/ios/TerminalSurfaceVisibility.swift" \
   "$MODULE_DIR/ios/TerminalHardwareKeyMap.swift" \
+  "$MODULE_DIR/ios/TerminalResizeConvergence.swift" \
   "$MODULE_DIR/ios-tests/main.swift" \
   -o "$BUILD_DIR/terminal-input-mirror-tests"
 "$BUILD_DIR/terminal-input-mirror-tests"

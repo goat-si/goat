@@ -32,6 +32,18 @@ export interface TerminalGrid {
   readonly rows: number;
 }
 
+/**
+ * Optional OSC 7501 structured terminal program state (T3 wire contract, backward-compatible when absent).
+ */
+export interface TerminalProgramState {
+  readonly state: "idle" | "working" | "done" | "blocked" | "error";
+  readonly blockedKind?: "permission" | "question" | "auth" | undefined;
+  readonly title?: string | undefined;
+  readonly message?: string | undefined;
+  readonly progress?: number | undefined;
+  readonly revision?: number | undefined;
+}
+
 export interface TerminalSessionState {
   readonly summary: TerminalSummary | null;
   readonly output: TerminalOutputState;
@@ -43,6 +55,20 @@ export interface TerminalSessionState {
   readonly updatedAt: string | null;
   readonly version: number;
   readonly lifecycleVersion: number;
+  /** Increments on terminal restart or replacement by a different host PTY; used to invalidate pending input. */
+  readonly restartVersion: number;
+  /** Increments when the host confirms live continuity on the current PTY (terminal_resume / live output). */
+  readonly resumeConfirmedVersion: number;
+  /** Host PTY identifier when known; changing from one live PTY to another invalidates queued input. */
+  readonly hostTerminalId?: string | undefined;
+  /** Host cursor epoch when known; changing epoch on the same hostTerminalId indicates a fresh PTY attach/restart. */
+  readonly cursorEpoch?: number | undefined;
+  /** Monotonic UTF-8 byte offset received in this attachment for cursor-based wake/resume probes. */
+  readonly byteCursor: number;
+  /** Optional OSC 7501 program state; undefined when absent or cleared. */
+  readonly programState?: TerminalProgramState | undefined;
+  /** Optional shared-size leadership flag from host resize events (`false` when another viewer leads). */
+  readonly leads?: boolean | undefined;
 }
 
 export interface TerminalBufferState {
@@ -53,6 +79,20 @@ export interface TerminalBufferState {
   readonly updatedAt: string | null;
   readonly version: number;
   readonly lifecycleVersion: number;
+  /** Increments on terminal restart or replacement by a different host PTY; used to invalidate pending input. */
+  readonly restartVersion: number;
+  /** Increments when the host confirms live continuity on the current PTY (terminal_resume / live output). */
+  readonly resumeConfirmedVersion: number;
+  /** Host PTY identifier when known; changing from one live PTY to another invalidates queued input. */
+  readonly hostTerminalId?: string | undefined;
+  /** Host cursor epoch when known; changing epoch on the same hostTerminalId indicates a fresh PTY attach/restart. */
+  readonly cursorEpoch?: number | undefined;
+  /** Monotonic UTF-8 byte offset received in this attachment for cursor-based wake/resume probes. */
+  readonly byteCursor: number;
+  /** Optional OSC 7501 program state; undefined when absent or cleared. */
+  readonly programState?: TerminalProgramState | undefined;
+  /** Optional shared-size leadership flag from host resize events (`false` when another viewer leads). */
+  readonly leads?: boolean | undefined;
 }
 
 export interface KnownTerminalSessionTarget {
@@ -82,6 +122,9 @@ export const EMPTY_TERMINAL_BUFFER_STATE = Object.freeze<TerminalBufferState>({
   updatedAt: null,
   version: 0,
   lifecycleVersion: 0,
+  restartVersion: 0,
+  resumeConfirmedVersion: 0,
+  byteCursor: 0,
 });
 
 export const EMPTY_TERMINAL_SESSION_STATE = Object.freeze<TerminalSessionState>({
@@ -94,7 +137,57 @@ export const EMPTY_TERMINAL_SESSION_STATE = Object.freeze<TerminalSessionState>(
   updatedAt: null,
   version: 0,
   lifecycleVersion: 0,
+  restartVersion: 0,
+  resumeConfirmedVersion: 0,
+  byteCursor: 0,
 });
+
+const utf8ByteCounter = new TextEncoder();
+
+export function terminalUtf8ByteLength(text: string): number {
+  return text.length === 0 ? 0 : utf8ByteCounter.encode(text).byteLength;
+}
+
+type OptionalRecord = Readonly<Record<string, unknown>>;
+const asRecord = (source: unknown): OptionalRecord | null =>
+  typeof source === "object" && source !== null ? (source as OptionalRecord) : null;
+
+const PROGRAM_STATES = new Set(["idle", "working", "done", "blocked", "error"]);
+
+function readOptionalProgramState(source: unknown): TerminalProgramState | undefined {
+  const candidate = asRecord(asRecord(source)?.programState);
+  return candidate !== null && typeof candidate.state === "string" && PROGRAM_STATES.has(candidate.state)
+    ? (candidate as unknown as TerminalProgramState)
+    : undefined;
+}
+
+const readOptionalBool = (source: unknown, key: string): boolean | undefined => {
+  const value = asRecord(source)?.[key];
+  return typeof value === "boolean" ? value : undefined;
+};
+
+const readOptionalNonNegInt = (source: unknown, key: string): number | undefined => {
+  const value = asRecord(source)?.[key];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+};
+
+const readOptionalString = (source: unknown, key: string): string | undefined => {
+  const value = asRecord(source)?.[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+};
+
+function resolvePtyIdentity(current: TerminalBufferState, source: unknown) {
+  const hostTerminalId = readOptionalString(source, "hostTerminalId") ?? current.hostTerminalId;
+  const cursorEpoch = readOptionalNonNegInt(source, "cursorEpoch") ?? current.cursorEpoch;
+  const ptyChanged =
+    (current.hostTerminalId !== undefined &&
+      hostTerminalId !== undefined &&
+      current.hostTerminalId !== hostTerminalId) ||
+    (current.cursorEpoch !== undefined &&
+      cursorEpoch !== undefined &&
+      current.cursorEpoch !== cursorEpoch);
+  return { hostTerminalId, cursorEpoch, ptyChanged };
+}
 
 let terminalAttachGeneration = 0;
 
@@ -114,14 +207,31 @@ function terminalBufferStateFromSnapshot(
   maxBufferBytes: number,
   current: TerminalBufferState = EMPTY_TERMINAL_BUFFER_STATE,
 ): TerminalBufferState {
+  const output = resetOutput(current.output, snapshot.history, maxBufferBytes);
+  const programState = readOptionalProgramState(snapshot);
+  const leads = readOptionalBool(snapshot, "leads");
+  const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, snapshot);
   return {
-    output: resetOutput(current.output, snapshot.history, maxBufferBytes),
+    output,
     grid: nextGrid(current.grid, snapshot),
     status: snapshot.status,
     error: null,
     updatedAt: snapshot.updatedAt,
     version: current.version + 1,
     lifecycleVersion: current.lifecycleVersion,
+    restartVersion: ptyChanged ? current.restartVersion + 1 : current.restartVersion,
+    resumeConfirmedVersion:
+      current.version > 0 && !ptyChanged && snapshot.status === "running"
+        ? current.resumeConfirmedVersion + 1
+        : current.resumeConfirmedVersion,
+    ...(hostTerminalId !== undefined ? { hostTerminalId } : {}),
+    ...(cursorEpoch !== undefined ? { cursorEpoch } : {}),
+    byteCursor:
+      readOptionalNonNegInt(snapshot, "byteOffset") ??
+      readOptionalNonNegInt(snapshot, "after") ??
+      output.retainedBytes,
+    ...(programState !== undefined ? { programState } : {}),
+    ...(leads !== undefined ? { leads } : {}),
   };
 }
 
@@ -145,6 +255,7 @@ export function combineTerminalSessionState(
   summary: TerminalSummary | null,
   buffer: TerminalBufferState,
 ): TerminalSessionState {
+  const programState = buffer.programState ?? readOptionalProgramState(summary);
   return {
     summary,
     output: buffer.output,
@@ -155,6 +266,13 @@ export function combineTerminalSessionState(
     updatedAt: latestTimestamp(summary?.updatedAt ?? null, buffer.updatedAt),
     version: buffer.version,
     lifecycleVersion: buffer.lifecycleVersion,
+    restartVersion: buffer.restartVersion,
+    resumeConfirmedVersion: buffer.resumeConfirmedVersion,
+    ...(buffer.hostTerminalId !== undefined ? { hostTerminalId: buffer.hostTerminalId } : {}),
+    ...(buffer.cursorEpoch !== undefined ? { cursorEpoch: buffer.cursorEpoch } : {}),
+    byteCursor: buffer.byteCursor,
+    ...(programState !== undefined ? { programState } : {}),
+    ...(buffer.leads !== undefined ? { leads: buffer.leads } : {}),
   };
 }
 
@@ -183,15 +301,28 @@ export function applyTerminalAttachStreamEvent(
       return {
         ...terminalBufferStateFromSnapshot(event.snapshot, maxBufferBytes, current),
         lifecycleVersion: current.lifecycleVersion + 1,
+        restartVersion: current.restartVersion + 1,
       };
-    case "output":
+    case "output": {
+      const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, event);
       return {
         ...current,
         output: appendOutput(current.output, event.data, maxBufferBytes),
         status: current.status === "closed" ? "running" : current.status,
         error: null,
         version: current.version + 1,
+        restartVersion: ptyChanged ? current.restartVersion + 1 : current.restartVersion,
+        resumeConfirmedVersion: ptyChanged
+          ? current.resumeConfirmedVersion
+          : current.resumeConfirmedVersion + 1,
+        ...(hostTerminalId !== undefined ? { hostTerminalId } : {}),
+        ...(cursorEpoch !== undefined ? { cursorEpoch } : {}),
+        byteCursor:
+          readOptionalNonNegInt(event, "byteOffset") ??
+          readOptionalNonNegInt(event, "after") ??
+          current.byteCursor + terminalUtf8ByteLength(event.data),
       };
+    }
     case "cleared":
       return {
         ...current,
@@ -222,7 +353,38 @@ export function applyTerminalAttachStreamEvent(
       };
     case "activity": {
       const grid = nextGrid(current.grid, event);
-      return grid === current.grid ? current : { ...current, grid };
+      const nextProgramState =
+        "programState" in event ? readOptionalProgramState(event) : current.programState;
+      const nextLeads = readOptionalBool(event, "leads") ?? current.leads;
+      const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, event);
+      const resumed = readOptionalBool(event, "resumed");
+      const nextRestartVersion = ptyChanged ? current.restartVersion + 1 : current.restartVersion;
+      const nextResumeConfirmedVersion =
+        resumed === true && !ptyChanged
+          ? current.resumeConfirmedVersion + 1
+          : current.resumeConfirmedVersion;
+      if (
+        grid === current.grid &&
+        nextProgramState === current.programState &&
+        nextLeads === current.leads &&
+        hostTerminalId === current.hostTerminalId &&
+        cursorEpoch === current.cursorEpoch &&
+        nextRestartVersion === current.restartVersion &&
+        nextResumeConfirmedVersion === current.resumeConfirmedVersion
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        grid,
+        status: resumed === true && current.status === "closed" ? "running" : current.status,
+        restartVersion: nextRestartVersion,
+        resumeConfirmedVersion: nextResumeConfirmedVersion,
+        ...(hostTerminalId !== undefined ? { hostTerminalId } : {}),
+        ...(cursorEpoch !== undefined ? { cursorEpoch } : {}),
+        ...(nextProgramState !== undefined ? { programState: nextProgramState } : { programState: undefined }),
+        ...(nextLeads !== undefined ? { leads: nextLeads } : {}),
+      };
     }
   }
 }

@@ -185,3 +185,49 @@ it("lands on the RN parent for expanded native activity and checkpoint rows", ()
   expect(nativeLandingIndex(rows, "message")).toBe(2);
   expect(nativeLandingIndex(rows, "gone")).toBe(-1);
 });
+
+it("does not trigger an extra render when onAccepted reports idsChanged=false", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const { Profiler } = await import("react");
+  const element = document.createElement("div");
+  const root = createRoot(element);
+  const onFallback = vi.fn();
+  const listRef = createRef();
+  const commits = vi.fn();
+  const props = {
+    listRef,
+    onFallback,
+    threadId: "t-stream",
+    contentPresentation: { kind: "ready" },
+    latestRun: null,
+  } as unknown as ComponentProps<typeof ThreadFeedNativeAdapter>;
+  try {
+    await act(async () => {
+      root.render(
+        <Profiler id="adapter" onRender={commits}>
+          <ThreadFeedNativeAdapter {...props} />
+        </Profiler>,
+      );
+    });
+    // Initial structural accept sets heldIds.
+    await act(async () => {
+      (state.accepted as unknown as (rows: { id: string }[], idsChanged?: boolean) => void)(
+        state.rows,
+        true,
+      );
+    });
+    commits.mockClear();
+    // 10 streaming text-only accepts (idsChanged=false) must cause zero extra adapter commits.
+    for (let i = 0; i < 10; i += 1) {
+      await act(async () => {
+        (state.accepted as unknown as (rows: { id: string }[], idsChanged?: boolean) => void)(
+          state.rows,
+          false,
+        );
+      });
+    }
+    expect(commits).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

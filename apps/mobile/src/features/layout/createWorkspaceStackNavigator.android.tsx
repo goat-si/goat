@@ -17,7 +17,7 @@ import {
   type NativeStackNavigatorProps,
   type NativeStackTypeBag,
 } from "@react-navigation/native-stack";
-import { use, type ComponentProps } from "react";
+import { use, useMemo, type ComponentProps } from "react";
 
 import { RoutedFormSheetContext } from "../../components/ui/RoutedFormSheetContext";
 
@@ -113,6 +113,29 @@ function WorkspaceStackNavigator({
     screenLayout,
     UNSTABLE_router,
   });
+  const wrappedDescriptors = useMemo(() => {
+    let hasFormSheet = false;
+    for (const key in descriptors) {
+      if (descriptors[key]?.options.presentation === "formSheet") {
+        hasFormSheet = true;
+        break;
+      }
+    }
+    if (!hasFormSheet) return descriptors;
+    return Object.fromEntries(
+      Object.entries(descriptors).map(([key, descriptor]) => [
+        key,
+        descriptor.options.presentation === "formSheet"
+          ? {
+              ...descriptor,
+              render: () => (
+                <RoutedFormSheetContext value>{descriptor.render()}</RoutedFormSheetContext>
+              ),
+            }
+          : descriptor,
+      ]),
+    );
+  }, [descriptors]);
   return (
     <WorkspacePresentationHostContext value>
       <NavigationContent>
@@ -120,19 +143,7 @@ function WorkspaceStackNavigator({
           {...rest}
           state={state}
           describe={describe}
-          descriptors={Object.fromEntries(
-            Object.entries(descriptors).map(([key, descriptor]) => [
-              key,
-              descriptor.options.presentation === "formSheet"
-                ? {
-                    ...descriptor,
-                    render: () => (
-                      <RoutedFormSheetContext value>{descriptor.render()}</RoutedFormSheetContext>
-                    ),
-                  }
-                : descriptor,
-            ]),
-          )}
+          descriptors={wrappedDescriptors}
           navigation={navigation}
         />
       </NavigationContent>

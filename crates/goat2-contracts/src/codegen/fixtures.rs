@@ -44,6 +44,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "review_findings_record_mcp_result",
         "pull_request_action_mcp_input",
         "pull_request_action_mcp_result",
+        "pull_request_create_mcp_input",
+        "pull_request_create_mcp_result",
         "machine_ref",
         "machine_decommission_record",
         "machine_decommission_options",

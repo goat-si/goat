@@ -32,17 +32,31 @@ function sameData(left: unknown, right: unknown): boolean {
 function createStableFeedRows() {
   let previous: ReadonlyArray<PendingThreadFeedEntry> = [];
   return (next: ReadonlyArray<PendingThreadFeedEntry>) => {
-    const rows = next.map((row, index) => {
+    if (next === previous) return previous;
+    let changed = next.length !== previous.length;
+    let rows: Array<PendingThreadFeedEntry> | null = changed ? new Array(next.length) : null;
+    for (let index = 0; index < next.length; index += 1) {
+      const row = next[index]!;
       const old = previous[index];
-      return old?.type === "message" &&
-        row.type === "message" &&
-        old.id === row.id &&
-        sameData(old, row)
-        ? old
-        : row;
-    });
-    previous = rows;
-    return rows;
+      const resolved =
+        old === row
+          ? old
+          : old?.type === "message" &&
+              row.type === "message" &&
+              old.id === row.id &&
+              sameData(old, row)
+            ? old
+            : row;
+      if (resolved !== old && !changed) {
+        changed = true;
+        rows = previous.slice(0, index);
+        rows.length = next.length;
+      }
+      if (rows !== null) rows[index] = resolved;
+    }
+    if (!changed) return previous;
+    previous = rows!;
+    return previous;
   };
 }
 

@@ -4,6 +4,11 @@ import {
   inferHostPlatform,
   pickRunningTerminalSessionForBootstrap,
 } from "./terminalRouteHelpers";
+import {
+  readLiveTerminalSessions,
+  TerminalClipboardReadError,
+  useTerminalAccess,
+} from "./terminalRouteSession";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   AuthTerminalReadScope,
@@ -11,46 +16,34 @@ import {
   DEFAULT_TERMINAL_ID,
   EnvironmentId,
   ThreadId,
-  sessionGrantsScope,
 } from "@goat2/contracts";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { TerminalHeader } from "./TerminalHeader";
 import { confirmTerminalClose } from "./terminalClose";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useAtomMount } from "@effect/atom-react";
 import { useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AppText as Text } from "../../components/ui/AppText";
 import { TerminalContextSheet } from "./TerminalContextSheet";
+import { TerminalComposeSheet } from "./TerminalComposeSheet";
+import {
+  buildTerminalToolbarActions,
+  TerminalBottomControls,
+  TerminalViewportStatusPills,
+  type TerminalToolbarAction,
+} from "./TerminalOverlayControls";
 import { hasNativeTerminalSurface, supportsNativeTerminalOutput } from "./nativeTerminalModule";
 import * as Clipboard from "expo-clipboard";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import {
-  KeyboardController,
-  KeyboardStickyView,
-  useKeyboardState,
-} from "react-native-keyboard-controller";
+import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 
-import {
-  ComposerToolbarButton,
-  ComposerToolbarRow,
-  ComposerToolbarScroller,
-} from "../../components/ComposerToolbar";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { GlassSurface } from "../../components/ui/GlassSurface";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { Button } from "../../components/ui/Button";
-import { IconButton } from "../../components/ui/IconButton";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { terminalEnvironment } from "../../state/terminal";
-import { environmentSession, readEnvironmentScope } from "../../state/session";
-import { useEnvironmentQuery } from "../../state/query";
-import { appAtomRegistry } from "../../state/atom-registry";
+import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { uuidv4 } from "../../lib/uuid";
 import { useServerConfigs } from "../../state/entities";
@@ -60,6 +53,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import {
   useAttachedTerminalSession,
   useKnownTerminalSessions,
+  useTerminalWakeReconnect,
 } from "../../state/use-terminal-session";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadProjection } from "../../state/use-thread-detail";
@@ -82,13 +76,18 @@ import {
   type TerminalMenuSession,
 } from "./terminalMenu";
 import {
+  chunkTerminalWrite,
   hostPlatformFromOs,
   resolveModifiedTerminalInput,
-  TERMINAL_NAVIGATION_KEYS,
   type PendingModifier,
 } from "./terminalInput";
 import { createTerminalPasteSession } from "./terminalPaste";
-import { cacheTerminalGridSize, getCachedTerminalGridSize } from "./terminalUiState";
+import {
+  cacheTerminalGridSize,
+  getCachedTerminalGridSize,
+  shouldShowFitTerminalPill,
+  type TerminalGridSize,
+} from "./terminalUiState";
 import { getKeyboardShowEpoch, subscribeKeyboardShowing } from "./terminalKeyboardShowing";
 import { useSafeGT } from "../../i18n/safeGT";
 
@@ -97,26 +96,6 @@ const DEFAULT_TERMINAL_ROWS = 24;
 const TERMINAL_ACCESSORY_HEIGHT = Platform.OS === "android" ? 57 : 53;
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 
-class TerminalClipboardReadError extends Schema.TaggedError<TerminalClipboardReadError>()(
-  "TerminalClipboardReadError",
-  { terminalId: Schema.String, cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return `Failed to read the clipboard for a paste into terminal ${this.terminalId}.`;
-  }
-}
-
-type TerminalToolbarAction =
-  | { readonly kind: "send"; readonly key: string; readonly label: string; readonly data: string }
-  | { readonly kind: "clear"; readonly key: string; readonly label: string }
-  | { readonly kind: "paste"; readonly key: string; readonly label: string }
-  | {
-      readonly kind: "modifier";
-      readonly key: string;
-      readonly label: string;
-      readonly modifier: PendingModifier;
-    };
-
 type ThreadTerminalRouteScreenProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly threadId: string;
@@ -124,25 +103,6 @@ type ThreadTerminalRouteScreenProps = StaticScreenProps<{
 }>;
 
 type ThreadSelection = ReturnType<typeof useThreadSelection>;
-
-function useTerminalAccess(environmentId: EnvironmentId | null) {
-  const session = useEnvironmentQuery(
-    environmentId === null ? null : environmentSession.sessionStateAtom(environmentId),
-  );
-  const isAuthenticated = session.error === null && session.data?.authenticated === true;
-  return {
-    session,
-    isAuthenticated,
-    canOperate:
-      isAuthenticated &&
-      session.data !== null &&
-      sessionGrantsScope(session.data, AuthTerminalOperateScope),
-    canRead:
-      isAuthenticated &&
-      session.data !== null &&
-      sessionGrantsScope(session.data, AuthTerminalReadScope),
-  };
-}
 
 export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps) {
   const gt = useSafeGT();
@@ -213,25 +173,6 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
   );
 }
 
-function readLiveTerminalSessions(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-): ReadonlyArray<TerminalMenuSession> {
-  if (!readEnvironmentScope(environmentId, AuthTerminalReadScope)) return [];
-  const result = appAtomRegistry.get(terminalEnvironment.metadata({ environmentId, input: null }));
-  const summaries = Option.getOrElse(AsyncResult.value(result), () => []);
-  return summaries
-    .filter((summary) => summary.threadId === threadId)
-    .map((summary) => ({
-      terminalId: summary.terminalId,
-      cwd: summary.cwd,
-      status: summary.status,
-      hasRunningSubprocess: summary.hasRunningSubprocess,
-      displayLabel: resolveTerminalSessionLabel(summary.terminalId, summary),
-      updatedAt: summary.updatedAt,
-    }));
-}
-
 function ThreadTerminal(props: {
   readonly params: ThreadTerminalRouteScreenProps["route"]["params"];
   readonly routeEnvironmentId: EnvironmentId | null;
@@ -260,6 +201,7 @@ function ThreadTerminal(props: {
   const nativeColumnMetrics = useNativeColumnLayoutMetrics();
   const navigation = useNavigation();
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
+  const resizeTerminal = useAtomCommand(terminalEnvironment.resize, "terminal fit");
   const clearTerminal = useAtomCommand(terminalEnvironment.clear, "terminal clear");
   const closeTerminal = useAtomCommand(terminalEnvironment.close, "terminal close");
   const retryEnvironment = useRetryEnvironment();
@@ -342,6 +284,9 @@ function ThreadTerminal(props: {
   const surfaceRef = useRef<TerminalSurfaceHandle>(null);
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
   const [pendingModifier, setPendingModifier] = useState<PendingModifier | null>(null);
+  const [browseMode, setBrowseMode] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [localFittedGrid, setLocalFittedGrid] = useState<TerminalGridSize | null>(null);
   const launchLocation = useInitialTerminalLaunchLocation({
     targetKey: terminalKey,
     pendingLaunch,
@@ -359,9 +304,13 @@ function ThreadTerminal(props: {
         }
       : null,
   });
+  const [hasAttachedOnce, setHasAttachedOnce] = useState(isEnvironmentReady);
+  if (isEnvironmentReady && !hasAttachedOnce) {
+    setHasAttachedOnce(true);
+  }
   const terminalAttachInput = useMemo(
     () =>
-      launchLocation !== null && hasResolvedFontPreference && isEnvironmentReady
+      launchLocation !== null && hasResolvedFontPreference && (isEnvironmentReady || hasAttachedOnce)
         ? {
             threadId: selectedThread.id,
             terminalId,
@@ -373,6 +322,7 @@ function ThreadTerminal(props: {
           }
         : null,
     [
+      hasAttachedOnce,
       hasResolvedFontPreference,
       initialAttachGridSize,
       isEnvironmentReady,
@@ -405,6 +355,14 @@ function ThreadTerminal(props: {
     ),
   );
   const isRunning = terminal.status === "running" || terminal.status === "starting";
+  const isReadOnlySurface = !canOperateTerminal || browseMode;
+  const showFitPill = shouldShowFitTerminalPill({
+    sharedGrid: terminal.grid,
+    localGrid: localFittedGrid,
+    leads: terminal.leads,
+    canOperate: canOperateTerminal,
+    isRunning,
+  });
 
   const cwd = terminal.summary?.cwd ?? selectedThreadProject?.workspaceRoot ?? null;
   const serverConfigs = useServerConfigs();
@@ -421,36 +379,10 @@ function ThreadTerminal(props: {
 
   const terminalTheme = getMobileTerminalTheme(themeId, appearanceScheme);
   const headerSubtitle = selectedThreadProject?.title ?? "";
-  const terminalToolbarActions = useMemo<ReadonlyArray<TerminalToolbarAction>>(() => {
-    const modifierActions: ReadonlyArray<TerminalToolbarAction> =
-      hostPlatform === "mac"
-        ? [
-            { kind: "modifier", key: "cmd", label: "cmd", modifier: "meta" },
-            { kind: "modifier", key: "ctrl", label: "ctrl", modifier: "ctrl" },
-          ]
-        : [
-            { kind: "modifier", key: "ctrl", label: "ctrl", modifier: "ctrl" },
-            { kind: "modifier", key: "alt", label: "alt", modifier: "meta" },
-          ];
-
-    return [
-      { kind: "send", key: "up", label: "↑", data: "\u001b[A" },
-      { kind: "send", key: "down", label: "↓", data: "\u001b[B" },
-      { kind: "send", key: "left", label: "←", data: "\u001b[D" },
-      { kind: "send", key: "right", label: "→", data: "\u001b[C" },
-      { kind: "send", key: "esc", label: "esc", data: "\u001b" },
-      ...modifierActions,
-      { kind: "send", key: "tab", label: "tab", data: "\t" },
-      { kind: "paste", key: "paste", label: gt("paste") },
-      { kind: "clear", key: "clear", label: gt("clear") },
-      { kind: "send", key: "tilde", label: "~", data: "~" },
-      { kind: "send", key: "pipe", label: "|", data: "|" },
-      { kind: "send", key: "slash", label: "/", data: "/" },
-      { kind: "send", key: "dash", label: "-", data: "-" },
-      // Appended so the keys people already reach for keep their places in the bar.
-      ...TERMINAL_NAVIGATION_KEYS.map((key) => ({ kind: "send" as const, ...key })),
-    ];
-  }, [gt, hostPlatform]);
+  const terminalToolbarActions = useMemo(
+    () => buildTerminalToolbarActions(hostPlatform, gt),
+    [gt, hostPlatform],
+  );
   const keyboardState = useKeyboardState((state) => ({
     height: state.height,
     isVisible: state.isVisible,
@@ -463,13 +395,16 @@ function ThreadTerminal(props: {
     setAccessory({ keyboardShowEpoch, dismissed: keyboardShowEpoch === 0 });
   }
   const isAccessoryDismissed = accessory.dismissed;
-  const isAccessoryVisible = canOperateTerminal && keyboardState.isVisible && !isAccessoryDismissed;
+  const isAccessoryVisible =
+    canOperateTerminal && !browseMode && !composeOpen && keyboardState.isVisible && !isAccessoryDismissed;
   // Android's terminal owns an EditText; turning off autoFocus also clears its native focus.
   const terminalAutoFocus =
-    Platform.OS === "android"
-      ? !isAccessoryDismissed &&
-        (!SHOWCASE_ENABLED || keyboardFocusRequest > 0 || keyboardState.isVisible)
-      : !SHOWCASE_ENABLED;
+    browseMode || composeOpen
+      ? false
+      : Platform.OS === "android"
+        ? !isAccessoryDismissed &&
+          (!SHOWCASE_ENABLED || keyboardFocusRequest > 0 || keyboardState.isVisible)
+        : !SHOWCASE_ENABLED;
   const terminalBottomInset =
     (keyboardState.isVisible ? keyboardState.height : 0) +
     (isAccessoryVisible ? TERMINAL_ACCESSORY_HEIGHT : 0);
@@ -500,7 +435,7 @@ function ThreadTerminal(props: {
     ],
   );
 
-  const writeInput = async (data: string): Promise<boolean> => {
+  const writeLiveInput = async (data: string): Promise<boolean> => {
     if (
       !isRunning ||
       !readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)
@@ -517,6 +452,78 @@ function ThreadTerminal(props: {
       },
     });
     return result._tag === "Success";
+  };
+
+  const wakeReconnect = useTerminalWakeReconnect({
+    enabled: canOperateTerminal && hasTerminalTarget,
+    isEnvironmentReady,
+    isRunning,
+    status: terminal.status,
+    byteCursor: terminal.byteCursor,
+    generation: terminal.output.generation,
+    restartVersion: terminal.restartVersion,
+    resumeConfirmedVersion: terminal.resumeConfirmedVersion,
+    hostTerminalId: terminal.hostTerminalId,
+    cursorEpoch: terminal.cursorEpoch,
+    onWakeProbe: async ({ after, gapMs, reason }) => {
+      terminalDebugLog("wake:probe", {
+        terminalId,
+        after,
+        gapMs,
+        reason,
+      });
+      if (routeEnvironmentId === null) return false;
+      // retryEnvironment only signals the supervisor queue; wait for confirmed same-PTY resume/output.
+      await retryEnvironment(routeEnvironmentId);
+      return false;
+    },
+    writeLive: writeLiveInput,
+  });
+
+  const actionTailRef = useRef<Promise<void>>(Promise.resolve());
+  const runSerializedAction = (expectedToken: number, action: () => Promise<void> | void) => {
+    const run = async () => {
+      if (wakeReconnect.getTargetToken() !== expectedToken) return;
+      const surface = surfaceRef.current;
+      const pendingIme =
+        surface === null
+          ? ""
+          : await surface.flushComposition().then(
+              (delta) => delta,
+              () => null,
+            );
+      if (pendingIme === null || wakeReconnect.getTargetToken() !== expectedToken) return;
+      if (pendingIme.length > 0) {
+        const flushed = await writeInput(pendingIme);
+        if (!flushed || wakeReconnect.getTargetToken() !== expectedToken) return;
+      }
+      await action();
+    };
+    const next = actionTailRef.current.then(run, run);
+    actionTailRef.current = next.then(() => undefined, () => undefined);
+    return next;
+  };
+
+  const writeInput = async (data: string): Promise<boolean> => {
+    if (browseMode || (!isRunning && isEnvironmentReady) || !readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)) {
+      return false;
+    }
+    return wakeReconnect.sendInput(data);
+  };
+
+  const writeChunkedPayload = async (payload: string): Promise<boolean> => {
+    const expectedToken = wakeReconnect.getTargetToken();
+    let allSent = false;
+    await runSerializedAction(expectedToken, async () => {
+      for (const chunk of chunkTerminalWrite(payload)) {
+        if (wakeReconnect.getTargetToken() !== expectedToken || !(await writeInput(chunk))) {
+          allSent = false;
+          return;
+        }
+      }
+      allSent = true;
+    });
+    return allSent;
   };
 
   const pasteFromClipboard = async () => {
@@ -562,6 +569,7 @@ function ThreadTerminal(props: {
       rows: size.rows,
       terminalKey,
     });
+    setLocalFittedGrid(size);
     if (routeEnvironmentId && routeThreadId) {
       cacheTerminalGridSize(
         {
@@ -573,6 +581,61 @@ function ThreadTerminal(props: {
       );
     }
     terminalSessionDriver.reportGridSize(size);
+  };
+
+  const handleFitTerminalToPhone = () => {
+    if (
+      !localFittedGrid ||
+      !canOperateTerminal ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)
+    ) {
+      return;
+    }
+    void resizeTerminal({
+      environmentId: selectedThread.environmentId,
+      input: {
+        threadId: selectedThread.id,
+        terminalId,
+        cols: localFittedGrid.cols,
+        rows: localFittedGrid.rows,
+      },
+    });
+  };
+
+  const handleEnterBrowseMode = () => {
+    const expectedToken = wakeReconnect.getTargetToken();
+    void runSerializedAction(expectedToken, () => {
+      setPendingModifier(null);
+      setBrowseMode(true);
+      setAccessory((current) => ({ ...current, dismissed: true }));
+      void KeyboardController.dismiss();
+    });
+  };
+
+  const handleExitBrowseMode = () => {
+    setBrowseMode(false);
+    if (!canOperateTerminal) return;
+    setAccessory((current) => ({ ...current, dismissed: false }));
+    setKeyboardFocusRequest((current) => current + 1);
+    surfaceRef.current?.focusKeyboard();
+  };
+
+  const handleToggleBrowseMode = () => {
+    if (browseMode) {
+      handleExitBrowseMode();
+    } else {
+      handleEnterBrowseMode();
+    }
+  };
+
+  const handleOpenComposeSheet = () => {
+    if (!canOperateTerminal || !isRunning) return;
+    const expectedToken = wakeReconnect.getTargetToken();
+    void runSerializedAction(expectedToken, () => {
+      setPendingModifier(null);
+      void KeyboardController.dismiss();
+      setComposeOpen(true);
+    });
   };
 
   const handleSelectTerminal = (nextTerminalId: string) => {
@@ -657,23 +720,36 @@ function ThreadTerminal(props: {
   };
 
   const handleToolbarActionPress = (action: TerminalToolbarAction) => {
-    if (action.kind === "modifier") {
-      setPendingModifier((current) => (current === action.modifier ? null : action.modifier));
+    if (action.kind === "browse") {
+      handleEnterBrowseMode();
       return;
     }
 
-    if (action.kind === "clear") {
-      handleClearTerminal();
+    if (action.kind === "compose") {
+      handleOpenComposeSheet();
       return;
     }
 
-    if (action.kind === "paste") {
-      setPendingModifier(null);
-      void pasteFromClipboard();
-      return;
-    }
+    const expectedToken = wakeReconnect.getTargetToken();
+    void runSerializedAction(expectedToken, async () => {
+      if (action.kind === "modifier") {
+        setPendingModifier((current) => (current === action.modifier ? null : action.modifier));
+        return;
+      }
 
-    writeModifiedInput(action.data);
+      if (action.kind === "clear") {
+        handleClearTerminal();
+        return;
+      }
+
+      if (action.kind === "paste") {
+        setPendingModifier(null);
+        await pasteFromClipboard();
+        return;
+      }
+
+      writeModifiedInput(action.data);
+    });
   };
 
   const handleDismissKeyboard = () => {
@@ -728,8 +804,21 @@ function ThreadTerminal(props: {
           }}
         />
       ) : null}
+      {composeOpen ? (
+        <TerminalComposeSheet
+          palette={{
+            foreground: themeVariables["--color-foreground"],
+            mutedForeground: themeVariables["--color-foreground-muted"],
+            border: themeVariables["--color-border"],
+            surface: themeVariables["--color-card"],
+          }}
+          onClose={() => setComposeOpen(false)}
+          onSend={writeChunkedPayload}
+        />
+      ) : null}
       <TerminalHeader
         canOperateTerminal={canOperateTerminal}
+        browseMode={browseMode}
         subtitle={headerSubtitle}
         isEnvironmentReady={isEnvironmentReady}
         fontSize={fontSize}
@@ -746,6 +835,7 @@ function ThreadTerminal(props: {
         onIncreaseFontSize={handleIncreaseFontSize}
         onOpenNewTerminal={handleOpenNewTerminal}
         onSelectTerminal={handleSelectTerminal}
+        onToggleBrowseMode={handleToggleBrowseMode}
       />
 
       <ScreenContent>
@@ -836,8 +926,8 @@ function ThreadTerminal(props: {
                 />
                 <TerminalSurface
                   ref={surfaceRef}
-                  autoFocus={canOperateTerminal && terminalAutoFocus}
-                  readOnly={!canOperateTerminal}
+                  autoFocus={canOperateTerminal && !browseMode && terminalAutoFocus}
+                  readOnly={isReadOnlySurface}
                   buffer={terminal.version === 0 ? null : terminal.buffer}
                   output={terminal.version === 0 ? null : terminal.output}
                   fontSize={fontSize}
@@ -860,123 +950,36 @@ function ThreadTerminal(props: {
                   terminalKey={terminalKey}
                   theme={terminalTheme}
                 />
+                <TerminalViewportStatusPills
+                  reconnecting={wakeReconnect.reconnecting}
+                  queuedInputCount={wakeReconnect.queuedInputCount}
+                  showFitPill={showFitPill}
+                  localFittedGrid={localFittedGrid}
+                  terminalTheme={terminalTheme}
+                  onFit={handleFitTerminalToPhone}
+                />
               </View>
 
-              {Platform.OS === "android" && !keyboardState.isVisible ? (
-                <View className="min-h-14 flex-row items-center gap-2 bg-card-alt px-2">
-                  {hasNativeTerminalSurface() ? (
-                    <Button label={gt("Attach output")} tone="text" onPress={requestCapture} />
-                  ) : null}
-                  <View className="flex-1" />
-                  <IconButton
-                    accessibilityLabel={gt("Show keyboard")}
-                    disabled={!canOperateTerminal}
-                    icon="keyboard"
-                    onPress={handleShowKeyboard}
-                  />
-                </View>
-              ) : Platform.OS !== "android" &&
-                !keyboardState.isVisible &&
-                hasNativeTerminalSurface() ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    KeyboardController.dismiss();
-                    requestCapture();
-                  }}
-                  className="min-h-[44px] justify-center px-4 py-2"
-                >
-                  <Text style={{ color: terminalTheme.foreground }}>
-                    {gt("Attach visible output")}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {isAccessoryVisible ? (
-                <KeyboardStickyView
-                  style={{ position: "absolute", bottom: 0, left: 0, right: 0 }}
-                  offset={{ closed: 0, opened: 0 }}
-                >
-                  <View
-                    className="border-t"
-                    style={{
-                      backgroundColor: terminalTheme.background,
-                      borderTopColor: terminalTheme.border,
-                      minHeight: TERMINAL_ACCESSORY_HEIGHT,
-                    }}
-                  >
-                    <ComposerToolbarRow paddingBottom={4} paddingHorizontal={8} paddingTop={4}>
-                      <ComposerToolbarScroller
-                        contentPaddingRight={2}
-                        fadeOpaque={terminalTheme.background}
-                        fadeTransparent={`${terminalTheme.background}00`}
-                      >
-                        {terminalToolbarActions.map((action) => {
-                          const active =
-                            action.kind === "modifier" && pendingModifier === action.modifier;
-
-                          return (
-                            <ComposerToolbarButton
-                              key={action.key}
-                              active={active}
-                              label={action.label}
-                              maxWidth={120}
-                              minWidth={action.label.length > 1 ? 56 : 44}
-                              onPress={() => handleToolbarActionPress(action)}
-                              showChevron={false}
-                              textTransform={
-                                action.kind === "modifier" || action.kind === "clear"
-                                  ? "uppercase"
-                                  : "none"
-                              }
-                            />
-                          );
-                        })}
-                      </ComposerToolbarScroller>
-                      <ComposerToolbarButton
-                        accessibilityLabel={gt("Dismiss keyboard")}
-                        icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
-                        onPress={handleDismissKeyboard}
-                        showChevron={false}
-                      />
-                    </ComposerToolbarRow>
-                  </View>
-                </KeyboardStickyView>
-              ) : canOperateTerminal && !keyboardState.isVisible && Platform.OS !== "android" ? (
-                <Pressable
-                  accessibilityLabel={gt("Show keyboard")}
-                  accessibilityRole="button"
-                  onPress={handleShowKeyboard}
-                  style={({ pressed }) => ({
-                    bottom: insets.bottom + 16,
-                    borderRadius: 28,
-                    opacity: pressed ? 0.72 : 1,
-                    position: "absolute",
-                    right: 16,
-                  })}
-                >
-                  <GlassSurface
-                    chrome="none"
-                    fallbackColor={terminalTheme.background}
-                    glassEffectStyle="regular"
-                    tintColor="transparent"
-                    style={{
-                      alignItems: "center",
-                      borderRadius: 24,
-                      height: 48,
-                      justifyContent: "center",
-                      width: 48,
-                    }}
-                    pointerEvents="none"
-                  >
-                    <SymbolView
-                      name={{ ios: "keyboard", android: "keyboard" }}
-                      size={20}
-                      tintColor={terminalTheme.foreground}
-                      type="monochrome"
-                    />
-                  </GlassSurface>
-                </Pressable>
-              ) : null}
+              <TerminalBottomControls
+                browseMode={browseMode}
+                composeOpen={composeOpen}
+                canOperateTerminal={canOperateTerminal}
+                isRunning={isRunning}
+                hasNativeSurface={hasNativeTerminalSurface()}
+                isKeyboardVisible={keyboardState.isVisible}
+                isAccessoryVisible={isAccessoryVisible}
+                accessoryHeight={TERMINAL_ACCESSORY_HEIGHT}
+                bottomInset={insets.bottom}
+                pendingModifier={pendingModifier}
+                toolbarActions={terminalToolbarActions}
+                terminalTheme={terminalTheme}
+                onExitBrowseMode={handleExitBrowseMode}
+                onOpenCompose={handleOpenComposeSheet}
+                onRequestCapture={requestCapture}
+                onToolbarActionPress={handleToolbarActionPress}
+                onDismissKeyboard={handleDismissKeyboard}
+                onShowKeyboard={handleShowKeyboard}
+              />
             </>
           )}
         </View>

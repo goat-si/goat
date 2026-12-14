@@ -1042,7 +1042,7 @@ function presentationRestart(
   activeWorkStartedAt: string | null,
   runlessWorkActive: boolean,
   display: ThreadFeedDisplay,
-): { readonly entry: number; readonly rowsLength: number; readonly index: number } | null {
+): { readonly entry: number; readonly rowsLength: number; readonly index: number } | "unchanged" | null {
   if (
     previous === null ||
     !latestRunsEqual(previous.latestRun, latestRun) ||
@@ -1055,6 +1055,9 @@ function presentationRestart(
   ) {
     return null;
   }
+  // A run spanning the window may leave no safe restart point. With the exact
+  // same feed and display inputs there is no boundary to split in the first place.
+  if (feed === previous.feed) return "unchanged";
   const firstChanged = firstChangedIndex(previous.feed, feed);
   let index = previous.restarts.length - 1;
   while (index >= 0 && previous.restarts[index]!.entry > firstChanged) index -= 1;
@@ -1093,6 +1096,7 @@ export function deriveThreadFeedPresentation(
     runlessWorkActive,
     display,
   );
+  if (restart === "unchanged") return previous!.rows.slice();
   const start = restart?.entry ?? 0;
   const result: ThreadFeedEntry[] =
     restart === null ? [] : previous!.rows.slice(0, restart.rowsLength);
@@ -1403,13 +1407,13 @@ export function deriveThreadFeedPresentation(
   if (cache) {
     cache.presentation = {
       feed,
-      latestRun,
-      expandedRunIds,
-      expandedWorkGroupIds,
+      latestRun: latestRun && { ...latestRun },
+      expandedRunIds: new Set(expandedRunIds),
+      expandedWorkGroupIds: new Set(expandedWorkGroupIds),
       activeWorkStartedAt,
       runlessWorkActive,
-      display,
-      rows: result,
+      display: { ...display },
+      rows: result.slice(),
       restarts: cleanRestarts,
       firstEntryByRun,
     };
@@ -1769,6 +1773,15 @@ export function buildThreadFeed(
   },
 ): ReadonlyArray<ThreadFeedEntry> {
   const anchoredMessages = options?.anchoredMessages ?? [];
+  const cache = options?.cache;
+  const previous = cache?.feedBuild ?? null;
+  const sameContext = previous !== null &&
+    anchoredMessages.length === 0 &&
+    previous.attempts === options?.attempts &&
+    previous.nodes === options?.nodes &&
+    checkpointSummariesEqual(previous.checkpointSummaries, options?.checkpointSummaries);
+  if (sameContext && previous.rows === visibleTurnItems) return previous.feed;
+
   const attemptByRootNodeId = new Map(
     (options?.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
   );
@@ -1804,15 +1817,9 @@ export function buildThreadFeed(
     }
   }
 
-  const cache = options?.cache;
-  const previous = cache?.feedBuild ?? null;
   let restartIndex = -1;
   if (
-    previous !== null &&
-    anchoredMessages.length === 0 &&
-    previous.attempts === options?.attempts &&
-    previous.nodes === options?.nodes &&
-    checkpointSummariesEqual(previous.checkpointSummaries, options?.checkpointSummaries) &&
+    sameContext &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
     setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun)
   ) {
@@ -1821,10 +1828,6 @@ export function buildThreadFeed(
     while (restartIndex >= 0 && previous.restarts[restartIndex]!.row > firstChanged) {
       restartIndex -= 1;
     }
-  }
-  // Unchanged rows rebuild the same feed; returning it keeps the screen's props equal.
-  if (restartIndex !== -1 && previous !== null && previous.rows === visibleTurnItems) {
-    return previous.feed;
   }
   const restart = restartIndex === -1 ? null : previous!.restarts[restartIndex]!;
   const prefix = restart === null ? [] : previous!.feed.slice(0, restart.feedLength);

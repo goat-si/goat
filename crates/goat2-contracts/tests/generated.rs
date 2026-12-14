@@ -97,6 +97,29 @@ fn every_root_has_typescript_schema_and_index_export() {
 }
 
 #[test]
+fn pull_request_create_exports_strict_input_and_summary_result() {
+    let files = codegen::render_typescript().unwrap();
+    let input = files
+        .get(&format!("{TS_DIR}/PullRequestCreateMcpInput.ts"))
+        .expect("pull_request.create input");
+    for field in [
+        "title: string",
+        "clientRequestId: string",
+        "threadId?: ThreadId",
+        "expectedHeadSha?: string",
+        "draft?: boolean",
+        "link?: boolean",
+    ] {
+        assert!(input.contains(field), "missing {field}");
+    }
+    let result = &files[&format!("{TS_DIR}/PullRequestCreateMcpResult.ts")];
+    assert!(result.contains("pullRequest: PullRequestSummary"));
+    assert!(result.contains("linked: boolean"));
+    assert!(result.contains("linkError?: string"));
+    assert!(!input.contains("| null") && !result.contains("| null"));
+}
+
+#[test]
 fn typescript_output_has_the_wire_shape() {
     let files = codegen::render_typescript().unwrap();
     let ts = |name: &str| files[&format!("{TS_DIR}/{name}.ts")].clone();

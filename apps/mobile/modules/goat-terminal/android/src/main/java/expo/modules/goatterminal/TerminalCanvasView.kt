@@ -157,6 +157,10 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   fun setRenderingActive(active: Boolean) {
     if (renderingActive == active) return
     renderingActive = active
+    if (!active) {
+      scroller.forceFinished(true)
+      removeCallbacks(flingRunnable)
+    }
     restartCursorBlink()
   }
 

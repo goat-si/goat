@@ -8,14 +8,19 @@
  */
 import type {
   AssistantRow,
+  DiffRow,
   FeedRow,
   MessageAction,
+  ReasoningRow,
   RowBatch,
   RowOp,
+  StatusRow,
   TextLane,
   TextLaneName,
+  ToolRow,
   UserRow,
 } from "../../../modules/goat-thread-feed";
+import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
 import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 
@@ -263,78 +268,161 @@ function nativeMessage(entry: MessageEntry, footers?: NativeFooterContext): User
   return row;
 }
 
+type WorkToggleEntry = Extract<ThreadFeedRow, { type: "work-toggle" }>;
+type RunFoldEntry = Extract<ThreadFeedRow, { type: "run-fold" }>;
+type ThinkingEntry = Extract<ThreadFeedRow, { type: "thinking" }>;
+type SentMessageEntry = Extract<ThreadFeedRow, { type: "sent-message" }>;
+
+const nativeActivities = new WeakMap<ThreadFeedActivity, ToolRow>();
+const nativeWorkToggles = new WeakMap<WorkToggleEntry, ToolRow>();
+const nativeRunFolds = new WeakMap<RunFoldEntry, ToolRow>();
+const nativeThinkingRows = new WeakMap<ThinkingEntry, ReasoningRow>();
+const nativeSentMessages = new WeakMap<SentMessageEntry, StatusRow>();
+const nativeCheckpointDiffs = new WeakMap<ThreadCheckpointSummary, DiffRow>();
+
+function nativeActivityRow(activity: ThreadFeedActivity, expanded: boolean): ToolRow {
+  const cached = nativeActivities.get(activity);
+  const collapsed = !expanded;
+  if (cached !== undefined && cached.collapsed === collapsed) {
+    if (!expanded) return cached;
+    const output = activityOutput(activity, true);
+    if (cached.output?.value === output) return cached;
+    const updated: ToolRow = {
+      id: activity.id,
+      kind: "tool",
+      title: activity.summary,
+      status: activityStatus(activity),
+      collapsed,
+      output: lane(output),
+    };
+    nativeActivities.set(activity, updated);
+    return updated;
+  }
+  const row: ToolRow = {
+    id: activity.id,
+    kind: "tool",
+    title: activity.summary,
+    status: activityStatus(activity),
+    collapsed,
+    output: lane(activityOutput(activity, expanded)),
+  };
+  nativeActivities.set(activity, row);
+  return row;
+}
+
+function nativeWorkToggleRow(entry: WorkToggleEntry): ToolRow {
+  const cached = nativeWorkToggles.get(entry);
+  if (cached !== undefined) return cached;
+  const row: ToolRow = {
+    id: entry.id,
+    kind: "tool",
+    title: entry.summary,
+    status: entry.live ? "running" : entry.hasFailure ? "failed" : "done",
+    collapsed: !entry.expanded,
+    ...(entry.lineCounts ? { summary: "+" + entry.lineCounts.additions + " \u2212" + entry.lineCounts.deletions } : {}),
+    output: EMPTY_LANE,
+  };
+  nativeWorkToggles.set(entry, row);
+  return row;
+}
+
+function nativeRunFoldRow(entry: RunFoldEntry): ToolRow {
+  const cached = nativeRunFolds.get(entry);
+  if (cached !== undefined) return cached;
+  const row: ToolRow = {
+    id: entry.id,
+    kind: "tool",
+    title: entry.label,
+    status: "done",
+    collapsed: !entry.expanded,
+    output: EMPTY_LANE,
+  };
+  nativeRunFolds.set(entry, row);
+  return row;
+}
+
+function nativeThinkingRow(entry: ThinkingEntry, fallbackLabel: string): ReasoningRow {
+  const label = entry.providerStartingLabel ?? fallbackLabel;
+  const cached = nativeThinkingRows.get(entry);
+  if (cached !== undefined && cached.label === label) return cached;
+  const row: ReasoningRow = {
+    id: entry.id,
+    kind: "reasoning",
+    label,
+    collapsed: true,
+    text: EMPTY_LANE,
+  };
+  nativeThinkingRows.set(entry, row);
+  return row;
+}
+
+function nativeSentMessageRow(entry: SentMessageEntry): StatusRow {
+  const cached = nativeSentMessages.get(entry);
+  if (cached !== undefined) return cached;
+  const row: StatusRow = { id: entry.id, kind: "status", tone: "info", text: lane(entry.text) };
+  nativeSentMessages.set(entry, row);
+  return row;
+}
+
+function nativeCheckpointDiffRow(
+  entryId: string,
+  checkpoint: ThreadCheckpointSummary,
+  changedFiles: (count: number) => string,
+): DiffRow {
+  const id = entryId + ":diff";
+  const path = checkpoint.files.length === 1 ? checkpoint.files[0]!.path : changedFiles(checkpoint.files.length);
+  const cached = nativeCheckpointDiffs.get(checkpoint);
+  if (cached !== undefined && cached.id === id && cached.path === path && cached.turnId === checkpoint.runId) {
+    return cached;
+  }
+  let additions = 0;
+  let deletions = 0;
+  for (let i = 0; i < checkpoint.files.length; i += 1) {
+    const file = checkpoint.files[i]!;
+    additions += file.additions;
+    deletions += file.deletions;
+  }
+  const row: DiffRow = { id, kind: "diff", path, additions, deletions, turnId: checkpoint.runId };
+  nativeCheckpointDiffs.set(checkpoint, row);
+  return row;
+}
+
 /** Native rows for the presented window, in order. Rows the native feed cannot draw are skipped (see the blocker). */
 export function mapThreadFeedRows(
   rows: ReadonlyArray<ThreadFeedRow>,
   context: NativeRowMapperContext,
 ): Array<FeedRow> {
   const out: Array<FeedRow> = [];
-  for (const entry of rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const entry = rows[i]!;
     switch (entry.type) {
       case "message":
         out.push(nativeMessage(entry, context.footers));
         break;
       case "activity-group":
-        for (const activity of entry.activities) {
-          const expanded = context.expandedWorkRows[activity.id] ?? false;
-          out.push({
-            id: activity.id,
-            kind: "tool",
-            title: activity.summary,
-            status: activityStatus(activity),
-            collapsed: !expanded,
-            output: lane(activityOutput(activity, expanded)),
-          });
+        for (let j = 0; j < entry.activities.length; j += 1) {
+          const activity = entry.activities[j]!;
+          out.push(nativeActivityRow(activity, context.expandedWorkRows[activity.id] ?? false));
         }
         break;
       case "work-toggle":
-        out.push({
-          id: entry.id,
-          kind: "tool",
-          title: entry.summary,
-          status: entry.live ? "running" : entry.hasFailure ? "failed" : "done",
-          collapsed: !entry.expanded,
-          ...(entry.lineCounts ? { summary: "+" + entry.lineCounts.additions + " \u2212" + entry.lineCounts.deletions } : {}),
-          output: EMPTY_LANE,
-        });
+        out.push(nativeWorkToggleRow(entry));
         break;
       case "run-fold":
-        out.push({
-          id: entry.id,
-          kind: "tool",
-          title: entry.label,
-          status: "done",
-          collapsed: !entry.expanded,
-          output: EMPTY_LANE,
-        });
+        out.push(nativeRunFoldRow(entry));
         break;
       case "thinking":
-        out.push({
-          id: entry.id,
-          kind: "reasoning",
-          label: entry.providerStartingLabel ?? context.labels.thinking,
-          collapsed: true,
-          text: EMPTY_LANE,
-        });
+        out.push(nativeThinkingRow(entry, context.labels.thinking));
         break;
       case "sent-message":
-        out.push({ id: entry.id, kind: "status", tone: "info", text: lane(entry.text) });
+        out.push(nativeSentMessageRow(entry));
         break;
       default:
         break;
     }
     const checkpoint = "checkpointSummary" in entry ? entry.checkpointSummary : undefined;
     if (checkpoint !== undefined && checkpoint.status === "ready" && checkpoint.files.length > 0) {
-      const additions = checkpoint.files.reduce((sum, file) => sum + file.additions, 0);
-      const deletions = checkpoint.files.reduce((sum, file) => sum + file.deletions, 0);
-      out.push({
-        id: entry.id + ":diff",
-        kind: "diff",
-        path: checkpoint.files.length === 1 ? checkpoint.files[0]!.path : context.labels.changedFiles(checkpoint.files.length),
-        additions,
-        deletions,
-        turnId: checkpoint.runId,
-      });
+      out.push(nativeCheckpointDiffRow(entry.id, checkpoint, context.labels.changedFiles));
     }
   }
   return out;
@@ -349,12 +437,18 @@ export function overlayLiveTexts(
   liveTexts: ReadonlyMap<string, string>,
 ): ReadonlyArray<FeedRow> {
   if (liveTexts.size === 0) return rows;
-  return rows.map((row) => {
-    const live = row.kind === "assistant" && row.streaming === true ? liveTexts.get(row.id) : undefined;
-    if (live === undefined) return row;
+  let out: Array<FeedRow> | null = null;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (row.kind !== "assistant" || row.streaming !== true) continue;
+    const live = liveTexts.get(row.id);
+    if (live === undefined) continue;
     const value = renderAssistantCitationsAsText(live);
-    return row.text?.value === value && row.text.base === 0 ? row : { ...row, text: { base: 0, value } };
-  });
+    if (row.text?.value === value && row.text.base === 0) continue;
+    if (out === null) out = rows.slice();
+    out[i] = { ...row, text: { base: 0, value } };
+  }
+  return out ?? rows;
 }
 
 function withoutLanes(row: FeedRow): Record<string, unknown> {
@@ -362,25 +456,74 @@ function withoutLanes(row: FeedRow): Record<string, unknown> {
   return rest;
 }
 
-function sameFields(left: FeedRow, right: FeedRow): boolean {
-  return stableJson(withoutLanes(left)) === stableJson(withoutLanes(right));
+function isJsonNull(value: unknown): boolean {
+  return value === null || (typeof value === "number" && !Number.isFinite(value));
 }
 
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    return (
-      "{" +
-      Object.keys(record)
-        .filter((key) => record[key] !== undefined)
-        .sort()
-        .map((key) => JSON.stringify(key) + ":" + stableJson(record[key]))
-        .join(",") +
-      "}"
-    );
+function sameJsonValue(left: unknown, right: unknown, inArray: boolean): boolean {
+  if (left === right) return true;
+  if (
+    (isJsonNull(left) || (inArray && left === undefined)) &&
+    (isJsonNull(right) || (inArray && right === undefined))
+  ) {
+    return true;
   }
-  return JSON.stringify(value);
+  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) {
+    return false;
+  }
+  const leftArray = Array.isArray(left);
+  if (leftArray !== Array.isArray(right)) return false;
+  if (leftArray) {
+    const a = left as ReadonlyArray<unknown>;
+    const b = right as ReadonlyArray<unknown>;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameJsonValue(a[i], b[i], true)) return false;
+    }
+    return true;
+  }
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  let aCount = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    const aVal = a[key];
+    if (aVal === undefined) continue;
+    aCount += 1;
+    if (!Object.hasOwn(b, key) || b[key] === undefined || !sameJsonValue(aVal, b[key], false)) {
+      return false;
+    }
+  }
+  let bCount = 0;
+  for (const key in b) {
+    if (Object.hasOwn(b, key) && b[key] !== undefined) bCount += 1;
+  }
+  return aCount === bCount;
+}
+
+/**
+ * Direct JSON-equivalent field comparison ignoring top-level text lanes (`text` / `output`).
+ * Nested objects (e.g., `PlanRow.items[i].text`) compare every defined own property.
+ */
+function sameFields(left: FeedRow, right: FeedRow): boolean {
+  const a = left as unknown as Record<string, unknown>;
+  const b = right as unknown as Record<string, unknown>;
+  let aCount = 0;
+  for (const key in a) {
+    if (key === "text" || key === "output" || !Object.hasOwn(a, key)) continue;
+    const aVal = a[key];
+    if (aVal === undefined) continue;
+    aCount += 1;
+    if (!Object.hasOwn(b, key) || b[key] === undefined || !sameJsonValue(aVal, b[key], false)) {
+      return false;
+    }
+  }
+  let bCount = 0;
+  for (const key in b) {
+    if (key === "text" || key === "output" || !Object.hasOwn(b, key)) continue;
+    if (b[key] !== undefined) bCount += 1;
+  }
+  return aCount === bCount;
 }
 
 function resetBatch(revision: number, rows: ReadonlyArray<FeedRow>): RowBatch {
@@ -388,26 +531,239 @@ function resetBatch(revision: number, rows: ReadonlyArray<FeedRow>): RowBatch {
 }
 
 /**
+ * Diffs a matched `(old, row)` pair into `updates` / `textOps`. Returns `false` when the native view
+ * must `resetWindow` (kind changed or an existing lane disappeared).
+ */
+function diffMatchedRow(
+  old: FeedRow,
+  row: FeedRow,
+  updates: Array<RowOp>,
+  textOps: Array<RowOp>,
+): boolean {
+  if (old === row) return true;
+  if (old.kind !== row.kind) return false;
+  if (!sameFields(old, row)) updates.push({ op: "updateItem", row: withoutLanes(row) as unknown as FeedRow });
+  const lanes = LANES[row.kind];
+  for (let i = 0; i < lanes.length; i += 1) {
+    const name = lanes[i]!;
+    const before = old[name] ?? EMPTY_LANE;
+    const after = row[name];
+    if (after === undefined) {
+      if (old[name] !== undefined) return false;
+      continue;
+    }
+    if (old[name] !== undefined && before.base === after.base && before.value === after.value) continue;
+    if (old[name] !== undefined && after.base === before.base && after.value.startsWith(before.value)) {
+      textOps.push({
+        op: "appendText",
+        id: row.id,
+        lane: name,
+        offset: before.base + before.value.length,
+        text: after.value.slice(before.value.length),
+        base: after.base,
+      });
+    } else {
+      textOps.push({ op: "replaceText", id: row.id, lane: name, base: after.base, text: after.value });
+    }
+  }
+  return true;
+}
+
+/** Cap for bounded-slice fast paths (tail append, head prepend, tail removal). */
+const MAX_FAST_SLICE = 128;
+
+function collectUniqueSliceIds(
+  rows: ReadonlyArray<FeedRow>,
+  start: number,
+  end: number,
+): { readonly single: string | null; readonly set: Set<string> | null } | null {
+  const count = end - start;
+  if (count === 1) return { single: rows[start]!.id, set: null };
+  const set = new Set<string>();
+  for (let i = start; i < end; i += 1) {
+    const id = rows[i]!.id;
+    if (set.has(id)) return null;
+    set.add(id);
+  }
+  return { single: null, set };
+}
+
+function sliceContains(
+  slice: { readonly single: string | null; readonly set: Set<string> | null },
+  id: string,
+): boolean {
+  return slice.single !== null ? slice.single === id : slice.set!.has(id);
+}
+
+function finishBatch(
+  revision: number,
+  ops: Array<RowOp>,
+  updates: Array<RowOp>,
+  textOps: Array<RowOp>,
+): RowBatch | null {
+  if (ops.length === 0 && updates.length === 0 && textOps.length === 0) return null;
+  if (updates.length > 0) ops.push(...updates);
+  if (textOps.length > 0) ops.push(...textOps);
+  return { fromRevision: revision, revision: revision + 1, hasMore: false, ops };
+}
+
+/**
  * The batch that turns the held rows into `next` on top of `revision`, or null when nothing changed. The first
  * batch, a reorder of kept rows, a kind change and a lane that disappears are a `resetWindow`; otherwise removals,
  * then inserts in new order (each `afterId` already present), then field updates, then text.
+ *
+ * Assumes `held` satisfies the `FeedReducer` unique-ID invariant (all accepted native windows hold unique IDs).
  */
 export function planRowBatch(
   held: ReadonlyArray<FeedRow>,
   next: ReadonlyArray<FeedRow>,
   revision: number,
 ): RowBatch | null {
-  if (held.length === 0) return next.length === 0 ? null : resetBatch(revision, next);
-  const heldById = new Map(held.map((row) => [row.id, row]));
-  const nextIds = new Set(next.map((row) => row.id));
-  const keptHeld = held.filter((row) => nextIds.has(row.id)).map((row) => row.id);
-  const keptNext = next.filter((row) => heldById.has(row.id)).map((row) => row.id);
-  if (keptHeld.join("\u0000") !== keptNext.join("\u0000")) return resetBatch(revision, next);
+  const heldLen = held.length;
+  const nextLen = next.length;
+  if (heldLen === 0) return nextLen === 0 ? null : resetBatch(revision, next);
+  if (held === next) return null;
+
+  // Fast path 1: same length & identical ID order (every streaming text delta, status/footer update).
+  if (heldLen === nextLen) {
+    const updates: Array<RowOp> = [];
+    const textOps: Array<RowOp> = [];
+    let aligned = true;
+    for (let i = 0; i < heldLen; i += 1) {
+      const old = held[i]!;
+      const row = next[i]!;
+      if (old === row) continue;
+      if (old.id !== row.id) {
+        aligned = false;
+        break;
+      }
+      if (!diffMatchedRow(old, row, updates, textOps)) return resetBatch(revision, next);
+    }
+    if (aligned) {
+      return finishBatch(revision, [], updates, textOps);
+    }
+  } else if (nextLen > heldLen) {
+    const added = nextLen - heldLen;
+    if (added <= MAX_FAST_SLICE) {
+      // Fast path 2: pure tail append (e.g., new tool completion or assistant turn appended at end).
+      if (held[0]!.id === next[0]!.id) {
+        const addedIds = collectUniqueSliceIds(next, heldLen, nextLen);
+        if (addedIds !== null) {
+          const updates: Array<RowOp> = [];
+          const textOps: Array<RowOp> = [];
+          let aligned = true;
+          for (let i = 0; i < heldLen; i += 1) {
+            const old = held[i]!;
+            const row = next[i]!;
+            if (old.id !== row.id || sliceContains(addedIds, old.id)) {
+              aligned = false;
+              break;
+            }
+            if (old === row) continue;
+            if (!diffMatchedRow(old, row, updates, textOps)) return resetBatch(revision, next);
+          }
+          if (aligned) {
+            return finishBatch(
+              revision,
+              [{ op: "insert", afterId: held[heldLen - 1]!.id, rows: next.slice(heldLen) }],
+              updates,
+              textOps,
+            );
+          }
+        }
+      }
+      // Fast path 3: pure head prepend (e.g., history paging prepending older rows at top).
+      if (held[0]!.id === next[added]!.id) {
+        const addedIds = collectUniqueSliceIds(next, 0, added);
+        if (addedIds !== null) {
+          const updates: Array<RowOp> = [];
+          const textOps: Array<RowOp> = [];
+          let aligned = true;
+          for (let i = 0; i < heldLen; i += 1) {
+            const old = held[i]!;
+            const row = next[added + i]!;
+            if (old.id !== row.id || sliceContains(addedIds, old.id)) {
+              aligned = false;
+              break;
+            }
+            if (old === row) continue;
+            if (!diffMatchedRow(old, row, updates, textOps)) return resetBatch(revision, next);
+          }
+          if (aligned) {
+            return finishBatch(
+              revision,
+              [{ op: "insert", afterId: null, rows: next.slice(0, added) }],
+              updates,
+              textOps,
+            );
+          }
+        }
+      }
+    }
+  } else if (nextLen > 0) {
+    // Fast path 4: pure tail removal (e.g., trailing thinking row cleared when run settles).
+    const removedCount = heldLen - nextLen;
+    if (removedCount <= MAX_FAST_SLICE && held[0]!.id === next[0]!.id) {
+      const removedIds = collectUniqueSliceIds(held, nextLen, heldLen);
+      if (removedIds !== null) {
+        const updates: Array<RowOp> = [];
+        const textOps: Array<RowOp> = [];
+        let aligned = true;
+        for (let i = 0; i < nextLen; i += 1) {
+          const old = held[i]!;
+          const row = next[i]!;
+          if (old.id !== row.id || sliceContains(removedIds, old.id)) {
+            aligned = false;
+            break;
+          }
+          if (old === row) continue;
+          if (!diffMatchedRow(old, row, updates, textOps)) return resetBatch(revision, next);
+        }
+        if (aligned) {
+          const ids: Array<string> = new Array(removedCount);
+          for (let i = 0; i < removedCount; i += 1) ids[i] = held[nextLen + i]!.id;
+          return finishBatch(revision, [{ op: "remove", ids }], updates, textOps);
+        }
+      }
+    }
+  }
+
+  // Generic structural fallback (mid-list inserts/removes, full clear, reorders, duplicates, large slices).
+  const heldById = new Map<string, FeedRow>();
+  for (let i = 0; i < heldLen; i += 1) {
+    const row = held[i]!;
+    heldById.set(row.id, row);
+  }
+  const nextIds = new Set<string>();
+  for (let i = 0; i < nextLen; i += 1) {
+    nextIds.add(next[i]!.id);
+  }
+
+  // Element-wise kept-ID order verification (two-pointer scan: zero intermediate strings, NUL-safe).
+  const removed: Array<string> = [];
+  let nextIdx = 0;
+  for (let i = 0; i < heldLen; i += 1) {
+    const id = held[i]!.id;
+    if (!nextIds.has(id)) {
+      removed.push(id);
+      continue;
+    }
+    while (nextIdx < nextLen && !heldById.has(next[nextIdx]!.id)) {
+      nextIdx += 1;
+    }
+    if (nextIdx >= nextLen || next[nextIdx]!.id !== id) {
+      return resetBatch(revision, next);
+    }
+    nextIdx += 1;
+  }
+  while (nextIdx < nextLen) {
+    if (heldById.has(next[nextIdx]!.id)) return resetBatch(revision, next);
+    nextIdx += 1;
+  }
 
   const ops: Array<RowOp> = [];
   const textOps: Array<RowOp> = [];
   const updates: Array<RowOp> = [];
-  const removed = held.filter((row) => !nextIds.has(row.id)).map((row) => row.id);
   if (removed.length > 0) ops.push({ op: "remove", ids: removed });
 
   let previousId: string | null = null;
@@ -417,7 +773,8 @@ export function planRowBatch(
     if (run.length > 0) ops.push({ op: "insert", afterId: runAfter, rows: run });
     run = [];
   };
-  for (const row of next) {
+  for (let i = 0; i < nextLen; i += 1) {
+    const row = next[i]!;
     const old = heldById.get(row.id);
     if (old === undefined) {
       if (run.length === 0) runAfter = previousId;
@@ -427,35 +784,10 @@ export function planRowBatch(
     }
     flush();
     previousId = row.id;
-    if (old.kind !== row.kind) return resetBatch(revision, next);
-    // Unchanged rows keep their object (only the streaming tail is rebuilt per token): skip the field compare.
-    if (old === row) continue;
-    if (!sameFields(old, row)) updates.push({ op: "updateItem", row: withoutLanes(row) as unknown as FeedRow });
-    for (const name of LANES[row.kind]) {
-      const before = old[name] ?? EMPTY_LANE;
-      const after = row[name];
-      if (after === undefined) {
-        if (old[name] !== undefined) return resetBatch(revision, next);
-        continue;
-      }
-      if (old[name] !== undefined && before.base === after.base && before.value === after.value) continue;
-      if (old[name] !== undefined && after.base === before.base && after.value.startsWith(before.value)) {
-        textOps.push({
-          op: "appendText",
-          id: row.id,
-          lane: name,
-          offset: before.base + before.value.length,
-          text: after.value.slice(before.value.length),
-          base: after.base,
-        });
-      } else {
-        textOps.push({ op: "replaceText", id: row.id, lane: name, base: after.base, text: after.value });
-      }
-    }
+    if (!diffMatchedRow(old, row, updates, textOps)) return resetBatch(revision, next);
   }
   flush();
-  ops.push(...updates, ...textOps);
-  return ops.length === 0 ? null : { fromRevision: revision, revision: revision + 1, hasMore: false, ops };
+  return finishBatch(revision, ops, updates, textOps);
 }
 
 /** What the native view answers to one batch (the module's `NativeRowBatchResult`). */
@@ -476,17 +808,25 @@ const RECOVERABLE = new Set(["revision_gap", "offset_mismatch", "unknown_id"]);
 /** How long one batch may go unanswered before the screen gives up on the native feed (GOAT Bot uses the same). */
 export const NATIVE_BATCH_TIMEOUT_MS = 5_000;
 
+function batchChangesIds(batch: RowBatch): boolean {
+  for (let i = 0; i < batch.ops.length; i += 1) {
+    const op = batch.ops[i]!.op;
+    if (op === "resetWindow" || op === "insert" || op === "remove") return true;
+  }
+  return false;
+}
+
 /**
  * Sends row batches to one native view, one at a time. Held rows and the revision move only on an accepted batch.
- * A recoverable rejection is answered with one `resetWindow` from the revision the native view reports; a second
- * rejection in a row, an `invalid` / `duplicate_id` batch (a mapper bug), a native error or a batch the view does not
- * answer within `timeoutMs` calls `onFallback` once and stops, so the screen shows the RN list instead of a blank feed.
+ * A recoverable rejection is answered with one `resetWindow` from the native view's revision; a second rejection in
+ * a row, an `invalid` / `duplicate_id` batch (a mapper bug), a native error or a batch the view does not answer
+ * within `timeoutMs` calls `onFallback` once and stops, so the screen shows the RN list instead of a blank feed.
  */
 export function createNativeFeedSender(input: {
   readonly apply: (batch: RowBatch) => Promise<NativeBatchResult>;
   readonly onFallback: (reason: string) => void;
-  /** The rows the native view now holds, after each accepted batch. */
-  readonly onAccepted?: (rows: ReadonlyArray<FeedRow>) => void;
+  /** The rows the native view now holds, after each accepted batch; `idsChanged` is false on text/field-only batches. */
+  readonly onAccepted?: (rows: ReadonlyArray<FeedRow>, idsChanged: boolean) => void;
   readonly timeoutMs?: number;
 }): NativeFeedSender {
   const timeoutMs = input.timeoutMs ?? NATIVE_BATCH_TIMEOUT_MS;
@@ -525,8 +865,10 @@ export function createNativeFeedSender(input: {
   const pump = () => {
     if (stopped || inFlight) return;
     const sent = target;
+    if (!mustReset && sent === held) return;
     const batch = mustReset ? resetBatch(revision, sent) : planRowBatch(held, sent, revision);
     if (batch === null) return;
+    const idsChanged = batchChangesIds(batch);
     inFlight = true;
     armWatchdog();
     input.apply(batch).then(
@@ -539,7 +881,7 @@ export function createNativeFeedSender(input: {
           revision = result.revision;
           mustReset = false;
           rejections = 0;
-          input.onAccepted?.(sent);
+          input.onAccepted?.(sent, idsChanged);
         } else {
           rejections += 1;
           if (!RECOVERABLE.has(result.reason) || rejections > 1) {

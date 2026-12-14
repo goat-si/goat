@@ -293,14 +293,18 @@ export function ThreadFeedNativeAdapter({
     [messages, lookups.terminalAssistantMessageIds, unsettledRunId],
   );
   const remoteThread = decodeRemoteMachineThreadId(props.threadId) !== null;
-  const hasTurnCards = settledAnswers.some((entry) => {
-    const runId = entry.message.runId;
-    if (runId === null) return false;
-    return (
-      (lookups.turnThreadTargets.get(runId)?.length ?? 0) > 0 ||
-      (!remoteThread && (lookups.turnArtifacts.get(runId)?.length ?? 0) > 0)
-    );
-  });
+  const hasTurnCards = useMemo(
+    () =>
+      settledAnswers.some((entry) => {
+        const runId = entry.message.runId;
+        if (runId === null) return false;
+        return (
+          (lookups.turnThreadTargets.get(runId)?.length ?? 0) > 0 ||
+          (!remoteThread && (lookups.turnArtifacts.get(runId)?.length ?? 0) > 0)
+        );
+      }),
+    [settledAnswers, lookups.turnThreadTargets, lookups.turnArtifacts, remoteThread],
+  );
   const [pendingProblem, setPendingProblem] = useState(false);
   const notePendingProblem = useCallback(() => setPendingProblem(true), []);
   const history = props.historyControls;
@@ -317,7 +321,7 @@ export function ThreadFeedNativeAdapter({
   const preparing = useRef(false);
   const paging = history && (history.hasMoreHistory || history.loading || history.error !== null);
 
-  const blocker =
+  const earlyBlocker =
     props.worktreeSetup || props.worktreeSetupDetails || props.preparingWorktree
       ? "worktree-setup"
       : props.pendingHandoff
@@ -332,9 +336,16 @@ export function ThreadFeedNativeAdapter({
                 ? "turn-cards"
                 : pendingProblem
                   ? "pending-delivery"
-                  : nativeThreadFeedBlocker(presented, {
-                      workflowOpeningMessageId: workflowOpening?.messageId ?? null,
-                    });
+                  : null;
+  const workflowOpeningMessageId = workflowOpening?.messageId ?? null;
+  const contentBlocker = useMemo(
+    () =>
+      earlyBlocker !== null
+        ? null
+        : nativeThreadFeedBlocker(presented, { workflowOpeningMessageId }),
+    [earlyBlocker, presented, workflowOpeningMessageId],
+  );
+  const blocker = earlyBlocker ?? contentBlocker;
   useLayoutEffect(() => {
     if (blocker !== null) onFallback(blocker, props.jumpToMessageId ? undefined : readingAnchor.current);
   }, [blocker, onFallback, props.jumpToMessageId]);
@@ -453,7 +464,10 @@ export function ThreadFeedNativeAdapter({
           : current.applyRowBatch(batch);
       },
       onFallback,
-      onAccepted: (held) => setHeldIds(new Set(held.map((row) => row.id))),
+      onAccepted: (held, idsChanged) => {
+        if (idsChanged === false) return;
+        setHeldIds(new Set(held.map((row) => row.id)));
+      },
     });
     senderRef.current = sender;
     return () => {

@@ -749,6 +749,19 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("thread.unwatch");
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_extra_write(
+        &self,
+        _: &api::Caller,
+        path: &str,
+        _: &Value,
+    ) -> Result<(), SurfaceResult> {
+        if path == "pull_request.create" && self.deny_create.load(Ordering::SeqCst) {
+            return Err(SurfaceResult::err(
+                ErrorCode::PermissionDenied, "not_allowed", "Target access lost", false,
+            ));
+        }
+        Ok(())
+    }
     async fn dispatch_extra(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {
         let leaked: &'static str = match path {
             "html.preview" => "html.preview",
@@ -760,6 +773,11 @@ impl_fake_host! {
             "pull_request.checks" => "pull_request.checks",
             "pull_request.activity" => "pull_request.activity",
             "pull_request.action" => "pull_request.action",
+            "pull_request.create" => {
+                self.routes.lock().unwrap().push("pull_request.create");
+                return Some(self.create_result.lock().unwrap().take()
+                    .unwrap_or_else(|| SurfaceResult::ok(json!({}))));
+            }
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
             "computer_use.request" => "computer_use.request",

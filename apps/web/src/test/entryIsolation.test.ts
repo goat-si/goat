@@ -78,4 +78,14 @@ describe("web entry chunk isolation", () => {
     expect(composer.has(join(src, "deferredDialog.ts"))).toBe(true);
     expect(composer.has(join(src, "speech/VoiceModelDialog.tsx"))).toBe(false);
   });
+
+  it("keeps the Ghostty engine behind the terminal surface's presentation import", () => {
+    const ghostty = join(src, "terminal/ghostty");
+    const surface = staticGraph(join(ghostty, "surface.ts"));
+    expect(surface.has(join(ghostty, "surfacePointer.ts"))).toBe(true);
+    for (const name of ["core", "runtime", "renderer", "webglRenderer", "surfaceLinks"]) {
+      const file = join(ghostty, name + ".ts");
+      expect(surface.has(file), chain(surface, file)).toBe(false);
+    }
+  });
 });

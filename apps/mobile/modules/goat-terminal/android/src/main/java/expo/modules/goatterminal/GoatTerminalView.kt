@@ -118,6 +118,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   var fontSize: Float = 10f
     set(value) {
+      if (field == value) return
       field = value
       terminalCanvas.fontSizeSp = value
       inputView.textSize = max(value, 13f)
@@ -128,6 +129,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   var themeConfig: String = ""
     set(value) {
+      if (field == value) return
       field = value
       parseThemeConfig(value)
       applyTheme()
@@ -144,16 +146,21 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   var readOnly: Boolean = false
     set(value) {
+      if (field == value) return
       field = value
       inputView.isEnabled = !value
       if (value) {
+        flushComposition()
         inputView.clearFocus()
         hideKeyboard()
       }
     }
 
+  private var autoFocusInitialized = false
   var autoFocus: Boolean = true
     set(value) {
+      if (autoFocusInitialized && field == value) return
+      autoFocusInitialized = true
       field = value
       if (value) {
         requestKeyboardFocus()
@@ -165,6 +172,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   var backgroundColorHex: String = "#24292E"
     set(value) {
+      if (field == value) return
       field = value
       backgroundColorValue = parseColor(value, backgroundColorValue)
       applyTheme()
@@ -172,6 +180,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   var foregroundColorHex: String = "#D1D5DA"
     set(value) {
+      if (field == value) return
       field = value
       foregroundColorValue = parseColor(value, foregroundColorValue)
       applyTheme()
@@ -179,6 +188,7 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   var mutedForegroundColorHex: String = "#959DA5"
     set(value) {
+      if (field == value) return
       field = value
       mutedForegroundColorValue = parseColor(value, mutedForegroundColorValue)
     }
@@ -302,6 +312,12 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (action == TerminalTrimAction.RETAINED_OUTPUT) streamedOutput?.trimTo(TRIMMED_REPLAY_BYTES)
   }
 
+  fun flushComposition(): String {
+    inputView.clearComposingText()
+    textInput.reset()
+    return ""
+  }
+
   fun cleanup() {
     if (isCleanedUp) return
     isCleanedUp = true
@@ -382,7 +398,8 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (nextCols == cols && nextRows == rows && terminalHandle != 0L) return
     cols = nextCols
     rows = nextRows
-    val response = if (terminalHandle == 0L) {
+    val created = terminalHandle == 0L
+    val response = if (created) {
       createTerminal()
       ByteArray(0)
     } else {
@@ -396,7 +413,8 @@ class GoatTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     }
     emitResponse(response)
     if (!hasPendingBuffer) feedPendingBuffer()
-    renderSnapshot()
+    // Coalesce sharedGrid resize redraws onto the next display frame to avoid layout thrash.
+    if (created) renderSnapshot() else renderScheduler.invalidate()
   }
 
   @Suppress("ComplexCondition")

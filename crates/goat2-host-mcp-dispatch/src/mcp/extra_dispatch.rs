@@ -87,6 +87,7 @@ fn handle_host_boxed<'a>(
             args,
             PrDetailMode::Activity,
         ))),
+        "pull_request.create" => Some(Box::pin(pr_create::handle(host, caller, args))),
         "pull_request.action" => Some(Box::pin(handle_pr_action(host, caller, args))),
         "review_findings.record" => {
             Some(Box::pin(handle_review_findings_record(host, caller, args)))
@@ -333,6 +334,7 @@ struct PersistedPrLink {
 }
 
 mod pr_action;
+mod pr_create;
 use pr_action::*;
 
 // ------------------------------------------------------------------ Review Findings
@@ -449,3 +451,7 @@ mod pr_watch_hold_tests;
 #[cfg(test)]
 #[path = "extra_dispatch_pr_cwd_tests.rs"]
 mod pr_cwd_tests;
+
+#[cfg(test)]
+#[path = "extra_dispatch_pr_create_tests.rs"]
+mod pr_create_tests;

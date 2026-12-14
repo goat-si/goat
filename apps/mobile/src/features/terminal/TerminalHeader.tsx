@@ -1,6 +1,7 @@
 import { useSafeGT } from "../../i18n/safeGT";
 import { Platform } from "react-native";
 import { AppBar } from "../../components/ui/AppBar";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
@@ -12,6 +13,7 @@ export function TerminalHeader(props: {
   readonly subtitle: string;
   readonly isEnvironmentReady: boolean;
   readonly canOperateTerminal: boolean;
+  readonly browseMode?: boolean;
   readonly fontSize: number;
   readonly terminalId: string;
   readonly sessions: ReadonlyArray<TerminalMenuSession>;
@@ -23,9 +25,31 @@ export function TerminalHeader(props: {
   readonly onIncreaseFontSize: () => void;
   readonly onOpenNewTerminal: () => void;
   readonly onSelectTerminal: (terminalId: string) => void;
+  readonly onToggleBrowseMode?: () => void;
 }) {
   const gt = useSafeGT();
   const folderLabel = basename(props.workspaceRoot) ?? gt("this workspace");
+  const browseMode = props.browseMode ?? false;
+  const actions: Array<AppBarAction> = [];
+  if (props.isEnvironmentReady && props.canOperateTerminal && props.onToggleBrowseMode) {
+    actions.push({
+      accessibilityLabel: browseMode ? gt("Resume typing") : gt("Browse mode"),
+      icon: browseMode ? "keyboard" : "eye",
+      selected: browseMode,
+      onPress: props.onToggleBrowseMode,
+    });
+  }
+  if (Platform.OS === "android" && props.isEnvironmentReady) {
+    actions.push({
+      accessibilityLabel: gt("Close terminal"),
+      icon: "trash",
+      // Tabler's trash is 18 units tall; the terminal glyph beside it is 16.
+      iconScale: 16 / 18,
+      destructive: true,
+      disabled: !props.canOperateTerminal,
+      onPress: props.onCloseTerminal,
+    });
+  }
   return (
     <AppBar
       title={gt("Terminal")}
@@ -35,21 +59,7 @@ export function TerminalHeader(props: {
         accessibilityLabel: gt("Back to chat"),
         icon: "chevron.left",
       }}
-      actions={
-        Platform.OS === "android" && props.isEnvironmentReady
-          ? [
-              {
-                accessibilityLabel: gt("Close terminal"),
-                icon: "trash",
-                // Tabler's trash is 18 units tall; the terminal glyph beside it is 16.
-                iconScale: 16 / 18,
-                destructive: true,
-                disabled: !props.canOperateTerminal,
-                onPress: props.onCloseTerminal,
-              },
-            ]
-          : undefined
-      }
+      actions={actions.length > 0 ? actions : undefined}
       menus={
         props.isEnvironmentReady
           ? [
@@ -97,6 +107,19 @@ export function TerminalHeader(props: {
                     selected: session.terminalId === props.terminalId,
                     onPress: () => props.onSelectTerminal(session.terminalId),
                   })),
+                  ...(props.onToggleBrowseMode
+                    ? [
+                        {
+                          id: "terminal-browse",
+                          disabled: !props.canOperateTerminal,
+                          title: browseMode ? gt("Resume typing") : gt("Browse mode"),
+                          icon: browseMode ? "keyboard" : "eye",
+                          selected: browseMode,
+                          subtitle: gt("Scroll and inspect without typing"),
+                          onPress: props.onToggleBrowseMode,
+                        },
+                      ]
+                    : []),
                   {
                     id: "terminal-new",
                     disabled: !props.canOperateTerminal,

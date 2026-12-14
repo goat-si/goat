@@ -959,6 +959,8 @@ export type * from "./PullRequestCommentUpdateKind.ts";
 export type * from "./PullRequestCommentUpdateWireInput.ts";
 export type * from "./PullRequestCommentWireInput.ts";
 export type * from "./PullRequestCommit.ts";
+export type * from "./PullRequestCreateMcpInput.ts";
+export type * from "./PullRequestCreateMcpResult.ts";
 export type * from "./PullRequestDeployment.ts";
 export type * from "./PullRequestDeployments.ts";
 export type * from "./PullRequestDetail.ts";

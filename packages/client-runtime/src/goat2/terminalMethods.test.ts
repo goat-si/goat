@@ -531,4 +531,114 @@ describe("GOAT 2 terminal grid (075 P1-5)", () => {
       type: "activity", threadId: "thread-5", terminalId: "term-5", hasRunningSubprocess: true, label: "", cols: 132, rows: 50,
     });
   });
+
+  it("sends after cursor {epoch, position} on resume and forwards T3 programState and leads", async () => {
+    const summary = {
+      terminalId: "host-t6",
+      threadId: "thread-6",
+      cwd: "/repo",
+      argv: ["/bin/sh"],
+      title: "sh",
+      cols: 80,
+      rows: 24,
+      live: true,
+    };
+    let subscribeCalls = 0;
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_list") {
+          return { type: "command_result", ok: true, value: { terminals: [summary] } };
+        }
+        if (frame.type === "terminal_open") {
+          return { type: "command_result", ok: true, value: { terminal: summary } };
+        }
+        return { type: "command_result", ok: true };
+      },
+      subscriptions: {
+        subscribe_terminal: () => {
+          subscribeCalls += 1;
+          if (subscribeCalls === 1) {
+            return [
+              { type: "terminal_output", terminalId: "host-t6", cursor: { epoch: 7, position: 42 }, data: "hi" },
+              {
+                type: "terminal_status",
+                terminalId: "host-t6",
+                status: "running",
+                programState: { state: "blocked", blockedKind: "permission", title: "Approve" },
+              } as never,
+              { type: "terminal_resized", terminalId: "host-t6", cols: 120, rows: 40, leads: false } as never,
+            ];
+          }
+          return [
+            { type: "terminal_output", terminalId: "host-t6", cursor: { epoch: 7, position: 48 }, data: " again" },
+          ];
+        },
+      },
+    });
+    const firstEvents = await run(
+      scoped(
+        (_h, wire) =>
+          attachGoat2Terminal(wire, { threadId: "thread-6", terminalId: "term-6", cwd: "/repo", cols: 80, rows: 24 }).pipe(
+            Stream.take(4),
+            Stream.runCollect,
+          ),
+        host,
+      ),
+    );
+    let state = EMPTY_TERMINAL_BUFFER_STATE;
+    for (const event of firstEvents) {
+      state = applyTerminalAttachStreamEvent(state, event);
+    }
+    expect(state.byteCursor).toBe(42);
+    expect(state.programState).toEqual({ state: "blocked", blockedKind: "permission", title: "Approve" });
+    expect(state.leads).toBe(false);
+    expect(state.hostTerminalId).toBe("host-t6");
+
+    // Re-attach on a fresh wire reconnect with resume: true sends the exact saved { epoch: 7, position: 42 } cursor!
+    const host2 = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_list") {
+          return { type: "command_result", ok: true, value: { terminals: [summary] } };
+        }
+        return { type: "command_result", ok: true };
+      },
+      subscriptions: {
+        subscribe_terminal: [
+          { type: "terminal_resume", terminalId: "host-t6", cursor: { epoch: 7, position: 42 }, resumed: true },
+          { type: "terminal_output", terminalId: "host-t6", cursor: { epoch: 7, position: 48 }, data: " again" },
+        ],
+      },
+    });
+    const resumedEvents = await run(
+      scoped(
+        (_h, wire) =>
+          attachGoat2Terminal(wire, {
+            threadId: "thread-6",
+            terminalId: "term-6",
+            cwd: "/repo",
+            cols: 80,
+            rows: 24,
+            resume: true,
+          }).pipe(Stream.take(3), Stream.runCollect),
+        host2,
+      ),
+    );
+    const subscribeFrame = host2.sent.find((frame) => frame.type === "subscribe_terminal");
+    expect(subscribeFrame).toMatchObject({
+      terminalId: "host-t6",
+      after: { epoch: 7, position: 42 },
+    });
+    const prevConfirmed = state.resumeConfirmedVersion;
+    for (const event of resumedEvents) {
+      state = applyTerminalAttachStreamEvent(state, event);
+    }
+    // Matching resume must preserve prior output ('hi' + ' again' === 'hi again') and confirm continuity.
+    expect(readTerminalOutputUpdate(state.output, INITIAL_TERMINAL_OUTPUT_CURSOR)).toMatchObject({
+      data: "hi again",
+    });
+    expect(state.byteCursor).toBe(48);
+    expect(state.cursorEpoch).toBe(7);
+    expect(state.restartVersion).toBe(0);
+    expect(state.resumeConfirmedVersion).toBeGreaterThan(prevConfirmed);
+  });
 });
