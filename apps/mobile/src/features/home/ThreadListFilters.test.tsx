@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   lastModalProps: null as Record<string, unknown> | null,
+  theme: "light" as "light" | "dark",
   platform: "ios" as "ios" | "android",
 }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
@@ -37,12 +38,15 @@ vi.mock("react-native", () => ({
   ),
   ScrollView: (props: {
     children?: ReactNode;
+    horizontal?: boolean;
     contentContainerStyle?: { readonly alignItems?: string };
-  }) => <div data-row-align={props.contentContainerStyle?.alignItems}>{props.children}</div>,
+  }) => <div data-horizontal={props.horizontal} data-row-align={props.contentContainerStyle?.alignItems}>{props.children}</div>,
   Pressable: (props: {
     children?: ReactNode;
     testID?: string;
     className?: string;
+    hitSlop?: number;
+    accessibilityRole?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
     onPress?: () => void;
@@ -51,6 +55,8 @@ vi.mock("react-native", () => ({
       type="button"
       data-testid={props.testID}
       className={props.className}
+      data-slop={props.hitSlop}
+      role={props.accessibilityRole}
       aria-label={props.accessibilityLabel}
       aria-selected={props.accessibilityState?.selected}
       onClick={props.onPress}
@@ -85,7 +91,8 @@ vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  AppText: (props: { children?: ReactNode; className?: string }) =>
+    <span className={props.className}>{props.children}</span>,
   AppTextInput: (props: {
     testID?: string;
     value?: string;
@@ -98,11 +105,18 @@ vi.mock("../../components/ui/AppText", () => ({
     />
   ),
 }));
-vi.mock("../../components/ui/Chip", () => ({
-  Chip: (props: { label: string }) => <span>{props.label}</span>,
+vi.mock("expo-glass-effect", () => ({
+  GlassView: (props: { children?: ReactNode; colorScheme?: string; tintColorClassName?: string }) => (
+    <div data-theme={props.colorScheme} data-tint={props.tintColorClassName}>{props.children}</div>
+  ),
+}));
+vi.mock("../../native/native-glass", () => ({
+  get NATIVE_LIQUID_GLASS_SUPPORTED() {
+    return mocks.platform === "ios";
+  },
 }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
-  useAppearancePreferences: () => ({ themeAppearance: "dark" }),
+  useAppearancePreferences: () => ({ themeAppearance: mocks.theme }),
 }));
 vi.mock("../settings/settings-navigation", () => ({
   openSettings: vi.fn(),
@@ -325,6 +339,66 @@ describe("ThreadListFilters project picker scaling", () => {
 
 describe("ThreadListFilters row alignment", () => {
   beforeEach(() => resetFleetUiState());
+
+  it.each([["ios", "light"], ["ios", "dark"], ["android", "light"], ["android", "dark"]] as const)(
+    "keeps one horizontal row and a reversible terminal button on %s in %s",
+    (platform, theme) => {
+      mocks.platform = platform;
+      mocks.theme = theme;
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      const onToggle = vi.fn();
+      const render = (selected: boolean) => act(() => root.render(
+        <ThreadListFilters
+          gutter={0}
+          environments={[{ environmentId: EnvironmentId.make("env-1"), label: "Mac" }]}
+          projects={[{ key: "proj", label: "Mobile" }]}
+          selectedEnvironmentId={null}
+          selectedProjectKey="proj"
+          onEnvironmentChange={vi.fn()}
+          onProjectChange={vi.fn()}
+          terminals={{ count: 2, selected, onToggle }}
+        />,
+      ));
+      try {
+        render(false);
+        const row = host.querySelector('[data-horizontal="true"][data-row-align="center"]')!;
+        const button = row.querySelector<HTMLButtonElement>('[role="button"][aria-label="Terminals, 2 running"]');
+        expect(button).not.toBeNull();
+        expect(button?.textContent).toContain("Terminals 2");
+        expect(button?.getAttribute("aria-selected")).toBe("false");
+        expect(button?.classList.contains("min-h-[44px]")).toBe(true);
+        if (platform === "ios") {
+          expect(button?.firstElementChild?.getAttribute("data-theme")).toBe(theme);
+        } else {
+          expect(button?.getAttribute("data-slop")).toBe("2");
+          expect(button?.firstElementChild?.classList.contains("bg-card")).toBe(true);
+        }
+        expect(row.querySelector('[data-testid="thread-filters-machine-pill"]')).not.toBeNull();
+        expect(row.textContent).toContain("Mobile");
+        expect(row.querySelector('[aria-label="Reset thread filters"]')).not.toBeNull();
+        expect(row.querySelector('[aria-label="All"], [aria-label="Priority"]')).toBeNull();
+        act(() => button!.click());
+        render(true);
+        expect(row.contains(button)).toBe(true);
+        expect(button?.getAttribute("aria-selected")).toBe("true");
+        expect(button?.querySelector(".text-primary-foreground")).not.toBeNull();
+        if (platform === "ios") {
+          expect(button?.firstElementChild?.getAttribute("data-tint")).toBe("accent-primary");
+        } else {
+          expect(button?.firstElementChild?.classList.contains("bg-primary")).toBe(true);
+        }
+        expect(row.textContent).not.toContain("Mobile");
+        act(() => button!.click());
+        expect(onToggle).toHaveBeenCalledTimes(2);
+        render(false);
+        expect(row.textContent).toContain("Mobile");
+      } finally {
+        act(() => root.unmount());
+        mocks.platform = "ios";
+      }
+    },
+  );
 
   it("centres the machine chip, the project chip and the clear button on one line", () => {
     // MachinePill and the clear button are 44pt targets; a ListFilterMenu chip is shorter, so a

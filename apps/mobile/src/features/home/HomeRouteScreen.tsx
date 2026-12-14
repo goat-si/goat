@@ -70,7 +70,7 @@ function createProjectOptionsSelector() {
   };
 }
 
-export function HomeRouteScreen() {
+export function HomeRouteScreen(props: { readonly onNewTerminal?: () => void }) {
   const { width: windowWidth } = useWindowDimensions();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const columnMetrics = useNativeColumnLayoutMetrics();
@@ -397,6 +397,7 @@ export function HomeRouteScreen() {
 
         {apkBanner}
         <HomeScreen
+          onNewTerminal={props.onNewTerminal}
           catalogState={catalogState}
           environments={environments}
           onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}

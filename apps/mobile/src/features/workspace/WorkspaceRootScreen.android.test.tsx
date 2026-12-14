@@ -10,6 +10,7 @@ import {
 } from "./workspace-tabs-state";
 
 const mocks = vi.hoisted(() => ({
+  split: false,
   state: undefined as WorkspaceTabsState | undefined,
   enabledTabs: ["bots", "threads", "inbox", "library"] as WorkspaceTab[],
   selected: [] as string[],
@@ -20,10 +21,7 @@ const mocks = vi.hoisted(() => ({
   dock: null as null | { onNewTask: () => void; onNewTerminal?: () => void; composer?: string },
 }));
 
-// MUX-4 children render nothing here.
-vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
-vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("react-native", () => ({
   BackHandler: {
     addEventListener: (_event: string, listener: () => boolean) => {
@@ -49,7 +47,7 @@ vi.mock("react-native-safe-area-context", async () => {
   };
 });
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
-  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false }, startNewTask: mocks.startNewTask }),
+  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: mocks.split }, startNewTask: mocks.startNewTask }),
 }));
 vi.mock("./useSelectWorkspaceTab", () => ({
   useSelectWorkspaceTab: () => (tab: string) => mocks.selected.push(tab),
@@ -73,7 +71,10 @@ vi.mock("./AccountMenuPopover", () => ({ AccountMenuPopover: () => null }));
 vi.mock("./BotsTabScreen", () => ({ BotsTabScreen: () => null }));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => null }));
-vi.mock("./WorkspaceTabPanes", () => ({ WorkspaceTabPanes: () => null }));
+vi.mock("./WorkspaceTabPanes", () => ({
+  WorkspaceTabPanes: (props: { selected: WorkspaceTab; renderTab: (tab: WorkspaceTab) => ReactNode }) =>
+    props.renderTab(props.selected),
+}));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
@@ -93,7 +94,11 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     systemColorsActive: false,
   }),
 }));
-vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
+vi.mock("../home/HomeRouteScreen", () => ({
+  HomeRouteScreen: ({ onNewTerminal }: { onNewTerminal?: () => void }) => (
+    <div data-testid={onNewTerminal ? "phone-home" : "native-home"} />
+  ),
+}));
 
 vi.mock("./deferred-workspace-parts.android", () => ({
   DeferredWorkspaceExtraTab: () => null,
@@ -188,11 +193,30 @@ it("keeps the Terminals filter's composer row on the terminal launcher", async (
   setThreadsTabFilter("terminals");
   try {
     using root = await renderRoot(selected("threads"));
+    const home = root.container.querySelector('[data-testid="phone-home"]');
+    expect(home).not.toBeNull();
     expect(mocks.dock?.composer).toBe("terminal");
+    await act(async () => setThreadsTabFilter("all"));
+    expect(root.container.querySelector('[data-testid="phone-home"]')).toBe(home);
+    expect(mocks.dock?.composer).toBe("thread");
+    await act(async () => setThreadsTabFilter("terminals"));
     await act(async () => mocks.dock!.onNewTerminal!());
     expect(root.container.querySelector('[data-testid="new-terminal-sheet"]')).not.toBeNull();
     expect(mocks.startNewTask).not.toHaveBeenCalled();
   } finally {
+    resetThreadsTabFilterForTests();
+  }
+});
+
+it("keeps the native split list free of the phone toggle even after Terminals", async () => {
+  mocks.split = true;
+  setThreadsTabFilter("terminals");
+  try {
+    using root = await renderRoot(selected("threads"));
+    expect(root.container.querySelector('[data-testid="native-home"]')).not.toBeNull();
+    expect(mocks.dock).toBeNull();
+  } finally {
+    mocks.split = false;
     resetThreadsTabFilterForTests();
   }
 });

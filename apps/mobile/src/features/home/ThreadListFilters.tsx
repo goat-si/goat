@@ -294,6 +294,11 @@ export function ThreadListFilters(
   > & {
     /** List padding the scroller bleeds through so pills start where row content does. */
     readonly gutter: number;
+    readonly terminals?: {
+      readonly count: number;
+      readonly selected: boolean;
+      readonly onToggle: () => void;
+    } | undefined;
   },
 ) {
   const gt = useSafeGT();
@@ -327,13 +332,15 @@ export function ThreadListFilters(
     }),
   });
   const fleetCounts = computeFleetCounts(fleetMachines);
+  const { terminals } = props;
+  const showProjects = !terminals?.selected;
 
   return (
     <>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        style={{ marginHorizontal: -props.gutter }}
+        style={{ marginHorizontal: -props.gutter, flexGrow: 0, flexShrink: 0 }}
         // One centre line for the row: MachinePill and the clear button are 44pt touch targets around
         // a shorter chip, while a ListFilterMenu chip has no wrapper, so top alignment offsets them.
         contentContainerStyle={THREAD_FILTER_ROW_STYLE}
@@ -352,7 +359,27 @@ export function ThreadListFilters(
           active={props.selectedEnvironmentId !== null}
           onPress={() => setFleetSheetOpen(true)}
         />
-        {useSearchableProjectSheet ? (
+        {terminals ? (
+          <Pressable
+            testID="threads-filter-terminals"
+            accessibilityRole="button"
+            accessibilityLabel={gt("Terminals, {count} running", { count: terminals.count })}
+            accessibilityState={{ selected: terminals.selected }}
+            onPress={terminals.onToggle}
+            className="min-h-[44px] justify-center active:opacity-70"
+            hitSlop={Platform.OS === "android" ? 2 : undefined}
+          >
+            <Chip
+              label={`${gt("Terminals")} ${terminals.count}`}
+              icon={{ ios: "terminal", android: "terminal" }}
+              selected={terminals.selected}
+              glass
+              colorScheme={themeAppearance}
+              maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
+            />
+          </Pressable>
+        ) : null}
+        {!showProjects ? null : useSearchableProjectSheet ? (
           <Pressable
             testID="thread-filters-project-picker-trigger"
             accessibilityRole="button"
@@ -401,14 +428,14 @@ export function ThreadListFilters(
             }}
           />
         )}
-        {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null ? (
+        {props.selectedEnvironmentId !== null || (showProjects && props.selectedProjectKey !== null) ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt("Reset thread filters")}
             className="h-11 w-11 items-center justify-center"
             onPress={() => {
               props.onEnvironmentChange(null);
-              props.onProjectChange(null);
+              if (showProjects) props.onProjectChange(null);
             }}
           >
             <SymbolView name="xmark.circle.fill" size={18} tintColorClassName="accent-icon-muted" />

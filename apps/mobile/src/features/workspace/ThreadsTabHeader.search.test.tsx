@@ -29,8 +29,6 @@ function layoutAttributes(props: MockProps) {
   };
 }
 
-// MUX-4 children render nothing here.
-vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Keyboard: { dismiss: vi.fn() },
@@ -121,6 +119,7 @@ vi.mock("./AccountMenuPopover", () => ({
   AccountAvatarButton: () => <button type="button" aria-label="Account menu" />,
 }));
 
+import { setThreadsTabFilter, useThreadsTabFilter } from "./threadsTabFilter";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
 import { WorkspaceTabsContext } from "./WorkspaceTabsContext";
 import {
@@ -134,6 +133,7 @@ let container: HTMLDivElement;
 let latestState: WorkspaceTabsState;
 
 function Harness() {
+  const filter = useThreadsTabFilter();
   const [state, dispatch] = useReducer(workspaceTabsReducer, "threads", initialWorkspaceTabsState);
   latestState = state;
   const value = useMemo(
@@ -150,6 +150,7 @@ function Harness() {
   );
   return (
     <WorkspaceTabsContext value={value}>
+      <output>{filter}</output>
       <ThreadsTabHeader onOpenAccountMenu={() => {}} />
     </WorkspaceTabsContext>
   );
@@ -238,6 +239,16 @@ afterEach(() => {
 });
 
 describe("phone Threads header search", () => {
+  it("leaves only the title row at rest and opens thread search from Terminals", () => {
+    expect(header().children).toHaveLength(1);
+    act(() => setThreadsTabFilter("terminals"));
+    press("Search threads");
+    expect(container.querySelector("output")?.textContent).toBe("all");
+    expect(searchField()).not.toBeNull();
+    press("Cancel search");
+    expect(header().children).toHaveLength(1);
+  });
+
   it("shows a visible, themed search field under the header row after Search is pressed", () => {
     expect(searchField()).toBeNull();
 

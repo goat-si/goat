@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   clearances: [] as number[],
 }));
 
-vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => null }));
 vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
 vi.mock("react-native", () => ({
