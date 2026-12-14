@@ -449,3 +449,7 @@ mod pr_watch_hold_tests;
 #[cfg(test)]
 #[path = "extra_dispatch_pr_cwd_tests.rs"]
 mod pr_cwd_tests;
+
+#[cfg(test)]
+#[path = "extra_dispatch_pr_create_tests.rs"]
+mod pr_create_tests;
