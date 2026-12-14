@@ -6,7 +6,7 @@ import { act, Component, lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferredSurface } from "./deferredSurface.ts";
-import { deferredOverlay } from "./lib/deferredOverlay.tsx";
+import { deferredOverlay } from "./deferredDialog.ts";
 import { DeferredLoadFailedToast } from "./DeferredLoadFailed.tsx";
 import { LazyRouteBoundary, LazyRouteLoaded } from "./components/LazyRouteBoundary.tsx";
 import { SurfaceChunkLoadError, surfaceLoadError } from "./components/RootErrorBoundary.tsx";

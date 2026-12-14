@@ -226,6 +226,7 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
             purpose: None,
             face: None,
             tools: None,
+            connectors: None,
             default_model_selection: None,
             exclude_shared_memory: None,
             capabilities: None,

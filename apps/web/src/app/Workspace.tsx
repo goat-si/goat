@@ -42,7 +42,6 @@ import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { RAIL_WIDTH, TopBar, TopBarTitle, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
-import { deferredOverlay } from "../lib/deferredOverlay.tsx";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
 import { LiveVoiceWorkspaceShell } from "../voice/LiveVoiceWorkspaceShell.tsx";
 import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
@@ -88,16 +87,12 @@ import {
   PullsMode,
   RoutinesMode,
   SettingsRouteContent,
+  SplitThreadDialog,
   UsageMode,
   prewarmBotSidebarTarget,
   prewarmRailDestination,
   type WorkspaceRailPrewarmId,
 } from "./workspacePrewarm.ts";
-
-const SplitThreadDialog = deferredOverlay(
-  () => import("../bot-home/SplitThreadDialog.tsx").then((m) => m.SplitThreadDialog),
-  (props) => props.onClose(),
-);
 
 const withPrewarm = (trigger: P.El, extra: unknown, more?: P.El): P.El =>
   mergeProps<"div">(trigger, extra as P.El, more) as P.El;

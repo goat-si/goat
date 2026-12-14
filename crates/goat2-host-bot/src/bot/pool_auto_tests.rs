@@ -2,6 +2,7 @@
 use super::*;
 use crate::core::HostOptions;
 use crate::stall::StallRecorder;
+use std::time::Duration;
 
 async fn fixture(dir: &Path) -> (Host, BotProfile, BotProfile) {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();

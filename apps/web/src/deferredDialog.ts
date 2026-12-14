@@ -8,6 +8,16 @@ import { createElement, useState, useSyncExternalStore, type ComponentType } fro
 import { DeferredLoadFailedToast } from "./DeferredLoadFailed.tsx";
 import { deferredSurface, type DeferredSurface } from "./deferredSurface.ts";
 
+/** For overlays mounted only while open. Dismissing a failed load also closes its owner. */
+export function deferredOverlay<P extends object>(
+  load: () => Promise<ComponentType<P>>,
+  close: (props: P) => void,
+) {
+  return deferredSurface<P>(load, {
+    failed: (props) => createElement(DeferredLoadFailedToast, { retry: props.retry, onCancel: () => close(props) }),
+  });
+}
+
 export function deferredDialog<P extends object>(
   load: () => Promise<ComponentType<P>>,
   isOpen: (props: P) => boolean,

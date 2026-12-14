@@ -69,7 +69,7 @@ import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { deferredOverlay } from "../../lib/deferredOverlay.tsx";
+import { deferredOverlay } from "../../deferredDialog.ts";
 import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
 import { SavedArtifactChip } from "./TurnArtifactCards";
 import { buildLiveVisualArtifactHtml } from "./liveVisualArtifact";

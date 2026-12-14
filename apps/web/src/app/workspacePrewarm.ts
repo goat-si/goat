@@ -1,6 +1,7 @@
 // L4 shell prewarm registry for Workspace routes, rail destinations, and composer/palette dialogs.
 // Every target has a single dynamic import() site (avoiding duplicate __vitePreload arrays in entry JS).
 import { lazy } from "react";
+import { deferredOverlay } from "../deferredDialog.ts";
 import { OpenCommandPaletteDialog } from "../components/CommandPalette.tsx";
 import { featureSlotHost } from "../feature-slots/FeatureSlot.tsx";
 import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
@@ -24,6 +25,11 @@ export const UsageMode = lazy(() => loadUsage().then((m) => ({ default: m.UsageM
 export const NewBotDialog = lazy(() => loadNewBot().then((m) => ({ default: m.NewBotDialog })));
 export const RoutinesMode = lazy(() => loadRoutines().then((m) => ({ default: m.RoutinesMode })));
 export const ArtifactsMode = lazy(() => loadArtifacts().then((m) => ({ default: m.ArtifactsMode })));
+
+export const SplitThreadDialog = deferredOverlay(
+  () => import("../bot-home/SplitThreadDialog.tsx").then((m) => m.SplitThreadDialog),
+  (props) => props.onClose(),
+);
 
 export type WorkspaceRailPrewarmId = Goat2RailDestinationId | "threads" | "bots" | "settings";
 

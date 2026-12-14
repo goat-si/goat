@@ -14,7 +14,7 @@ import { ensureMediaCapabilitiesLoaded } from "../../media-gen/capabilitiesStore
 import { AlertSmallIcon, GalleryIcon, KeyIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "../../media-gen/icons.tsx";
 import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton } from "./MediaGallery.tsx";
 import { MediaLightbox } from "../../media-gen/MediaLightbox.tsx";
-import { deferredOverlay } from "../../lib/deferredOverlay.tsx";
+import { toastManager } from "../../components/ui/toast";
 import { MediaPromptBar } from "./MediaPromptBar.tsx";
 import { MediaProvidersPanel } from "./MediaProvidersPanel.tsx";
 import {
@@ -31,10 +31,7 @@ import { uploadMediaInputViaApi } from "../../media-gen/api.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import "../../media-gen/media-studio.css";
 
-const MediaMaskPainter = deferredOverlay(
-  () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter),
-  (props) => props.onCancel(),
-);
+const loadPainter = () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter);
 
 const FILTER_LABEL = {
   all: "mediaGen.filter.all",
@@ -59,7 +56,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: props.layout.titlebarInsetLeft, railWidth: props.layout.railWidth });
   const [viewId, setViewId] = useState<string | null>(() => takePendingMediaView());
   const [picking, setPicking] = useState(false);
-  const [masking, setMasking] = useState(false);
+  const [mask, setMask] = useState<{ src: string; Painter: Awaited<ReturnType<typeof loadPainter>> } | null>(null);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [uploadFailed, setUploadFailed] = useState(false);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -121,6 +118,12 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
       ? resolveMediaFileUrl(maskSource.previewUrl)
       : maskSource.previewUrl
     : null;
+  const openMask = maskSrc ? () => {
+    void loadPainter().then(
+      (Painter) => setMask({ src: maskSrc, Painter }),
+      () => toastManager.add({ type: "error", title: t("app.chunkLoadFailed") }),
+    );
+  } : undefined;
   const noHost = studio.caps.error === "no_host";
   const activeModelKey = model ? mediaModelKey(model) : null;
   const readyProviderCount = studio.providers.filter((p) => p.ready).length;
@@ -201,7 +204,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
               max={draft.mode === "edit" ? 1 : Math.max(1, model?.maxReferenceImages ?? 1)}
               onRemove={studio.removeReference}
               onAdd={() => fileInput.current?.click()}
-              onMask={maskSrc ? () => setMasking(true) : undefined}
+              onMask={openMask}
               hasMask={draft.maskPath !== null}
             />
           </div>
@@ -315,7 +318,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
               onConnectKey={openProviders}
               onPickFromLibrary={() => setPicking(true)}
               onAddFile={() => fileInput.current?.click()}
-              onMask={maskSrc ? () => setMasking(true) : undefined}
+              onMask={openMask}
             />
           )}
         </div>
@@ -341,12 +344,12 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
         findItem={findItem}
         actions={itemActions}
       />
-      {masking && maskSrc ? (
-        <MediaMaskPainter
+      {mask && mask.src === maskSrc ? (
+        <mask.Painter
           src={maskSrc}
-          onCancel={() => setMasking(false)}
+          onCancel={() => setMask(null)}
           onDone={(blob) => {
-            setMasking(false);
+            setMask(null);
             void uploadMediaInputViaApi(new File([blob], "mask.png", { type: "image/png" })).then(
               (uploaded) => studio.patch({ maskPath: uploaded.path }),
               () => setUploadFailed(true),
