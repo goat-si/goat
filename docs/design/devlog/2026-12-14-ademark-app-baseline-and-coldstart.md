@@ -14,12 +14,12 @@ Measure the built Desktop through the real composer and a local scripted respons
 ## Decisions
 
 1. One editor scan per shell answer already fans out across the editor catalog (`apps/desktop/src/mainReady.ts:109-119`, `apps/desktop/src/shell/externalLauncher.ts:761-781`). Share macOS directory reads within that pass. Keep PATH precedence, launch-time executable checks, Zed detection and fresh scans. GOAT 1 at `916b5ccc1b2:packages/shared/src/editor.ts:106` also searches both Applications roots.
-2. Let the first preview request create the persistent browser partition under the existing lock. The guest config awaits its handlers (`apps/desktop/src/preview/ipc.ts:458`), as in GOAT 1 at `916b5ccc1b2:apps/desktop/src/ipc/methods/preview.ts:393`. Global cookie and cache clears must still reach the unopened profile. The default Electron session for the app window stays unchanged.
+2. Let the first preview request create the persistent browser partition under the existing lock. The guest config awaits its handlers (`apps/desktop/src/preview/ipc.ts:458`), as in GOAT 1 at `916b5ccc1b2:apps/desktop/src/ipc/methods/preview.ts:355-365`. GOAT 1 also primed the session eagerly at `apps/desktop/src/window/DesktopWindow.ts:290`. Global cookie and cache clears must still reach the unopened profile. The default Electron session for the app window stays unchanged.
 3. Keep login-shell discovery. The Desktop passes `GOAT2_SHELL_ENV=desktop` and the host skips its own PATH probe (`apps/desktop/src/main.ts:323`, `crates/goat2-host/src/main.rs:210-215`). The Desktop wait also covers uncached proxies and credentials (`apps/desktop/src/mainReady.ts:101-132`).
 
 ## Active Branches/SHAs
 
-`goat/c4d09687` from `f9f9aaaad904`. Editor scan change `0e531f25d5c0`, preview change and measured build `e72790f1295a`.
+`goat/c4d09687` from `f9f9aaaad904`. Editor scan change `0e531f25d5c0`, preview change and main measurement series `e72790f1295a`. The later clear-error fix and its own measurement are recorded below.
 
 ## Verification Proofs
 
@@ -101,6 +101,18 @@ Ran `node scripts/bench/ademark/run.ts --mode app --engine fake --scenario first
 - Base second A1 (ms) 637, 632, 653, 667, 655, 643, 637.
 
 The first series' A1 median increased by 36 ms (5.6%). In the reversed series both medians were 643 ms. Pooled A1 increased by 12 ms, A2 decreased by 14 ms, and A4 decreased by 2.7 ms. Both within-series A4 comparisons were slightly slower after the change. The pooled A4 difference is not a repeatable improvement. The observed work reduction justifies this small change. The measurements do not demonstrate faster cold start or lower idle memory.
+
+### Repeating the comparison
+
+1. In each build, write a Dev build stamp with the code commit and actual host version. Set aside the resulting Desktop package manifest and dist together. Use an identical Electron build, host and web dist on both sides when only Desktop changes.
+2. Point each `--app` argument to a scratch launcher. Keep the harness-provided HOME, TMPDIR, host port, data directory, fake engine and FIFO settings. Set CFFIXED_USER_HOME and ZDOTDIR to that HOME, restrict PATH to system tools, and set the web dist and host binary explicitly. Run Electron with the corresponding package directory, `--user-data-dir` under that sample's data directory, `--disable-background-networking` and `--use-mock-keychain`. Protect the real account with filesystem restrictions before launching. A packaged release should instead use its own resources in a dedicated account.
+3. Pass `--app`, `--sha`, `--out` and matching `--app-b`, `--sha-b`, `--out-b` to the command above. Swap the two triplets for the repeat. Use `node scripts/bench/ademark/run.ts --mode gate --run before.json --compare after.json` to report both. A fresh sample home is cold app state. File caches remained warm.
+
+### Review follow-up
+
+The first review of `2673974ea6ce` flagged failure isolation. Two tests confirmed that a failed default-profile open prevented the global operation from clearing an already registered work profile. Because this could leave cookies and permission decisions behind, the lane treated it as a privacy regression to fix before publication. Commit `91b66ab44403` attempts the clear on every registered profile before surfacing the initialization failure. It also tests rejection and retry within one editor scan and a pending preview session that fails before the guest config can return. The combined editor, startup, browser and IPC tests passed 74/74. No additional work runs on the startup path.
+
+The rebuilt `91b66ab44403` and original base were compared again with the same 60 s idle command. In base → change order, A1 was 1024.0 → 1122.0 ms, A2 738.0 → 646.0 ms, A4 512.2 → 504.1 ms, A5 798.4 → 781.3 MiB, A5b 129.72 → 121.845 MiB and A6 0.067 → 0.058 percent. This single pair is reported separately. The base itself varied between the two full runs.
 
 ### Checks and open gaps
 
