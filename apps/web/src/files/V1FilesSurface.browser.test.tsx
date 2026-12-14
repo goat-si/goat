@@ -445,6 +445,22 @@ it("opens a picked file in v1's viewer: Markdown rendered from the host's read, 
   const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
   await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Hello from S14");
   expect(box.textContent).not.toContain("Planned");
+  const header = viewer()?.querySelector<HTMLElement>("[data-surface-subheader]");
+  expect(header?.querySelector("[data-files-root-switcher]")).not.toBeNull();
+  expect(header?.querySelectorAll("[data-current-file-crumb=true]")).toHaveLength(1);
+  expect(header?.querySelector("[data-file-breadcrumbs]")?.textContent).toBe("README.md");
+  const search = tree(box)!.querySelector<HTMLInputElement>('[role="searchbox"]')!;
+  expect(search.clientWidth).toBeGreaterThan(130);
+  for (const width of [720, 520, 480, 320]) {
+    box.style.width = width + "px";
+    await expect.poll(() => box.getBoundingClientRect().width).toBe(width);
+    if (width === 320 && !treeOpen(box)) toggle(box)!.click();
+    await expect.poll(() => treeOpen(box)).toBe(true);
+    expect(header!.getBoundingClientRect().height).toBeLessThanOrEqual(38);
+    expect(viewer()!.scrollWidth).toBe(viewer()!.clientWidth);
+    expect(viewer()!.querySelector(".goat2-md-toolbar")?.clientHeight).toBeLessThanOrEqual(32);
+  }
+  box.style.width = "900px";
   // Every image source the viewer sets (the test host serves no bytes, so v1 then shows its own load error).
   const sources: string[] = [];
   const observer = new MutationObserver(() => {
@@ -497,6 +513,10 @@ it("opens a PDF in v1's PDF viewer from the host's asset URL (S14)", async () =>
   await expect.poll(() => deepText(viewer()), { timeout: 20_000 }).toContain("First page. Search needle");
   expect(deepText(viewer())).not.toContain("not available");
   expect(viewer()?.querySelector("canvas")).not.toBeNull();
+  const toolbar = viewer()!.querySelector<HTMLElement>('[aria-label="PDF controls"]')!;
+  expect(toolbar.querySelector('[aria-label="Save file"]')).not.toBeNull();
+  expect(viewer()!.querySelectorAll('[aria-label="Save file"]')).toHaveLength(1);
+  expect(viewer()!.querySelector("[data-file-breadcrumbs]")?.textContent).toBe("docsmixed.pdf");
 });
 
 it("rereads the open file when its folder changes on disk (S14)", async () => {

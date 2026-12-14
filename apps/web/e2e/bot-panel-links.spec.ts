@@ -82,7 +82,7 @@ for (const scheme of ["light", "dark"] as const) {
     await lineLink.click();
     // A line link opens the file at its lines (the source view).
     const files = page.locator("[data-files-surface]");
-    await expect(files).toContainText(FOLDER + "/notes/week01.md");
+    await expect(files.locator("[data-current-file-crumb=true]")).toHaveAttribute("data-file-path", FOLDER + "/notes/week01.md");
     await expect(files).toContainText("1주차");
     await page.getByRole("button", { name: "Back to Overview" }).click();
 

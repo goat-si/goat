@@ -27,6 +27,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(files.getByRole("treeitem", { name: "notes" })).toBeVisible();
     const back = page.getByRole("button", { name: "Back to Overview" });
     await expect(back).toBeVisible();
+    await expect(page.locator("[data-right-panel-tabbar]").getByRole("button", { name: "Back to Overview" })).toBeVisible();
     await shot(page, "bot-file-links-folder-" + scheme);
 
     // A Markdown link opens the rendered document.
@@ -37,6 +38,8 @@ for (const scheme of ["light", "dark"] as const) {
     // A file with no preview says so, with a way to save it.
     await page.locator('[data-markdown-file-link="' + FOLDER + '/1강~14강 필기.hwp"]').click();
     await expect(files.getByText("No preview for this file")).toBeVisible();
+    await expect(files.locator("[data-files-viewer] [data-surface-subheader]")).toHaveCount(1);
+    await expect(files.getByRole("button", { name: "Save file" })).toBeVisible();
     await shot(page, "bot-file-links-binary-" + scheme);
 
     // Back returns to the bot's overview; the next link opens the panel again.
