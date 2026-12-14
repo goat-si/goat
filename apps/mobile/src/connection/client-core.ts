@@ -40,6 +40,9 @@ export interface ClientCoreErrorEvent {
 
 /** `GoatPenRsModule` (iOS and Android); present only in builds that link `goat-pen-rs`. */
 export interface ClientCoreNative {
+  /** Direct WebSockets only. Both functions must exist on the linked Rust build. */
+  readonly offerClientWsZstd?: (reqId: string) => string;
+  readonly decodeClientWsZstd?: (bytes: Uint8Array, mode: "raw" | "dict") => string;
   readonly attachSocket: (socketId: string) => boolean;
   readonly detachSocket: (socketId: string) => boolean;
   readonly routeSubscription: (socketId: string, subId: string, scope: ClientCoreScope) => boolean;

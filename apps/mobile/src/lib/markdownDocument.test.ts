@@ -14,11 +14,15 @@ type NativeNode = Awaited<ReturnType<typeof parseMarkdown>>;
 // The flags EnrichedMarkdownText passes on mobile.
 const MOBILE_FLAGS = { latexMath: true, admonitions: true, preserveWindowsPaths: true };
 
-function inline(node: NativeNode): string {
-  const children = (node.children ?? []).map(inline).join("");
+function inline(node: NativeNode, showCode = false): string {
+  const children = (node.children ?? []).map((child) => inline(child, showCode)).join("");
   switch (node.type) {
+    case "Code":
+      return showCode ? `<code>${node.content ?? children}</code>` : (node.content ?? children);
     case "Text":
       return (node.content ?? "").replaceAll("\u2060", "");
+    case "Strikethrough":
+      return `<del>${children}</del>`;
     case "Strong":
       return `<b>${children}</b>`;
     case "Emphasis":
@@ -42,6 +46,52 @@ async function rendered(markdown: string) {
 }
 
 describe("CJK emphasis in native Markdown", () => {
+  it("keeps native formula contents literal and repairs the trailing Korean phrase", async () => {
+    const formula = "$x `b$ c` 한국어__(설명)__은 d$";
+    const source = formula + " **확인(1)**도";
+    expect(markdownForNativeParsing(source)).toBe(formula + " **확인(1)\u2060**도");
+    expect(await rendered(source)).toBe(formula + " <b>확인(1)</b>도");
+    expect(await rendered("$x `b$ c` d$ **확인(1)**도")).toBe("$x `b$ c` d$ <b>확인(1)</b>도");
+  });
+
+  it.each([
+    [
+      "잠시 뒤 `.3` 올라가면 거기에 **버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + `IMG_3390~3392` 수정(#6016)**까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.",
+      "잠시 뒤 <code>.3</code> 올라가면 거기에 <b>버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + <code>IMG_3390~3392</code> 수정(#6016)</b>까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.",
+    ],
+    ["그때**「중요」**하다", "그때<b>「중요」</b>하다"],
+    ['이것은**"인용"**입니다', '이것은<b>"인용"</b>입니다'],
+    ["日本語**(注)**の", "日本語<b>(注)</b>の"],
+    ["中文**（说明）**的", "中文<b>（说明）</b>的"],
+    ["~~**값 `x`**~~도", "<del><b>값 <code>x</code></b></del>도"],
+    ["이~~**`값`**~~도", "이<del><b><code>값</code></b></del>도"],
+    ["가격은 $5, `$PATH` **확인(1)**도", "가격은 $5, <code>$PATH</code> <b>확인(1)</b>도"],
+    ["한국어**_값_**은", "한국어<i><b>값</b></i>은"],
+    ["~~취소(1)~~도", "<del>취소(1)</del>도"],
+    ["中~~【注意】~~文", "中<del>【注意】</del>文"],
+    ["**`https://example.com/a_b`**는", "<b><code>https://example.com/a_b</code></b>는"],
+    ["이거**`코드`**야", "이거<b><code>코드</code></b>야"],
+    ["*기울임(예)*을", "<i>기울임(예)</i>을"],
+    ["***굵은기울임(예)***도", "<i><b>굵은기울임(예)</b></i>도"],
+    ["𠮷__「例」__𠮷", "𠮷<b>「例」</b>𠮷"],
+    ["**끝~**까지", "<b>끝~</b>까지"],
+    ["**끝】**은", "<b>끝】</b>은"],
+    ["한국어__(설명)__은", "한국어<b>(설명)</b>은"],
+    ["日本語_「引用」_に", "日本語<i>「引用」</i>に"],
+    ["__한글(강조)__입니다", "<b>한글(강조)</b>입니다"],
+    ["foo_bar_baz snake_case_ident", "foo_bar_baz snake_case_ident"],
+    ["**미완성(예)", "**미완성(예)"],
+    ["**끝!**에서", "<b>끝!</b>에서"],
+  ])("renders CJK punctuation in the enriched parser: %s", async (markdown, expected) => {
+    const document = await parseMarkdown(
+      markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
+      MOBILE_FLAGS,
+    );
+    expect(inline(document, true)).toBe(expected);
+    const once = markdownForNativeParsing(markdown);
+    expect(markdownForNativeParsing(once)).toBe(once);
+  });
+
   it.each([
     ["**한글(강조)**입니다", "<b>한글(강조)</b>입니다"],
     ["**한국어.**입니다", "<b>한국어.</b>입니다"],
@@ -63,7 +113,6 @@ describe("CJK emphasis in native Markdown", () => {
     "**bold.**text",
     "**Note:** done",
     "**한국어**입니다",
-    "__한글(강조)__입니다",
     "`**한글(강조)**입니다`",
     // A repair here could change how the native parser pairs other marks, so they keep today's rendering.
     "*한글(강조)**입니다*",

@@ -59,7 +59,7 @@ export function createHostedSessionController(
       () => transport.httpFetch() as typeof fetch | null,
       () => transport.assetHttpFetch() as typeof fetch | null,
     );
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null, storageScope: `volatile:${crypto.randomUUID()}` });
     return {
       client,
       rawTransport: transport,
@@ -101,7 +101,7 @@ export function createHostedSessionController(
     currentNodeId = nextNodeId;
     // Close old client & transport BEFORE constructing the replacement so Host A's tunnel,
     // outbox, and asset blobs are fully torn down and cannot race with Host B.
-    previous.client.close();
+    previous.client.retire();
     currentEntry = makeEntry(nextTarget);
     for (const listener of listeners) listener();
   };

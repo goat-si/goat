@@ -245,11 +245,21 @@ function noteComposerAttachmentDraftWrite(
   cleared.add(key);
 }
 
+function ownsDraft(client: HostClient, key: string): boolean {
+  const state = client.getSnapshot?.();
+  if (state?.accessRefused || state?.intentionallyClosed || client.storageScope?.startsWith("volatile:")) return false;
+  try {
+    const parsed: unknown = JSON.parse(key);
+    return Array.isArray(parsed) && (parsed[3] ?? null) === (client.storageScope ?? null);
+  } catch { return false; }
+}
+
 export async function hydrateDraft(
   host: PersistenceHost,
   client: HostClient,
   key: string,
 ): Promise<void> {
+  if (!ownsDraft(client, key)) return;
   observeReadyUploads(host);
   writeChannel(host);
   let started = hydrationStarted.get(client);
@@ -260,7 +270,7 @@ export async function hydrateDraft(
   if (started.has(key)) return;
   started.add(key);
   const restored = await readComposerAttachmentDraftPersistence(key);
-  if (restored == null || restored.length === 0 || clearsSinceHydration.get(client)?.delete(key) === true) return;
+  if (!ownsDraft(client, key) || restored == null || restored.length === 0 || clearsSinceHydration.get(client)?.delete(key) === true) return;
   const entries = mergeRestoredEntries(restored, host.drafts.get(client)?.drafts.get(key) ?? []);
   if (entries.length === 0) return;
   host.write(client, key, entries);
@@ -382,12 +392,14 @@ function revokeEntryPreview(entry: ComposerAttachmentDraftEntry): void {
 
 /** Another window on this browser profile committed a draft. Adopt it unless this window wrote a newer revision meanwhile. */
 async function adoptRemoteWrite(host: PersistenceHost, message: DraftWriteMessage): Promise<void> {
-  if (message.environmentId !== GOAT2_ENVIRONMENT_ID) return;
+  if (message.environmentId !== GOAT2_ENVIRONMENT_ID ||
+      ![...host.clients].some((client) => ownsDraft(client, message.key))) return;
   const newerLocalWrite = () => (localWriteRevision.get(message.key) ?? 0) > message.updatedAt;
   if (newerLocalWrite()) return;
   const record = await readPersistedDraft(message.key);
   if (record === undefined || newerLocalWrite()) return;
   const observingClients = [...host.clients].filter((client) => {
+    if (!ownsDraft(client, message.key)) return false;
     const held = host.drafts.get(client);
     return held?.drafts.has(message.key) === true || hydrationStarted.get(client)?.has(message.key) === true;
   });
@@ -417,6 +429,7 @@ export function writeDraftPersistence(
   key: string,
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
+  if (!ownsDraft(client, key)) return;
   observeReadyUploads(host);
   writeChannel(host);
   // The ready scan can synchronously stamp upload IDs through host.write. Persist the draft memory

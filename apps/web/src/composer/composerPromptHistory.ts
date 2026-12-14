@@ -1,5 +1,7 @@
 // Sent prompt history store and ArrowUp / ArrowDown stepping state machine.
 // Adapted from GOAT v1 apps/web/src/components/chat/composerPromptHistory.ts (@916b5ccc1b2, MIT).
+import { ownerStores } from "../host/secureSnapshot.ts";
+import type { HostClient } from "../host/client.ts";
 import type { LargePasteChip } from "./largePaste.ts";
 
 export const COMPOSER_HISTORY_STORAGE_KEY = "goat2:composer-history:v1";
@@ -65,11 +67,15 @@ function sanitizeStringArray(raw: unknown, limit: number): string[] {
   return out.length > limit ? out.slice(out.length - limit) : out;
 }
 
-function readStoredHistory(): PersistedHistoryPayload {
-  const storage = getLocalStorageSafe();
+type Owner = HostClient | null;
+const historyKey = (owner: Owner) => owner?.storageScope ? `goat2:composer-history:v2:${owner.storageScope}` : COMPOSER_HISTORY_STORAGE_KEY;
+const historyStore = (owner: Owner) => owner?.storageScope ? ownerStores.get(owner) : getLocalStorageSafe();
+
+function readStoredHistory(owner: Owner): PersistedHistoryPayload {
+  const storage = historyStore(owner);
   if (!storage) return emptyPayload();
   try {
-    const raw = storage.getItem(COMPOSER_HISTORY_STORAGE_KEY);
+    const raw = storage.getItem(historyKey(owner));
     if (!raw) return emptyPayload();
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return emptyPayload();
@@ -104,30 +110,41 @@ function readStoredHistory(): PersistedHistoryPayload {
 
 let cachedHistory: PersistedHistoryPayload | null = null;
 
-function getHistoryState(): PersistedHistoryPayload {
-  cachedHistory ??= readStoredHistory();
+const ownedHistory = new WeakMap<HostClient, PersistedHistoryPayload>();
+
+function getHistoryState(owner: Owner): PersistedHistoryPayload {
+  if (owner?.storageScope) {
+    const saved = ownedHistory.get(owner);
+    if (saved) return saved;
+    const initial = readStoredHistory(owner);
+    ownedHistory.set(owner, initial);
+    return initial;
+  }
+  cachedHistory ??= readStoredHistory(owner);
   return cachedHistory;
 }
 
-function persistHistory(payload: PersistedHistoryPayload): void {
-  const storage = getLocalStorageSafe();
+function persistHistory(payload: PersistedHistoryPayload, owner: Owner): void {
+  if (owner?.storageScope) ownedHistory.set(owner, payload);
+  else cachedHistory = payload;
+  const storage = historyStore(owner);
   if (!storage) return;
   try {
-    storage.setItem(COMPOSER_HISTORY_STORAGE_KEY, JSON.stringify(payload));
+    storage.setItem(historyKey(owner), JSON.stringify(payload));
   } catch {
     // QuotaExceededError — keep in-memory history without crashing
   }
 }
 
 /** Records a sent prompt into both the per-thread list (if threadKey is given) and the global ring buffer. */
-export function recordSentPrompt(threadKey: string | null, rawPrompt: string): void {
+export function recordSentPrompt(threadKey: string | null, rawPrompt: string, owner: Owner = null): void {
   const trimmed = rawPrompt.trim();
   if (trimmed.length === 0) return;
   const entry =
     trimmed.length > MAX_HISTORY_ENTRY_CHARS
       ? trimmed.slice(0, MAX_HISTORY_ENTRY_CHARS)
       : trimmed;
-  const state = getHistoryState();
+  const state = getHistoryState(owner);
   const nextGlobal = pushBoundedUnique(state.global, entry, MAX_GLOBAL_HISTORY_ENTRIES);
   const nextByThread: Record<string, string[]> = { ...state.byThread };
   let nextOrder = [...state.threadOrder];
@@ -146,13 +163,12 @@ export function recordSentPrompt(threadKey: string | null, rawPrompt: string): v
     }
   }
 
-  cachedHistory = { version: 1, global: nextGlobal, byThread: nextByThread, threadOrder: nextOrder };
-  persistHistory(cachedHistory);
+  persistHistory({ version: 1, global: nextGlobal, byThread: nextByThread, threadOrder: nextOrder }, owner);
 }
 
 /** Returns recorded sent prompts (oldest -> newest) for the given thread, or global history for a new thread. */
-export function getRecordedPrompts(threadKey: string | null): ReadonlyArray<string> {
-  const state = getHistoryState();
+export function getRecordedPrompts(threadKey: string | null, owner: Owner = null): ReadonlyArray<string> {
+  const state = getHistoryState(owner);
   if (threadKey) {
     return state.byThread[threadKey] ?? [];
   }

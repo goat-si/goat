@@ -28,6 +28,8 @@ mod raw_ingress;
 mod records;
 mod row_batch_ffi;
 mod types;
+pub mod zstd_bridge;
+pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};
 
 pub use activity::{MonotonicClock, SystemClock};
 pub use cache::{

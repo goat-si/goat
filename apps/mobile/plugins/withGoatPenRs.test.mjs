@@ -116,3 +116,52 @@ describe("withGoatPenRs", () => {
     expect(() => excludeFromSettingsGradle("include ':app'\n")).toThrow(/useExpoModules/);
   });
 });
+
+describe("client core distribution gates", () => {
+  it("installs exactly one app-level check for direct Gradle Release and Beta builds", () => {
+    const script = withGoatPenRs.addGradleGate("android {}\n");
+    expect(withGoatPenRs.addGradleGate(script)).toBe(script);
+    expect(script).toContain('findProject(":goat-pen-rs")');
+    expect(script).toContain('"release", "android"');
+    expect(script).toContain("pre.*(release|beta).*Build");
+  });
+
+  it("runs the Xcode check ahead of compile even when the pod was excluded", () => {
+    const firstTarget = { buildPhases: [{ value: "compile" }] };
+    const phases = {};
+    const project = {
+      getTarget: (type) => type === "com.apple.product-type.application" ? { uuid: "app", target: firstTarget } : null,
+      hash: { project: { objects: { PBXShellScriptBuildPhase: phases } } },
+      addBuildPhase: (_, type, comment, uuid, options) => {
+        expect([type, uuid]).toEqual(["PBXShellScriptBuildPhase", "app"]);
+        firstTarget.buildPhases.push({ value: "check", comment });
+        phases.check = options;
+        return { uuid: "check" };
+      },
+    };
+    withGoatPenRs.addReleasePhase(project);
+    withGoatPenRs.addReleasePhase(project);
+    expect(firstTarget.buildPhases.map((p) => p.value)).toEqual(["check", "compile"]);
+    const fixture = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat-release-check-"));
+    projectRoots.push(fixture);
+    const root = NodePath.join(fixture, "ios");
+    NodeFS.mkdirSync(root);
+    const run = (configuration) => execFileSync("/bin/sh", ["-c", phases.check.shellScript], {
+      env: { CONFIGURATION: configuration, SRCROOT: root, NODE_BINARY: process.execPath },
+      stdio: "pipe",
+    });
+    expect(() => run("Debug")).not.toThrow();
+    expect(() => run("Release")).toThrow(/link-state.cjs/);
+    const script = NodePath.join(root, "../modules/goat-pen-rs/scripts/link-state.cjs");
+    NodeFS.mkdirSync(NodePath.dirname(script), { recursive: true });
+    NodeFS.copyFileSync(NodePath.join(MOBILE_ROOT, "modules/goat-pen-rs/scripts/link-state.cjs"), script);
+    expect(() => run("Release")).toThrow(/GoatClientCoreFFI.xcframework/);
+    NodeFS.writeFileSync(script, 'if (process.argv.slice(2).join(" ") !== "release ios") process.exit(2);');
+    expect(() => run("TestFlight")).toThrow(/excluded/);
+    NodeFS.mkdirSync(NodePath.join(root, "Pods"));
+    NodeFS.writeFileSync(NodePath.join(root, "Pods/Manifest.lock"), "  - GoatPenRs (0.0.0):\n");
+    expect(() => run("Release")).not.toThrow();
+
+    expect(phases.check.alwaysOutOfDate).toBe(1);
+  });
+});

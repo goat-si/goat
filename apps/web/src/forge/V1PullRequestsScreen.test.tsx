@@ -567,3 +567,36 @@ describe("V1PullRequestsScreen GitHub-wide search", () => {
     expect(container.querySelector("[data-pulls-scope]")).toBeNull();
   });
 });
+
+it("keeps rows while renegotiating without issuing reads, then reconciles an empty list", async () => {
+  const listeners = new Set<() => void>();
+  let live = true;
+  let epoch = 0;
+  const listPullRequests = vi.fn(async () => listResult(epoch < 3 ? [MINE] : []));
+  const port = {
+    ...createTestForgePort({ enabled: true }),
+    isEnabled: () => live,
+    isReconnecting: () => !live,
+    getVersion: () => epoch,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    listPullRequests,
+  };
+  installForgePort(port);
+  await renderScreen();
+  expect(container.textContent).toContain(MINE.title);
+  const calls = listPullRequests.mock.calls.length;
+  const change = (next: boolean) => act(() => { live = next; epoch++; for (const cb of listeners) cb(); });
+  change(false);
+  expect(container.textContent).toContain(MINE.title);
+  expect(listPullRequests.mock.calls).toHaveLength(calls);
+  await act(async () => root.render(<V1PullRequestsScreen projects={[{ ...PROJECTS[0]!, id: "other", workspaceRoot: "/other" }]} projectsUnavailable={null} />));
+  expect(container.textContent).not.toContain(MINE.title);
+  change(true);
+  await flush();
+  expect(container.textContent).toContain(MINE.title);
+  change(false);
+  expect(container.textContent).toContain(MINE.title);
+  change(true);
+  await flush();
+  expect(container.textContent).not.toContain(MINE.title);
+});

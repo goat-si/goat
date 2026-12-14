@@ -10,6 +10,7 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.MetricAffectingSpan
+import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
@@ -124,7 +125,7 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
     return view
   }
 
-  private fun runs(runs: List<MarkdownRun>, theme: FeedTheme, palette: MarkdownPalette, out: SpannableStringBuilder) {
+  private fun runs(runs: List<MarkdownRun>, palette: MarkdownPalette, out: SpannableStringBuilder, heading: Boolean = false) {
     for (run in runs) {
       val start = out.length
       val codeLabel = run.kind == MarkdownRun.Kind.LINK && run.text.length > 2 && run.text.startsWith("\u0060") && run.text.endsWith("\u0060")
@@ -136,23 +137,24 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
       out.append(text)
       val end = out.length
       val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+      val mono = run.kind == MarkdownRun.Kind.CODE || codeLabel
+      if (mono) out.setSpan(FontSpan(Typeface.MONOSPACE), start, end, flags)
+      if (run.bold || heading) {
+        if (mono) out.setSpan(StyleSpan(Typeface.BOLD), start, end, flags)
+        else out.setSpan(FontSpan(SEMIBOLD), start, end, flags)
+      }
+      if (run.italic) out.setSpan(StyleSpan(Typeface.ITALIC), start, end, flags)
+      if (run.strike) out.setSpan(StrikethroughSpan(), start, end, flags)
       when (run.kind) {
-        MarkdownRun.Kind.TEXT -> Unit
+        MarkdownRun.Kind.TEXT -> if (run.bold) out.setSpan(ForegroundColorSpan(palette.strong), start, end, flags)
         MarkdownRun.Kind.CODE -> {
-          out.setSpan(FontSpan(Typeface.MONOSPACE), start, end, flags)
           out.setSpan(ForegroundColorSpan(palette.codeText), start, end, flags)
           out.setSpan(BackgroundColorSpan(palette.codeBackground), start, end, flags)
         }
-        MarkdownRun.Kind.BOLD -> {
-          out.setSpan(FontSpan(SEMIBOLD), start, end, flags)
-          out.setSpan(ForegroundColorSpan(palette.strong), start, end, flags)
-        }
-        MarkdownRun.Kind.ITALIC -> out.setSpan(StyleSpan(Typeface.ITALIC), start, end, flags)
         MarkdownRun.Kind.LINK, MarkdownRun.Kind.IMAGE -> {
           val url = run.url ?: ""
           val image = run.kind == MarkdownRun.Kind.IMAGE
           out.setSpan(FeedLinkSpan(palette.link) { onLink?.invoke(url, image) }, start, end, flags)
-          if (codeLabel) out.setSpan(FontSpan(Typeface.MONOSPACE), start, end, flags)
         }
       }
     }
@@ -176,21 +178,20 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
     text.background = null
     text.setPadding(0, 0, 0, 0)
     when (block) {
-      is MarkdownBlock.Paragraph -> runs(block.runs, theme, palette, out)
+      is MarkdownBlock.Paragraph -> runs(block.runs, palette, out)
       is MarkdownBlock.Heading -> {
         size = theme.headings[(block.level - 1).coerceIn(0, 5)]
         line = Math.ceil(size * 1.3).toFloat()
-        runs(block.runs, theme, palette, out)
-        out.setSpan(FontSpan(SEMIBOLD), 0, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        runs(block.runs, palette, out, heading = true)
       }
       is MarkdownBlock.Quote -> {
         text.background = rounded(palette.quoteBackground, context.dp(8f).toFloat(), palette.quoteBorder)
         text.setPadding(context.dp(10f), context.dp(8f), context.dp(10f), context.dp(8f))
-        runs(block.runs, theme, palette, out)
+        runs(block.runs, palette, out)
       }
       is MarkdownBlock.ListBlock -> block.items.forEachIndexed { index, item ->
         out.append(if (block.ordered) (block.start + index).toString() + ".  " else "•  ")
-        runs(item, theme, palette, out)
+        runs(item, palette, out)
         if (index < block.items.size - 1) out.append("\n")
       }
       else -> Unit

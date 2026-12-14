@@ -86,3 +86,16 @@ describe("prewarmSidebarThread", () => {
     expect(fake.stopped).toEqual(["t-first", "t-second"]);
   });
 });
+
+it("does not deduplicate another host's same-id thread", () => {
+  const a = createFakeClient();
+  const b = createFakeClient();
+  try {
+    prewarmSidebarThread(a.client, "overlap");
+    prewarmSidebarThread(b.client, "overlap");
+    expect(b.watched).toEqual(["overlap"]);
+    expect(a.stopped).toEqual(["overlap"]);
+  } finally {
+    noteIdleReclaimCandidate("window-hidden");
+  }
+});

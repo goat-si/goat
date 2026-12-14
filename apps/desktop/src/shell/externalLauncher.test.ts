@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { editorScanFs } from "./editorScanFs.ts";
 import {
   createExternalLauncher,
   EDITORS,
@@ -217,6 +218,47 @@ describe("externalLauncher helpers", () => {
 });
 
 describe("externalLauncher discovery & launch", () => {
+  it("shares a pending listing and retries a rejected read within the same scan", async () => {
+    const pending = Promise.withResolvers<readonly string[]>();
+    let reads = 0;
+    const fs = editorScanFs({
+      ...makeFakeFs({}),
+      readdir: () => ++reads === 1 ? pending.promise : Promise.resolve(["Editor.app"]),
+    });
+    const first = fs.readdir("/Applications");
+    const second = fs.readdir("/Applications");
+    assert.equal(first, second);
+    assert.equal(reads, 1);
+    pending.reject(new Error("temporary failure"));
+    await assert.rejects(first, /temporary failure/);
+    assert.deepEqual(await fs.readdir("/Applications"), ["Editor.app"]);
+    assert.equal(reads, 2);
+  });
+
+  it("shares macOS bundle listings within a scan and sees new installs on refresh", async () => {
+    const fs = makeFakeFs({ files: ["/Applications/IntelliJ IDEA 2025.1.app/Contents/MacOS/idea"] });
+    const list = fs.readdir;
+    const reads: string[] = [];
+    let installed = false;
+    fs.readdir = async (dir) => {
+      reads.push(dir);
+      if (!installed) throw new Error("directory unavailable");
+      return list(dir);
+    };
+    const launcher = createExternalLauncher({
+      platform: "darwin", homeDirectory: "/home/test", getEnv: () => ({ PATH: "/bin" }), fs,
+    });
+    const first = await launcher.getAvailableEditors();
+    assert.ok(!first.editors.includes("idea"));
+    installed = true;
+    reads.length = 0;
+    const refreshed = await launcher.getAvailableEditors({ forceRefresh: true });
+    assert.ok(refreshed.editors.includes("idea"));
+    assert.equal(reads.filter((dir) => dir === "/Applications").length, 1);
+    assert.equal(reads.filter((dir) => dir === "/home/test/Applications").length, 1);
+    assert.equal(reads.length, new Set(reads).size);
+  });
+
   it("detects macOS editors from PATH, app bundles, and guards OpenZFS zed", async () => {
     const fs = makeFakeFs({
       files: [

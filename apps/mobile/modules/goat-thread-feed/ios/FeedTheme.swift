@@ -68,7 +68,7 @@ struct FeedTheme {
     .monospacedSystemFont(ofSize: size ?? code.size, weight: weight)
   }
 
-  func paragraph(_ line: CGFloat, alignment: NSTextAlignment = .natural) -> NSParagraphStyle {
+  func paragraph(_ line: CGFloat, alignment: NSTextAlignment = .natural) -> NSMutableParagraphStyle {
     let style = NSMutableParagraphStyle()
     style.minimumLineHeight = line
     style.maximumLineHeight = line

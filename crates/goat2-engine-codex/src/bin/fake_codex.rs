@@ -32,6 +32,16 @@ use goat2_engine_codex::transcript::{Entry, ExitKind, MatchRules, Transcript, fr
 use serde_json::Value;
 
 fn main() {
+    if let Some(file) = std::env::var_os("GOAT2_FAKE_CODEX_STARTS")
+        && std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut out| writeln!(out, "{}", std::process::id()))
+            .is_err()
+    {
+        fail(2, "could not record start");
+    }
     if let Some(expected) = std::env::var_os("GOAT2_FAKE_CODEX_EXPECT_HOME")
         && std::env::var_os("CODEX_HOME").as_ref() != Some(&expected)
     {

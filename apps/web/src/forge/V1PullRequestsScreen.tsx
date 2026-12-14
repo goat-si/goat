@@ -104,13 +104,20 @@ export interface V1PullRequestsScreenProps {
   readonly externalSearchInputRef?: RefObject<HTMLInputElement | null> | undefined;
 }
 
-export function V1PullRequestsScreen({
+export function V1PullRequestsScreen(props: V1PullRequestsScreenProps) {
+  // Ownership can change without unmounting the route. Do not paint an old project's
+  // selection, filters, or PR details for one render while the new read starts.
+  const scope = JSON.stringify(props.projects.map((p) => [p.id, p.workspaceRoot, p.archivedAt, p.deletedAt]).sort());
+  return <ScopedPullRequestsScreen key={scope} {...props} />;
+}
+
+function ScopedPullRequestsScreen({
   projects, projectsUnavailable, externalFilters, externalFiltersVersion, externalSubmitVersion,
   onFiltersChange, hideToolbarSearch = false, externalSearchInputRef,
 }: V1PullRequestsScreenProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const { port, enabled, version, listVersion } = useForgePort(client);
+  const { port, enabled, reconnecting, version, listVersion } = useForgePort(client);
   const workspaceProjects = dedupeWorkspaceProjects(projects);
   const projectScopeKey = workspaceProjects.map((p) => `${p.id}\0${p.workspaceRoot}`).join("|");
 
@@ -289,6 +296,11 @@ export function V1PullRequestsScreen({
   // ratchet-allow react-effect-hooks -- queries host pull_request_list across registered workspace projects when scope or filters change
   useEffect(() => {
     const seq = ++requestSeqRef.current;
+    if (reconnecting && !enabled && projectsUnavailable === null && workspaceProjects.length > 0) {
+      setLoading(false);
+      setLoadingMore(false);
+      return;
+    }
     prefetchedDetailKeysRef.current.clear();
     prefetchedLabelKeysRef.current.clear();
     setEnrichmentByKey({});
@@ -296,6 +308,7 @@ export function V1PullRequestsScreen({
     setInvolvementKeys(null);
     setPartitionPages([]);
     if (!enabled || projectsUnavailable !== null || workspaceProjects.length === 0) {
+      setSelectedEntry(null);
       setEntries([]);
       setPages([]);
       setErrors([]);
@@ -432,6 +445,7 @@ export function V1PullRequestsScreen({
           ? { authored: authoredKeys, reviewing: reviewingKeys }
           : null;
       setEntries(mergedEntries);
+      if (mergedEntries.length === 0) setSelectedEntry(null);
       setInvolvementKeys(nextInvolvementKeys);
       setPages(nextPages);
       setPartitionPages(involvementComplete ? nextPartitionPages : []);
@@ -468,6 +482,7 @@ export function V1PullRequestsScreen({
     };
   }, [
     enabled,
+    reconnecting,
     projectsUnavailable,
     projectScopeKey,
     scopedProjectId,
@@ -706,6 +721,7 @@ export function V1PullRequestsScreen({
   return (
     <div
       data-pulls-screen=""
+      inert={reconnecting || undefined}
       className="flex min-h-0 flex-1 overflow-hidden bg-background text-foreground"
     >
       <div
@@ -742,7 +758,7 @@ export function V1PullRequestsScreen({
               </p>
             ) : null}
 
-            {!enabled ? (
+            {!enabled && !reconnecting ? (
               <Empty data-pulls-unavailable="">
                 <EmptyMedia variant="icon">
                   <PullRequestGlyph.pullRequest />

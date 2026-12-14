@@ -80,7 +80,7 @@ export function localOffer(native: unknown, options?: LocalOfferOptions): readon
   if (schemaBinaryNative(native) !== undefined) {
     tokens.push(CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1);
   }
-  if (options?.clientWsZstd === true || clientWsZstdNative(native) !== undefined) {
+  if (options?.clientWsZstd ?? (clientWsZstdNative(native) !== undefined)) {
     tokens.push(CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP);
   }
   return tokens;

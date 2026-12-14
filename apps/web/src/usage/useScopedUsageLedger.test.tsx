@@ -309,3 +309,21 @@ describe("useScopedUsageLedger warming retry after the page moved on", () => {
     expect(leaving.calls).toHaveLength(1);
   });
 });
+
+it("keeps the same target during negotiation but never revives a withdrawn usage capability", async () => {
+  const h = harness();
+  const target = { fleet: true } as const;
+  h.render(true, target);
+  await act(async () => h.calls[0]?.done.resolve(answer("old")));
+  h.render(null, target);
+  expect(h.state?.ledger?.snapshot.generatedAt).toBe("old");
+  h.render(true, target);
+  h.render(false, target);
+  await act(async () => h.calls[1]?.done.resolve(answer("late")));
+  h.render(null, target);
+  expect(h.state?.ledger).toBeNull();
+  h.render(true, target);
+  expect(h.state?.ledger).toBeNull();
+  await act(async () => h.calls.at(-1)?.done.resolve(answer("new")));
+  expect(h.state?.ledger?.snapshot.generatedAt).toBe("new");
+});

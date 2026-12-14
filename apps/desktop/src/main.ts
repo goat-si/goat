@@ -873,12 +873,8 @@ const boot = () => {
     app.on("certificate-error", (event, contents, url, error, certificate, callback, isMainFrame) => {
       browserSessions.handleCertificateError(event, contents, url, error, certificate, callback, isMainFrame);
     });
-    // Prime the default persistent browser session (protocol, permissions, client hints, downloads) without holding
-    // the first window back (P4-A): a guest <webview> attaches only after the page asked preview/ipc.ts for its
-    // config, which awaits the same session (one creation lock), so no guest attaches before it is ready.
-    void browserSessions.getSession({ environmentId: "default" }).catch((error: unknown) => {
-      log(`browser session: failed to prime the default session: ${String(error)}`);
-    });
+    // The first preview config awaits its partition and handlers before a guest attaches (preview/ipc.ts).
+    // A chat-only window needs no persistent browser partition.
     const { startHost, restartHost } = beginDesktopHostStart({
       log, shellEnvironment, hostEnv, externalLauncher, passkeyBridgeServer,
       shippedHostVersionReady, supervisor, mainWindow, DATA_DIR,

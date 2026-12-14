@@ -28,6 +28,7 @@ const DEFAULT_ANDROID_ABIS = ["armeabi-v7a", "arm64-v8a", "x86", "x86_64"];
  */
 const FINGERPRINT_CRATES = [
   "crates/goat2-client-ffi",
+  "crates/goat2-contracts",
   "crates/goat2-client-core",
   "crates/goat2-client-cache",
   "crates/goat2-client-markdown",
@@ -35,6 +36,7 @@ const FINGERPRINT_CRATES = [
 const FINGERPRINT_FILES = [
   "Cargo.toml",
   "Cargo.lock",
+  "packages/contracts-rs/dict/goat2-hostframe-v1.dict",
   "rust-toolchain.toml",
   "apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh",
   "apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh",
@@ -192,11 +194,14 @@ function linkMode(env = process.env) {
   if (strict !== "" && strict !== "0" && strict !== "1") {
     throw new Error("GOAT_MOBILE_REQUIRE_PEN_RS must be 1 or 0 (got " + JSON.stringify(strict) + ")");
   }
+  const core = (env.GOAT_MOBILE_REQUIRE_CLIENT_CORE || "").trim();
+  if (!["", "0", "1"].includes(core)) throw new Error("GOAT_MOBILE_REQUIRE_CLIENT_CORE must be 1 or 0");
   if (link === "0") {
+    if (core === "1") throw new Error("GOAT_MOBILE_LINK_PEN_RS=0 and GOAT_MOBILE_REQUIRE_CLIENT_CORE=1 contradict each other");
     if (strict === "1") throw new Error("GOAT_MOBILE_LINK_PEN_RS=0 and GOAT_MOBILE_REQUIRE_PEN_RS=1 contradict each other");
     return "off";
   }
-  if (link === "1" || strict === "1") return "required";
+  if (link === "1" || strict === "1" || core === "1") return "required";
   if (link === "" || link === "auto") return "auto";
   throw new Error("GOAT_MOBILE_LINK_PEN_RS must be auto, 1 or 0 (got " + JSON.stringify(link) + ")");
 }
@@ -221,9 +226,10 @@ function decideLink(platform, options = {}) {
   }
   const detail = state.problems.join("; ");
   if (mode === "required") {
+    const artifact = platform === "ios" ? IOS_FRAMEWORK : "android/src/main/jniLibs";
     throw new Error(
       MODULE_NAME + " " + platform + " artifacts are not ready (" + detail + "). Build them with: " + buildCommand(platform) +
-        " (or set GOAT_MOBILE_LINK_PEN_RS=0 to build without it).",
+        " (verify " + artifact + " and its source fingerprint).",
     );
   }
   return {
@@ -302,9 +308,13 @@ function main(argv) {
       process.stdout.write(JSON.stringify(state) + "\n");
       return state.ready ? 0 : 1;
     }
+    case "release":
     case "decide": {
       try {
-        process.stdout.write(JSON.stringify(decideLink(platformArg())) + "\n");
+        process.stdout.write(JSON.stringify(decideLink(platformArg(), command === "release" ? {
+          env: { ...process.env, GOAT_MOBILE_REQUIRE_CLIENT_CORE: "1" },
+          abis: DEFAULT_ANDROID_ABIS,
+        } : {})) + "\n");
         return 0;
       } catch (error) {
         process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");
@@ -312,7 +322,7 @@ function main(argv) {
       }
     }
     default:
-      process.stderr.write("usage: link-state.cjs fingerprint | mode | write-stamp ios|android [abi...] | status ios|android | decide ios|android\n");
+      process.stderr.write("usage: link-state.cjs fingerprint | mode | write-stamp ios|android [abi...] | status ios|android | decide ios|android | release ios|android\n");
       return 64;
   }
 }

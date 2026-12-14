@@ -192,3 +192,64 @@ fn link_spans() {
         "ab"
     );
 }
+
+#[test]
+fn cjk_style_runs_before_particles() {
+    use goat2_client_markdown::{STYLE_CODE, STYLE_EMPHASIS, STYLE_STRIKETHROUGH, STYLE_STRONG};
+    let input = "잠시 뒤 `.3` 올라가면 거기에 **버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + `IMG_3390~3392` 수정(#6016)**까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.";
+    let rendered = para(input);
+    assert_eq!(rendered.text, input.replace("**", "").replace('`', ""));
+    assert!(
+        rendered
+            .runs
+            .iter()
+            .any(|r| r.style == STYLE_CODE | STYLE_STRONG)
+    );
+    for (input, expected, style) in [
+        ("한국어__(설명)__은", "한국어(설명)은", STYLE_STRONG),
+        ("日本語_「引用」_に", "日本語「引用」に", STYLE_EMPHASIS),
+        ("中文**（说明）**的", "中文（说明）的", STYLE_STRONG),
+        ("~~취소(1)~~도", "취소(1)도", STYLE_STRIKETHROUGH),
+        (
+            "***기울임(예)***을",
+            "기울임(예)을",
+            STYLE_STRONG | STYLE_EMPHASIS,
+        ),
+    ] {
+        let result = para(input);
+        assert_eq!(result.text, expected);
+        assert!(result.runs.iter().any(|r| r.style == style));
+        assert_eq!(result.runs.last().unwrap().style, 0);
+    }
+}
+
+#[test]
+fn cjk_syntax_in_opaque_regions() {
+    for input in [
+        "$한국어__(설명)__은$",
+        "$$\n**한글(예)**도\n$$",
+        "<div>**한글(예)**도</div>",
+        r#"<span title="한국어__(설명)__은">"#,
+        "https://example.com/a_b_(c)",
+        "foo_bar_baz snake_case_ident",
+        "**미완성(예)",
+    ] {
+        let result = para(input);
+        assert_eq!(result.text, input);
+        assert!(result.runs.iter().all(|r| r.style == 0));
+    }
+}
+
+#[test]
+fn a_dollar_in_code_never_closes_math() {
+    check("$수식 `코드$값`", "$수식 {코드$값}");
+    check(
+        "가격은 $5, ``echo `$x` 종결``",
+        "가격은 $5, {echo `$x` 종결}",
+    );
+    check(
+        "가격은 $5, `echo $x` **확인(1)**도",
+        "가격은 $5, {echo $x} **확인(1)**도",
+    );
+    check("$x `b$ c` d$ **확인(1)**도", "$x `b$ c` d$ **확인(1)**도");
+}

@@ -29,6 +29,8 @@ bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 goat2-client-core.workspace = true
+goat2-contracts.workspace = true
+zstd = "0.13"
 # The conversation cache (src/cache.rs, P12-15): SQLite WAL baselines behind the suspension lifecycle.
 goat2-client-cache.workspace = true
 # Raw host frames (src/raw_ingress.rs): one pass that keeps unread fields as raw spans.

@@ -1,3 +1,4 @@
+import { markdownWithCommonMarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId, type NoteDocument, type NoteStatus } from "@goat2/contracts";
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
@@ -735,6 +736,7 @@ function NoteMarkdown(props: {
   readonly onCheckbox: (event: NoteCheckboxEvent) => void;
 }) {
   const { nativeTextStyle } = useMarkdownPreviewStyles();
+  const display = useMemo(() => markdownWithCommonMarkCjkEmphasis(props.body), [props.body]);
   const resolveImageSource = useNoteImageSource(props.environmentId, props.notePath);
   const { onLink } = props;
   const renderImage: MarkdownImageRenderer = (image) => {
@@ -752,7 +754,7 @@ function NoteMarkdown(props: {
   };
   return (
     <SelectableMarkdownText
-      markdown={props.body}
+      markdown={display}
       preserveMarkdownSource
       textStyle={nativeTextStyle}
       resolveImageSource={resolveImageSource}

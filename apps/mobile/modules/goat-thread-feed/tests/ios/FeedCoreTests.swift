@@ -123,6 +123,9 @@ func blockJSON(_ block: MarkdownBlock) -> JSONValue {
   func runs(_ runs: [MarkdownRun]) -> JSONValue {
     .array(runs.map { run in
       var object: [String: JSONValue] = ["t": .string(run.kind.rawValue), "s": .string(run.text)]
+      if run.bold { object["bold"] = .bool(true) }
+      if run.italic { object["italic"] = .bool(true) }
+      if run.strike { object["strike"] = .bool(true) }
       if let url = run.url { object["url"] = .string(url) }
       return .object(object)
     })
@@ -155,6 +158,8 @@ func testMarkdown() {
     if incremental != FeedMarkdown.parse(prefix) { check(false, "markdown cache diverged at \(prefix.count)"); return }
   }
   check(true, "markdown cache")
+  let unmatched = String(repeating: "[ **가 ", count: 10_000)
+  check(FeedMarkdown.inline(unmatched) == [MarkdownRun(kind: .text, text: unmatched)], "many unmatched openers")
 }
 
 extension FeedLinkTarget {

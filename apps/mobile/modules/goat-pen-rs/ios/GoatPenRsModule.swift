@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import Foundation
 #if canImport(GoatPenNative)
 import GoatPenNative
 #endif
@@ -74,6 +75,15 @@ public final class GoatPenRsModule: Module {
       self.sockets = nil
       self.lock.unlock()
       sockets?.detachAll()
+    }
+
+    // Direct WebSocket codec only. The Go Pen reader cannot deliver raw Z1 messages.
+    Function("offerClientWsZstd") { (reqId: String) -> String in
+      clientWsZstdOffer(reqId: reqId)
+    }
+
+    Function("decodeClientWsZstd") { (bytes: Data, mode: String) throws -> String in
+      try decodeClientWsZstd(bytes: bytes, mode: mode)
     }
 
     // Each call takes one lock and one short engine call; none waits on I/O.
