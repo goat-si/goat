@@ -218,6 +218,7 @@ pub(super) async fn run_pr_step(
                     head_remote: head_remote.clone(),
                     base_branch: base_branch.clone(),
                     base_remote: base_remote.clone(),
+                    expected_head_sha: None,
                     expected_base_repository: input
                         .validated_fork_target
                         .as_ref()

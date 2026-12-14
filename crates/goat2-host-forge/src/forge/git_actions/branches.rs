@@ -46,7 +46,7 @@ pub(crate) async fn ensure_repo_root(git: &Git, cwd: &Path) -> Result<PathBuf, G
     Ok(PathBuf::from(raw))
 }
 
-async fn validate_branch_format(
+pub(super) async fn validate_branch_format(
     git: &Git,
     repo_root: &Path,
     name: &str,

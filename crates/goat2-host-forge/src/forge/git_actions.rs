@@ -44,6 +44,7 @@ use goat2_contracts::{
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
 
 mod branches;
+pub mod pr_create;
 pub(crate) use branches::ensure_repo_root;
 use branches::read_current_branch;
 pub use branches::{checkout_branch, create_branch, delete_branch, init_repository};
@@ -97,9 +98,11 @@ pub struct CreatePrInput {
     pub base_branch: String,
     /// The remote whose tracking ref was used to validate the base.
     pub base_remote: String,
-    /// Pinned target identity when a fork parent was explicitly selected.
+    /// Pinned identities for an admitted PR target or an explicitly selected fork parent.
     pub expected_base_repository: Option<String>,
     pub expected_head_repository: Option<String>,
+    /// Verify the observed live head against the creation response.
+    pub expected_head_sha: Option<String>,
     pub title: String,
     pub body: String,
     pub draft: bool,
@@ -123,6 +126,18 @@ pub enum PublishRepositoryLookup {
 /// zero network calls.
 #[async_trait]
 pub trait ForgePrDriver: Send + Sync + 'static {
+    /// Read an exact pushed branch on host/owner/repository. Only confirmed absence is None.
+    async fn remote_branch_sha(
+        &self,
+        _cwd: &Path,
+        _repository: &str,
+        _branch: &str,
+    ) -> Result<Option<String>, GitActionError> {
+        Err(GitActionError::Unavailable(
+            "Live branch verification is unavailable for this provider.".into(),
+        ))
+    }
+
     /// Reconcile an unknown create outcome. Errors never authorize a new create.
     async fn lookup_published_repository(
         &self,

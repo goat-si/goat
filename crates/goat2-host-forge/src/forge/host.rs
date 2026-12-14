@@ -114,6 +114,7 @@ pub struct ForgeHost {
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
     has_explicit_pr_driver: bool,
+    gh_program: PathBuf,
     text_generator: Option<Arc<dyn GitTextGenerator>>,
     git: Git,
     poll: ForgePollCadence,
@@ -221,12 +222,11 @@ impl ForgeHost {
                     GiteaCredentials::new(GiteaCredentialConfig::default(), router.clone())
                 })
         });
+        let gh_program = cfg.gh_program.unwrap_or_else(|| PathBuf::from("gh"));
         let pr_driver = cfg.pr_driver.unwrap_or_else(|| {
             Arc::new(GhCliPrDriver {
-                program: cfg
-                    .gh_program
-                    .clone()
-                    .unwrap_or_else(|| PathBuf::from("gh")),
+                program: gh_program.clone(),
+                pin: None,
                 credentials: cli_credentials.clone(),
             })
         });
@@ -255,6 +255,7 @@ impl ForgeHost {
             secret_reader,
             pr_driver,
             has_explicit_pr_driver,
+            gh_program,
             text_generator: cfg.text_generator.or(text_generator),
             git: cfg.git,
             poll: cfg.poll,
@@ -281,6 +282,7 @@ mod discovery;
 mod gh_cli;
 mod git_ops;
 mod origin;
+mod pr_create;
 mod pr_queries;
 mod publish;
 mod state;
@@ -294,6 +296,7 @@ pub use discovery::*;
 pub use gh_cli::*;
 pub(super) use origin::parse_origin;
 use origin::*;
+pub use pr_create::*;
 pub use thread_links::*;
 
 #[cfg(test)]
@@ -306,3 +309,6 @@ mod pr_base_provider_tests;
 #[cfg(test)]
 #[path = "azure_wiring_tests.rs"]
 mod azure_wiring_tests;
+
+#[cfg(test)]
+mod pr_create_tests;
