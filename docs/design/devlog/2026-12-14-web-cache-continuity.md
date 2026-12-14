@@ -2,7 +2,7 @@
 
 ## Baseline and decisions
 
-Audited on 973a4c685092eac47bb9da5b938c1e8a79f5ecac. Red checkpoint d72d386bdb. First implementation e33b8ec599. Phase C red 468b7000e7. Revised implementation e6615c26bc.
+Audited on 973a4c685092eac47bb9da5b938c1e8a79f5ecac. Red checkpoint d72d386bdb. First implementation e33b8ec599. Phase C red 468b7000e7. Revisions e6615c26bc and 6d4e9ae8b4.
 References below use that implementation unless stated. Web paths are relative to apps/web/src.
 The packaged Desktop loads the Web renderer. main.tsx:49 and host/HostProvider.tsx:58 select
 the initial owner before mounting. packages/goat2-client/src/hostClient/core.ts:21 hydrates once.
@@ -17,7 +17,7 @@ prerequisite for the whole renderer. Cold means the first committed route, after
 |4. Right panel and PRs|Forge reset cleared rows and unmounted PR tabs.|Keep scoped PR list/detail mounted and inert through reset, revalidate on support and discard denied detail. Files, diff and artifacts keep existing watches. No new disk bodies.|
 |5. Fleet and usage|Peer history survived denial. Usage could revive old answers.|Purge denied fleet snapshots and withdrawn ledgers, preserve normal disconnect history, refresh on reconnect.|
 |6. Thread, bot work and channels|Prewarm collided across clients. Unknown capability hid work.|Client-specific prewarm, retain work until withdrawal. Channels derive from cards. Card and thread subscriptions already parallel.|
-|7. Appearance and composer|Theme boot already synchronous. Draft and path picks collided across owners or machines.|Isolate drafts, IndexedDB attachments, kept questions, editor and search. Validate current path result at selection. Existing theme and icon caches unchanged.|
+|7. Appearance and composer|Theme boot already synchronous. Draft and path picks collided across owners or machines.|Isolate drafts, attachments, answers and file picks. Seal prompt history and queued sends. Validate current path result at selection. Existing theme and icon caches unchanged.|
 |8. Query gates|Effect previous success survived denial. Desktop downloaded hosted controls.|Suppress revoked success and timestamp. Keep disabled queries empty. Load hosted controls with hosted views only.|
 
 ## What the caches may do
@@ -52,7 +52,7 @@ prerequisite for the whole renderer. Cold means the first committed route, after
 
 TypeScript createSourceFile and forEachChild visited 2,574 TS/TSX files excluding test, spec, declaration
 and __tests__ paths. 18 useEnvironmentQuery calls, 13 runner calls, 318 watch or query-hook candidates
-and 1,795 broad read, atom or RPC candidates. These counts include wrappers and non-network reads.
+and 1,796 broad read, atom or RPC candidates. These counts include wrappers and non-network reads.
 The index below gives all direct queries and runners, capability hooks and host status watches, plus
 all subscription candidates, client commands and broad read candidates with gate vocabulary in
 their call or preceding 450 characters. Proximity is a search aid.
@@ -94,7 +94,7 @@ It cannot prove every indirect callback safe. Line numbers and call names suppor
 - `artifacts/artifactMachines.ts` — `watchFleet` 70
 - `artifacts/artifactPng.ts` — `querySelectorAll` 4, 5
 - `auth/CloudAuthGate.tsx` — `querySelector` 336, `querySelectorAll` 345
-- `auth/cloudAccountClient.ts` — `subscribeDesktopHostEndpoint` 873
+- `auth/cloudAccountClient.ts` — `subscribeDesktopHostEndpoint` 869
 - `auth/signInReconcile.ts` — `request` 85
 - `auth/webSessionsStore.ts` — `subscribeTemporaryWebSessionAlert` 369, `subscribeBase` 373, `subscribeWithClient` 393
 - `bot-home/BotChatTabs.tsx` — `command` 28, 38
@@ -313,7 +313,7 @@ It cannot prove every indirect callback safe. Line numbers and call names suppor
 - `hooks/usePullRequestLinking.ts` — `readThreadShellPullRequests` 205
 - `hooks/useTheme.ts` — `subscribeAppearancePalette` 170
 - `hooks/useThreadActionMenu.ts` — `command` 110, 351, `requestThreadRename` 291
-- `host/HostProvider.tsx` — `subscribeDesktopHostEndpoint` 75, `watchMachineOpenState` 236, `subscribeThread` 329, `watchThread` 452, `useMachineInterest` 459
+- `host/HostProvider.tsx` — `subscribeDesktopHostEndpoint` 75, `watchMachineOpenState` 237, `subscribeThread` 330, `watchThread` 453, `useMachineInterest` 460
 - `host/botModelPolicyCapability.ts` — `watchBotModelPolicyCapability` 17
 - `host/botToolsCapability.ts` — `watchBotToolsCapability` 16
 - `host/computerUseApps.ts` — `readComputerUseAppsChecked` 20
@@ -576,6 +576,13 @@ Observed on the repair working tree with synthetic Chromium data, one pending ti
 (previously two), seven bot rows before the socket opened, none for another account on the same endpoint,
 no private question dock, and no rows or persisted snapshot after a ticket refusal. The 19 composer
 upload browser cases passed. No production account or real peer was used.
+
+The other reviewer identified a shared sent-prompt ring and a plaintext queue. Both failed in
+2a6540b2f2. In 6d4e9ae8b4 the per-client history, including New Chat, and queued sends use the
+verified storage port. The record name is authenticated along with the payload. A second client on
+the same verified identity restores both. An owner switch restores neither. Volatile history is
+in memory. The first account answer is required even on a previously visited endpoint, so a renderer
+may initially show a loading state. No silent migration of unbound legacy data was attempted.
 
 ## Verification
 
