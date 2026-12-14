@@ -99,7 +99,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         cwd: t.cwd,
         channel,
         resize_notifications: reply["resize_notifications"] == true,
-        size_control: features.size_control && reply["size_control"] != false,
+        size_control: features.size_control && reply["size_control"] == true,
         client: t.client.clone(),
         revoked: AtomicBool::new(false),
         ready: AtomicBool::new(false),

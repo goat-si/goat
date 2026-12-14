@@ -92,7 +92,8 @@ pub(super) async fn queue_resize_frame(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // With no external notifications our cached size can be stale indefinitely.
-        if attached.resize_notifications && state.settled_at((cols, rows)) {
+        if state.leads.is_none() && attached.resize_notifications && state.settled_at((cols, rows))
+        {
             return Ok(());
         }
         state.queue_resize((cols, rows), sure)
@@ -105,7 +106,10 @@ pub(super) async fn queue_resize_frame(
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.applied(&queued.0.events, (cols, rows), None);
+        // A SIZE_CONTROL report is authoritative even if the reply omitted its flag.
+        if state.leads.is_none() {
+            state.applied(&queued.0.events, (cols, rows), None);
+        }
     });
     attached
         .client

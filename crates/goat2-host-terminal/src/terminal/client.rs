@@ -399,8 +399,8 @@ impl HcClient {
         ))
     }
 
-    pub fn features(&self) -> Features {
-        self.inner.features
+    pub fn features(&self) -> &Features {
+        &self.inner.features
     }
 
     pub fn is_closed(&self) -> bool {
@@ -457,6 +457,7 @@ impl HcClient {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, HcError> {
+        self.features().require(method)?;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {

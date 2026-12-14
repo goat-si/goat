@@ -114,13 +114,23 @@ pub fn evaluate_hc_version(running: Option<&str>, expected: &str) -> HcVersionSt
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Features {
     pub size_control: bool,
     pub automatic_input: bool,
+    missing: Vec<&'static str>,
 }
 
 impl Features {
+    pub(super) fn require(&self, method: &str) -> Result<(), HcError> {
+        if self.missing.contains(&method) {
+            return Err(HcError::Protocol(format!(
+                "incompatible hc: missing required method {method}. Upgrade the running hc daemon"
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn negotiate(result: &Value) -> Result<Self, HcError> {
         if result["framed"] != true || result["generation"].as_u64() != Some(PROTOCOL_GENERATION) {
             return Err(HcError::Protocol(format!(
@@ -128,7 +138,9 @@ impl Features {
                 result["generation"].as_u64()
             )));
         }
-        // Some generation-one daemons omit the inventory. An explicit list is authoritative.
+        // Never stop adoption of a framed older core for an unrelated missing
+        // operation. Absent or empty inventories mean "unknown" on legacy hc.
+        let mut missing = Vec::new();
         if let Some(methods) = result.get("methods") {
             let methods = methods
                 .as_array()
@@ -142,10 +154,8 @@ impl Features {
                 "terminal.kill",
                 "terminal.rm",
             ] {
-                if !methods.iter().any(|m| m == required) {
-                    return Err(HcError::Protocol(format!(
-                        "incompatible hc: missing required method {required}. Upgrade the running hc daemon"
-                    )));
+                if !methods.is_empty() && !methods.iter().any(|m| m == required) {
+                    missing.push(required);
                 }
             }
         }
@@ -155,6 +165,7 @@ impl Features {
                 .is_some_and(|items| items.iter().any(|item| item == name))
         };
         Ok(Self {
+            missing,
             size_control: advertised("size_control"),
             automatic_input: advertised("automatic_input"),
         })
@@ -188,6 +199,8 @@ mod tests {
         ]);
         assert!(
             Features::negotiate(&reply)
+                .unwrap()
+                .require("terminal.attach")
                 .unwrap_err()
                 .to_string()
                 .contains("terminal.attach")

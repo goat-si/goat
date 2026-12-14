@@ -280,6 +280,9 @@ const attachFamily = Atom.family((key: string) => {
           }
           break;
         case "terminal_status":
+          // Progress-only snapshots already reached the protocol atom. Keep the
+          // replay buffer stable and leave a write refusal visible until output.
+          if (frame.status === "running" && buffer.status === "running") return;
           if (frame.status === "exited") {
             buffer = { ...buffer, status: "exited", error: null, version: buffer.version + 1 };
             exit = { exitCode: frame.exitCode ?? null, signal: frame.signal ?? null };

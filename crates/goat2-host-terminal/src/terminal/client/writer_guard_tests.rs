@@ -787,3 +787,41 @@ async fn automatic_input_is_negotiated_and_facts_are_distinct_from_output() {
         StreamEvent::Facts(b"{}".to_vec())
     );
 }
+
+#[tokio::test]
+async fn older_core_can_be_adopted_despite_a_partial_or_empty_method_inventory() {
+    for methods in [json!([]), json!(["terminal.list", "events.subscribe"])] {
+        let (io, peer) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(io);
+        let server = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            peer.read_line(&mut String::new()).await.unwrap();
+            let hello = json!({"jsonrpc":"2.0","id":0,"result":{"version":"0.1.21","generation":1,"framed":true,"methods":methods}});
+            peer.write_all(format!("{hello}\n").as_bytes())
+                .await
+                .unwrap();
+            let request = frame::read_frame(&mut peer).await.unwrap().unwrap();
+            let msg: Value = serde_json::from_slice(&request.payload).unwrap();
+            assert_eq!(msg["method"], "terminal.list");
+            let result = json!({"id":msg["id"],"result":{"terminals":[]}});
+            peer.write_all(&frame::encode(
+                0,
+                frame::DATA,
+                result.to_string().as_bytes(),
+            ))
+            .await
+            .unwrap();
+        });
+        let (client, hello) = HcClient::connect_stream(read, write).await.unwrap();
+        assert!(client.version_status().is_older());
+        if hello["methods"] != json!([]) {
+            let err = client.call("terminal.rm", json!({})).await.unwrap_err();
+            assert!(matches!(err,HcError::Protocol(msg) if msg.contains("terminal.rm")));
+        }
+        assert_eq!(
+            client.call("terminal.list", json!({})).await.unwrap()["terminals"],
+            json!([])
+        );
+        server.await.unwrap();
+    }
+}

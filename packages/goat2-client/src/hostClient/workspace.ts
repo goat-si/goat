@@ -97,7 +97,8 @@ export abstract class HostClientWorkspace extends HostClientThreads {
     readonly leads?: boolean;
   }>();
 
-  /** Last report for this subscription only. Terminal ids can repeat across machines. */
+  /** Last report for this subscription only. Terminal ids can repeat across machines.
+   * leads describes the host's shared core attach, not an individual device. */
   terminalSnapshot(subId: string) {
     const watch = this.terminalSubs.get(subId);
     return watch && this.terminalSnapshots.get(watch);
