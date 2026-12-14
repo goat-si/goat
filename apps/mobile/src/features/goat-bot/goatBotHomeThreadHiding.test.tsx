@@ -1,3 +1,4 @@
+import "./mobileBotWorkSafeArea.testkit";
 import {
   act,
   useImperativeHandle,
@@ -198,9 +199,6 @@ vi.mock("../../state/server", async () => {
     },
   };
 });
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
-}));
 vi.mock("react-native", () => ({
   StyleSheet: { hairlineWidth: 1 },
   // Android opens a link as the sheet closes; iOS waits for a native dismissal this stand-in lacks.

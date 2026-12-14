@@ -15,15 +15,8 @@ import { botRoutineRows } from "@goat2/client-runtime/scheduledTasks";
 import type { BotProfile, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { BotId, CHANNEL_LIST_CHILD_WORK_MAX_TASKS, ChannelTaskId } from "@goat2/contracts";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useReduceMotionEnabled } from "../../lib/appState";
-import {
-  Modal,
-  Platform,
-  Pressable,
-  Text,
-  View,
-} from "react-native";
+import { Modal, Platform, Pressable, Text, View } from "react-native";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
@@ -33,6 +26,7 @@ import { mobileBotHomeListShown, pickMobileGoatBotHomeEnvironment } from "./goat
 import { MobileBotStatusCard } from "./MobileBotStatusCard";
 import { useMobilePoolBrain } from "./pool/mobilePoolState";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { mobileBotChannelItems } from "./mobileBotChannelItems";
 import { mobileBotComputerItems } from "./mobileBotComputerItems";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
@@ -163,11 +157,7 @@ export function MobileBotWork(props: {
 }) {
   const home = useMobileGoatBotHomeMode();
   const chips = props.taskChips ?? NO_TASK_CHIPS;
-  // The sheet reaches the bottom of the screen; its last entry clears the home indicator.
   const gt = useSafeGT();
-  const insets = useSafeAreaInsets();
-  // Android MobileSheetSafeArea already wraps in SafeAreaView (top + bottom insets).
-  const bottomInset = Platform.OS === "android" ? 24 : insets.bottom + 24;
   const selected = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
@@ -836,16 +826,18 @@ export function MobileBotWork(props: {
           animationType="none"
           onRequestClose={leaveTask}
         >
-          <View className="flex-1 bg-screen px-4" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
-            <MobileGeneralWorkTimeline
-              key={listed.row.task.taskId}
-              {...generalProps}
-              entry={listed}
-              worker={worker}
-              onBack={leaveTask}
-              onDetails={() => props.onOpenThread({ environmentId: worker.environmentId, id: worker.threadId })}
-            />
-          </View>
+          <MobileBotWorkSafeArea>
+            <View className="flex-1 px-4">
+              <MobileGeneralWorkTimeline
+                key={listed.row.task.taskId}
+                {...generalProps}
+                entry={listed}
+                worker={worker}
+                onBack={leaveTask}
+                onDetails={() => props.onOpenThread({ environmentId: worker.environmentId, id: worker.threadId })}
+              />
+            </View>
+          </MobileBotWorkSafeArea>
         </Modal>
       ) : props.taskId ? (
         <MobileTaskHeader
@@ -917,13 +909,13 @@ export function MobileBotWork(props: {
         // iOS calls this when the sheet is swiped away; Android when back leaves a peek first.
         onRequestClose={Platform.OS === "android" ? goBack : closeSheet}
       >
-        <MobileSheetSafeArea>
+        <MobileBotWorkSafeArea>
           <View className="flex-1 bg-screen px-4 pt-4">
           <View className="flex-row items-center justify-between">
             <Pressable
               accessibilityRole="button"
               onPress={closeSheet}
-              className="min-h-[44px] self-start justify-center px-2"
+              className="min-h-14 min-w-14 self-start justify-center px-2"
             >
               <Text className="text-foreground">Close</Text>
             </Pressable>
@@ -932,7 +924,7 @@ export function MobileBotWork(props: {
                 accessibilityRole="button"
                 accessibilityLabel="Edit bot"
                 onPress={props.onEditBot}
-                className="min-h-[44px] min-w-[44px] items-center justify-center"
+                className="min-h-14 min-w-14 items-center justify-center"
               >
                 <SymbolView name="pencil" size={18} tintColorClassName="accent-icon-muted" />
               </Pressable>
@@ -943,19 +935,13 @@ export function MobileBotWork(props: {
           <MobileBotHomeList
             ref={listRef}
             items={homeItems}
-            bottomInset={bottomInset}
+            bottomInset={24}
             covered={peekEntry !== null}
             // A drag takes over from a scroll still being aimed.
             onScrollBeginDrag={homeScroll.cancel}
           />
           {peekEntry ? (
-            <View
-              className={
-                Platform.OS === "android"
-                  ? "absolute inset-0 bg-screen px-4 pt-4"
-                  : "absolute inset-0 bg-screen px-4 pt-14"
-              }
-            >
+            <View className="absolute inset-0 bg-screen px-4 pt-4">
               {peekWorker ? (
                 <MobileGeneralWorkTimeline
                   key={peekEntry.row.task.taskId}
@@ -988,8 +974,21 @@ export function MobileBotWork(props: {
             </View>
           ) : null}
           </View>
-        </MobileSheetSafeArea>
+        </MobileBotWorkSafeArea>
       </Modal>
     </>
+  );
+}
+
+// The launching screen may have consumed either inset. Measure the modal itself
+// whether it fills the window or appears as a page sheet.
+function MobileBotWorkSafeArea(props: { readonly children: ReactNode }) {
+  if (Platform.OS === "android") return <MobileSheetSafeArea>{props.children}</MobileSheetSafeArea>;
+  return (
+    <SafeAreaProvider style={{ flex: 1 }}>
+      <View className="flex-1 bg-screen">
+        <SafeAreaView style={{ flex: 1 }}>{props.children}</SafeAreaView>
+      </View>
+    </SafeAreaProvider>
   );
 }
