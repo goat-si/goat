@@ -102,6 +102,11 @@ pub struct DesktopAppsSnapshot {
 /// tests inject deterministic snapshots).
 pub trait DesktopAppsProvider: Send + Sync {
     fn snapshot(&self, home_dir: Option<&Path>) -> DesktopAppsSnapshot;
+
+    /// Distinguish a failed helper exchange from a valid reply denying access.
+    fn helper_available(&self) -> bool {
+        true
+    }
 }
 
 /// Running foreground GUI app discovered without TCC prompts.
@@ -172,24 +177,28 @@ pub fn list_desktop_apps(
         None => collect_live_snapshot(ctx.home_dir),
     };
     let platform = current_platform();
+    let available = provider.is_none_or(DesktopAppsProvider::helper_available);
+    let titles = available
+        && snapshot.screen_recording_granted
+        && !(platform == ComputerUsePlatform::Macos && ctx.computer_use_disabled_by_setting);
     let unavailable_reason = resolve_unavailable_reason(
         &platform,
         ctx.computer_use_disabled_by_setting,
-        ctx.has_app_engine,
-        snapshot.screen_recording_granted,
+        ctx.has_app_engine && available,
+        titles,
         snapshot.accessibility_granted,
     );
     let apps = merge_desktop_apps(
         &snapshot.running,
         &snapshot.installed,
         &snapshot.windows_by_pid,
-        snapshot.screen_recording_granted,
+        titles,
         ctx.always_allowed_apps,
     );
     DesktopAppsListing {
         platform,
         computer_use_enabled: ctx.computer_use_enabled,
-        window_titles_available: snapshot.screen_recording_granted,
+        window_titles_available: titles,
         unavailable_reason,
         thread_id: ctx.thread_id.clone(),
         apps,

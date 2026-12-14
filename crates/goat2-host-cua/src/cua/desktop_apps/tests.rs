@@ -473,7 +473,7 @@ fn packaged_nightly_picker_uses_helper_grants_and_its_actual_windows() {
                 {"pid":90,"windowId":81,"title":"other process"}
             ]
         });
-        snapshot.apply_helper_windows(reply);
+        helper_windows::PackagedProvider::from_reply(reply).apply(&mut snapshot);
         let listing = list_desktop_apps(&ctx, Some(&FakeProvider(snapshot)));
         assert_eq!(listing.window_titles_available, screen);
         assert_eq!(
@@ -510,7 +510,7 @@ fn packaged_picker_drops_stale_titles_on_denied_or_invalid_reply() {
             )]),
             ..Default::default()
         };
-        snapshot.apply_helper_windows(reply);
+        helper_windows::PackagedProvider::from_reply(reply).apply(&mut snapshot);
         assert!(!snapshot.screen_recording_granted);
         assert!(snapshot.windows_by_pid.is_empty());
     }
@@ -544,7 +544,8 @@ print(json.dumps({"id":req["id"],"result":{"accessibility":True, "screenRecordin
 "#,
     );
     let mut snapshot = DesktopAppsSnapshot::default();
-    snapshot.apply_helper_windows(desktop_windows(&app).await.unwrap());
+    helper_windows::PackagedProvider::from_reply(desktop_windows(&app).await.unwrap())
+        .apply(&mut snapshot);
     assert!(snapshot.accessibility_granted && snapshot.screen_recording_granted);
     assert_eq!(snapshot.windows_by_pid[&42][0].title, "Project");
     let other = HelperApp {
@@ -552,4 +553,62 @@ print(json.dumps({"id":req["id"],"result":{"accessibility":True, "screenRecordin
         ..app
     };
     assert!(desktop_windows(&other).await.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn disabled_mac_picker_never_exposes_granted_titles() {
+    let provider = helper_windows::PackagedProvider::from_reply(serde_json::Value::Null);
+    assert!(!provider.helper_available());
+    let mut host = DesktopAppsSnapshot {
+        screen_recording_granted: true,
+        accessibility_granted: true,
+        ..Default::default()
+    };
+    let granted = FakeProvider(host.clone());
+    provider.apply(&mut host);
+    assert!(!host.screen_recording_granted);
+    struct FailedHelper(DesktopAppsSnapshot);
+    impl DesktopAppsProvider for FailedHelper {
+        fn snapshot(&self, _: Option<&Path>) -> DesktopAppsSnapshot {
+            self.0.clone()
+        }
+
+        fn helper_available(&self) -> bool {
+            false
+        }
+    }
+    let unavailable = FailedHelper(host);
+    for (disabled, engine, source, reason) in [
+        (
+            true,
+            true,
+            &granted as &dyn DesktopAppsProvider,
+            DesktopAppsUnavailableReason::ComputerUseDisabled,
+        ),
+        (
+            false,
+            false,
+            &unavailable,
+            DesktopAppsUnavailableReason::HelperUnavailable,
+        ),
+        (
+            false,
+            true,
+            &unavailable,
+            DesktopAppsUnavailableReason::HelperUnavailable,
+        ),
+    ] {
+        let ctx = ListDesktopAppsContext {
+            thread_id: None,
+            always_allowed_apps: &[],
+            computer_use_enabled: engine && !disabled,
+            computer_use_disabled_by_setting: disabled,
+            has_app_engine: engine,
+            home_dir: None,
+        };
+        let listing = list_desktop_apps(&ctx, Some(source));
+        assert_eq!(listing.unavailable_reason, Some(reason));
+        assert!(!listing.window_titles_available);
+    }
 }

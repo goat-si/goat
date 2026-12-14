@@ -20,57 +20,73 @@ struct WindowRow {
     title: String,
 }
 
-impl DesktopAppsSnapshot {
-    pub(super) fn apply_helper_windows(&mut self, reply: serde_json::Value) {
-        self.windows_by_pid.clear();
-        self.screen_recording_granted = false;
-        self.accessibility_granted = false;
-        let Ok(reply) = serde_json::from_value::<WindowReply>(reply) else {
+pub(super) struct PackagedProvider(Option<WindowReply>);
+
+impl PackagedProvider {
+    pub(super) fn from_reply(reply: serde_json::Value) -> Self {
+        Self(serde_json::from_value(reply).ok())
+    }
+
+    pub(super) fn apply(&self, snapshot: &mut DesktopAppsSnapshot) {
+        snapshot.windows_by_pid.clear();
+        snapshot.screen_recording_granted = false;
+        snapshot.accessibility_granted = false;
+        let Some(reply) = &self.0 else {
             return;
         };
-        self.accessibility_granted = reply.accessibility;
+        snapshot.accessibility_granted = reply.accessibility;
         if !reply.screen_recording {
             return;
         }
-        self.screen_recording_granted = true;
-        for row in reply.windows {
+        snapshot.screen_recording_granted = true;
+        for row in &reply.windows {
             if row.pid > 0 && row.window_id > 0 {
-                self.windows_by_pid
+                snapshot
+                    .windows_by_pid
                     .entry(row.pid)
                     .or_default()
                     .push(DesktopAppWindow {
                         window_id: row.window_id.into(),
-                        title: row.title,
+                        title: row.title.clone(),
                     });
             }
         }
     }
 }
 
-struct PackagedProvider(Option<serde_json::Value>);
-
 impl DesktopAppsProvider for PackagedProvider {
     fn snapshot(&self, home_dir: Option<&Path>) -> DesktopAppsSnapshot {
-        let mut snapshot = live::macos::inventory(home_dir);
-        if let Some(reply) = &self.0 {
-            snapshot.apply_helper_windows(reply.clone());
-        }
-        snapshot
+        let mut inventory = live::macos::inventory(home_dir);
+        self.apply(&mut inventory);
+        inventory
+    }
+
+    fn helper_available(&self) -> bool {
+        self.0.is_some()
     }
 }
 
-/// None selects direct collection for unpackaged hosts only. A failed packaged
-/// lookup must never fall back to a grant held by Electron or its launcher.
-pub async fn packaged_provider(data_dir: &Path) -> Option<Arc<dyn DesktopAppsProvider>> {
+/// None selects direct collection for unpackaged hosts only. Disabled or unavailable
+/// packaged helpers yield inventory only, even if Electron can read window titles.
+pub async fn packaged_provider(
+    data_dir: &Path,
+    enabled: bool,
+) -> Option<Arc<dyn DesktopAppsProvider>> {
     let Ok(exe) = std::env::current_exe() else {
         return Some(Arc::new(PackagedProvider(None)));
     };
     driver::enclosing_bundle(&exe)?;
-    let reply = verified_windows(data_dir).await;
-    if reply.is_none() {
+    if !enabled {
+        return Some(Arc::new(PackagedProvider(None)));
+    }
+    let provider = match verified_windows(data_dir).await {
+        Some(reply) => PackagedProvider::from_reply(reply),
+        None => PackagedProvider(None),
+    };
+    if !provider.helper_available() {
         tracing::warn!("desktop window inventory unavailable from the verified helper");
     }
-    Some(Arc::new(PackagedProvider(reply)))
+    Some(Arc::new(provider))
 }
 
 async fn verified_windows(data_dir: &Path) -> Option<serde_json::Value> {
