@@ -802,8 +802,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       ) : null,
     [accent, botEmoji, footerInView, handleFooterLayout, session.activity, session.homeConnected, session.liveStatus, taskId, title],
   );
-  const listHeader = historyControls ? (
-    <ThreadFeedLoadEarlierControl {...historyControls} onLoadEarlier={earlierHistory.loadEarlier} />
+  const renderEarlier = (load: () => void) => historyControls ? (
+    <ThreadFeedLoadEarlierControl {...historyControls} onLoadEarlier={load} />
   ) : null;
   // PRD Part 12 mobile.feedBot (read once per launch): rn keeps this list exactly as it is. native hands it to the
   // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
@@ -837,6 +837,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onShownChange={setNativeFeedShown}
           onPinnedChange={onNewBelowScroll}
           canPage={canPage}
+          renderEarlier={renderEarlier}
           history={historyControls && { ...historyControls, onLoadEarlier: earlierHistory.loadEarlier }}
           pullRefresh={effectivePullRefresh}
           footer={listFooterComponent}
@@ -1102,7 +1103,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               onContentSizeChange={handleFeedContentSizeChange}
               onLayout={handleFeedLayout}
               ListEmptyComponent={listEmptyComponent}
-              ListHeaderComponent={listHeader}
+              ListHeaderComponent={renderEarlier(earlierHistory.loadEarlier)}
                   ListFooterComponent={listFooterComponent}
                 />
               ))}

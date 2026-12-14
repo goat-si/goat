@@ -15,7 +15,7 @@ import { environmentThreadShells } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import type { PullRefreshBinding } from "../../state/use-environment-pull-refresh";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { ThreadFeedLoadEarlierControl, type ThreadFeedHistoryControls } from "../threads/ThreadFeedLoadEarlierControl";
+import type { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
 import { goatBotRenderKey } from "./goatBotChatRows";
 import { goatBotTime } from "./GoatBotMessageParts";
 import { openGoatBotFileLink } from "./goatBotFileLinks";
@@ -74,7 +74,8 @@ export interface GoatBotNativeFeedProps {
   /** The feed keeps to its newest row (the user is at the end), as GoatBotScreen's at-end scroll reading. */
   readonly onPinnedChange: (pinned: boolean) => void;
   readonly canPage: boolean;
-  readonly history?: ThreadFeedHistoryControls | undefined;
+  readonly history?: ReturnType<typeof useGoatBotHistoryControls>;
+  readonly renderEarlier: (load: () => void) => ReactNode;
   readonly pullRefresh?: PullRefreshBinding | null | undefined;
   /** Drawn under the list: the progress line. */
   readonly footer: ReactNode;
@@ -520,7 +521,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
             accessibilityElementsHidden={!atStart}
             importantForAccessibility={atStart ? "auto" : "no-hide-descendants"}
           >
-            <ThreadFeedLoadEarlierControl {...history} onLoadEarlier={() => requestEarlier(true)} />
+            {props.renderEarlier(() => requestEarlier(true))}
           </View>
         ) : null}
         {Platform.OS === "android" && refresh?.refreshing ? (

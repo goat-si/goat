@@ -17,6 +17,8 @@ const feed = vi.hoisted(() => ({
   props: null as null | Record<string, unknown>,
   state: null as unknown,
   batches: [] as unknown[],
+  ack: null as Promise<void> | null,
+  measure: null as null | ((event: unknown) => void),
   prepare: vi.fn(async () => ({ rowId: "b1", top: 21 })),
   refuse: false,
   /** Calls that throw, as applyRowBatch does before the native view is attached. */
@@ -51,6 +53,7 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
             feed.throwsLeft -= 1;
             throw new Error("GoatThreadFeed is not mounted");
           }
+          if (feed.ack) await feed.ack;
           feed.batches.push(batch);
           const current = (feed.state ?? empty()) as FeedState;
           if (feed.refuse) return { accepted: false, revision: current.revision, reason: "invalid", opIndex: 0 };
@@ -99,15 +102,16 @@ vi.mock("./GoatBotMessageParts", () => ({ goatBotTime: () => "12:00" }));
 vi.mock("react-native", () => ({
   Alert: { alert: calls.alert },
   Platform: { OS: "ios" },
-  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => <div data-testid={testID}>{children}</div>,
+  View: ({ children, testID, onLayout, accessibilityElementsHidden }: {
+    children?: ReactNode; testID?: string; onLayout?: (event: unknown) => void; accessibilityElementsHidden?: boolean;
+  }) => {
+    if (onLayout) feed.measure = onLayout;
+    return <div data-testid={testID} aria-hidden={accessibilityElementsHidden}>{children}</div>;
+  },
   ScrollView: ({ children, testID }: { children?: ReactNode; testID?: string }) => <div data-testid={testID}>{children}</div>,
 }));
 
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../threads/ThreadFeedLoadEarlierControl", () => ({
-  ThreadFeedLoadEarlierControl: ({ onLoadEarlier }: { onLoadEarlier: () => void }) =>
-    <button onClick={onLoadEarlier}>Earlier</button>,
-}));
 vi.mock("./goatBotReplyParts", { spy: true });
 import { splitGoatBotReply } from "./goatBotReplyParts";
 import { goatBotChatRows } from "./goatBotChatRows";
@@ -156,6 +160,7 @@ function props(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNati
     onShownChange: shown,
     onPinnedChange: pinned,
     canPage: true,
+    renderEarlier: (load) => <button onClick={load}>Earlier</button>,
     footer: null,
     ...extra,
   };
@@ -191,6 +196,8 @@ afterEach(async () => {
   document.body.innerHTML = "";
   feed.props = null;
   feed.state = null;
+  feed.ack = null;
+  feed.measure = null;
   feed.batches = [];
   feed.refuse = false;
   feed.throwsLeft = 0;
@@ -479,7 +486,11 @@ it("prepares before paging, guards loading and retry, and refreshes only after t
   const edge = (action: string) => nativeEvent("onHistoryEdge", { atStart: true, rowId: "b1", top: 21, action });
   await show(props([first], controls));
   expect(feed.props?.historyMode).toBe("earlier");
+  await act(async () => feed.measure!({ nativeEvent: { layout: { height: 54 } } }));
+  expect(feed.props?.contentInsetTop).toBe(172);
+  expect(container().querySelector("button")?.parentElement?.getAttribute("aria-hidden")).toBe("true");
   await edge("position");
+  expect(container().querySelector("button")?.parentElement?.getAttribute("aria-hidden")).toBe("false");
   await edge("refresh");
   expect(refresh).not.toHaveBeenCalled();
   expect(earlier).not.toHaveBeenCalled();
@@ -493,7 +504,13 @@ it("prepares before paging, guards loading and retry, and refreshes only after t
   expect(earlier).toHaveBeenCalledOnce();
   await act(async () => container().querySelector("button")!.click());
   expect(earlier).toHaveBeenCalledTimes(2);
+  const accepted = Promise.withResolvers<void>();
+  feed.ack = accepted.promise;
   await show(props([user("u0", "Hello"), first], { ...controls, history: undefined }));
+  expect(feed.props?.contentInsetTop).toBe(172);
+  expect(feed.props?.historyMode).toBe("none");
+  await act(async () => accepted.resolve());
+  expect(feed.props?.contentInsetTop).toBe(118);
   expect(rows().map((row) => row.id)).toEqual(["u0", "b1"]);
   expect(feed.props?.historyMode).toBe("refresh");
   await edge("refresh");

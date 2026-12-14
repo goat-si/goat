@@ -43,6 +43,7 @@ const emptyMap = new Map<string, unknown>();
 const pendingTasks = [] as const;
 const NOW = "2026-06-02T00:00:00.000Z";
 const shells = Array.from({ length: 120 }, (_, index) => makeThreadShellFixture({
+  hasPendingApprovals: index === 118,
   environmentId: env, id: ThreadId.make(index % 2 ? encodeRemoteMachineThreadId("peer", "thread-" + index) : "thread-" + index), title: `Thread ${index}`,
 }));
 
@@ -83,6 +84,8 @@ describe("Home list render isolation", () => {
     try {
       await act(async () => render(shells));
       expect(counts.size).toBe(120);
+      expect(headers).toHaveBeenCalledWith("v2-priority-header");
+      expect(headers).toHaveBeenCalledWith("v2-threads-header");
       expect([...counts.values()]).toEqual(Array(120).fill(1));
       const changed = shells.map((thread, index) => index === 0
         ? { ...thread, updatedAt: "2026-06-02T00:00:01.000Z", source: { ...thread.source, latestAnswerExcerpt: "Streaming update" } }

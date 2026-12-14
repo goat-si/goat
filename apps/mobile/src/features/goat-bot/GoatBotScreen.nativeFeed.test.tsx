@@ -239,9 +239,14 @@ it("keeps RN history stable while Bot Home filters work and the tail advances", 
     screenSession.rows = [...history, reply("tail", { text: "Streaming " + i })];
     return <GoatBotScreen visible />;
   };
+  list.headerRender.mockClear();
+  list.editorRender.mockClear();
+  list.rowRender.mockClear();
   const view = await render(chat(0));
   try {
     expect(list.rowRender).toHaveBeenCalledWith("history-0");
+    expect(list.headerRender).toHaveBeenCalled();
+    expect(list.editorRender).toHaveBeenCalled();
     list.rowRender.mockClear();
     list.headerRender.mockClear();
     list.editorRender.mockClear();
