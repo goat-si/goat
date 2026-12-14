@@ -26,7 +26,7 @@ Deliver Phase 4A (shared deterministic Go ↔ Rust Golden Protocol Conformance V
 |---|---|---|---|
 | `goat/244a6077` | Stage 4 bilingual transport lane | Phase 4A Golden Vectors + Phase 4B Rust mobile Pen FFI + experimental rollout switch | `f9f9aaaad904edd0e6a557cadf46bc2fb2727ed6` (base, 2026-12-14) |
 
-## Verification Proofs
+## Initial verification before code review
 - Gate D-1 Design Audit (`thr_308fcc71b6c11117f86c11707ae12e80`, `codex / gpt-6.3-astra` `high`/`default`): Round 3 **PASS** (0 P0, 0 P1) on `docs/design/2026-12-14-stage4-bilingual-pen-transport.md` Rev 3 (SHA-256 `b43f13bcd09d59d75fd0a60a54be6dda2c5e835a4a563a7be306135c36859ac4`).
 - Phase 4A Go Golden Vectors & full `pen/` suite: `(cd pen && go test ./...)` → PASS (all packages including `conformance-vectors`, `internal/session`, `internal/daemon`, `internal/relay`, `internal/relayserver`, `mobile`).
 - Phase 4A + 4B Rust tests & Clippy:
@@ -39,8 +39,20 @@ Deliver Phase 4A (shared deterministic Go ↔ Rust Golden Protocol Conformance V
   - `pnpm lint:oxlint` → PASS (0 warnings, 0 errors across 12,487 files).
   - `pnpm check:ratchets` → PASS (all ratchets pass; `rust-production-unwrap-expect` lowered to 1942/1943, `os-side-effect-apis` 0/0, `mobile-unsafe-dynamic-imports` 1/1).
   - `pnpm check:i18n` → PASS (9 locales, 0 missing keys, 0 problems).
-- NOT RUN: Phase C dual independent code audits (launching next), Release Hermes iOS Simulator proof (`thr_9e715430`, requires macOS Xcode), Android NDK `libgoat2_client_ffi.so` cross-compile & emulator run (Linux host without Android NDK/Xcode).
 
-## Open Gaps
-1. **Phase C Dual Independent Code Audits:** Launching fresh Code Auditor #1 (`codex / gpt-6.3-astra`, `high`/`default`) and Code Auditor #2 (`codex / xai/grok-4.7`) on committed HEAD.
-2. **iOS Simulator Proof (`SIM_STACK_OK`):** Hand off exact final `headSha` to `thr_9e715430` (Linux host cannot boot Xcode Simulator).
+## Phase C recovery
+
+The first audit of `9425fd4fb274f1c6e1c03b9be8db8886f4f28bb9` found a false revocation path and connection-ordering defects. The repair at `aa33d600b9e79701bcc037aa98bbf55bdaedc655` separated authenticated refusal reasons from close text and retained early events. A second review found three remaining blockers. All three reproduced before the fixes in `0a657cc30035fa6381e3d40f413dcd7959e1162c`.
+
+- A relay session never populated the direct cache. The loopback Go fixture in `pen/internal/interoptest/main.go` now serves an authenticated addrs record. The FFI test opens via relay, reconnects with only the learned address and rejects another cache-only open after unpair. It passed 50 consecutive runs with four Rust test threads and load on all cores. The bounded in-memory cache checks the pre-open epoch, key and age. OS discovery remains live and supplies hints at dial time. A relay-free pairing stays relay-free.
+- The DNS fixture accepted a mismatched question, type, class and owner, a truncated answer and an error on the other family. All six now fail closed. A matching truncated response retries via TCP. The IPv6 loopback test previously failed name lookup and now connects to the literal address.
+- Dropping a link and timing out an inner upgrade both left a socket alive. The client now owns both outer tasks and scopes the candidate tasks to their race. Peer-side closure, stalled confirmation cancellation and timeout, and terminal error priority have regression coverage.
+- The app invalidates Go and Rust caches on unpair and reset. Pending opens count toward the machine cap with one racer slot. Background-only activations start the health window on foreground promotion. The native build fingerprint includes both relay lists.
+- `cargo fmt --check`, `cargo test --locked -p goat2-mobile-transport -p goat2-client-ffi` (101 passed), Clippy with all targets and warnings denied, and `node scripts/check-discipline.ts f9f9aaa HEAD` passed on the repair contents. The 16 selected mobile suites passed 195 tests with one macOS-only skip. React Compiler reported zero bailouts on the ten changed production files. Typecheck, oxlint and the repository i18n check passed. The mobile catalog suite checked nine locales.
+- The OS side-effect ratchet flagged both ephemeral UDP client bind choices. The inventory now records the bounded, connected client sockets under `scripts/lib/os-side-effect-allowlist.ts`. The repository ceiling stays at zero.
+
+## Open verification at commit time
+
+The final-head gate results and both independent code verdicts belong in the handoff so the reviewed SHA remains unchanged. The release freeze prohibits merging, CI labels and screenshot waivers.
+
+NOT RUN: Release Hermes iOS simulator, native Swift/Kotlin builds and Android device verification on this Linux lane. The simulator lane must verify the exact head and upload the populated screen before merge.
