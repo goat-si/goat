@@ -4,6 +4,7 @@ import * as Equal from "effect/Equal";
 import { Atom } from "effect/reactivity";
 import { useContext, useEffect, useState } from "react";
 
+import { samePairings } from "./keptAnswerWrites";
 import { environmentCatalog } from "../../connection/catalog";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
@@ -25,7 +26,7 @@ const connectedComputersAtom = Atom.make(
     ),
 ).pipe(Atom.withEquality(Equal.equals));
 
-const NO_RESTART = Atom.make<number | null>(null);
+const NO_RESTART = Atom.make(null);
 const NO_ACCOUNT = Atom.make<string | null>(null);
 export interface OfflineBotSummary {
   readonly environmentId: EnvironmentId;
@@ -55,11 +56,13 @@ export function useKeptBotSummary(
   const restart = useAtomValue(
     environmentId === null ? NO_RESTART : staleAtom("bots", environmentId),
   );
-  const readableNow = useComputerReadable(environmentId) && restart === null;
   const selected = throughReconnect && environmentId !== null;
   const live = selected && connected.has(environmentId);
   const routeAtom = selected ? persistence?.pairingAtom?.(environmentId) : undefined;
   const route = useAtomValue(routeAtom ?? NO_ACCOUNT);
+  const switching = live && !!route && restart?.route === route;
+  const readableNow =
+    useComputerReadable(environmentId, switching) && (restart === null || switching);
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const revision = useAtomValue(keptSummaryChangeAtom);
   const active = useAppActive();
@@ -73,16 +76,19 @@ export function useKeptBotSummary(
   } | null>();
 
   const scope = held?.summary.bots?.scope ?? held?.summary.asks?.scope;
+  const sameRoute = routeAtom === undefined || route === null || route === scope?.split(".", 1)[0];
+  // A -> B -> unprepared must not resurrect A while B's verification is pending.
+  if (held && selected && (!sameRoute || held.selected !== environmentId)) setHeld(undefined);
   const allowed =
     visible &&
     held != null &&
     held.valid() &&
     (selected ? readableNow : !connected.has(held.summary.environmentId)) &&
-    (routeAtom === undefined || (!live && route === null) || route === scope?.split(".", 1)[0]) &&
+    sameRoute &&
     held.selected === environmentId &&
     (selected || held.revision === revision) &&
     (selected
-      ? held.catalog.entries.get(environmentId) === catalog.entries.get(environmentId)
+      ? samePairings(held.catalog.entries.get(environmentId), catalog.entries.get(environmentId))
       : held.catalog === catalog) &&
     held.account === account;
   const bots = allowed ? held.summary.bots : null;
@@ -99,6 +105,9 @@ export function useKeptBotSummary(
   useEffect(() => {
     if (!visible || !active || !catalog.isReady || persistence === undefined) return;
     if (selected && !readableNow) return;
+    // No prepared connection yet. Keep only an already verified projection.
+    // A prepared but unauthorized route has an explicit non-matching fingerprint.
+    if (live && routeAtom && route === null) return;
     let current = true;
     const ids = (environmentId === null ? [...catalog.entries.keys()] : [environmentId]).filter(
       (id) => selected || !connected.has(id),
@@ -106,8 +115,8 @@ export function useKeptBotSummary(
     const readable = (id: EnvironmentId) => {
       const presentation = registry.get(environmentPresentations.presentationsAtom).get(id);
       return (
-        isComputerReadable(registry, id) &&
-        registry.get(staleAtom("bots", id)) === null &&
+        isComputerReadable(registry, id, switching) &&
+        registry.get(staleAtom("bots", id)) === (switching ? restart : null) &&
         presentation?.serverConfig?.environment.capabilities.goatBotProfiles !== false &&
         (presentation?.connection.phase === "connected") === live
       );
@@ -119,7 +128,9 @@ export function useKeptBotSummary(
       for (const id of ids) {
         if (!readable(id)) continue;
         const lease = persistence.store.lease(id);
-        const scopes = await persistence.scopes(registry, id, live);
+        const verified = await persistence.scopes(registry, id, live);
+        const scopes =
+          route === null ? verified : verified.filter((scope) => scope.split(".", 1)[0] === route);
         if (!current) return;
         const now = Math.max(Date.now(), expiredAt);
         let [bots, asks] = await Promise.all([
@@ -174,6 +185,8 @@ export function useKeptBotSummary(
     revision,
     expiredAt,
     readableNow,
+    restart,
+    switching,
     selected,
     live,
     route,

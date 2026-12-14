@@ -7,6 +7,7 @@ import {
   type ChannelListBotsResult,
 } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { act, useLayoutEffect } from "react";
@@ -15,12 +16,22 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";
-import { installKeptSummaryPersistence, refuseConnection, startOver } from "./keptPerComputerStore";
+import {
+  installKeptSummaryPersistence,
+  refuseConnection,
+  startOver,
+  rememberKeptAnswer,
+  observeKeptSummaryAccount,
+} from "./keptPerComputerStore";
 import { createKeptSummaryStore, KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { followKeptPerComputerCatalog } from "./useKeptPerComputer";
 import { useMobileBotRoster, useMobileGoatBotMember } from "./useMobileBotRoster";
 
-vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
+const foreground = Atom.make(true);
+vi.mock("../../lib/appState", async () => {
+  const { useAtomValue } = await import("@effect/atom-react");
+  return { useAppActive: () => useAtomValue(foreground) };
+});
 vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
@@ -31,7 +42,12 @@ vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
   return { environmentPresentations: { presentationsAtom: Atom.make(new Map()) } };
 });
-vi.mock("../../state/channels", () => ({ channelEnvironment: { listBots: () => query } }));
+vi.mock("../../state/channels", () => ({
+  channelEnvironment: {
+    listBots: ({ input }: { input: { includeDeleted?: boolean } }) =>
+      input.includeDeleted ? query : basic,
+  },
+}));
 vi.mock("./openAsksRead", () => ({ openAsks: () => idle }));
 vi.mock("../../state/environments", async () => {
   const { useAtomValue } = await import("@effect/atom-react");
@@ -45,29 +61,28 @@ vi.mock("./useMobileGoatBotHomeMode", async () => {
   const { useAtomValue } = await import("@effect/atom-react");
   return {
     useMobileGoatBotHomeMode: () => {
-      const [environmentId, presentation] = [
-        ...useAtomValue(environmentPresentations.presentationsAtom),
-      ][0]!;
+      const machines = useAtomValue(environmentPresentations.presentationsAtom);
       return {
-        botRef: null,
+        botRef: machines.size === 10 ? { environmentId: env, threadId: "saved" } : null,
         loaded: true,
-        environments: [
-          {
-            environmentId,
-            connected: presentation.connection.phase === "connected",
-            supportsChannelLedger: presentation.serverConfig !== null,
-            homeTarget: { settingsLoaded: presentation.serverConfig !== null, supportsHome: false },
-          },
-        ],
+        environments: [...machines].map(([environmentId, presentation]) => ({
+          environmentId,
+          connected: presentation.connection.phase === "connected",
+          supportsChannelLedger: presentation.serverConfig !== null,
+          homeTarget: { settingsLoaded: presentation.serverConfig !== null, supportsHome: false },
+        })),
       };
     },
   };
 });
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const query = Atom.make<AsyncResult.AsyncResult<ChannelListBotsResult, unknown>>(
-  AsyncResult.initial(true),
-);
+type Listing = AsyncResult.AsyncResult<ChannelListBotsResult, unknown>;
+const query = Atom.writable(
+  (): Listing => AsyncResult.initial(true),
+  (ctx, value: Listing) => ctx.setSelf(value),
+).pipe(Atom.keepAlive);
+const basic = Atom.make<Listing>(AsyncResult.initial(true));
 const idle = Atom.make(AsyncResult.initial());
 const env = EnvironmentId.make("home");
 const now = Date.parse("2026-12-13T10:00:00Z");
@@ -139,6 +154,7 @@ async function phone(seed = true) {
     );
   const store = open();
   const persistence = {
+    observeAccount: async (_id: string | null) => {},
     store,
     accountAtom,
     pairingAtom: () => pairing,
@@ -148,7 +164,7 @@ async function phone(seed = true) {
   const uninstall = installKeptSummaryPersistence(registry, persistence);
   const stop = followKeptPerComputerCatalog(registry);
   registry.set(catalog, { isReady: true, entries: new Map([[env, { enabled: true }]]) });
-  const link = (phase: string, profiles?: boolean, id = env) => {
+  const link = (phase: string, profiles?: boolean, id = env, members = profiles) => {
     if (phase === "connected" && registry.get(pairing) === null) registry.set(pairing, "a");
     registry.set(
       presentations,
@@ -162,7 +178,7 @@ async function phone(seed = true) {
                 ? null
                 : {
                     environment: {
-                      capabilities: { goatBotProfiles: profiles, goatBotMembers: profiles },
+                      capabilities: { goatBotProfiles: profiles, goatBotMembers: members },
                     },
                   },
           },
@@ -174,9 +190,11 @@ async function phone(seed = true) {
   const commits: string[][] = [];
   const counts: number[] = [];
   const sizes: number[] = [];
+  let current: ReturnType<typeof useMobileBotRoster>;
   let member: ReturnType<typeof useMobileGoatBotMember>;
   function Probe() {
     const roster = useMobileBotRoster();
+    current = roster;
     member = useMobileGoatBotMember("one", env);
     useLayoutEffect(() => {
       sizes.push(roster.bots.length);
@@ -194,6 +212,19 @@ async function phone(seed = true) {
     ),
   );
   return {
+    persistence,
+    current: () => current,
+    leave: () => act(async () => root.render(null)),
+    async remount() {
+      await act(async () => root.render(null));
+      await act(async () =>
+        root.render(
+          <RegistryContext value={registry}>
+            <Probe />
+          </RegistryContext>,
+        ),
+      );
+    },
     commits,
     counts,
     sizes,
@@ -379,5 +410,410 @@ it.each([true, false])(
     await act(async () => app.registry.set(app.accountAtom, "different"));
     expect(app.names()).toEqual([]);
     expect(app.disk.size).toBe(0);
+  },
+);
+
+const timeout = (): Listing => AsyncResult.failure(Cause.fail(new Error("Connection reset")));
+
+it.each([true, false])(
+  "retains only display rows on a failed new list key (disk %s)",
+  async (disk) => {
+    await using app = await phone(disk);
+    if (!disk) {
+      await act(async () => {
+        app.link("connected", true, env, false);
+        app.registry.set(basic, AsyncResult.success(prior));
+      });
+      app.disk.clear();
+    }
+    const first = app.commits.length;
+    await act(async () => {
+      app.link("connected", true);
+      app.registry.set(query, timeout());
+    });
+    expect(app.names()).toEqual(["One", "Two"]);
+    for (const names of app.commits.slice(first)) expect(names).toEqual(["One", "Two"]);
+    expect(app.current().listedBots).toBeNull();
+    expect(app.member().member).toBeNull();
+    await act(async () => app.registry.set(query, AsyncResult.success({ bots: [] })));
+    expect(app.names()).toEqual([]);
+  },
+);
+
+it("retries a mounted transport failure, stops on success and never retries denial", async () => {
+  await using app = await phone();
+  await act(async () => {
+    app.link("connected", true);
+    app.registry.set(query, timeout());
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(app.registry.get(query).waiting).toBe(true);
+  await act(async () => app.registry.set(query, AsyncResult.success(next)));
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(app.names()).toEqual(["Renamed", "New"]);
+  expect(app.registry.get(query).waiting).toBe(false);
+  await act(async () =>
+    app.registry.set(query, AsyncResult.failure(Cause.fail({ cause: { code: "forbidden" } }))),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(app.registry.get(query).waiting).toBe(false);
+  expect(app.disk.size).toBe(0);
+  expect(app.names()).toEqual([]);
+});
+
+it("keeps verified rows on every commit as a route settles and the catalog refreshes", async () => {
+  await using app = await phone();
+  const first = app.commits.length;
+  await act(async () => {
+    app.link("connected");
+    app.registry.set(app.pairing, null);
+  });
+  await act(async () => app.registry.set(app.pairing, "a"));
+  await act(async () =>
+    app.registry.set(catalog, {
+      isReady: true,
+      entries: new Map([[env, { enabled: true, label: "Office" }]]),
+    }),
+  );
+  for (const names of app.commits.slice(first)) expect(names).toEqual(["One", "Two"]);
+  await act(async () => app.registry.set(app.pairing, "b"));
+  expect(app.names()).toEqual([]);
+});
+
+it("shows only the new pairing's own disk rows during a switch and purges on denial", async () => {
+  await using app = await phone(false);
+  const { store } = app.persistence;
+  await store.keep(store.lease(env), "bots", "b", now, next);
+  await act(async () => {
+    app.link("connected", true);
+    app.registry.set(query, AsyncResult.success(prior));
+  });
+  const first = app.commits.length;
+  await act(async () => app.registry.set(app.pairing, "b"));
+  expect(app.names()).toEqual(["Renamed", "New"]);
+  expect(app.commits.slice(first).flat()).not.toContain("One");
+  expect(app.member().member).toBeNull();
+  await act(async () =>
+    app.registry.set(query, AsyncResult.failure(Cause.fail({ code: "permission_denied" }))),
+  );
+  expect(app.disk.size).toBe(0);
+  await act(async () => app.link("disconnected"));
+  await app.remount();
+  expect(app.names()).toEqual([]);
+});
+
+it.each(["account", "observation"])(
+  "saves the same answer after late %s even after tab unmount",
+  async (late) => {
+    await using app = await phone(false);
+    let observed = false;
+    const scopes = app.persistence.scopes;
+    app.persistence.scopes = async (registry, id, live) =>
+      (late === "observation" && !observed) || registry.get(app.pairing) === null
+        ? []
+        : scopes(registry, id, live);
+    await act(async () => {
+      app.link("connected", true);
+      if (late === "account") app.registry.set(app.accountAtom, null);
+      app.registry.set(query, AsyncResult.success(prior));
+    });
+    expect(app.disk.size).toBe(0);
+    await act(async () => app.link("disconnected"));
+    await app.remount();
+    await act(async () => {
+      observed = true;
+      if (late === "account") app.registry.set(app.accountAtom, "account");
+      if (late === "observation") await observeKeptSummaryAccount(app.registry, "account");
+    });
+    expect(app.disk.get("botsa")).toContain("One");
+  },
+);
+
+it("does not let an older scope lookup replace an equal-time empty directory", async () => {
+  await using app = await phone(false);
+  await act(async () => app.registry.set(app.pairing, "a"));
+  const blocked = Promise.withResolvers<string[]>();
+  app.persistence.scopes = async () => blocked.promise;
+  rememberKeptAnswer(app.registry, env, "bots", { timestamp: now, value: prior });
+  app.persistence.scopes = async () => ["a"];
+  await act(async () =>
+    rememberKeptAnswer(app.registry, env, "bots", { timestamp: now, value: { bots: [] } }),
+  );
+  expect(app.disk.get("botsa")).toContain('"data":[]');
+  await act(async () => blocked.resolve(["a"]));
+  expect(app.disk.get("botsa")).toContain('"data":[]');
+});
+
+it("keeps the saved Home through tab return and reconnect before config among eight online peers", async () => {
+  await using app = await phone();
+  const fleet = (phase: string) => {
+    const peers = Array.from(
+      { length: 9 },
+      (_, index) =>
+        [
+          "peer-" + index,
+          {
+            connection: { phase: index < 8 ? "connected" : "disconnected" },
+            serverConfig: { environment: { capabilities: {} } },
+          },
+        ] as const,
+    );
+    app.registry.set(
+      presentations,
+      new Map<string, unknown>([...peers, [env, { connection: { phase }, serverConfig: null }]]),
+    );
+  };
+  await act(async () => fleet("disconnected"));
+  await app.remount();
+  expect(app.current().environmentId).toBe(env);
+  expect(app.names()).toEqual(["One", "Two"]);
+  const first = app.commits.length;
+  await act(async () => fleet("connecting"));
+  await act(async () => fleet("connected"));
+  for (const names of app.commits.slice(first)) expect(names).toEqual(["One", "Two"]);
+  expect(app.sizes).not.toContain(1);
+});
+
+it("cancels background recovery, tries once on foreground and rearms on tab return", async () => {
+  await using app = await phone();
+  await act(async () => {
+    app.link("connected", true);
+    app.registry.set(query, timeout());
+    app.registry.set(foreground, false);
+  });
+  const advance = () => act(async () => vi.advanceTimersByTimeAsync(3000));
+  await advance();
+  expect(app.registry.get(query).waiting).toBe(false);
+  await act(async () => app.registry.set(foreground, true));
+  await advance();
+  expect(app.registry.get(query).waiting).toBe(true);
+  await act(async () => app.registry.set(query, timeout()));
+  await advance();
+  expect(app.registry.get(query).waiting).toBe(false);
+  await app.remount();
+  await advance();
+  expect(app.registry.get(query).waiting).toBe(true);
+});
+
+it.each(["route", "account", "refusal"])(
+  "discards deferred writes on %s replacement",
+  async (change) => {
+    await using app = await phone(false);
+    await act(async () => app.registry.set(app.pairing, "a"));
+    const gate = Promise.withResolvers<string[]>();
+    app.persistence.scopes = async () => gate.promise;
+    rememberKeptAnswer(app.registry, env, "bots", { timestamp: now, value: next });
+    await act(async () => {
+      if (change === "route") app.registry.set(app.pairing, "b");
+      if (change === "account") app.registry.set(app.accountAtom, "other");
+      if (change === "refusal") refuseConnection(app.registry, env);
+      gate.resolve(["a"]);
+    });
+    expect(app.disk.get("botsa") ?? "").not.toContain("Renamed");
+    expect(app.disk.has("botsb")).toBe(false);
+  },
+);
+
+it("does not revive the previous pairing when its replacement is still being verified", async () => {
+  await using app = await phone();
+  await act(async () => app.link("connected", true));
+  const gate = Promise.withResolvers<string[]>();
+  app.persistence.scopes = async () => gate.promise;
+  await act(async () => app.registry.set(app.pairing, "b"));
+  expect(app.names()).toEqual([]);
+  await act(async () => app.registry.set(app.pairing, null));
+  expect(app.names()).toEqual([]);
+  gate.resolve([]);
+});
+
+it("does not rebind an unprepared answer to a replacement catalog route", async () => {
+  await using app = await phone(false);
+  rememberKeptAnswer(app.registry, env, "bots", { timestamp: now, value: prior });
+  await act(async () => {
+    app.registry.set(catalog, {
+      isReady: true,
+      entries: new Map([
+        [env, { enabled: true, target: { _tag: "BearerConnectionTarget", connectionId: "other" } }],
+      ]),
+    });
+    app.registry.set(app.pairing, "b");
+  });
+  expect(app.disk.has("botsb")).toBe(false);
+});
+
+it("recovers a transient failure during a verified route switch without authorizing its snapshot", async () => {
+  await using app = await phone(false);
+  const { store } = app.persistence;
+  await store.keep(store.lease(env), "bots", "b", now, next);
+  await act(async () => {
+    app.link("connected", true);
+    app.registry.set(query, AsyncResult.success(prior));
+  });
+  await act(async () => app.registry.set(app.pairing, "b"));
+  await act(async () => app.registry.set(query, timeout()));
+  expect(app.names()).toEqual(["Renamed", "New"]);
+  expect(app.current().readable).toBe(false);
+  expect(app.current().listedBots).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(app.registry.get(query).waiting).toBe(true);
+});
+
+it("never assigns an unprepared answer to one of several catalog routes by guess", async () => {
+  await using app = await phone(false);
+  await act(async () =>
+    app.registry.set(catalog, {
+      isReady: true,
+      entries: new Map([[env, { enabled: true, alternateRoutes: [{}] }]]),
+    }),
+  );
+  rememberKeptAnswer(app.registry, env, "bots", { timestamp: now, value: prior });
+  await act(async () => app.registry.set(app.pairing, "b"));
+  expect(app.disk.size).toBe(0);
+});
+
+it.each(["a", "b"])(
+  "requires a fresh listing after late preparation at the same URL (credential %s)",
+  async (credential) => {
+    await using app = await phone(false);
+    const entry = {
+      enabled: true,
+      target: {
+        _tag: "BearerConnectionTarget",
+        environmentId: env,
+        connectionId: "bearer:home:https://studio.test",
+      },
+      profile: Option.none(),
+    };
+    await act(async () => {
+      app.registry.set(catalog, { isReady: true, entries: new Map([[env, entry]]) });
+      app.link("connected", true);
+      app.registry.set(app.pairing, null);
+      app.registry.set(query, AsyncResult.success(prior));
+    });
+    expect(app.disk.size).toBe(0);
+    await act(async () => app.link("disconnected"));
+    await app.remount();
+    expect(app.member().member).toBeNull();
+    expect(app.names()).toEqual([]);
+    const first = app.commits.length;
+    await act(async () => {
+      app.registry.set(catalog, { isReady: true, entries: new Map([[env, { ...entry }]]) });
+      app.registry.set(app.pairing, credential);
+    });
+    expect(app.disk.size).toBe(0);
+    expect(app.commits.slice(first).flat()).not.toContain("One");
+    expect(app.member().member).toBeNull();
+    await act(async () => app.link("connected", true));
+    expect(app.registry.get(query).waiting).toBe(true);
+    await act(async () => app.registry.set(query, AsyncResult.success(next)));
+    expect(app.names()).toEqual(["Renamed", "New"]);
+    expect(app.disk.get("bots" + credential)).toContain("Renamed");
+  },
+);
+
+it("treats a transport failure's previousSuccess as display-only", async () => {
+  await using app = await phone(false);
+  const success = AsyncResult.success(prior);
+  await act(async () => {
+    app.link("connected", true);
+    app.registry.set(query, success);
+  });
+  await act(async () =>
+    app.registry.set(
+      query,
+      AsyncResult.failure(Cause.fail(new Error("reset")), {
+        previousSuccess: Option.some(success),
+      }),
+    ),
+  );
+  expect(app.names()).toEqual(["One", "Two"]);
+  expect(app.current().listedBots).toBeNull();
+  expect(app.member().member).toBeNull();
+});
+
+it("retries a new transport failure while a restart still fences all old profiles", async () => {
+  await using app = await phone();
+  await act(async () => app.link("connected", true));
+  await act(async () => startOver(app.registry, env, "bots"));
+  await act(async () => app.registry.set(query, timeout()));
+  expect(app.names()).toEqual([]);
+  expect(app.current().canRetryBots).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(app.registry.get(query).waiting).toBe(true);
+  expect(app.names()).toEqual([]);
+});
+
+it("fences a held projection during same-URL bearer re-registration before preparation", async () => {
+  await using app = await phone();
+  const entry = () => ({
+    enabled: true,
+    target: {
+      _tag: "BearerConnectionTarget",
+      environmentId: env,
+      connectionId: "bearer:home:https://studio.test",
+    },
+    profile: Option.none(),
+  });
+  const register = () =>
+    app.registry.set(catalog, { isReady: true, entries: new Map([[env, entry()]]) });
+  await act(async () => register());
+  expect(app.names()).toEqual(["One", "Two"]);
+  await act(async () => {
+    app.link("connected");
+    app.registry.set(app.pairing, null);
+  });
+  expect(app.names()).toEqual(["One", "Two"]);
+  await act(async () => register());
+  expect(app.names()).toEqual([]);
+});
+
+it.each([[true, true], [false, true], [true, false]] as const)(
+  "invalidates a previously bound warm profile on bearer replacement (mounted %s, preparation gap %s)",
+  async (mounted, gap) => {
+    await using app = await phone(false);
+    const register = () =>
+      app.registry.set(catalog, {
+        isReady: true,
+        entries: new Map([
+          [
+            env,
+            {
+              enabled: true,
+              target: {
+                _tag: "BearerConnectionTarget",
+                environmentId: env,
+                connectionId: "bearer:home:https://studio.test",
+              },
+              profile: Option.none(),
+            },
+          ],
+        ]),
+      });
+    await act(async () => {
+      register();
+      app.link("connected", true);
+      app.registry.set(query, AsyncResult.success(prior));
+    });
+    expect(app.member().member?.name).toBe("One");
+    await act(async () => {
+      app.link("connected");
+      if (gap) app.registry.set(app.pairing, null);
+    });
+    expect(app.names()).toEqual(["One", "Two"]);
+    if (!mounted) await app.leave();
+    const first = app.commits.length;
+    await act(async () => register());
+    if (!mounted) await app.remount();
+    expect(app.member().member).toBeNull();
+    expect(app.names()).toEqual([]);
+    expect(app.commits.slice(first).flat()).not.toContain("One");
+    await act(async () => {
+      app.registry.set(app.pairing, "b");
+      app.link("connected", true);
+    });
+    expect(app.member().member).toBeNull();
+    await act(async () => app.registry.set(query, AsyncResult.success(next)));
+    expect(app.names()).toEqual(["Renamed", "New"]);
+    expect(app.disk.get("botsb")).toContain("Renamed");
   },
 );
