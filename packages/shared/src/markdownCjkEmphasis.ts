@@ -85,7 +85,7 @@ const extendedParser = unified()
   .freeze();
 
 type Node = Root | RootContent;
-type Mark = { start: number; end: number; size: number };
+type Mark = { start: number; end: number; size: number; left: boolean; right: boolean };
 type Edit = { start: number; end: number; text: string };
 
 function charBefore(text: string, index: number): string {
@@ -105,7 +105,7 @@ function charAt(text: string, index: number): string {
 function nativeMarks(source: string, block: Node) {
   const marks = new Map<number, Mark>();
   const codeEnds = new Map<number, number>();
-  const collect = (node: Node): boolean => {
+  const collect = (node: Node, parent?: Mark): boolean => {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) return false;
@@ -134,12 +134,20 @@ function nativeMarks(source: string, block: Node) {
         source[end] === marker
       )
         return false;
-      const mark = { start, end, size };
+      // When a joiner separates adjacent runs, the inner one now has a
+      // word neighbour too. Propagate eligibility inward through the stack.
+      const left =
+        parent && parent.start + parent.size === start
+          ? parent.left
+          : CJK.test(charBefore(source, start));
+      const right =
+        parent && parent.end - parent.size === end ? parent.right : CJK.test(charAt(source, end));
+      const mark = { start, end, size, left, right };
       marks.set(start, mark);
       marks.set(end - size, mark);
-      return children.every(collect);
+      return children.every((child) => collect(child, mark));
     }
-    return !("children" in node) || node.children.every(collect);
+    return !("children" in node) || node.children.every((child) => collect(child));
   };
   return collect(block) && marks.size ? { marks, codeEnds } : undefined;
 }
@@ -199,12 +207,8 @@ function blockEdits(source: string, block: Node): Edit[] {
     if (dollar) return [];
     const opening = i === mark.start;
     const j = i + mark.size;
-    const left =
-      CJK.test(charBefore(source, mark.start)) &&
-      PUNCTUATION.test(charAt(source, mark.start + mark.size));
-    const right =
-      CJK.test(charAt(source, mark.end)) &&
-      PUNCTUATION.test(charBefore(source, mark.end - mark.size));
+    const left = mark.left && PUNCTUATION.test(charAt(source, mark.start + mark.size));
+    const right = mark.right && PUNCTUATION.test(charBefore(source, mark.end - mark.size));
     const repair = opening ? left : right;
     if (ch === "_" && (left || right)) {
       // Joiners alone leave underscores intraword. Translate both ends of

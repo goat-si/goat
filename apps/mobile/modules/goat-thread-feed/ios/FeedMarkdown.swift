@@ -183,6 +183,9 @@ enum FeedMarkdown {
         continue
       case "\\":
         if i + 1 < chars.count {
+          // Inside code a backslash cannot escape the closing backtick.
+          // Index every tick run. The inline pass skips escaped openers.
+          if chars[i + 1] == "`" { i += 1; continue }
           switch chars[i + 1] {
           case "(": math[")", default: []].append(i)
           case "[": math["]", default: []].append(i)

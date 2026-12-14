@@ -682,6 +682,26 @@
      "open": false
     }
    ]
+  },
+  {
+   "name": "backslash before a closing backtick is code",
+   "input": "**`**문자**가\\`**도",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "code",
+       "s": "**문자**가\\",
+       "bold": true
+      },
+      {
+       "t": "text",
+       "s": "도"
+      }
+     ]
+    }
+   ]
   }
  ]
 }

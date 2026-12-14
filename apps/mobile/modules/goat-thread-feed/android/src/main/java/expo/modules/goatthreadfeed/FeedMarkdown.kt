@@ -191,6 +191,9 @@ object FeedMarkdown {
       }
       when (ch) {
         '\\' -> {
+          // Inside code a backslash cannot escape the closing backtick.
+          // Index every tick run. The inline pass skips escaped openers.
+          if (text.getOrNull(i + 1) == '`') { i++; continue }
           when (val next = text.getOrNull(i + 1)) {
             '(' -> math.getOrPut(')') { ArrayList() }.add(i)
             '[' -> math.getOrPut(']') { ArrayList() }.add(i)

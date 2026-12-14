@@ -405,3 +405,15 @@ it("matches a rendered CJK task to its original offset without writing display j
     source.replace("[ ]", "[x]"),
   );
 });
+
+it("matches the actual native label when a linked task is left literal after another repair", () => {
+  const linked = "- [ ] **수정(#6016)**까지 [관련](https://example.com)";
+  for (const source of [linked, "- [ ] **완료(1)**도\n" + linked]) {
+    const display = markdownWithCommonMarkCjkEmphasis(source);
+    const labels = nativeTaskTexts(display);
+    const index = labels.length - 1;
+    expect(applyNoteCheckboxEvent(source, { index, checked: true, text: labels[index]! })).toBe(
+      source.replace(linked, linked.replace("[ ]", "[x]")),
+    );
+  }
+});

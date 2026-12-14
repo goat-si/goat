@@ -55,6 +55,8 @@ describe("CJK emphasis in native Markdown", () => {
     ['이것은**"인용"**입니다', '이것은<b>"인용"</b>입니다'],
     ["日本語**(注)**の", "日本語<b>(注)</b>の"],
     ["中文**（说明）**的", "中文<b>（说明）</b>的"],
+    ["~~**값 `x`**~~도", "<del><b>값 <code>x</code></b></del>도"],
+    ["이~~**`값`**~~도", "이<del><b><code>값</code></b></del>도"],
     ["~~취소(1)~~도", "<del>취소(1)</del>도"],
     ["中~~【注意】~~文", "中<del>【注意】</del>文"],
     ["**`https://example.com/a_b`**는", "<b><code>https://example.com/a_b</code></b>는"],

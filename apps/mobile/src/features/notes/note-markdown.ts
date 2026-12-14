@@ -1,5 +1,5 @@
 import { toggleNoteCheckbox, type NoteCheckbox } from "@goat2/client-runtime/notes";
-import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
+import { markdownWithCommonMarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import type { Root, RootContent } from "mdast";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
@@ -7,7 +7,7 @@ import { unified } from "unified";
 
 // Hermes cannot run the shipped WebAssembly parser, and native exposes no source positions.
 // Keep the original bytes for offsets; use the existing slot rules only as candidates, then verify native tap identity.
-const parser = unified().use(remarkParse).use(remarkGfm).use(remarkCjkEmphasis);
+const parser = unified().use(remarkParse).use(remarkGfm);
 type MobileNoteCheckbox = NoteCheckbox & { readonly text: string };
 
 function plainText(node: Root | RootContent): string {
@@ -162,8 +162,11 @@ export interface NoteCheckboxEvent {
 }
 /** Native events carry the new state and the first rendered line, without source positions. */
 export function applyNoteCheckboxEvent(markdown: string, event: NoteCheckboxEvent): string | null {
-  const root = parser.parse(markdown);
-  const boxes = parseCheckboxes(markdown, root);
+  // The display adapter deliberately declines ambiguous repairs. Parse exactly
+  // what the native view received, then use the original slots for the edit.
+  const display = markdownWithCommonMarkCjkEmphasis(markdown);
+  const root = parser.parse(display);
+  const boxes = parseCheckboxes(display, root);
   const box = boxes[event.index];
   const text = typeof event.text === "string" ? normalizeTaskText(event.text) : null;
   if (
@@ -172,8 +175,11 @@ export function applyNoteCheckboxEvent(markdown: string, event: NoteCheckboxEven
     text === null ||
     box.text !== text ||
     boxes.filter((candidate) => candidate.text === text).length !== 1 ||
-    !sourceTaskTextIsUnique(markdown, root, text)
+    !sourceTaskTextIsUnique(display, root, text)
   )
     return null;
-  return box.checked === event.checked ? markdown : toggleNoteCheckbox(markdown, box.offset, boxes);
+  const source = display === markdown ? boxes : parsedNoteCheckboxes(markdown);
+  const slot = source[event.index];
+  if (!slot || source.length !== boxes.length || slot.checked !== box.checked) return null;
+  return slot.checked === event.checked ? markdown : toggleNoteCheckbox(markdown, slot.offset, source);
 }
