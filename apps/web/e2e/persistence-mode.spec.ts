@@ -122,3 +122,34 @@ for (const theme of ["light", "dark"] as const) {
     await capture("off");
   });
 }
+
+test("keyboard and palette update the focused thread without sending a message", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
+  await expect(page.locator(`[data-timeline="${threadId}"]`)).toBeVisible();
+  await page.setViewportSize({ width: 768, height: 860 });
+  await page.evaluate((id) => (window as DemoWindow).__goat2Fake.enablePersistenceScene(id), threadId);
+  const toggle = page.locator('[data-persistence-toggle="composer"]');
+  await expect(toggle).toBeEnabled();
+  const before = await snapshot(page);
+  const modifier = await page.evaluate(() => navigator.platform.includes("Mac") ? "Meta" : "Control");
+  await toggle.focus();
+  await page.keyboard.press(`${modifier}+Alt+KeyP`);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toBeEnabled();
+  await toggle.focus();
+  await page.keyboard.press(`${modifier}+k`);
+  const palette = page.getByTestId("command-palette");
+  await palette.getByRole("combobox").fill(">Persistence mode");
+  await palette.getByRole("option", { name: /Persistence mode/i }).click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(toggle).toBeEnabled();
+  const after = await snapshot(page);
+  expect(after.changes).toMatchObject([
+    { threadId, modelSelection: { options: expect.arrayContaining([{ id: "persistenceMode", value: true }]) } },
+    { threadId, modelSelection: { options: expect.arrayContaining([{ id: "persistenceMode", value: false }]) } },
+  ]);
+  expect(after.inputs).toEqual(before.inputs);
+});
