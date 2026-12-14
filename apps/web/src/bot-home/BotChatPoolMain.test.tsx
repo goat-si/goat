@@ -42,9 +42,11 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
+import { clearAssetUrlCache } from "../assets/assetUrls.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import { BotChat } from "../app/BotChat.tsx";
 import type { BotProfile, HostFrame } from "../host/wire.ts";
-import { connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, type BotChatTestTransport } from "./botChatTestHarness.tsx";
+import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, type BotChatTestTransport } from "./botChatTestHarness.tsx";
 import { withPoolMainRow, type PoolMain } from "./poolMainBot.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -91,6 +93,37 @@ async function typeAndSend(host: HTMLElement, text: string) {
 const subscribes = (transport: BotChatTestTransport) => transport.sent.filter((f) => f.type === "subscribe_thread");
 
 describe("BotChat for the Pool main on another machine", () => {
+  it.each(["local", "second remote"])("keeps media on the Pool owner when a %s card shares its id", async (collision) => {
+    teardown.push(installTimelineDomShims(), clearAssetUrlCache);
+    const other = { nodeId: "m-other", name: "Other" };
+    const decoy = makeBotCard(THREAD, collision === "local" ? {} : { machine: other });
+    const { transport, client } = connectedClient(decoy);
+    teardown.push(() => client.close());
+    const cards = transport.sent.find((f) => f.type === "subscribe_cards");
+    const status = transport.sent.find((f) => f.type === "subscribe_host_status");
+    if (!cards || !status) throw new Error("Missing host subscriptions");
+    transport.emit({ type: "host_status", subId: status.subId, remoteAssets: true, remotePanels: true } as HostFrame);
+    const card = makeBotCard(THREAD, { machine: HOME, cardSeq: 2 });
+    transport.emit({ type: "card_changed", subId: cards.subId, card });
+    const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
+    teardown.push(mounted.unmount);
+    await flush();
+    expect(client.getSnapshot().state.cards[threadKey(THREAD, decoy.machine)]).toBeDefined();
+    expect(client.getSnapshot().state.cards[threadKey(THREAD, HOME)]).toBeDefined();
+    act(() => emitAssistant(transport, THREAD, 1, "image",
+      "![inline](/tmp/shot.png)\n\n[home.png](file:///sibling/home.png)", "r-1", HOME));
+    await flush();
+    const link = mounted.host.querySelector<HTMLButtonElement>("button[data-markdown-file-link]");
+    expect(link).not.toBeNull();
+    act(() => link!.click());
+    await flush();
+    const requests = transport.sent.filter((f) => f.type === "workspace_asset_url");
+    expect(requests).toMatchObject([
+      { threadId: THREAD, machine: HOME, cwd: "/repo", relativePath: "/tmp/shot.png" },
+      { threadId: THREAD, machine: HOME, cwd: "/repo", relativePath: "/sibling/home.png" },
+    ]);
+  });
+
   it("subscribes to that machine's thread, shows its transcript and sends there", async () => {
     teardown.push(installTimelineDomShims());
     const card = makeBotCard(THREAD, { botId: "goat", machine: HOME });
