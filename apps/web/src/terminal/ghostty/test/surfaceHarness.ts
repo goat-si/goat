@@ -70,6 +70,9 @@ export function createHarness() {
     private readonly captures = new Set<number>();
 
     setAttribute() {}
+    attachShadow() {
+      return new TerminalTestElement();
+    }
     append(...children: TerminalTestElement[]) {
       for (const child of children) child.parentElement = this;
     }

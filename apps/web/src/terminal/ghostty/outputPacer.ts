@@ -17,9 +17,9 @@ export class OutputPacer {
   private timer: number | null = null;
   private hidden: boolean;
   private hiddenWindow = 0;
-  private readonly apply: (data: string) => void;
+  private readonly apply: (data: string, deferred: boolean) => void;
 
-  constructor(hidden: boolean, apply: (data: string) => void) {
+  constructor(hidden: boolean, apply: (data: string, deferred: boolean) => void) {
     this.hidden = hidden;
     this.apply = apply;
   }
@@ -27,6 +27,10 @@ export class OutputPacer {
   get pending() {
     return this.pendingUnits > 0;
   }
+  get queuedUnits() {
+    return this.pendingUnits;
+  }
+
   get returning() {
     return this.returningUnits > 0;
   }
@@ -39,7 +43,13 @@ export class OutputPacer {
     }
     this.queue.push(data);
     this.pendingUnits += data.length;
-    if (this.remaining > 0) this.drain();
+    if (this.remaining > 0) this.drain(false);
+    // Background timers may be heavily throttled. Use incoming wakeups to
+    // keep at most 1,048,576 UTF-16 code units queued without losing VT sequences.
+    while (this.hidden && this.pendingUnits > 4 * BURST) {
+      this.remaining = BURST;
+      this.drain(true);
+    }
     this.schedule();
   }
 
@@ -50,7 +60,7 @@ export class OutputPacer {
     // A moving tail must not indefinitely suppress the first frame on return.
     this.returningUnits = hidden ? 0 : this.pendingUnits;
     this.remaining = this.returning ? BURST : NORMAL;
-    if (this.returning) this.drain();
+    if (this.returning) this.drain(true);
     if (this.pending || this.remaining !== NORMAL) this.schedule();
   }
 
@@ -82,11 +92,11 @@ export class OutputPacer {
     if (!this.pending) return;
     if (this.hidden) this.hiddenWindow = performance.now() + BACKGROUND_MS;
     if (this.hidden || this.returning || this.pendingUnits > BURST) this.remaining = BURST;
-    this.drain();
+    this.drain(true);
     this.schedule();
   };
 
-  private drain(): void {
+  private drain(deferred: boolean): void {
     const start = this.head;
     const parts: string[] = [];
     while (this.pending && this.remaining > 0) {
@@ -114,6 +124,6 @@ export class OutputPacer {
       this.queue = this.queue.slice(this.head);
       this.head = 0;
     }
-    if (parts.length) this.apply(parts.join(""));
+    if (parts.length) this.apply(parts.join(""), deferred);
   }
 }

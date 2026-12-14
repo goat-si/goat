@@ -176,3 +176,64 @@ it("recognizes software drivers and distinguishes style-only row changes", async
   expect(hashRow(copy)).not.toBe(hashRow(original));
   expect(sameRow(copy, original)).toBe(false);
 });
+
+it("invalidates selected text changed by a deferred redraw", async () => {
+  const h = createHarness();
+  const s = await h.create();
+  s.write("selected");
+  h.flushFrame();
+  h.pointer("pointerdown", 5, 1);
+  h.pointer("pointermove", 61, 1);
+  h.pointer("pointerup", 61, 0);
+  expect(s.getSelection()).toBe("selected");
+  s.write("\r".repeat(16384));
+  s.write("replaced");
+  expect(s.getSelection()).toBe("selected");
+  h.flushFrame();
+  expect(s.getSelection()).toBe("");
+});
+
+it("bounds a hidden backlog even when the timer is throttled", async () => {
+  createHarness();
+  const { OutputPacer } = await import("./outputPacer");
+  let consumed = 0;
+  const pacer = new OutputPacer(true, (data) => {
+    consumed += data.length;
+  });
+  const chunk = "s".repeat(65536);
+  try {
+    for (let i = 0; i < 32; i++) pacer.write(chunk);
+    expect(32 * chunk.length - consumed).toBeLessThanOrEqual(1024 * 1024);
+  } finally {
+    pacer.reset();
+  }
+});
+
+it("resends a grid while minimized without drawing", async () => {
+  const h = createHarness();
+  const onResize = vi.fn();
+  const s = await h.create({ onResize });
+  vi.advanceTimersByTime(150);
+  onResize.mockClear();
+  h.snapshot.mockClear();
+  Object.assign(document, { hidden: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  s.resendSize();
+  vi.advanceTimersByTime(150);
+  expect(onResize).toHaveBeenCalledTimes(1);
+  expect(h.snapshot).not.toHaveBeenCalled();
+});
+
+it("expires a stalled synchronized group after the pre-deadline backlog even under ongoing output", async () => {
+  const h = createHarness();
+  const s = await h.create();
+  h.snapshot.mockClear();
+  s.write("\x1b[?2026h" + "a".repeat(50000));
+  vi.advanceTimersByTime(500);
+  expect(h.snapshot).not.toHaveBeenCalled();
+  for (let i = 0; i < 6; i++) {
+    s.write("b".repeat(16384));
+    h.flushFrame();
+  }
+  expect(h.snapshot).toHaveBeenCalled();
+});

@@ -127,6 +127,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   private readonly cursor: CursorOverlay;
   private readonly veil: ResizeVeil;
   private frame = 0;
+  private synchronizedTail = 0;
   private synchronizedRenderTimer: number | null = null;
   private resizeNotifyTimer: number | null = null;
   private mountHeight = 0;
@@ -190,8 +191,8 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       },
       () => this.visible && this.hasSize && !document.hidden && !this.disposed,
     );
-    this.pacer = new OutputPacer(!this.visible || document.hidden, (data) =>
-      this.applyOutput(data),
+    this.pacer = new OutputPacer(!this.visible || document.hidden, (data, deferred) =>
+      this.applyOutput(data, deferred),
     );
     this.cursor = new CursorOverlay(mount);
     this.veil = new ResizeVeil(mount);
@@ -339,13 +340,29 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     if (this.pacer.pending && this.predictor) this.resetPrediction();
   }
 
-  private applyOutput(data: string): void {
+  protected restartCursor(): void {
+    this.cursor.restart();
+  }
+
+  private applyOutput(data: string, deferred: boolean): void {
+    // ThreadTerminalDrawer.synchronizeTerminalOutput compares the selection
+    // across synchronous writes. Mirror its 3,000-cell bound on deferred ones.
+    const cells = deferred ? this.getSelectionCellCount() : 0;
+    const selection = cells > 0 && cells <= 3000 ? this.getSelection() : "";
     this.core.write(
       data,
-      this.synchronizedRenderTimer === null
+      this.synchronizedRenderTimer === null && this.synchronizedTail === 0
         ? undefined
         : () => this.cancelSynchronizedRenderTimer(),
     );
+    if (this.synchronizedTail > 0) {
+      this.synchronizedTail = Math.max(0, this.synchronizedTail - data.length);
+      if (!this.synchronizedTail) this.core.endSynchronizedOutput();
+    }
+    if (cells > 3000 || (cells > 0 && this.getSelection() !== selection)) {
+      this.clearSelection({ source: "output" });
+    }
+    this.restartCursor();
     if (this.predictor) {
       this.predictor.noteOutput(data, Date.now());
       // Full-screen programs draw their own echo anywhere on the screen: never predict there.
@@ -450,7 +467,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   }
 
   fit(): boolean {
-    if (this.disposed || document.hidden || !this.visible) return false;
+    if (this.disposed || !this.visible) return false;
     const width = this.mount.clientWidth;
     const height = this.mount.clientHeight;
     if (width <= 0 || height <= 0) {
@@ -637,6 +654,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   }
 
   private cancelSynchronizedRenderTimer(): void {
+    this.synchronizedTail = 0;
     if (this.synchronizedRenderTimer === null) return;
     window.clearTimeout(this.synchronizedRenderTimer);
     this.synchronizedRenderTimer = null;
@@ -652,14 +670,13 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       window.cancelAnimationFrame(this.frame);
       this.frame = 0;
     }
-    if (this.pacer.pending) {
-      this.cancelSynchronizedRenderTimer();
-      return true;
-    }
-    if (this.synchronizedRenderTimer === null) {
+    if (this.synchronizedRenderTimer === null && !this.synchronizedTail) {
       this.synchronizedRenderTimer = window.setTimeout(() => {
         this.synchronizedRenderTimer = null;
-        if (this.pacer.pending) return;
+        // A closing marker already received by the deadline belongs to the
+        // atomic update. Later traffic must not postpone recovery indefinitely.
+        this.synchronizedTail = this.pacer.queuedUnits;
+        if (this.synchronizedTail) return;
         this.core.endSynchronizedOutput();
         this.renderFrame();
       }, SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS);

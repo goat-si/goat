@@ -80,6 +80,7 @@ export abstract class SurfaceInput {
   protected abstract fontFamily: string;
   protected abstract theme: GhosttyTheme;
   protected abstract requestRender(): void;
+  protected abstract restartCursor(): void;
   protected abstract readScrollbarState(): GhosttyScrollbar | null;
   protected abstract refreshHoveredLink(): void;
   protected abstract scrollViewport(delta: number): void;
@@ -214,6 +215,7 @@ export abstract class SurfaceInput {
 
   /** Typed text and keys: the echo predictor sees them before they leave (Perf-R6c). */
   private sendTyped(data: string): void {
+    this.restartCursor();
     if (this.predictor && !this.inputBlocked) {
       this.predictor.noteInput(data, Date.now());
       this.renderPrediction();

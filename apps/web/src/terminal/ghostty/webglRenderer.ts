@@ -1,3 +1,4 @@
+import { bitmapLayer } from "./bitmapLayer";
 import { ghosttyColorsEqual, type GhosttyRow } from "./core";
 import { ATLAS_SIZE, GlyphAtlas, hashRow, sameRow } from "./webglAtlas";
 import { renderGhosttySnapshot } from "./renderer";
@@ -183,6 +184,7 @@ class WebGLRenderer {
  * both backends. Reveal GL only after the complete first draw. */
 export class TerminalRenderer {
   private gpu: HTMLCanvasElement | null = null;
+  private layer: HTMLDivElement | null = null;
   private renderer: WebGLRenderer | null = null;
   private gl: WebGL2RenderingContext | null = null;
   private last: Paint | null = null;
@@ -217,21 +219,19 @@ export class TerminalRenderer {
     }
     this.renderer = new WebGLRenderer(gl);
     this.gpu = gpu;
-    gpu.className = "goat-ghostty-gpu";
-    gpu.hidden = true;
-    gpu.setAttribute("aria-hidden", "true");
+    this.layer = bitmapLayer(gpu, "goat-ghostty-gpu");
     gpu.addEventListener("webglcontextlost", this.lost);
     gpu.addEventListener("webglcontextrestored", this.restored);
-    this.mount.insertBefore(gpu, target);
+    this.mount.insertBefore(this.layer, target);
   }
 
   draw(paint: Paint): void {
     this.last = paint;
     try {
       if (!this.attempted) this.init(paint.context.canvas);
-      if (this.renderer && this.gpu && !this.gl?.isContextLost()) {
+      if (this.renderer && this.gpu && this.layer && !this.gl?.isContextLost()) {
         this.renderer.draw(this.gpu, paint);
-        this.gpu.hidden = false;
+        this.layer.hidden = false;
         paint.context.canvas.style.opacity = "0";
         return;
       }
@@ -240,7 +240,7 @@ export class TerminalRenderer {
       this.dispose();
     }
     const switching = paint.context.canvas.style.opacity === "0";
-    if (this.gpu) this.gpu.hidden = true;
+    if (this.layer) this.layer.hidden = true;
     if (switching) paint.context.canvas.style.opacity = "";
     renderGhosttySnapshot(switching ? { ...paint, forceFull: true } : paint);
   }
@@ -248,7 +248,7 @@ export class TerminalRenderer {
   private readonly lost = (event: Event) => {
     event.preventDefault();
     this.renderer = null;
-    if (this.gpu) this.gpu.hidden = true;
+    if (this.layer) this.layer.hidden = true;
     if (this.last && this.visible()) this.draw({ ...this.last, forceFull: true });
   };
 
@@ -266,7 +266,8 @@ export class TerminalRenderer {
   dispose(): void {
     this.gpu?.removeEventListener("webglcontextlost", this.lost);
     this.gpu?.removeEventListener("webglcontextrestored", this.restored);
-    this.gpu?.remove();
+    this.layer?.remove();
+    this.layer = null;
     this.gl?.getExtension("WEBGL_lose_context")?.loseContext();
     this.gl = null;
     this.renderer = null;

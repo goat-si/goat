@@ -59,6 +59,14 @@ for (const scheme of ["dark", "light"]) {
     expect(getComputedStyle(cursor).opacity).toBe("0");
     expect(draws).not.toHaveBeenCalled();
     expect(snapshots).not.toHaveBeenCalled();
+    surface.write("!");
+    await frame();
+    expect(getComputedStyle(cursor).opacity).toBe("1");
+    animation.currentTime = 750;
+    surface.input.value = "a";
+    surface.input.dispatchEvent(new InputEvent("input", { data: "a", inputType: "insertText" }));
+    await frame();
+    expect(getComputedStyle(cursor).opacity).toBe("1");
     surface.setInputBlocked(true);
     await frame();
     expect(getComputedStyle(cursor).animationPlayState).toBe("paused");
@@ -112,6 +120,7 @@ it("admits Korean Ctrl+I and keeps composition intact during paced synchronized 
 function rendererName(name: string) {
   const original = HTMLCanvasElement.prototype.getContext;
   const attempts: WebGLContextAttributes[] = [];
+  const canvases: HTMLCanvasElement[] = [];
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
     this: HTMLCanvasElement,
     kind: string,
@@ -120,6 +129,7 @@ function rendererName(name: string) {
     if (kind !== "webgl2" || attributes === undefined)
       return Reflect.apply(original, this, [kind, attributes]);
     attempts.push(attributes);
+    canvases.push(this);
     const gl = Reflect.apply(original, this, [
       kind,
       { ...attributes, failIfMajorPerformanceCaveat: false },
@@ -132,11 +142,11 @@ function rendererName(name: string) {
     );
     return gl;
   });
-  return attempts;
+  return { attempts, canvases };
 }
 
 it("probes for a major caveat and draws with Canvas on software GL", async () => {
-  const attempts = rendererName("ANGLE (SwiftShader)");
+  const { attempts } = rendererName("ANGLE (SwiftShader)");
   const paint = vi.spyOn(CanvasRenderingContext2D.prototype, "fillText");
   await start();
   surface.write("software");
@@ -147,13 +157,15 @@ it("probes for a major caveat and draws with Canvas on software GL", async () =>
 });
 
 it("retains clean rows, skips equal output, recovers the same frame across context loss", async () => {
-  rendererName("Hardware test adapter");
+  const { canvases } = rendererName("Hardware test adapter");
   const draw = vi.spyOn(WebGL2RenderingContext.prototype, "drawArraysInstanced");
   await start();
   surface.write("sample 한글\r\nsecond");
   await frame();
   expect(draw).toHaveBeenCalled();
-  const gpu = mount.querySelector<HTMLCanvasElement>(".goat-ghostty-gpu")!;
+  const gpu = canvases[0]!;
+  const layer = mount.querySelector<HTMLElement>(".goat-ghostty-gpu")!;
+  expect(mount.querySelectorAll("canvas")).toHaveLength(1);
   const capture = () => {
     const copy = document.createElement("canvas");
     copy.width = gpu.width;
@@ -187,19 +199,19 @@ it("retains clean rows, skips equal output, recovers the same frame across conte
   extension.loseContext();
   await lost;
   expect(surface.canvas.style.opacity).not.toBe("0");
-  expect(gpu.hidden).toBe(true);
+  expect(layer.hidden).toBe(true);
   surface.write("\rrecovered");
   await frame();
   const restored = transition("webglcontextrestored");
   extension.restoreContext();
   await restored;
   await frame();
-  expect(gpu.hidden).toBe(false);
+  expect(layer.hidden).toBe(false);
   expect(getRow(4)).toEqual(first);
 });
 
 it("matches Canvas for transparent Powerline, selection, CJK, links and theme changes at fractional DPR", async () => {
-  rendererName("Hardware test adapter");
+  const { canvases } = rendererName("Hardware test adapter");
   const { TerminalRenderer } = await import("./webglRenderer");
   const { renderGhosttySnapshot, measureGhosttyCell } = await import("./renderer");
   const canvas = document.createElement("canvas");
@@ -239,8 +251,10 @@ it("matches Canvas for transparent Powerline, selection, CJK, links and theme ch
       };
       renderGhosttySnapshot(paint);
       renderer.draw(paint);
-      const gpu = mount.querySelector<HTMLCanvasElement>(".goat-ghostty-gpu")!;
-      expect(gpu.hidden).toBe(false);
+      const gpu = canvases[0]!;
+      const layer = mount.querySelector<HTMLElement>(".goat-ghostty-gpu")!;
+      expect(mount.querySelectorAll("canvas")).toHaveLength(1);
+      expect(layer.hidden).toBe(false);
       const copy = document.createElement("canvas");
       copy.width = canvas.width;
       copy.height = canvas.height;

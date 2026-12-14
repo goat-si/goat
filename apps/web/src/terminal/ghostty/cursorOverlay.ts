@@ -1,3 +1,4 @@
+import { bitmapLayer } from "./bitmapLayer";
 import { GHOSTTY_CELL_WIDE } from "./core";
 import { renderGhosttySnapshot } from "./renderer";
 import "./cursorOverlay.css";
@@ -8,18 +9,27 @@ export type Paint = Parameters<typeof renderGhosttySnapshot>[0];
  * (including Powerline and wide cells). Only CSS changes opacity during blink. */
 export class CursorOverlay {
   private readonly canvas = document.createElement("canvas");
+  private readonly layer = bitmapLayer(this.canvas, "goat-ghostty-cursor");
   private last = "";
+  private blinking = false;
+  private animation: Animation | undefined;
+
+  restart(): void {
+    if (!this.blinking) return;
+    this.animation ??= this.layer.getAnimations?.()[0];
+    if (this.animation) this.animation.currentTime = 0;
+  }
 
   constructor(mount: HTMLElement) {
-    this.canvas.className = "goat-ghostty-cursor";
-    this.canvas.setAttribute("aria-hidden", "true");
     this.hide();
-    mount.append(this.canvas);
+    mount.append(this.layer);
   }
 
   hide(): void {
-    this.canvas.hidden = true;
-    this.canvas.setAttribute("data-blink", "false");
+    this.animation = undefined;
+    this.blinking = false;
+    this.layer.hidden = true;
+    this.layer.setAttribute("data-blink", "false");
   }
 
   draw(paint: Paint, blink: boolean): void {
@@ -36,10 +46,12 @@ export class CursorOverlay {
     const left = Math.floor(x);
     const width = Math.ceil(x + metrics.width * (wide ? 2 : 1) * dpr) - left;
     const canvas = this.canvas;
-    canvas.style.left = left / dpr + "px";
-    canvas.style.top = top / dpr + "px";
-    canvas.hidden = false;
-    canvas.setAttribute("data-blink", String(blink && s.cursorStyle !== 3));
+    this.layer.style.left = left / dpr + "px";
+    this.layer.style.top = top / dpr + "px";
+    this.layer.hidden = false;
+    this.blinking = blink && s.cursorStyle !== 3;
+    if (!this.blinking) this.animation = undefined;
+    this.layer.setAttribute("data-blink", String(this.blinking));
     const key = [
       width,
       height,
@@ -107,6 +119,6 @@ export class CursorOverlay {
   }
 
   dispose(): void {
-    this.canvas.remove();
+    this.layer.remove();
   }
 }
