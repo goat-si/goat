@@ -14,3 +14,29 @@ Base `ad596c798b6ecee3d46904360973b4831402485c` on `origin/goat2`, branch `goat/
 ## Red measurements
 
 `pnpm --filter @goat/mobile test HomeList.render-isolation HomeRouteScreen.apk GoatBotNativeFeed.test GoatBotScreen.nativeFeed ThreadFeedNativeAdapter ThreadFeed.streaming-memo threadFeedNativeRowMapper ThreadDetailScreen.render-isolation` failed six tests. The 120-card route rebuilt 30 project option arrays and rendered 30 empty group sections (3,600 unused card projections). The list hook and recycler comparator rendered 30 changed rows. Fifteen Bot updates rendered 1,650 historical RN rows, 15 active rows and 15 editor controls. The header stayed quiet. Native Bot repeated 3,300 completed reply checks. The Thread mapper rebuilt 3,300 message rows. Revision-1 paging still selected RN. Test the final prepend, mixed rows and retry before enabling it.
+
+## Results and decisions
+
+Regression commit `240f4e53b97b3a0a7d64439015e9dda436056ca8`, implementation `16eaa8ecf4677ff73f4690f13eb37bca1ef913df`, layer and test follow-up `26740ad449afd8534a583f8fe3e6372d6eec8262`. The same focused command now passes 70 tests in eight files.
+
+| Count after mount | Before | After |
+| --- | ---: | ---: |
+| Home route commits, 30 updates to 120 local and remote shells | 30 | 30 |
+| Home changed rows / unchanged rows | 30 / 0 | 30 / 0 |
+| New filter option arrays reaching Home | 30 | 0 |
+| Empty group renders / unused card projections | 30 / 3,600 | 0 / 0 |
+| Bot RN historical rows / live rows, 15 tail updates | 1,650 / 15 | 0 / 15 |
+| Bot editor / header renders | 15 / 0 | 0 / 0 |
+| Bot historical reply checks, 110 pairs and 15 updates with live text | 3,300 | 0 |
+| Thread historical user / completed Markdown commits, 110 pairs | 0 / 0 | 0 / 0 |
+| Thread feed / composer renders on 15 tool updates | 15 / 0 | 15 / 0 |
+| Thread native message rows rebuilt on 15 tool completions with text | 3,300 | 0 |
+| Revision-1 supported Bot history fixture sent to RN | 1 / 1 | 0 / 1 |
+
+- Home route and list are separate probes. The route substitutes the HomeScreen boundary, while the list uses the production list hook and recycler equality. The populated test now proves both priority and section headers mount and stay quiet. Project renames invalidate the filter options. The empty group projection had no visible output.
+- Bot keeps rows whose grouping is unchanged and calls the latest committed selection handler. Reply eligibility uses exact text from the current window, including live overrides. Thread caches immutable presentation and citation work. Workflow, attachment, intent and footer decisions remain live. List traversal, active text parsing and genuine state updates remain.
+- The plan audits identified timestamp removal, reply renumbering and context-sensitive workflow eligibility. A same-run prepend failed the first additional regression. The handoff now resolves native answers and file strips to their parent, finds the old item by ID in the new window and uses the following message when its stamp disappears. Changing only the workflow opening still blocks the same cached object.
+- Bot uses the existing revision-1 edge signal and asynchronous prepare. The measured load/retry control is accessible at the start, including on short lists. The last prepend retains its inset until acknowledged. Pull refresh follows paging. Older builds keep the existing RN path. No native or wire changes.
+- The first layer check and ratchet run found additional Bot-to-Thread imports. The screen now supplies its existing control, and the composer uses the shared callback hook. The layer check passed without allowlist edits. The expanded mobile check includes React Compiler coverage, freeze guard, startup graph, Bot screen, mapper, history and streaming suites. Final gate results accompany the PR head.
+
+NOT RUN: Release Hermes simulator and screenshot. The coordinator owns that check on the pushed head, including short chats, mixed history and the changed populated screen. The counters measure React and projection work, not device FPS or pixel alignment.
