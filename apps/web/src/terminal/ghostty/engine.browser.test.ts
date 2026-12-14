@@ -117,8 +117,9 @@ function rendererName(name: string) {
     kind: string,
     attributes?: WebGLContextAttributes,
   ) {
-    if (kind !== "webgl2") return Reflect.apply(original, this, [kind, attributes]);
-    attempts.push(attributes ?? {});
+    if (kind !== "webgl2" || attributes === undefined)
+      return Reflect.apply(original, this, [kind, attributes]);
+    attempts.push(attributes);
     const gl = Reflect.apply(original, this, [
       kind,
       { ...attributes, failIfMajorPerformanceCaveat: false },
@@ -179,10 +180,19 @@ it("retains clean rows, skips equal output, recovers the same frame across conte
   expect(draw).toHaveBeenCalledTimes(1);
   expect(capture()).not.toEqual(original);
   expect(getRow(4)).toEqual(first);
-  gpu.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+  const extension = gpu.getContext("webgl2")!.getExtension("WEBGL_lose_context")!;
+  const transition = (name: string) =>
+    new Promise<void>((resolve) => gpu.addEventListener(name, () => resolve(), { once: true }));
+  const lost = transition("webglcontextlost");
+  extension.loseContext();
+  await lost;
   expect(surface.canvas.style.opacity).not.toBe("0");
   expect(gpu.hidden).toBe(true);
-  gpu.dispatchEvent(new Event("webglcontextrestored"));
+  surface.write("\rrecovered");
+  await frame();
+  const restored = transition("webglcontextrestored");
+  extension.restoreContext();
+  await restored;
   await frame();
   expect(gpu.hidden).toBe(false);
   expect(getRow(4)).toEqual(first);

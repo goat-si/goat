@@ -26,3 +26,72 @@ group must not expire just because bytes are queued locally. Preserve immediate 
 predictive echo. Reset and dispose must discard queued work. Apply physical Hangul controls only after
 interception, composition, AltGr and clipboard shortcuts. The initial bundle check measured 4,822,878 raw
 and 1,420,802 gzip bytes of entry JS.
+
+## Implementation and red-first evidence
+
+At the base above, `pnpm --filter @goat2/web test src/terminal/ghostty/` had all 112 existing
+assertion groups passing and six new failures. These included immediate consumption of the full flood,
+an intermediate deadline, hidden writes, the idle blink timer, stretched sizing, and Ctrl+ㅑ / Ctrl+ㅡ
+returning escape sequences. The six new Chromium cases also failed on the old production code,
+including the missing driver probe and missing instanced draw.
+
+Commit `00d2dcccd7d7584704973e96835960c490a87f25` separated input, pointer and mouse helpers.
+`surface.ts` loads `presentation.ts` alongside the terminal font. The existing `renderer.ts` stays
+unchanged. `webglRenderer.ts` keeps a preserved drawing buffer, hashes only candidate rows, compares
+equal hashes against retained immutable rows, and submits instanced quads. `webglAtlas.ts` packs
+glyphs and wide pairs into a bounded texture. For shaping, decorations, selection, backgrounds and
+Powerline seams it rasterizes a complete row with the reference painter and uploads tiles. This trades
+some CPU work for shared layout behavior. The cursor uses the same painter for a single-cell canvas
+with a CSS opacity animation. The pointer target survives both context loss and restoration.
+
+`outputPacer.ts` accepts the first small write immediately, then shares a 16 KiB UTF-8 budget among
+writers. Large backlogs and returns permit 256 KiB bursts. Only pending hidden work schedules a 200 ms
+timer. A return holds presentation until the backlog observed on return has drained. Reset replay still
+uses the core's existing synchronous PTY-reply suppression. A synchronized resize waits to call
+`core.resize` because that call itself ends synchronized mode. Resize feedback follows dispatch by
+120 ms and expires after one second. A null shared grid means there is no network size to compare.
+
+Commit `f521b1d9c6bc6721e4077a64ed0fd81f8115f5b4` added explicit guards and moved the pinned canvas
+out of layout. The old one-canvas assertion failed with two on Canvas fallback. The browser test at
+`apps/web/src/terminal/terminalIdleSuspend.browser.test.tsx` now verifies exactly one input target,
+one cursor, at most one GPU canvas, their total, and zero canvases on suspension. The 1.25 DPR pixel
+comparison first found 422 differences at the underline. Retaining the original rounding phase and
+nominal CSS height reduced that count to zero. Light and dark captures were inspected with a Korean
+prompt, Japanese text, Powerline, emoji and a block cursor.
+
+## Measurements
+
+The first static import exceeded the terminal drawer first-frame gzip ceiling by 1,798 bytes.
+`node apps/web/scripts/check-entry-bundle.mjs --report <report>` passed on `f521b1d9c6` with
+4,822,878 raw / 1,420,806 gzip entry bytes. The two entry module lists and their rendered sizes
+matched the base exactly. Gzip differed by four bytes. The separate presentation chunk was 13,393
+raw bytes. Threads with the drawer open used 2,957,737 gzip bytes against the 2,960,000 ceiling.
+The browser-perf return probe on `00d2dcccd7` reported 512 KiB of output, 0 KiB resent when kept,
+512 KiB resent after eviction, one resubscription and zero long tasks in either return.
+
+## Local verification
+
+The implementation through `f521b1d9c6` passed the following local checks.
+
+- `pnpm --filter @goat2/web test src/terminal/ghostty/` passed 122 tests in eight files.
+- `pnpm --filter @goat2/web test:browser src/terminal/ghostty/` passed 31 tests in three files.
+- `pnpm --filter @goat2/web test src/terminal/ src/components/ThreadTerminalDrawer.test.ts` passed 193 tests.
+- `pnpm --filter @goat2/web test:browser src/terminal/ src/components/ProviderAuthTerminal.browser.test.tsx`
+  passed 45 tests including suspension and remount.
+- `pnpm --filter @goat2/web test src/perf/terminalReturn.performance.browser.test.tsx` exited 1 with
+  no files selected. The package's test alias selects only unit projects. The actual runner
+  `pnpm --filter @goat2/web test:browser-perf src/perf/terminalReturn.performance.browser.test.tsx --reporter=verbose --silent=false`
+  passed again on `f521b1d9c6` with the same 512 / 0 / 512 KiB results and zero long tasks.
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n`, `node apps/web/scripts/check-web-flat.mjs`,
+  `node --test apps/web/scripts/check-web-flat.test.mjs` (11 tests), scoped `pnpm lint:oxlint` and
+  `node scripts/check-discipline.ts origin/goat2 HEAD` passed. The largest changed file was 975 lines.
+  The test harness moved to the test folder after the seam audit identified a test-only export in product
+  code. Guarding resources and joining paced parts cleared the remaining ratchets.
+
+Chromium exercised real WebGL2 shaders with a test-only override of the driver admission probe.
+Software rejection was checked separately. The first recovery test dispatched synthetic events. A stronger rerun used
+`WEBGL_lose_context` to lose and restore the actual Chromium context, wrote output while on Canvas and
+verified that the retained row survived recovery (seven of seven engine browser tests passed).
+NOT RUN: native hardware GPU throughput comparison against other terminals, packaged Electron with a live
+PTY, a physical Korean IME and OS-level idle CPU sampling. Browser tests cover synthetic composition, render
+calls and timer scheduling. The return benchmark measures history traffic and long tasks, not GPU throughput.
