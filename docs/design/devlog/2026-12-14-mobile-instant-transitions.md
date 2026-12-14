@@ -49,3 +49,9 @@ D-1 re-audit of `8606361b7e` passed with zero P0/P1 before production edits. Red
 - `e1ecc11b45` preserves Inbox controls and scroll when the focus-owned child closes. The failing reveal test and 12 other Inbox tests passed after the fix. Approval cleanup and the account/refusal stores are unchanged.
 
 Exact publication SHA, full checks and independent verdicts belong to the PR and coordinator report. JS renderer commits verify ordering only. NOT RUN: native frame timings, paired simulator and physical device tests in this lane.
+
+## Code review follow-up
+
+Astra found a P1 on `f8852ab595`. A ready thread briefly exposed a second, interactive queueing composer. This could discard attachment references, and the resolved-creation regression showed the server id missing from the first committed binding. `06df773d26` supersedes the proposed ready-thread fallback. Publish the guarded live binding immediately and defer its auxiliary Git and terminal queries only. The pre-existing genuinely unloaded thread path is unchanged. Thread host, handoff and fallback tests passed 15/15.
+
+The same follow-up fixes a late split-page cleanup clearing Inbox presence and a hidden Library missing a shared A → C → A sequence. A session-only selection revision expires the local override without storing user data. Both regressions failed before the fix and the combined targeted rerun passed 46 tests. Mask stale Threads rows from accessibility while the new list projects. A single-batch return to the original tab now records three abandoned NAV-01 marks and times the last tap. It recorded two before the fix. All 23 targeted navigation tests passed.
