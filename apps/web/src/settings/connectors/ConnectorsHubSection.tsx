@@ -558,7 +558,7 @@ function StarterCatalogDialog({
                               {t("settings.connectors.draftSendGuardBadge")}
                             </Badge>
                           ) : null}
-                          {entry.macosOnly ? (
+                          {entry.macosOnly && entry.authMode !== "local_stdio" ? (
                             <Badge variant="outline">{t("settings.connectors.macosBadge")}</Badge>
                           ) : null}
                         </div>

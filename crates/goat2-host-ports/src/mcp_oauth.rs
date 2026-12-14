@@ -45,6 +45,21 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     /// Finishes a sign-in from the callback; returns the server name.
     async fn complete_login(&self, callback: McpOAuthCallback)
     -> Result<String, McpOAuthErrorCode>;
+    /// Looks up any registered mobile return scheme (`goat2`, `goat2-dev`, `goat2-preview`)
+    /// associated with a callback `state` token BEFORE or AFTER completion (metadata-only).
+    fn take_mobile_return_scheme(&self, _state: &str) -> Option<String> {
+        None
+    }
+    /// Dispatches a human-approved Draft-to-Send JSON-RPC body once to the upstream MCP server
+    /// using the verified account's OAuth token (never resending on 401).
+    async fn execute_approved_draft_send(
+        &self,
+        _server: &str,
+        _account_id: Option<&str>,
+        _body_bytes: Vec<u8>,
+    ) -> Result<serde_json::Value, String> {
+        Err("Draft-to-Send dispatch is not supported by this OAuth broker.".to_owned())
+    }
     /// Signs out of a server.
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode>;
     /// Bumped whenever a server's sign-in state changes (a sign-in started, its callback ended it,

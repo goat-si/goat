@@ -350,6 +350,30 @@ impl StandingGrantStore {
     }
 
     /// Atomically verifies and consumes a single-use receipt (preventing replay and batch reuse).
+    /// Non-destructive check whether a receipt is currently valid and unconsumed (used by
+    /// fail-whole multi-item batch verification before consuming any receipt).
+    #[allow(clippy::too_many_arguments)]
+    pub fn has_valid_unconsumed_receipt(
+        &self,
+        receipt_id: &str,
+        account_id: &str,
+        connector_id: &str,
+        action: &str,
+        effective_payload_hash: &str,
+        expected_policy_version: u64,
+        now_ms: i64,
+    ) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.receipts.get(receipt_id).is_some_and(|r| {
+            r.expires_at_ms >= now_ms
+                && r.account_id == account_id
+                && r.connector_id == connector_id
+                && r.action == action
+                && r.effective_payload_hash == effective_payload_hash
+                && r.policy_version == expected_policy_version
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn consume_receipt_atomic(
         &self,

@@ -1,9 +1,39 @@
 // Settings › Connectors hook on mobile: communicates strictly single-hop with the paired host's
 // owner-phone connectors router (`/api/connectors/*`) over the Pen HTTP tunnel (`penAwareFetch`).
-import { APP_SCHEMES, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
+import {
+  APP_SCHEMES,
+  MOBILE_APP_IDENTITY,
+  PRODUCTION_SCHEME,
+} from "@goat2/client/mobile-app-identity";
 import type { EnvironmentId } from "@goat2/contracts";
+import Constants from "expo-constants";
 import { useEffect, useState } from "react";
 import { Linking } from "react-native";
+
+/**
+ * Resolves the active mobile build's registered URL scheme from Expo config (`goat2`, `goat2-dev`,
+ * or `goat2-preview`), matching `mobileOAuth.ts` without cross-feature imports.
+ */
+export function resolveCurrentMobileOAuthScheme(
+  expoConfig:
+    | {
+        readonly scheme?: string | readonly string[];
+        readonly extra?: { readonly appVariant?: unknown };
+      }
+    | null
+    | undefined = Constants.expoConfig,
+): string {
+  const declared = expoConfig?.scheme;
+  const first = typeof declared === "string" ? declared : declared?.[0];
+  const normalized = first?.trim().toLowerCase();
+  if (normalized && (APP_SCHEMES as readonly string[]).includes(normalized)) {
+    return normalized;
+  }
+  const variant = expoConfig?.extra?.appVariant;
+  if (variant === "development") return MOBILE_APP_IDENTITY.development.scheme;
+  if (variant === "preview") return MOBILE_APP_IDENTITY.preview.scheme;
+  return PRODUCTION_SCHEME;
+}
 
 import { PEN_HTTP_HOST, penAwareFetch } from "../../connection/penHttpTunnel";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -347,18 +377,19 @@ export function useMobileConnectors(
       return res.ok;
     },
     startOAuthLogin: async (server, accountId) => {
+      const mobileScheme = resolveCurrentMobileOAuthScheme();
       const res = await runPost(`oauth:${server}`, "/api/connectors/oauth/login", {
         server,
         ...(accountId ? { accountId } : {}),
         returnToMobileApp: true,
-        mobileScheme: PRODUCTION_SCHEME,
+        mobileScheme,
       });
       if (!res.ok || !res.data || typeof res.data !== "object") return;
       const login = res.data as { readonly authorizationUrl?: string };
       if (!login.authorizationUrl) return;
       // Validate scheme + open system browser for OAuth; host completes token exchange on callback.
       if (
-        (APP_SCHEMES as readonly string[]).includes(PRODUCTION_SCHEME) &&
+        (APP_SCHEMES as readonly string[]).includes(mobileScheme) &&
         login.authorizationUrl.startsWith("https://")
       ) {
         await Linking.openURL(login.authorizationUrl).catch(() => undefined);

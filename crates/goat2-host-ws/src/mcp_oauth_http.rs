@@ -429,8 +429,33 @@ async fn get_callback(
     Query(cb): Query<McpOAuthCallback>,
 ) -> Response {
     let copy = callback_copy(&headers);
+    let raw_state = cb.state.clone();
+    let mobile_scheme = raw_state
+        .as_deref()
+        .and_then(|st| s.api.take_mobile_return_scheme(st))
+        .filter(|scheme| goat2_contracts::is_valid_mobile_oauth_scheme(scheme));
     // Only this host's own sign-ins return here: a relayed one returns to its own listener.
-    match s.api.complete_login(cb).await {
+    let outcome = s.api.complete_login(cb).await;
+    if let (Some(scheme), Some(state)) = (mobile_scheme, raw_state) {
+        // Security invariant (P1-8 / P1-6): mobile deep-link return carries state + result ONLY,
+        // never tokens or authorization codes, with Cache-Control: no-store.
+        let result = match &outcome {
+            Ok(_) => "ok",
+            Err(McpOAuthErrorCode::AccessDenied) => "cancelled",
+            Err(_) => "error",
+        };
+        let encoded_state: String = url::form_urlencoded::byte_serialize(state.as_bytes()).collect();
+        let location = format!("{scheme}://oauth/connector-callback?state={encoded_state}&result={result}");
+        if let Ok(loc) = HeaderValue::from_str(&location) {
+            let mut resp = StatusCode::FOUND.into_response();
+            let h = resp.headers_mut();
+            h.insert(header::LOCATION, loc);
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            return resp;
+        }
+    }
+    match outcome {
         Ok(server) => callback_page(copy, true, Some(&server), ""),
         Err(code) => callback_page(copy, false, None, code.message()),
     }

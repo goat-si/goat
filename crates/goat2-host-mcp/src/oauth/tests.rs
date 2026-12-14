@@ -1566,3 +1566,394 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
     assert_eq!(r_wrong_acct.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_stdio_and_byo_vault() {
+    use goat2_contracts::{
+        BotConnectorBindings, BotConnectorGrant, ConnectorAccessLevel, ConnectorOnboardingState,
+        ConnectorPlacement, McpOAuthLoginRequest,
+    };
+    use goat2_host_ports::connectors::ConnectorService;
+    use goat2_host_ports::connectors::provenance::ApprovalActor;
+    use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
+    use std::collections::BTreeMap;
+
+    struct ScopedBindings(std::sync::Mutex<Option<BotConnectorBindings>>);
+    impl McpOAuthScope for ScopedBindings {
+        fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+            true
+        }
+        fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    let e = env().await;
+    let svc = ConnectorService::open(e.dir.path()).expect("open connector service");
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .expect("install gmail");
+    assert_eq!(
+        svc.registry.get("gmail").unwrap().onboarding_state,
+        ConnectorOnboardingState::NeedsAuth
+    );
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "gmail".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: format!("{}/mcp", base(&e.fake)),
+                    headers: BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+    let scope = Arc::new(ScopedBindings(std::sync::Mutex::new(None)));
+    e.broker.set_scope(scope.clone());
+    e.broker.set_connectors_service(svc.clone());
+
+    // P1-6: Store BYO OAuth Client ID in connector vault; begin_login consumes it automatically
+    // AND complete_login transitions gmail from NeedsAuth -> Connected!
+    use goat2_host_secrets::SecretStore as _;
+    let vault = goat2_host_secrets::store::FileSecretStore::open(e.dir.path().join("secrets"))
+        .expect("open vault");
+    vault
+        .set("connector-vault-gmail-oauth_client_id", b"byo-client-id-42")
+        .unwrap();
+
+    // P1-3: Sign in TWO distinct accounts (`work` and `personal`) on the same server with distinct tokens!
+    *e.fake.valid_access.lock().unwrap() = "at-1".into();
+    let work_req = McpOAuthLoginRequest {
+        server: "gmail".into(),
+        account_id: Some("work".into()),
+        account_label: Some("Work".into()),
+        client_id: None,
+        scopes: None,
+        return_to_mobile_app: true,
+        mobile_scheme: Some("goat2-dev".into()),
+    };
+    let work_started = e.broker.begin_login(work_req, REDIRECT).await.unwrap();
+    assert!(
+        work_started.authorization_url.contains("client_id=byo-client-id-42"),
+        "BYO vault oauth_client_id must be consumed by begin_login"
+    );
+    let work_cb = browser(&work_started.authorization_url).await;
+    let work_state = work_cb.state.clone().unwrap();
+    assert_eq!(
+        e.broker.take_mobile_return_scheme(&work_state).as_deref(),
+        Some("goat2-dev")
+    );
+    e.broker.complete_login(work_cb).await.unwrap();
+    assert_eq!(
+        svc.registry.get("gmail").unwrap().onboarding_state,
+        ConnectorOnboardingState::Connected
+    );
+
+    *e.fake.valid_access.lock().unwrap() = "at-2".into();
+    let pers_req = McpOAuthLoginRequest {
+        server: "gmail".into(),
+        account_id: Some("personal".into()),
+        account_label: Some("Personal".into()),
+        client_id: None,
+        scopes: None,
+        return_to_mobile_app: false,
+        mobile_scheme: None,
+    };
+    let pers_started = e.broker.begin_login(pers_req, REDIRECT).await.unwrap();
+    let pers_cb = browser(&pers_started.authorization_url).await;
+    e.broker.complete_login(pers_cb).await.unwrap();
+
+    svc.record_observed_tools(
+        "gmail",
+        &[
+            ToolSurfaceDescriptor {
+                name: "list_messages".into(),
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                schema_digest: "sha256:l".into(),
+            },
+            ToolSurfaceDescriptor {
+                name: "send_message".into(),
+                read_only_hint: Some(false),
+                destructive_hint: Some(false),
+                schema_digest: "sha256:s".into(),
+            },
+        ],
+        &["127.0.0.1".into()],
+    )
+    .unwrap();
+    svc.registry.record_human_reconsent("gmail").unwrap();
+
+    let gw_token = e.broker.mint_gateway_token(
+        "thr-multi",
+        "gmail",
+        &format!("{}/mcp", base(&e.fake)),
+        &Default::default(),
+    );
+    let addr = serve(gateway_router(e.broker.clone())).await;
+    let gw_full = format!("http://{addr}/mcp/gateway/gmail");
+    let client = reqwest::Client::new();
+
+    // P1-3 proof: `work` and `personal` hold distinct OAuth tokens and each gateway call forwards
+    // its own account's token upstream; unregistered account `rogue` is refused 403!
+    let work_tok = e
+        .broker
+        .access_token_for_account("gmail", Some("work"), false)
+        .await
+        .unwrap();
+    let personal_tok = e
+        .broker
+        .access_token_for_account("gmail", Some("personal"), false)
+        .await
+        .unwrap();
+    assert_ne!(work_tok, personal_tok);
+
+    let list_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "list_messages", "arguments": {} }
+    });
+    *e.fake.valid_access.lock().unwrap() = work_tok.clone();
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
+    let rw = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&list_req)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rw.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().as_slice(),
+        &[format!("Bearer {work_tok}")]
+    );
+
+    *e.fake.valid_access.lock().unwrap() = personal_tok.clone();
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
+    let rp = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "personal")
+        .json(&list_req)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().as_slice(),
+        &[format!("Bearer {personal_tok}")]
+    );
+
+    let r_unknown = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "rogue")
+        .json(&list_req)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_unknown.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // P1-2 proof: (a) unresolvable draftId -> 403 fail-closed; (b) content-less attachment -> 403;
+    // (c) Gmail `htmlBody` is bound in the effective payload hash!
+    *e.fake.valid_access.lock().unwrap() = work_tok.clone();
+    let r_bad_draft = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "send_draft",
+                "arguments": {
+                    "draftId": "draft-nonexistent",
+                    "resolvedDraftCanonicalDigest": "sha256:caller-forged"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bad_draft.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let r_bad_att = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "send_message",
+                "arguments": {
+                    "to": ["a@example.com"],
+                    "subject": "Doc",
+                    "htmlBody": "<p>Original</p>",
+                    "attachments": [{ "name": "secret.pdf", "sha256": "forged-without-bytes" }]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bad_att.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // P1-1 + P1-2 proof: htmlBody send registers approval + PendingDraftSendDispatch; tampering
+    // htmlBody fails; multi-send batch [approved_1, unapproved_2] consumes ZERO receipts; and
+    // execute_approved_draft_send dispatches directly ONCE!
+    let html_send_1 = json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "send_message",
+            "arguments": {
+                "to": ["a@example.com"],
+                "subject": "HTML Test",
+                "htmlBody": "<p>Safe HTML</p>",
+                "attachments": [{ "name": "ok.txt", "contentType": "text/plain", "content": "aGVsbG8=" }]
+            }
+        }
+    });
+    let r_pending = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&html_send_1)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_pending.status(), reqwest::StatusCode::FORBIDDEN);
+    let r_pending_json: Value = r_pending.json().await.unwrap();
+    let app_id = r_pending_json["approvalId"].as_str().unwrap().to_owned();
+    let app_hash = r_pending_json["approvalHash"].as_str().unwrap().to_owned();
+
+    // Approve send_1 -> receipt issued + dispatch envelope exists
+    svc.decide_approval(
+        ApprovalActor::AuthenticatedHuman,
+        &app_id,
+        &app_hash,
+        true,
+        ConnectorService::now_ms(),
+    )
+    .expect("approve html_send_1");
+
+    // Multi-send batch [html_send_1 (approved), html_send_2 (unapproved)] -> 403 AND does NOT consume send_1's receipt!
+    let html_send_2 = json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "send_message",
+            "arguments": {
+                "to": ["b@example.com"],
+                "subject": "Second",
+                "htmlBody": "<p>Unapproved</p>"
+            }
+        }
+    });
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
+    let r_batch = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&json!([html_send_1, html_send_2]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_batch.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 0);
+
+    // Tampered htmlBody is refused and still leaves send_1's receipt intact!
+    let mut tampered_html = html_send_1.clone();
+    tampered_html["params"]["arguments"]["htmlBody"] = json!("<p>Injected link</p>");
+    let r_tampered_html = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&tampered_html)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_tampered_html.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 0);
+
+    // Direct execution via stored PendingDraftSendDispatch sends ONCE using verified `work` token!
+    let dispatch = svc
+        .take_pending_draft_dispatch(&app_id, ConnectorService::now_ms())
+        .expect("stored pending draft dispatch");
+    assert!(svc.consume_approved_draft_send_atomic(
+        "work",
+        "gmail",
+        &dispatch.effective_payload_hash,
+        dispatch.policy_version,
+        ConnectorService::now_ms(),
+    ));
+    e.broker
+        .execute_approved_draft_send(
+            &dispatch.server,
+            dispatch.account_id.as_deref(),
+            dispatch.body_bytes,
+        )
+        .await
+        .expect("direct dispatch executes once");
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().as_slice(),
+        &["Bearer at-1".to_owned()]
+    );
+
+    // P1-4 proof: Managed stdio connector (`apple-apps`) is OMITTED from resolve_session under ReadOnly scope!
+    svc.install_from_catalog_human("apple-apps", ConnectorPlacement::LocalHost)
+        .expect("install apple-apps");
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "apple-apps".into(),
+                McpServerConfig::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@goat/apple-apps-mcp".into()],
+                    env: BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+    *scope.0.lock().unwrap() = Some(BotConnectorBindings {
+        default_access: ConnectorAccessLevel::ReadOnly,
+        policy_version: 3,
+        connectors: BTreeMap::from([(
+            "apple-apps".into(),
+            BotConnectorGrant {
+                access: ConnectorAccessLevel::ReadOnly,
+                allowed_accounts: None,
+                allowed_tools: None,
+                approval_override: None,
+            },
+        )]),
+    });
+    let store = goat2_host_gateway::mcp_servers::McpServerStore::open(e.dir.path()).unwrap();
+    let av = Arc::new(goat2_host_secrets::approval_values::ApprovalValues::default());
+    let bundle = e
+        .broker
+        .resolve_session(
+            &store,
+            "codex",
+            &e.settings.get(),
+            None,
+            &av,
+            GatewaySession {
+                thread_id: "thr-multi",
+                mcp_url: "http://127.0.0.1:41234/mcp",
+            },
+        )
+        .await;
+    assert!(
+        !bundle.servers.iter().any(|s| s.name == "apple-apps"),
+        "managed stdio connector MUST NOT mount directly when bot scope is ReadOnly"
+    );
+}

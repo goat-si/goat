@@ -39,17 +39,36 @@ pub fn gateway_url(mcp_url: &str, name: &str) -> Option<String> {
 }
 
 impl McpOAuthBroker {
-    /// Configured HTTP servers holding an OAuth record for their current URL (connected, or
-    /// needing a new sign-in so the agent hears why calls fail).
+    /// Configured HTTP servers holding an OAuth record for their current URL OR registered as
+    /// managed HTTP connectors (so every managed HTTP connector passes through host policy,
+    /// scoping, Draft->Send approval, and response redaction).
     pub fn gateway_servers(&self, settings: &HostSettings) -> BTreeSet<String> {
+        let connectors = self.connectors_service();
         settings
             .mcp_servers
             .iter()
             .filter_map(|(name, cfg)| match cfg {
-                McpServerConfig::Http { url, .. } => match self.store.load(name) {
-                    Ok(Some(rec)) if rec.resource_for(url) => Some(name.clone()),
-                    _ => None,
-                },
+                McpServerConfig::Http { url, .. } => {
+                    let acct_prefix = format!("{name}#account-");
+                    let has_oauth = matches!(
+                        self.store.load(name),
+                        Ok(Some(rec)) if rec.resource_for(url)
+                    ) || self
+                        .store
+                        .indexed_servers()
+                        .ok()
+                        .is_some_and(|keys| {
+                            keys.iter().any(|k| {
+                                k.starts_with(&acct_prefix)
+                                    && matches!(self.store.load(k), Ok(Some(rec)) if rec.resource_for(url))
+                            })
+                        });
+                    let is_managed_connector = connectors
+                        .as_ref()
+                        .and_then(|svc| svc.registry.get(name))
+                        .is_some();
+                    (has_oauth || is_managed_connector).then(|| name.clone())
+                }
                 McpServerConfig::Stdio { .. } => None,
             })
             .collect()
@@ -79,6 +98,8 @@ impl McpOAuthBroker {
             )
             .await;
         let mut guards = Vec::new();
+        let connectors_svc = self.connectors_service();
+        let bot_bindings = self.bot_bindings_for(session.thread_id);
         bundle.servers.retain_mut(|server| {
             // Universal host scope enforcement: any server excluded by BotTools or BotConnectorBindings
             // is omitted from the session mount regardless of transport.
@@ -87,6 +108,45 @@ impl McpOAuthBroker {
                 return false;
             }
             if !gateway.contains(&server.name) {
+                // P1-4: Direct unmediated mounts (e.g. managed stdio connectors like `apple-apps`
+                // or non-gateway transports) MUST NOT bypass host-enforced connector policies:
+                // refuse direct mount when the connector is disabled/pending, requires Draft->Send
+                // approval, or the bot has narrowed connector access (ReadOnly/Off/account/tool limits).
+                if let Some(svc) = &connectors_svc
+                    && let Some(rec) = svc.registry.get(&server.name)
+                {
+                    if !rec.enabled
+                        || rec.onboarding_state
+                            == goat2_contracts::ConnectorOnboardingState::PendingApproval
+                    {
+                        return false;
+                    }
+                    if matches!(
+                        rec.spec,
+                        goat2_contracts::ConnectorTierSpec::Mcp {
+                            requires_draft_to_send_approval: true,
+                            ..
+                        }
+                    ) {
+                        return false;
+                    }
+                    if let Some(ref bindings) = bot_bindings {
+                        let grant = bindings.connectors.get(&server.name);
+                        let effective = grant.map(|g| g.access).unwrap_or(bindings.default_access);
+                        let has_sub_limits = grant.is_some_and(|g| {
+                            g.allowed_accounts.is_some() || g.allowed_tools.is_some()
+                        });
+                        if effective != goat2_contracts::ConnectorAccessLevel::ReadWrite
+                            || has_sub_limits
+                        {
+                            tracing::debug!(
+                                server = %server.name,
+                                "omitting direct stdio/non-gateway managed connector under restricted bot scope"
+                            );
+                            return false;
+                        }
+                    }
+                }
                 return true;
             }
             let ExternalMcpTransport::Http { url, headers } = &server.transport else {

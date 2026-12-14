@@ -51,6 +51,32 @@ impl McpOAuthScope for HostOAuthScope {
             _ => None,
         }
     }
+
+    fn approval_origin(&self, thread_id: &str) -> Option<goat2_contracts::ApprovalOrigin> {
+        let host = Host { inner: self.0.upgrade()? };
+        let id = ThreadId::from(thread_id);
+        let card = host.inner.store.card(&id)?;
+        let parent_thread_id = card.parent.as_ref().map(|p| p.thread_id.clone());
+        let bot_name = match resolve_owning_bot_status(&host, &card) {
+            OwningBotResolution::Found(bot) => Some(bot.name),
+            _ => None,
+        };
+        let depth = if parent_thread_id.is_some() { 1 } else { 0 };
+        let role = if parent_thread_id.is_some() {
+            "subagent"
+        } else if bot_name.is_some() {
+            "bot"
+        } else {
+            "agent"
+        };
+        Some(goat2_contracts::ApprovalOrigin {
+            thread_id: id,
+            parent_thread_id,
+            bot_name,
+            role: Some(role.to_owned()),
+            depth,
+        })
+    }
 }
 
 /// Installs the scope check and connector service on the host's broker.

@@ -30,6 +30,19 @@ impl McpOAuthApi for McpOAuthBroker {
         McpOAuthBroker::complete_login(self, callback).await
     }
 
+    fn take_mobile_return_scheme(&self, state: &str) -> Option<String> {
+        McpOAuthBroker::take_mobile_return_scheme(self, state)
+    }
+
+    async fn execute_approved_draft_send(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        body_bytes: Vec<u8>,
+    ) -> Result<serde_json::Value, String> {
+        McpOAuthBroker::execute_approved_draft_send(self, server, account_id, body_bytes).await
+    }
+
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
         McpOAuthBroker::revoke(self, server).await
     }

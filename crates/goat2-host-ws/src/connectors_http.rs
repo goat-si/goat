@@ -516,41 +516,30 @@ async fn post_install(
     };
     match svc.install_from_catalog_human(&req.preset_id, placement) {
         Ok(rec) => {
-            // Also register the MCP server in host `settings.mcp_servers` so OAuth login & gateway
-            // injection resolve it immediately without manual duplication.
-            if let goat2_contracts::ConnectorTierSpec::Mcp {
-                url,
-                command,
-                args,
-                ..
-            } = &rec.spec
-            {
-                let server_input = if let Some(url) = url {
-                    Some(goat2_contracts::McpServerInput::Http {
-                        enabled: true,
-                        url: url.clone(),
-                        headers: std::collections::BTreeMap::new(),
+            // P1-5: Register the MCP server in host `settings.mcp_servers` synchronously; if
+            // upsert fails, roll back the registry install and return the error to the UI.
+            if let Some(server) = mcp_server_input_for_record(&rec) {
+                let rid = format!("conn-install-{}", uuid::Uuid::new_v4().simple());
+                if let Err(err) = s
+                    .host
+                    .command(goat2_contracts::ClientFrame::UpsertMcpServer {
+                        req_id: rid.clone(),
+                        client_request_id: rid,
+                        name: rec.id.clone(),
+                        server,
+                        machine: None,
                     })
-                } else {
-                    command.as_ref().map(|cmd| goat2_contracts::McpServerInput::Stdio {
-                        enabled: true,
-                        command: cmd.clone(),
-                        args: args.clone(),
-                        env: std::collections::BTreeMap::new(),
-                    })
-                };
-                if let Some(server) = server_input {
-                    let rid = format!("conn-install-{}", uuid::Uuid::new_v4().simple());
-                    let _ = s
-                        .host
-                        .command(goat2_contracts::ClientFrame::UpsertMcpServer {
-                            req_id: rid.clone(),
-                            client_request_id: rid,
-                            name: rec.id.clone(),
-                            server,
-                            machine: None,
-                        })
-                        .await;
+                    .await
+                {
+                    let _ = svc.registry.remove(&rec.id);
+                    return finish(
+                        &s,
+                        &headers,
+                        json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({ "code": "mcp_upsert_failed", "message": err.message }),
+                        ),
+                    );
                 }
             }
             finish(
@@ -623,6 +612,7 @@ async fn post_update(
             ),
         );
     };
+    let enabled_changed = req.enabled.is_some();
     if let Some(enabled) = req.enabled {
         // Cannot activate a PendingApproval draft via generic update; use human approval endpoint.
         if enabled && rec.onboarding_state == ConnectorOnboardingState::PendingApproval {
@@ -681,6 +671,31 @@ async fn post_update(
             }
         }
     }
+    if enabled_changed
+        && let Some(server) = mcp_server_input_for_record(&rec)
+    {
+        let rid = format!("conn-toggle-{}", uuid::Uuid::new_v4().simple());
+        if let Err(err) = s
+            .host
+            .command(goat2_contracts::ClientFrame::UpsertMcpServer {
+                req_id: rid.clone(),
+                client_request_id: rid,
+                name: rec.id.clone(),
+                server,
+                machine: None,
+            })
+            .await
+        {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "code": "mcp_sync_failed", "message": err.message }),
+                ),
+            );
+        }
+    }
     match svc.registry.upsert(rec) {
         Ok(updated) => finish(
             &s,
@@ -724,6 +739,31 @@ async fn post_uninstall(
         Ok(v) => v,
         Err(r) => return *r,
     };
+    // P1-5: Clean up MCP server settings, OAuth tokens, proxy slots, and registry together.
+    let rid = format!("conn-uninstall-{}", uuid::Uuid::new_v4().simple());
+    if let Err(err) = s
+        .host
+        .command(goat2_contracts::ClientFrame::RemoveMcpServer {
+            req_id: rid.clone(),
+            client_request_id: rid,
+            name: req.connector_id.clone(),
+            machine: None,
+        })
+        .await
+        && err.code != goat2_contracts::AgentSurfaceErrorCode::NotFound
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "mcp_remove_failed", "message": err.message }),
+            ),
+        );
+    }
+    if let Some(api) = s.host.mcp_oauth_api() {
+        let _ = api.revoke(&req.connector_id).await;
+    }
     svc.proxy_pool.evict_connector(&req.connector_id);
     svc.health.reset(&req.connector_id);
     match svc.registry.remove(&req.connector_id) {
@@ -858,21 +898,138 @@ async fn post_decide_approval(
         Ok(v) => v,
         Err(r) => return *r,
     };
+    let now = ConnectorService::now_ms();
     match svc.decide_approval(
         ApprovalActor::AuthenticatedHuman,
         &req.approval_id,
         &req.approval_hash,
         req.approve,
-        ConnectorService::now_ms(),
+        now,
     ) {
-        Ok(outcome) => finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::OK,
-                json!({ "decided": true, "approved": matches!(outcome, goat2_host_ports::connectors::provenance::ApprovalOutcome::Approved { .. }) }),
-            ),
-        ),
+        Ok(outcome) => {
+            // P1-5: If an InstallPreview was approved, register its MCP server in settings too.
+            if let goat2_host_ports::connectors::provenance::ApprovalOutcome::Approved {
+                connector_id,
+                preview,
+                ..
+            } = &outcome
+            {
+                match preview.as_ref() {
+                    goat2_contracts::ConnectorApprovalPreview::InstallPreview { .. } => {
+                        if let Some(rec) = svc.registry.get(connector_id)
+                            && let Some(server) = mcp_server_input_for_record(&rec)
+                        {
+                            let rid = format!("conn-approve-{}", uuid::Uuid::new_v4().simple());
+                            let _ = s
+                                .host
+                                .command(goat2_contracts::ClientFrame::UpsertMcpServer {
+                                    req_id: rid.clone(),
+                                    client_request_id: rid,
+                                    name: rec.id.clone(),
+                                    server,
+                                    machine: None,
+                                })
+                                .await;
+                        }
+                    }
+                    goat2_contracts::ConnectorApprovalPreview::DraftToSend {
+                        approval_id,
+                        connector_id,
+                        account_id,
+                        effective_payload_hash,
+                        policy_version,
+                        ..
+                    } => {
+                        // P1-1: Execute the exact stored immutable Draft->Send payload ONCE upon
+                        // clicking "Approve & send" (consuming its single-use receipt atomically).
+                        if let Some(dispatch) = svc.take_pending_draft_dispatch(approval_id, now) {
+                            let Some(api) = s.host.mcp_oauth_api() else {
+                                return finish(
+                                    &s,
+                                    &headers,
+                                    json_response(
+                                        StatusCode::SERVICE_UNAVAILABLE,
+                                        json!({
+                                            "code": "oauth_unavailable",
+                                            "message": "OAuth broker unavailable to dispatch approved send.",
+                                            "decided": true,
+                                            "approved": true,
+                                            "sent": false
+                                        }),
+                                    ),
+                                );
+                            };
+                            if !svc.consume_approved_draft_send_atomic(
+                                account_id,
+                                connector_id,
+                                effective_payload_hash,
+                                *policy_version,
+                                now,
+                            ) {
+                                return finish(
+                                    &s,
+                                    &headers,
+                                    json_response(
+                                        StatusCode::CONFLICT,
+                                        json!({
+                                            "code": "receipt_already_consumed",
+                                            "message": "Approval receipt was already consumed or expired.",
+                                            "decided": true,
+                                            "approved": true,
+                                            "sent": false
+                                        }),
+                                    ),
+                                );
+                            }
+                            return match api
+                                .execute_approved_draft_send(
+                                    &dispatch.server,
+                                    dispatch.account_id.as_deref(),
+                                    dispatch.body_bytes,
+                                )
+                                .await
+                            {
+                                Ok(result) => finish(
+                                    &s,
+                                    &headers,
+                                    json_response(
+                                        StatusCode::OK,
+                                        json!({
+                                            "decided": true,
+                                            "approved": true,
+                                            "sent": true,
+                                            "result": result
+                                        }),
+                                    ),
+                                ),
+                                Err(err) => finish(
+                                    &s,
+                                    &headers,
+                                    json_response(
+                                        StatusCode::BAD_GATEWAY,
+                                        json!({
+                                            "code": "draft_send_dispatch_failed",
+                                            "message": err,
+                                            "decided": true,
+                                            "approved": true,
+                                            "sent": false
+                                        }),
+                                    ),
+                                ),
+                            };
+                        }
+                    }
+                }
+            }
+            finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::OK,
+                    json!({ "decided": true, "approved": matches!(outcome, goat2_host_ports::connectors::provenance::ApprovalOutcome::Approved { .. }) }),
+                ),
+            )
+        }
         Err(err) => finish(
             &s,
             &headers,
@@ -881,6 +1038,31 @@ async fn post_decide_approval(
                 json!({ "code": "approval_refused", "message": err.to_string() }),
             ),
         ),
+    }
+}
+
+fn mcp_server_input_for_record(
+    rec: &goat2_contracts::ConnectorManifestRecord,
+) -> Option<goat2_contracts::McpServerInput> {
+    let goat2_contracts::ConnectorTierSpec::Mcp {
+        url, command, args, ..
+    } = &rec.spec
+    else {
+        return None;
+    };
+    if let Some(url) = url {
+        Some(goat2_contracts::McpServerInput::Http {
+            enabled: rec.enabled,
+            url: url.clone(),
+            headers: std::collections::BTreeMap::new(),
+        })
+    } else {
+        command.as_ref().map(|cmd| goat2_contracts::McpServerInput::Stdio {
+            enabled: rec.enabled,
+            command: cmd.clone(),
+            args: args.clone(),
+            env: std::collections::BTreeMap::new(),
+        })
     }
 }
 
@@ -1111,7 +1293,8 @@ mod tests {
         svc: Arc<ConnectorService>,
         store: Arc<dyn goat2_host_store::ThreadStore>,
         bots: std::sync::Mutex<Vec<goat2_contracts::BotProfile>>,
-        upserted_mcp: std::sync::Mutex<Vec<String>>,
+        upserted_mcp: std::sync::Mutex<Vec<(String, bool)>>,
+        removed_mcp: std::sync::Mutex<Vec<String>>,
     }
 
     #[async_trait::async_trait]
@@ -1163,8 +1346,16 @@ mod tests {
             frame: goat2_contracts::ClientFrame,
         ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
             match frame {
-                goat2_contracts::ClientFrame::UpsertMcpServer { name, .. } => {
-                    self.upserted_mcp.lock().unwrap().push(name);
+                goat2_contracts::ClientFrame::UpsertMcpServer { name, server, .. } => {
+                    let enabled = match server {
+                        goat2_contracts::McpServerInput::Http { enabled, .. }
+                        | goat2_contracts::McpServerInput::Stdio { enabled, .. } => enabled,
+                    };
+                    self.upserted_mcp.lock().unwrap().push((name, enabled));
+                    Ok(goat2_contracts::CommandValue::default())
+                }
+                goat2_contracts::ClientFrame::RemoveMcpServer { name, .. } => {
+                    self.removed_mcp.lock().unwrap().push(name);
                     Ok(goat2_contracts::CommandValue::default())
                 }
                 goat2_contracts::ClientFrame::UpdateBot {
@@ -1263,6 +1454,7 @@ mod tests {
             store,
             bots: std::sync::Mutex::new(vec![sample_bot]),
             upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            removed_mcp: std::sync::Mutex::new(Vec::new()),
         });
         let host: Arc<dyn WsHost> = fake_host.clone();
         let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
@@ -1436,8 +1628,45 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
+                .any(|(n, en)| n == "github" && *en),
+            "catalog install must upsert settings.mcp_servers enabled=true for OAuth & gateway"
+        );
+
+        // P1-5: Disable syncs enabled=false in settings.mcp_servers; uninstall sends RemoveMcpServer!
+        let disable_resp = client
+            .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({ "connectorId": "github", "enabled": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(disable_resp.status(), reqwest::StatusCode::OK);
+        assert!(
+            fake_host
+                .upserted_mcp
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(n, en)| n == "github" && !*en),
+            "disabling connector must sync enabled=false to settings.mcp_servers"
+        );
+
+        let uninstall_resp = client
+            .post(format!("{base}{CONNECTORS_UNINSTALL_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({ "connectorId": "github" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(uninstall_resp.status(), reqwest::StatusCode::OK);
+        assert!(
+            fake_host
+                .removed_mcp
+                .lock()
+                .unwrap()
+                .iter()
                 .any(|n| n == "github"),
-            "catalog install must upsert settings.mcp_servers for OAuth & gateway"
+            "uninstalling connector must remove it from settings.mcp_servers"
         );
 
         // P1-4: GET /api/connectors/bots and POST /api/connectors/bot-scope persist bot scopes

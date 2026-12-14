@@ -6,10 +6,16 @@ vi.mock("react-native", () => ({
     addEventListener: vi.fn(() => ({ remove: vi.fn() })),
   },
 }));
+vi.mock("expo-constants", () => ({
+  default: { expoConfig: { scheme: "goat2-dev", extra: { appVariant: "development" } } },
+}));
 
 import { shouldHandleAppLink } from "../../lib/appLinking";
 import { filterSettingsSections } from "./settings-search";
-import { parseConnectorOAuthReturnUrl } from "./useMobileConnectors";
+import {
+  parseConnectorOAuthReturnUrl,
+  resolveCurrentMobileOAuthScheme,
+} from "./useMobileConnectors";
 
 describe("Mobile Settings Connectors OAuth return & navigation", () => {
   it("accepts registered GOAT mobile schemes without tokens or codes", () => {
@@ -57,5 +63,17 @@ describe("Mobile Settings Connectors OAuth return & navigation", () => {
     ];
     expect(filterSettingsSections(sections, "gmail")).toHaveLength(1);
     expect(filterSettingsSections(sections, "standing grants")).toHaveLength(1);
+  });
+
+  it("resolves the active build scheme (dev, preview, production) instead of hardcoding production", () => {
+    expect(resolveCurrentMobileOAuthScheme()).toBe("goat2-dev");
+    expect(
+      resolveCurrentMobileOAuthScheme({ scheme: "goat2-preview", extra: { appVariant: "preview" } }),
+    ).toBe("goat2-preview");
+    expect(resolveCurrentMobileOAuthScheme({ extra: { appVariant: "development" } })).toBe(
+      "goat2-dev",
+    );
+    expect(resolveCurrentMobileOAuthScheme({ scheme: "goat2" })).toBe("goat2");
+    expect(resolveCurrentMobileOAuthScheme({ scheme: "evil-scheme" })).toBe("goat2");
   });
 });

@@ -49,6 +49,11 @@ pub trait McpOAuthScope: Send + Sync {
     fn bot_bindings(&self, _thread_id: &str) -> Option<goat2_contracts::BotConnectorBindings> {
         None
     }
+
+    /// Returns the human-visible approval origin (bot name, role, parent thread, depth) for `thread_id`.
+    fn approval_origin(&self, _thread_id: &str) -> Option<goat2_contracts::ApprovalOrigin> {
+        None
+    }
 }
 
 /// Current time in Unix milliseconds.
@@ -80,6 +85,8 @@ pub struct McpOAuthBroker {
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
     /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.
     connectors: RwLock<Option<Arc<goat2_host_ports::connectors::ConnectorService>>>,
+    /// Registered mobile build schemes keyed by OAuth `state` when `return_to_mobile_app == true`.
+    mobile_return_schemes: Mutex<HashMap<String, String>>,
     /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
     changes: tokio::sync::watch::Sender<u64>,
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
@@ -107,6 +114,7 @@ impl McpOAuthBroker {
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
             connectors: RwLock::new(None),
+            mobile_return_schemes: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
         }
@@ -186,6 +194,28 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.bot_bindings(thread_id))
+    }
+
+    pub(crate) fn approval_origin_for(&self, thread_id: &str) -> goat2_contracts::ApprovalOrigin {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.approval_origin(thread_id))
+            .unwrap_or(goat2_contracts::ApprovalOrigin {
+                thread_id: goat2_contracts::ThreadId::from(thread_id),
+                parent_thread_id: None,
+                bot_name: None,
+                role: Some("agent".to_owned()),
+                depth: 0,
+            })
+    }
+
+    pub fn take_mobile_return_scheme(&self, state: &str) -> Option<String> {
+        self.mobile_return_schemes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(state)
     }
 
     /// The configured URL of HTTP server `name`.

@@ -10,6 +10,7 @@ use goat2_contracts::{
     McpOAuthClientKind, McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthLoginResponse,
 };
 pub use goat2_host_ports::mcp_oauth::McpOAuthCallback;
+use goat2_host_secrets::SecretStore;
 use goat2_host_secrets::mcp_oauth_store::{
     McpOAuthRecord, PendingMcpRevocation, TokenEndpointAuth,
 };
@@ -280,14 +281,49 @@ impl McpOAuthBroker {
         let storage_key =
             goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
         let previous = self.store.load(&storage_key).ok().flatten();
+        // P1-6: Read BYO OAuth client ID (and optional client secret) from the host write-only
+        // connector vault when not supplied inline in the request.
+        let (vault_client_id, vault_client_secret) = self
+            .connectors_service()
+            .and_then(|svc| {
+                let secrets =
+                    goat2_host_secrets::store::FileSecretStore::open(svc.data_dir().join("secrets"))
+                        .ok()?;
+                let cid_key = format!("connector-vault-{}-oauth_client_id", req.server);
+                let cid = secrets
+                    .get(&cid_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let csec_key = format!("connector-vault-{}-oauth_client_secret", req.server);
+                let csec = secrets
+                    .get(&csec_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                Some((cid, csec))
+            })
+            .unwrap_or((None, None));
+        let effective_static_client_id = req.client_id.clone().or(vault_client_id);
         let cimd_url = configured_cimd_client_id_url();
-        let (client_id, client_secret, auth, client_kind) = match (&req.client_id, &previous) {
-            (Some(id), _) => (
-                id.clone(),
-                None,
-                TokenEndpointAuth::None,
-                McpOAuthClientKind::Static,
-            ),
+        let (client_id, client_secret, auth, client_kind) = match (&effective_static_client_id, &previous) {
+            (Some(id), _) => {
+                let auth_method = if vault_client_secret.is_some() {
+                    TokenEndpointAuth::ClientSecretPost
+                } else {
+                    TokenEndpointAuth::None
+                };
+                (
+                    id.clone(),
+                    vault_client_secret,
+                    auth_method,
+                    McpOAuthClientKind::Static,
+                )
+            }
             // MCP Auth Spec order: pre-registered/BYO -> verified CIMD -> DCR.
             (None, _) if cimd_eligible(&d) && cimd_url.is_some() => (
                 cimd_url.unwrap_or_default(),
@@ -341,6 +377,14 @@ impl McpOAuthBroker {
         // Taken under the pending lock, like the sign-out's bump, so the newest started sign-in
         // (or a later sign-out) always wins over an older exchange still in flight.
         let epoch = self.bump_sign_in_epoch(&storage_key);
+        if req.return_to_mobile_app
+            && let Some(ref scheme) = req.mobile_scheme
+        {
+            self.mobile_return_schemes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(state.clone(), scheme.clone());
+        }
         pending.push(PendingLogin {
             state,
             server: req.server.clone(),
@@ -490,6 +534,14 @@ impl McpOAuthBroker {
                 .save(&record)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
         }
+        // P1-6: Transition the registered connector to `Connected` + `Healthy` upon OAuth completion.
+        if let Some(svc) = self.connectors_service() {
+            svc.mark_oauth_connected(
+                &p.server,
+                p.account_id.as_deref(),
+                p.account_label.as_deref(),
+            );
+        }
         tracing::info!(server = %p.server, "MCP OAuth sign-in completed");
         Ok(p.server)
     }
@@ -503,16 +555,35 @@ impl McpOAuthBroker {
             .clone()
     }
 
-    /// The server's usable record for its current URL.
-    fn usable_record(&self, server: &str) -> Result<McpOAuthRecord, McpOAuthErrorCode> {
+    /// The server+account's usable record for its current URL.
+    ///
+    /// When `account_id` is `Some`, loads that exact `OAuthAccountKey` (`server#account-<id>`).
+    /// Only when `allow_legacy_fallback` is true (i.e. implicit default account rather than an
+    /// explicit multi-account selection) may it fall back to a legacy single-account record whose
+    /// `account_id` is `None`.
+    pub(crate) fn usable_record_for_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+    ) -> Result<McpOAuthRecord, McpOAuthErrorCode> {
         let settings = self.settings.get();
         let url = Self::http_url(&settings, server).ok_or(McpOAuthErrorCode::NotHttpServer)?;
-        let rec = self
+        let exact = self
             .store
-            .load(server)
-            .map_err(|_| McpOAuthErrorCode::Store)?
-            .filter(|r| r.resource_for(&url))
-            .ok_or(McpOAuthErrorCode::Refresh)?;
+            .load_account(server, account_id)
+            .map_err(map_store_error)?
+            .filter(|r| r.resource_for(&url));
+        let rec = match exact {
+            Some(r) => r,
+            None if allow_legacy_fallback && account_id.is_some() => self
+                .store
+                .load(server)
+                .map_err(map_store_error)?
+                .filter(|r| r.resource_for(&url) && r.account_id.is_none())
+                .ok_or(McpOAuthErrorCode::Refresh)?,
+            None => return Err(McpOAuthErrorCode::Refresh),
+        };
         if rec.needs_sign_in {
             return Err(McpOAuthErrorCode::Refresh);
         }
@@ -528,37 +599,67 @@ impl McpOAuthBroker {
         })
     }
 
+    /// The endpoint policy fixed at sign-in for `(server, account_id)`.
+    pub(crate) fn endpoint_policy_for_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+    ) -> Result<EndpointPolicy, McpOAuthErrorCode> {
+        Ok(policy_of(&self.usable_record_for_account(
+            server,
+            account_id,
+            allow_legacy_fallback,
+        )?))
+    }
+
     /// The endpoint policy fixed at sign-in for `server` (also used for the gateway's upstream).
+    #[allow(dead_code)]
     pub(crate) fn endpoint_policy(
         &self,
         server: &str,
     ) -> Result<EndpointPolicy, McpOAuthErrorCode> {
-        Ok(policy_of(&self.usable_record(server)?))
+        self.endpoint_policy_for_account(server, None, true)
     }
 
-    /// A current access token for `server`, refreshing first when it is about to expire.
-    pub async fn access_token(&self, server: &str) -> Result<String, McpOAuthErrorCode> {
-        let rec = self.usable_record(server)?;
-        // Without a refresh token an expiring token is still the best there is until it expires.
+    /// A current access token for `(server, account_id)`, refreshing first when expiring.
+    pub async fn access_token_for_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+    ) -> Result<String, McpOAuthErrorCode> {
+        let rec = self.usable_record_for_account(server, account_id, allow_legacy_fallback)?;
         let unrefreshable_but_valid =
             rec.refresh_token.is_none() && rec.expires_at_ms.is_some_and(|at| at > now_ms());
         if !Self::expiring(&rec) || unrefreshable_but_valid {
             return Ok(rec.access_token);
         }
-        self.refresh(server, &rec.access_token).await
+        self.refresh_for_account(server, account_id, allow_legacy_fallback, &rec.access_token)
+            .await
     }
 
-    /// Refreshes `server`'s token after `rejected` was refused or expired. Concurrent callers for
-    /// one server share one refresh: whoever takes the lock second finds a new token and uses it.
-    pub async fn refresh(&self, server: &str, rejected: &str) -> Result<String, McpOAuthErrorCode> {
-        let lock = self.refresh_lock(server);
+    /// A current access token for `server`, refreshing first when it is about to expire.
+    pub async fn access_token(&self, server: &str) -> Result<String, McpOAuthErrorCode> {
+        self.access_token_for_account(server, None, true).await
+    }
+
+    /// Refreshes `(server, account_id)`'s token after `rejected` was refused or expired.
+    pub async fn refresh_for_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+        rejected: &str,
+    ) -> Result<String, McpOAuthErrorCode> {
+        let lock_key = goat2_contracts::oauth_storage_key(server, account_id);
+        let lock = self.refresh_lock(&lock_key);
         let _flight = lock.lock().await;
-        let mut rec = self.usable_record(server)?;
+        let mut rec = self.usable_record_for_account(server, account_id, allow_legacy_fallback)?;
         if rec.access_token != rejected && !Self::expiring(&rec) {
             return Ok(rec.access_token);
         }
         let Some(refresh_token) = rec.refresh_token.clone() else {
-            // Nothing to refresh with, but the token has not expired and nobody refused it yet.
             if rec.access_token != rejected && rec.expires_at_ms.is_some_and(|at| at > now_ms()) {
                 return Ok(rec.access_token);
             }
@@ -607,12 +708,15 @@ impl McpOAuthBroker {
         rec.updated_at_ms = now_ms();
         rec.last_error = None;
         self.store.save(&rec).map_err(map_store_error)?;
-        // The server was removed or its URL changed while the token call ran (#5560): the refreshed tokens are signed
-        // out now rather than at the next reconcile.
         if self.retire_stale_locked(server).await? {
             return Err(McpOAuthErrorCode::Refresh);
         }
         Ok(rec.access_token)
+    }
+
+    /// Refreshes `server`'s token after `rejected` was refused or expired.
+    pub async fn refresh(&self, server: &str, rejected: &str) -> Result<String, McpOAuthErrorCode> {
+        self.refresh_for_account(server, None, true, rejected).await
     }
 
     fn mark_needs_sign_in(&self, rec: &mut McpOAuthRecord) {
@@ -626,16 +730,29 @@ impl McpOAuthBroker {
         tracing::info!(server = %rec.server, "MCP OAuth session needs sign-in again");
     }
 
-    /// The server refused `token` even after a refresh: it needs a new sign-in. Nothing changes
-    /// when a newer token was stored meanwhile.
-    pub(crate) async fn mark_rejected(&self, server: &str, token: &str) {
-        let lock = self.refresh_lock(server);
+    pub(crate) async fn mark_rejected_for_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+        token: &str,
+    ) {
+        let lock_key = goat2_contracts::oauth_storage_key(server, account_id);
+        let lock = self.refresh_lock(&lock_key);
         let _flight = lock.lock().await;
-        if let Ok(mut rec) = self.usable_record(server)
+        if let Ok(mut rec) = self.usable_record_for_account(server, account_id, allow_legacy_fallback)
             && rec.access_token == token
         {
             self.mark_needs_sign_in(&mut rec);
         }
+    }
+
+    /// The server refused `token` even after a refresh: it needs a new sign-in. Nothing changes
+    /// when a newer token was stored meanwhile.
+    #[allow(dead_code)]
+    pub(crate) async fn mark_rejected(&self, server: &str, token: &str) {
+        self.mark_rejected_for_account(server, None, true, token)
+            .await;
     }
 
     /// Signs out: deletes the local record and any sign-in still waiting, then revokes at the
@@ -663,6 +780,25 @@ impl McpOAuthBroker {
             if let Some(mut pending) = pending {
                 self.attempt_pending_revocation(&mut pending).await;
             }
+        }
+        // Also revoke any multi-account records belonging to `server`.
+        let acct_prefix = format!("{server}#account-");
+        if let Ok(keys) = self.store.indexed_servers() {
+            for key in keys {
+                if !key.starts_with(&acct_prefix) {
+                    continue;
+                }
+                if let Ok(Some(acct_rec)) = self.store.load(&key) {
+                    let pending = self.enqueue_pending_revocation(&acct_rec)?;
+                    let _ = self.store.remove(&key);
+                    if let Some(mut pending) = pending {
+                        self.attempt_pending_revocation(&mut pending).await;
+                    }
+                }
+            }
+        }
+        if let Some(svc) = self.connectors_service() {
+            svc.mark_oauth_signed_out(server, None);
         }
         Ok(())
     }
