@@ -788,6 +788,7 @@ pub(super) async fn post_login_handoff(
 }
 
 async fn handle_manual_handoff(state: &AccountHttpState, req: LoginHandoffRequestBody) -> Response {
+    let generation = state.pending_handoffs.generation();
     if let Some(resp) = super::manage::reject_if_deleting(state).await {
         return resp;
     }
@@ -832,7 +833,6 @@ async fn handle_manual_handoff(state: &AccountHttpState, req: LoginHandoffReques
         _ => None,
     };
 
-    let generation = state.pending_handoffs.generation();
     let now_ms = now_unix_ms();
     let (device_code, provider, login_url) = match state
         .pending_handoffs

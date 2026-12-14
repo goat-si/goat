@@ -526,7 +526,13 @@ async fn waiting_and_terminal_join_states_never_claim_a_previous_identity() {
 
 #[tokio::test]
 async fn logout_during_login_start_cannot_repopulate_the_handoff_store() {
-    struct SlowStart(Arc<RecordingPenClient>, Notify, Notify);
+    struct SlowStart(
+        Arc<RecordingPenClient>,
+        Notify,
+        Notify,
+        &'static str,
+        std::sync::atomic::AtomicBool,
+    );
     #[async_trait]
     impl PenAccountClient for SlowStart {
         async fn call(
@@ -534,53 +540,57 @@ async fn logout_during_login_start_cannot_repopulate_the_handoff_store() {
             req: Value,
             timeout: std::time::Duration,
         ) -> Result<Value, PenAccountError> {
-            if req["op"] == "account.login" {
+            if req["op"] == self.3 && !self.4.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 self.1.notify_one();
                 self.2.notified().await;
             }
             self.0.call(req, timeout).await
         }
     }
-    let pen = Arc::new(SlowStart(
-        recording_pen(&Arc::default()),
-        Notify::new(),
-        Notify::new(),
-    ));
-    let (auth, calls, server) = spawn_mock_auth_server(None).await;
-    let (base, host) = desktop_app(pen.clone(), None, &auth).await;
-    let client = test_http();
-    let start = tokio::spawn(
-        client
-            .post(format!("{base}/api/account/login"))
+    for op in ["account.status", "account.login"] {
+        let pen = Arc::new(SlowStart(
+            recording_pen(&Arc::default()),
+            Notify::new(),
+            Notify::new(),
+            op,
+            false.into(),
+        ));
+        let (auth, calls, server) = spawn_mock_auth_server(None).await;
+        let (base, host) = desktop_app(pen.clone(), None, &auth).await;
+        let client = test_http();
+        let start = tokio::spawn(
+            client
+                .post(format!("{base}/api/account/login"))
+                .bearer_auth("secret-ui-token")
+                .json(&json!({"provider":"google","localCallbackOrigin":base}))
+                .send(),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), pen.1.notified())
+            .await
+            .unwrap();
+        let logout = client
+            .post(format!("{base}/api/account/logout"))
             .bearer_auth("secret-ui-token")
-            .json(&json!({"provider":"google","localCallbackOrigin":base}))
-            .send(),
-    );
-    tokio::time::timeout(std::time::Duration::from_secs(10), pen.1.notified())
-        .await
-        .unwrap();
-    let logout = client
-        .post(format!("{base}/api/account/logout"))
-        .bearer_auth("secret-ui-token")
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert!(logout.status().is_success());
-    pen.2.notify_one();
-    assert_eq!(
-        start.await.unwrap().unwrap().status(),
-        reqwest::StatusCode::CONFLICT
-    );
-    let paste = client
-        .post(format!("{base}/api/account/login/handoff"))
-        .bearer_auth("secret-ui-token")
-        .json(&json!({"handoffCode":"stale-code"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(paste.status(), reqwest::StatusCode::BAD_REQUEST);
-    assert!(calls.lock().unwrap().is_empty());
-    host.abort();
-    server.abort();
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert!(logout.status().is_success());
+        pen.2.notify_one();
+        assert_eq!(
+            start.await.unwrap().unwrap().status(),
+            reqwest::StatusCode::CONFLICT
+        );
+        let paste = client
+            .post(format!("{base}/api/account/login/handoff"))
+            .bearer_auth("secret-ui-token")
+            .json(&json!({"handoffCode":"stale-code"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paste.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(calls.lock().unwrap().is_empty());
+        host.abort();
+        server.abort();
+    }
 }
