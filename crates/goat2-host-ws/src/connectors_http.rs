@@ -30,7 +30,6 @@ use goat2_contracts::{
 };
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::provenance::ApprovalActor;
-use goat2_host_secrets::store::{FileSecretStore, SecretStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -110,10 +109,7 @@ pub fn router(
             CONNECTORS_VAULT_SECRET_PATH,
             post(post_vault_secret).options(preflight_post),
         )
-        .route(
-            CONNECTORS_BOTS_PATH,
-            get(get_bots).options(preflight_get),
-        )
+        .route(CONNECTORS_BOTS_PATH, get(get_bots).options(preflight_get))
         .route(
             CONNECTORS_BOT_SCOPE_PATH,
             post(post_bot_scope).options(preflight_post),
@@ -247,16 +243,35 @@ fn machine_param(query: Option<&str>) -> Option<String> {
         .filter(|m| valid_machine_id(m))
 }
 
+fn raw_machine_param(query: Option<&str>) -> Option<String> {
+    url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+        .find(|(k, _)| k == "machine")
+        .map(|(_, v)| v.into_owned())
+}
+
 fn reject_remote_mutation(
     s: &ConnectorsHttpState,
     headers: &HeaderMap,
     query: Option<&str>,
 ) -> Result<(), Box<Response>> {
-    if let Some(machine) = machine_param(query) {
+    if let Some(raw_machine) = raw_machine_param(query) {
+        if !valid_machine_id(&raw_machine) {
+            return Err(Box::new(finish(
+                s,
+                headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({
+                        "code": "invalid_machine_id",
+                        "message": "Invalid machine identifier."
+                    }),
+                ),
+            )));
+        }
         let is_local = s
             .host
             .this_machine()
-            .is_some_and(|m| m.node_id == machine);
+            .is_some_and(|m| m.node_id == raw_machine);
         if !is_local {
             return Err(Box::new(finish(
                 s,
@@ -317,7 +332,11 @@ async fn get_bots(
             })
         })
         .collect();
-    finish(&s, &headers, json_response(StatusCode::OK, json!({ "bots": bots })))
+    finish(
+        &s,
+        &headers,
+        json_response(StatusCode::OK, json!({ "bots": bots })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -351,7 +370,12 @@ async fn post_bot_scope(
     let merged_bindings = if let Some(explicit) = req.connectors {
         explicit
     } else if let (Some(connector_id), Some(access)) = (req.connector_id, req.access) {
-        let Some(bot) = s.host.bots().into_iter().find(|b| b.bot_id.as_str() == req.bot_id) else {
+        let Some(bot) = s
+            .host
+            .bots()
+            .into_iter()
+            .find(|b| b.bot_id.as_str() == req.bot_id)
+        else {
             return finish(
                 &s,
                 &headers,
@@ -361,21 +385,24 @@ async fn post_bot_scope(
                 ),
             );
         };
-        let mut bindings = bot.connectors.unwrap_or(goat2_contracts::BotConnectorBindings {
-            default_access: goat2_contracts::ConnectorAccessLevel::ReadWrite,
-            policy_version: 0,
-            connectors: std::collections::BTreeMap::new(),
-        });
-        bindings.policy_version = bindings.policy_version.saturating_add(1);
-        let entry = bindings
+        let mut bindings = bot
             .connectors
-            .entry(connector_id)
-            .or_insert(goat2_contracts::BotConnectorGrant {
-                access,
-                allowed_accounts: None,
-                allowed_tools: None,
-                approval_override: None,
+            .unwrap_or(goat2_contracts::BotConnectorBindings {
+                default_access: goat2_contracts::ConnectorAccessLevel::ReadWrite,
+                policy_version: 0,
+                connectors: std::collections::BTreeMap::new(),
             });
+        bindings.policy_version = bindings.policy_version.saturating_add(1);
+        let entry =
+            bindings
+                .connectors
+                .entry(connector_id)
+                .or_insert(goat2_contracts::BotConnectorGrant {
+                    access,
+                    allowed_accounts: None,
+                    allowed_tools: None,
+                    approval_override: None,
+                });
         entry.access = access;
         bindings
     } else {
@@ -433,10 +460,7 @@ async fn get_snapshot(
         return *r;
     }
     if let Some(machine) = machine_param(query.as_deref()) {
-        let is_local = s
-            .host
-            .this_machine()
-            .is_some_and(|m| m.node_id == machine);
+        let is_local = s.host.this_machine().is_some_and(|m| m.node_id == machine);
         if !is_local {
             // Phone router enforces single-hop: only desktop/web local-UI forwards `?machine=`.
             if s.ui_token.is_none() {
@@ -531,7 +555,9 @@ async fn post_install(
                     })
                     .await
                 {
-                    let _ = svc.registry.remove(&rec.id);
+                    if let Err(rm_err) = svc.registry.remove(&rec.id) {
+                        tracing::error!(connector = %rec.id, %rm_err, "failed to roll back connector install after MCP upsert failure");
+                    }
                     return finish(
                         &s,
                         &headers,
@@ -666,6 +692,23 @@ async fn post_update(
                 }
             }
             AccountAction::Remove { account_id } => {
+                // P1-10: Revoke the removed account's sealed OAuth record fail-closed BEFORE
+                // removing metadata so re-adding the same ID can never resurrect old tokens.
+                if let Some(api) = s.host.mcp_oauth_api()
+                    && let Err(err) = api.revoke_account(&rec.id, Some(&account_id)).await
+                {
+                    return finish(
+                        &s,
+                        &headers,
+                        json_response(
+                            StatusCode::CONFLICT,
+                            json!({
+                                "code": "oauth_revoke_failed",
+                                "message": err.message()
+                            }),
+                        ),
+                    );
+                }
                 rec.accounts.retain(|a| a.id != account_id);
                 svc.proxy_pool.evict_account(&rec.id, &account_id);
             }
@@ -944,12 +987,15 @@ async fn post_decide_approval(
                                 })
                                 .await
                             {
-                                // P1-6: Do not discard approved-install upsert errors; disable and report.
+                                // P1-6 / A2-P1-3: Do not discard approved-install upsert errors;
+                                // disable and propagate any persistence failure honestly.
                                 rec.enabled = false;
                                 rec.onboarding_state = ConnectorOnboardingState::Failed;
                                 rec.health = goat2_contracts::ConnectorHealthStatus::Refused;
                                 rec.health_detail = Some(err.message.clone());
-                                let _ = svc.registry.upsert(rec);
+                                if let Err(persist_err) = svc.registry.upsert(rec) {
+                                    tracing::error!(connector = %connector_id, %persist_err, "failed persisting disabled fallback state after MCP upsert failure");
+                                }
                                 return finish(
                                     &s,
                                     &headers,
@@ -993,7 +1039,9 @@ async fn post_decide_approval(
                                     ),
                                 );
                             };
-                            if !svc.consume_approved_draft_send_atomic(
+                            if !svc.consume_dispatch_receipt_for_approval(
+                                approval_id,
+                                &dispatch.thread_id,
                                 account_id,
                                 connector_id,
                                 effective_payload_hash,
@@ -1084,12 +1132,14 @@ fn mcp_server_input_for_record(
             headers: std::collections::BTreeMap::new(),
         })
     } else {
-        command.as_ref().map(|cmd| goat2_contracts::McpServerInput::Stdio {
-            enabled: rec.enabled,
-            command: cmd.clone(),
-            args: args.clone(),
-            env: std::collections::BTreeMap::new(),
-        })
+        command
+            .as_ref()
+            .map(|cmd| goat2_contracts::McpServerInput::Stdio {
+                enabled: rec.enabled,
+                command: cmd.clone(),
+                args: args.clone(),
+                env: std::collections::BTreeMap::new(),
+            })
     }
 }
 
@@ -1134,26 +1184,52 @@ async fn post_vault_secret(
             ),
         );
     }
-    let Ok(store) = FileSecretStore::open(s.data_dir.join("secrets")) else {
-        return finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "code": "vault_unavailable", "message": "Secret store could not be opened." }),
-            ),
-        );
-    };
     let key = format!("connector-vault-{}-{}", req.connector_id, req.slot_name);
-    if store.set(&key, req.value.as_bytes()).is_err() {
-        return finish(
-            &s,
-            &headers,
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "code": "vault_write_failed", "message": "Secret could not be stored." }),
-            ),
-        );
+    // P1-11: Seal BYO client secrets and connector vault secrets under the OS keychain / master
+    // key via McpOAuthApi (AES-256-GCM, fail-closed if store locked), never plaintext file store.
+    if let Some(api) = s.host.mcp_oauth_api() {
+        if let Err(err) = api.save_sealed_connector_secret(&key, req.value.as_bytes()) {
+            let status = if err == goat2_contracts::McpOAuthErrorCode::StoreLocked {
+                StatusCode::LOCKED
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    status,
+                    json!({ "code": "vault_write_failed", "message": err.message() }),
+                ),
+            );
+        }
+    } else {
+        let Ok(store) = goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore::open(&s.data_dir)
+        else {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "code": "vault_unavailable", "message": "Sealed secret store could not be opened." }),
+                ),
+            );
+        };
+        if let Err(err) = store.save_sealed_connector_secret(&key, req.value.as_bytes()) {
+            let status = if err.kind() == "locked" {
+                StatusCode::LOCKED
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    status,
+                    json!({ "code": "vault_write_failed", "message": err.to_string() }),
+                ),
+            );
+        }
     }
     // Register all 3 wire encodings of this secret for live redaction; replacing a slot drops and
     // zeroizes the previous LiveSecretGroup.
@@ -1174,9 +1250,13 @@ async fn post_vault_secret(
 
 async fn post_phone_oauth_login(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
     let req: McpOAuthLoginRequest = match read_json(&s, &headers, body).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -1234,9 +1314,13 @@ async fn post_phone_oauth_login(
 
 async fn post_phone_oauth_complete(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
     let req: McpOAuthPeerCompleteRequest = match read_json(&s, &headers, body).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -1261,7 +1345,10 @@ async fn post_phone_oauth_complete(
         Ok(server) => finish(
             &s,
             &headers,
-            json_response(StatusCode::OK, json!({ "server": server, "connected": true })),
+            json_response(
+                StatusCode::OK,
+                json!({ "server": server, "connected": true }),
+            ),
         ),
         Err(err) => finish(
             &s,
@@ -1276,9 +1363,13 @@ async fn post_phone_oauth_complete(
 
 async fn post_phone_oauth_revoke(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
     let req: McpOAuthRevokeRequest = match read_json(&s, &headers, body).await {
         Ok(v) => v,
         Err(r) => return r,
@@ -1293,8 +1384,15 @@ async fn post_phone_oauth_revoke(
             ),
         );
     };
-    match api.revoke(&req.server).await {
-        Ok(()) => finish(&s, &headers, json_response(StatusCode::OK, json!({ "revoked": true }))),
+    match api
+        .revoke_account(&req.server, req.account_id.as_deref())
+        .await
+    {
+        Ok(()) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "revoked": true })),
+        ),
         Err(err) => finish(
             &s,
             &headers,
@@ -1310,9 +1408,7 @@ async fn post_phone_oauth_revoke(
 mod tests {
     use super::*;
     use crate::http_guard::{HttpGuard, HttpGuardConfig};
-    use goat2_contracts::{
-        ConnectorPlacement, ConnectorsSnapshot,
-    };
+    use goat2_contracts::{ConnectorPlacement, ConnectorsSnapshot};
     use goat2_host_ports::connectors::provenance::{TurnProvenance, TurnProvenanceSource};
     use std::collections::HashSet;
 
@@ -1425,8 +1521,7 @@ mod tests {
         }
         fn watch_project_clones(
             &self,
-        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>
-        {
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
             tokio::sync::watch::channel(Vec::new()).1
         }
         fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
@@ -1630,7 +1725,9 @@ mod tests {
 
         // P1-2: Remote-scoped mutations MUST be refused with 403 remote_mutation_unsupported + no-store
         let remote_vault = client
-            .post(format!("{base}{CONNECTORS_VAULT_SECRET_PATH}?machine=node-remote"))
+            .post(format!(
+                "{base}{CONNECTORS_VAULT_SECRET_PATH}?machine=node-remote"
+            ))
             .bearer_auth("tok-secret")
             .json(&json!({
                 "connectorId": "gmail",
@@ -1737,5 +1834,41 @@ mod tests {
                 .map(|g| g.access),
             Some(goat2_contracts::ConnectorAccessLevel::ReadOnly)
         );
+
+        // Phase C security regressions:
+        // 1. Malformed `?machine=../../bad` is rejected with 400 (never treated as local).
+        let bad_machine_resp = client
+            .post(format!("{base}{CONNECTORS_UPDATE_PATH}?machine=../../bad"))
+            .bearer_auth("tok-secret")
+            .json(&json!({ "connectorId": "custom-api", "enabled": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_machine_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_no_store(&bad_machine_resp);
+
+        // 2. Pen 2 `/peer/mcp/proxy/{id}` with omitted `botBindings` fails closed (403 connector_scope_off)!
+        let peer_app = crate::peer_mcp_proxy::peer_router(fake_host.clone());
+        let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(peer_listener, peer_app).await;
+        });
+        let peer_resp = client
+            .post(format!("http://{peer_addr}/peer/mcp/proxy/custom-api"))
+            .json(&json!({
+                "payload": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": "list_items", "arguments": {} }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(peer_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        let peer_json: serde_json::Value = peer_resp.json().await.unwrap();
+        assert_eq!(peer_json["code"], "connector_scope_off");
     }
 }

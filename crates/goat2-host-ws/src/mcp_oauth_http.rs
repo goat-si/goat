@@ -206,7 +206,11 @@ async fn post_revoke(
     if !goat2_contracts::is_valid_mcp_server_name(&req.server) {
         return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
     }
-    match s.api.revoke(&req.server).await {
+    match s
+        .api
+        .revoke_account(&req.server, req.account_id.as_deref())
+        .await
+    {
         Ok(()) => finish(&s, &headers, json_response(StatusCode::OK, s.api.status())),
         Err(code) => oauth_error(&s, &headers, code),
     }
@@ -444,14 +448,19 @@ async fn get_callback(
             Err(McpOAuthErrorCode::AccessDenied) => "cancelled",
             Err(_) => "error",
         };
-        let encoded_state: String = url::form_urlencoded::byte_serialize(state.as_bytes()).collect();
-        let location = format!("{scheme}://oauth/connector-callback?state={encoded_state}&result={result}");
+        let encoded_state: String =
+            url::form_urlencoded::byte_serialize(state.as_bytes()).collect();
+        let location =
+            format!("{scheme}://oauth/connector-callback?state={encoded_state}&result={result}");
         if let Ok(loc) = HeaderValue::from_str(&location) {
             let mut resp = StatusCode::FOUND.into_response();
             let h = resp.headers_mut();
             h.insert(header::LOCATION, loc);
             h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            h.insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
             return resp;
         }
     }

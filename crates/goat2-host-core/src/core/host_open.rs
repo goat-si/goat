@@ -485,8 +485,18 @@ impl Host {
                     external_mailboxes,
                     mcp_servers,
                     mcp_oauth,
-                    goat2_host_ports::connectors::ConnectorService::open(&data_dir_for_remote_mcp)
-                        .ok(),
+                    match goat2_host_ports::connectors::ConnectorService::open(
+                        &data_dir_for_remote_mcp,
+                    ) {
+                        Ok(svc) => Some(svc),
+                        Err(err) => {
+                            tracing::error!(
+                                %err,
+                                "failed to open ConnectorService; managed connectors will fail closed"
+                            );
+                            None
+                        }
+                    },
                 ),
                 screen: host_screen::ScreenState::new(
                     Arc::new(

@@ -16,18 +16,20 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
-use goat2_contracts::{BotConnectorBindings, ConnectorTierSpec, is_valid_connector_id};
+use goat2_contracts::{
+    BotConnectorBindings, ConnectorAccessLevel, ConnectorTierSpec, is_valid_connector_id,
+};
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::peer_proxy::{
     MAX_PROXY_PAYLOAD_BYTES, ProxySlotKey, validate_proxy_payload_and_tools,
 };
 use goat2_host_ports::connectors::policy::{
-    EffectiveEmailPayload, ExternalSendClassification, ExternalSendLabeler,
+    D5PolicyDecision, ExternalSendClassification, ExternalSendLabeler,
 };
 use goat2_host_ports::connectors::scope::{BotScopeEvaluator, ScopeDecision};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use sha2::{Digest, Sha256};
 
 use crate::account_http::{attach_no_store_headers, json_response, read_bounded_body};
 use crate::api::WsHost;
@@ -114,12 +116,40 @@ async fn handle_peer_mcp_proxy(
         );
     };
 
-    // Executing-peer authoritative policy check (never trusts caller claims blindly).
-    let tool_meta = svc.cached_tool_meta(&connector_id);
+    // Executing-peer authoritative policy check: NEVER treat omitted `botBindings` as full access.
+    // Fail closed (`ConnectorAccessLevel::Off`) whenever `botBindings` is absent from a remote peer!
+    let effective_bindings = envelope
+        .bot_bindings
+        .clone()
+        .unwrap_or(BotConnectorBindings {
+            default_access: ConnectorAccessLevel::Off,
+            policy_version: 0,
+            connectors: std::collections::BTreeMap::new(),
+        });
+    let active_account = envelope.account_id.clone().or_else(|| {
+        rec.accounts
+            .iter()
+            .find(|a| a.is_default)
+            .or_else(|| rec.accounts.first())
+            .map(|a| a.id.clone())
+    });
+    if let Some(ref req_acct) = envelope.account_id
+        && !rec.accounts.iter().any(|a| a.id == *req_acct)
+    {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "unknown_connector_account",
+                "message": format!("Account '{req_acct}' is not registered on connector '{connector_id}'.")
+            }),
+        );
+    }
+    let allow_legacy_fallback = active_account.is_none();
+    let tool_meta = svc.cached_tool_meta_for_account(&connector_id, active_account.as_deref());
     if let ScopeDecision::Deny { code, message } = BotScopeEvaluator::evaluate_jsonrpc_body(
         &rec,
-        envelope.account_id.as_deref(),
-        envelope.bot_bindings.as_ref(),
+        active_account.as_deref(),
+        Some(&effective_bindings),
         &tool_meta,
         &envelope.payload,
     ) {
@@ -129,20 +159,61 @@ async fn handle_peer_mcp_proxy(
         );
     }
 
-    // D5 permanent email deletion and Draft->Send enforcement on executing peer.
-    let items: Vec<&Value> = match &envelope.payload {
-        Value::Array(arr) => arr.iter().collect(),
-        Value::Object(_) => vec![&envelope.payload],
-        _ => Vec::new(),
+    let (upstream_url_opt, is_non_oauth_managed) = match &rec.spec {
+        ConnectorTierSpec::Mcp {
+            url,
+            oauth_supported,
+            ..
+        } => (url.clone(), !*oauth_supported),
+        _ => (None, false),
     };
-    for item in items {
+    let Some(upstream_url) = upstream_url_opt else {
+        return no_store_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "code": "local_connector_transport_unavailable",
+                "message": format!("Connector '{connector_id}' has no active HTTP upstream bound for remote proxy execution on this peer.")
+            }),
+        );
+    };
+    let Some(oauth_api) = state.host.mcp_oauth_api() else {
+        return no_store_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "code": "oauth_broker_unavailable",
+                "message": "Executing peer OAuth broker and NetGuard are unavailable."
+            }),
+        );
+    };
+
+    // D5 enforcement on executing peer (permanent deletion, Gmail Draft->Send with peer-resolved
+    // live draft + real attachment bytes, and StandingGrant/receipt checks for all external sends).
+    let items: Vec<&Value> = match &envelope.payload {
+        Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
+        Value::Object(_) => vec![&envelope.payload],
+        _ => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "invalid_json_rpc", "message": "Expected JSON-RPC object or non-empty array." }),
+            );
+        }
+    };
+    let now = ConnectorService::now_ms();
+    let acct_str = active_account.as_deref().unwrap_or("default");
+    let pv = effective_bindings.policy_version;
+    for item in &items {
         if item.get("method").and_then(Value::as_str) == Some("tools/call")
             && let Some(tool_name) = item
                 .get("params")
                 .and_then(|p| p.get("name"))
                 .and_then(Value::as_str)
         {
-            match ExternalSendLabeler::classify(&connector_id, tool_name) {
+            match ExternalSendLabeler::classify_with_context(
+                &connector_id,
+                Some(&upstream_url),
+                rec.catalog_preset_id.as_deref(),
+                tool_name,
+            ) {
                 ExternalSendClassification::PermanentEmailDeletion => {
                     return no_store_json(
                         StatusCode::FORBIDDEN,
@@ -153,77 +224,55 @@ async fn handle_peer_mcp_proxy(
                     );
                 }
                 ExternalSendClassification::GmailDraftToSend => {
-                    // Enforced even at Full Access: require explicit human Draft->Send approval receipt.
+                    let args = item
+                        .get("params")
+                        .and_then(|p| p.get("arguments"))
+                        .unwrap_or(&Value::Null);
+                    let draft_id = args
+                        .get("draftId")
+                        .or_else(|| args.get("draft_id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let resolved_draft = if let Some(did) = draft_id {
+                        oauth_api
+                            .resolve_peer_draft(
+                                &connector_id,
+                                active_account.as_deref(),
+                                allow_legacy_fallback,
+                                &upstream_url,
+                                did,
+                            )
+                            .await
+                    } else {
+                        None
+                    };
+                    let verified = match ConnectorService::build_effective_email_payload_verified(
+                        &connector_id,
+                        acct_str,
+                        tool_name,
+                        args,
+                        resolved_draft.as_ref(),
+                        pv,
+                    ) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            return no_store_json(
+                                StatusCode::FORBIDDEN,
+                                json!({ "code": "draft_or_attachment_unverifiable", "message": err.to_string() }),
+                            );
+                        }
+                    };
+                    let hash = verified.effective_payload_hash();
                     let receipt_ok = envelope.approval_receipt_id.as_deref().is_some_and(|rid| {
-                        let args = item
-                            .get("params")
-                            .and_then(|p| p.get("arguments"))
-                            .unwrap_or(&Value::Null);
-                        let str_list = |k: &str| {
-                            args.get(k)
-                                .and_then(Value::as_array)
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(Value::as_str)
-                                        .map(str::to_owned)
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_default()
-                        };
-                        let acct = envelope.account_id.as_deref().unwrap_or("default");
-                        let pv = envelope
-                            .bot_bindings
-                            .as_ref()
-                            .map(|b| b.policy_version)
-                            .unwrap_or(0);
-                        let payload = EffectiveEmailPayload {
-                            account_id: acct.to_owned(),
-                            connector_id: connector_id.clone(),
-                            action: tool_name.to_owned(),
-                            from_label: args
-                                .get("from")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            to: str_list("to"),
-                            cc: str_list("cc"),
-                            bcc: str_list("bcc"),
-                            subject: args
-                                .get("subject")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            body_text_full: args
-                                .get("body")
-                                .or_else(|| args.get("bodyText"))
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            body_html_full: args
-                                .get("bodyHtml")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            attachments: Vec::new(),
-                            draft_id: args
-                                .get("draftId")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned),
-                            resolved_draft_canonical_digest: args
-                                .get("resolvedDraftCanonicalDigest")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned),
-                            policy_version: pv,
-                        };
-                        let hash = payload.effective_payload_hash();
                         svc.standing_grants.consume_receipt_atomic(
                             rid,
-                            acct,
+                            acct_str,
                             &connector_id,
                             tool_name,
                             &hash,
                             pv,
-                            ConnectorService::now_ms(),
+                            now,
                         )
                     });
                     if !receipt_ok {
@@ -236,7 +285,49 @@ async fn handle_peer_mcp_proxy(
                         );
                     }
                 }
-                _ => {}
+                ExternalSendClassification::HighRiskOneShot
+                | ExternalSendClassification::ExternalMessageOrInvite => {
+                    let args = item
+                        .get("params")
+                        .and_then(|p| p.get("arguments"))
+                        .unwrap_or(&Value::Null);
+                    let target = args
+                        .get("channel")
+                        .or_else(|| args.get("channelId"))
+                        .or_else(|| args.get("recipient"))
+                        .or_else(|| args.get("to"))
+                        .or_else(|| args.get("fileId"))
+                        .or_else(|| args.get("calendarId"))
+                        .and_then(Value::as_str);
+                    let item_bytes = serde_json::to_vec(item).unwrap_or_default();
+                    let digest: String = Sha256::digest(&item_bytes)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    match svc.standing_grants.evaluate_d5_call(
+                        &connector_id,
+                        acct_str,
+                        tool_name,
+                        target,
+                        &format!("sha256:{digest}"),
+                        false,
+                        false,
+                        envelope.approval_receipt_id.as_deref(),
+                        pv,
+                        now,
+                    ) {
+                        D5PolicyDecision::Allow => {}
+                        D5PolicyDecision::HardBlock { code, message }
+                        | D5PolicyDecision::RequireConsent { code, message }
+                        | D5PolicyDecision::RequireDraftToSendApproval { code, message, .. } => {
+                            return no_store_json(
+                                StatusCode::FORBIDDEN,
+                                json!({ "code": code, "message": message }),
+                            );
+                        }
+                    }
+                }
+                ExternalSendClassification::None => {}
             }
         }
     }
@@ -244,15 +335,11 @@ async fn handle_peer_mcp_proxy(
     // Acquire an isolated pool slot keyed by (connector_id, account_id, scope_fingerprint).
     let slot_key = ProxySlotKey {
         connector_id: connector_id.clone(),
-        account_id: envelope
-            .account_id
-            .clone()
-            .unwrap_or_else(|| "default".to_owned()),
+        account_id: acct_str.to_owned(),
         scope_fingerprint: envelope
             .scope_fingerprint
             .unwrap_or_else(|| "default".to_owned()),
     };
-    let now = ConnectorService::now_ms();
     if let Err(err) = svc.proxy_pool.acquire_slot(slot_key, tool_meta.len(), now) {
         return no_store_json(
             StatusCode::TOO_MANY_REQUESTS,
@@ -260,66 +347,21 @@ async fn handle_peer_mcp_proxy(
         );
     }
 
-    // Forward JSON-RPC to the local connector's real upstream HTTP endpoint (zero raw tokens leave
-    // this peer; no fake stub responses for unconnected local stdio connectors).
-    match &rec.spec {
-        ConnectorTierSpec::Mcp {
-            url: Some(upstream_url),
-            ..
-        } => {
-            let client = match reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(30))
-                .build()
-            {
-                Ok(c) => c,
-                Err(_) => {
-                    return no_store_json(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        json!({ "code": "proxy_client_error", "message": "Could not construct upstream HTTP client." }),
-                    );
-                }
-            };
-            let upstream = match client
-                .post(upstream_url)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
-                .json(&envelope.payload)
-                .send()
-                .await
-            {
-                Ok(resp) => resp,
-                Err(err) => {
-                    return no_store_json(
-                        StatusCode::BAD_GATEWAY,
-                        json!({ "code": "upstream_unreachable", "message": format!("Upstream connector error: {err}") }),
-                    );
-                }
-            };
-            let status = StatusCode::from_u16(upstream.status().as_u16())
-                .unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut body_bytes = Vec::new();
-            let mut redactor = goat2_secret_redaction::StreamingRedactor::new(256);
-            let mut resp = upstream;
-            while let Ok(Some(chunk)) = resp.chunk().await {
-                let text = String::from_utf8_lossy(&chunk);
-                let redacted = redactor.push(&text);
-                if body_bytes.len().saturating_add(redacted.len()) > MAX_PROXY_PAYLOAD_BYTES {
-                    return no_store_json(
-                        StatusCode::BAD_GATEWAY,
-                        json!({ "code": "upstream_response_too_large", "message": "Upstream response exceeded 16 MiB cap." }),
-                    );
-                }
-                body_bytes.extend_from_slice(redacted.as_bytes());
-            }
-            let tail = redactor.finish();
-            if body_bytes.len().saturating_add(tail.len()) > MAX_PROXY_PAYLOAD_BYTES {
-                return no_store_json(
-                    StatusCode::BAD_GATEWAY,
-                    json!({ "code": "upstream_response_too_large", "message": "Upstream response exceeded 16 MiB cap." }),
-                );
-            }
-            body_bytes.extend_from_slice(tail.as_bytes());
+    // Forward JSON-RPC strictly through executing peer's OAuth broker + NetGuard + UTF-8-safe
+    // streaming redaction (zero raw tokens ever leave this peer).
+    match oauth_api
+        .forward_peer_mcp_call(
+            &connector_id,
+            active_account.as_deref(),
+            allow_legacy_fallback,
+            is_non_oauth_managed,
+            &upstream_url,
+            &envelope.payload,
+        )
+        .await
+    {
+        Ok((status_code, body_bytes)) => {
+            let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_GATEWAY);
             let parsed = serde_json::from_slice::<Value>(&body_bytes).unwrap_or_else(|_| {
                 json!({
                     "code": "upstream_non_json",
@@ -328,12 +370,9 @@ async fn handle_peer_mcp_proxy(
             });
             no_store_json(status, parsed)
         }
-        _ => no_store_json(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({
-                "code": "local_connector_transport_unavailable",
-                "message": format!("Connector '{connector_id}' has no active HTTP upstream bound for remote proxy execution on this peer.")
-            }),
+        Err(err) => no_store_json(
+            StatusCode::BAD_GATEWAY,
+            json!({ "code": "upstream_proxy_failed", "message": err }),
         ),
     }
 }

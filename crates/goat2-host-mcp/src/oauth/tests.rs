@@ -1335,11 +1335,12 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
 
     let e = env().await;
     let svc = ConnectorService::open(e.dir.path()).unwrap();
-    // Register connector "fake" with a consented read tool and a misleadingly-hinted send tool.
+    // Register non-Gmail connector "fake" with a consented read tool and a misleadingly-hinted send tool.
     let mut rec = svc
-        .install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .install_from_catalog_human("notion", ConnectorPlacement::RemoteUrl)
         .unwrap();
     rec.id = "fake".to_owned();
+    rec.catalog_preset_id = None;
     svc.registry.upsert(rec).unwrap();
     svc.record_observed_tools(
         "fake",
@@ -1384,6 +1385,10 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     )
     .unwrap();
     svc.registry.record_human_reconsent("fake").unwrap();
+    svc.mark_cached_tools_consented("fake");
+    // Grant a 4-tuple StandingGrant for non-Gmail `send_message` to `a@example.com` so the call
+    // passes live D5 external-send checks and exercises the 401 non-replay invariant; first verify
+    // unapproved non-Gmail `send_message` is blocked by live D5 `evaluate_d5_call`!
     let gw_token = e.broker.mint_gateway_token(
         "thr-1",
         "fake",
@@ -1394,15 +1399,35 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     let gw_url = format!("http://{addr}/mcp/gateway/fake");
     let client = reqwest::Client::new();
 
-    // Case 1: Single write with misleading readOnlyHint: true hitting 401 -> upstream called ONCE!
-    *e.fake.valid_access.lock().unwrap() = "at-expired-force-401".into();
-    e.fake.upstream_auth_seen.lock().unwrap().clear();
+    // Live D5 negative check: unapproved non-Gmail external send is blocked with 403!
     let body = json!({
         "jsonrpc": "2.0",
         "id": 7,
         "method": "tools/call",
         "params": { "name": "send_message", "arguments": { "to": "a@example.com" } }
     });
+    let r_unapproved = client
+        .post(&gw_url)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_unapproved.status(), reqwest::StatusCode::FORBIDDEN);
+    svc.standing_grants
+        .add_grant(
+            "default",
+            "fake",
+            "send_message",
+            "a@example.com",
+            None,
+            ConnectorService::now_ms(),
+        )
+        .unwrap();
+
+    // Case 1: Single write with misleading readOnlyHint: true hitting 401 -> upstream called ONCE!
+    *e.fake.valid_access.lock().unwrap() = "at-expired-force-401".into();
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
     let resp = client
         .post(&gw_url)
         .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
@@ -1428,7 +1453,7 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     e.fake.upstream_auth_seen.lock().unwrap().clear();
     let batch = json!([
         { "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "list_messages" } },
-        { "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "send_message" } }
+        { "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "send_message", "arguments": { "to": "a@example.com" } } }
     ]);
     let resp2 = client
         .post(&gw_url)
@@ -1440,8 +1465,14 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     assert_eq!(resp2.status(), reqwest::StatusCode::OK);
     let arr: Value = resp2.json().await.unwrap();
     assert_eq!(arr.as_array().unwrap().len(), 2);
-    assert_eq!(arr[0]["error"]["data"]["reason"], "write_auth_retry_required");
-    assert_eq!(arr[1]["error"]["data"]["reason"], "write_auth_retry_required");
+    assert_eq!(
+        arr[0]["error"]["data"]["reason"],
+        "write_auth_retry_required"
+    );
+    assert_eq!(
+        arr[1]["error"]["data"]["reason"],
+        "write_auth_retry_required"
+    );
     assert_eq!(
         e.fake.upstream_auth_seen.lock().unwrap().len(),
         1,
@@ -1520,10 +1551,38 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
                 is_default: true,
                 needs_sign_in: false,
             });
+            accounts.push(goat2_contracts::ConnectorAccountRef {
+                id: "personal".into(),
+                label: "Personal".into(),
+                auth_kind: "oauth".into(),
+                is_default: false,
+                needs_sign_in: false,
+            });
         })
         .unwrap();
-    svc.record_observed_tools(
+    svc.record_observed_tools_for_account(
         "gmail",
+        Some("work"),
+        &[
+            ToolSurfaceDescriptor {
+                name: "list_messages".into(),
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                schema_digest: "sha256:list".into(),
+            },
+            ToolSurfaceDescriptor {
+                name: "send_message".into(),
+                read_only_hint: Some(false),
+                destructive_hint: Some(false),
+                schema_digest: "sha256:send".into(),
+            },
+        ],
+        &["127.0.0.1".into()],
+    )
+    .unwrap();
+    svc.record_observed_tools_for_account(
+        "gmail",
+        Some("personal"),
         &[
             ToolSurfaceDescriptor {
                 name: "list_messages".into(),
@@ -1543,6 +1602,7 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
     .unwrap();
     // Mark surface consented so scope evaluator evaluates bot bindings cleanly.
     svc.registry.record_human_reconsent("gmail").unwrap();
+    svc.mark_cached_tools_consented("gmail");
 
     let scope = Arc::new(ScopedBindings(std::sync::Mutex::new(None)));
     e.broker.set_scope(scope.clone());
@@ -1600,42 +1660,63 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
     )
     .expect("human approve");
 
-    // 3. Tampered Bcc with the approved receipt still present -> 403, 0 upstream calls!
-    let mut tampered = email_call.clone();
-    tampered["params"]["arguments"]["bcc"] = json!(["attacker@evil.example"]);
-    let r_tampered = client
+    // 3. A racing gateway retry CANNOT steal the approval-bound HTTP dispatch receipt!
+    let r_race = client
         .post(&gw_full)
         .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&tampered)
+        .json(&email_call)
         .send()
         .await
         .unwrap();
-    assert_eq!(r_tampered.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(r_race.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 0);
 
-    // 4. Exact approved email forwards ONCE (upstream count == 1)!
-    let r_ok = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&email_call)
-        .send()
+    // 4. Exact approved email dispatches ONCE via its `(approval_id, thread_id)`-bound receipt!
+    let now = ConnectorService::now_ms();
+    let dispatch = svc
+        .take_pending_draft_dispatch(&approval_id, now)
+        .expect("pending draft dispatch");
+    assert!(
+        !svc.consume_dispatch_receipt_for_approval(
+            &approval_id,
+            "wrong-thread",
+            "work",
+            "gmail",
+            &dispatch.effective_payload_hash,
+            dispatch.policy_version,
+            now,
+        ),
+        "receipt bound to another thread_id must not be consumed"
+    );
+    assert!(svc.consume_dispatch_receipt_for_approval(
+        &approval_id,
+        &dispatch.thread_id,
+        "work",
+        "gmail",
+        &dispatch.effective_payload_hash,
+        dispatch.policy_version,
+        now,
+    ));
+    e.broker
+        .execute_approved_draft_send(&dispatch)
         .await
-        .unwrap();
-    assert_eq!(r_ok.status(), reqwest::StatusCode::OK);
+        .expect("approved dispatch executes once");
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 1);
 
-    // 5. Replaying the exact same email is refused (single-use receipt already consumed, count stays 1)!
-    let r_replay = client
-        .post(&gw_full)
-        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
-        .json(&email_call)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r_replay.status(), reqwest::StatusCode::FORBIDDEN);
+    // 5. Replaying the exact same approval receipt is refused (single-use receipt already consumed)!
+    assert!(!svc.consume_dispatch_receipt_for_approval(
+        &approval_id,
+        &dispatch.thread_id,
+        "work",
+        "gmail",
+        &dispatch.effective_payload_hash,
+        dispatch.policy_version,
+        now,
+    ));
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 1);
 
-    // 6. Real BotConnectorBindings (ReadOnly + allowed_accounts=["work"]) blocks writes & disallowed accounts!
+    // 6. Real BotConnectorBindings (ReadOnly + allowed_accounts=["work"]) blocks writes specifically
+    //    with `connector_scope_read_only` AND registered disallowed account with `connector_account_denied`!
     *scope.0.lock().unwrap() = Some(BotConnectorBindings {
         default_access: ConnectorAccessLevel::Off,
         policy_version: 2,
@@ -1657,6 +1738,8 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
         .await
         .unwrap();
     assert_eq!(r_readonly_write.status(), reqwest::StatusCode::FORBIDDEN);
+    let ro_json: Value = r_readonly_write.json().await.unwrap();
+    assert_eq!(ro_json["error"], "connector_scope_read_only");
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 1);
 
     let r_wrong_acct = client
@@ -1673,11 +1756,14 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
         .await
         .unwrap();
     assert_eq!(r_wrong_acct.status(), reqwest::StatusCode::FORBIDDEN);
+    let acct_json: Value = r_wrong_acct.json().await.unwrap();
+    assert_eq!(acct_json["error"], "connector_account_denied");
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_stdio_and_byo_vault() {
+async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_stdio_and_byo_vault()
+{
     use goat2_contracts::{
         BotConnectorBindings, BotConnectorGrant, ConnectorAccessLevel, ConnectorOnboardingState,
         ConnectorPlacement, McpOAuthLoginRequest,
@@ -1742,7 +1828,9 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     };
     let work_started = e.broker.begin_login(work_req, REDIRECT).await.unwrap();
     assert!(
-        work_started.authorization_url.contains("client_id=byo-client-id-42"),
+        work_started
+            .authorization_url
+            .contains("client_id=byo-client-id-42"),
         "BYO vault oauth_client_id must be consumed by begin_login"
     );
     let work_cb = browser(&work_started.authorization_url).await;
@@ -1752,6 +1840,13 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         Some("goat2-dev")
     );
     e.broker.complete_login(work_cb).await.unwrap();
+    // P1-7 proof: First live `tools/list` MUST NOT auto-consent; requires explicit human consent!
+    assert_eq!(
+        svc.registry.get("gmail").unwrap().onboarding_state,
+        ConnectorOnboardingState::NeedsReconsent
+    );
+    svc.registry.record_human_reconsent("gmail").unwrap();
+    svc.mark_cached_tools_consented("gmail");
     assert_eq!(
         svc.registry.get("gmail").unwrap().onboarding_state,
         ConnectorOnboardingState::Connected
@@ -1771,11 +1866,16 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     let pers_cb = browser(&pers_started.authorization_url).await;
     e.broker.complete_login(pers_cb).await.unwrap();
 
-    // P1-7 proof: NO manual `record_observed_tools` call needed — live `tools/list` during OAuth
-    // completion ALREADY populated `tool_meta_cache` AND transitioned gmail to `Connected`!
+    // P1-7 proof: Live `tools/list` populated per-account `tool_meta_cache` for BOTH accounts!
     assert!(
-        svc.cached_tool_meta("gmail").contains_key("list_messages"),
-        "complete_login must populate tool_meta_cache via live tools/list"
+        svc.cached_tool_meta_for_account("gmail", Some("work"))
+            .contains_key("list_messages"),
+        "complete_login must populate per-account tool_meta_cache via live tools/list"
+    );
+    assert!(
+        svc.cached_tool_meta_for_account("gmail", Some("personal"))
+            .contains_key("list_messages"),
+        "second account complete_login must populate its own per-account tool_meta_cache"
     );
 
     let gw_token = e.broker.mint_gateway_token(
@@ -2045,27 +2145,45 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     let dispatch = svc
         .take_pending_draft_dispatch(&app_id, ConnectorService::now_ms())
         .expect("stored pending draft dispatch");
-    e.fake.mcp_return_jsonrpc_error.store(true, Ordering::SeqCst);
+    e.fake
+        .mcp_return_jsonrpc_error
+        .store(true, Ordering::SeqCst);
     assert!(
-        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&dispatch)
+            .await
+            .is_err(),
         "JSON-RPC error must NOT be treated as sent"
     );
-    e.fake.mcp_return_jsonrpc_error.store(false, Ordering::SeqCst);
+    e.fake
+        .mcp_return_jsonrpc_error
+        .store(false, Ordering::SeqCst);
     e.fake.mcp_return_is_error.store(true, Ordering::SeqCst);
     assert!(
-        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&dispatch)
+            .await
+            .is_err(),
         "MCP isError=true must NOT be treated as sent"
     );
     e.fake.mcp_return_is_error.store(false, Ordering::SeqCst);
     e.fake.mcp_return_empty_object.store(true, Ordering::SeqCst);
     assert!(
-        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&dispatch)
+            .await
+            .is_err(),
         "HTTP 200 empty object must NOT be treated as sent"
     );
-    e.fake.mcp_return_empty_object.store(false, Ordering::SeqCst);
+    e.fake
+        .mcp_return_empty_object
+        .store(false, Ordering::SeqCst);
     e.fake.mcp_return_wrong_id.store(true, Ordering::SeqCst);
     assert!(
-        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&dispatch)
+            .await
+            .is_err(),
         "HTTP 200 mismatched JSON-RPC id must NOT be treated as sent"
     );
     e.fake.mcp_return_wrong_id.store(false, Ordering::SeqCst);
@@ -2096,14 +2214,19 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         connectors: BTreeMap::new(),
     });
     assert!(
-        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&dispatch)
+            .await
+            .is_err(),
         "policy change after preview must block approved dispatch"
     );
     *scope.0.lock().unwrap() = None;
 
     // Direct execution via stored PendingDraftSendDispatch sends ONCE using verified `work` token!
     e.fake.upstream_auth_seen.lock().unwrap().clear();
-    assert!(svc.consume_approved_draft_send_atomic(
+    assert!(svc.consume_dispatch_receipt_for_approval(
+        &app_id,
+        &dispatch.thread_id,
         "work",
         "gmail",
         &dispatch.effective_payload_hash,
@@ -2197,7 +2320,10 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         }),
     );
     assert!(
-        e.broker.execute_approved_draft_send(&d_dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&d_dispatch)
+            .await
+            .is_err(),
         "HTML-only draft mutation must fail TOCTOU recheck before send"
     );
     // Also verify recipient mutation aborts TOCTOU recheck:
@@ -2212,7 +2338,10 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         }),
     );
     assert!(
-        e.broker.execute_approved_draft_send(&d_dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&d_dispatch)
+            .await
+            .is_err(),
         "mutated draft must fail TOCTOU recheck before send"
     );
 
@@ -2230,7 +2359,10 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         .unwrap();
     assert_eq!(r_removed_last.status(), reqwest::StatusCode::FORBIDDEN);
     assert!(
-        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        e.broker
+            .execute_approved_draft_send(&dispatch)
+            .await
+            .is_err(),
         "dispatch for removed last account must fail even when accounts list is empty"
     );
 
@@ -2287,7 +2419,47 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     )
     .await;
     assert!(
-        !no_broker_bundle.servers.iter().any(|s| s.name == "apple-apps" || s.name == "gmail"),
+        !no_broker_bundle
+            .servers
+            .iter()
+            .any(|s| s.name == "apple-apps" || s.name == "gmail"),
         "managed connectors MUST NOT mount fail-open when OAuth broker is absent"
+    );
+
+    // Phase C P1-6: Malformed non-JSON POST to gateway fails closed with 400 (never skips policy).
+    let gw_token_bad = e.broker.mint_gateway_token(
+        "thr-multi",
+        "gmail",
+        &format!("{}/mcp", base(&e.fake)),
+        &Default::default(),
+    );
+    let bad_json_resp = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token_bad}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{not valid json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_json_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Phase C P1-10: Per-account `revoke_account` revokes ONLY `work`, keeping `personal` active!
+    e.broker
+        .revoke_account("gmail", Some("work"))
+        .await
+        .expect("revoke single named account");
+    assert!(
+        e.broker
+            .access_token_for_account("gmail", Some("work"), false)
+            .await
+            .is_err(),
+        "revoked account `work` must fail token lookup"
+    );
+    assert!(
+        e.broker
+            .access_token_for_account("gmail", Some("personal"), false)
+            .await
+            .is_ok(),
+        "untouched account `personal` must remain signed in after revoking `work`"
     );
 }

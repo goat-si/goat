@@ -363,6 +363,7 @@ function InstalledConnectorCard({
               id={`conn-inst-${connector.id}`}
               rows={3}
               maxLength={4096}
+              disabled={locked}
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
               placeholder={t("settings.connectors.customInstructionsPlaceholder")}
@@ -754,7 +755,7 @@ export function ConnectorsHubSection({
           <div>
             {connectors.map((connector) => (
               <InstalledConnectorCard
-                key={connector.id}
+                key={`${remoteMachineId ?? "local"}:${connector.id}`}
                 connector={connector}
                 remoteMachineId={remoteMachineId}
                 readOnlyRemote={readOnlyRemote}

@@ -39,7 +39,9 @@ pub enum StoreError {
     Remove(#[source] io::Error),
     #[error("Failed to secure the secrets directory.")]
     Secure(#[source] io::Error),
-    #[error("Encrypted secret store is locked (keychain master key mismatch or sealed file tamper).")]
+    #[error(
+        "Encrypted secret store is locked (keychain master key mismatch or sealed file tamper)."
+    )]
     Locked(String),
 }
 

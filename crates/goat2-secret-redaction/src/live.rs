@@ -126,7 +126,10 @@ fn percent_encode_uri_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
         let unreserved = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
         if unreserved {
             out.push(*byte as char);
         } else {
@@ -287,9 +290,18 @@ mod tests {
         let json_form = &serde_json::to_string(special).unwrap();
         let json_inner = &json_form[1..json_form.len() - 1];
         let url_form = percent_encode_uri_component(special);
-        assert_eq!(crate::redact_text(&format!("raw={special}")), "raw=[REDACTED]");
-        assert_eq!(crate::redact_text(&format!("js={json_inner}")), "js=[REDACTED]");
-        assert_eq!(crate::redact_text(&format!("url={url_form}")), "url=[REDACTED]");
+        assert_eq!(
+            crate::redact_text(&format!("raw={special}")),
+            "raw=[REDACTED]"
+        );
+        assert_eq!(
+            crate::redact_text(&format!("js={json_inner}")),
+            "js=[REDACTED]"
+        );
+        assert_eq!(
+            crate::redact_text(&format!("url={url_form}")),
+            "url=[REDACTED]"
+        );
 
         let mut streamer = StreamingRedactor::new(32);
         let full = format!("prefix {url_form} middle {special} suffix");

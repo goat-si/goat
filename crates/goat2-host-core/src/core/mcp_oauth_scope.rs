@@ -44,7 +44,9 @@ impl McpOAuthScope for HostOAuthScope {
     }
 
     fn bot_bindings(&self, thread_id: &str) -> Option<goat2_contracts::BotConnectorBindings> {
-        let host = Host { inner: self.0.upgrade()? };
+        let host = Host {
+            inner: self.0.upgrade()?,
+        };
         let card = host.inner.store.card(&ThreadId::from(thread_id))?;
         match resolve_owning_bot_status(&host, &card) {
             OwningBotResolution::Found(bot) => bot.connectors,
@@ -53,7 +55,9 @@ impl McpOAuthScope for HostOAuthScope {
     }
 
     fn approval_origin(&self, thread_id: &str) -> Option<goat2_contracts::ApprovalOrigin> {
-        let host = Host { inner: self.0.upgrade()? };
+        let host = Host {
+            inner: self.0.upgrade()?,
+        };
         let id = ThreadId::from(thread_id);
         let card = host.inner.store.card(&id)?;
         let parent_thread_id = card.parent.as_ref().map(|p| p.thread_id.clone());

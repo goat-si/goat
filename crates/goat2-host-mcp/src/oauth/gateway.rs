@@ -32,6 +32,63 @@ const MAX_GRANTS: usize = 4096;
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// Largest upstream response body streamed back through the gateway (16 MiB).
 const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Largest auxiliary host-initiated MCP response body (`tools/list`, `get_draft`, approved send: 1 MiB).
+const MAX_MCP_AUX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// Reads a `reqwest::Response` body up to `max_bytes`, failing closed if the upstream exceeds cap.
+async fn read_bounded_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| "Failed reading upstream MCP response stream.".to_owned())?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "Upstream MCP response exceeded {max_bytes}-byte cap."
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Decodes as much valid UTF-8 prefix as possible from `pending`, leaving any incomplete trailing
+/// UTF-8 sequence (1-3 bytes) in `pending` for the next chunk and replacing truly invalid bytes
+/// lossily so secret redaction NEVER skips a chunk containing split multi-byte UTF-8.
+fn drain_utf8_for_redaction(pending: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(s) => {
+                out.push_str(s);
+                pending.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    out.push_str(std::str::from_utf8(&pending[..valid_len]).unwrap_or_default());
+                    pending.drain(..valid_len);
+                }
+                match err.error_len() {
+                    Some(invalid_len) => {
+                        out.push('\u{FFFD}');
+                        pending.drain(..invalid_len);
+                    }
+                    None => {
+                        // Incomplete multi-byte UTF-8 sequence at end of chunk: hold for next chunk.
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 /// Request headers passed upstream (everything else, including the gateway bearer and any
 /// cookie, stays here).
 const FORWARD_REQUEST_HEADERS: [&str; 5] = [
@@ -213,19 +270,24 @@ impl McpOAuthBroker {
             .json(&body)
             .send()
             .await
-            .map_err(|_| format!("Could not reach upstream MCP server '{server}' for tools/list."))?;
+            .map_err(|_| {
+                format!("Could not reach upstream MCP server '{server}' for tools/list.")
+            })?;
         if !resp.status().is_success() {
             return Err(format!(
                 "Upstream tools/list returned HTTP {}.",
                 resp.status().as_u16()
             ));
         }
-        let val: Value = resp
-            .json()
-            .await
+        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES).await?;
+        let val: Value = serde_json::from_slice(&bytes)
             .map_err(|_| "Upstream tools/list returned non-JSON body.".to_owned())?;
-        if val.get("error").is_some()
-            || val.pointer("/result/isError") == Some(&Value::Bool(true))
+        if val.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || val.get("id").and_then(Value::as_str) != Some("goat-host-verify-tools")
+        {
+            return Err("Upstream tools/list response failed JSON-RPC 2.0 id check.".to_owned());
+        }
+        if val.get("error").is_some() || val.pointer("/result/isError") == Some(&Value::Bool(true))
         {
             return Err("Upstream tools/list returned a JSON-RPC error.".to_owned());
         }
@@ -250,22 +312,134 @@ impl McpOAuthBroker {
                 .unwrap_or_default();
             let mut hasher = Sha256::new();
             hasher.update(&schema_bytes);
-            let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            descriptors.push(goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
-                name: name.to_owned(),
-                read_only_hint,
-                destructive_hint,
-                schema_digest: format!("sha256:{digest}"),
-            });
+            let digest: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            descriptors.push(
+                goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
+                    name: name.to_owned(),
+                    read_only_hint,
+                    destructive_hint,
+                    schema_digest: format!("sha256:{digest}"),
+                },
+            );
         }
         let host_entry = url::Url::parse(&upstream_url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| "unknown".to_owned());
         let count = descriptors.len();
-        svc.record_observed_tools(server, &descriptors, &[host_entry])
+        svc.record_observed_tools_for_account(server, account_id, &descriptors, &[host_entry])
             .map_err(|e| e.to_string())?;
         Ok(count)
+    }
+
+    /// Resolves a live upstream Gmail draft for a Pen 2 executing peer through this broker + NetGuard.
+    pub async fn resolve_peer_draft(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+        upstream_url: &str,
+        draft_id: &str,
+    ) -> Option<Value> {
+        resolve_upstream_draft_for_url(
+            self,
+            upstream_url,
+            server,
+            account_id,
+            allow_legacy_fallback,
+            draft_id,
+        )
+        .await
+    }
+
+    /// Forwards a Pen 2 remote MCP proxy call through this broker's OAuth token store + NetGuard
+    /// with UTF-8-safe streaming 3-form redaction and a 16 MiB cap (zero raw tokens leave peer).
+    pub async fn forward_peer_mcp_call(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+        is_non_oauth_managed: bool,
+        upstream_url: &str,
+        payload: &Value,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let (token_opt, policy) = match self
+            .access_token_for_account(server, account_id, allow_legacy_fallback)
+            .await
+        {
+            Ok(token) => {
+                let policy = self
+                    .endpoint_policy_for_account(server, account_id, allow_legacy_fallback)
+                    .map_err(|e| e.message().to_owned())?;
+                (Some(token), policy)
+            }
+            Err(_) if is_non_oauth_managed => (
+                None,
+                super::net_guard::EndpointPolicy {
+                    allow_private: false,
+                    allow_loopback: false,
+                },
+            ),
+            Err(e) => return Err(e.message().to_owned()),
+        };
+        let checked = self
+            .guard
+            .check(upstream_url, policy)
+            .await
+            .map_err(|_| format!("Upstream address for '{server}' refused by net guard."))?;
+        let client = self
+            .guard
+            .streaming_client_for(&checked)
+            .map_err(|_| format!("Could not build upstream client for '{server}'."))?;
+        let mut req = client
+            .post(checked.url.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .json(payload);
+        if let Some(ref token) = token_opt {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let mut resp = req
+            .send()
+            .await
+            .map_err(|_| format!("Could not reach upstream MCP server '{server}'."))?;
+        let status = resp.status().as_u16();
+        let mut out = Vec::new();
+        let mut utf8_carry = Vec::new();
+        let mut redactor = goat2_secret_redaction::StreamingRedactor::new(256);
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|_| "Failed reading upstream peer proxy stream.".to_owned())?
+        {
+            utf8_carry.extend_from_slice(&chunk);
+            let decoded = drain_utf8_for_redaction(&mut utf8_carry);
+            if !decoded.is_empty() {
+                let redacted = redactor.push(&decoded);
+                if out.len().saturating_add(redacted.len()) > MAX_GATEWAY_RESPONSE_BYTES {
+                    return Err("Upstream response exceeded 16 MiB cap.".to_owned());
+                }
+                out.extend_from_slice(redacted.as_bytes());
+            }
+        }
+        if !utf8_carry.is_empty() {
+            let lossy = String::from_utf8_lossy(&utf8_carry);
+            let redacted = redactor.push(&lossy);
+            if out.len().saturating_add(redacted.len()) > MAX_GATEWAY_RESPONSE_BYTES {
+                return Err("Upstream response exceeded 16 MiB cap.".to_owned());
+            }
+            out.extend_from_slice(redacted.as_bytes());
+        }
+        let tail = redactor.finish();
+        if out.len().saturating_add(tail.len()) > MAX_GATEWAY_RESPONSE_BYTES {
+            return Err("Upstream response exceeded 16 MiB cap.".to_owned());
+        }
+        out.extend_from_slice(tail.as_bytes());
+        Ok((status, out))
     }
 
     /// Dispatches a human-approved Draft-to-Send envelope ONCE directly to the configured upstream
@@ -312,14 +486,17 @@ impl McpOAuthBroker {
                 ));
             }
             let live_bindings = self.bot_bindings_for(&dispatch.thread_id);
-            let live_policy_version = live_bindings.as_ref().map(|b| b.policy_version).unwrap_or(0);
+            let live_policy_version = live_bindings
+                .as_ref()
+                .map(|b| b.policy_version)
+                .unwrap_or(0);
             if live_policy_version != dispatch.policy_version {
                 return Err(
                     "Bot connector policy changed after preview; re-approval is required."
                         .to_owned(),
                 );
             }
-            let tool_meta = svc.cached_tool_meta(server);
+            let tool_meta = svc.cached_tool_meta_for_account(server, account_id);
             if let goat2_host_ports::connectors::scope::ScopeDecision::Deny { message, .. } =
                 goat2_host_ports::connectors::scope::BotScopeEvaluator::evaluate_jsonrpc_body(
                     &rec,
@@ -335,9 +512,7 @@ impl McpOAuthBroker {
         let settings = self.settings.get();
         let upstream_url = match settings.mcp_servers.get(server) {
             Some(goat2_contracts::McpServerConfig::Http {
-                enabled: true,
-                url,
-                ..
+                enabled: true, url, ..
             }) => url.clone(),
             _ => {
                 return Err(format!(
@@ -412,14 +587,14 @@ impl McpOAuthBroker {
             .await
             .map_err(|_| format!("Could not reach upstream MCP server '{server}'."))?;
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|_| "Failed reading upstream Draft-to-Send response.".to_owned())?;
+        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES).await?;
         let text = String::from_utf8_lossy(&bytes);
         let redacted = goat2_secret_redaction::redact_text(&text);
         if !status.is_success() {
-            return Err(format!("Upstream MCP server returned HTTP {}.", status.as_u16()));
+            return Err(format!(
+                "Upstream MCP server returned HTTP {}.",
+                status.as_u16()
+            ));
         }
         // P1-4: Strictly require JSON-RPC 2.0 + matching request `id` + non-null `result` + no
         // `error` + not `result.isError == true` (reject `{}` or mismatched-id responses!).
@@ -429,13 +604,21 @@ impl McpOAuthBroker {
             return Err("Upstream MCP server response missing jsonrpc='2.0'.".to_owned());
         }
         if parsed.get("id") != Some(expected_id) {
-            return Err("Upstream MCP server response id did not match Draft-to-Send request id.".to_owned());
+            return Err(
+                "Upstream MCP server response id did not match Draft-to-Send request id."
+                    .to_owned(),
+            );
         }
         if parsed.get("error").is_some() {
-            return Err("Upstream MCP server returned a JSON-RPC error for Draft-to-Send.".to_owned());
+            return Err(
+                "Upstream MCP server returned a JSON-RPC error for Draft-to-Send.".to_owned(),
+            );
         }
         if parsed.get("result").is_none_or(Value::is_null) {
-            return Err("Upstream MCP server response missing non-null result for Draft-to-Send.".to_owned());
+            return Err(
+                "Upstream MCP server response missing non-null result for Draft-to-Send."
+                    .to_owned(),
+            );
         }
         if parsed.pointer("/result/isError") == Some(&Value::Bool(true)) {
             return Err("Upstream MCP tool reported isError=true for Draft-to-Send.".to_owned());
@@ -594,13 +777,76 @@ async fn handle_gateway(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     // D5 & fail-whole JSON-RPC batch enforcement BEFORE any upstream dispatch.
-    let parsed_json = serde_json::from_slice::<Value>(&body).ok();
+    // Fail closed on malformed JSON for POST or non-empty request bodies (never skip policy!).
+    let parsed_json: Option<Value> = if body.is_empty() && method != Method::POST {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(v @ (Value::Object(_) | Value::Array(_))) => Some(v),
+            _ => {
+                return refusal(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_json_rpc",
+                    "MCP gateway request body must be a valid JSON-RPC object or batch array."
+                        .to_owned(),
+                );
+            }
+        }
+    };
+    let requested_account = headers
+        .get("x-goat-connector-account")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let explicit_account_header = requested_account.is_some();
+    let bot_bindings = broker.bot_bindings_for(&grant.thread_id);
+    let policy_version = bot_bindings.as_ref().map(|b| b.policy_version).unwrap_or(0);
+    // Resolve the single authoritative `(active_account, allow_legacy_fallback)` ONCE BEFORE
+    // scope, D5, surface verification, and upstream token load so they can NEVER diverge.
+    let active_account: Option<String> = if let Some(svc) = broker.connectors_service()
+        && let Some(rec) = svc.registry.get(&server)
+    {
+        if let Some(ref req_acct) = requested_account
+            && !rec.accounts.iter().any(|a| a.id == *req_acct)
+        {
+            return refusal(
+                StatusCode::FORBIDDEN,
+                "unknown_connector_account",
+                format!("Account '{req_acct}' is not registered on connector '{server}'."),
+            );
+        }
+        requested_account.clone().or_else(|| {
+            rec.accounts
+                .iter()
+                .find(|a| a.is_default)
+                .or_else(|| rec.accounts.first())
+                .map(|a| a.id.clone())
+        })
+    } else {
+        requested_account.clone()
+    };
+    let allow_legacy_fallback = active_account.is_none();
+    let catalog_preset_id: Option<String> = broker
+        .connectors_service()
+        .and_then(|svc| svc.registry.get(&server))
+        .and_then(|r| r.catalog_preset_id);
+
     if let Some(ref payload) = parsed_json {
         let items: Vec<&Value> = match payload {
-            Value::Array(arr) => arr.iter().collect(),
+            Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
             Value::Object(_) => vec![payload],
-            _ => Vec::new(),
+            _ => {
+                return refusal(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_json_rpc",
+                    "JSON-RPC batch array must not be empty.".to_owned(),
+                );
+            }
         };
+        let has_tools_call = items
+            .iter()
+            .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
         for item in &items {
             if item.get("method").and_then(Value::as_str) == Some("tools/call")
                 && let Some(tool_name) = item
@@ -608,8 +854,10 @@ async fn handle_gateway(
                     .and_then(|p| p.get("name"))
                     .and_then(Value::as_str)
                 && matches!(
-                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify(
+                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_context(
                         &server,
+                        Some(&grant.upstream_url),
+                        catalog_preset_id.as_deref(),
                         tool_name
                     ),
                     goat2_host_ports::connectors::policy::ExternalSendClassification::PermanentEmailDeletion
@@ -624,54 +872,29 @@ async fn handle_gateway(
                 );
             }
         }
-        let bot_bindings = broker.bot_bindings_for(&grant.thread_id);
-        let policy_version = bot_bindings.as_ref().map(|b| b.policy_version).unwrap_or(0);
-        let requested_account = headers
-            .get("x-goat-connector-account")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let mut resolved_account: Option<String> = requested_account.clone();
-        let explicit_account_header = requested_account.is_some();
         if let Some(svc) = broker.connectors_service()
             && let Some(rec) = svc.registry.get(&server)
         {
-            // P1-3: Always validate an explicitly requested account against `rec.accounts` even if
-            // the last account was removed (`rec.accounts.is_empty()`).
-            if let Some(ref req_acct) = requested_account
-                && !rec.accounts.iter().any(|a| a.id == *req_acct)
-            {
-                return refusal(
-                    StatusCode::FORBIDDEN,
-                    "unknown_connector_account",
-                    format!(
-                        "Account '{req_acct}' is not registered on connector '{server}'."
-                    ),
-                );
-            }
-            let active_account = requested_account.clone().or_else(|| {
-                rec.accounts
-                    .iter()
-                    .find(|a| a.is_default)
-                    .or_else(|| rec.accounts.first())
-                    .map(|a| a.id.clone())
-            });
-            resolved_account = active_account.clone();
-            // P1-7: Lazily populate verified tool metadata from live `tools/list` if cache is empty
-            // (e.g. after a host restart) so ReadOnly bots can invoke verified read-only tools.
-            let mut tool_meta = svc.cached_tool_meta(&server);
-            if tool_meta.is_empty()
-                && broker
+            // P1-7: Lazily populate verified tool metadata per account from live `tools/list` if
+            // cache is empty for this account; fail closed if verification fails on a tools/call.
+            let mut tool_meta =
+                svc.cached_tool_meta_for_account(&server, active_account.as_deref());
+            if tool_meta.is_empty() && has_tools_call {
+                if let Err(err) = broker
                     .verify_and_sync_connector_surface(
                         &server,
                         active_account.as_deref(),
-                        active_account.is_none(),
+                        allow_legacy_fallback,
                     )
                     .await
-                    .is_ok()
-            {
-                tool_meta = svc.cached_tool_meta(&server);
+                {
+                    return refusal(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "surface_verification_failed",
+                        format!("Could not verify tool surface for '{server}': {err}"),
+                    );
+                }
+                tool_meta = svc.cached_tool_meta_for_account(&server, active_account.as_deref());
             }
             let current_rec = svc.registry.get(&server).unwrap_or(rec);
             if let goat2_host_ports::connectors::scope::ScopeDecision::Deny { code, message } =
@@ -686,12 +909,97 @@ async fn handle_gateway(
                 return refusal(StatusCode::FORBIDDEN, code, message);
             }
         }
+        // D5 External-send & high-risk one-shot enforcement (StandingGrant or single-use receipt)
+        // for ALL non-Gmail external sends and high-risk writes!
+        let caller_receipt_id = headers
+            .get("x-goat-approval-receipt")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(svc) = broker.connectors_service() {
+            let now = goat2_host_ports::connectors::ConnectorService::now_ms();
+            let acct_str = active_account.as_deref().unwrap_or("default");
+            for item in &items {
+                if item.get("method").and_then(Value::as_str) != Some("tools/call") {
+                    continue;
+                }
+                let Some(tool_name) = item
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                let class =
+                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_context(
+                        &server,
+                        Some(&grant.upstream_url),
+                        catalog_preset_id.as_deref(),
+                        tool_name,
+                    );
+                if matches!(
+                    class,
+                    goat2_host_ports::connectors::policy::ExternalSendClassification::HighRiskOneShot
+                        | goat2_host_ports::connectors::policy::ExternalSendClassification::ExternalMessageOrInvite
+                ) {
+                    let args = item
+                        .get("params")
+                        .and_then(|p| p.get("arguments"))
+                        .unwrap_or(&Value::Null);
+                    let target = args
+                        .get("channel")
+                        .or_else(|| args.get("channelId"))
+                        .or_else(|| args.get("recipient"))
+                        .or_else(|| args.get("to"))
+                        .or_else(|| args.get("fileId"))
+                        .or_else(|| args.get("calendarId"))
+                        .and_then(Value::as_str);
+                    let payload_bytes = serde_json::to_vec(item).unwrap_or_default();
+                    let payload_digest: String = Sha256::digest(&payload_bytes)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    let decision = svc.standing_grants.evaluate_d5_call(
+                        &server,
+                        acct_str,
+                        tool_name,
+                        target,
+                        &format!("sha256:{payload_digest}"),
+                        false,
+                        false,
+                        caller_receipt_id,
+                        policy_version,
+                        now,
+                    );
+                    match decision {
+                        goat2_host_ports::connectors::policy::D5PolicyDecision::Allow => {}
+                        goat2_host_ports::connectors::policy::D5PolicyDecision::HardBlock {
+                            code,
+                            message,
+                        }
+                        | goat2_host_ports::connectors::policy::D5PolicyDecision::RequireConsent {
+                            code,
+                            message,
+                        } => {
+                            return refusal(StatusCode::FORBIDDEN, code, message);
+                        }
+                        goat2_host_ports::connectors::policy::D5PolicyDecision::RequireDraftToSendApproval {
+                            code,
+                            message,
+                            ..
+                        } => {
+                            return refusal(StatusCode::FORBIDDEN, code, message);
+                        }
+                    }
+                }
+            }
+        }
         // D5 Gmail Draft->Send enforcement even at Full Access:
         // 1. P1-1: Refuse mixed JSON-RPC batches combining Draft->Send with other tool calls.
         // 2. P1-2: Resolve live draft contents host-side whenever `draftId` is referenced (fail-closed).
-        // 3. P1-1: Verify ALL batch items atomically BEFORE consuming any single-use receipt.
-        // 4. P1-1: Register per-item pending approval + single-item `PendingDraftSendDispatch`
-        //    (never storing a whole batch body under one email card).
+        // 3. P1-4: Canonicalize `send_draft` dispatch body to strictly `{ draftId }` (stripping spoofed overrides).
+        // 4. P1-1: Verify ALL batch items atomically BEFORE consuming any single-use receipt.
+        // 5. P1-1: Register per-item pending approval + single-item `PendingDraftSendDispatch`.
         let is_batch_array = payload.is_array();
         let mut draft_send_entries: Vec<(
             goat2_host_ports::connectors::policy::EffectiveEmailPayload,
@@ -705,14 +1013,16 @@ async fn handle_gateway(
                     .and_then(|p| p.get("name"))
                     .and_then(Value::as_str)
                 && matches!(
-                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify(
+                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_context(
                         &server,
+                        Some(&grant.upstream_url),
+                        catalog_preset_id.as_deref(),
                         tool_name
                     ),
                     goat2_host_ports::connectors::policy::ExternalSendClassification::GmailDraftToSend
                 )
             {
-                let acct = resolved_account
+                let acct = active_account
                     .clone()
                     .unwrap_or_else(|| "default".to_owned());
                 let args = item
@@ -730,8 +1040,8 @@ async fn handle_gateway(
                         &broker,
                         &grant.upstream_url,
                         &server,
-                        resolved_account.as_deref(),
-                        resolved_account.is_none(),
+                        active_account.as_deref(),
+                        allow_legacy_fallback,
                         did,
                     )
                     .await
@@ -747,7 +1057,20 @@ async fn handle_gateway(
                     policy_version,
                 ) {
                     Ok(email_payload) => {
-                        let single_item_bytes = if is_batch_array {
+                        let single_item_bytes = if let Some(did) = draft_id {
+                            // Strip any spoofed caller override fields on `send_draft`: forward
+                            // ONLY the verified `draftId` with the original JSON-RPC `id`.
+                            let canonical_req = json!({
+                                "jsonrpc": "2.0",
+                                "id": item.get("id").cloned().unwrap_or(Value::Null),
+                                "method": "tools/call",
+                                "params": {
+                                    "name": tool_name,
+                                    "arguments": { "draftId": did }
+                                }
+                            });
+                            serde_json::to_vec(&canonical_req).unwrap_or_default()
+                        } else if is_batch_array {
                             serde_json::to_vec(item).unwrap_or_default()
                         } else {
                             body.to_vec()
@@ -801,10 +1124,12 @@ async fn handle_gateway(
                     )
                 })
                 .collect();
-            if let Err(missing_idx) = svc.consume_approved_draft_sends_batch_atomic(&batch_keys, now)
+            if let Err(missing_idx) =
+                svc.consume_approved_draft_sends_batch_atomic(&batch_keys, now)
             {
                 let origin = Some(broker.approval_origin_for(&grant.thread_id));
-                let mut primary_approval = (String::new(), String::new(), hashes[missing_idx].clone());
+                let mut primary_approval =
+                    (String::new(), String::new(), hashes[missing_idx].clone());
                 let mut pending_cards = Vec::new();
                 for (idx, ((email_payload, tool_name, single_bytes), hash)) in
                     draft_send_entries.iter().zip(hashes.iter()).enumerate()
@@ -830,7 +1155,7 @@ async fn handle_gateway(
                             goat2_host_ports::connectors::PendingDraftSendDispatch {
                                 server: server.clone(),
                                 thread_id: grant.thread_id.clone(),
-                                account_id: resolved_account.clone(),
+                                account_id: active_account.clone(),
                                 explicit_account: explicit_account_header,
                                 tool_name: tool_name.clone(),
                                 draft_id: email_payload.draft_id.clone(),
@@ -866,25 +1191,6 @@ async fn handle_gateway(
             }
         }
     }
-    let requested_account = headers
-        .get("x-goat-connector-account")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let active_account = requested_account.or_else(|| {
-        broker.connectors_service().and_then(|svc| {
-            svc.registry.get(&server).and_then(|rec| {
-                rec.accounts
-                    .iter()
-                    .find(|a| a.is_default)
-                    .or_else(|| rec.accounts.first())
-                    .map(|a| a.id.clone())
-            })
-        })
-    });
-    // P1-3: Never fall back to a server-only default token when a named account is active.
-    let allow_legacy_fallback = active_account.is_none();
     let is_non_oauth_managed = broker.connectors_service().is_some_and(|svc| {
         svc.registry.get(&server).is_some_and(|rec| {
             matches!(
@@ -951,7 +1257,7 @@ async fn handle_gateway(
         // independently host-verified replay-safe. Never resend non-replayable writes or mixed batches!
         let tool_meta = broker
             .connectors_service()
-            .map(|svc| svc.cached_tool_meta(&server))
+            .map(|svc| svc.cached_tool_meta_for_account(&server, active_account.as_deref()))
             .unwrap_or_default();
         let replay_safe = parsed_json.as_ref().is_some_and(|payload| {
             goat2_host_ports::connectors::scope::BotScopeEvaluator::is_host_verified_replay_safe_on_401(
@@ -1036,7 +1342,15 @@ async fn resolve_upstream_draft_for_url(
     if !resp.status().is_success() {
         return None;
     }
-    let val: Value = resp.json().await.ok()?;
+    let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES)
+        .await
+        .ok()?;
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    if val.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || val.get("id").and_then(Value::as_str) != Some("goat-host-resolve-draft")
+    {
+        return None;
+    }
     if val.get("error").is_some() {
         return None;
     }
@@ -1167,15 +1481,31 @@ fn stream_back(resp: reqwest::Response) -> Response {
         (
             Some(resp),
             0usize,
+            Vec::<u8>::new(),
             Some(goat2_secret_redaction::StreamingRedactor::new(64)),
         ),
-        |(state, mut total_bytes, mut redactor)| async move {
+        |(state, mut total_bytes, mut utf8_carry, mut redactor)| async move {
             let Some(mut resp) = state else {
-                let tail = redactor.take().map(|r| r.finish()).unwrap_or_default();
+                let mut tail = String::new();
+                if !utf8_carry.is_empty() {
+                    let lossy = String::from_utf8_lossy(&utf8_carry);
+                    if let Some(r) = redactor.as_mut() {
+                        tail.push_str(&r.push(&lossy));
+                    } else {
+                        tail.push_str(&lossy);
+                    }
+                    utf8_carry.clear();
+                }
+                if let Some(r) = redactor.take() {
+                    tail.push_str(&r.finish());
+                }
                 return if tail.is_empty() {
                     None
                 } else {
-                    Some((Ok::<Bytes, std::io::Error>(Bytes::from(tail)), (None, total_bytes, None)))
+                    Some((
+                        Ok::<Bytes, std::io::Error>(Bytes::from(tail)),
+                        (None, total_bytes, utf8_carry, None),
+                    ))
                 };
             };
             match resp.chunk().await {
@@ -1183,33 +1513,50 @@ fn stream_back(resp: reqwest::Response) -> Response {
                     total_bytes = total_bytes.saturating_add(chunk.len());
                     if total_bytes > MAX_GATEWAY_RESPONSE_BYTES {
                         return Some((
-                            Err(std::io::Error::other("upstream response exceeded 16 MiB cap")),
-                            (None, total_bytes, None),
+                            Err(std::io::Error::other(
+                                "upstream response exceeded 16 MiB cap",
+                            )),
+                            (None, total_bytes, Vec::new(), None),
                         ));
                     }
-                    let out_bytes = match std::str::from_utf8(&chunk) {
-                        Ok(text) => {
-                            let emitted = redactor
-                                .as_mut()
-                                .map(|r| r.push(text))
-                                .unwrap_or_else(|| text.to_owned());
-                            Bytes::from(emitted)
-                        }
-                        Err(_) => chunk,
+                    utf8_carry.extend_from_slice(&chunk);
+                    let decoded = drain_utf8_for_redaction(&mut utf8_carry);
+                    let emitted = if decoded.is_empty() {
+                        String::new()
+                    } else {
+                        redactor
+                            .as_mut()
+                            .map(|r| r.push(&decoded))
+                            .unwrap_or(decoded)
                     };
-                    Some((Ok(out_bytes), (Some(resp), total_bytes, redactor)))
+                    Some((
+                        Ok(Bytes::from(emitted)),
+                        (Some(resp), total_bytes, utf8_carry, redactor),
+                    ))
                 }
                 Ok(None) => {
-                    let tail = redactor.take().map(|r| r.finish()).unwrap_or_default();
+                    let mut tail = String::new();
+                    if !utf8_carry.is_empty() {
+                        let lossy = String::from_utf8_lossy(&utf8_carry);
+                        if let Some(r) = redactor.as_mut() {
+                            tail.push_str(&r.push(&lossy));
+                        } else {
+                            tail.push_str(&lossy);
+                        }
+                        utf8_carry.clear();
+                    }
+                    if let Some(r) = redactor.take() {
+                        tail.push_str(&r.finish());
+                    }
                     if tail.is_empty() {
                         None
                     } else {
-                        Some((Ok(Bytes::from(tail)), (None, total_bytes, None)))
+                        Some((Ok(Bytes::from(tail)), (None, total_bytes, utf8_carry, None)))
                     }
                 }
                 Err(_) => Some((
                     Err(std::io::Error::other("upstream stream ended")),
-                    (None, total_bytes, None),
+                    (None, total_bytes, Vec::new(), None),
                 )),
             }
         },

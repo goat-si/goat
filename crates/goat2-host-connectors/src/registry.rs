@@ -1,7 +1,7 @@
 //! Persisted connector registry (`<dataDir>/connectors/<id>.json`), verifier-only `Connected`
 //! onboarding transitions, and `surface_hash` widening -> `NeedsReconsent`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,10 +24,7 @@ pub struct ToolSurfaceDescriptor {
 }
 
 /// Computes a deterministic SHA-256 hex digest over sorted tool descriptors and allowed hosts.
-pub fn compute_surface_hash(
-    tools: &[ToolSurfaceDescriptor],
-    allowed_hosts: &[String],
-) -> String {
+pub fn compute_surface_hash(tools: &[ToolSurfaceDescriptor], allowed_hosts: &[String]) -> String {
     let mut sorted_tools = tools.to_vec();
     sorted_tools.sort_by(|a, b| a.name.cmp(&b.name));
     let mut sorted_hosts = allowed_hosts.to_vec();
@@ -61,32 +58,67 @@ pub enum RegistryError {
 pub struct ConnectorRegistry {
     dir: PathBuf,
     records: Mutex<BTreeMap<String, ConnectorManifestRecord>>,
+    corrupt_manifests: Mutex<BTreeSet<String>>,
 }
 
 impl ConnectorRegistry {
-    /// Opens (or initializes) `<data_dir>/connectors/`.
+    /// Opens (or initializes) `<data_dir>/connectors/`. Records any unreadable or corrupt manifest
+    /// files so callers can fail closed rather than silently treating corrupt connectors as unmanaged.
     pub fn open(data_dir: &Path) -> Result<Self, RegistryError> {
         let dir = data_dir.join("connectors");
         fs::create_dir_all(&dir).map_err(|e| RegistryError::Io(e.to_string()))?;
         let mut records = BTreeMap::new();
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                    continue;
-                }
-                if let Ok(raw) = fs::read(&path)
-                    && let Ok(rec) = serde_json::from_slice::<ConnectorManifestRecord>(&raw)
-                    && is_valid_connector_id(&rec.id)
-                {
+        let mut corrupt = BTreeSet::new();
+        let entries = fs::read_dir(&dir).map_err(|e| RegistryError::Io(e.to_string()))?;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                corrupt.insert("<unreadable-entry>".to_owned());
+                continue;
+            };
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("<unknown>")
+                .to_owned();
+            match fs::read(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<ConnectorManifestRecord>(&raw).ok())
+            {
+                Some(rec) if is_valid_connector_id(&rec.id) => {
                     records.insert(rec.id.clone(), rec);
+                }
+                _ => {
+                    tracing::warn!(manifest = %stem, "corrupt or unreadable connector manifest detected; failing closed");
+                    corrupt.insert(stem);
                 }
             }
         }
         Ok(Self {
             dir,
             records: Mutex::new(records),
+            corrupt_manifests: Mutex::new(corrupt),
         })
+    }
+
+    /// Returns `true` when any connector manifest file on disk failed to read or parse.
+    pub fn has_corrupt_manifests(&self) -> bool {
+        !self
+            .corrupt_manifests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    /// Returns `true` if `id` had a corrupt manifest file on disk when opened.
+    pub fn is_corrupt(&self, id: &str) -> bool {
+        self.corrupt_manifests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
     }
 
     /// Returns all persisted connector records sorted by ID.
@@ -103,7 +135,10 @@ impl ConnectorRegistry {
 
     /// Inserts or replaces a connector record (never allows non-verifier writes to claim `Connected`
     /// unless already `Connected` with matching surface hash).
-    pub fn upsert(&self, mut record: ConnectorManifestRecord) -> Result<ConnectorManifestRecord, RegistryError> {
+    pub fn upsert(
+        &self,
+        mut record: ConnectorManifestRecord,
+    ) -> Result<ConnectorManifestRecord, RegistryError> {
         if !is_valid_connector_id(&record.id) {
             return Err(RegistryError::InvalidId(record.id));
         }
@@ -131,56 +166,62 @@ impl ConnectorRegistry {
         Ok(record)
     }
 
-    /// Host-only verifier transition: marks a connector `Connected` after live token / `tools/list`
-    /// verification, updating `surface_hash` and detecting widening.
+    /// Host-only verifier transition: updates `surface_hash` after live `tools/list` verification.
+    /// Never auto-consents an unconsented or widened tool surface: only transitions to `Connected`
+    /// when `consented_surface_hash` already matches `observed_surface_hash`, otherwise sets
+    /// `NeedsReconsent` until explicit human consent (`record_human_reconsent`).
+    /// Writes to disk BEFORE mutating in-memory state so failed writes never diverge memory.
     pub fn mark_host_verified(
         &self,
         id: &str,
         observed_surface_hash: String,
     ) -> Result<ConnectorManifestRecord, RegistryError> {
         let mut guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rec) = guard.get_mut(id) else {
+        let Some(existing) = guard.get(id) else {
             return Err(RegistryError::NotFound(id.to_owned()));
         };
-        rec.surface_hash = observed_surface_hash.clone();
-        match &rec.consented_surface_hash {
-            Some(consented) if consented != &observed_surface_hash => {
-                // Any widening (new read OR write tool, changed schema, new host) forces re-consent.
-                rec.onboarding_state = ConnectorOnboardingState::NeedsReconsent;
-                rec.health = ConnectorHealthStatus::NeedsReconsent;
-                rec.health_detail = Some(
-                    "Connector tool surface changed since last consent; re-consent required."
+        let mut next = existing.clone();
+        next.surface_hash = observed_surface_hash.clone();
+        match &next.consented_surface_hash {
+            Some(consented) if consented == &observed_surface_hash => {
+                next.onboarding_state = ConnectorOnboardingState::Connected;
+                next.health = ConnectorHealthStatus::Healthy;
+                next.health_detail = None;
+            }
+            _ => {
+                next.onboarding_state = ConnectorOnboardingState::NeedsReconsent;
+                next.health = ConnectorHealthStatus::NeedsReconsent;
+                next.health_detail = Some(
+                    "Connector tool surface changed or has not yet been consented; human consent required."
                         .to_owned(),
                 );
             }
-            _ => {
-                rec.consented_surface_hash = Some(observed_surface_hash);
-                rec.onboarding_state = ConnectorOnboardingState::Connected;
-                rec.health = ConnectorHealthStatus::Healthy;
-                rec.health_detail = None;
-            }
         }
-        let cloned = rec.clone();
-        self.write_record(&cloned)?;
-        Ok(cloned)
+        self.write_record(&next)?;
+        guard.insert(id.to_owned(), next.clone());
+        Ok(next)
     }
 
-    /// Records explicit human re-consent for the current `surface_hash`.
-    pub fn record_human_reconsent(&self, id: &str) -> Result<ConnectorManifestRecord, RegistryError> {
+    /// Records explicit human re-consent for the current `surface_hash` (persisting before commit).
+    pub fn record_human_reconsent(
+        &self,
+        id: &str,
+    ) -> Result<ConnectorManifestRecord, RegistryError> {
         let mut guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rec) = guard.get_mut(id) else {
+        let Some(existing) = guard.get(id) else {
             return Err(RegistryError::NotFound(id.to_owned()));
         };
-        rec.consented_surface_hash = Some(rec.surface_hash.clone());
-        rec.onboarding_state = ConnectorOnboardingState::Connected;
-        rec.health = ConnectorHealthStatus::Healthy;
-        rec.health_detail = None;
-        let cloned = rec.clone();
-        self.write_record(&cloned)?;
-        Ok(cloned)
+        let mut next = existing.clone();
+        next.consented_surface_hash = Some(next.surface_hash.clone());
+        next.onboarding_state = ConnectorOnboardingState::Connected;
+        next.health = ConnectorHealthStatus::Healthy;
+        next.health_detail = None;
+        self.write_record(&next)?;
+        guard.insert(id.to_owned(), next.clone());
+        Ok(next)
     }
 
-    /// Updates custom instructions (<= 4096 chars).
+    /// Updates custom instructions (<= 4096 chars), persisting before committing in memory.
     pub fn set_custom_instructions(
         &self,
         id: &str,
@@ -195,42 +236,45 @@ impl ConnectorRegistry {
             return Err(RegistryError::InstructionsTooLong);
         }
         let mut guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rec) = guard.get_mut(id) else {
+        let Some(existing) = guard.get(id) else {
             return Err(RegistryError::NotFound(id.to_owned()));
         };
-        rec.custom_instructions = cleaned;
-        let cloned = rec.clone();
-        self.write_record(&cloned)?;
-        Ok(cloned)
+        let mut next = existing.clone();
+        next.custom_instructions = cleaned;
+        self.write_record(&next)?;
+        guard.insert(id.to_owned(), next.clone());
+        Ok(next)
     }
 
-    /// Mutates account metadata slots (`rename`, `remove`, `set_default`, `upsert`).
+    /// Mutates account metadata slots (`rename`, `remove`, `set_default`, `upsert`), persisting
+    /// before committing in memory.
     pub fn update_accounts(
         &self,
         id: &str,
         mutator: impl FnOnce(&mut Vec<ConnectorAccountRef>),
     ) -> Result<ConnectorManifestRecord, RegistryError> {
         let mut guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rec) = guard.get_mut(id) else {
+        let Some(existing) = guard.get(id) else {
             return Err(RegistryError::NotFound(id.to_owned()));
         };
-        mutator(&mut rec.accounts);
-        let cloned = rec.clone();
-        self.write_record(&cloned)?;
-        Ok(cloned)
+        let mut next = existing.clone();
+        mutator(&mut next.accounts);
+        self.write_record(&next)?;
+        guard.insert(id.to_owned(), next.clone());
+        Ok(next)
     }
 
-    /// Removes a connector record from memory and disk.
+    /// Removes a connector record from disk first, then memory (never diverging on I/O failure).
     pub fn remove(&self, id: &str) -> Result<bool, RegistryError> {
         if !is_valid_connector_id(id) {
             return Err(RegistryError::InvalidId(id.to_owned()));
         }
         let mut guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        let existed = guard.remove(id).is_some();
         let path = self.record_path(id);
         if path.exists() {
             fs::remove_file(&path).map_err(|e| RegistryError::Io(e.to_string()))?;
         }
+        let existed = guard.remove(id).is_some();
         Ok(existed)
     }
 
@@ -243,8 +287,8 @@ impl ConnectorRegistry {
         let tmp = self
             .dir
             .join(format!(".{}.{}.tmp", record.id, uuid::Uuid::new_v4()));
-        let bytes = serde_json::to_vec_pretty(record)
-            .map_err(|e| RegistryError::Io(e.to_string()))?;
+        let bytes =
+            serde_json::to_vec_pretty(record).map_err(|e| RegistryError::Io(e.to_string()))?;
         fs::write(&tmp, &bytes).map_err(|e| RegistryError::Io(e.to_string()))?;
         #[cfg(unix)]
         {

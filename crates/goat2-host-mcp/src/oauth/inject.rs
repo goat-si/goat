@@ -63,10 +63,9 @@ impl McpOAuthBroker {
                                     && matches!(self.store.load(k), Ok(Some(rec)) if rec.resource_for(url))
                             })
                         });
-                    let is_managed_connector = connectors
-                        .as_ref()
-                        .and_then(|svc| svc.registry.get(name))
-                        .is_some();
+                    let is_managed_connector = connectors.as_ref().is_some_and(|svc| {
+                        svc.registry.get(name).is_some() || svc.registry.is_corrupt(name)
+                    }) || goat2_host_ports::connectors::catalog::find_catalog_entry(name).is_some();
                     (has_oauth || is_managed_connector).then(|| name.clone())
                 }
                 McpServerConfig::Stdio { .. } => None,
@@ -107,20 +106,38 @@ impl McpOAuthBroker {
                 return false;
             }
             if !gateway.contains(&server.name) {
-                // P1-5: Any connector registered in `ConnectorService` that cannot be mediated
-                // through `/mcp/gateway/<server>` (e.g. direct stdio) MUST be omitted from direct
-                // engine mount regardless of bot scope so host policies (D5, ReadOnly, redaction,
-                // surface verification) can never be bypassed.
-                if let Some(svc) = &connectors_svc
-                    && svc.registry.get(&server.name).is_some()
-                {
+                // P1-5 / P1-8: Any managed connector (registered, corrupt manifest, catalog preset,
+                // or when ConnectorService failed to open under a scoped bot) that cannot be
+                // mediated through `/mcp/gateway/<server>` MUST be omitted fail-closed.
+                let is_catalog =
+                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
+                        .is_some();
+                let managed_or_corrupt = match &connectors_svc {
+                    Some(svc) => {
+                        svc.registry.get(&server.name).is_some()
+                            || svc.registry.is_corrupt(&server.name)
+                            || svc.registry.has_corrupt_manifests()
+                            || is_catalog
+                    }
+                    None => is_catalog || self.bot_bindings_for(session.thread_id).is_some(),
+                };
+                if managed_or_corrupt {
                     tracing::debug!(
                         server = %server.name,
-                        "omitting unmediated managed connector from direct engine mount"
+                        "omitting unmediated managed or corrupt-registry connector from direct engine mount"
                     );
                     return false;
                 }
                 return true;
+            }
+            if let Some(svc) = &connectors_svc
+                && (svc.registry.is_corrupt(&server.name) || svc.registry.has_corrupt_manifests())
+            {
+                tracing::warn!(
+                    server = %server.name,
+                    "omitting connector while registry contains corrupt manifest(s)"
+                );
+                return false;
             }
             let ExternalMcpTransport::Http { url, headers } = &server.transport else {
                 return true;
@@ -175,11 +192,19 @@ pub async fn resolve_session(
             let mut bundle = store
                 .resolve_for_driver_kind(driver_kind, settings, secret_reader, approval_values)
                 .await;
-            if let Some(svc) = connectors {
-                bundle
-                    .servers
-                    .retain(|server| svc.registry.get(&server.name).is_none());
-            }
+            bundle.servers.retain(|server| {
+                let is_catalog =
+                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
+                        .is_some();
+                match connectors {
+                    Some(svc) => {
+                        !is_catalog
+                            && !svc.registry.has_corrupt_manifests()
+                            && svc.registry.get(&server.name).is_none()
+                    }
+                    None => !is_catalog,
+                }
+            });
             bundle
         }
     }

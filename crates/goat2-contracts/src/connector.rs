@@ -70,7 +70,10 @@ pub fn is_valid_mobile_oauth_scheme(scheme: &str) -> bool {
 /// Canonical storage key for OAuth records: default account uses `server` verbatim for backward
 /// compatibility; named secondary accounts use `"{server}#account-{account_id}"`.
 pub fn oauth_storage_key(server: &str, account_id: Option<&str>) -> String {
-    match account_id.map(str::trim).filter(|s| !s.is_empty() && *s != "default") {
+    match account_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "default")
+    {
         Some(id) => format!("{server}#account-{id}"),
         None => server.to_owned(),
     }
@@ -151,7 +154,9 @@ pub enum ConnectorAuthMode {
 }
 
 /// Bot-level connector access level (`Off | ReadOnly | ReadWrite`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectorAccessLevel {
     #[default]
@@ -172,7 +177,9 @@ impl ConnectorAccessLevel {
 }
 
 /// Per-connector approval override on a bot binding.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectorApprovalMode {
     #[default]

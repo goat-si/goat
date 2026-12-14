@@ -87,6 +87,9 @@ pub struct McpOAuthBroker {
     connectors: RwLock<Option<Arc<goat2_host_ports::connectors::ConnectorService>>>,
     /// Registered mobile build schemes keyed by OAuth `state` when `return_to_mobile_app == true`.
     mobile_return_schemes: Mutex<HashMap<String, String>>,
+    /// Live 3-form redaction guards for active OAuth bearer/refresh tokens and BYO client secrets,
+    /// kept alive while the credential is in use and zeroized on rotation or revocation.
+    live_redaction_guards: Mutex<HashMap<String, goat2_secret_redaction::LiveSecretGroup>>,
     /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
     changes: tokio::sync::watch::Sender<u64>,
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
@@ -115,6 +118,7 @@ impl McpOAuthBroker {
             scope: RwLock::new(None),
             connectors: RwLock::new(None),
             mobile_return_schemes: Mutex::new(HashMap::new()),
+            live_redaction_guards: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
         }
@@ -216,6 +220,25 @@ impl McpOAuthBroker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(state)
+    }
+
+    /// Registers a secret's 3 wire forms (raw, JSON-escaped, URL-encoded) in the global live
+    /// redaction table under `slot_key`, replacing and zeroizing any prior guard for that slot.
+    pub(crate) fn register_live_secret(&self, slot_key: &str, secret: &str) {
+        if let Some(group) = goat2_secret_redaction::register_live_secret_variants(secret) {
+            self.live_redaction_guards
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(slot_key.to_owned(), group);
+        }
+    }
+
+    /// Drops and zeroizes all live redaction guards matching `prefix`.
+    pub(crate) fn clear_live_secrets_prefix(&self, prefix: &str) {
+        self.live_redaction_guards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| !k.starts_with(prefix));
     }
 
     /// The configured URL of HTTP server `name`.

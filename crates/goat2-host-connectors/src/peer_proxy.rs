@@ -34,12 +34,16 @@ pub struct ProxySlotKey {
 /// Errors produced by proxy routing / pool admission.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PeerProxyError {
-    #[error("ambiguous_machine: connector '{connector_id}' is available on multiple machines: {candidates:?}")]
+    #[error(
+        "ambiguous_machine: connector '{connector_id}' is available on multiple machines: {candidates:?}"
+    )]
     AmbiguousMachine {
         connector_id: String,
         candidates: Vec<String>,
     },
-    #[error("machine_unreachable: target machine '{machine_id}' is offline (fail-closed, no failover)")]
+    #[error(
+        "machine_unreachable: target machine '{machine_id}' is offline (fail-closed, no failover)"
+    )]
     MachineUnreachable { machine_id: String },
     #[error("remote_outdated: target machine '{machine_id}' does not advertise remote_mcp.proxy/1")]
     RemoteOutdated { machine_id: String },
@@ -57,7 +61,10 @@ pub fn resolve_target_machine(
     machine_supports_proxy: impl Fn(&str) -> bool,
 ) -> Result<String, PeerProxyError> {
     if let Some(target) = explicit_machine_id {
-        if !reachable_machines_with_connector.iter().any(|m| m == target) {
+        if !reachable_machines_with_connector
+            .iter()
+            .any(|m| m == target)
+        {
             return Err(PeerProxyError::MachineUnreachable {
                 machine_id: target.to_owned(),
             });
@@ -163,9 +170,7 @@ impl PeerMcpProxyPool {
     pub fn evict_account(&self, connector_id: &str, account_id: &str) -> usize {
         let mut guard = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let before = guard.len();
-        guard.retain(|s| {
-            !(s.key.connector_id == connector_id && s.key.account_id == account_id)
-        });
+        guard.retain(|s| !(s.key.connector_id == connector_id && s.key.account_id == account_id));
         before.saturating_sub(guard.len())
     }
 

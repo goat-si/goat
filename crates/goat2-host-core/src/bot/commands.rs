@@ -468,9 +468,17 @@ pub(crate) async fn update_bot_with_memory_isolation(
             b.tools = Some(tools);
         }
         if let Some(mut connectors) = change.connectors {
-            let next_pv = b.connectors.as_ref().map(|c| c.policy_version).unwrap_or(0).saturating_add(1);
+            let next_pv = b
+                .connectors
+                .as_ref()
+                .map(|c| c.policy_version)
+                .unwrap_or(0)
+                .saturating_add(1);
             connectors.policy_version = next_pv;
-            tools_narrowed |= goat2_contracts::BotConnectorBindings::narrowed(b.connectors.as_ref(), Some(&connectors));
+            tools_narrowed |= goat2_contracts::BotConnectorBindings::narrowed(
+                b.connectors.as_ref(),
+                Some(&connectors),
+            );
             b.connectors = Some(connectors);
         }
         if let Some(list) = change.approved_fallbacks {
@@ -1335,7 +1343,7 @@ mod tests {
                     final_confirm: None,
                     machine: None,
                     tools: None,
-            connectors: None,
+                    connectors: None,
                     req_id: "r-upd-arch".into(),
                     client_request_id: "c-upd-arch".into(),
                     bot_id: bot_id.clone(),
@@ -1600,7 +1608,7 @@ mod tests {
                     final_confirm: None,
                     machine: None,
                     tools: None,
-            connectors: None,
+                    connectors: None,
                     req_id: "r-upd-restored".into(),
                     client_request_id: "c-upd-restored".into(),
                     bot_id: bot_id.clone(),
@@ -2011,7 +2019,7 @@ mod tests {
                 final_confirm: None,
                 machine: None,
                 tools: None,
-            connectors: None,
+                connectors: None,
                 req_id: "ub-iso".into(),
                 client_request_id: "ub-iso".into(),
                 bot_id: member.bot_id.clone(),
@@ -2046,7 +2054,7 @@ mod tests {
                 final_confirm: None,
                 machine: None,
                 tools: None,
-            connectors: None,
+                connectors: None,
                 req_id: "ub-caps".into(),
                 client_request_id: "ub-caps".into(),
                 bot_id: member.bot_id.clone(),

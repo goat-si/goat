@@ -69,7 +69,13 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
         .as_ref()
         .is_some_and(|t| !matches!(t.mcp_servers, BotToolAllowlist::All(_)))
         || bot.connectors.is_some();
-    if !skills_narrowed && (!mcp_narrowed || host.inner.mcp.oauth().is_some()) {
+    let mcp_mediated = host.inner.mcp.oauth().is_some()
+        && host
+            .inner
+            .mcp
+            .connectors()
+            .is_some_and(|svc| !svc.registry.has_corrupt_manifests());
+    if !skills_narrowed && (!mcp_narrowed || mcp_mediated) {
         return None;
     }
     let id = card.engine.provider_instance_id.as_str();
@@ -79,7 +85,10 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
         .instance(id)
         .and_then(|i| i.display_name.clone())
         .unwrap_or_else(|| id.to_owned());
-    Some(format!("{}'s tool limits can't be applied on {destination}.", bot.name))
+    Some(format!(
+        "{}'s tool limits can't be applied on {destination}.",
+        bot.name
+    ))
 }
 
 /// The stop reason for work launched from `thread` when that thread's bot has narrowed tools

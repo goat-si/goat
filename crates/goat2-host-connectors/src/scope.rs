@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use goat2_contracts::{
-    BotConnectorBindings, BotToolAllowlist, BotTools, ConnectorAccessLevel,
-    ConnectorHealthStatus, ConnectorManifestRecord, ConnectorOnboardingState,
+    BotConnectorBindings, BotToolAllowlist, BotTools, ConnectorAccessLevel, ConnectorHealthStatus,
+    ConnectorManifestRecord, ConnectorOnboardingState,
 };
 use serde_json::Value;
 
@@ -54,7 +54,9 @@ impl BotScopeEvaluator {
         bindings: Option<&BotConnectorBindings>,
     ) -> bool {
         if let Some(BotToolAllowlist::Only(names)) = tools.map(|t| &t.mcp_servers)
-            && !names.iter().any(|n| n == connector_id || n == provider_alias)
+            && !names
+                .iter()
+                .any(|n| n == connector_id || n == provider_alias)
         {
             return false;
         }
@@ -174,21 +176,30 @@ impl BotScopeEvaluator {
                 message: "JSON-RPC item is missing a string method.".to_owned(),
             };
         };
-        if SAFE_PROTOCOL_METHODS.contains(&method) {
-            // Even for protocol discovery, explicit Off blocks the connector completely.
-            if let Some(b) = bindings {
-                let access = b
-                    .connectors
-                    .get(&connector.id)
-                    .map(|g| g.access)
-                    .unwrap_or(b.default_access);
-                if access == ConnectorAccessLevel::Off {
+        // Enforce access Off AND allowed_accounts on EVERY method (not just tools/call).
+        if let Some(b) = bindings {
+            let grant = b.connectors.get(&connector.id);
+            let access = grant.map(|g| g.access).unwrap_or(b.default_access);
+            if access == ConnectorAccessLevel::Off {
+                return ScopeDecision::Deny {
+                    code: "connector_scope_off",
+                    message: format!("Bot does not have access to connector '{}'.", connector.id),
+                };
+            }
+            if let Some(allowed_accounts) = grant.and_then(|g| g.allowed_accounts.as_ref()) {
+                let effective_acct = account_id.unwrap_or("default");
+                if !allowed_accounts.iter().any(|a| a == effective_acct) {
                     return ScopeDecision::Deny {
-                        code: "connector_scope_off",
-                        message: format!("Bot does not have access to connector '{}'.", connector.id),
+                        code: "connector_account_denied",
+                        message: format!(
+                            "Account '{effective_acct}' is not allowed for connector '{}'.",
+                            connector.id
+                        ),
                     };
                 }
             }
+        }
+        if SAFE_PROTOCOL_METHODS.contains(&method) {
             return ScopeDecision::Allow;
         }
         if method != "tools/call" {
@@ -272,8 +283,18 @@ impl BotScopeEvaluator {
                     && m.read_only_hint == Some(true)
                     && m.destructive_hint != Some(true)
             });
-            let classified = ExternalSendLabeler::classify(&connector.id, tool_name);
+            let upstream_url = match &connector.spec {
+                goat2_contracts::ConnectorTierSpec::Mcp { url, .. } => url.as_deref(),
+                _ => None,
+            };
+            let classified = ExternalSendLabeler::classify_with_context(
+                &connector.id,
+                upstream_url,
+                connector.catalog_preset_id.as_deref(),
+                tool_name,
+            );
             if !verified_read_only
+                || !ExternalSendLabeler::is_host_verified_readonly_name(tool_name)
                 || !matches!(classified, ExternalSendClassification::None)
             {
                 return ScopeDecision::Deny {
@@ -329,14 +350,14 @@ impl BotScopeEvaluator {
             else {
                 return false;
             };
-            // Never trust server hints for external sends, permanent deletes, or high-risk writes.
+            // Never trust server hints alone: require host read-only verb allowlist AND non-send classification.
             if !matches!(
                 ExternalSendLabeler::classify(connector_id, tool_name),
                 ExternalSendClassification::None
             ) {
                 return false;
             }
-            if ExternalSendLabeler::is_non_replayable_write_name(tool_name) {
+            if !ExternalSendLabeler::is_host_verified_readonly_name(tool_name) {
                 return false;
             }
             tool_meta.get(tool_name).is_some_and(|m| {

@@ -72,7 +72,10 @@ impl McpOAuthBroker {
             return Ok(false);
         }
         // A sign-in started for another URL ends with the record; one started at the current URL goes on.
-        self.drop_pending_not_at(&rec.server, Self::http_url(&settings, &rec.server).as_deref());
+        self.drop_pending_not_at(
+            &rec.server,
+            Self::http_url(&settings, &rec.server).as_deref(),
+        );
         self.drop_server_grants(&rec.server);
         let pending = self.enqueue_pending_revocation(&rec)?;
         self.store

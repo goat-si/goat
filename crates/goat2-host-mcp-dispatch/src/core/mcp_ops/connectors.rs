@@ -185,26 +185,41 @@ impl McpSurface {
                         format!("Unsupported manage_accounts action '{action}'."),
                     );
                 }
+                if action == "remove"
+                    && let Some(oauth) = self.mcp_state().oauth()
+                    && let Err(e) = oauth.revoke_account(&id, Some(&account_id)).await
+                {
+                    return err(
+                        ErrorCode::Conflict,
+                        "oauth_revoke_failed",
+                        format!(
+                            "Could not revoke OAuth credentials for account '{account_id}': {}",
+                            e.message()
+                        ),
+                    );
+                }
                 let label = str_arg("label");
-                let res = svc.registry.update_accounts(&id, |accounts| match action.as_str() {
-                    "rename" => {
-                        if let Some(a) = accounts.iter_mut().find(|a| a.id == account_id)
-                            && let Some(new_label) = label
-                        {
-                            a.label = new_label;
+                let res = svc
+                    .registry
+                    .update_accounts(&id, |accounts| match action.as_str() {
+                        "rename" => {
+                            if let Some(a) = accounts.iter_mut().find(|a| a.id == account_id)
+                                && let Some(new_label) = label
+                            {
+                                a.label = new_label;
+                            }
                         }
-                    }
-                    "set_default" => {
-                        for a in accounts.iter_mut() {
-                            a.is_default = a.id == account_id;
+                        "set_default" => {
+                            for a in accounts.iter_mut() {
+                                a.is_default = a.id == account_id;
+                            }
                         }
-                    }
-                    "remove" => {
-                        accounts.retain(|a| a.id != account_id);
-                        svc.proxy_pool.evict_account(&id, &account_id);
-                    }
-                    _ => unreachable!(),
-                });
+                        "remove" => {
+                            accounts.retain(|a| a.id != account_id);
+                            svc.proxy_pool.evict_account(&id, &account_id);
+                        }
+                        _ => unreachable!(),
+                    });
                 match res {
                     Ok(rec) => SurfaceResult::ok(json!({ "connector": rec })),
                     Err(e) => err(ErrorCode::NotFound, "connector_not_found", e.to_string()),
@@ -220,13 +235,29 @@ impl McpSurface {
                         "connectorId, scope, and reason are required",
                     );
                 };
+                if !matches!(scope.as_str(), "once" | "this_bot" | "all_team_bots") {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_scope",
+                        "scope must be one of 'once', 'this_bot', or 'all_team_bots'.",
+                    );
+                }
                 let origin = self.build_approval_origin(caller);
+                let pending = svc.approvals.register_share_request(
+                    id,
+                    scope,
+                    reason,
+                    Some(origin.clone()),
+                    ConnectorService::now_ms(),
+                );
                 SurfaceResult::ok(json!({
-                    "status": "requested",
-                    "connectorId": id,
-                    "scope": scope,
-                    "reason": reason,
+                    "approvalId": pending.approval_id,
+                    "status": "pending_owner_decision",
+                    "connectorId": pending.connector_id,
+                    "scope": pending.scope,
+                    "reason": pending.reason,
                     "approvalOrigin": origin,
+                    "expiresAtMs": pending.expires_at_ms,
                 }))
             }
             "connector.draft_manifest" => {
@@ -242,10 +273,11 @@ impl McpSurface {
                 let provenance = svc
                     .provenance
                     .provenance(caller.thread_id.as_str(), caller.run_id.as_str());
+                let receipt_hash = str_arg("decisionReceiptHash");
                 if let Err(err_val) = svc.approvals.check_install_provenance(
                     &provenance,
                     &id,
-                    None,
+                    receipt_hash.as_deref(),
                     ConnectorService::now_ms(),
                 ) {
                     return err(
@@ -340,11 +372,13 @@ impl McpSurface {
                 let provenance = svc
                     .provenance
                     .provenance(caller.thread_id.as_str(), caller.run_id.as_str());
+                let receipt_hash = str_arg("decisionReceiptHash");
+                let now = ConnectorService::now_ms();
                 if let Err(err_val) = svc.approvals.check_install_provenance(
                     &provenance,
                     &id,
-                    None,
-                    ConnectorService::now_ms(),
+                    receipt_hash.as_deref(),
+                    now,
                 ) {
                     return err(
                         ErrorCode::PermissionDenied,
@@ -352,24 +386,51 @@ impl McpSurface {
                         err_val.to_string(),
                     );
                 }
-                let confirmed = args
-                    .get("confirmedByUser")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if !confirmed {
+                // Never trust an agent-supplied `confirmedByUser` flag on an untrusted turn;
+                // if a human decision receipt was used, consume it atomically.
+                if provenance.has_untrusted_or_unknown() {
+                    let consumed = receipt_hash
+                        .as_deref()
+                        .is_some_and(|h| svc.approvals.consume_install_receipt_atomic(&id, h, now));
+                    if !consumed {
+                        return err(
+                            ErrorCode::PermissionDenied,
+                            "install_requires_user_decision",
+                            "Uninstalling a connector from an untrusted turn requires a valid single-use owner decision receipt.",
+                        );
+                    }
+                } else {
+                    let confirmed = args
+                        .get("confirmedByUser")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if !confirmed {
+                        return err(
+                            ErrorCode::PermissionDenied,
+                            "uninstall_confirmation_required",
+                            "Explicit owner confirmation (confirmedByUser=true) is required to uninstall a connector.",
+                        );
+                    }
+                }
+                // P1-2: Propagate OAuth revoke errors fail-closed BEFORE removing registry metadata!
+                if let Some(oauth) = self.mcp_state().oauth()
+                    && let Err(e) = oauth.revoke(&id).await
+                {
                     return err(
-                        ErrorCode::PermissionDenied,
-                        "uninstall_confirmation_required",
-                        "Explicit owner confirmation (confirmedByUser=true) is required to uninstall a connector.",
+                        ErrorCode::Conflict,
+                        "oauth_revoke_failed",
+                        format!(
+                            "Could not revoke OAuth credentials for '{id}': {}",
+                            e.message()
+                        ),
                     );
                 }
                 svc.proxy_pool.evict_connector(&id);
                 svc.health.reset(&id);
-                if let Some(oauth) = self.mcp_state().oauth() {
-                    let _ = oauth.revoke(&id).await;
-                }
                 match svc.registry.remove(&id) {
-                    Ok(removed) => SurfaceResult::ok(json!({ "connectorId": id, "removed": removed })),
+                    Ok(removed) => {
+                        SurfaceResult::ok(json!({ "connectorId": id, "removed": removed }))
+                    }
                     Err(e) => err(ErrorCode::InvalidRequest, "uninstall_failed", e.to_string()),
                 }
             }

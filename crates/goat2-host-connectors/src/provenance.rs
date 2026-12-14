@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use goat2_contracts::{
-    ApprovalOrigin, ConnectorAccessLevel, ConnectorApprovalPreview, ConnectorPlacement,
+    ApprovalOrigin, ConnectorAccessLevel, ConnectorApprovalPreview, ConnectorManifestRecord,
+    ConnectorPlacement,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -68,12 +69,7 @@ pub struct RunProvenanceTracker {
 }
 
 impl RunProvenanceTracker {
-    pub fn record_source(
-        &self,
-        thread_id: &str,
-        run_id: &str,
-        source: TurnProvenanceSource,
-    ) {
+    pub fn record_source(&self, thread_id: &str, run_id: &str, source: TurnProvenanceSource) {
         let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         let entry = guard
             .entry((thread_id.to_owned(), run_id.to_owned()))
@@ -163,16 +159,34 @@ pub enum ApprovalOutcome {
 /// Errors returned by `HumanConnectorApprovalStore` and `TurnProvenanceGuard`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProvenanceApprovalError {
-    #[error("install_requires_user_decision: connector install refused during a turn with untrusted or unknown provenance")]
+    #[error(
+        "install_requires_user_decision: connector install refused during a turn with untrusted or unknown provenance"
+    )]
     InstallRequiresUserDecision,
     #[error("human_approval_required: agent callers cannot answer human-only connector approvals")]
     HumanApprovalRequired,
-    #[error("approval_not_found: pending connector approval does not exist or was already consumed")]
+    #[error(
+        "approval_not_found: pending connector approval does not exist or was already consumed"
+    )]
     ApprovalNotFound,
     #[error("approval_expired: connector approval expired before decision")]
     ApprovalExpired,
     #[error("approval_hash_mismatch: draft changed since approval preview was issued")]
     ApprovalHashMismatch,
+    #[error("approval_persistence_failed: {0}")]
+    PersistenceFailed(String),
+}
+
+/// Real host-persisted pending owner share request created by `connector.ask_owner_share`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingShareRequest {
+    pub approval_id: String,
+    pub connector_id: String,
+    pub scope: String,
+    pub reason: String,
+    pub origin: Option<ApprovalOrigin>,
+    pub expires_at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +195,9 @@ struct PendingEntry {
     connector_id: String,
     approval_hash: String,
     expires_at_ms: i64,
+    /// Immutable frozen draft manifest captured when `agent_request_install` ran so subsequent
+    /// drafts for the same `connector_id` can never alter what an earlier approval activates.
+    frozen_install_manifest: Option<ConnectorManifestRecord>,
 }
 
 /// Store of human-only pending connector approvals and completed single-use receipts.
@@ -188,6 +205,7 @@ struct PendingEntry {
 pub struct HumanConnectorApprovalStore {
     pending: Mutex<BTreeMap<String, PendingEntry>>,
     completed_install_receipts: Mutex<BTreeMap<String, (String, i64)>>,
+    pending_shares: Mutex<BTreeMap<String, PendingShareRequest>>,
 }
 
 impl HumanConnectorApprovalStore {
@@ -209,9 +227,9 @@ impl HumanConnectorApprovalStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let has_valid_receipt = expected_approval_hash.is_some_and(|hash| {
-            guard.get(connector_id).is_some_and(|(stored_hash, exp)| {
-                stored_hash == hash && *exp >= now_ms
-            })
+            guard
+                .get(connector_id)
+                .is_some_and(|(stored_hash, exp)| stored_hash == hash && *exp >= now_ms)
         });
         if has_valid_receipt {
             Ok(())
@@ -220,8 +238,17 @@ impl HumanConnectorApprovalStore {
         }
     }
 
-    /// Registers a pending human-only approval preview (install or Draft->Send).
+    /// Registers a pending human-only approval preview (Draft->Send or generic preview).
     pub fn register_pending(&self, preview: ConnectorApprovalPreview) -> String {
+        self.register_pending_with_manifest(preview, None)
+    }
+
+    /// Registers a pending human-only install approval together with its immutable frozen manifest.
+    pub fn register_pending_with_manifest(
+        &self,
+        preview: ConnectorApprovalPreview,
+        frozen_install_manifest: Option<ConnectorManifestRecord>,
+    ) -> String {
         let (id, connector_id, approval_hash, expires_at_ms) = match &preview {
             ConnectorApprovalPreview::InstallPreview {
                 approval_id,
@@ -256,9 +283,72 @@ impl HumanConnectorApprovalStore {
                 connector_id,
                 approval_hash,
                 expires_at_ms,
+                frozen_install_manifest,
             },
         );
         id
+    }
+
+    /// Registers a real pending owner share request (for `connector.ask_owner_share`).
+    pub fn register_share_request(
+        &self,
+        connector_id: String,
+        scope: String,
+        reason: String,
+        origin: Option<ApprovalOrigin>,
+        now_ms: i64,
+    ) -> PendingShareRequest {
+        let req = PendingShareRequest {
+            approval_id: format!("cshr_{}", uuid::Uuid::new_v4().simple()),
+            connector_id,
+            scope,
+            reason,
+            origin,
+            expires_at_ms: now_ms.saturating_add(APPROVAL_TTL_MS),
+        };
+        let mut guard = self
+            .pending_shares
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, v| v.expires_at_ms >= now_ms);
+        guard.insert(req.approval_id.clone(), req.clone());
+        req
+    }
+
+    /// Lists non-expired pending owner share requests.
+    pub fn list_pending_share_requests(&self, now_ms: i64) -> Vec<PendingShareRequest> {
+        let mut guard = self
+            .pending_shares
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, v| v.expires_at_ms >= now_ms);
+        guard.values().cloned().collect()
+    }
+
+    /// Atomically decides a pending owner share request (human-only).
+    pub fn decide_share_request(
+        &self,
+        actor: ApprovalActor,
+        approval_id: &str,
+        now_ms: i64,
+    ) -> Result<PendingShareRequest, ProvenanceApprovalError> {
+        if actor != ApprovalActor::AuthenticatedHuman {
+            return Err(ProvenanceApprovalError::HumanApprovalRequired);
+        }
+        let mut guard = self
+            .pending_shares
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = guard.get(approval_id) else {
+            return Err(ProvenanceApprovalError::ApprovalNotFound);
+        };
+        if entry.expires_at_ms < now_ms {
+            guard.remove(approval_id);
+            return Err(ProvenanceApprovalError::ApprovalExpired);
+        }
+        guard
+            .remove(approval_id)
+            .ok_or(ProvenanceApprovalError::ApprovalNotFound)
     }
 
     /// Lists non-expired pending approvals for UI / owner-phone display.
@@ -268,18 +358,24 @@ impl HumanConnectorApprovalStore {
         guard.values().map(|v| v.preview.clone()).collect()
     }
 
-    /// Atomically decides and consumes a pending human-only approval.
-    ///
-    /// Rejects `ApprovalActor::Agent` unconditionally (`HumanApprovalRequired`), verifies
-    /// `approval_hash` and `expires_at_ms`, and removes the pending entry atomically (single-use).
-    pub fn decide_atomic(
+    /// Atomically decides a pending human-only approval, running `on_commit` BEFORE consuming the
+    /// entry so a persistence failure leaves the approval intact instead of burning it.
+    pub fn decide_atomic_with_effect<F>(
         &self,
         actor: ApprovalActor,
         approval_id: &str,
         expected_hash: &str,
         approve: bool,
         now_ms: i64,
-    ) -> Result<ApprovalOutcome, ProvenanceApprovalError> {
+        on_commit: F,
+    ) -> Result<ApprovalOutcome, ProvenanceApprovalError>
+    where
+        F: FnOnce(
+            &ConnectorApprovalPreview,
+            Option<&ConnectorManifestRecord>,
+            bool,
+        ) -> Result<(), String>,
+    {
         if actor != ApprovalActor::AuthenticatedHuman {
             return Err(ProvenanceApprovalError::HumanApprovalRequired);
         }
@@ -294,6 +390,12 @@ impl HumanConnectorApprovalStore {
         if entry.approval_hash != expected_hash {
             return Err(ProvenanceApprovalError::ApprovalHashMismatch);
         }
+        on_commit(
+            &entry.preview,
+            entry.frozen_install_manifest.as_ref(),
+            approve,
+        )
+        .map_err(ProvenanceApprovalError::PersistenceFailed)?;
         let Some(entry) = guard.remove(approval_id) else {
             return Err(ProvenanceApprovalError::ApprovalNotFound);
         };
@@ -303,7 +405,10 @@ impl HumanConnectorApprovalStore {
                 connector_id: entry.connector_id,
             });
         }
-        if matches!(entry.preview, ConnectorApprovalPreview::InstallPreview { .. }) {
+        if matches!(
+            entry.preview,
+            ConnectorApprovalPreview::InstallPreview { .. }
+        ) {
             let mut receipts = self
                 .completed_install_receipts
                 .lock()
@@ -319,6 +424,35 @@ impl HumanConnectorApprovalStore {
             approval_hash: entry.approval_hash,
             preview: Box::new(entry.preview),
         })
+    }
+
+    /// Atomically decides and consumes a pending human-only approval.
+    pub fn decide_atomic(
+        &self,
+        actor: ApprovalActor,
+        approval_id: &str,
+        expected_hash: &str,
+        approve: bool,
+        now_ms: i64,
+    ) -> Result<ApprovalOutcome, ProvenanceApprovalError> {
+        self.decide_atomic_with_effect(
+            actor,
+            approval_id,
+            expected_hash,
+            approve,
+            now_ms,
+            |_, _, _| Ok(()),
+        )
+    }
+
+    /// Re-inserts a previously consumed pending install approval if an outer downstream step (e.g.
+    /// MCP settings upsert) fails and needs to leave the approval retryable.
+    pub fn restore_pending_install(
+        &self,
+        preview: ConnectorApprovalPreview,
+        frozen_install_manifest: Option<ConnectorManifestRecord>,
+    ) {
+        self.register_pending_with_manifest(preview, frozen_install_manifest);
     }
 
     /// Consumes a completed install receipt atomically on activation (single-use).

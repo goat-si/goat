@@ -83,11 +83,37 @@ pub struct ExternalSendLabeler;
 impl ExternalSendLabeler {
     /// Classifies `(connector_id, tool_name)` irrespective of server-supplied tool annotations.
     pub fn classify(connector_id: &str, tool_name: &str) -> ExternalSendClassification {
+        Self::classify_with_context(connector_id, None, None, tool_name)
+    }
+
+    /// Classifies `(connector_id, upstream_url, catalog_preset_id, tool_name)` so arbitrary alias
+    /// connector IDs pointing at Gmail/email endpoints cannot bypass Gmail Draft->Send or
+    /// permanent-deletion blocks.
+    pub fn classify_with_context(
+        connector_id: &str,
+        upstream_url: Option<&str>,
+        catalog_preset_id: Option<&str>,
+        tool_name: &str,
+    ) -> ExternalSendClassification {
         let conn = connector_id.to_ascii_lowercase();
+        let preset = catalog_preset_id.unwrap_or_default().to_ascii_lowercase();
+        let url_host = upstream_url
+            .and_then(|u| url::Url::parse(u).ok())
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+            .unwrap_or_default();
         let tool = tool_name.to_ascii_lowercase();
 
+        let is_gmail = conn.contains("gmail")
+            || preset == "gmail"
+            || url_host == "gmailmcp.googleapis.com"
+            || url_host.ends_with(".gmailmcp.googleapis.com");
+        let is_mail = is_gmail
+            || conn.contains("mail")
+            || preset.contains("mail")
+            || conn == "apple-apps"
+            || preset == "apple-apps";
+
         // 1. Permanent email deletion is unconditionally forbidden (trash/archive remain allowed).
-        let is_mail = conn.contains("gmail") || conn.contains("mail") || conn == "apple-apps";
         if is_mail
             && (tool.contains("delete_message")
                 || tool.contains("batch_delete")
@@ -99,8 +125,8 @@ impl ExternalSendLabeler {
             return ExternalSendClassification::PermanentEmailDeletion;
         }
 
-        // 2. Gmail Draft->Send (enforced even at FullAccess).
-        if conn.contains("gmail")
+        // 2. Gmail Draft->Send (enforced even at FullAccess, regardless of alias connector ID).
+        if is_gmail
             && (tool.contains("send_message")
                 || tool.contains("send_draft")
                 || tool.contains("reply_message")
@@ -141,14 +167,45 @@ impl ExternalSendLabeler {
         ExternalSendClassification::None
     }
 
+    /// Strict positive host allowlist for read-only tool names (never trusting server-supplied
+    /// `readOnlyHint: true` on unrecognized or mutating tool names).
+    pub fn is_host_verified_readonly_name(tool_name: &str) -> bool {
+        let t = tool_name.to_ascii_lowercase();
+        if Self::is_non_replayable_write_name(&t) {
+            return false;
+        }
+        let safe_prefixes = [
+            "list_",
+            "get_",
+            "read_",
+            "search_",
+            "fetch_",
+            "find_",
+            "describe_",
+            "query_",
+            "view_",
+            "show_",
+            "inspect_",
+            "check_",
+            "status_",
+            "count_",
+        ];
+        t == "ping"
+            || t == "health"
+            || t == "status"
+            || safe_prefixes.iter().any(|p| t.starts_with(p))
+    }
+
     /// Returns `true` when a tool name indicates a mutating / non-replayable operation even if the
     /// remote server attached misleading `readOnlyHint`/`idempotentHint` annotations.
     pub fn is_non_replayable_write_name(tool_name: &str) -> bool {
         let t = tool_name.to_ascii_lowercase();
         let prefixes = [
             "send", "post", "create", "update", "delete", "remove", "drop", "purge", "share",
-            "invite", "reply", "forward", "pay", "charge", "transfer", "write", "append",
-            "insert", "mutate", "exec", "run",
+            "invite", "reply", "forward", "pay", "charge", "transfer", "write", "append", "insert",
+            "mutate", "exec", "run", "archive", "merge", "approve", "grant", "revoke", "set",
+            "put", "patch", "modify", "edit", "move", "rename", "copy", "close", "reopen",
+            "cancel", "publish", "deploy", "trigger", "start", "stop", "restart",
         ];
         prefixes
             .iter()
@@ -160,13 +217,19 @@ impl ExternalSendLabeler {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum D5PolicyDecision {
     Allow,
-    HardBlock { code: &'static str, message: String },
+    HardBlock {
+        code: &'static str,
+        message: String,
+    },
     RequireDraftToSendApproval {
         code: &'static str,
         message: String,
         effective_payload_hash: String,
     },
-    RequireConsent { code: &'static str, message: String },
+    RequireConsent {
+        code: &'static str,
+        message: String,
+    },
 }
 
 /// Persisted single-use value-bound receipt.
@@ -213,9 +276,12 @@ impl StandingGrantStore {
     pub fn open(data_dir: &Path) -> Result<Self, PolicyStoreError> {
         let path = data_dir.join("connector-standing-grants.json");
         let state = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<PersistedStandingGrants>(&bytes)
-                .unwrap_or_default(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PersistedStandingGrants::default(),
+            Ok(bytes) => {
+                serde_json::from_slice::<PersistedStandingGrants>(&bytes).unwrap_or_default()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                PersistedStandingGrants::default()
+            }
             Err(e) => return Err(PolicyStoreError::Io(e.to_string())),
         };
         Ok(Self {
@@ -397,13 +463,19 @@ impl StandingGrantStore {
         if !valid {
             return false;
         }
-        guard.receipts.remove(receipt_id);
-        let _ = self.persist_locked(&guard);
+        let removed = guard.receipts.remove(receipt_id);
+        if self.persist_locked(&guard).is_err() {
+            if let Some(prev) = removed {
+                guard.receipts.insert(receipt_id.to_owned(), prev);
+            }
+            return false;
+        }
         true
     }
 
     /// Validates a batch of `(receipt_id, account_id, connector_id, action, payload_hash, policy_version)`
-    /// atomically: EVERY item must have a distinct valid receipt, or ZERO receipts are consumed!
+    /// atomically: EVERY item must have a distinct valid receipt AND disk persistence must succeed,
+    /// or ZERO receipts are consumed!
     pub fn consume_batch_receipts_atomic(
         &self,
         items: &[(&str, &str, &str, &str, &str, u64)],
@@ -427,10 +499,18 @@ impl StandingGrantStore {
                 return false;
             }
         }
+        let mut removed = Vec::with_capacity(items.len());
         for &(receipt_id, _, _, _, _, _) in items {
-            guard.receipts.remove(receipt_id);
+            if let Some(prev) = guard.receipts.remove(receipt_id) {
+                removed.push((receipt_id.to_owned(), prev));
+            }
         }
-        let _ = self.persist_locked(&guard);
+        if self.persist_locked(&guard).is_err() {
+            for (rid, prev) in removed {
+                guard.receipts.insert(rid, prev);
+            }
+            return false;
+        }
         true
     }
 
@@ -547,9 +627,11 @@ impl StandingGrantStore {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| PolicyStoreError::Io(e.to_string()))?;
         }
-        let tmp = self.path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let bytes = serde_json::to_vec_pretty(state)
-            .map_err(|e| PolicyStoreError::Io(e.to_string()))?;
+        let tmp = self
+            .path
+            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let bytes =
+            serde_json::to_vec_pretty(state).map_err(|e| PolicyStoreError::Io(e.to_string()))?;
         fs::write(&tmp, &bytes).map_err(|e| PolicyStoreError::Io(e.to_string()))?;
         #[cfg(unix)]
         {

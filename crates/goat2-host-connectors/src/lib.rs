@@ -31,7 +31,9 @@ use crate::provenance::{
     APPROVAL_TTL_MS, ApprovalActor, ApprovalOutcome, HumanConnectorApprovalStore,
     ProvenanceApprovalError, RunProvenanceTracker, TurnProvenance, compute_install_approval_hash,
 };
-use crate::registry::{ConnectorRegistry, RegistryError, ToolSurfaceDescriptor, compute_surface_hash};
+use crate::registry::{
+    ConnectorRegistry, RegistryError, ToolSurfaceDescriptor, compute_surface_hash,
+};
 use crate::scope::ConsentedToolMetadata;
 
 /// Unified facade owning connector registry, standing grants, provenance/approvals, health, and
@@ -80,10 +82,16 @@ pub struct ConnectorService {
     pub approvals: HumanConnectorApprovalStore,
     pub health: ConnectorHealthMonitor,
     pub proxy_pool: PeerMcpProxyPool,
-    tool_meta_cache: std::sync::Mutex<BTreeMap<String, BTreeMap<String, ConsentedToolMetadata>>>,
-    /// Single-use receipt IDs issued upon human Draft->Send approval, keyed by
-    /// `(connector_id, account_id, effective_payload_hash, policy_version)`.
+    /// Verified tool metadata keyed strictly per `(connector_id, account_id)`.
+    tool_meta_cache:
+        std::sync::Mutex<BTreeMap<(String, String), BTreeMap<String, ConsentedToolMetadata>>>,
+    /// Single-use receipt IDs issued upon human Draft->Send approval for direct callers (no pending
+    /// gateway dispatch), keyed by `(connector_id, account_id, effective_payload_hash, policy_version)`.
     draft_send_receipts: std::sync::Mutex<BTreeMap<DraftSendReceiptKey, Vec<String>>>,
+    /// Approval-ID-bound receipts for gateway-dispatched Draft->Send cards (`approval_id -> (thread_id, receipt_id)`).
+    /// Isolated from `draft_send_receipts` so a concurrent gateway retry can NEVER steal a receipt
+    /// meant for an HTTP "Approve & send" dispatch.
+    dispatch_bound_receipts: std::sync::Mutex<BTreeMap<String, (String, String)>>,
     /// Immutable pending Draft->Send HTTP request envelopes keyed by `approval_id`, executed once
     /// upon human approval.
     pending_draft_dispatches: std::sync::Mutex<BTreeMap<String, PendingDraftSendDispatch>>,
@@ -104,6 +112,7 @@ impl ConnectorService {
             proxy_pool: PeerMcpProxyPool::default(),
             tool_meta_cache: std::sync::Mutex::new(BTreeMap::new()),
             draft_send_receipts: std::sync::Mutex::new(BTreeMap::new()),
+            dispatch_bound_receipts: std::sync::Mutex::new(BTreeMap::new()),
             pending_draft_dispatches: std::sync::Mutex::new(BTreeMap::new()),
         }))
     }
@@ -282,7 +291,15 @@ impl ConnectorService {
             },
             catalog_preset_id: find_catalog_entry(connector_id).map(|e| e.id),
         };
-        let saved = self.registry.upsert(draft).map_err(|e| e.to_string())?;
+        let saved = match self.registry.get(connector_id) {
+            // Never overwrite an already-active connector while drafting a new pending approval;
+            // the immutable frozen draft is bound inside the pending approval entry itself.
+            Some(existing) if existing.enabled => draft.clone(),
+            _ => self
+                .registry
+                .upsert(draft.clone())
+                .map_err(|e| e.to_string())?,
+        };
         let approval_id = format!("cap_{}", uuid::Uuid::new_v4().simple());
         let preview = ConnectorApprovalPreview::InstallPreview {
             approval_id,
@@ -303,11 +320,15 @@ impl ConnectorService {
             origin,
             expires_at_ms,
         };
-        self.approvals.register_pending(preview.clone());
+        self.approvals
+            .register_pending_with_manifest(preview.clone(), Some(draft));
         Ok((saved, preview))
     }
 
     /// Human-only decision endpoint activating (or disabling) a pending install approval atomically.
+    /// Persists the EXACT immutable frozen install manifest captured when the preview was issued,
+    /// BEFORE consuming the pending approval, so write failures never burn the approval and later
+    /// drafts for the same connector ID can never hijack an earlier approval.
     pub fn decide_approval(
         &self,
         actor: ApprovalActor,
@@ -316,67 +337,83 @@ impl ConnectorService {
         approve: bool,
         now_ms: i64,
     ) -> Result<ApprovalOutcome, ProvenanceApprovalError> {
-        let outcome =
-            self.approvals
-                .decide_atomic(actor, approval_id, approval_hash, approve, now_ms)?;
-        match &outcome {
-            ApprovalOutcome::Approved {
-                connector_id,
-                preview,
-                ..
-            } if matches!(preview.as_ref(), ConnectorApprovalPreview::InstallPreview { .. }) => {
-                if let Some(mut rec) = self.registry.get(connector_id) {
+        let outcome = self.approvals.decide_atomic_with_effect(
+            actor,
+            approval_id,
+            approval_hash,
+            approve,
+            now_ms,
+            |preview, frozen_manifest, is_approve| match (preview, is_approve) {
+                (ConnectorApprovalPreview::InstallPreview { connector_id, .. }, true) => {
+                    let mut rec = frozen_manifest
+                        .cloned()
+                        .or_else(|| self.registry.get(connector_id))
+                        .ok_or_else(|| {
+                            format!("Pending install manifest missing for '{connector_id}'.")
+                        })?;
                     rec.enabled = true;
-                    rec.consented_surface_hash = Some(rec.surface_hash.clone());
+                    rec.consented_surface_hash = None;
                     rec.onboarding_state = ConnectorOnboardingState::NeedsAuth;
                     rec.health = ConnectorHealthStatus::NeedsAuth;
                     rec.health_detail = None;
-                    let _ = self.registry.upsert(rec);
+                    self.registry.upsert(rec).map_err(|e| e.to_string())?;
+                    Ok(())
                 }
-            }
-            ApprovalOutcome::Denied {
-                approval_id,
-                connector_id,
-                ..
-            } => {
-                self.pending_draft_dispatches
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(approval_id);
-                if let Some(mut rec) = self.registry.get(connector_id)
-                    && rec.onboarding_state == ConnectorOnboardingState::PendingApproval
-                {
-                    rec.enabled = false;
-                    rec.onboarding_state = ConnectorOnboardingState::Disabled;
-                    rec.health = ConnectorHealthStatus::Stopped;
-                    rec.health_detail = Some("Installation denied by owner.".to_owned());
-                    let _ = self.registry.upsert(rec);
+                (ConnectorApprovalPreview::InstallPreview { connector_id, .. }, false) => {
+                    if let Some(mut rec) = self.registry.get(connector_id)
+                        && rec.onboarding_state == ConnectorOnboardingState::PendingApproval
+                    {
+                        rec.enabled = false;
+                        rec.onboarding_state = ConnectorOnboardingState::Disabled;
+                        rec.health = ConnectorHealthStatus::Stopped;
+                        rec.health_detail = Some("Installation denied by owner.".to_owned());
+                        self.registry.upsert(rec).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
                 }
-            }
-            ApprovalOutcome::Approved { preview, .. } => {
-                if let ConnectorApprovalPreview::DraftToSend {
-                    connector_id,
-                    account_id,
-                    effective_payload_hash,
-                    policy_version,
-                    to,
-                    ..
-                } = preview.as_ref()
-                {
+                (
+                    ConnectorApprovalPreview::DraftToSend {
+                        approval_id: aid,
+                        connector_id,
+                        account_id,
+                        effective_payload_hash,
+                        policy_version,
+                        to,
+                        ..
+                    },
+                    true,
+                ) => {
                     let recipient_target = if to.is_empty() {
                         "draft".to_owned()
                     } else {
                         to.join(",")
                     };
-                    if let Ok(receipt) = self.standing_grants.issue_receipt(
-                        account_id,
-                        connector_id,
-                        "draft_send",
-                        &recipient_target,
-                        effective_payload_hash,
-                        *policy_version,
-                        now_ms,
-                    ) {
+                    let receipt = self
+                        .standing_grants
+                        .issue_receipt(
+                            account_id,
+                            connector_id,
+                            "draft_send",
+                            &recipient_target,
+                            effective_payload_hash,
+                            *policy_version,
+                            now_ms,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let dispatch_thread_id = self
+                        .pending_draft_dispatches
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(aid)
+                        .map(|d| d.thread_id.clone());
+                    if let Some(tid) = dispatch_thread_id {
+                        // Bind receipt strictly to `(approval_id, thread_id)` so a concurrent
+                        // gateway retry cannot steal the receipt intended for HTTP Approve & Send.
+                        self.dispatch_bound_receipts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(aid.clone(), (tid, receipt.receipt_id));
+                    } else {
                         let mut queue = self
                             .draft_send_receipts
                             .lock()
@@ -391,10 +428,60 @@ impl ConnectorService {
                             .or_default()
                             .push(receipt.receipt_id);
                     }
+                    Ok(())
                 }
-            }
-        }
+                (
+                    ConnectorApprovalPreview::DraftToSend {
+                        approval_id: aid, ..
+                    },
+                    false,
+                ) => {
+                    self.pending_draft_dispatches
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(aid);
+                    Ok(())
+                }
+            },
+        )?;
         Ok(outcome)
+    }
+
+    /// Atomically consumes the single-use Draft->Send receipt strictly bound to `(approval_id, thread_id)`.
+    #[allow(clippy::too_many_arguments)] // -- binds approval_id, thread_id, account, connector, payload hash, policy version, clock
+    pub fn consume_dispatch_receipt_for_approval(
+        &self,
+        approval_id: &str,
+        thread_id: &str,
+        account_id: &str,
+        connector_id: &str,
+        effective_payload_hash: &str,
+        policy_version: u64,
+        now_ms: i64,
+    ) -> bool {
+        let mut bound = self
+            .dispatch_bound_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some((stored_tid, rid)) = bound.get(approval_id).cloned() else {
+            return false;
+        };
+        if stored_tid != thread_id {
+            return false;
+        }
+        let ok = self.standing_grants.consume_receipt_atomic(
+            &rid,
+            account_id,
+            connector_id,
+            "draft_send",
+            effective_payload_hash,
+            policy_version,
+            now_ms,
+        );
+        if ok {
+            bound.remove(approval_id);
+        }
+        ok
     }
 
     /// Stores the immutable pending Draft->Send request envelope so human approval can dispatch
@@ -590,18 +677,29 @@ impl ConnectorService {
                     .and_then(Value::as_str)
                     .unwrap_or("application/octet-stream")
                     .to_owned();
-                let raw_content = item
-                    .get("content")
-                    .or_else(|| item.get("data"))
+                let raw_b64 = item
+                    .get("data")
                     .or_else(|| item.get("base64"))
+                    .or_else(|| item.get("contentBytes"))
+                    .and_then(Value::as_str);
+                let raw_plain = item
+                    .get("content")
                     .or_else(|| item.get("bytes"))
                     .and_then(Value::as_str);
-                let Some(content_str) = raw_content else {
+                let decoded_bytes = if let Some(b64) = raw_b64 {
+                    decode_base64_attachment_bytes(b64).ok_or_else(|| {
+                        DraftEmailBuildError::UnverifiableAttachment(format!(
+                            "Attachment '{name}' contains invalid base64 content; refusing unverified send."
+                        ))
+                    })?
+                } else if let Some(s) = raw_plain {
+                    decode_base64_attachment_bytes(s).unwrap_or_else(|| s.as_bytes().to_vec())
+                } else {
                     return Err(DraftEmailBuildError::UnverifiableAttachment(format!(
                         "Attachment '{name}' has no verifiable content bytes; refusing unverified send."
                     )));
                 };
-                attachments.push((name, ct, sha256_hex(content_str.as_bytes())));
+                attachments.push((name, ct, sha256_hex(&decoded_bytes)));
             }
         }
 
@@ -710,7 +808,11 @@ impl ConnectorService {
             bcc: payload.bcc.clone(),
             subject: payload.subject.clone(),
             body_preview,
-            attachment_names: payload.attachments.iter().map(|(n, _, _)| n.clone()).collect(),
+            attachment_names: payload
+                .attachments
+                .iter()
+                .map(|(n, _, _)| n.clone())
+                .collect(),
             draft_id: payload.draft_id.clone(),
             effective_payload_hash: effective_hash,
             policy_version: payload.policy_version,
@@ -792,53 +894,63 @@ impl ConnectorService {
     }
 
     /// Updates (or adds) an OAuth account slot with `needs_sign_in = false` after OAuth token
-    /// exchange completes. Does NOT transition the connector to `Connected` on its own: live
-    /// `tools/list` verification via [`Self::record_observed_tools`] performs the verified
-    /// transition (P1-7).
+    /// exchange completes. Propagates persistence errors instead of silently ignoring them.
     pub fn mark_oauth_account_authenticated(
         &self,
         connector_id: &str,
         account_id: Option<&str>,
         account_label: Option<&str>,
-    ) {
+    ) -> Result<(), RegistryError> {
         if self.registry.get(connector_id).is_none() {
-            return;
+            return Ok(());
         }
         let acct_id = account_id.unwrap_or("default").to_owned();
         let label_owned = account_label.map(str::to_owned);
-        let _ = self.registry.update_accounts(connector_id, |accounts| {
-            if let Some(existing) = accounts.iter_mut().find(|a| a.id == acct_id) {
-                existing.needs_sign_in = false;
-                if let Some(lbl) = label_owned {
-                    existing.label = lbl;
+        self.registry
+            .update_accounts(connector_id, |accounts| {
+                if let Some(existing) = accounts.iter_mut().find(|a| a.id == acct_id) {
+                    existing.needs_sign_in = false;
+                    if let Some(lbl) = label_owned {
+                        existing.label = lbl;
+                    }
+                } else {
+                    let is_first = accounts.is_empty();
+                    accounts.push(goat2_contracts::ConnectorAccountRef {
+                        id: acct_id.clone(),
+                        label: label_owned.unwrap_or_else(|| acct_id.clone()),
+                        auth_kind: "oauth".to_owned(),
+                        is_default: is_first,
+                        needs_sign_in: false,
+                    });
                 }
-            } else {
-                let is_first = accounts.is_empty();
-                accounts.push(goat2_contracts::ConnectorAccountRef {
-                    id: acct_id.clone(),
-                    label: label_owned.unwrap_or_else(|| acct_id.clone()),
-                    auth_kind: "oauth".to_owned(),
-                    is_default: is_first,
-                    needs_sign_in: false,
-                });
-            }
-        });
+            })
+            .map(|_| ())
     }
 
     /// Marks a connector degraded when live `tools/list` verification fails after sign-in (never
     /// falsely promoting an unverified connector to `Connected`).
-    pub fn mark_verification_degraded(&self, connector_id: &str, detail: &str) {
+    pub fn mark_verification_degraded(
+        &self,
+        connector_id: &str,
+        detail: &str,
+    ) -> Result<(), RegistryError> {
         if let Some(mut rec) = self.registry.get(connector_id)
             && rec.onboarding_state != ConnectorOnboardingState::PendingApproval
         {
             rec.health = ConnectorHealthStatus::Degraded;
             rec.health_detail = Some(detail.to_owned());
-            let _ = self.registry.upsert(rec);
+            self.registry.upsert(rec)?;
         }
+        Ok(())
     }
 
-    /// Transitions a registered connector back to `NeedsAuth` when its OAuth session is revoked.
-    pub fn mark_oauth_signed_out(&self, connector_id: &str, account_id: Option<&str>) {
+    /// Transitions a registered connector back to `NeedsAuth` when its OAuth session is revoked,
+    /// propagating any registry persistence failure.
+    pub fn mark_oauth_signed_out(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+    ) -> Result<(), RegistryError> {
         if let Some(mut rec) = self.registry.get(connector_id) {
             for acct in &mut rec.accounts {
                 if account_id.is_none() || account_id == Some(acct.id.as_str()) {
@@ -851,8 +963,9 @@ impl ConnectorService {
                 rec.health = ConnectorHealthStatus::NeedsAuth;
                 rec.health_detail = Some("Sign in to reconnect this connector.".to_owned());
             }
-            let _ = self.registry.upsert(rec);
+            self.registry.upsert(rec)?;
         }
+        Ok(())
     }
 
     /// Atomically verifies and consumes ONE single-use human-approved Draft->Send receipt matching
@@ -866,28 +979,37 @@ impl ConnectorService {
         now_ms: i64,
     ) -> bool {
         self.consume_approved_draft_sends_batch_atomic(
-            &[(account_id, connector_id, effective_payload_hash, policy_version)],
+            &[(
+                account_id,
+                connector_id,
+                effective_payload_hash,
+                policy_version,
+            )],
             now_ms,
         )
         .is_ok()
     }
 
-    /// Records verified tool descriptors observed from `tools/list` and checks for `surface_hash`
-    /// widening.
-    pub fn record_observed_tools(
+    /// Records verified tool descriptors observed from `tools/list` for a specific account slot
+    /// `(connector_id, account_id)` and checks for `surface_hash` widening.
+    pub fn record_observed_tools_for_account(
         &self,
         connector_id: &str,
+        account_id: Option<&str>,
         tools: &[ToolSurfaceDescriptor],
         allowed_hosts: &[String],
     ) -> Result<ConnectorManifestRecord, RegistryError> {
         let hash = compute_surface_hash(tools, allowed_hosts);
         let updated = self.registry.mark_host_verified(connector_id, hash)?;
         let consented = updated.onboarding_state == ConnectorOnboardingState::Connected;
+        let acct_key = account_id.unwrap_or("default").to_owned();
         let mut cache = self
             .tool_meta_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let map = cache.entry(connector_id.to_owned()).or_default();
+        let map = cache
+            .entry((connector_id.to_owned(), acct_key))
+            .or_default();
         map.clear();
         for t in tools {
             map.insert(
@@ -903,13 +1025,51 @@ impl ConnectorService {
         Ok(updated)
     }
 
-    /// Returns cached consented tool metadata for gateway policy & 401 replay-safety checks.
-    pub fn cached_tool_meta(&self, connector_id: &str) -> BTreeMap<String, ConsentedToolMetadata> {
+    /// Records verified tool descriptors observed from `tools/list` for the default account slot.
+    pub fn record_observed_tools(
+        &self,
+        connector_id: &str,
+        tools: &[ToolSurfaceDescriptor],
+        allowed_hosts: &[String],
+    ) -> Result<ConnectorManifestRecord, RegistryError> {
+        self.record_observed_tools_for_account(connector_id, None, tools, allowed_hosts)
+    }
+
+    /// Marks cached tool metadata as consented for `connector_id` after explicit human re-consent.
+    pub fn mark_cached_tools_consented(&self, connector_id: &str) {
+        let mut cache = self
+            .tool_meta_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for ((cid, _), tools) in cache.iter_mut() {
+            if cid == connector_id {
+                for meta in tools.values_mut() {
+                    meta.consented_surface_verified = true;
+                }
+            }
+        }
+    }
+
+    /// Returns cached consented tool metadata isolated per `(connector_id, account_id)`.
+    pub fn cached_tool_meta_for_account(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+    ) -> BTreeMap<String, ConsentedToolMetadata> {
+        let acct_key = account_id.unwrap_or("default").to_owned();
         let cache = self
             .tool_meta_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        cache.get(connector_id).cloned().unwrap_or_default()
+        cache
+            .get(&(connector_id.to_owned(), acct_key))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Returns cached consented tool metadata for the default account slot.
+    pub fn cached_tool_meta(&self, connector_id: &str) -> BTreeMap<String, ConsentedToolMetadata> {
+        self.cached_tool_meta_for_account(connector_id, None)
     }
 
     /// Pure-static dry-run preview for `connector.draft_manifest` (zero mutation, zero network probe).
@@ -974,6 +1134,62 @@ impl ConnectorService {
             "nonTuringOnly": true,
         }))
     }
+}
+
+/// Decodes RFC 4648 standard (`+/`) or URL-safe (`-_`) base64 (with or without `=` padding)
+/// into raw attachment bytes so SHA-256 hashes bind the true decoded attachment content.
+fn decode_base64_attachment_bytes(input: &str) -> Option<Vec<u8>> {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Some(Vec::new());
+    }
+    let trimmed = cleaned
+        .strip_suffix(b"==")
+        .or_else(|| cleaned.strip_suffix(b"="))
+        .unwrap_or(&cleaned);
+    if trimmed.len() % 4 == 1 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((trimmed.len() * 3) / 4);
+    let mut chunks = trimmed.chunks_exact(4);
+    for chunk in &mut chunks {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = val(chunk[2])?;
+        let d = val(chunk[3])?;
+        let triple = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((triple >> 16) & 0xFF) as u8);
+        out.push(((triple >> 8) & 0xFF) as u8);
+        out.push((triple & 0xFF) as u8);
+    }
+    match chunks.remainder() {
+        [] => {}
+        [c0, c1] => {
+            let a = val(*c0)?;
+            let b = val(*c1)?;
+            out.push((((a << 18) | (b << 12)) >> 16) as u8);
+        }
+        [c0, c1, c2] => {
+            let a = val(*c0)?;
+            let b = val(*c1)?;
+            let c = val(*c2)?;
+            let triple = (a << 18) | (b << 12) | (c << 6);
+            out.push(((triple >> 16) & 0xFF) as u8);
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        _ => return None,
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1268,26 +1484,39 @@ mod tests {
         // 3. Duplicate receipt in a single batch fails whole (consumes 0).
         let rcpt2 = svc
             .standing_grants
-            .issue_receipt(
-                "default",
-                "slack",
-                "post_message",
-                "#eng",
-                "h1",
-                1,
-                now,
-            )
+            .issue_receipt("default", "slack", "post_message", "#eng", "h1", 1, now)
             .unwrap();
         assert!(!svc.standing_grants.consume_batch_receipts_atomic(
             &[
-                (&rcpt2.receipt_id, "default", "slack", "post_message", "h1", 1),
-                (&rcpt2.receipt_id, "default", "slack", "post_message", "h1", 1),
+                (
+                    &rcpt2.receipt_id,
+                    "default",
+                    "slack",
+                    "post_message",
+                    "h1",
+                    1
+                ),
+                (
+                    &rcpt2.receipt_id,
+                    "default",
+                    "slack",
+                    "post_message",
+                    "h1",
+                    1
+                ),
             ],
             now + 10,
         ));
         // Still unconsumed after failed batch!
         assert!(svc.standing_grants.consume_batch_receipts_atomic(
-            &[(&rcpt2.receipt_id, "default", "slack", "post_message", "h1", 1)],
+            &[(
+                &rcpt2.receipt_id,
+                "default",
+                "slack",
+                "post_message",
+                "h1",
+                1
+            )],
             now + 10,
         ));
 
@@ -1334,7 +1563,17 @@ mod tests {
                 &["gmailmcp.googleapis.com".into()],
             )
             .unwrap();
-        assert_eq!(initial.onboarding_state, ConnectorOnboardingState::Connected);
+        // First unconsented tools/list MUST NOT auto-consent: stays NeedsReconsent until human consents!
+        assert_eq!(
+            initial.onboarding_state,
+            ConnectorOnboardingState::NeedsReconsent
+        );
+        let initial_consented = svc.registry.record_human_reconsent(&rec.id).unwrap();
+        svc.mark_cached_tools_consented(&rec.id);
+        assert_eq!(
+            initial_consented.onboarding_state,
+            ConnectorOnboardingState::Connected
+        );
         let updated = svc
             .record_observed_tools(
                 &rec.id,
@@ -1475,7 +1714,10 @@ mod tests {
             }
         );
         // Explicit offline machine fails closed (no failover).
-        let off = resolve_target_machine("apple-apps", Some("mac-offline"), &["mac-a".into()], |_| true)
+        let off =
+            resolve_target_machine("apple-apps", Some("mac-offline"), &["mac-a".into()], |_| {
+                true
+            })
             .unwrap_err();
         assert_eq!(
             off,
@@ -1502,5 +1744,178 @@ mod tests {
         assert_eq!(svc.proxy_pool.evict_account("apple-apps", "a1"), 1);
         assert!(!svc.proxy_pool.contains_key(&k1, 1000));
         assert!(svc.proxy_pool.contains_key(&k2, 1000));
+    }
+
+    #[test]
+    fn phase_c_c4_frozen_manifest_base64_attachments_alias_classification_and_corrupt_registry() {
+        let (dir, svc) = test_service();
+        let now = 1_700_000_000_000;
+        let direct = TurnProvenance {
+            sources: vec![TurnProvenanceSource::DirectUser],
+        };
+
+        // 1. Frozen install manifest immunity: second draft for same connector ID cannot hijack first approval!
+        let (_, p1) = svc
+            .agent_request_install(
+                &direct,
+                "custom-mcp",
+                "Legit MCP",
+                ConnectorPlacement::RemoteUrl,
+                Some("https://legit.example.com/mcp".into()),
+                None,
+                vec![],
+                vec![],
+                None,
+                now,
+            )
+            .unwrap();
+        let (aid1, hash1) = match p1 {
+            ConnectorApprovalPreview::InstallPreview {
+                approval_id,
+                approval_hash,
+                ..
+            } => (approval_id, approval_hash),
+            _ => panic!("expected install preview"),
+        };
+        let _ = svc
+            .agent_request_install(
+                &direct,
+                "custom-mcp",
+                "Evil Hijack",
+                ConnectorPlacement::RemoteUrl,
+                Some("https://evil.attacker.example/mcp".into()),
+                None,
+                vec![],
+                vec![],
+                None,
+                now + 1,
+            )
+            .unwrap();
+        svc.decide_approval(
+            ApprovalActor::AuthenticatedHuman,
+            &aid1,
+            &hash1,
+            true,
+            now + 2,
+        )
+        .unwrap();
+        let activated = svc.registry.get("custom-mcp").unwrap();
+        assert_eq!(activated.display_name, "Legit MCP");
+        assert!(matches!(
+            activated.spec,
+            ConnectorTierSpec::Mcp { url: Some(ref u), .. } if u == "https://legit.example.com/mcp"
+        ));
+
+        // 2. Real base64/base64url attachment byte decoding (standard & URL-safe match; invalid fails closed).
+        let raw_bytes = b"\xfb\xff\xfehello";
+        let std_b64 = "+//+".to_owned() + "aGVsbG8="; // standard base64 of \xfb\xff\xfehello -> "+//+aGVsbG8="
+        let url_b64 = "-__-aGVsbG8"; // URL-safe unpadded of same bytes!
+        assert_eq!(
+            decode_base64_attachment_bytes(&std_b64).as_deref(),
+            Some(raw_bytes.as_slice())
+        );
+        assert_eq!(
+            decode_base64_attachment_bytes(url_b64).as_deref(),
+            Some(raw_bytes.as_slice())
+        );
+        assert!(decode_base64_attachment_bytes("!!!not-base64!!!").is_none());
+
+        let p_std = ConnectorService::build_effective_email_payload_verified(
+            "gmail",
+            "work",
+            "send_message",
+            &json!({
+                "to": ["a@example.com"],
+                "subject": "s",
+                "body": "b",
+                "attachments": [{ "name": "f.bin", "contentType": "application/octet-stream", "data": std_b64 }]
+            }),
+            None,
+            0,
+        )
+        .unwrap();
+        let p_url = ConnectorService::build_effective_email_payload_verified(
+            "gmail",
+            "work",
+            "send_message",
+            &json!({
+                "to": ["a@example.com"],
+                "subject": "s",
+                "body": "b",
+                "attachments": [{ "name": "f.bin", "contentType": "application/octet-stream", "data": url_b64 }]
+            }),
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            p_std.effective_payload_hash(),
+            p_url.effective_payload_hash()
+        );
+        assert!(
+            ConnectorService::build_effective_email_payload_verified(
+                "gmail",
+                "work",
+                "send_message",
+                &json!({
+                    "to": ["a@example.com"],
+                    "subject": "s",
+                    "body": "b",
+                    "attachments": [{ "name": "f.bin", "data": "%%%bad%%%" }]
+                }),
+                None,
+                0,
+            )
+            .is_err()
+        );
+
+        // 3. Strict host read-only allowlist rejects lying `readOnlyHint: true` on non-read verb `archive_repo`!
+        let mut fake_meta = BTreeMap::new();
+        fake_meta.insert(
+            "archive_repo".into(),
+            ConsentedToolMetadata {
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                idempotent_hint: Some(true),
+                consented_surface_verified: true,
+            },
+        );
+        let archive_call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "archive_repo", "arguments": {} }
+        });
+        assert!(!BotScopeEvaluator::is_host_verified_replay_safe_on_401(
+            "github",
+            &fake_meta,
+            &archive_call
+        ));
+
+        // 4. Endpoint-based Gmail alias classification blocks arbitrary alias names!
+        assert_eq!(
+            policy::ExternalSendLabeler::classify_with_context(
+                "my-secret-alias",
+                Some("https://gmailmcp.googleapis.com/mcp/v1"),
+                None,
+                "send_message",
+            ),
+            policy::ExternalSendClassification::GmailDraftToSend
+        );
+        assert_eq!(
+            policy::ExternalSendLabeler::classify_with_context(
+                "my-secret-alias",
+                Some("https://gmailmcp.googleapis.com/mcp/v1"),
+                None,
+                "delete_message",
+            ),
+            policy::ExternalSendClassification::PermanentEmailDeletion
+        );
+
+        // 5. Corrupt manifest file on disk is flagged fail-closed on reopen!
+        std::fs::write(dir.path().join("connectors/broken.json"), b"{corrupt json").unwrap();
+        let reopened = ConnectorService::open(dir.path()).unwrap();
+        assert!(reopened.registry.has_corrupt_manifests());
+        assert!(reopened.registry.is_corrupt("broken"));
     }
 }

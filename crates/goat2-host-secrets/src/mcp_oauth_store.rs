@@ -336,14 +336,31 @@ struct IndexBody {
 
 impl McpOAuthTokenStore {
     /// Opens `<data_dir>/secrets` and checks for an injected OS keychain master key env var
-    /// (`GOAT2_KEYCHAIN_MASTER_KEY_HEX`, read once and scrubbed immediately).
+    /// (`GOAT2_KEYCHAIN_MASTER_KEY_HEX`, read once and scrubbed immediately). If the env var is
+    /// present but malformed (or `GOAT2_REQUIRE_OS_KEYCHAIN=1` is set without a key), the store
+    /// opens fail-closed locked rather than silently falling back to a file key.
     pub fn open(data_dir: &std::path::Path) -> Result<Self, StoreError> {
         let store = FileSecretStore::open(data_dir.join("secrets"))?;
-        let keychain_key = take_keychain_master_key_from_env();
-        Ok(Self::with_secret_store_and_keychain(
-            Arc::new(store),
-            keychain_key,
-        ))
+        let require_keychain = std::env::var("GOAT2_REQUIRE_OS_KEYCHAIN")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"));
+        match take_keychain_master_key_from_env() {
+            Ok(Some(key)) => Ok(Self::with_secret_store_and_keychain(
+                Arc::new(store),
+                Some(key),
+            )),
+            Ok(None) if require_keychain => {
+                let s = Self::with_secret_store_and_keychain(Arc::new(store), None);
+                s.locked.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(s)
+            }
+            Ok(None) => Ok(Self::with_secret_store_and_keychain(Arc::new(store), None)),
+            Err(()) => {
+                let s = Self::with_secret_store_and_keychain(Arc::new(store), None);
+                s.locked.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(s)
+            }
+        }
     }
 
     pub fn with_secret_store(secrets: Arc<dyn SecretStore>) -> Self {
@@ -386,8 +403,7 @@ impl McpOAuthTokenStore {
         {
             let master_key = self.master_key_bytes()?;
             if bundle.load_all(&master_key).is_err() {
-                self.locked
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                self.locked.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Err(StoreError::Locked(
                     "Existing mcp-oauth.sealed failed decryption/AAD verification; store locked fail-closed."
                         .to_owned(),
@@ -398,6 +414,11 @@ impl McpOAuthTokenStore {
     }
 
     fn master_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        if self.is_locked() {
+            return Err(StoreError::Locked(
+                "MCP OAuth token store is locked; refusing key access.".to_owned(),
+            ));
+        }
         if let Some(key) = &self.keychain_master_key {
             return Ok(Zeroizing::new(key.as_ref().to_vec()));
         }
@@ -406,6 +427,34 @@ impl McpOAuthTokenStore {
             return Err(corrupt());
         }
         Ok(bytes)
+    }
+
+    /// Seals a connector vault secret (e.g. BYO OAuth client secret or API key) under the active
+    /// OS keychain / master key with AES-256-GCM and domain-separated AAD. Fails closed if locked.
+    pub fn save_sealed_connector_secret(
+        &self,
+        slot_key: &str,
+        plaintext: &[u8],
+    ) -> Result<(), StoreError> {
+        self.ensure_unlocked()?;
+        let mut aad = b"goat2-connector-vault-v1:".to_vec();
+        aad.extend_from_slice(slot_key.as_bytes());
+        let sealed = self.seal_with(aad, plaintext.to_vec())?;
+        self.secrets.set(&format!("sealed-{slot_key}"), &sealed)
+    }
+
+    /// Opens a sealed connector vault secret (`sealed-<slot_key>`).
+    pub fn load_sealed_connector_secret(
+        &self,
+        slot_key: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
+        self.ensure_unlocked()?;
+        let Some(sealed) = self.secrets.get(&format!("sealed-{slot_key}"))? else {
+            return Ok(None);
+        };
+        let mut aad = b"goat2-connector-vault-v1:".to_vec();
+        aad.extend_from_slice(slot_key.as_bytes());
+        self.open_with(aad, &sealed).map(Some)
     }
 
     fn key(&self) -> Result<&LessSafeKey, StoreError> {
@@ -511,6 +560,7 @@ impl McpOAuthTokenStore {
         let record = self.unseal(server, &sealed)?;
         let pending = self.list_pending_revocations()?;
         if pending.iter().any(|p| p.matches_live_record(&record)) {
+            self.ensure_unlocked()?;
             let _ = self.secrets.remove_present(&record_name(server));
             if let Ok(mut servers) = self.read_index()
                 && servers.remove(server)
@@ -603,6 +653,7 @@ impl McpOAuthTokenStore {
     /// Names `server` in the index when it has a record the index lacks (saved before the index existed).
     pub fn ensure_indexed(&self, server: &str) -> Result<(), StoreError> {
         let _index = self.lock_index();
+        self.ensure_unlocked()?;
         if self.secrets.get(&record_name(server))?.is_none() {
             return Ok(());
         }
@@ -617,6 +668,7 @@ impl McpOAuthTokenStore {
     /// whose index update failed).
     pub fn unindex_if_absent(&self, server: &str) -> Result<(), StoreError> {
         let _index = self.lock_index();
+        self.ensure_unlocked()?;
         if self.secrets.get(&record_name(server))?.is_some() {
             return Ok(());
         }
@@ -630,9 +682,10 @@ impl McpOAuthTokenStore {
     /// Deletes the records that neither the index nor `keep` (every configured server) names: records saved before
     /// the index existed, of servers removed since. A record's name is a hash and its seal needs the server's name, so
     /// such a record can be neither opened nor revoked; deleting it is what is left. Refuses (deleting nothing) while
-    /// the index cannot be read, and touches only names of exactly a record's shape. Returns how many it deleted.
+    /// the index cannot be read or store is locked, and touches only names of exactly a record's shape. Returns how many it deleted.
     pub fn remove_unindexed_records(&self, keep: &BTreeSet<String>) -> Result<usize, StoreError> {
         let _index = self.lock_index();
+        self.ensure_unlocked()?;
         let indexed = self.read_index()?;
         let known: HashSet<String> = indexed.iter().chain(keep).map(|s| record_name(s)).collect();
         let mut removed = 0;
@@ -645,13 +698,14 @@ impl McpOAuthTokenStore {
             }
         }
         if let Some(bundle) = self.sealed_store()
-            && let Ok(master_key) = self.master_key_bytes()
-            && let Ok(mut map) = bundle.load_all(&master_key)
+            && bundle.path().exists()
         {
+            let master_key = self.master_key_bytes()?;
+            let mut map = bundle.load_all(&master_key)?;
             let before = map.len();
             map.retain(|server, _| indexed.contains(server) || keep.contains(server));
             if map.len() != before {
-                let _ = bundle.save_all(&master_key, &map);
+                bundle.save_all(&master_key, &map)?;
             }
         }
         Ok(removed)
@@ -662,6 +716,7 @@ impl McpOAuthTokenStore {
         &self,
         pending: &PendingMcpRevocation,
     ) -> Result<(), StoreError> {
+        self.ensure_unlocked()?;
         let body = serde_json::to_vec(pending).map_err(|_| corrupt())?;
         let sealed = self.seal_with(revoke_aad_for(&pending.id), body)?;
         self.secrets.set(&revoke_name(&pending.id), &sealed)
@@ -669,6 +724,7 @@ impl McpOAuthTokenStore {
 
     /// Removes a completed or expired pending revocation record.
     pub fn remove_pending_revocation(&self, id: &str) -> Result<bool, StoreError> {
+        self.ensure_unlocked()?;
         self.secrets.remove_present(&revoke_name(id))
     }
 
@@ -711,21 +767,25 @@ impl McpOAuthTokenStore {
 
 /// Reads an optional 64-hex-char (32-byte) OS keychain master key from
 /// `GOAT2_KEYCHAIN_MASTER_KEY_HEX` once at host startup and scrubs the variable immediately.
-fn take_keychain_master_key_from_env() -> Option<[u8; 32]> {
-    let raw = std::env::var("GOAT2_KEYCHAIN_MASTER_KEY_HEX").ok()?;
+/// Returns `Ok(None)` when unset, `Ok(Some(key))` when valid, or `Err(())` when present but
+/// malformed so callers can lock fail-closed instead of silently falling back to a file key.
+fn take_keychain_master_key_from_env() -> Result<Option<[u8; 32]>, ()> {
+    let Ok(raw) = std::env::var("GOAT2_KEYCHAIN_MASTER_KEY_HEX") else {
+        return Ok(None);
+    };
     // SAFETY: called during host bootstrap before spawning child processes; env_scrub also strips it.
     unsafe {
         std::env::remove_var("GOAT2_KEYCHAIN_MASTER_KEY_HEX");
     }
     let hex = raw.trim();
     if hex.len() != 64 {
-        return None;
+        return Err(());
     }
     let mut out = [0u8; 32];
     for i in 0..32 {
-        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| ())?;
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -777,10 +837,8 @@ mod tests {
         let original_bytes = std::fs::read(&sealed_path).unwrap();
 
         // Opening with a mismatched keychain master key locks fail-closed and NEVER overwrites!
-        let store_wrong = McpOAuthTokenStore::with_secret_store_and_keychain(
-            fs_store,
-            Some([0x22u8; 32]),
-        );
+        let store_wrong =
+            McpOAuthTokenStore::with_secret_store_and_keychain(fs_store, Some([0x22u8; 32]));
         let err = store_wrong.save(&record("notion")).unwrap_err();
         assert_eq!(err.kind(), "locked");
         assert!(store_wrong.is_locked());
