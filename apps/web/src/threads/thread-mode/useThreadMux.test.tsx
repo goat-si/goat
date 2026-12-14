@@ -14,7 +14,7 @@ const fixture = vi.hoisted(() => {
   const runtime = { cwd: { liveCwd: null }, manualTitle: null, status: "running", needsYou: null, everLive: true };
   return {
     client, runtime, drawer: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
-    toggle: () => false, narrow: false,
+    toggle: (): boolean => false, narrow: false,
   };
 });
 vi.mock("../../host/HostProvider.tsx", () => ({
@@ -35,7 +35,7 @@ vi.mock("../../surfaces.ts", () => ({
   setTerminalToggleOverride: (toggle: () => boolean) => { fixture.toggle = toggle; return () => {}; },
   setAdjacentTerminalResolver: () => () => {}, onTerminalNeedsYou: () => () => {},
   launchMuxTerminal: fixture.launch, launchMuxTerminalDetailed: fixture.launch,
-  openTerminalInDrawer: fixture.drawer, closeMuxTerminal: fixture.close, focusMuxTerminal: vi.fn(),
+  openTerminalInDrawer: fixture.drawer, closeMuxTerminal: fixture.close, confirmMuxTerminalClose: async () => true, focusMuxTerminal: vi.fn(),
   MuxTerminalPane: ({ terminalId }: { terminalId: string }) => <div data-pty={terminalId} />,
 }));
 
@@ -120,4 +120,81 @@ it.each([false, true])("opens an existing terminal row full-stage and returns to
   await click("[data-thread]");
   expect(get("[data-chat]")?.dataset.chat).toBe("a");
   expect(get("[data-pty]")).toBeNull();
+});
+
+it.each([false, true])("splits only terminals, then restores the focused PTY on dissolve, shift=%s", async (shiftKey) => {
+  render();
+  await click("[data-terminal-row]");
+  await chord("KeyD", { shiftKey });
+  expect(get("[data-mux-split]").dataset.direction).toBe(shiftKey ? "vertical" : "horizontal");
+  expect(get("[data-chat]")).toBeNull();
+  expect(host.querySelectorAll("[data-pty]")).toHaveLength(2);
+  await click("[data-terminal-row]");
+  expect(get("[data-mux-split]")).toBeTruthy();
+  await click("[data-space-dissolve]");
+  standalone("old");
+});
+
+it("keeps an existing chat's toggle, then quick launch leaves the Space intact", async () => {
+  render();
+  await act(async () => { expect(fixture.toggle()).toBe(true); });
+  expect(get("[data-chat]")?.dataset.chat).toBe("a");
+  expect(get("[data-pty]")?.dataset.pty).toBe("old");
+  expect(get("[data-mux-split]")?.dataset.direction).toBe("horizontal");
+  const before = spacesStore().getSnapshot().spaces.spaces;
+  await chord("KeyT", { altKey: true });
+  standalone("fresh");
+  expect(spacesStore().getSnapshot().spaces.spaces).toEqual(before);
+  await click("[data-space-row]");
+  expect(get("[data-pty]")?.dataset.pty).toBe("old");
+  await chord("KeyW", { altKey: true });
+  standalone("old");
+});
+
+it("clears terminal selection on navigation, including a trip through New chat", async () => {
+  render();
+  await click("[data-terminal-row]");
+  await click("[data-other]");
+  expect(get("[data-chat]").dataset.chat).toBe("b");
+  await click("[data-terminal-row]");
+  await click("[data-new]");
+  expect(get("[data-composer-open-terminal]")).toBeTruthy();
+  await click("[data-thread]");
+  expect(get("[data-chat]").dataset.chat).toBe("a");
+});
+
+it("returns to chat on close only when the host confirms it", async () => {
+  render();
+  await click("[data-terminal-row]");
+  fixture.close.mockResolvedValueOnce(false);
+  await click("[data-single-close]");
+  standalone("old");
+  await chord("KeyW");
+  expect(fixture.close).toHaveBeenCalledWith(fixture.client, "a", "old");
+  expect(get("[data-chat]").dataset.chat).toBe("a");
+});
+
+it("does not move back to a terminal whose close finishes after navigation", async () => {
+  const pending = Promise.withResolvers<boolean>();
+  fixture.close.mockReturnValueOnce(pending.promise);
+  render();
+  await click("[data-terminal-row]");
+  await click("[data-single-close]");
+  await click("[data-other]");
+  await act(async () => { pending.resolve(true); });
+  expect(get("[data-chat]").dataset.chat).toBe("b");
+});
+
+it("keeps a pending standalone split out of the next chat", async () => {
+  const pending = Promise.withResolvers<{ ok: true; terminalId: string; cwd: string }>();
+  fixture.launch.mockReturnValueOnce(pending.promise);
+  render();
+  await click("[data-terminal-row]");
+  await chord("KeyD");
+  expect(fixture.launch).toHaveBeenCalledOnce();
+  await click("[data-other]");
+  await act(async () => { pending.resolve({ ok: true, terminalId: "late", cwd: "/work" }); });
+  expect(get("[data-chat]").dataset.chat).toBe("b");
+  expect(get("[data-mux-split]")).toBeNull();
+  expect(fixture.drawer).not.toHaveBeenCalled();
 });

@@ -11,7 +11,8 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { canSplitPane, hitTestZone, stageMaxPanes, zonePreviewRect, type MuxPaneKind, type MuxRect } from "./dropGeometry.ts";
 import { dropActionFor, nextDragOverlay, NO_DRAG_OVERLAY, resolveMuxDropTarget, type ComposerDropTarget, type MuxDragOverlay, type MuxDropResolvers, type SplitDropTarget } from "./dropPrecedence.ts";
 import { beginMuxDrag, setMuxDropHandler, useMuxDrag, type MuxDragState } from "./muxDrag.ts";
-import { CloseGlyph, PencilGlyph } from "./muxIcons.tsx";
+import { PaneTitle } from "./PaneTitle.tsx";
+import { CloseGlyph } from "./muxIcons.tsx";
 import { muxShortcutLabel } from "./muxShortcuts.ts";
 import { activeSpace, entityOfContent, focusedEntity, spacePanes, type MuxEntity, type MuxSpace } from "./spaces.ts";
 import { spacesStore, useSpaces, type SpacesStore } from "./spacesStore.ts";
@@ -138,6 +139,7 @@ export function MuxStage(props: MuxStageProps) {
   const store = props.store ?? spacesStore();
   const { spaces, notice } = useSpaces(store);
   const space = props.narrow ? null : activeSpace(spaces);
+  const singleTerminal = space === null && props.singleEntity?.kind === "terminal" ? props.singleEntity : null;
   const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const [frame, setFrame] = useState<DragFrame>(NO_FRAME);
   const frameRef = useLatestRef(frame);
@@ -268,7 +270,8 @@ export function MuxStage(props: MuxStageProps) {
       ref={setStage}
       className="goat-mux-stage"
       data-mux-stage=""
-      data-mux-pane-kind="chat"
+      data-mux-pane-kind={singleTerminal ? "terminal" : "chat"}
+      data-mux-pane-id={singleTerminal ? SINGLE_PANE_ID : undefined}
       data-mux-space={space?.id ?? ""}
       data-mux-strip={strip ? "true" : undefined}
       data-drag-over-composer={overlay.dragOverComposerPaneId ?? undefined}
@@ -286,7 +289,8 @@ export function MuxStage(props: MuxStageProps) {
       onDragLeave={(event) => { if (event.relatedTarget === null || !stage?.contains(event.relatedTarget as Node)) setFrame(NO_FRAME); }}
       onDrop={() => setFrame(NO_FRAME)}
     >
-      {space === null ? props.single : <NodeView node={space.layoutTree.root} space={space} stage={props} store={store} hidden={false} solo={solo} />}
+      {singleTerminal ? props.renderTerminal(singleTerminal, SINGLE_PANE_ID, false)
+        : space === null ? props.single : <NodeView node={space.layoutTree.root} space={space} stage={props} store={store} hidden={false} solo={solo} />}
       {strip !== null && space !== null ? (
         <PaneSwitcherStrip view={strip} onShow={(paneId) => store.focusPane(space.id, paneId)} titleOf={(paneId) => {
           const entity = entityOfContent(spacePanes(space).find((pane) => pane.id === paneId)?.content ?? { kind: "launcher" });
@@ -416,7 +420,6 @@ function Divider({ split, spaceId, store, hidden }: { readonly split: MuxSplitNo
 
 function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "node"> & { readonly pane: MuxPaneNode }) {
   const t = useWebT();
-  const [renaming, setRenaming] = useState(false);
   const entity = entityOfContent(pane.content);
   const focused = space.layoutTree.focusedPaneId === pane.id;
   const pill = space.layoutTree.maximizedPaneId === pane.id ? zoomPill(space.layoutTree) : null;
@@ -451,26 +454,8 @@ function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "no
           beginMuxDrag(event.nativeEvent, { entity, sourcePaneId: pane.id, label: title });
         }}
       >
-        {entity?.kind === "terminal" && renaming && stage.onRenameTerminal ? (
-          <input
-            className="goat-mux-term-rename"
-            aria-label={t("mux.terminal.renameInput")}
-            defaultValue={title}
-            autoFocus
-            data-terminal-rename=""
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Enter") { stage.onRenameTerminal?.(entity, event.currentTarget.value.trim() || null); setRenaming(false); }
-              else if (event.key === "Escape") { event.stopPropagation(); setRenaming(false); }
-            }}
-            onBlur={(event) => { stage.onRenameTerminal?.(entity, event.currentTarget.value.trim() || null); setRenaming(false); }}
-          />
-        ) : <span className="goat-mux-pane-title">{title}</span>}
-        {entity?.kind === "terminal" && !renaming && stage.onRenameTerminal ? (
-          <button type="button" className="goat-mux-icon-button" aria-label={t("mux.terminal.rename")} data-terminal-rename-button="" onClick={() => setRenaming(true)}>
-            <PencilGlyph />
-          </button>
-        ) : null}
+        <PaneTitle title={title} onRename={entity?.kind === "terminal" && stage.onRenameTerminal
+          ? (value) => stage.onRenameTerminal?.(entity, value) : undefined} />
         {entity?.kind === "terminal" ? stage.terminalHeaderExtras?.(entity, pane.id) : null}
         {pill ? <span className="goat-mux-zoom-pill" data-mux-zoom-pill="">{t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: muxShortcutLabel("zoom", stage.platform ?? platformOf()) })}</span> : null}
         <button type="button" className="goat-mux-icon-button" aria-label={t("mux.pane.close", { shortcut: muxShortcutLabel("closePane", stage.platform ?? platformOf()) })} data-mux-pane-close="" onClick={detach}>

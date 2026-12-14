@@ -11,6 +11,7 @@ import {
   threadContextDropTargetProps,
   useThreadContextDragGhost,
 } from "../components/chat/threadContextDrag";
+import { confirmTerminalClose, isTerminalCloseConfirmPending } from "../lib/terminalCloseConfirm";
 import { focusTerminal } from "../lib/terminalFocus";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -221,6 +222,11 @@ export async function launchMuxTerminalDetailed(client: HostClient, threadId: st
   }
 }
 
+/** Use the same confirmation as the drawer before ending a running PTY. */
+export async function confirmMuxTerminalClose(title: string): Promise<boolean> {
+  return !isTerminalCloseConfirmPending() && confirmTerminalClose([title]);
+}
+
 /** Ends a terminal and drops its record (an exited terminal's [Close], a spawning one's [Cancel]); false when refused. */
 export async function closeMuxTerminal(client: HostClient, threadId: string, terminalId: string): Promise<boolean> {
   const registry = threadTerminals(client, threadId);
@@ -250,11 +256,11 @@ export function focusMuxTerminal(threadId: string, terminalId: string): void {
 }
 
 /**
- * A terminal pane of a Space: v1's panel terminal view for one terminal. While mounted the pane holds the terminal, so
- * the drawer leaves it alone; once released the drawer adopts it on its next host list (or the TERMINALS row opens it
- * there). Detaching the pane or dissolving its Space never closes the PTY.
+ * A standalone or Space terminal pane: v1's panel terminal view for one terminal. While mounted the pane holds the terminal, so
+ * the drawer leaves it alone; once released the drawer adopts it on its next host list. Detaching the pane or dissolving its Space never closes the PTY.
  */
-export function MuxTerminalPane({ threadId, terminalId, cwd, visible }: {
+export function MuxTerminalPane({ threadId, terminalId, cwd, visible, standalone = false }: {
+  readonly standalone?: boolean;
   readonly threadId: string;
   readonly terminalId: string;
   readonly cwd: string;
@@ -268,6 +274,7 @@ export function MuxTerminalPane({ threadId, terminalId, cwd, visible }: {
     <V1Boundary data-mux-terminal-pane="" style={{ display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}>
       <AppAtomRegistryProvider>
         <PersistentThreadTerminalPanel
+          standalone={standalone}
           threadRef={threadRef}
           threadId={threadRef.threadId}
           surface={{ id: `terminal:mux:${terminalId}`, kind: "terminal", resourceId: terminalId, terminalIds: [terminalId], activeTerminalId: terminalId }}

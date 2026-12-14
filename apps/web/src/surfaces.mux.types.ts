@@ -23,7 +23,7 @@ export declare function useMuxTerminalRows(threadIds: ReadonlyArray<string>): Mu
 export declare function useMuxTerminalFolder(threadId: string | null, cwd: string | null): string | null;
 export declare function launchMuxTerminal(client: import("./host/client").HostClient, threadId: string, folder: string): Promise<{ readonly terminalId: string; readonly cwd: string } | null>;
 export declare function openTerminalInDrawer(threadId: string, terminalId: string): void;
-export declare const MuxTerminalPane: ComponentType<{ readonly threadId: string; readonly terminalId: string; readonly cwd: string; readonly visible: boolean }>;
+export declare const MuxTerminalPane: ComponentType<{ readonly standalone?: boolean; readonly threadId: string; readonly terminalId: string; readonly cwd: string; readonly visible: boolean }>;
 
 // MUX-3: terminal lifecycle, Needs-you and the chat bridge (seam goat2/terminal/terminalRuntime.ts, terminalSurfaces.ts).
 export interface TerminalRuntime {
@@ -62,6 +62,7 @@ export type MuxTerminalLaunch =
   | { readonly ok: true; readonly terminalId: string; readonly cwd: string }
   | { readonly ok: false; readonly error: string | null };
 export declare function launchMuxTerminalDetailed(client: import("./host/client").HostClient, threadId: string, folder: string | null): Promise<MuxTerminalLaunch>;
+export declare function confirmMuxTerminalClose(title: string): Promise<boolean>;
 export declare function closeMuxTerminal(client: import("./host/client").HostClient, threadId: string, terminalId: string): Promise<boolean>;
 export declare function useTerminalRuntime(threadId: string, terminalId: string): TerminalRuntime;
 export declare function useTerminalRuntimeRevision(): number;

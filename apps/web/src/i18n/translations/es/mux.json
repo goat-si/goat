@@ -50,6 +50,7 @@
   "mux.terminal.newOutput": "↓ Nueva salida",
   "mux.terminal.noChat": "Abre un chat junto a esta terminal para enviarle texto.",
   "mux.terminal.omitted": "[… {count} líneas omitidas …]",
+  "mux.terminal.openChat": "Abrir chat",
   "mux.terminal.pasteBlocked": "Esta terminal no acepta entrada ahora mismo.",
   "mux.terminal.pasteMultiline": "Esta terminal no puede recibir un pegado de varias líneas de forma segura (el pegado entre corchetes está desactivado). Copia el bloque.",
   "mux.terminal.pasted": "Pegado en la terminal. Pulsa Intro para ejecutarlo.",

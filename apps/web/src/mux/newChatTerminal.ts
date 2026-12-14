@@ -1,5 +1,5 @@
 // Cmd+J on a New chat (MUX-3 case 1): the New chat composer registers how it starts an empty chat (its model, folder,
-// project and machine), so the multiplexer can start it and open a terminal beside it. One starter at a time.
+// project and machine), so the multiplexer can start it and show only the terminal. One starter at a time.
 export type NewChatStarter = () => Promise<string | null>;
 
 let starter: NewChatStarter | null = null;
@@ -18,7 +18,7 @@ export function newChatStarter(): NewChatStarter | null {
   return starter;
 }
 
-// The multiplexer's case-1 runner (start the chat, then open a terminal beside it), for the ghost button.
+// The multiplexer's case-1 runner (start the chat, then show only the terminal), for the ghost button.
 let runner: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
@@ -51,7 +51,7 @@ export function hasNewChatTerminalRunner(): boolean {
   return runner !== null;
 }
 
-/** A New chat composer is open and the multiplexer can start it with a terminal beside it (subscribe to follow it). */
+/** A New chat composer is open and the multiplexer can start it with a standalone terminal (subscribe to follow it). */
 export function newChatTerminalReady(): boolean {
   return runner !== null && starter !== null;
 }
@@ -60,7 +60,7 @@ export type QuickTerminalTarget = "thread" | "new_chat" | "unavailable";
 
 /**
  * What the sidebar's [>_] New terminal keycap (and Cmd+Option+T) does: a terminal in the open chat's folder; on the New
- * chat screen, start that chat and open a terminal beside it; otherwise it says why it is unavailable.
+ * chat screen, start that chat and show only the terminal; otherwise it says why it is unavailable.
  */
 export function resolveQuickTerminal(input: { readonly threadReady: boolean; readonly newChatReady: boolean }): QuickTerminalTarget {
   if (input.threadReady) return "thread";

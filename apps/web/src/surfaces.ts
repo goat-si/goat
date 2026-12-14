@@ -100,7 +100,7 @@ export const V1AgentTimeLabel: typeof Api.V1AgentTimeLabel = AgentTimeLabel;
 export const loadV1Fixture: typeof Api.loadV1Fixture = () => import("./fixture/V1Fixture.tsx").then((m) => m.V1Fixture);
 export { Popover, PopoverPopup, PopoverTrigger } from "./components/ui/popover.tsx";
 export { launchMuxTerminal, MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, MuxTerminalPane, openTerminalInDrawer, useActiveTerminalThreadIds, useDrawerTerminalThreadIds, useMuxTerminalFolder, useMuxTerminalRows, useThreadDragPoint } from "./mux/muxSeam.tsx";
-export { clearTerminalNeedsYou, closeMuxTerminal, focusedTerminalSurface, focusMuxTerminal, launchMuxTerminalDetailed, onTerminalNeedsYou, refreshTerminalWatch, setAdjacentTerminalResolver, setTerminalManualTitle, setTerminalMuted, setTerminalToggleOverride, terminalLastFocusedAt, terminalOutputTail, terminalRuntimeOf, terminalSurface, useTerminalRuntime, useTerminalRuntimeRevision, useTerminalSurfacesVersion } from "./mux/muxSeam.tsx";
+export { clearTerminalNeedsYou, closeMuxTerminal, confirmMuxTerminalClose, focusedTerminalSurface, focusMuxTerminal, launchMuxTerminalDetailed, onTerminalNeedsYou, refreshTerminalWatch, setAdjacentTerminalResolver, setTerminalManualTitle, setTerminalMuted, setTerminalToggleOverride, terminalLastFocusedAt, terminalOutputTail, terminalRuntimeOf, terminalSurface, useTerminalRuntime, useTerminalRuntimeRevision, useTerminalSurfacesVersion } from "./mux/muxSeam.tsx";
 export {
   firstHealthyProviderSelection,
   resetNewThreadWorkspace,
