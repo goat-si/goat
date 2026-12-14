@@ -570,7 +570,7 @@ impl HostTccCache {
 
 /// The host's responsible process and its verified bundle id (codesign and plutil run off the
 /// async workers; negative/unlinked results are never pinned permanently).
-async fn host_tcc() -> HostTcc {
+pub(super) async fn host_tcc() -> HostTcc {
     static HOST: HostTccCache = HostTccCache::new();
     HOST.get_or_probe(HostTcc::current_with_path, read_path_dev_ino)
         .await
@@ -622,37 +622,46 @@ fn reconcile_helper_grants(status: &mut PermissionStatus) {
     if helper.pid == 0 || !super::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) {
         return;
     }
-    let Some(source) = status.source.as_ref() else {
-        return;
-    };
-    let pid = source.get("pid").and_then(serde_json::Value::as_u64);
-    let responsible = source
-        .get("responsible_pid")
-        .and_then(serde_json::Value::as_u64);
-    let driver_bundle_agrees = match source.get("responsible_bundle_id") {
-        None | Some(serde_json::Value::Null) => true,
-        Some(serde_json::Value::String(id)) => id == &helper.bundle_id,
-        Some(_) => false,
-    };
-    let attributed_to_helper = source.get("embedded").and_then(serde_json::Value::as_bool)
-        == Some(true)
-        && source
+    let attributed_to_helper = status.source_attributed_to(helper.pid, &helper.bundle_id);
+    if !attributed_to_helper
+        || !status.screen_recording
+        || helper.screen_recording != Some(status.screen_recording)
+        || helper.accessibility != Some(status.accessibility)
+    {
+        // Never log the source object, executable paths or arbitrary strings from the driver.
+        let source = status.source.as_ref().unwrap_or(&serde_json::Value::Null);
+        let responsible_bundle_id = match source.get("responsible_bundle_id") {
+            None | Some(serde_json::Value::Null) => "absent",
+            Some(serde_json::Value::String(id))
+                if super::driver::HELPER_BUNDLE_IDS.contains(&id.as_str())
+                    || super::permissions::GOAT_APP_BUNDLE_IDS.contains(&id.as_str()) =>
+            {
+                id
+            }
+            _ => "other",
+        };
+        let attribution = match source
             .get("attribution")
             .and_then(serde_json::Value::as_str)
-            == Some("host")
-        && matches!((pid, responsible), (Some(p), Some(r)) if r == u64::from(helper.pid) && r != p)
-        && driver_bundle_agrees;
-    tracing::debug!(
-        target: "goat2_host::cua::status",
-        bundle_id = %helper.bundle_id,
-        helper_pid = helper.pid,
-        attributed_to_helper,
-        helper_accessibility = ?helper.accessibility,
-        helper_screen_recording = ?helper.screen_recording,
-        driver_accessibility = status.accessibility,
-        driver_screen_recording = status.screen_recording,
-        "helper vs driver permission preflight comparison"
-    );
+        {
+            Some("host") => "host",
+            Some(_) => "other",
+            None => "absent",
+        };
+        tracing::info!(
+            target: "goat2_host::cua::status",
+            bundle_id = %helper.bundle_id, helper_pid = helper.pid,
+            driver_pid = ?source["pid"].as_u64(),
+            responsible_pid = ?source["responsible_pid"].as_u64(),
+            embedded = ?source["embedded"].as_bool(),
+            responsible_bundle_id, attribution, attributed_to_helper,
+            helper_accessibility = ?helper.accessibility,
+            helper_screen_recording = ?helper.screen_recording,
+            driver_accessibility = ?status.accessibility_grant,
+            driver_screen_recording = ?status.screen_recording_grant,
+            "helper and driver permission preflights before reconciliation"
+        );
+    }
     if !attributed_to_helper {
         return;
     }

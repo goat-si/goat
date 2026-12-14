@@ -497,6 +497,11 @@ pub fn merge_desktop_apps(
     entries
 }
 
+#[cfg(target_os = "macos")]
+mod helper_windows;
+#[cfg(target_os = "macos")]
+pub use helper_windows::packaged_provider;
+
 mod icons;
 mod live;
 mod parsing;

@@ -1812,3 +1812,37 @@ async fn helper_hello_reconciliation_preserves_revocation_unattributed_and_legac
     .await;
     assert!(!wrong_bundle.screen_recording);
 }
+
+#[test]
+fn packaged_nightly_hello_requires_two_real_distinct_processes() {
+    let host = goat("si.goat.goat2.nightly");
+    let bundle = "si.goat.goat2.nightly.computer-use";
+    for (pid, expected) in [
+        (900_u64, ComputerUseReadiness::Ready),
+        (0, ComputerUseReadiness::IdentityUnverified),
+        (u64::MAX, ComputerUseReadiness::IdentityUnverified),
+        (4242, ComputerUseReadiness::IdentityUnverified),
+    ] {
+        let mut probe = status(true, false, 4242);
+        let source = probe.source.as_mut().unwrap();
+        source["pid"] = json!(pid);
+        source["responsible_bundle_id"] = json!(bundle);
+        probe.helper = Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: bundle.into(),
+            features: vec![],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: None,
+        });
+        reconcile_helper_grants(&mut probe);
+        let answer = answer_with_meta_for_os(
+            &Probe::Answered(probe),
+            &host,
+            100,
+            &StatusMeta::default(),
+            "macos",
+        );
+        assert_eq!(answer.state, expected, "driver pid {pid}");
+    }
+}

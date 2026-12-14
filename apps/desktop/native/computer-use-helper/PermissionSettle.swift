@@ -20,6 +20,17 @@ enum GrantSettle {
     let settled: Bool
   }
 
+  /// The MCP hello and picker have no permission to ask. Retry only the silent preflight.
+  static func silentScreenRecording(
+    preflight: () -> Bool, wait: (Double) -> Void
+  ) -> Bool {
+    for _ in 0..<Int((screenRecordingWindow / step).rounded()) {
+      if preflight() { return true }
+      wait(step)
+    }
+    return preflight()
+  }
+
   /// Reads both grants and returns structured diagnostics so the host can distinguish a
   /// helper that answered with missing grants from a helper that failed to respond.
   static func readWithDiagnostics(

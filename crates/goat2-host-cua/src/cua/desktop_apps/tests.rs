@@ -442,3 +442,114 @@ fn find_app_bundle_path_and_enrich_desktop_app_icons_work_zero_tcc() {
     assert!(icon_url.starts_with("/api/assets/"));
     assert!(icon_url.ends_with("/native-app-icon.png"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn packaged_nightly_picker_uses_helper_grants_and_its_actual_windows() {
+    let ctx = ListDesktopAppsContext {
+        thread_id: None,
+        always_allowed_apps: &[],
+        computer_use_enabled: true,
+        computer_use_disabled_by_setting: false,
+        has_app_engine: true,
+        home_dir: None,
+    };
+    for (screen, ax) in [(true, true), (false, true), (true, false)] {
+        let mut snapshot = DesktopAppsSnapshot {
+            running: vec![RunningAppInfo {
+                name: "Notes".into(),
+                bundle_id: Some("com.apple.Notes".into()),
+                path: None,
+                pid: Some(42),
+                frontmost: true,
+            }],
+            ..Default::default()
+        };
+        let reply = serde_json::json!({
+            "accessibility": ax, "screenRecording": screen,
+            "windows": [
+                {"pid":42,"windowId":75,"title":"  Shopping  "},
+                {"pid":42,"windowId":75,"title":"duplicate"},
+                {"pid":90,"windowId":81,"title":"other process"}
+            ]
+        });
+        snapshot.apply_helper_windows(reply);
+        let listing = list_desktop_apps(&ctx, Some(&FakeProvider(snapshot)));
+        assert_eq!(listing.window_titles_available, screen);
+        assert_eq!(
+            listing.unavailable_reason,
+            (!(screen && ax)).then_some(DesktopAppsUnavailableReason::PermissionsNeeded)
+        );
+        let windows = &listing.apps[0].windows;
+        assert_eq!(windows.len(), usize::from(screen));
+        if screen {
+            assert_eq!(windows[0].window_id, 75);
+            assert_eq!(windows[0].title, "Shopping");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn packaged_picker_drops_stale_titles_on_denied_or_invalid_reply() {
+    for reply in [
+        serde_json::Value::Null,
+        serde_json::json!({"screenRecording": true, "accessibility": true}),
+        serde_json::json!({"screenRecording": "yes", "accessibility": true, "windows":[]}),
+        serde_json::json!({"screenRecording": false, "accessibility": true,
+            "windows":[{"pid":42, "windowId":4,"title":"stale"}]}),
+    ] {
+        let mut snapshot = DesktopAppsSnapshot {
+            screen_recording_granted: true,
+            windows_by_pid: HashMap::from([(
+                42,
+                vec![DesktopAppWindow {
+                    title: "old".into(),
+                    window_id: 4,
+                }],
+            )]),
+            ..Default::default()
+        };
+        snapshot.apply_helper_windows(reply);
+        assert!(!snapshot.screen_recording_granted);
+        assert!(snapshot.windows_by_pid.is_empty());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn packaged_nightly_picker_requests_only_windows_on_a_verified_service_pipe() {
+    use crate::cua::{
+        driver::HelperApp,
+        helper::{HelperSource, desktop_windows},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = HelperApp {
+        app: dir.path().join("GOAT 2 Computer Use (Nightly).app"),
+        executable: dir.path().join("picker-service"),
+        bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+        source: HelperSource::Bundled,
+    };
+    crate::cua::test_script::write_fake_executable(
+        &app.executable,
+        r#"#!/usr/bin/env python3
+import os, sys, json
+print(json.dumps({"type":"hello", "protocol":1, "pid":os.getpid(),
+    "bundleId":"si.goat.goat2.nightly.computer-use",
+    "features":["sessions","overlayAck","desktopWindows"]}),flush=True)
+req = json.loads(sys.stdin.readline())
+assert req["method"] == "desktopWindows" and req["params"] == {}
+print(json.dumps({"id":req["id"],"result":{"accessibility":True, "screenRecording":True,
+    "windows":[{"pid":42,"windowId":7,"title":"Project"}]}}),flush=True)
+"#,
+    );
+    let mut snapshot = DesktopAppsSnapshot::default();
+    snapshot.apply_helper_windows(desktop_windows(&app).await.unwrap());
+    assert!(snapshot.accessibility_granted && snapshot.screen_recording_granted);
+    assert_eq!(snapshot.windows_by_pid[&42][0].title, "Project");
+    let other = HelperApp {
+        bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        ..app
+    };
+    assert!(desktop_windows(&other).await.is_none());
+}

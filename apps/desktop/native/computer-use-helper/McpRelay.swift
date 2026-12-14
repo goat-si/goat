@@ -74,7 +74,7 @@ func runMcp() -> Never {
     version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
       ?? "",
     accessibility: AXIsProcessTrusted(),
-    screenRecording: CGPreflightScreenCaptureAccess(),
+    screenRecording: service.silentScreenRecording(),
     inputMonitoring: CGPreflightListenEventAccess(),
     nativeRecordingAvailable: NativeRecordingController.isAvailable,
     extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"])

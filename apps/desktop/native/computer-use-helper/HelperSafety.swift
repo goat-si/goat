@@ -130,6 +130,27 @@ enum HelperSafety {
   /// SCStreamError.Code.userDeclined.
   static let screenCaptureUserDeclined = -3801
 
+  /// Match the picker caps. At most 512 rows of 256 UTF-16 units fit in one 1 MiB
+  /// service reply even if JSON escapes every unit as six bytes.
+  static func desktopWindows(granted: Bool, read: () -> [[String: Any]]) -> [[String: Any]] {
+    guard granted else { return [] }
+    var rows = [[String: Any]]()
+    var counts = [Int: Int]()
+    for window in read() {
+      guard window[kCGWindowLayer as String] as? Int == 0,
+        let pid = window[kCGWindowOwnerPID as String] as? Int, pid > 0,
+        counts[pid, default: 0] < 32,
+        let id = window[kCGWindowNumber as String] as? Int, id > 0,
+        let title = window[kCGWindowName as String] as? String, !title.isEmpty
+      else { continue }
+      counts[pid, default: 0] += 1
+      rows.append(["pid": pid, "windowId": id,
+        "title": String(decoding: title.utf16.prefix(256), as: UTF16.self)])
+      if rows.count == 512 { break }
+    }
+    return rows
+  }
+
   /// The window server lists kCGWindowIsOnscreen only for windows on screen now; a minimized
   /// window or one on another Space has no such key. The overlay draws only over those.
   static func isOnScreen(_ info: [String: Any]) -> Bool {
