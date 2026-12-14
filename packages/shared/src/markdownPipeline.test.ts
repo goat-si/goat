@@ -1020,3 +1020,40 @@ it("links complete absolute paths in prose and skips shortened ones", () => {
   expect(links(`[notes](${path}) and \`${path}\``)).toEqual([path]);
   expect(links(`\`\`\`\n${path}\n\`\`\``)).toEqual([]);
 });
+
+it.each([
+  ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
+  ["with breaks", CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS],
+] as const)("keeps backslashes in Windows image destinations (%s)", (_, plugins) => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(plugins)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: Record<string, unknown>; children?: Node[] };
+  const localSources = (markdown: string): unknown[] => {
+    const sources: unknown[] = [];
+    const visit = (node: Node) => {
+      if (node.tagName === "img") sources.push(node.properties?.dataLocalSrc);
+      node.children?.forEach(visit);
+    };
+    visit(processor.runSync(processor.parse(markdown)) as Node);
+    return sources;
+  };
+  // "\_", "\*", and "\." read as CommonMark escapes elsewhere, but in a drive path each backslash is a
+  // separator. The renderer rejects an encoded "%5C", so the path must reach it as written.
+  for (const path of [
+    String.raw`D:\workspace\_tmp\preview.png`,
+    String.raw`D:\workspace\_artifacts\my_shot_1.png`,
+    String.raw`D:\work\*out*\.t3\shot.png`,
+  ]) {
+    expect(localSources(`![preview](${path})`)).toEqual([path]);
+  }
+  expect(localSources(String.raw`![preview](<D:\work space\_tmp\a.png>)`)).toEqual([
+    String.raw`D:\work%20space\_tmp\a.png`,
+  ]);
+  expect(localSources("![preview](D:/workspace/_tmp/preview.png)")).toEqual([
+    "D:/workspace/_tmp/preview.png",
+  ]);
+});
+
