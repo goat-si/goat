@@ -168,24 +168,34 @@ enum FeedMarkdown {
   // only visits each character a bounded number of times.
   private static func inlineEnds(_ chars: [Unicode.Scalar]) -> [Int: Int] {
     var ends: [Int: Int] = [:]
-    var previous: [String: Int] = [:]
+    var previous: [Int: Int] = [:]
+    // Code has priority over math. A backslash inside a span is literal,
+    // so index all runs before skipping escapes in the prose pass.
+    var tick = 0
+    while tick < chars.count {
+      guard chars[tick] == "`" else { tick += 1; continue }
+      let end = runEnd(chars, tick)
+      if let last = previous.updateValue(tick, forKey: end - tick) { ends[last] = tick }
+      tick = end
+    }
+    previous.removeAll(keepingCapacity: true)
     var labels: [Int] = []
     var parens: [Int] = []
     var math: [Unicode.Scalar: [Int]] = [:]
     var i = 0
     while i < chars.count {
       switch chars[i] {
-      case "`", "$":
+      case "`":
         let end = runEnd(chars, i)
-        let mark = String(String.UnicodeScalarView(chars[i..<end]))
-        if let last = previous.updateValue(i, forKey: mark) { ends[last] = i }
+        i = (ends[i] ?? i) + (end - i)
+        continue
+      case "$":
+        let end = runEnd(chars, i)
+        if let last = previous.updateValue(i, forKey: end - i) { ends[last] = i }
         i = end
         continue
       case "\\":
         if i + 1 < chars.count {
-          // Inside code a backslash cannot escape the closing backtick.
-          // Index every tick run. The inline pass skips escaped openers.
-          if chars[i + 1] == "`" { i += 1; continue }
           switch chars[i + 1] {
           case "(": math[")", default: []].append(i)
           case "[": math["]", default: []].append(i)

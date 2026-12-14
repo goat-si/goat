@@ -85,7 +85,14 @@ const extendedParser = unified()
   .freeze();
 
 type Node = Root | RootContent;
-type Mark = { start: number; end: number; size: number; left: boolean; right: boolean };
+type Mark = {
+  start: number;
+  end: number;
+  size: number;
+  left: boolean;
+  right: boolean;
+  mixed: boolean;
+};
 type Edit = { start: number; end: number; text: string };
 
 function charBefore(text: string, index: number): string {
@@ -115,6 +122,7 @@ function nativeMarks(source: string, block: Node) {
     if (node.type === "emphasis" || node.type === "strong" || node.type === "delete") {
       const marker = source[start];
       let size = node.type === "emphasis" ? 1 : 2;
+      let mixed = false;
       let children = node.children;
       const inner = children[0];
       if (
@@ -122,8 +130,11 @@ function nativeMarks(source: string, block: Node) {
         (inner?.type === "strong" || inner?.type === "emphasis") &&
         node.type !== inner.type &&
         node.type !== "delete" &&
-        source[start + size] === marker
+        (source[start + size] === marker ||
+          CJK.test(charBefore(source, start)) ||
+          CJK.test(charAt(source, end)))
       ) {
+        mixed = source[start + size] !== marker;
         size = 3;
         children = inner.children;
       }
@@ -142,7 +153,7 @@ function nativeMarks(source: string, block: Node) {
           : CJK.test(charBefore(source, start));
       const right =
         parent && parent.end - parent.size === end ? parent.right : CJK.test(charAt(source, end));
-      const mark = { start, end, size, left, right };
+      const mark = { start, end, size, left, right, mixed };
       marks.set(start, mark);
       marks.set(end - size, mark);
       return children.every((child) => collect(child, mark));
@@ -173,6 +184,9 @@ function blockEdits(source: string, block: Node): Edit[] {
     const i = start + match.index;
     const codeEnd = ranges.codeEnds.get(i);
     if (codeEnd !== undefined) {
+      // A real formula is opaque to remark. Reaching parsed code means a
+      // preceding unmatched dollar was prose (for example, a price).
+      dollar = 0;
       syntax.lastIndex = codeEnd - start;
       continue;
     }
@@ -210,7 +224,7 @@ function blockEdits(source: string, block: Node): Edit[] {
     const left = mark.left && PUNCTUATION.test(charAt(source, mark.start + mark.size));
     const right = mark.right && PUNCTUATION.test(charBefore(source, mark.end - mark.size));
     const repair = opening ? left : right;
-    if (ch === "_" && (left || right)) {
+    if (mark.mixed || (ch === "_" && (left || right))) {
       // Joiners alone leave underscores intraword. Translate both ends of
       // the proven pair in MD4C's display copy only.
       pending.push({

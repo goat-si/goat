@@ -239,3 +239,17 @@ fn cjk_syntax_in_opaque_regions() {
         assert!(result.runs.iter().all(|r| r.style == 0));
     }
 }
+
+#[test]
+fn a_dollar_in_code_never_closes_math() {
+    check("$수식 `코드$값`", "$수식 {코드$값}");
+    check(
+        "가격은 $5, ``echo `$x` 종결``",
+        "가격은 $5, {echo `$x` 종결}",
+    );
+    check(
+        "가격은 $5, `echo $x` **확인(1)**도",
+        "가격은 $5, {echo $x} **확인(1)**도",
+    );
+    check("$x `b$ c` d$ **확인(1)**도", "$x `b$ c` d$ **확인(1)**도");
+}

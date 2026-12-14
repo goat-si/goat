@@ -57,6 +57,8 @@ describe("CJK emphasis in native Markdown", () => {
     ["中文**（说明）**的", "中文<b>（说明）</b>的"],
     ["~~**값 `x`**~~도", "<del><b>값 <code>x</code></b></del>도"],
     ["이~~**`값`**~~도", "이<del><b><code>값</code></b></del>도"],
+    ["가격은 $5, `$PATH` **확인(1)**도", "가격은 $5, <code>$PATH</code> <b>확인(1)</b>도"],
+    ["한국어**_값_**은", "한국어<i><b>값</b></i>은"],
     ["~~취소(1)~~도", "<del>취소(1)</del>도"],
     ["中~~【注意】~~文", "中<del>【注意】</del>文"],
     ["**`https://example.com/a_b`**는", "<b><code>https://example.com/a_b</code></b>는"],

@@ -176,24 +176,36 @@ object FeedMarkdown {
   // only visits each character a bounded number of times.
   private fun inlineEnds(text: String): Map<Int, Int> {
     val ends = HashMap<Int, Int>()
-    val previous = HashMap<String, Int>()
+    val previous = HashMap<Int, Int>()
+    // Code has priority over math. A backslash inside a span is literal,
+    // so index all runs before skipping escapes in the prose pass.
+    var tick = 0
+    while (tick < text.length) {
+      if (text[tick] != '`') { tick++; continue }
+      val end = runEnd(text, tick)
+      previous.put(end - tick, tick)?.let { ends[it] = tick }
+      tick = end
+    }
+    previous.clear()
     val labels = ArrayList<Int>()
     val parens = ArrayList<Int>()
     val math = HashMap<Char, MutableList<Int>>()
     var i = 0
     while (i < text.length) {
       val ch = text[i]
-      if (ch == '`' || ch == '$') {
+      if (ch == '`') {
         val end = runEnd(text, i)
-        previous.put(text.substring(i, end), i)?.let { ends[it] = i }
+        i = (ends[i] ?: i) + (end - i)
+        continue
+      }
+      if (ch == '$') {
+        val end = runEnd(text, i)
+        previous.put(end - i, i)?.let { ends[it] = i }
         i = end
         continue
       }
       when (ch) {
         '\\' -> {
-          // Inside code a backslash cannot escape the closing backtick.
-          // Index every tick run. The inline pass skips escaped openers.
-          if (text.getOrNull(i + 1) == '`') { i++; continue }
           when (val next = text.getOrNull(i + 1)) {
             '(' -> math.getOrPut(')') { ArrayList() }.add(i)
             '[' -> math.getOrPut(']') { ArrayList() }.add(i)

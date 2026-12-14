@@ -171,10 +171,17 @@ struct RunsByLength {
 impl RunsByLength {
     fn build(b: &[u8], marker: u8) -> Self {
         let mut by_len: HashMap<usize, (Vec<usize>, usize)> = HashMap::new();
+        // A dollar within a code span cannot close a preceding currency
+        // symbol or formula. This scan owns its own forward-only cursor.
+        let mut ticks = None;
         let mut i = 0;
         while i < b.len() {
             if marker == b'$' && b[i] == b'\\' {
                 i += 2;
+            } else if marker == b'$' && b[i] == BACKTICK {
+                let width = b[i..].iter().take_while(|&&c| c == BACKTICK).count();
+                let index = ticks.get_or_insert_with(|| Self::build(b, BACKTICK));
+                i = index.closer(width, i + width).unwrap_or(i) + width;
             } else if b[i] == marker {
                 let start = i;
                 while i < b.len() && b[i] == marker {

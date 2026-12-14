@@ -702,6 +702,91 @@
      ]
     }
    ]
+  },
+  {
+   "name": "dollar in code cannot close math",
+   "input": "$수식 `코드$값`",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "$수식 "
+      },
+      {
+       "t": "code",
+       "s": "코드$값"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "price before code and CJK strong",
+   "input": "가격은 $5, `echo $x` **확인(1)**도",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "가격은 $5, "
+      },
+      {
+       "t": "code",
+       "s": "echo $x"
+      },
+      {
+       "t": "text",
+       "s": " "
+      },
+      {
+       "t": "text",
+       "s": "확인(1)",
+       "bold": true
+      },
+      {
+       "t": "text",
+       "s": "도"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "equal width backticks protect dollar",
+   "input": "가격은 $5, ``echo `$x` 종결``",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "가격은 $5, "
+      },
+      {
+       "t": "code",
+       "s": "echo `$x` 종결"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "formula with internal code stays literal",
+   "input": "$x `b$ c` d$",
+   "blocks": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "$x `b$ c` d$"
+      }
+     ]
+    }
+   ]
   }
  ]
 }
