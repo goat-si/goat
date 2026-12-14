@@ -39,6 +39,7 @@ export function installDisplayCache<L>(
   pairing: {
     accountAtom: Atom.Atom<string | null>;
     store: { lease(id: EnvironmentId): L; isCurrent(lease: L): boolean };
+    initialDraftIdentity?: (registry: AtomRegistry.AtomRegistry, id: EnvironmentId) => Promise<string | null>;
     scopes(
       registry: AtomRegistry.AtomRegistry,
       id: EnvironmentId,
@@ -56,6 +57,13 @@ export function installDisplayCache<L>(
       else
         for (const key of registry.get(environmentCatalog.catalogValueAtom).entries.keys())
           clearResume?.(key);
+    },
+    // The draft fingerprint can never authorize a display read. Keep the normal
+    // display lease and refusal checks below, including on re-admission.
+    async initialDraftIdentity(machine) {
+      const id = EnvironmentId.make(machine);
+      if (registry.get(connectionRefusedAtom(id))) return null;
+      return pairing.initialDraftIdentity?.(registry, id) ?? null;
     },
     async scopes(machine, live) {
       const id = EnvironmentId.make(machine);

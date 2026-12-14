@@ -1,4 +1,6 @@
-import { onDraftBoundary } from "../../persistence/pairedDisplayCache";
+import { installDisplayCache } from "../../installDisplayCache";
+import { resetHotShellStoreForTests } from "../../persistence/hot-shell-store";
+import { displayStore, onDraftBoundary } from "../../persistence/pairedDisplayCache";
 import { RegistryContext } from "@effect/atom-react";
 import {
   BearerConnectionCredential,
@@ -459,6 +461,7 @@ function phone() {
     }
     return {
       registry,
+      persistence,
       pair,
       save,
       saveAsk,
@@ -601,6 +604,71 @@ it("keeps independently authorized pairings and refuses a different or missing c
   expect(JSON.stringify(device.inspect())).not.toMatch(
     /token-[abc]|Private instructions|private-thread/,
   );
+});
+
+it("finishes only the original draft proof after a Pen refusal without admitting display reads", async () => {
+  using device = phone();
+  await using app = device.open();
+  const { registry, persistence } = app;
+  const machine = {
+    nodeId: "a".repeat(26), noisePub: "fixture-public", phoneKeyRef: "goat.pen.key.fixture",
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  const target = penMachineTarget(machine, env, machine.label);
+  await penMachineRecords(secureStore).set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  registry.set(environmentCatalog.catalogValueAtom as never, {
+    isReady: true, entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]),
+  } as never);
+  const prepared = environmentSession.preparedConnectionValueAtom(env);
+  const connect = () => registry.set(prepared as never, Option.some({ target, httpAuthorization: null }) as never);
+  connect();
+  resetHotShellStoreForTests();
+  const stop = installDisplayCache(registry, persistence, connectionRefusedAtom);
+  const gate = Promise.withResolvers<string | null>();
+  const read = vi.spyOn(nativeSecretStore, "getItemAsync");
+  try {
+    const store = displayStore!;
+    const original = await store.scopes(env, true);
+    expect(original).toHaveLength(1);
+    read.mockClear().mockReturnValueOnce(gate.promise);
+    const pending = store.initialDraftIdentity!(env);
+    expect(read).toHaveBeenCalledExactlyOnceWith(machine.phoneKeyRef);
+    const display = store.scopes(env, true);
+    refuseConnection(registry, env, "temporary");
+    registry.set(prepared as never, Option.none() as never);
+    gate.resolve("fixture-private");
+    expect(await pending).toBe(original[0]);
+    expect(await display).toEqual([]);
+    expect(await store.scopes(env, true)).toEqual([]);
+    expect(await store.initialDraftIdentity!(env)).toBeNull();
+    registry.set(connectionRefusedAtom(env), false);
+    expect(await store.initialDraftIdentity!(env)).toBeNull();
+    connect();
+    expect(await store.scopes(env, true)).toEqual(original);
+    const rotation = Promise.withResolvers<string | null>();
+    read.mockReturnValueOnce(rotation.promise);
+    const beforeRotation = store.initialDraftIdentity!(env);
+    refuseConnection(registry, env, "temporary");
+    await nativeSecretStore.setItemAsync(machine.phoneKeyRef, "replacement");
+    registry.set(connectionRefusedAtom(env), false);
+    rotation.resolve("fixture-private");
+    const replacement = await store.scopes(env, true);
+    expect(replacement).toHaveLength(1);
+    expect(await beforeRotation).not.toBe(replacement[0]);
+    expect(replacement).not.toEqual(original);
+    const switchAccount = Promise.withResolvers<string | null>();
+    read.mockReturnValueOnce(switchAccount.promise);
+    const beforeSwitch = store.initialDraftIdentity!(env);
+    await persistence.observeAccount("next-account");
+    switchAccount.resolve("replacement");
+    expect(await beforeSwitch).toBeNull();
+  } finally {
+    gate.resolve(null);
+    read.mockRestore();
+    stop();
+    resetHotShellStoreForTests();
+  }
 });
 
 it("persists a Pen roster without HTTP auth and fences key rotation, refusal and removal", async () => {

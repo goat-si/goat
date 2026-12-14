@@ -123,3 +123,39 @@ identified a second retirement while already refused as a necessary separate eve
 Keep only local edits and local file leases on one mounted route, verify both live
 pairing fingerprints and conversation ownership, and invalidate before asynchronous
 revocation work. Do not retain a member profile or server authorization.
+
+### Fix and verification
+
+The focused branch `goat2_roam1214_draftfix` starts at `3cf94598073`. The failing
+tests are at `25f57be3c0d`. At `e6938ff380b`, the mounted route owns one local
+draft. `apps/mobile/src/features/goat-bot/GoatBotComposerPane.tsx:244-269` waits for
+fresh send eligibility and the same confirmed destination, bot, task and tab.
+`useBotDraftRecovery.ts:10-20,95-115` requires one matching live account and
+pairing fingerprint from the installed resolver. An unavailable proof drops the copy.
+The snapshot holds typed text and local files only, never an upload handle.
+The route's cleanup releases file leases. No draft is written to storage.
+
+A later key or account change can leave the refusal flag true. The separate
+retirement events in `keptPerComputerStore.ts:102,239` and
+`useKeptPerComputer.ts:124,133` cover that case. The production socket hook notifies
+the route before the asynchronous wipe in `apps/mobile/src/connection/offlineRevocation.ts:68-72`.
+The platform test uses the actual socket and refusal path with a fake native dial
+and a delayed storage endpoint. Re-admission cannot race that wipe to recover old files.
+
+Observed at `e6938ff380b` from `apps/mobile`:
+
+```sh
+pnpm exec vp test run --maxWorkers=2 GoatBotRouteScreen. GoatBotScreen. useGoatBotDraftAttachments GoatBotComposer.test useMobileGoatBotSession.offline useMobileBotRoster. keptSummaryPersistence.test useKeptPerComputer. keptPerComputerStore. installDisplayCache.test pairedDisplayCache.test offlineRevocation.test revocation-wipe.test environment-owned-data-cleanup.test connection/platform.test
+pnpm exec vp test run --maxWorkers=2 reactCompilerCoverage.test -t 'compiles src/(connection/offlineRevocation|installDisplayCache|persistence/pairedDisplayCache|features/goat-bot/(GoatBotComposerPane|GoatBotRouteScreen|GoatBotScreen|keptPerComputerStore|useBotDraftRecovery|useGoatBotDraftAttachments|useKeptPerComputer))\.tsx?$'
+pnpm typecheck
+```
+
+The focused suite passed 455 tests in 42 files with no skips. A second run of
+`pnpm exec vp test run --maxWorkers=2 composerAttachmentFiles.test penPairing.test penMachines.test cloudAccountService.test penTransportBridge.test GoatBotComposerAttachments.test`
+passed another 67 tests in six files. The release compiler
+passed all 10 changed production files, excluding 2,026 unrelated cases by name.
+Mobile typecheck, changed-file Oxlint, the OXC compiler audit (zero bailouts),
+`python3 scripts/check-frontend-layers.py` (zero new violations), diff check and
+`node scripts/check-discipline.ts 3cf94598073 HEAD` passed.
+
+NOT RUN: simulator, device, actual Keychain, full workspace suites, CI or release.

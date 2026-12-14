@@ -5,12 +5,15 @@ import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { displayStore, onDraftBoundary } from "../../persistence/pairedDisplayCache";
 
 type LocalDraft = { text: string; files: readonly DraftComposerAttachment[] };
-type Owner = { environment: string; key: string; destination: string; identity: string | null };
+type Owner = { environment: string; key: string; destination: string; identity: Promise<string | null> };
 
-async function liveIdentity(environment: string) {
+async function liveIdentity(environment: string, initial = false) {
   // The installed resolver verifies the account, prepared route and actual Keychain
   // pairing, including replacement of the key behind the same reference.
   try {
+    if (initial && displayStore?.initialDraftIdentity) {
+      return await displayStore.initialDraftIdentity(environment);
+    }
     const scopes = await displayStore?.scopes(environment, true);
     return scopes?.length === 1 ? scopes[0] || null : null;
   } catch {
@@ -50,10 +53,14 @@ function createRecovery() {
     if (owner?.environment !== id) return;
     validation++;
     if (suspended) return;
-    if (!owner.identity || !draft) return retire(id);
+    if (!draft) return retire(id);
     // The old pane is about to unmount. Never ask it to restore with its old grant.
     lastFiles = null;
     suspended = true;
+    const expected = owner;
+    void expected.identity.then(identity => {
+      if (!identity && owner === expected && suspended) retire(id);
+    });
   }
   return {
     mount() {
@@ -71,11 +78,9 @@ function createRecovery() {
     bind(environment: string, key: string, destination: string) {
       if (suspended || owner?.key === key) return;
       clear();
-      const next: Owner = { environment, key, destination, identity: null };
-      owner = next;
-      void liveIdentity(environment).then(identity => {
-        if (owner === next) next.identity = identity;
-      });
+      // Exactly one pre-refusal proof per owner. Never replace it with a new
+      // lookup when access returns, even if it failed or is still pending.
+      owner = { environment, key, destination, identity: liveIdentity(environment, true) };
     },
     edited(
       destination: string | null,
@@ -105,9 +110,12 @@ function createRecovery() {
       if (!suspended || !expected) return;
       if (key !== expected.key) return retire();
       const attempt = ++validation;
-      void liveIdentity(expected.environment).then(identity => {
+      void expected.identity.then(async initial => {
         if (attempt !== validation || expected !== owner || !suspended) return;
-        if (!identity || identity !== expected.identity || !draft) return retire();
+        if (!initial) return retire();
+        const identity = await liveIdentity(expected.environment);
+        if (attempt !== validation || expected !== owner || !suspended) return;
+        if (!identity || identity !== initial || !draft) return retire();
         restore(draft);
         suspended = false;
         publish();

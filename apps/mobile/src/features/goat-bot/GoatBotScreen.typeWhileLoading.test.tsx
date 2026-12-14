@@ -306,3 +306,87 @@ it.each([
     }
   },
 );
+
+it.each(["same", "same while denied", "rejected", "null", "replaced", "retired"])(
+  "keeps a draft hidden while its pre-refusal identity is pending (%s)",
+  async (outcome) => {
+    const first = Promise.withResolvers<string[]>();
+    const scopes = vi.fn(async () => ["pair-a"]).mockReturnValueOnce(first.promise);
+    const stop = installDisplayStore({
+      kv: createMemoryKvBackend(), now: Date.now, scopes, seal: async s => s, open: async s => s,
+    });
+    setupComposer();
+    screenSession.send.mockClear();
+    const home = { environmentId: "env", threadId: "main" };
+    Object.assign(screenSession, home, { sending: home, availability: "ready", refusedBy: null });
+    const view = await render(<GoatBotScreen visible />);
+    const draw = () => view.rerender(<GoatBotScreen visible />);
+    const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')!;
+    const files = () => view.container.querySelector('[aria-label="Attachments"]');
+    const retained = () => isComposerAttachmentFileRetained(localFile.fileUri);
+    const hidden = () => {
+      expect(box().value).toBe("");
+      expect(box().readOnly).toBe(true);
+      expect(files()).toBeNull();
+    };
+    try {
+      expect(scopes).toHaveBeenCalledExactlyOnceWith("env", true);
+      await typeInto(view.container, "로컬 초안");
+      await act(async () => {
+        view.container.querySelector<HTMLButtonElement>('[aria-label="Add to message: Photo Library"]')!.click();
+      });
+      await act(async () => picker.settle?.([localFile]));
+      expect(files()).not.toBeNull();
+      composer.canSend = false;
+      Object.assign(screenSession, {
+        environmentId: null, threadId: null, sending: null, availability: "offline", refusedBy: "Home",
+      });
+      await act(async () => clearDisplayData("env", undefined, "connection-refusal"));
+      await draw();
+      hidden();
+      expect(retained()).toBe(true);
+      expect(scopes).toHaveBeenCalledOnce();
+      if (outcome === "retired") {
+        await act(async () => clearDisplayData("env"));
+        expect(retained()).toBe(false);
+      }
+      if (outcome === "same while denied") {
+        await act(async () => first.resolve(["pair-a"]));
+        hidden();
+      }
+      if (outcome === "replaced") scopes.mockResolvedValue(["pair-b"]);
+      composer.canSend = true;
+      Object.assign(screenSession, home, { sending: home, availability: "ready", refusedBy: null });
+      await draw();
+      if (outcome !== "retired" && outcome !== "same while denied") {
+        expect(scopes).toHaveBeenCalledOnce();
+        hidden();
+        expect(retained()).toBe(true);
+      }
+      await act(async () => {
+        if (outcome === "rejected") first.reject(new Error("Unavailable"));
+        else first.resolve(outcome === "null" ? [] : ["pair-a"]);
+      });
+      expect(screenSession.send).not.toHaveBeenCalled();
+      if (outcome.startsWith("same")) {
+        expect(scopes).toHaveBeenCalledTimes(2);
+        expect(box().value).toBe("로컬 초안");
+        expect(box().readOnly).toBe(false);
+        expect(files()?.getAttribute("data-count")).toBe("1");
+      } else {
+        expect(box().value).toBe("");
+        expect(files()).toBeNull();
+        expect(retained()).toBe(false);
+        expect(picker.release).toHaveBeenCalledWith([localFile]);
+      }
+    } finally {
+      first.resolve([]);
+      await view.unmount();
+      stop();
+      setupComposer();
+      screenSession.refusedBy = null;
+      screenSession.sending = undefined;
+    }
+    expect(retained()).toBe(false);
+  },
+);

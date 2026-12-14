@@ -99,19 +99,27 @@ const penRoute = (target: Goat2PenConnectionTarget) =>
     ]),
   );
 
-async function penScope(target: Goat2PenConnectionTarget): Promise<string | null> {
+async function penScope(target: Goat2PenConnectionTarget, capture = false): Promise<string | null> {
   const records = penMachineRecords(secureStore);
-  const machine = await records.read(target.nodeId);
+  // For an admitted draft, issue every identity read now. A disconnect must
+  // never cause a lookup of the replacement route or its new phone key.
+  const [machine, capturedKey, capturedIds] = capture
+    ? await Promise.all([
+        records.read(target.nodeId),
+        nativeSecretStore.getItemAsync(target.phoneKeyRef),
+        records.ids(),
+      ])
+    : [await records.read(target.nodeId), null, null] as const;
   if (
     !machine ||
     machine.refusedAt !== undefined ||
     machine.environmentId !== target.environmentId ||
     machine.noisePub !== target.noisePub ||
     machine.phoneKeyRef !== target.phoneKeyRef ||
-    !(await records.ids()).includes(target.nodeId)
+    !(capturedIds ?? await records.ids()).includes(target.nodeId)
   )
     return null;
-  const key = await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
+  const key = capture ? capturedKey : await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
   if (!key) return null;
   const route = penRoute(target);
   const proof = await fingerprint(JSON.stringify([route, machine.pairedAt, key]));
@@ -332,6 +340,37 @@ export function createMobileKeptSummaryPersistence() {
       return foregroundResumeCoordinator.subscribeResume("deferred", () => {
         void maintain().catch(onFailure);
       });
+    },
+    // A draft can finish proving the original Pen route after it detaches.
+    // This proof is never used to read a profile, display cache, or grant.
+    async initialDraftIdentity(registry: AtomRegistry.AtomRegistry, id: EnvironmentId) {
+      const prepared = Option.getOrNull(registry.get(environmentSession.preparedConnectionValueAtom(id)));
+      const target = prepared?.target;
+      const entry = registry.get(environmentCatalog.catalogValueAtom).entries.get(id);
+      if (!entry?.enabled || !target) return null;
+      const account = registry.get(accountAtom);
+      const observed = accountWork;
+      let scope: string | null;
+      if (target._tag === "Goat2PenConnectionTarget") {
+        const matches = connectionRoutes(entry).some(({ target: peer }) =>
+          peer._tag === "Goat2PenConnectionTarget" && penRoute(peer) === penRoute(target),
+        );
+        if (target.environmentId !== id || !matches) return null;
+        [scope] = await Promise.all([penScope(target, true), observed]);
+        if ((await readAccount()) !== (await accountFingerprint(account))) return null;
+      } else {
+        // Non-Pen transports require the same live prepared connection throughout.
+        const scopes = await this.scopes(registry, id, true);
+        scope = scopes.length === 1 ? scopes[0] ?? null : null;
+      }
+      if (!scope) return null;
+      const identity = await fingerprint(JSON.stringify([account, scope]));
+      if (
+        accountWork !== observed ||
+        registry.get(accountAtom) !== account ||
+        registry.get(environmentCatalog.catalogValueAtom).entries.get(id) !== entry
+      ) return null;
+      return identity;
     },
     async scopes(registry: AtomRegistry.AtomRegistry, id: EnvironmentId, live: boolean) {
       const prepared = live

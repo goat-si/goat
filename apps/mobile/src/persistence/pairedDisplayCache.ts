@@ -7,6 +7,7 @@ type Dependencies = {
   invalidate?: (id?: string) => void;
   kv: HotShellKvStore;
   now: () => number;
+  initialDraftIdentity?: (id: string) => Promise<string | null>;
   scopes: (id: string, live: boolean) => Promise<readonly string[]>;
   seal: (value: string) => Promise<string>;
   open: (value: string) => Promise<string>;
@@ -15,7 +16,7 @@ const INDEX = "display:v1";
 const keyOf = (id: string, kind: string) => INDEX + JSON.stringify([id, kind]);
 
 /** The index contains identifiers only. Never use an index value as an arbitrary storage key. */
-export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: Dependencies) {
+export function createDisplayStore({ kv, now, scopes, initialDraftIdentity, seal, open, invalidate }: Dependencies) {
   const generations = new Map<string, number>();
   const revocationKey = (id?: string) => INDEX + ":epoch:" + JSON.stringify(id ?? null);
   const fence = (id: string) =>
@@ -138,6 +139,7 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
     queryGeneration,
     refuseQueries,
     scopes,
+    initialDraftIdentity,
     pack,
     unpack,
     invalidate,
