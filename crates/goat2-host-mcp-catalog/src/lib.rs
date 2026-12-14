@@ -359,14 +359,23 @@ pub fn registry() -> &'static Vec<Value> {
         code["inputSchema"] = listed_contract_schema(goat2_contracts::codegen::schema_value::<
             goat2_contracts::CodeRunRequest,
         >());
-        let action = entries
-            .iter_mut()
-            .find(|e| e["path"] == "pull_request.action")
-            .expect("registry has pull_request.action");
         // goat2-contracts owns the argument shape; inlined so signatures and shape hints read it.
-        action["inputSchema"] = inline_schema_defs(goat2_contracts::codegen::schema_value::<
-            goat2_contracts::PullRequestActionMcpInput,
-        >());
+        for (path, schema) in [
+            (
+                "pull_request.action",
+                goat2_contracts::codegen::schema_value::<goat2_contracts::PullRequestActionMcpInput>(),
+            ),
+            (
+                "pull_request.create",
+                goat2_contracts::codegen::schema_value::<goat2_contracts::PullRequestCreateMcpInput>(),
+            ),
+        ] {
+            let tool = entries
+                .iter_mut()
+                .find(|e| e["path"] == path)
+                .unwrap_or_else(|| panic!("missing registry entry for {path}"));
+            tool["inputSchema"] = inline_schema_defs(schema);
+        }
         for e in &mut entries {
             if e["effect"].as_str().is_some_and(|eff| eff != "read")
                 && e["capability"].as_str().is_some_and(|cap| cap != "none")
@@ -538,6 +547,32 @@ mod tests {
     /// 4,000 B, and Antigravity's 8 KiB tool-result cap (goat_describe detail:"full") is held by
     /// goat2-host-mcp's describe tests, so every listed tool stays under the tighter one.
     const LISTED_TOOL_MAX_BYTES: usize = 4_000;
+
+    #[test]
+    fn pull_request_create_is_a_keyed_local_thread_write() {
+        let tool = entry("pull_request.create").expect("pull_request.create is listed");
+        assert_eq!(tool["name"], "goat_pull_request_create");
+        assert_eq!(tool["effect"], "write");
+        assert_eq!(tool["requires"], "thread");
+        assert_eq!(tool["capability"], "pr.open");
+        assert_eq!(tool["requiresApproval"], true);
+        assert_eq!(tool["idempotency"], "key");
+        assert_eq!(tool["keyRequired"], true);
+        assert_eq!(tool["reconcile"], "pull_request.list");
+        assert_ne!(tool["hostRoutable"], true);
+        assert!(tool["guide"].as_str().unwrap().contains("scope search"));
+        let schema = &tool["inputSchema"];
+        let generated =
+            goat2_contracts::codegen::schema_value::<goat2_contracts::PullRequestCreateMcpInput>();
+        assert_eq!(schema, &inline_schema_defs(generated));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["title", "clientRequestId"]));
+        assert_eq!(schema["properties"]["threadId"]["type"], "string");
+        assert_eq!(schema["properties"]["body"]["maxLength"], 65536);
+        assert_eq!(schema["properties"]["draft"]["type"], "boolean");
+        assert_eq!(schema["properties"]["link"]["type"], "boolean");
+        assert!(!schema.to_string().contains("$ref"));
+    }
 
     #[test]
     fn every_listed_tool_fits_the_4_000_byte_ceiling() {

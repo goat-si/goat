@@ -309,6 +309,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_pull_request_close",
     "goat_pull_request_comment",
     "goat_pull_request_comment_update",
+    "goat_pull_request_create",
     "goat_pull_request_file",
     "goat_pull_request_filter_options",
     "goat_pull_request_guide_read",

@@ -106,6 +106,7 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "pull_request.read",
             "pull_request.checks",
             "pull_request.activity",
+            "pull_request.create",
             "pull_request.action",
         ],
     },
