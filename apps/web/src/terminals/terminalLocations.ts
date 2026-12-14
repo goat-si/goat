@@ -3,7 +3,7 @@
 // reaches; the newest such thread owns the terminal. Bot conversations, side chats and archived threads are skipped.
 // Pure.
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { effectiveThreadCwd } from "@goat2/client";
+import { effectiveWritableThreadCwd } from "@goat2/client";
 
 export interface TerminalLocation {
   readonly key: string;
@@ -32,8 +32,9 @@ export function terminalLocations(
   const byKey = new Map<string, TerminalLocation>();
   for (const [threadKey, card] of Object.entries(cards)) {
     if (card.archivedAt !== null || card.botId !== null || card.sideChatOf !== undefined) continue;
-    // The host's effective folder, else the worktree or project root (never a worktree that is not ready yet).
-    const cwd = effectiveThreadCwd(card)?.trim();
+    // The folder the thread's own drawer would open in: never a worktree that is preparing, failed or legacy.
+    const writable = effectiveWritableThreadCwd(card);
+    const cwd = writable.disabledReason === null ? writable.cwd?.trim() : undefined;
     if (!cwd) continue;
     const machine = machineOf(threadKey);
     const key = locationKey(machine.id, cwd);

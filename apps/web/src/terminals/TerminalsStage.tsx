@@ -187,6 +187,8 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
       className="goat-terminals-pane"
       data-terminals-pane={pane.id}
       data-terminals-pane-kind={ref ? "terminal" : "launcher"}
+      // The multiplexer's marker: v1's drawer split/new/close chords stand down inside this pane (PersistentThreadTerminals).
+      data-mux-pane-kind={ref ? "terminal" : undefined}
       data-focused={focused ? "true" : "false"}
       aria-label={title}
       inert={hidden || undefined}

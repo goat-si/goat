@@ -5,7 +5,7 @@
 // folder, and the same PTY is still reachable from that thread's drawer and the Threads sidebar's TERMINALS dock.
 import "../i18n/groups/terminals.ts";
 import { useState, type ReactNode } from "react";
-import { decideRemoteSpawn, isMissingFolderError, splitCwd, type TerminalHostReach } from "@goat2/client";
+import { decideRemoteSpawn, effectiveWritableThreadCwd, isMissingFolderError, splitCwd, type TerminalHostReach } from "@goat2/client";
 import {
   closeMuxTerminal,
   confirmMuxTerminalClose,
@@ -43,6 +43,7 @@ import { terminalsStore, useTerminalsWorkspace } from "./terminalsStore.ts";
 import {
   activateTab,
   activeTab,
+  canOpenTerminal,
   canSplit,
   closeTab,
   focusPaneIn,
@@ -181,12 +182,18 @@ export function TerminalsMode(props: TerminalsModeProps) {
     const decision = decideRemoteSpawn(reachOf(ownerKey));
     if (decision.action === "refuse") { shortcutActionToast("error", t("mux.terminal.hostOffline", { machine: machine.name })); return null; }
     if (decision.action === "wait") { shortcutActionToast("info", t("terminals.spawn.unreachable", { machine: machine.name })); return null; }
-    let opened = await launchMuxTerminalDetailed(client, ownerKey, folder);
-    if (!opened.ok && folder !== null && (isMissingFolderError(opened.error) || isRemoteConfinementError(opened.error))) {
-      opened = await launchMuxTerminalDetailed(client, ownerKey, null);
+    // The owner's folder as the drawer sees it now: a worktree that is preparing, failed or legacy opens nothing.
+    const writable = effectiveWritableThreadCwd(cardOf(ownerKey));
+    if (writable.disabledReason !== null || writable.cwd === null) {
+      shortcutActionToast("error", t("mux.quickTerminal.failed"), writable.disabledReason ?? undefined);
+      return null;
+    }
+    let opened = await launchMuxTerminalDetailed(client, ownerKey, folder ?? writable.cwd);
+    if (!opened.ok && folder !== null && folder !== writable.cwd && (isMissingFolderError(opened.error) || isRemoteConfinementError(opened.error))) {
+      opened = await launchMuxTerminalDetailed(client, ownerKey, writable.cwd);
     }
     if (!opened.ok) { shortcutActionToast("error", t("mux.quickTerminal.failed"), opened.error ?? undefined); return null; }
-    return { threadKey: ownerKey, terminalId: opened.terminalId, machineId: machine.id, cwd: opened.cwd || folder || "~" };
+    return { threadKey: ownerKey, terminalId: opened.terminalId, machineId: machine.id, cwd: opened.cwd || folder || writable.cwd };
   };
 
   const show = (ref: TerminalRef) => {
@@ -196,11 +203,13 @@ export function TerminalsMode(props: TerminalsModeProps) {
       box.outcome = result.outcome;
       return result.state;
     });
+    // At the tab cap the terminal stays listed in the sidebar (its owner stays watched) and opens from there later.
     if (box.outcome === "tab_cap") { shortcutActionToast("info", t("terminals.tabs.full")); return; }
     focusMuxTerminal(ref.threadKey, ref.terminalId);
   };
 
   const openLocation = async (location: TerminalLocation) => {
+    if (!canOpenTerminal(latest.current.workspace)) { shortcutActionToast("info", t("terminals.tabs.full")); return; }
     const ref = await spawn(location.ownerKey, location.cwd);
     if (ref) show(ref);
   };
@@ -263,13 +272,19 @@ export function TerminalsMode(props: TerminalsModeProps) {
       void endTerminal(ref);
     },
     restart: (ref) => {
-      const folder = splitCwd(terminalRuntimeOf(ref.threadKey, ref.terminalId).cwd, ref.cwd);
-      void spawn(ref.threadKey, folder === "~" ? null : folder).then((next) => {
+      void (async () => {
+        // A PTY that has not exited (an attach error or a reconnect can hide a live process) ends only when confirmed.
+        if (!(await confirmEnd(ref))) return;
+        const folder = splitCwd(terminalRuntimeOf(ref.threadKey, ref.terminalId).cwd, ref.cwd);
+        const next = await spawn(ref.threadKey, folder === "~" ? null : folder);
         if (!next) return;
-        store.update((state) => replaceTerminal(state, ref, next));
-        focusMuxTerminal(next.threadKey, next.terminalId);
+        // The pane may have closed while the shell started: the new shell then gets its own tab instead of vanishing.
+        if (locateTerminal(latest.current.workspace, ref)) {
+          store.update((state) => replaceTerminal(state, ref, next));
+          focusMuxTerminal(next.threadKey, next.terminalId);
+        } else show(next);
         void closeMuxTerminal(client, ref.threadKey, ref.terminalId);
-      });
+      })();
     },
     retry: (ref) => refreshTerminalWatch(ref.threadKey, ref.terminalId),
     renameTerminal: (ref, title) => setTerminalManualTitle(ref.threadKey, ref.terminalId, title),

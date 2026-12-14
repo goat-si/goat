@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activeTab,
+  canOpenTerminal,
   closeTab,
   EMPTY_TERMINALS_WORKSPACE,
   locateTerminal,
@@ -110,7 +111,13 @@ describe("terminals workspace layout", () => {
     let state = EMPTY_TERMINALS_WORKSPACE;
     for (let i = 0; i < TERMINALS_MAX_TABS; i++) state = newLauncherTab(state);
     expect(newLauncherTab(state)).toBe(state);
-    expect(openTerminal(withTerminal(state, ref("a")), ref("b")).outcome).toBe("tab_cap");
+    // The focused launcher of the last tab still takes one; after that there is nowhere to put a new terminal.
+    expect(canOpenTerminal(state)).toBe(true);
+    const full = withTerminal(state, ref("a"));
+    expect(canOpenTerminal(full)).toBe(false);
+    const capped = openTerminal(full, ref("b", "t-other"));
+    expect(capped.outcome).toBe("tab_cap");
+    expect(capped.state.owners).toContain("t-other");
     const middle = state.tabs[3]!.id;
     const closed = closeTab({ ...state, activeTabId: middle }, middle);
     expect(closed.activeTabId).toBe(state.tabs[4]!.id);

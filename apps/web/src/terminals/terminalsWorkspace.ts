@@ -131,8 +131,16 @@ export function openTerminal(state: TerminalsWorkspaceState, ref: TerminalRef): 
     const result = setPaneContent(tab.layout, focused.id, terminalContent(ref));
     return { state: updateTab({ ...state, owners }, tab.id, (t) => ({ ...t, layout: result.state })), outcome: "replaced_launcher" };
   }
-  if (state.tabs.length >= TERMINALS_MAX_TABS) return { state, outcome: "tab_cap" };
+  // At the cap the terminal still counts as this workspace's (its owner stays watched), so the sidebar keeps it.
+  if (state.tabs.length >= TERMINALS_MAX_TABS) return { state: owners === state.owners ? state : { ...state, owners }, outcome: "tab_cap" };
   return { state: addTab({ ...state, owners }, terminalContent(ref)), outcome: "new_tab" };
+}
+
+/** A terminal not shown yet has somewhere to go: the active tab's focused launcher, or room for one more tab. */
+export function canOpenTerminal(state: TerminalsWorkspaceState): boolean {
+  const tab = activeTab(state);
+  const focused = tab ? paneOf(tab.layout, tab.layout.focusedPaneId) : null;
+  return focused?.content.kind === "launcher" || state.tabs.length < TERMINALS_MAX_TABS;
 }
 
 /** Puts a new terminal beside a pane ("right" splits left/right, "down" splits top/bottom) and focuses it. */

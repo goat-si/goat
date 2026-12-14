@@ -29,6 +29,20 @@ describe("terminal locations", () => {
     expect(locations.map((l) => l.cwd)).toEqual(["/d"]);
   });
 
+  it("skips a worktree the drawer could not open in yet (preparing, failed, or legacy without a host folder)", () => {
+    const worktree = (preparation: string | null, effectiveCwd?: string) => card({
+      workspace: { mode: "worktree", root: "/repo", worktreePath: "/wt/" + String(preparation), branch: "b", baseRef: "main", managed: true, preparation },
+      ...(effectiveCwd ? { effectiveCwd } : {}),
+    } as Partial<ThreadCard>);
+    const locations = terminalLocations({
+      preparing: worktree("preparing", "/wt/preparing"),
+      failed: worktree("failed", "/wt/failed"),
+      legacy: worktree(null),
+      ready: worktree(null, "/wt/ready"),
+    }, machineOf);
+    expect(locations.map((l) => l.cwd)).toEqual(["/wt/ready"]);
+  });
+
   it("groups this machine first and searches folder and machine names", () => {
     const locations = terminalLocations({
       "n2:x": card({ effectiveCwd: "/srv/api" }),
