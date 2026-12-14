@@ -131,15 +131,19 @@ describe("assetUrl safety & minting", () => {
     const different = threadKey("another", machine);
     const missing = threadKey("same", { nodeId: "missing" });
     const cards = {
-      same: { id: "same" },
+      same: { id: "same", effectiveCwd: "/repo" },
       [key]: { id: "same", machine },
       [foreign]: { id: "same", machine: other },
       [different]: { id: "another", machine },
+      [threadKey("another", other)]: { id: "another", machine: other },
     };
     const workspaceAssetUrl = vi.fn(async () => ({ ok: false }));
     const client = { getSnapshot: () => ({ state: { cards } }), workspaceAssetUrl } as unknown as HostClient;
-    for (const [ctx, id] of [[key, foreign], [key, different], [key, "another"], ["same", key],
-      ["absent", key], [missing, "same"], [undefined, missing]] as const) {
+    for (const [ctx, id] of [
+      [key, foreign], [key, different], [key, "another"], ["same", key],
+      ["absent", key], [missing, "same"], [undefined, missing],
+      ["another", "another"], [undefined, ":remote:malformed"],
+    ] as const) {
       for (const path of ["/tmp/shot.png", "/repo/shot.png"]) {
         const resource = { _tag: "media-file" as const, threadId: ThreadId.make(id), path };
         await mintAssetResourceUrl(client, resource, { threadId: ctx ?? null, cwd: "/repo" });
@@ -150,6 +154,30 @@ describe("assetUrl safety & minting", () => {
       const resource = { _tag: "media-file" as const, threadId: ThreadId.make(key), path };
       expect(await mintAssetResourceUrl(client, resource, { threadId: key, cwd: "/repo" })).toBeNull();
     }
+    expect(workspaceAssetUrl).not.toHaveBeenCalled();
+  });
+
+  it("does not let an inline resource replace the timeline owner", async () => {
+    const machine = { nodeId: "peer-a", name: "Remote" };
+    const other = { nodeId: "peer-b", name: "Other" };
+    const key = threadKey("same", machine);
+    const foreign = threadKey("same", other);
+    const cards = { [key]: { id: "same", machine }, [foreign]: { id: "same", machine: other } };
+    const snapshot = { connection: "open", state: { ...emptyState(), cards } };
+    const workspaceAssetUrl = vi.fn(async () => ({ ok: false }));
+    const client = { getSnapshot: () => snapshot, workspaceAssetUrl, subscribe: () => () => {}, setDocumentHidden: () => {} } as unknown as HostClient;
+    function Preview() {
+      useAssetUrlState(EnvironmentId.make("goat2-local"), {
+        _tag: "media-file", threadId: ThreadId.make(foreign), path: "/tmp/shot.png",
+      }, null, "/repo");
+      return null;
+    }
+    await act(async () => {
+      render(createElement(HostProvider, {
+        value: { client, now: () => new Date(), desktop: false, build: null },
+        children: createElement(TimelineThreadContext.Provider, { value: key }, createElement(Preview)),
+      }));
+    });
     expect(workspaceAssetUrl).not.toHaveBeenCalled();
   });
 
