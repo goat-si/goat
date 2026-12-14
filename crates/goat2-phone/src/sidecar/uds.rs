@@ -312,6 +312,23 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
     }
 }
 
+/// [map_uds_error] for read-only `observe` RPCs: transient Android observe refusals
+/// (`window_offscreen_transition`, `uiautomation_connect_failed`) are preserved as
+/// `PhoneError::PolicyDenied` (`NotSent`), while mutating RPCs remain on [map_uds_error] so
+/// unverified errors fail closed as `PhoneError::Transport` (`Effect::Unknown`, tainted).
+pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError {
+    let Some(err) = err else {
+        return map_uds_error(None);
+    };
+    match err.code.as_str() {
+        "window_offscreen_transition" | "uiautomation_connect_failed" => PhoneError::PolicyDenied {
+            code: err.code,
+            reason: err.message,
+        },
+        _ => map_uds_error(Some(err)),
+    }
+}
+
 /// [map_uds_error] for the secret-fill RPCs (prepare_fill_secret, commit_fill_secret and an act
 /// carrying a fill_secret command), which also answer the fill's own refusals: a secure-target
 /// refusal keeps its code, a stale observation is a stale snapshot, and a secret bound elsewhere is
@@ -461,5 +478,57 @@ pub(super) async fn wait_for_sidecar_ready(
         }
         Ok(Err(_)) => Err(SidecarFailure::new(Launch, "readiness_read_failed").into_phone_error()),
         Err(_) => Err(SidecarFailure::new(Launch, "readiness_timed_out").into_phone_error()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{map_observe_uds_error, map_uds_error};
+    use crate::protocol::PhoneError;
+    use crate::sidecar::UdsError;
+
+    #[test]
+    fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
+        for (code, message) in [
+            ("window_offscreen_transition", "window animating offscreen"),
+            (
+                "uiautomation_connect_failed",
+                "UiAutomation failed to connect",
+            ),
+        ] {
+            let observe_err = map_observe_uds_error(Some(UdsError {
+                code: code.to_owned(),
+                message: message.to_owned(),
+            }));
+            assert!(
+                matches!(
+                    &observe_err,
+                    PhoneError::PolicyDenied {
+                        code: mapped_code,
+                        reason,
+                    } if mapped_code == code && reason == message
+                ),
+                "expected observe PolicyDenied for {code}, got {observe_err:?}"
+            );
+
+            // Mutating RPCs use map_uds_error and MUST fail closed as Transport (tainted/Unknown).
+            let mutating_err = map_uds_error(Some(UdsError {
+                code: code.to_owned(),
+                message: message.to_owned(),
+            }));
+            assert!(
+                matches!(mutating_err, PhoneError::Transport(_)),
+                "mutating map_uds_error must keep {code} fail-closed as Transport, got {mutating_err:?}"
+            );
+        }
+
+        let unknown_observe = map_observe_uds_error(Some(UdsError {
+            code: "unexpected_driver_fault".to_owned(),
+            message: "socket reset".to_owned(),
+        }));
+        assert!(
+            matches!(unknown_observe, PhoneError::Transport(_)),
+            "unknown UDS error codes must remain Transport even on observe, got {unknown_observe:?}"
+        );
     }
 }

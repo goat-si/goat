@@ -224,9 +224,107 @@ fn policy_code(code: &str) -> &str {
         | "accessibility_busy"
         | "device_busy"
         | "driver_busy"
-        | "input_busy" => code,
+        | "input_busy"
+        | "window_offscreen_transition"
+        | "uiautomation_connect_failed" => code,
         _ => "policy_denied",
     }
+}
+
+/// Maps an unclassified or transport-failed receipt onto a strictly static allowlisted diagnostic
+/// token. Free-form untrusted strings from `receipt.detail` are inspected only for classification
+/// and are never echoed into host logs.
+pub(super) fn classify_diagnostic_cause(receipt: &CommandReceipt) -> &'static str {
+    let mut text = String::new();
+    for field in [
+        receipt.error_code.as_deref(),
+        receipt.detail.get("error").and_then(Value::as_str),
+        receipt.detail.get("reason").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&field.to_ascii_lowercase());
+    }
+
+    if text.contains("dex_not_bundled")
+        || (text.contains("dex")
+            && (text.contains("not bundled")
+                || text.contains("missing")
+                || text.contains("not found")))
+    {
+        "dex_not_bundled"
+    } else if text.contains("uiautomation_connect_failed")
+        || (text.contains("uiautomation") && text.contains("connect"))
+    {
+        "uiautomation_connect_failed"
+    } else if text.contains("window_offscreen_transition")
+        || (text.contains("offscreen") && text.contains("transition"))
+    {
+        "window_offscreen_transition"
+    } else if text.contains("timed out") || text.contains("timeout") || text.contains("deadline") {
+        "timeout"
+    } else if text.contains("connection refused") || text.contains("econnrefused") {
+        "connection_refused"
+    } else if text.contains("broken pipe") || text.contains("epipe") {
+        "broken_pipe"
+    } else if text.contains("closed connection")
+        || text.contains("unexpected eof")
+        || text.contains("eof")
+    {
+        "eof"
+    } else if text.contains("line limit") || text.contains("8 mib") {
+        "line_limit_exceeded"
+    } else if text.contains("malformed uds json")
+        || text.contains("malformed")
+        || text.contains("invalid observe receipt")
+        || text.contains("invalid act receipt")
+        || text.contains("invalid batch receipt")
+        || text.contains("json")
+    {
+        "malformed_json"
+    } else if text.contains("adb")
+        || text.contains("device offline")
+        || text.contains("device unauthorized")
+    {
+        "adb_fail"
+    } else {
+        "unknown_transport"
+    }
+}
+
+fn log_unclassified_receipt(raw_code: &str, receipt: &CommandReceipt) {
+    let static_raw_code: &'static str = match raw_code {
+        "transport_error" => "transport_error",
+        "unknown_outcome" => "unknown_outcome",
+        "phone_refused" => "phone_refused",
+        "policy_denied" => "policy_denied",
+        "window_offscreen_transition" => "window_offscreen_transition",
+        "uiautomation_connect_failed" => "uiautomation_connect_failed",
+        _ => "unrecognized_code",
+    };
+    let verdict: &'static str = match receipt.verdict {
+        CommandVerdict::Confirmed => "confirmed",
+        CommandVerdict::Refused => "refused",
+        CommandVerdict::Unverifiable => "unverifiable",
+    };
+    let effect: &'static str = match receipt.effect {
+        ActionEffect::Done => "done",
+        ActionEffect::NotSent => "not_sent",
+        ActionEffect::Unknown => "unknown",
+    };
+    let cause: &'static str = classify_diagnostic_cause(receipt);
+    tracing::warn!(
+        target: "goat2_host_screen::screen::phone_port::engine",
+        raw_code = static_raw_code,
+        verdict = verdict,
+        effect = effect,
+        cause = cause,
+        "phone receipt mapped to transport/unknown refusal"
+    );
 }
 
 pub(super) fn map_receipt(
@@ -245,6 +343,9 @@ pub(super) fn map_receipt(
         }),
         (CommandVerdict::Unverifiable, _) | (_, ActionEffect::Unknown) => {
             let raw = receipt.error_code.as_deref().unwrap_or("unknown_outcome");
+            if raw == "transport_error" {
+                log_unclassified_receipt(raw, &receipt);
+            }
             Err(unknown_phone_error(raw))
         }
         (CommandVerdict::Refused, ActionEffect::NotSent)
@@ -260,6 +361,9 @@ pub(super) fn map_receipt(
                 Some(code) => code,
                 None => "phone_refused",
             };
+            if raw == "transport_error" || static_refusal_info(raw).0 == "phone_refused" {
+                log_unclassified_receipt(raw, &receipt);
+            }
             Err(refusal(raw))
         }
         (CommandVerdict::Refused, ActionEffect::Done) => {
@@ -539,6 +643,20 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The requested target did not become visible within the scroll limit.",
             goat2_phone::recovery_next_step("scroll_not_found")
                 .unwrap_or("Call phone.observe() to inspect the current screen."),
+        ),
+        "window_offscreen_transition" => (
+            "window_offscreen_transition",
+            "The foreground window is mid-transition or offscreen; nothing was sent.",
+            goat2_phone::recovery_next_step("window_offscreen_transition").unwrap_or(
+                "Wait briefly for the window transition to settle, then retry phone.observe().",
+            ),
+        ),
+        "uiautomation_connect_failed" => (
+            "uiautomation_connect_failed",
+            "Android UiAutomation could not connect on this device; nothing was sent.",
+            goat2_phone::recovery_next_step("uiautomation_connect_failed").unwrap_or(
+                "Verify the Android emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
+            ),
         ),
         _ => (
             "phone_refused",

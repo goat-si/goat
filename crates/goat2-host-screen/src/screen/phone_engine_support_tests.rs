@@ -217,3 +217,121 @@ async fn blocked_open_app_stops_batch_with_structured_next_step() {
     assert_eq!(reply.value["steps"].as_array().unwrap().len(), 1);
     assert!(!reply.value.to_string().contains("vivarepublica"));
 }
+
+#[test]
+fn android_observe_refusals_surface_actionable_guidance_without_leaking_reason() {
+    for (code, expected_step_tokens) in [
+        ("window_offscreen_transition", &["phone.observe()"][..]),
+        (
+            "uiautomation_connect_failed",
+            &["phone.observe()", "unlocked", "ADB"][..],
+        ),
+    ] {
+        let (static_code, static_msg, static_next) = static_refusal_info(code);
+        assert_eq!(static_code, code);
+        assert!(static_msg.contains("nothing was sent"));
+        for token in expected_step_tokens {
+            assert!(
+                static_next.contains(token),
+                "expected {code} next_step to contain {token:?}, got {static_next:?}"
+            );
+        }
+
+        let detail = json!({"code": code, "reason": "private internal detail"});
+        for err in [
+            map_adapter_error(&denied(code), Effect::NotSent),
+            map_receipt(receipt(code, detail.clone()), false).unwrap_err(),
+            map_receipt(receipt("policy_denied", detail), false).unwrap_err(),
+        ] {
+            assert_eq!(err.code(), code);
+            assert_eq!(err.raw_code().map(SafeRefusalCode::as_str), Some(code));
+            assert_eq!(err.effect(), Effect::NotSent);
+            assert!(err.nothing_sent());
+            for token in expected_step_tokens {
+                assert!(err.next_step().unwrap().contains(token));
+            }
+            assert!(!format!("{err:?}").contains("private"));
+        }
+    }
+}
+
+#[test]
+fn transport_error_refusal_classifies_static_cause_without_echoing_secrets() {
+    const SECRET: &str = "my-super-secret-password";
+    for (detail, expected_cause) in [
+        (
+            json!({
+                "error": format!("UDS sidecar request timed out while echoing {SECRET}"),
+            }),
+            "timeout",
+        ),
+        (
+            json!({
+                "method": "phone.observe",
+                "reason": format!("android dex not bundled ({SECRET})"),
+            }),
+            "dex_not_bundled",
+        ),
+        (
+            json!({
+                "method": "spoofed.observe",
+                "error": format!("connect UDS sidecar: connection refused {SECRET}"),
+            }),
+            "connection_refused",
+        ),
+        (
+            json!({
+                "reason": format!("write UDS request: broken pipe {SECRET}"),
+            }),
+            "broken_pipe",
+        ),
+        (
+            json!({
+                "reason": format!("UDS sidecar closed connection before responding {SECRET}"),
+            }),
+            "eof",
+        ),
+        (
+            json!({
+                "reason": format!("UDS sidecar response exceeded 8 MiB line limit {SECRET}"),
+            }),
+            "line_limit_exceeded",
+        ),
+        (
+            json!({
+                "reason": format!("malformed UDS JSON response: {SECRET}"),
+            }),
+            "malformed_json",
+        ),
+        (
+            json!({
+                "error": format!("adb shell failed: {SECRET}"),
+            }),
+            "adb_fail",
+        ),
+        (
+            json!({
+                "error": format!("opaque fault {SECRET}"),
+                "reason": format!("unlisted backend string {SECRET}"),
+            }),
+            "unknown_transport",
+        ),
+    ] {
+        let rec = receipt("transport_error", detail);
+        let cause = classify_diagnostic_cause(&rec);
+        assert_eq!(cause, expected_cause);
+        assert!(!cause.contains("secret"));
+        assert!(!cause.contains("password"));
+
+        let err = map_receipt(rec, false).unwrap_err();
+        assert_eq!(err.code(), "phone_refused");
+        assert_eq!(
+            err.raw_code().map(SafeRefusalCode::as_str),
+            Some("transport_error")
+        );
+        assert_eq!(err.effect(), Effect::NotSent);
+        assert!(err.nothing_sent());
+        let debug = format!("{err:?}");
+        assert!(!debug.contains(SECRET));
+    }
+}

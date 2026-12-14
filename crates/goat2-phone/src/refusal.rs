@@ -56,6 +56,8 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "operation_id_conflict" => "operation_id_conflict",
         "ambiguous_selector" => "ambiguous_selector",
         "no_focused_field" => "no_focused_field",
+        "window_offscreen_transition" => "window_offscreen_transition",
+        "uiautomation_connect_failed" => "uiautomation_connect_failed",
         other => secure_fill_refusal_code(other)
             .or_else(|| sensitive_surface_refusal_code(other))
             .or_else(|| transient_busy_code(other))
@@ -99,6 +101,38 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "scroll_not_found" => Some(
             "The target did not appear within the scroll limit. Call phone.observe() to verify screen state or reverse scroll direction.",
         ),
+        "window_offscreen_transition" => Some(
+            "The foreground window was mid-transition or offscreen; nothing was sent. Wait briefly and retry phone.observe().",
+        ),
+        "uiautomation_connect_failed" => Some(
+            "Android UiAutomation could not connect; nothing was sent. Verify the emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
+        ),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{policy_denied_code, recovery_next_step};
+
+    #[test]
+    fn android_observe_refusal_codes_preserve_policy_code_and_recovery_guidance() {
+        assert_eq!(
+            policy_denied_code("window_offscreen_transition"),
+            "window_offscreen_transition"
+        );
+        assert_eq!(
+            policy_denied_code("uiautomation_connect_failed"),
+            "uiautomation_connect_failed"
+        );
+
+        let transition_step = recovery_next_step("window_offscreen_transition")
+            .expect("window_offscreen_transition recovery guidance");
+        assert!(transition_step.contains("phone.observe()"));
+
+        let uiauto_step = recovery_next_step("uiautomation_connect_failed")
+            .expect("uiautomation_connect_failed recovery guidance");
+        assert!(uiauto_step.contains("phone.observe()"));
+        assert!(uiauto_step.contains("ADB"));
     }
 }

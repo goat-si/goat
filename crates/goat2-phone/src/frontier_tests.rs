@@ -578,3 +578,123 @@ async fn sidecar_shutdown_sends_graceful_sigterm_and_captures_stderr_tail() {
     );
     assert!(ring.snapshot().contains("STDERR_BOOT_DIAG"));
 }
+
+#[test]
+fn observe_timeout_budget_applies_cold_vm_floor_without_slowing_short_timeouts() {
+    use std::time::Duration;
+
+    use crate::sidecar::{DEFAULT_RPC_TIMEOUT, OBSERVE_RPC_TIMEOUT, observe_request_timeout};
+
+    assert_eq!(OBSERVE_RPC_TIMEOUT, Duration::from_secs(45));
+    assert_eq!(
+        observe_request_timeout(DEFAULT_RPC_TIMEOUT),
+        OBSERVE_RPC_TIMEOUT
+    );
+    assert_eq!(
+        observe_request_timeout(Duration::from_secs(35)),
+        OBSERVE_RPC_TIMEOUT
+    );
+    assert_eq!(
+        observe_request_timeout(Duration::from_secs(60)),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        observe_request_timeout(Duration::from_secs(5)),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        observe_request_timeout(Duration::from_millis(150)),
+        Duration::from_millis(150)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sidecar_observe_preserves_android_refusal_codes_and_honors_short_timeout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::net::UnixListener;
+
+    let call_idx = Arc::new(AtomicUsize::new(0));
+    let call_idx_srv = Arc::clone(&call_idx);
+    let (_dir, sock_path, task) = spawn_mock_sidecar(move |method, _params| {
+        assert_eq!(method, "observe");
+        let n = call_idx_srv.fetch_add(1, Ordering::SeqCst);
+        let code = if n == 0 {
+            "window_offscreen_transition"
+        } else {
+            "uiautomation_connect_failed"
+        };
+        json!({
+            "ok": false,
+            "error": {
+                "code": code,
+                "message": format!("simulated {code}"),
+            }
+        })
+    })
+    .await;
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    for expected in ["window_offscreen_transition", "uiautomation_connect_failed"] {
+        let receipt = adapter.observe(CommandTarget::new("emulator-5554")).await;
+        assert_eq!(receipt.verdict, CommandVerdict::Refused);
+        assert_eq!(receipt.effect, ActionEffect::NotSent);
+        assert!(receipt.nothing_sent);
+        assert_eq!(
+            receipt.error_code.as_deref(),
+            Some(expected),
+            "expected canonical refusal code {expected}, got {:?}",
+            receipt.error_code
+        );
+    }
+    task.abort();
+
+    // Verify an explicit short timeout (< DEFAULT_RPC_TIMEOUT) is honored by both
+    // observe_with_image and observe_background_with_identity without inflating to 45s.
+    let stall_dir = tempfile::tempdir().unwrap();
+    let stall_sock = stall_dir.path().join("stall.sock");
+    let listener = UnixListener::bind(&stall_sock).unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let stall_server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        let mut release_rx = release_rx;
+        loop {
+            tokio::select! {
+                _ = &mut release_rx => break,
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((stream, _)) => held.push(stream),
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    let mut cfg = SidecarConfig::attach_socket(&stall_sock);
+    cfg.request_timeout = Duration::from_millis(120);
+    let transport = SidecarTransport::new(cfg);
+    let target = CommandTarget::new("emulator-5554");
+
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        transport.observe_with_image(&target, false),
+    )
+    .await
+    .expect("short observe_with_image timeout must not wait 45s")
+    .expect_err("stalled socket must time out");
+    assert!(matches!(err, crate::PhoneError::Transport(_)));
+
+    let bg_err = tokio::time::timeout(
+        Duration::from_secs(2),
+        transport.observe_background_with_identity(&target),
+    )
+    .await
+    .expect("short observe_background_with_identity timeout must not wait 45s")
+    .expect_err("stalled socket must time out");
+    assert!(matches!(bg_err, crate::PhoneError::Transport(_)));
+
+    let _ = release_tx.send(());
+    let _ = stall_server.await;
+}

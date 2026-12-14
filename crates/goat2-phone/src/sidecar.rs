@@ -50,13 +50,32 @@ pub(crate) use uds::UdsPeerIdentity;
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
-use uds::{map_fill_uds_error, map_uds_error, uds_roundtrip, wait_for_sidecar_ready};
+use uds::{
+    map_fill_uds_error, map_observe_uds_error, map_uds_error, uds_roundtrip, wait_for_sidecar_ready,
+};
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
 pub const MAX_UDS_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Default per-RPC timeout over the local sidecar UDS channel.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default per-RPC timeout floor for read-only `observe` calls over UDS, leaving headroom for
+/// cold Android emulator DEX bootstrap, accessibility tree capture, and `dumpsys` brackets.
+pub const OBSERVE_RPC_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Selects the UDS timeout budget for read-only `observe` calls.
+///
+/// Applies the [`OBSERVE_RPC_TIMEOUT`] floor for default or longer configurations, while
+/// preserving an explicitly shorter timeout (`< DEFAULT_RPC_TIMEOUT`) so tight caller budgets
+/// and fast timeout unit tests are never slowed down.
+pub(crate) fn observe_request_timeout(configured: Duration) -> Duration {
+    if configured < DEFAULT_RPC_TIMEOUT {
+        configured
+    } else {
+        configured.max(OBSERVE_RPC_TIMEOUT)
+    }
+}
 
 /// Startup readiness timeout waiting for a lazily spawned sidecar to bind its UDS socket.
 pub const SIDECAR_START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -524,24 +543,18 @@ impl SidecarTransport {
         Ok(socket_path)
     }
 
-    /// Sends one NDJSON RPC request over the sidecar UDS socket, optionally verifying
-    /// `expected_peer` on the connected socket BEFORE writing a single byte.
-    pub(super) async fn call_raw_bound(
+    /// Sends one NDJSON RPC request over the sidecar UDS socket with an explicit timeout budget,
+    /// optionally verifying `expected_peer` on the connected socket BEFORE writing a single byte.
+    async fn call_raw_bound_with_timeout(
         &self,
         method: &str,
         params: Value,
         expected_peer: Option<UdsPeerIdentity>,
+        timeout: Duration,
     ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
         let socket_path = self.ensure_socket().await?;
         let req = UdsRequest::new(self.alloc_id(), method, params);
-        match uds_roundtrip(
-            &socket_path,
-            &req,
-            self.config.request_timeout,
-            expected_peer,
-        )
-        .await
-        {
+        match uds_roundtrip(&socket_path, &req, timeout, expected_peer).await {
             Ok((resp, peer_id)) => {
                 let mut slot = self
                     .last_peer_identity
@@ -564,6 +577,18 @@ impl SidecarTransport {
                 Err(err)
             }
         }
+    }
+
+    /// Sends one NDJSON RPC request over the sidecar UDS socket, optionally verifying
+    /// `expected_peer` on the connected socket BEFORE writing a single byte.
+    pub(super) async fn call_raw_bound(
+        &self,
+        method: &str,
+        params: Value,
+        expected_peer: Option<UdsPeerIdentity>,
+    ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
+        self.call_raw_bound_with_timeout(method, params, expected_peer, self.config.request_timeout)
+            .await
     }
 
     /// Sends one NDJSON RPC request over the sidecar UDS socket and returns both the parsed
@@ -714,11 +739,14 @@ impl SidecarTransport {
         if let Some(map) = params.as_object_mut() {
             map.insert("background".to_owned(), Value::Bool(true));
         }
-        let (resp, peer_id) = self.call_raw_bound("observe", params, None).await?;
+        let timeout = observe_request_timeout(self.config.request_timeout);
+        let (resp, peer_id) = self
+            .call_raw_bound_with_timeout("observe", params, None, timeout)
+            .await?;
         let val = if resp.ok {
             resp.result.unwrap_or(Value::Null)
         } else {
-            return Err(map_uds_error(resp.error));
+            return Err(map_observe_uds_error(resp.error));
         };
         let receipt = serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))?;
@@ -735,7 +763,15 @@ impl SidecarTransport {
             map.insert("includeImage".to_owned(), Value::Bool(true));
             map.insert("includeScreenshot".to_owned(), Value::Bool(true));
         }
-        let val = self.call_result("observe", params).await?;
+        let timeout = observe_request_timeout(self.config.request_timeout);
+        let (resp, _) = self
+            .call_raw_bound_with_timeout("observe", params, None, timeout)
+            .await?;
+        let val = if resp.ok {
+            resp.result.unwrap_or(Value::Null)
+        } else {
+            return Err(map_observe_uds_error(resp.error));
+        };
         serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))
     }
