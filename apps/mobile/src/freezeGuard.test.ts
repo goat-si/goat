@@ -28,6 +28,8 @@ const VIEW_MAIN = "view function: runs on main";
 const SHOWCASE = "showcase capture builds only (launch arguments and the scene file the runner writes)";
 const CLIENT_CORE_SOCKETS =
   "goat-pen-rs (linked when its Rust artifacts are built): one lock around the per-socket map and one short Rust engine call, no I/O and no wait on another thread";
+const Z1_OFFER = "One local serialization of two fixed tokens and a bounded request id. The socket sends the result outside the native call.";
+const Z1_DECODE = "One in-memory frame per call. The direct adapter caps the wire bytes before Expo copies them. Rust limits the window and output to 8 MiB with no socket I/O or queue waits.";
 const GOAT_PEN_RS_STATS =
   "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); before the first attachSocket there is no engine and it returns null without touching Rust";
 const CONVERSATION_CACHE =
@@ -99,11 +101,15 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
+  "goat-pen-rs/android sync offerClientWsZstd": Z1_OFFER,
+  "goat-pen-rs/android sync decodeClientWsZstd": Z1_DECODE,
   "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the Rust library loads here, never at launch); builds the socket's engine and starts its bridge worker`,
   "goat-pen-rs/android sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge worker`,
   "goat-pen-rs/android sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync unrouteSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync stats": `${GOAT_PEN_RS_STATS}; per socket: the socket's engine is looked up in a locked map first`,
+  "goat-pen-rs/ios sync offerClientWsZstd": Z1_OFFER,
+  "goat-pen-rs/ios sync decodeClientWsZstd": Z1_DECODE,
   "goat-pen-rs/ios sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the first Rust call happens here, never at launch); builds the socket's engine and subscribes its bridge`,
   "goat-pen-rs/ios sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge queue`,
   "goat-pen-rs/ios sync routeSubscription": CLIENT_CORE_SOCKETS,
@@ -140,14 +146,17 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-thread-feed/ios view-async-main scrollToRow": VIEW_MAIN,
   "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-thread-feed/android sync isBackendAvailable": "reads AtomicReference in FeedReducerRegistry, non-blocking constant time",
+  "goat-thread-feed/ios sync isBackendAvailable": "reads registered factory pointer under NSLock in FeedReducerRegistry, non-blocking constant time",
   "goat-thread-feed/android view-async-main applyRowBatch":
-    "parses the batch JSON on the view's single-thread decoder executor, applies the decoded diff to the adapter on main (a reset batch runs DiffUtil over the row ids without move detection)",
+    "reduces structured batch or legacy JSON off-main in Rust on the single-thread decoder executor, applies precomputed Rust view commands on main with zero DiffUtil",
   "goat-thread-feed/android view-async-main prepareForHistory":
     "reads the first visible RecyclerView holder's row ID and top in dp, disarms paging and unpins with at most one scroll event",
   "goat-thread-feed/android view-async-main scrollToBottom": "reads the list's scroll range and calls scrollToPositionWithOffset once, constant time",
   "goat-thread-feed/android view-async-main evaluateInWebView":
     "looks up the row's pooled WebView and hands the script to WebView.evaluateJavascript, which runs it asynchronously and answers through its callback",
-  "goat-thread-feed/ios view-async-main applyRowBatch": "parses the batch JSON on the view's decodeQueue, applies the decoded diff to the diffable snapshot on main",
+  "goat-thread-feed/ios view-async-main applyRowBatch":
+    "reduces structured batch or legacy JSON off-main in Rust on decodeQueue, applies precomputed Rust view commands to the diffable snapshot on main",
   "goat-thread-feed/ios view-async-main prepareForHistory":
     "sorts only visible collection view index paths to find the anchor ID and top, disarms paging and unpins with at most one scroll event",
   "goat-thread-feed/ios view-async-main scrollToBottom": "one layoutIfNeeded of the collection view (visible cells only) and one setContentOffset",

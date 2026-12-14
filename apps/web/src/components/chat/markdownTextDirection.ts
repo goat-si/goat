@@ -59,7 +59,12 @@ export function rehypeTextDirection() {
   return (tree: HastNode) => {
     for (const block of tree.children ?? []) {
       if (block.type !== "element" || block.tagName === "pre") continue;
-      const dir = textDirection(proseText(block));
+      const prose = proseText(block);
+      const dir = textDirection(prose);
+      // Keep Korean words together without applying a space-based wrapping policy to Japanese or Chinese.
+      if (block.tagName === "p" && /[가-힣]/.test(prose) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose)) {
+        block.properties = { ...block.properties, "data-hangul": "" };
+      }
       if (dir) block.properties = { ...block.properties, dir };
     }
     isolateInlineCode(tree);

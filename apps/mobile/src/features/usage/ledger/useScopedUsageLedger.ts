@@ -27,6 +27,7 @@ export interface ScopedUsageLedgerState {
   readonly via: ScopedUsageLedgerHost | null;
   /** The machines of the latest fleet answer, for the machine picker. */
   readonly machines: readonly UsageLedgerMachineReport[];
+  readonly fleetVia: ScopedUsageLedgerHost | null;
   readonly refreshing: boolean;
   /** Reads the target again with a fresh scan on every machine it covers. */
   readonly refresh: () => Promise<void>;
@@ -133,7 +134,7 @@ export function useScopedUsageLedger(
     if (target === null || key === null || hosts.length === 0) return;
     await run(key, target, true);
   };
-  const base = { machines, refresh, refreshing: key !== null && pending.has(key) };
+  const base = { machines, fleetVia: fleetAnswer?.via ?? null, refresh, refreshing: key !== null && pending.has(key) };
 
   if (key === null) return { ...base, status: "local", ledger: null, via: null };
   if (hosts.length === 0) return { ...base, status: "unsupported", ledger: null, via: null };

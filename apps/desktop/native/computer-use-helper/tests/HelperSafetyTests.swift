@@ -460,6 +460,26 @@ struct HelperSafetyTests {
         privateMode: false, sessionInfo: [HelperSafety.sessionSecureInputPidKey: 777],
         isOwnedByHost: { _ in false }) == "private")
 
+    var queried = false
+    let deniedRows = HelperSafety.desktopWindows(granted: false) {
+      queried = true
+      return []
+    }
+    check("denied picker never queries window metadata", deniedRows.isEmpty && !queried)
+    let escapedTitle = String(repeating: "\u{01}", count: 1024)
+    let rows = HelperSafety.desktopWindows(granted: true) {
+      (1...1000).map { index in
+        [kCGWindowLayer as String: 0, kCGWindowOwnerPID as String: 10 + index / 40,
+          kCGWindowNumber as String: index, kCGWindowName as String: escapedTitle]
+      }
+    }
+    let wire = try? JSONSerialization.data(withJSONObject: ["id": "svc-1",
+      "result": ["windows": rows, "accessibility": true, "screenRecording": true]])
+    check("picker caps each pid, title and escaped reply below the service limit",
+      rows.count == 512 && rows.filter { $0["pid"] as? Int == 10 }.count == 32
+        && (rows.first?["title"] as? String)?.utf16.count == 256
+        && (wire?.count ?? Int.max) < (1 << 20) - 1)
+
     // Shared hello greeting features (service mode + --mcp mode must both satisfy GOAT 2's host check).
     let withFrames = HelperSafety.helloGreeting(
       protocolVersion: 1, pid: 123, bundleId: "si.goat.goat2.nightly.computer-use",

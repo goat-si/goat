@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "@effect/vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { projectShellSnapshot, projectThreadShell } from "./shellProjection.ts";
+import { applyCardChanged, projectShellSnapshot, projectThreadShell } from "./shellProjection.ts";
 import { isThreadWoke } from "../state/threadListPriority.ts";
 import { threadWokeAt } from "../state/threadSettled.ts";
 
@@ -37,6 +37,9 @@ import * as Persistence from "../platform/persistence.ts";
 import * as Loader from "../state/shellSnapshotHttp.ts";
 import { makeEnvironmentShellState } from "../state/shell.ts";
 import { presentThreadShell } from "../state/models.ts";
+import { applyShellStreamEvent, reuseUnchangedThreadShells } from "../state/shellReducer.ts";
+import { makeShellCacheRecord, StoredOrchestrationShellSnapshot } from "../platform/orchestrationCache.ts";
+import { makeStoredShellSnapshotEncoder } from "../platform/shellCacheEncoding.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import {
@@ -65,6 +68,88 @@ describe("GOAT 2 shell stream", () => {
   // Each test is a fresh process: a subscribe resumes from whatever the default cursor store holds for its environment.
   beforeEach(() => {
     clearDefaultGoat2ShellCursorStoreForTests();
+  });
+  it("keeps a confirmed persistence pause through shell equality, cache restore and a clearing card", async () => {
+    const envId = EnvironmentId.make("machine");
+    const original = card("thread");
+    const selection = { ...original.engine.modelSelection, options: [
+      { id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value: true },
+    ] };
+    const idle = { ...original, engine: { ...original.engine, modelSelection: selection } };
+    const paused = { ...idle, persistencePausedRunId: "observed-run" };
+    const before = projectShellSnapshot([idle], [], envId);
+    const next = reuseUnchangedThreadShells(before, projectShellSnapshot([paused], [], envId));
+    expect(next.threads[0]).not.toBe(before.threads[0]);
+    const encode = makeStoredShellSnapshotEncoder();
+    const decode = Schema.decodeUnknownSync(Schema.fromJsonString(StoredOrchestrationShellSnapshot));
+    const cached = decode(await Effect.runPromise(encode(makeShellCacheRecord(envId, next)))).snapshot;
+    const restored = presentThreadShell(envId, cached.threads[0]!);
+    expect(restored.persistencePausedRunId).toBe("observed-run");
+    expect(restored.modelSelection.options).toEqual(selection.options);
+    const cleared = applyCardChanged({ ...idle, cardSeq: 2 });
+    if (cleared?.kind !== "thread.updated") throw new Error("expected updated shell");
+    const after = applyShellStreamEvent(cached, cleared);
+    const reread = decode(await Effect.runPromise(encode(makeShellCacheRecord(envId, after)))).snapshot;
+    expect(presentThreadShell(envId, reread.threads[0]!).persistencePausedRunId).toBeNull();
+    const { persistencePausedRunId: _old, ...legacy } = cached.threads[0]!;
+    expect(presentThreadShell(envId, legacy).persistencePausedRunId).toBeNull();
+    const fenced = { ...paused, fenced: { at, reason: "log_write_failed" } };
+    const invalid = { ...paused, persistencePausedRunId: " " };
+    for (const unusable of [fenced, invalid]) {
+      const snapshot = projectShellSnapshot([unusable], [], envId);
+      expect(snapshot.threads[0]).toMatchObject({ id: "thread", persistencePausedRunId: null });
+    }
+  });
+
+  it("routes persistence control from the phone session only to the observed run and machine", async () => {
+    const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+    const prepared = { environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null };
+    const machine = { nodeId: "peer", name: "Desk" };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: { ...card("same"), activeRunId: "local-run", status: "running" } },
+          { type: "card_changed", card: { ...card("same"), machine, persistencePausedRunId: "peer-run" } },
+          { type: "cards_caught_up", cursor: { epoch: "epoch", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => frame.type === "persistence_control" && frame.expectedRunId === "stale"
+        ? { type: "command_result", ok: false, error: { code: "conflict", reason: "stale_run", message: "Run changed", retryable: false } }
+        : { type: "command_result", ok: true },
+    });
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+      const client = session.client as unknown as Record<string, (input: unknown) => Effect.Effect<void, Error>>;
+      const control = client["goat2.persistenceControl"]!;
+      const snapshot = yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+        Stream.filter((item) => item.kind === "snapshot"), Stream.runHead, Effect.map(Option.getOrThrow),
+      );
+      if (snapshot.kind !== "snapshot") throw new Error("expected snapshot");
+      const rows = snapshot.snapshot.threads.map((row) => presentThreadShell(target.environmentId, row));
+      const local = rows.find((row) => row.id === "same")!;
+      const remote = rows.find((row) => row.id === "goat2-remote:peer:same")!;
+      yield* control({ threadId: local.id, action: "pause", expectedRunId: local.runtime?.activeRunId });
+      const resume = { threadId: remote.id, action: "resume", expectedRunId: remote.persistencePausedRunId };
+      host.push({ type: "host_status", remoteThreadCommands: true });
+      expect((yield* Effect.flip(control(resume))).message).toContain("Desk");
+      host.push({ type: "host_status", remoteMoreThreadCommands: true });
+      yield* control(resume);
+      const stale = yield* Effect.flip(control({ ...resume, expectedRunId: "stale" }));
+      expect(stale.message).toBe("Run changed");
+      yield* Effect.flip(control({ ...resume, expectedRunId: "" }));
+      yield* Effect.flip(control({ ...resume, action: "clear" }));
+      yield* Effect.flip(control({ ...resume, threadId: "goat2-remote:broken" }));
+      yield* Effect.flip(control({ ...resume, machine: { nodeId: "other", name: "Other" } }));
+    })).pipe(Effect.timeout("10 seconds")));
+    const sent = host.sent.filter((frame) => "clientRequestId" in frame);
+    const ids = { reqId: expect.any(String), clientRequestId: expect.any(String) };
+    expect(sent).toEqual([
+      { ...ids, type: "persistence_control", threadId: "same", action: "pause", expectedRunId: "local-run" },
+      { ...ids, type: "persistence_control", threadId: "same", machine, action: "resume", expectedRunId: "peer-run" },
+      { ...ids, type: "persistence_control", threadId: "same", machine, action: "resume", expectedRunId: "stale" },
+    ]);
   });
   it("exposes a remote card's request hint without inventing a request id", async () => {
     const machine = { nodeId: "peer-1", name: "Mac Studio" };
@@ -350,11 +435,18 @@ describe("GOAT 2 shell stream", () => {
       yield* Effect.yieldNow;
       const sub = host.sent.find(f => f.type === "subscribe_cards");
       if (!sub || sub.type !== "subscribe_cards") throw new Error("missing cards subscription");
-      host.push({ type: "card_changed", subId: sub.subId, card: { ...card("one"), fenced: { at, reason: "write_failed" } } });
-      return { first, updated: yield* Fiber.join(changed) };
+      const pausedCard = { ...card("one"), persistencePausedRunId: "confirmed" };
+      host.push({ type: "card_changed", subId: sub.subId, card: pausedCard });
+      const paused = yield* SubscriptionRef.changes(state).pipe(
+        Stream.filter(s => Option.isSome(s.snapshot) && s.snapshot.value.threads[0]?.persistencePausedRunId === "confirmed"),
+        Stream.runHead, Effect.map(Option.getOrThrow),
+      );
+      host.push({ type: "card_changed", subId: sub.subId, card: { ...pausedCard, fenced: { at, reason: "write_failed" } } });
+      return { first, paused, updated: yield* Fiber.join(changed) };
     })).pipe(Effect.timeout("10 seconds")));
     expect(Option.getOrThrow(result.first.snapshot).threads).toEqual([expect.objectContaining({ id: "one" })]);
-    expect(Option.getOrThrow(result.updated.snapshot).threads[0]).toMatchObject({ status: "interrupted" });
+    expect(Option.getOrThrow(result.paused.snapshot).threads[0]).toMatchObject({ persistencePausedRunId: "confirmed" });
+    expect(Option.getOrThrow(result.updated.snapshot).threads[0]).toMatchObject({ status: "interrupted", persistencePausedRunId: null });
     expect(host.sent.some(f => f.type === "subscribe_cards")).toBe(true);
     expect(ORCHESTRATION_V2_WS_METHODS.subscribeShell).toBeTruthy();
   });
@@ -883,7 +975,7 @@ describe("GOAT 2 shell stream", () => {
     const savedCursors = new Map<string, import("@goat2/contracts-rs").CardCursor>();
     const savedBaselines = new Map<string, Goat2ShellBaseline>();
     const allCards: ReadonlyArray<ThreadCard> = [
-      { ...card("cold-1"), title: "Cold One", cardSeq: 1 },
+      { ...card("cold-1"), title: "Cold One", cardSeq: 1, persistencePausedRunId: "paused-run" },
       { ...card("cold-2"), title: "Cold Two", cardSeq: 2 },
       { ...card("cold-3"), title: "Delta Three", cardSeq: 3 },
     ];
@@ -970,6 +1062,8 @@ describe("GOAT 2 shell stream", () => {
       });
       expect(session2.items[0]?.kind).toBe("snapshot");
       if (session2.items[0]?.kind === "snapshot") {
+        const cold = session2.items[0].snapshot.threads.find((t) => t.id === "cold-1")!;
+        expect(presentThreadShell(EnvironmentId.make("env-cold-shell"), cold).persistencePausedRunId).toBe("paused-run");
         expect(session2.items[0].snapshot.threads.map((t) => t.id).sort()).toEqual([
           "cold-1",
           "cold-2",

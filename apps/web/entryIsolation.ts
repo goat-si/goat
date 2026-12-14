@@ -29,6 +29,8 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]node_modules[\\/]react-day-picker[\\/]/,
   // The open command palette's body (components/CommandPalette.tsx, preloaded when idle).
   /[\\/]src[\\/]palette[\\/]command-palette[\\/]OpenCommandPaletteDialog\.tsx$/,
+  /[\\/]src[\\/]components[\\/]files[\\/]ProjectFilePicker\.tsx$/,
+  /[\\/]src[\\/]components[\\/]search[\\/]ProjectContentSearchDialog\.tsx$/,
   // First run welcome and the identity editor (onboarding/FirstRunIdentityGate.tsx).
   /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
   // The account mesh join panel (auth/CloudAuthGate.tsx loads it when sign-in starts or a join is running).

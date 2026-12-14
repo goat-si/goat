@@ -300,6 +300,52 @@ describe("BrowserSessionManager", () => {
     assert.equal(manager.listPartitions().length, 1);
   });
 
+  for (const operation of ["clearCookies", "clearCache"] as const) {
+    it(operation + " still clears open profiles when opening the default partition fails", async () => {
+      const failure = new Error("default profile unavailable");
+      let decisionsCleared = false;
+      const manager = createBrowserSessionManager({
+        fromPartition: (partition) => {
+          if (partition === GOAT2_BROWSER_PARTITION) throw failure;
+          return makeFakeSession(partition, "/data/" + partition);
+        },
+        onSessionCreated: () => ({ clearOriginDecisions: () => { decisionsCleared = true; } }),
+        showMessageBox: async () => ({ response: 1 }),
+        showErrorBox: () => undefined,
+        ...makeMemoryFs(),
+      });
+      const work = await manager.getSession({ environmentId: "local", profileId: "work" });
+      await assert.rejects(manager[operation](), (error) => error === failure);
+      if (operation === "clearCookies") {
+        assert.deepEqual(work.clearedStorages, [[...CLEARABLE_STORAGE_TYPES]]);
+        assert.equal(decisionsCleared, true);
+      } else {
+        assert.equal(work.clearCacheCalls, 1);
+      }
+    });
+
+    it(operation + " includes the unopened default profile only for a global clear", async () => {
+      const created: string[] = [];
+      const manager = createBrowserSessionManager({
+        fromPartition: (partition) => makeFakeSession(partition, "/data/" + partition),
+        onSessionCreated: (_session, partition) => { created.push(partition); },
+        showMessageBox: async () => ({ response: 1 }),
+        showErrorBox: () => undefined,
+        ...makeMemoryFs(),
+      });
+      const work = await manager.getSession({ environmentId: "local", profileId: "work" });
+      await manager[operation]([work.partition]);
+      assert.deepEqual(created, [work.partition]);
+      await manager[operation]();
+      const session = await manager.getSession({ environmentId: "local" });
+      assert.deepEqual(created, [work.partition, session.partition]);
+      const clears = (target: FakeSession) =>
+        operation === "clearCookies" ? target.clearedStorages.length : target.clearCacheCalls;
+      assert.equal(clears(session), 1);
+      assert.equal(clears(work), 2);
+    });
+  }
+
   it("clears cookies, permission decisions, cert approvals, and cache for selected or all partitions", async () => {
     const fs = makeMemoryFs();
     const clearedDecisions: Array<string> = [];

@@ -151,6 +151,7 @@ mod diagnostics;
 mod events;
 mod factory;
 mod fork;
+mod prewarm;
 mod session;
 mod start;
 pub(crate) use diagnostics::diagnostic_ref;
@@ -174,6 +175,12 @@ enum Internal {
     TerminalsListed {
         generation: u64,
         answers: Vec<(String, terminal_watch::Terminals)>,
+    },
+    PersistenceInterrupt {
+        ticket: u64,
+        turn_id: String,
+        accepted: bool,
+        reply: oneshot::Sender<Result<(), EngineError>>,
     },
     GoalRead {
         revision: u64,
@@ -204,6 +211,7 @@ enum Internal {
     /// config/read before a start (v1 CodexAdapterV2.ts:6597-6606); None when unread.
     ConfigRead {
         attempt: u64,
+        supported: bool,
         summary: Option<String>,
         native_code_mode: Option<bool>,
     },
@@ -263,6 +271,8 @@ struct Owned {
     hold: Option<(TurnOutcome, Instant)>,
     started: bool,
     interrupting: bool,
+    persistent: bool,
+    pause_requested: bool,
     ordinal: u32,
     /// Credentials ticket taken just before turn/start was written (auth::Rejections).
     ticket: u64,
@@ -344,6 +354,14 @@ enum DispatchPhase {
         ticket: u64,
         deadline: Instant,
     },
+}
+
+/// An unopened or unreadable goal is not evidence that the thread is idle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GoalKnowledge {
+    Pending,
+    Unknown,
+    Verified,
 }
 
 #[derive(Clone, Copy)]
@@ -460,6 +478,7 @@ struct Actor {
     /// Codex reported this thread's goal active (thread/goal/updated): it starts the next turn
     /// by itself whenever a turn completes, also right after a resume.
     goal_active: bool,
+    goal_knowledge: tokio::sync::watch::Sender<GoalKnowledge>,
     goal_revision: u64,
     goal_delivery: Arc<std::sync::Mutex<GoalDelivery>>,
     held_goal: Option<Option<goat2_contracts::ProviderGoal>>,

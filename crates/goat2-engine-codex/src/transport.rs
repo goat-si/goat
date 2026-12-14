@@ -492,6 +492,17 @@ impl Connection {
         params: &P,
         limit: Duration,
     ) -> Result<Value, CallError> {
+        self.request_without_probe(method, params, limit).await
+    }
+
+    /// Forget an unanswered request without retiring the session. A rejected
+    /// pause must leave normal Stop and other controls available.
+    pub(crate) async fn request_without_probe<P: Serialize>(
+        &self,
+        method: &str,
+        params: &P,
+        limit: Duration,
+    ) -> Result<Value, CallError> {
         self.call_inner(method, params, Some(limit), false, None)
             .await
     }

@@ -19,7 +19,7 @@ import java.io.File
  * connections close whenever the app leaves the foreground, as on iOS, and serving the JS thread persistence
  * (src/connection/conversation-cache.ts).
  *
- * Built only when JS starts it, which it does only with mobile.conversationCache = "on". Call the work methods on one
+ * Built when JS first requests thread persistence. Call the work methods on one
  * thread (GoatConversationCacheModule's executor), never the main thread; NativeSuspension calls the lifecycle methods
  * on its own thread. iOS twin: ios/GoatConversationCacheHost.swift.
  */

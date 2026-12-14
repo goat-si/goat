@@ -61,6 +61,7 @@ pub fn build_side_chat_created(
     let cwd = parent.resolved_cwd().to_owned();
     let mut engine = goat2_contracts::EngineConfig {
         cwd,
+        model_selection: parent.engine.model_selection.without_persistence(),
         ..parent.engine.clone()
     };
     if let Some(sel) = model_selection {

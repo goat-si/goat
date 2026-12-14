@@ -139,9 +139,17 @@ pub fn default_effort_override(model: &str) -> Option<&'static str> {
 
 /// v1 CodexTurnStartParams.ts:107-111: the selected effort, else the model's override.
 pub fn reasoning_effort(selection: &ModelSelection) -> Option<String> {
+    let mode = selection.persistence_mode();
+    if mode == Some(true) {
+        return Some("persistent".into());
+    }
+    // Omitting effort can preserve the previous turn's setting. Older selections
+    // may have stored the mode in place of the ordinary effort.
     string_option(selection, "reasoningEffort")
-        .map(str::to_string)
-        .or_else(|| default_effort_override(&selection.model).map(str::to_string))
+        .filter(|value| !value.is_empty() && *value != "persistent")
+        .or_else(|| default_effort_override(&selection.model))
+        .or_else(|| (mode == Some(false)).then_some("medium"))
+        .map(str::to_owned)
 }
 
 /// v1 `getCodexServiceTierOptionValue` (apps/server/src/codexModelOptions.ts:7-13).

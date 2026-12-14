@@ -10,6 +10,7 @@ import {
   Wakeups,
   type ConnectionCatalogEntry,
   type ConnectionRoute,
+  type Goat2ThreadCursorPersistence,
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "@goat2/client-runtime/connection";
@@ -27,6 +28,29 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
+
+const installed = vi.hoisted(() => ({ thread: null as Goat2ThreadCursorPersistence | null }));
+vi.mock("@goat2/client-runtime/connection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@goat2/client-runtime/connection")>();
+  return {
+    ...actual,
+    setDefaultGoat2ThreadCursorPersistence(persistence: Goat2ThreadCursorPersistence | null) {
+      installed.thread = persistence;
+      actual.setDefaultGoat2ThreadCursorPersistence(persistence);
+    },
+  };
+});
+const cache = vi.hoisted(() => ({
+  start: vi.fn(async () => {}),
+  loadBaseline: vi.fn(async () => null),
+  saveBaseline: vi.fn(),
+  listScopes: vi.fn(),
+  removeScopes: vi.fn(),
+  clear: vi.fn(),
+}));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) => name === "GoatConversationCache" ? cache : null,
+}));
 
 vi.mock("@goat/mobile-pen-native", () => ({
   openSocket: vi.fn(async () => "sock"),
@@ -535,6 +559,18 @@ describe("mobile connection runtime governor + registry coordination", () => {
   );
 });
 
+it("uses one linked conversation cache for concurrent runtime baseline reads", async () => {
+  const persistence = installed.thread;
+  if (!persistence?.loadBaseline) throw new Error("Runtime did not register baseline persistence");
+  await Promise.all([
+    persistence.loadBaseline("env", "one"),
+    persistence.loadBaseline("env", "two"),
+  ]);
+  expect(cache.start).toHaveBeenCalledTimes(1);
+  expect(cache.loadBaseline).toHaveBeenCalledWith(JSON.stringify(["env", "one"]));
+  expect(cache.loadBaseline).toHaveBeenCalledWith(JSON.stringify(["env", "two"]));
+});
+
 describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
   const makeCard = (id: string, cardSeq: number, title = `Card ${id}`) => ({
     id,
@@ -632,6 +668,30 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
       },
     };
   };
+
+  it("clears a forgotten machine's KV cursors and baselines without matching another id by prefix", async () => {
+    resetHotShellStoreForTests();
+    const { clearMobileResumeData } = await import("./runtime");
+    const cursor = { epoch: "e", cardSeq: 4 };
+    for (const id of ["a", "a:b"]) {
+      const baseline = makeThreadBaseline("channel-bot:main", 7);
+      mobileGoat2ShellCursorPersistence.saveCursor(id, cursor);
+      mobileGoat2ShellCursorPersistence.saveBaseline(id, { cursor, cards: [makeCard("t", 4) as never] });
+      mobileGoat2ThreadCursorPersistence.saveCursor(id, "channel-bot:main", baseline.cursor);
+      mobileGoat2ThreadCursorPersistence.saveBaseline(id, "channel-bot:main", baseline as never);
+    }
+    clearMobileResumeData("a");
+    expect(mobileGoat2ShellCursorPersistence.loadCursor("a")).toBeNull();
+    expect(mobileGoat2ShellCursorPersistence.loadBaseline("a")).toBeNull();
+    expect(mobileGoat2ThreadCursorPersistence.loadCursor("a", "channel-bot:main")).toBeNull();
+    expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a", "channel-bot:main")).toBeNull();
+    expect(mobileGoat2ShellCursorPersistence.loadCursor("a:b")).toEqual(cursor);
+    expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a:b", "channel-bot:main")).not.toBeNull();
+    const another = makeThreadBaseline("b:simple", 8);
+    mobileGoat2ThreadCursorPersistence.saveBaseline("a", "b:simple", another as never);
+    clearMobileResumeData("a:b");
+    expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a", "b:simple")).not.toBeNull();
+  });
 
   it("wires shell & thread baseline persistence onto defaultHotShellKvStore and round-trips DateTime.Utc cleanly", () => {
     resetHotShellStoreForTests();

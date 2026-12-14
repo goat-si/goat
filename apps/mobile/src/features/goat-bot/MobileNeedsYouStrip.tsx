@@ -86,6 +86,19 @@ export function MobileNeedsYouStrip(props: {
       </View>
     );
   }
+  if (open.state === "cached") {
+    if (open.total === 0 && !open.truncated) return null;
+    return (
+      <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message px-4 py-3">
+        <AppText className="font-semibold text-foreground">
+          {gt("Needs you · {count}", { count: String(open.total) + (open.truncated ? "+" : "") })}
+        </AppText>
+        <AppText className="text-xs text-foreground-muted">
+          {gt("As of {time}", { time: new Date(open.readAt).toLocaleString() })}
+        </AppText>
+      </View>
+    );
+  }
   if (open.state === "unavailable") {
     return (
       <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message">

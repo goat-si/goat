@@ -17,7 +17,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-import { act, createContext, type ReactNode } from "react";
+import { act, createContext, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -274,16 +274,21 @@ vi.mock("../../native/native-layout-metrics", () => ({
 
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentSession } from "../../state/session";
+import { penMachineRecords, penMachineTarget } from "../../connection/penMachines";
+import { nativeSecretStore, secureStore } from "../../persistence/namespaced-secure-store";
 import {
   botSummaryCloudAccountKey,
   botSummaryGlobalPurgeKey,
   layer,
   MobileDatabase,
 } from "../../persistence/mobile-database";
+import { createMobileCloudSessionController, MOBILE_CLOUD_NOISE_KEY, mobileCloudSession } from "../cloud/mobileCloudSession";
 import { cloudAccountService } from "../cloud/cloudAccountService";
 import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { AdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import {
+  connectionRefusedAtom,
+  keptAtom,
   installKeptSummaryPersistence,
   refuseConnection,
   setReadRefresher,
@@ -297,6 +302,7 @@ import * as RpcSession from "@goat2/client-runtime/rpc/session";
 import * as HttpClient from "effect/http/HttpClient";
 import { PenSocket } from "../../connection/penSocket";
 import { environmentPresentations } from "../../state/presentation";
+import { useKeptBotSummary } from "./useOfflineBotSummary";
 import { createMobileKeptSummaryPersistence } from "./keptSummaryPersistence";
 
 const env = EnvironmentId.make("studio");
@@ -353,7 +359,7 @@ function phone() {
     return sqlite.prepare("SELECT cache_key, payload FROM client_cache ORDER BY cache_key").all();
   }
 
-  function open() {
+  function open(session = mobileCloudSession) {
     fixture.open.mockImplementation(async () => {
       const sqlite = new NodeSqlite.DatabaseSync(filename);
       if (!sqlite.prepare("PRAGMA user_version").get()?.user_version)
@@ -398,7 +404,7 @@ function phone() {
     const registry = AtomRegistry.make();
     fixture.registry = registry;
     const persistence = createMobileKeptSummaryPersistence();
-    const uninstall = installKeptSummaryPersistence(registry, persistence);
+    const uninstall = installKeptSummaryPersistence(registry, persistence, { session, phoneKeyRef: MOBILE_CLOUD_NOISE_KEY });
     const profile = new BearerConnectionProfile({
       environmentId: env,
       connectionId: "lan",
@@ -456,6 +462,8 @@ function phone() {
       save,
       saveAsk,
       restore,
+      activeScope: () => registry.get(persistence.pairingAtom(env)),
+      liveScopes: () => persistence.scopes(registry, env, true),
       purge: persistence.store.purge,
       async [Symbol.asyncDispose]() {
         uninstall();
@@ -592,6 +600,166 @@ it("keeps independently authorized pairings and refuses a different or missing c
   expect(JSON.stringify(device.inspect())).not.toMatch(
     /token-[abc]|Private instructions|private-thread/,
   );
+});
+
+it("persists a Pen roster without HTTP auth and fences key rotation, refusal and removal", async () => {
+  using device = phone();
+  const records = penMachineRecords(secureStore);
+  const machine = {
+    nodeId: "a".repeat(26), noisePub: "fixture-public", phoneKeyRef: "goat.pen.key.fixture",
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  const target = penMachineTarget(machine, env, machine.label);
+  const catalog = { isReady: true, entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]) };
+  await records.set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  {
+    await using app = device.open();
+    app.registry.set(environmentCatalog.catalogValueAtom as never, catalog as never);
+    app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+      Option.some({ target, httpAuthorization: null }) as never);
+    await app.save("Pen Scout");
+    await app.saveAsk();
+    expect(keptRows(device)).toHaveLength(2);
+    expect(JSON.stringify(keptRows(device))).not.toMatch(/fixture|Private|private-thread/);
+  }
+  await using app = device.open();
+  app.registry.set(environmentCatalog.catalogValueAtom as never, catalog as never);
+  expect((await app.restore())?.data[0]?.name).toBe("Pen Scout");
+  // The cold reader and the live route use the same verified Pen scope through serverConfig.
+  const screen = document.createElement("div");
+  const root = createRoot(screen);
+  function Roster() {
+    const summary = useKeptBotSummary(env, true, true);
+    return <span>{summary?.bots?.data[0]?.name} {summary?.asks?.data.total}</span>;
+  }
+  try {
+    await act(async () => root.render(
+      <RegistryContext value={app.registry}><Roster /></RegistryContext>,
+    ));
+    await vi.waitFor(() => expect(screen.textContent).toBe("Pen Scout 1"));
+    await act(async () => {
+      app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+        Option.some({ target, httpAuthorization: null }) as never);
+      app.registry.set(environmentPresentations.presentationsAtom as never,
+        new Map([[env, { connection: { phase: "connected" }, serverConfig: null }]]) as never);
+    });
+    expect(screen.textContent).toBe("Pen Scout 1");
+    expect(await app.liveScopes()).toEqual([(await app.restore())?.scope]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+  fixture.secureItems.delete(machine.phoneKeyRef);
+  expect(await app.restore()).toBeNull();
+  fixture.secureItems.set(machine.phoneKeyRef, "rotated");
+  expect(await app.restore()).toBeNull();
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  await records.set(machine.nodeId, JSON.stringify({ ...machine, refusedAt: now }));
+  expect(await app.restore()).toBeNull();
+  await records.remove(machine.nodeId);
+  expect(await app.restore()).toBeNull();
+});
+
+it("keeps a verified account Pen alternative across a direct-address refresh and hides a changed peer", async () => {
+  using device = phone();
+  await using app = device.open();
+  const machine = {
+    nodeId: "a".repeat(26), noisePub: "fixture-public", phoneKeyRef: MOBILE_CLOUD_NOISE_KEY,
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  await penMachineRecords(secureStore).set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  const primary = app.registry.get(environmentCatalog.catalogValueAtom).entries.get(env);
+  const update = (peer: typeof machine & { direct?: string[] }) => {
+    const target = penMachineTarget(peer, env, peer.label);
+    const entry = { ...primary, alternateRoutes: [{ target, profile: Option.none() }] };
+    app.registry.set(environmentCatalog.catalogValueAtom as never, {
+      isReady: true, entries: new Map([[env, entry]]),
+    } as never);
+    app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+      Option.some({ target, httpAuthorization: null }) as never);
+  };
+  update(machine);
+  await app.save("Cloud Scout");
+  const root = createRoot(document.createElement("div"));
+  const commits: Array<string | undefined> = [];
+  const painted = Promise.withResolvers<void>();
+  function Probe() {
+    const name = useKeptBotSummary(env, true, true)?.bots?.data[0]?.name;
+    useLayoutEffect(() => {
+      commits.push(name);
+      if (name) painted.resolve();
+    });
+    return null;
+  }
+  try {
+    await act(async () => root.render(<RegistryContext value={app.registry}><Probe /></RegistryContext>));
+    await painted.promise;
+    const first = commits.length;
+    await act(async () => update({ ...machine, label: "Office", direct: ["192.0.2.5:3773"] }));
+    expect(commits.slice(first)).toContain("Cloud Scout");
+    expect(commits.slice(first)).not.toContain(undefined);
+    await act(async () => update({ ...machine, noisePub: "changed" }));
+    expect(commits.at(-1)).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion", "refusal", "removed"])("clears account-approved Pen rows before catalog removal on %s", async (change) => {
+  using device = phone();
+  const session = createMobileCloudSessionController();
+  const nodeId = "a".repeat(26);
+  const machine = {
+    nodeId, noisePub: "fixture-public", phoneKeyRef: MOBILE_CLOUD_NOISE_KEY,
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  const target = penMachineTarget(machine, env, machine.label);
+  const account = {
+    accountId: "first", email: "fixture@example.invalid", provider: "google" as const,
+    members: [{ nodeId, name: machine.label, noisePub: machine.noisePub, relays: [] }],
+  };
+  await session.applySignedInPayload(account);
+  await using app = device.open(session);
+  setReadRefresher(app.registry, () => {});
+  await penMachineRecords(secureStore).set(nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  const pen = { target, profile: Option.none() };
+  const primary = app.registry.get(environmentCatalog.catalogValueAtom).entries.get(env);
+  const entry = change === "alternate" ? { ...primary, alternateRoutes: [pen] } : { enabled: true, ...pen };
+  app.registry.set(environmentCatalog.catalogValueAtom as never, {
+    entries: new Map([[env, entry]]), isReady: true,
+  } as never);
+  app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+    Option.some({ target, httpAuthorization: null }) as never);
+  await app.save("Account Scout");
+  expect(keptRows(device)).toHaveLength(1);
+  app.registry.set(keptAtom("bots", env), { bots: [bot] });
+  expect(app.registry.get(connectionRefusedAtom(env))).toBe(false);
+  if (change === "rotation") await nativeSecretStore.setItemAsync(machine.phoneKeyRef, "replacement");
+  else if (change === "deletion") await nativeSecretStore.deleteItemAsync(machine.phoneKeyRef);
+  else if (change === "refusal")
+    await penMachineRecords(secureStore).set(nodeId, JSON.stringify({ ...machine, refusedAt: now }));
+  else if (change === "removed") await penMachineRecords(secureStore).remove(nodeId);
+  else if (change === "sign-out") await session.signOut();
+  else if (change === "revoked" || change === "alternate") await session.markMachineRevoked(nodeId, now);
+  else await session.applySignedInPayload({ ...account, accountId: "second" });
+  expect(app.registry.get(connectionRefusedAtom(env))).toBe(true);
+  expect(app.registry.get(keptAtom("bots", env))).toBeNull();
+  await vi.waitFor(() => expect(keptRows(device)).toHaveLength(0));
+});
+
+it("rejects an in-flight live scope when the same computer changes its prepared pairing", async () => {
+  using device = phone();
+  await using app = device.open();
+  app.pair("token-a");
+  await app.save("Scout");
+  expect(app.activeScope()).toBe((await app.restore())?.scope);
+  const pending = app.liveScopes();
+  app.pair("token-b");
+  expect(await pending).toEqual([]);
+  expect(await app.liveScopes()).toEqual([app.activeScope()]);
+  expect(await app.restore()).toBeNull();
 });
 
 it("does not restore the refused pairing on relaunch after SQLite failed to delete its summary", async () => {

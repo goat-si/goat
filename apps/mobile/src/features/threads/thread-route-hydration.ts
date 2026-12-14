@@ -67,6 +67,7 @@ export function threadRouteOpensDraft(input: {
   if (input.detailStatus === "deleted") {
     return true;
   }
+  if (input.threadId !== undefined && input.connectionState !== "connected") return false;
   return input.connectionState !== "reconnecting" && input.connectionState !== "connecting";
 }
 

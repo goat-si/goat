@@ -418,7 +418,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let selection = match forwarded_model_selection {
         Some(sel) => sel,
         None => match caller_card.as_ref() {
-            Some(card) => card.engine.model_selection.clone(),
+            Some(card) => card.engine.model_selection.without_persistence(),
             None => match resolve_outside_client_model_selection(host, project_id.as_ref()) {
                 Some(sel) => sel,
                 None => {

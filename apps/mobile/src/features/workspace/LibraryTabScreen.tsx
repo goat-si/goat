@@ -497,12 +497,12 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                 onOpenArtifact={(artifact) => navigation.navigate("ArtifactViewer", {
                   environmentId: String(activeEnvironment.environmentId),
                   machineLabel: activeEnvironment.environmentLabel,
-                  artifact,
+                  artifactId: artifact.artifactId,
                 })}
                 onOpenActions={(artifact) => navigation.navigate("ArtifactViewer", {
                   environmentId: String(activeEnvironment.environmentId),
                   machineLabel: activeEnvironment.environmentLabel,
-                  artifact,
+                  artifactId: artifact.artifactId,
                   showActions: true,
                 })}
                 onSelectThread={(thread) =>
@@ -621,11 +621,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           <View className="gap-4 px-4 pt-1">
             {activeEnvironment !== null ? (
               <>
-                {!activeConnected || (phoneCapabilities.loaded && supportsHostMemory) ? (
+                {!activeConnected || !phoneCapabilities.loaded || supportsHostMemory ? (
                   <HostMemoryBrowser
                     environmentId={activeEnvironment.environmentId}
                     machineLabel={activeEnvironment.environmentLabel}
-                    connected={activeConnected}
+                    connected={activeConnected && phoneCapabilities.loaded}
                     supported={supportsHostMemory}
                     searchQuery={searchQuery}
                     onBrowseFiles={() => setLocalSegment("files")}

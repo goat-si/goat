@@ -29,28 +29,31 @@ func diffJSON(_ diff: FeedDiff) -> JSONValue {
 }
 
 func testRowBatches() {
-  for testCase in loadFixture("row-batches.json")["cases"]!.array! {
-    var model = FeedModel()
-    let name = testCase["name"]!.string!
-    for (index, step) in testCase["steps"]!.array!.enumerated() {
-      let label = name + " step " + String(index)
-      let before = summarize(model)
-      let expect = step["expect"]!
-      let outcome = model.apply(step["batch"]!)
-      let revision = expect["revision"]!.count!
-      if expect["accepted"]!.bool! {
-        guard case .applied(let got, let diff) = outcome else { check(false, label + ": rejected \(outcome)"); continue }
-        check(got == revision, label + ": revision \(got)")
-        check(diffJSON(diff) == expect["diff"]!, label + ": diff \(diff)")
-        check(summarize(model) == expect["rows"]!, label + ": rows \(summarize(model))")
-      } else {
-        guard case .rejected(let got, let reason, let opIndex) = outcome else { check(false, label + ": accepted"); continue }
-        check(got == revision && reason.rawValue == expect["reason"]!.string! && opIndex == Int(expect["opIndex"]!.number!),
-              label + ": \(reason) at \(opIndex)")
-        check(summarize(model) == before, label + ": state changed on rejection")
-      }
-    }
-  }
+  // Dumb-view FeedModel commit tests (full row-batches.json conformance runs against Rust in FeedReducerConformanceSmoke.swift).
+  var model = FeedModel()
+  let row1 = FeedRow(id: "caf\u{00E9}", kind: .user, text: TextLane(base: 0, value: "NFC"), output: nil, fields: ["id": .string("caf\u{00E9}"), "kind": .string("user")])
+  let row2 = FeedRow(id: "cafe\u{0301}", kind: .assistant, text: TextLane(base: 0, value: "NFD"), output: nil, fields: ["id": .string("cafe\u{0301}"), "kind": .string("assistant")])
+  let resetDelta = FeedAppliedDelta(
+    fromRevision: 0,
+    revision: 1,
+    diff: FeedDiff(reset: true),
+    commands: FeedViewCommands(reset: true, structural: true, changesContentSize: true),
+    resetRows: [row1, row2]
+  )
+  check(model.commit(resetDelta), "FeedModel commits reset delta")
+  check(model.revision == 1 && model.rows.count == 2, "FeedModel holds NFC and NFD distinctly")
+  check(model.row(id: "caf\u{00E9}")?.text?.value == "NFC", "ExactRowID NFC lookup")
+  check(model.row(id: "cafe\u{0301}")?.text?.value == "NFD", "ExactRowID NFD lookup")
+  let streamDelta = FeedAppliedDelta(
+    fromRevision: 1,
+    revision: 2,
+    diff: FeedDiff(text: ["cafe\u{0301}:text"]),
+    commands: FeedViewCommands(textUpdates: [FeedTextLaneUpdate(id: "cafe\u{0301}", lane: .text, position: 1)], changesContentSize: true),
+    textDeltas: [.append(id: "cafe\u{0301}", lane: .text, position: 1, text: "!", base: 0)]
+  )
+  check(model.commit(streamDelta), "FeedModel commits streaming append delta")
+  check(model.row(id: "cafe\u{0301}")?.text?.value == "NFD!", "FeedModel appended text")
+  check(!model.commit(streamDelta), "FeedModel rejects stale fromRevision")
 }
 
 func testPolicies() {
@@ -120,6 +123,9 @@ func blockJSON(_ block: MarkdownBlock) -> JSONValue {
   func runs(_ runs: [MarkdownRun]) -> JSONValue {
     .array(runs.map { run in
       var object: [String: JSONValue] = ["t": .string(run.kind.rawValue), "s": .string(run.text)]
+      if run.bold { object["bold"] = .bool(true) }
+      if run.italic { object["italic"] = .bool(true) }
+      if run.strike { object["strike"] = .bool(true) }
       if let url = run.url { object["url"] = .string(url) }
       return .object(object)
     })
@@ -152,6 +158,8 @@ func testMarkdown() {
     if incremental != FeedMarkdown.parse(prefix) { check(false, "markdown cache diverged at \(prefix.count)"); return }
   }
   check(true, "markdown cache")
+  let unmatched = String(repeating: "[ **가 ", count: 10_000)
+  check(FeedMarkdown.inline(unmatched) == [MarkdownRun(kind: .text, text: unmatched)], "many unmatched openers")
 }
 
 extension FeedLinkTarget {

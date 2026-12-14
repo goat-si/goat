@@ -10,8 +10,8 @@
 use super::ids::{child_row_id, follow_row_id, live_row_id, named_row_id};
 use super::queue::OpQueue;
 use super::row::{
-    FeedRow, FeedRowKind, InvalidRowReason, RowBatch, RowBody, RowOp, TextLane, TextLaneName,
-    WorkStatus,
+    DrainBoundsError, DrainLimits, FeedRow, FeedRowKind, InvalidRowReason, MAX_SAFE_INTEGER,
+    RowBatch, RowBody, RowOp, TextLane, TextLaneName, WorkStatus,
 };
 use crate::ClientCore;
 use crate::changes::{Change, ChangeBatch};
@@ -46,7 +46,7 @@ pub struct LiveBinding {
 }
 
 /// One caller row. Its id is [named_row_id] of `key`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EntryRow {
     pub key: String,
     pub body: RowBody,
@@ -98,7 +98,7 @@ impl EntryRow {
 }
 
 /// One entry of the structural list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason UniFFI records cannot hold a Box; entries are built once per structural change
 pub enum FeedEntry {
     Row(EntryRow),
@@ -226,7 +226,7 @@ struct Stream {
     nonblank: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Listed {
     body: RowBody,
     text: Option<TextLane>,
@@ -631,6 +631,16 @@ impl RowProjector {
     /// and what follows it in the same pass) always go together.
     pub fn drain(&mut self, byte_budget: u64) -> Option<RowBatch> {
         self.queue.drain(byte_budget)
+    }
+
+    /// Bounded, lossless drain: validates `byte_budget` and the planned batch against `limits`
+    /// before popping from the queue or advancing `issued_revision`.
+    pub fn try_drain_bounded(
+        &mut self,
+        byte_budget: u64,
+        limits: &DrainLimits,
+    ) -> Result<Option<RowBatch>, DrainBoundsError> {
+        self.queue.try_drain_bounded(byte_budget, limits)
     }
 
     /// After the native feed refused a batch: forget the queue (and every batch drained after the refused one) and send
@@ -1058,15 +1068,35 @@ impl RowProjector {
         if pending > 0 {
             return Err(ProjectionError::PendingChanges { pending });
         }
-        self.tick += 1;
-        let tick = self.tick;
         let mut held: Vec<(StreamKey, StreamKind, Utf16Text, bool)> = Vec::new();
         for source in core.source_threads(&self.scope) {
             for text in core.texts(&self.scope, &source) {
+                let text_len = utf16_len(&text.text);
+                if text.base_utf16 > MAX_SAFE_INTEGER
+                    || text
+                        .base_utf16
+                        .checked_add(text_len)
+                        .is_none_or(|end| end > MAX_SAFE_INTEGER)
+                {
+                    return Err(ProjectionError::TextMismatch {
+                        item_id: text.item.item_id,
+                    });
+                }
                 let lane = Utf16Text::new(text.base_utf16, &text.text);
                 held.push(((text.item, StreamLane::Text), text.kind, lane, false));
             }
             for output in core.tool_outputs(&self.scope, &source) {
+                let out_len = utf16_len(&output.text);
+                if output.base > MAX_SAFE_INTEGER
+                    || output
+                        .base
+                        .checked_add(out_len)
+                        .is_none_or(|end| end > MAX_SAFE_INTEGER)
+                {
+                    return Err(ProjectionError::TextMismatch {
+                        item_id: output.item.item_id,
+                    });
+                }
                 let lane = Utf16Text::new(output.base, &output.text);
                 let finished = output.finished_run_id.is_some();
                 held.push((
@@ -1077,6 +1107,8 @@ impl RowProjector {
                 ));
             }
         }
+        self.tick += 1;
+        let tick = self.tick;
         // Streams the core no longer holds ended (completed, pruned or reset): keep their text as settled, as
         // ItemCleared and SourceReset do, so a row still showing it (an unlisted reply waiting for its row, a reply
         // waiting for its committed text) does not lose it.
@@ -1311,6 +1343,17 @@ impl RowProjector {
                 ..
             } => {
                 let key = (item.clone(), *lane);
+                let text_len = utf16_len(text);
+                if *base > MAX_SAFE_INTEGER
+                    || base
+                        .checked_add(text_len)
+                        .is_none_or(|end| end > MAX_SAFE_INTEGER)
+                {
+                    self.drop_stream(&key);
+                    return Err(ProjectionError::TextMismatch {
+                        item_id: item.item_id.clone(),
+                    });
+                }
                 match self.streams.get_mut(&key) {
                     Some(stream) => {
                         if stream.settled {
@@ -1345,11 +1388,17 @@ impl RowProjector {
                 ..
             } => {
                 let key = (item.clone(), *lane);
-                let continues = self.streams.get(&key).is_some_and(|stream| {
-                    stream.text.end() == *offset
-                        && *base >= stream.text.base()
-                        && *base <= offset + utf16_len(text)
-                });
+                let next_end = offset.checked_add(utf16_len(text));
+                let continues = *offset <= MAX_SAFE_INTEGER
+                    && *base <= MAX_SAFE_INTEGER
+                    && next_end.is_some_and(|end| {
+                        end <= MAX_SAFE_INTEGER
+                            && self.streams.get(&key).is_some_and(|stream| {
+                                stream.text.checked_end() == Some(*offset)
+                                    && *base >= stream.text.base()
+                                    && *base <= end
+                            })
+                    });
                 if !continues {
                     self.drop_stream(&key);
                     return Err(ProjectionError::TextMismatch {
@@ -1367,7 +1416,7 @@ impl RowProjector {
                 stream.text.push_str(text);
                 let cut = *base > stream.text.base();
                 if cut {
-                    let keep = stream.text.end() - base;
+                    let keep = stream.text.end().saturating_sub(*base);
                     stream.text.keep_tail(keep);
                 }
                 stream.kind = kind.clone();
@@ -1539,6 +1588,8 @@ impl RowProjector {
             RowBody::Assistant {
                 streaming: Some(!stream.settled),
                 model: None,
+                meta: None,
+                actions: None,
             },
             Some((TextLaneName::Text, stream)),
         ))

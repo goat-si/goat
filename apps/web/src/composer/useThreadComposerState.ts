@@ -1,3 +1,4 @@
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { setSideChatDraftChips, useSideChatDraftChips } from "../sideChat/sideChatDrafts.ts";
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
@@ -138,7 +139,8 @@ export function useThreadComposerState(input: {
     pasteUploadChipIds,
     pasteUploadsHeld = false,
   } = input;
-  const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
+  const draftKey = sideChatDraft ? null : composerDraftKeyForThread(explicitDraftKey ?? threadId);
+  const owner = useOptionalHostClient();
   const historyScopeKey = explicitDraftKey ?? threadId;
   const persisted = useComposerDraft(draftKey);
   const sideDraftChips = useSideChatDraftChips(sideChatDraft ? threadId : null);
@@ -490,12 +492,12 @@ export function useThreadComposerState(input: {
   };
 
   const recordSent = (prompt: string) => {
-    recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt));
+    recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt), owner);
   };
 
   const navigateHistory = (direction: "backward" | "forward"): boolean => {
     if (suspended) return false;
-    const recorded = getRecordedPrompts(historyScopeKey);
+    const recorded = getRecordedPrompts(historyScopeKey, owner);
     const entries = mergePromptHistoryEntries(
       timelineRef.current.map(collapseCapabilityContextForDraft),
       recorded,

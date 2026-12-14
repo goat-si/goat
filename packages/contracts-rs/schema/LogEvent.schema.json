@@ -4595,6 +4595,7 @@
         {
           "enum": [
             "person",
+            "persistence_pause",
             "host",
             "engine",
             "tools_changed",
@@ -4879,6 +4880,10 @@
             }
           ],
           "description": "For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief."
+        },
+        "persistencePausedRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The confirmed pause that can still be continued in this session."
         },
         "pinOrderKey": {
           "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",

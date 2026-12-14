@@ -1370,6 +1370,7 @@ dependencies = [
  "camino",
  "goat2-client-cache",
  "goat2-client-core",
+ "goat2-contracts",
  "libc",
  "rusqlite",
  "serde",
@@ -1377,6 +1378,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uniffi 0.33.0",
+ "zstd",
 ]
 
 [[package]]
@@ -3021,11 +3023,10 @@ dependencies = [
 name = "goat2-pen-rs"
 version = "0.0.0"
 dependencies = [
+ "goat2-client-ffi",
  "goat2-contracts",
  "goat2-mobile-transport",
- "serde",
  "serde_json",
- "thiserror",
  "zstd",
 ]
 

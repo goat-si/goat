@@ -23,6 +23,7 @@ const AT = "2026-12-05T08:00:00.000Z";
 const STUDIO: MachineRef = { nodeId: "studio-1", name: "Mac Studio" };
 
 interface MountOptions {
+  readonly folderLog?: string;
   readonly machine?: MachineRef;
   readonly remoteThreadCommands?: boolean;
   /** Default: a failed workspace preparation. "providerWait": a run the host gave up waiting on. */
@@ -62,7 +63,18 @@ async function mount(opts: MountOptions = {}) {
             type: "item.completed",
             runId: "run-prep-1",
             engineLocator: null,
-            item: { ...item(threadId, "run-prep-1", "prep-1", AT, { type: "workspace_preparation", error: "Could not fetch origin: network is unreachable.", canRetry: true, log: "git fetch origin main" }), status: "failed" },
+            item: {
+              ...item(threadId, "run-prep-1", "prep-1", AT, {
+                type: "workspace_preparation",
+                error: opts.folderLog === undefined
+                  ? "Could not fetch origin: network is unreachable."
+                  : "The workspace folder could not be read. Check the drive or network share, then retry.",
+                canRetry: true,
+                log: opts.folderLog ?? "git fetch origin main",
+                ...(opts.folderLog !== undefined ? { reason: "folder_io_error" } : {}),
+              }),
+              status: "failed",
+            },
           }),
         ]
       : [
@@ -149,6 +161,8 @@ it("shows a failed preparation's row with Retry, and Retry re-prepares the run w
       expect(button).not.toBeNull();
       return button!;
     });
+    expect(ctx.host.textContent).toContain("Show log");
+    expect(ctx.host.querySelector("details pre")?.textContent).toBe("git fetch origin main");
     retry.click();
     retry.click();
     await vi.waitFor(() => expect(ctx.sentFrames.filter((f) => f.type === "retry_thread")).toHaveLength(1));
@@ -205,3 +219,25 @@ it("offers Retry on another machine's run the host gave up waiting on", async ()
   }
 });
 
+for (const theme of ["light", "dark"] as const) {
+  it(`${theme} hides a blank preparation log and keeps Retry available`, async () => {
+    const html = document.documentElement;
+    const wasDark = html.classList.contains("dark");
+    const scheme = html.style.colorScheme;
+    const ctx = await mount({ folderLog: theme === "light" ? " \n\t" : "```\n\n```" });
+    try {
+      html.classList.toggle("dark", theme === "dark");
+      html.style.colorScheme = theme;
+      ctx.host.style.background = "var(--surface-well)";
+      await vi.waitFor(() => expect(ctx.retryButton()).not.toBeNull());
+      expect(ctx.host.textContent).toContain("Check the drive");
+      await page.screenshot({ element: ctx.host, path: `../../../../.vitest/preparation-retry-${theme}.png` });
+      expect(ctx.host.textContent).not.toContain("Show log");
+      expect(ctx.host.querySelector("details pre")).toBeNull();
+    } finally {
+      ctx.cleanup();
+      html.classList.toggle("dark", wasDark);
+      html.style.colorScheme = scheme;
+    }
+  });
+}

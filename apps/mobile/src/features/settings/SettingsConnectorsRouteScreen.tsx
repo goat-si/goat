@@ -9,6 +9,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useEnvironments } from "../../state/environments";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { MobileConnectorBrandChip } from "./MobileConnectorBrandChip";
 import {
   useMobileConnectors,
   type MobileApprovalOrigin,
@@ -36,11 +37,13 @@ function ActionButton(props: {
       testID={props.testID}
       className={
         props.primary
-          ? "min-h-11 min-w-11 items-center justify-center rounded-full bg-foreground px-4 py-2 active:opacity-80 disabled:opacity-50"
-          : "min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-card px-4 py-2 active:opacity-75 disabled:opacity-50"
+          ? "h-11 max-w-full min-w-11 shrink items-center justify-center overflow-hidden rounded-full bg-foreground px-4 active:opacity-80 disabled:opacity-50"
+          : "h-11 max-w-full min-w-11 shrink items-center justify-center overflow-hidden rounded-full border border-border bg-card px-4 active:opacity-75 disabled:opacity-50"
       }
     >
       <Text
+        numberOfLines={1}
+        ellipsizeMode="tail"
         className={
           props.primary
             ? "text-sm font-medium text-screen"
@@ -53,13 +56,27 @@ function ActionButton(props: {
   );
 }
 
-function StatusPill(props: { readonly label: string; readonly testID?: string }) {
+function StatusPill(props: {
+  readonly label: string;
+  readonly wide?: boolean;
+  readonly testID?: string;
+}) {
   return (
     <View
       testID={props.testID}
-      className="rounded-full border border-border bg-screen px-2.5 py-0.5"
+      className={
+        props.wide
+          ? "h-6 max-w-60 shrink items-center justify-center self-start overflow-hidden rounded-full border border-border bg-screen px-2.5"
+          : "h-6 max-w-44 shrink items-center justify-center self-start overflow-hidden rounded-full border border-border bg-screen px-2.5"
+      }
     >
-      <Text className="text-xs font-medium text-foreground-muted">{props.label}</Text>
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="tail"
+        className="text-xs font-medium text-foreground-muted"
+      >
+        {props.label}
+      </Text>
     </View>
   );
 }
@@ -70,7 +87,7 @@ function OriginLine(props: { readonly origin: MobileApprovalOrigin }) {
   const label = origin.botName
     ? gt("Requested by {bot} ({role})", { bot: origin.botName, role: origin.role ?? "subagent" })
     : gt("Requested from thread {thread}", { thread: origin.threadId });
-  return <StatusPill label={label} testID="mobile-approval-origin" />;
+  return <StatusPill label={label} wide testID="mobile-approval-origin" />;
 }
 
 function ApprovalCard(props: {
@@ -86,11 +103,18 @@ function ApprovalCard(props: {
         testID={`mobile-connector-approval-${preview.approvalId}`}
         className="gap-2.5 rounded-2xl border border-border bg-card p-4"
       >
-        <View className="flex-row flex-wrap items-center justify-between gap-2">
-          <Text className="text-base font-semibold text-foreground">
-            {gt("Email Draft-to-Send approval")}
-          </Text>
-          <StatusPill label={gt("Enforced even at Full Access")} />
+        <View className="flex-row items-center justify-between gap-2.5">
+          <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+            <MobileConnectorBrandChip connectorId={preview.connectorId} size="md" />
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              className="min-w-0 flex-1 text-base font-semibold text-foreground"
+            >
+              {gt("Email Draft-to-Send approval")}
+            </Text>
+          </View>
+          <StatusPill label={gt("Enforced even at Full Access")} wide />
         </View>
         {preview.origin ? (
           <View className="flex-row flex-wrap">
@@ -118,8 +142,18 @@ function ApprovalCard(props: {
             {gt("Attachments")}: {preview.attachmentNames.join(", ")}
           </Text>
         ) : null}
-        <Text className="text-sm font-medium text-foreground">{preview.subject}</Text>
-        <Text className="rounded-xl border border-border bg-screen p-3 text-xs text-foreground">
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          className="text-sm font-medium text-foreground"
+        >
+          {preview.subject}
+        </Text>
+        <Text
+          numberOfLines={6}
+          ellipsizeMode="tail"
+          className="rounded-xl border border-border bg-screen p-3 text-xs text-foreground"
+        >
           {preview.bodyPreview}
         </Text>
         <View className="flex-row justify-end gap-2 pt-1">
@@ -152,10 +186,17 @@ function ApprovalCard(props: {
       testID={`mobile-connector-approval-${preview.approvalId}`}
       className="gap-2.5 rounded-2xl border border-border bg-card p-4"
     >
-      <View className="flex-row flex-wrap items-center justify-between gap-2">
-        <Text className="text-base font-semibold text-foreground">
-          {gt("Approve install: {name}", { name: preview.displayName })}
-        </Text>
+      <View className="flex-row items-center justify-between gap-2.5">
+        <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+          <MobileConnectorBrandChip connectorId={preview.connectorId} size="md" />
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            className="min-w-0 flex-1 text-base font-semibold text-foreground"
+          >
+            {gt("Approve install: {name}", { name: preview.displayName })}
+          </Text>
+        </View>
         <StatusPill label={gt("Human approval required")} />
       </View>
       {preview.origin ? (
@@ -241,12 +282,31 @@ function ConnectorItemCard(props: {
       testID={`mobile-connector-card-${connector.id}`}
       className="gap-3 rounded-2xl border border-border bg-card p-4"
     >
-      <View className="flex-row flex-wrap items-center justify-between gap-2">
-        <View className="flex-1 gap-1">
-          <Text className="text-base font-semibold text-foreground">{connector.displayName}</Text>
-          {connector.healthDetail ? (
-            <Text className="text-xs text-foreground-muted">{connector.healthDetail}</Text>
-          ) : null}
+      <View className="flex-row items-center justify-between gap-2.5">
+        <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+          <MobileConnectorBrandChip
+            connectorId={connector.id}
+            presetId={connector.catalogPresetId}
+            size="md"
+          />
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              className="text-base font-semibold text-foreground"
+            >
+              {connector.displayName}
+            </Text>
+            {connector.healthDetail ? (
+              <Text
+                numberOfLines={2}
+                ellipsizeMode="tail"
+                className="text-xs text-foreground-muted"
+              >
+                {connector.healthDetail}
+              </Text>
+            ) : null}
+          </View>
         </View>
         <StatusPill label={statusText} testID={`mobile-connector-status-${connector.id}`} />
       </View>
@@ -321,11 +381,13 @@ function ConnectorItemCard(props: {
                 }
                 className={
                   active
-                    ? "min-h-11 min-w-11 items-center justify-center rounded-full bg-foreground px-3.5 py-2 disabled:opacity-50"
-                    : "min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-screen px-3.5 py-2 disabled:opacity-50"
+                    ? "h-11 max-w-36 min-w-11 shrink items-center justify-center overflow-hidden rounded-full bg-foreground px-3.5 disabled:opacity-50"
+                    : "h-11 max-w-36 min-w-11 shrink items-center justify-center overflow-hidden rounded-full border border-border bg-screen px-3.5 disabled:opacity-50"
                 }
               >
                 <Text
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
                   className={
                     active
                       ? "text-xs font-medium text-screen"
@@ -517,15 +579,26 @@ export function MobileConnectorsBody(props: { readonly controller: MobileConnect
           {snapshot.standingGrants.map((grant) => (
             <View
               key={grant.grantId}
-              className="flex-row flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card p-3"
+              className="flex-row items-center justify-between gap-2.5 rounded-2xl border border-border bg-card p-3"
             >
-              <View className="flex-1 gap-0.5">
-                <Text className="text-sm font-medium text-foreground">
-                  {grant.connectorId} · {grant.action}
-                </Text>
-                <Text className="text-xs text-foreground-muted">
-                  {grant.accountId} → {grant.recipientOrTarget}
-                </Text>
+              <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+                <MobileConnectorBrandChip connectorId={grant.connectorId} size="sm" />
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                    className="text-sm font-medium text-foreground"
+                  >
+                    {grant.connectorId} · {grant.action}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                    className="text-xs text-foreground-muted"
+                  >
+                    {grant.accountId} → {grant.recipientOrTarget}
+                  </Text>
+                </View>
               </View>
               <ActionButton
                 label={gt("Revoke")}

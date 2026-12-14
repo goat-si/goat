@@ -422,20 +422,22 @@ pub(super) async fn execute_5(
                     .into());
                 }
             }
-            // Bot model policy: options the picked model does not offer are refused before anything
-            // changes (with the policy off they are dropped, as before).
-            if let Some(selection) = &model_selection
-                && let Some(card) = store.card(&thread_id)
-                && let Err(unavailable) = crate::bot::model_policy::explicit_pick(
-                    host,
-                    selection,
-                    selection.instance_id != card.engine.provider_instance_id,
-                )
-            {
-                return Err(Refused::passing_error(
-                    crate::bot::model_policy::command_refusal(&unavailable),
-                ));
-            }
+            // Validate and sanitize against one catalog snapshot before any writes.
+            let model_selection = match (model_selection, store.card(&thread_id)) {
+                (Some(selection), Some(card)) => Some(
+                    crate::bot::model_policy::explicit_pick(
+                        host,
+                        &selection,
+                        selection.instance_id != card.engine.provider_instance_id,
+                    )
+                    .map_err(|unavailable| {
+                        Refused::passing_error(crate::bot::model_policy::command_refusal(
+                            &unavailable,
+                        ))
+                    })?,
+                ),
+                (selection, _) => selection,
+            };
             // Bot threads share one unified cross-provider switching path with `update_bot`
             // (unstarted move, idle handoff, deferred switch while running, option sanitization).
             // A bot's chat tab (#4246) keeps its own provider and model: it takes the thread path
@@ -555,8 +557,6 @@ pub(super) async fn execute_5(
                     }
                 }
                 let runtime_changed = runtime_mode.is_some();
-                let selection =
-                    crate::bot::models::sanitize_selection_options(host, selection, true);
                 ask(host, &thread_id, |reply| Msg::SwitchProvider {
                     selection: selection.clone(),
                     defer_if_busy: false,
@@ -574,23 +574,16 @@ pub(super) async fn execute_5(
                 Some(selection) => provider_change(host, &thread_id, selection)?,
                 None => None,
             };
-            let sanitized_selection = model_selection.as_ref().map(|selection| {
-                crate::bot::models::sanitize_selection_options(
-                    host,
-                    selection,
-                    provider_instance_id.is_some(),
-                )
-            });
             let moving = provider_instance_id
                 .is_some()
-                .then(|| sanitized_selection.clone())
+                .then(|| model_selection.clone())
                 .flatten();
             let mode_changed = runtime_mode.is_some() || interaction_mode.is_some();
             let reply = change_maybe_serialized(
                 host,
                 &thread_id,
                 ThreadChanged {
-                    model_selection: sanitized_selection.clone(),
+                    model_selection: model_selection.clone(),
                     provider_instance_id,
                     runtime_mode,
                     interaction_mode,
@@ -616,7 +609,7 @@ pub(super) async fn execute_5(
             // The bot settings model picker changes the bot's own thread (provider wire, lane
             // P2-M): the profile's default model follows it.
             if let (Some(selection), Some(bot)) = (
-                sanitized_selection,
+                model_selection,
                 crate::bot::registry::primary_bot_of_thread(host, &thread_id),
             ) {
                 // The person's pick, even when it equals the host's own (no silent move).

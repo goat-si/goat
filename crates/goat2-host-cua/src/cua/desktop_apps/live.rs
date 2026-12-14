@@ -155,7 +155,7 @@ mod windows_live {
 }
 
 #[cfg(target_os = "macos")]
-mod macos {
+pub(super) mod macos {
     use super::*;
     use std::ffi::{CStr, c_char, c_void};
     use std::process::{Command, Stdio};
@@ -456,13 +456,19 @@ mod macos {
         installed
     }
 
+    pub fn inventory(home_dir: Option<&Path>) -> DesktopAppsSnapshot {
+        DesktopAppsSnapshot {
+            running: collect_running_apps(),
+            installed: collect_installed_apps_cached(home_dir),
+            ..Default::default()
+        }
+    }
+
     pub fn collect_snapshot(home_dir: Option<&Path>) -> DesktopAppsSnapshot {
         // SAFETY: Both calls are strictly read-only TCC preflight checks and NEVER prompt.
         let screen_recording_granted = unsafe { CGPreflightScreenCaptureAccess() };
         let accessibility_granted = unsafe { AXIsProcessTrusted() };
 
-        let running = collect_running_apps();
-        let installed = collect_installed_apps_cached(home_dir);
         let windows_by_pid = if screen_recording_granted {
             collect_visible_windows_when_permitted()
         } else {
@@ -470,11 +476,10 @@ mod macos {
         };
 
         DesktopAppsSnapshot {
-            running,
-            installed,
             windows_by_pid,
             screen_recording_granted,
             accessibility_granted,
+            ..inventory(home_dir)
         }
     }
 }

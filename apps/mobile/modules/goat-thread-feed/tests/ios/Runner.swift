@@ -3,6 +3,7 @@ import Foundation
 @main
 enum FeedTestRunner {
   static func main() {
+    FeedReducerRegistry.shared.register(TestFeedReducerBackend.make)
     testRowBatches()
     testPolicies()
     testMarkdown()

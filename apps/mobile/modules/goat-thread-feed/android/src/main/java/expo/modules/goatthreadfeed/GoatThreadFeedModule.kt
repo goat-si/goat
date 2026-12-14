@@ -1,8 +1,10 @@
 package expo.modules.goatthreadfeed
 
+import com.facebook.react.bridge.ReadableMap
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.types.Either
 
 private val THREAD_FEED_EVENTS = arrayOf(
   "onHistoryEdge",
@@ -27,7 +29,11 @@ private val THREAD_FEED_EVENTS = arrayOf(
 class GoatThreadFeedModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GoatThreadFeed")
-    Constants("historyRevision" to 1)
+    Constants("historyRevision" to 1, "structuredBatch" to true)
+
+    Function("isBackendAvailable") {
+      FeedReducerRegistry.isAvailable
+    }
 
     View(GoatThreadFeedView::class) {
       Prop("themeJson") { view: GoatThreadFeedView, json: String -> view.setThemeJson(json) }
@@ -50,13 +56,17 @@ class GoatThreadFeedModule : Module() {
       AsyncFunction("prepareForHistory") { view: GoatThreadFeedView -> view.prepareForHistory() }
       Events(*THREAD_FEED_EVENTS)
 
-      // Batches are JSON strings through an async call (not a prop) and are parsed off the main thread.
-      AsyncFunction("applyRowBatch") { view: GoatThreadFeedView, batchJson: String, promise: Promise ->
-        view.applyRowBatch(
-          batchJson,
-          resolve = { result -> promise.resolve(result) },
-          reject = { code, message -> promise.reject(code, message, null) },
-        )
+      // Batches arrive as structured ReadableMap directly (preserving nested nulls like afterId: null
+      // without Expo Map<String, Any?> crash and without JSON.stringify on the hot path) or legacy
+      // JSON strings from pre-refactor OTA bundles; reduction runs off the main thread in Rust.
+      AsyncFunction("applyRowBatch") { view: GoatThreadFeedView, payload: Either<String, ReadableMap>, promise: Promise ->
+        val resolve: (Map<String, Any>) -> Unit = { result -> promise.resolve(result) }
+        val reject: (String, String) -> Unit = { code, message -> promise.reject(code, message, null) }
+        when {
+          payload.`is`(String::class) -> view.applyRowBatch(payload.first(), resolve, reject)
+          payload.`is`(ReadableMap::class) -> view.applyRowBatch(payload.second(), resolve, reject)
+          else -> promise.reject("ERR_FEED_INVALID_PAYLOAD", "GoatThreadFeed expected structured batch map or JSON string", null)
+        }
       }
       AsyncFunction("scrollToBottom") { view: GoatThreadFeedView, _: Boolean -> view.scrollToBottom() }
       AsyncFunction("scrollToRow") { view: GoatThreadFeedView, rowId: String, position: String, _: Boolean ->

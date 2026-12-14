@@ -795,6 +795,7 @@ export function AccountSettingsMain({
         isBlockingMeshJoinState(cloudAccount.data.meshJoin.state) ? (
           <AccountMeshJoinPanel
             meshJoin={cloudAccount.data.meshJoin}
+            preferredProvider={cloudAccount.lastLoginProvider === "github" && cloudAccount.data.providers.github === "enabled" ? "github" : "google"}
             busy={cloudAccount.busyAction !== null}
             nowMs={cloudAccount.nowMs}
             onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}

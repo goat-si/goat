@@ -595,6 +595,48 @@ function setupLink(phase: string) {
   resetKeptPerComputerForTests();
 }
 
+it("hydrates only the persisted count before config, discarding it on an account change", async () => {
+  setupLink("connected");
+  link.config = null;
+  const accountAtom = Atom.make<string | null>("a");
+  const values = new Map<string, string>();
+  const store = createKeptSummaryStore({
+    read: async (_id, kind) => values.get(kind) ?? null,
+    write: async (_id, kind, raw) => { values.set(kind, raw); },
+    remove: async (_id, kind) => { values.delete(kind); },
+    markPurge: async () => { values.clear(); },
+    deleteSummaries: async () => { values.clear(); },
+    sweep: async () => {},
+  });
+  await store.keep(store.lease(EnvironmentId.make("env")), "asks", "pair", Date.now(),
+    decodeAsks({ asks: [ask("scout", "t", "Never on disk", at)], total: 1, truncated: false }));
+  installKeptSummaryPersistence(registry, {
+    accountAtom, store, scopes: async () => registry.get(accountAtom) === "a" ? ["pair"] : [],
+  });
+  await showRoster(true);
+  expect(container.textContent).toContain("Needs you · 1");
+  expect(container.textContent).not.toContain("Never on disk");
+  await act(async () => registry.set(accountAtom, "b"));
+  expect(container.textContent).not.toContain("Needs you · 1");
+});
+
+it("keeps just the waiting count through a connected config gap, then accepts live zero", async () => {
+  setupLink("connected");
+  await showRoster(true);
+  serve(read([ask("scout", "task-s", "Private text", at)]));
+  await act(async () => {});
+  expect(container.textContent).toContain("Private text");
+  link.config = null;
+  await showRoster(true);
+  expect(container.textContent).toContain("Needs you · 1");
+  expect(container.textContent).not.toContain("Private text");
+  expect(stripButton()).toBeNull();
+  link.config = { environment: { capabilities: { goatBotOpenAsks: true } } };
+  stage(read([]));
+  await showRoster(true);
+  expect(container.textContent).not.toContain("Needs you · 1");
+});
+
 it("hides live ask text immediately after disconnect, before an offline summary is restored", async () => {
   setupLink("connected");
   await showRoster(true);

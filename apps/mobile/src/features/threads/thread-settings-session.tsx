@@ -39,6 +39,7 @@ import {
   compatibleRuntimeModeForChoices,
   runtimeModeChoicesForSupportedModes,
 } from "./thread-settings-options";
+import type { PersistenceToggle } from "./threadPersistence";
 import { commandFailureText } from "../../lib/commandFailureText";
 import { canSelectModel, modelFavoriteKey } from "./thread-settings-sheet-state";
 
@@ -50,6 +51,8 @@ const EMPTY_MODEL_FAVORITES: ReadonlyArray<{
 const attemptedMigrationGenerations = new Map<EnvironmentId, number>();
 
 export type ThreadSettingsSessionProps = {
+  readonly persistencePending?: boolean | undefined;
+  readonly persistence?: PersistenceToggle | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
   readonly cwd: string | null;
@@ -72,6 +75,7 @@ export type ThreadSettingsSessionProps = {
 };
 
 export type ThreadSettingsSessionValue = {
+  readonly persistence?: PersistenceToggle | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
@@ -291,7 +295,8 @@ export function ThreadSettingsSessionProvider(
     option.selection.model === props.selectedModel.model;
   const isApplied = (option: ModelOption) =>
     !props.inheritedModelChoice?.selected && matchesSelection(option);
-  const descriptors = props.optionDescriptors;
+  // The shared picker is also used by bots and schedules. Only thread owners supply a toggle.
+  const descriptors = props.optionDescriptors.filter((entry) => entry.id !== "persistenceMode");
   const promptTraits = getPromptControlledTraits(descriptors, props.prompt);
   const findApplied = (groups: ReadonlyArray<ProviderGroup>) =>
     groups.flatMap((group) => group.models).find((option) => matchesSelection(option));
@@ -323,6 +328,7 @@ export function ThreadSettingsSessionProvider(
     group.models.some((model) => model.isLegacy),
   );
   const selectModel = (option: ModelOption) => {
+    if (props.persistencePending) return false;
     if (isApplied(option)) return true;
     if (!canSelectModel(option, props.providerGroups)) {
       Dialog.alert(
@@ -341,6 +347,7 @@ export function ThreadSettingsSessionProvider(
   };
 
   const applyOptionChange = (id: string, value: string | boolean) => {
+    if (props.persistencePending || id === "persistenceMode") return;
     const descriptor = descriptors.find((entry) => entry.id === id);
     const change =
       descriptor?.type === "select" && typeof value === "string"
@@ -353,7 +360,10 @@ export function ThreadSettingsSessionProvider(
     const next = change
       ? (change.modelOptions ?? [])
       : applyProviderOptionSelection(descriptors, { id, value });
-    if (next) props.onUpdateOptionSelections(next);
+    if (next) {
+      const mode = props.selectedModel?.options?.find((entry) => entry.id === "persistenceMode");
+      props.onUpdateOptionSelections(mode ? [...next, mode] : next);
+    }
   };
 
   const toggleProvider = (providerKey: string) => {
@@ -374,6 +384,7 @@ export function ThreadSettingsSessionProvider(
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
   const value = {
+    persistence: props.persistence,
     environmentId,
     providerInstanceId: props.providerInstanceId,
     providerGroups,

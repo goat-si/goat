@@ -26,6 +26,7 @@ import type {
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
+  RunId,
   ThreadId,
 } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
@@ -45,7 +46,9 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import {
   connectionRefusedAtom,
+  getKeptSummaryPersistence,
   keptAtom,
+  keptBotStampAtom,
   staleAtom,
 } from "../features/goat-bot/keptPerComputerStore";
 import { channelEnvironment } from "./channels";
@@ -200,10 +203,32 @@ const goalControl = createEnvironmentCommand(connectionAtomRuntime, {
     );
   }),
 });
+interface MobilePersistenceControlInput {
+  readonly threadId: ThreadId;
+  readonly action: "resume" | "pause";
+  readonly expectedRunId: RunId;
+}
+const persistenceControl = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "thread.persistenceControl",
+  execute: Effect.fn("MobileThreads.persistenceControl")(function* (input: MobilePersistenceControlInput) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const session = yield* SubscriptionRef.get(supervisor.session);
+    if (Option.isNone(session)) {
+      return yield* Effect.fail(new Error("Environment is not connected."));
+    }
+    const client = session.value.client as {
+      readonly "goat2.persistenceControl"?: (payload: MobilePersistenceControlInput) => Effect.Effect<void, Error>;
+    };
+    const control = client["goat2.persistenceControl"];
+    if (!control) return yield* Effect.fail(new Error("Persistence control is unavailable."));
+    return yield* control(input);
+  }),
+});
 export const threadEnvironment = {
   ...baseThreadEnvironment,
   loadEarlierHistory,
   goalControl,
+  persistenceControl,
 };
 export const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,
@@ -256,18 +281,20 @@ const loadedCachedShellSnapshots = new Map<EnvironmentId, OrchestrationV2ShellSn
  * re-runs SQLite reads. Reads go through the hydration slot: the viewed machine first, the rest
  * one at a time.
  */
-export const cachedShellSnapshotAtom = Atom.family((environmentId: EnvironmentId) =>
-  connectionAtomRuntime
-    .atom(loadCachedShellSnapshot(environmentId, loadedCachedShellSnapshots))
-    .pipe(
-      Atom.keepAlive,
-      Atom.map((result) =>
-        AsyncResult.getOrElse(result, () => loadedCachedShellSnapshots.get(environmentId) ?? null),
-      ),
-      Atom.keepAlive,
-      Atom.withLabel(`mobile-cached-shell-snapshot:${environmentId}`),
-    ),
-);
+const shellReadGeneration = Atom.family((_id: EnvironmentId) => Atom.make(0).pipe(Atom.keepAlive));
+export const cachedShellSnapshotAtom = Atom.family((environmentId: EnvironmentId) => {
+  const source = Atom.make((get) => {
+    const generation = get(shellReadGeneration(environmentId));
+    const registry = get.registry;
+    return connectionAtomRuntime.atom(loadCachedShellSnapshot(
+      environmentId, loadedCachedShellSnapshots, undefined,
+      () => registry.get(shellReadGeneration(environmentId)) === generation,
+    ));
+  });
+  return Atom.make((get) =>
+    AsyncResult.getOrElse(get(get(source)), () => loadedCachedShellSnapshots.get(environmentId) ?? null),
+  ).pipe(Atom.keepAlive, Atom.withLabel(`mobile-cached-shell-snapshot:${environmentId}`));
+});
 
 const steadyShells = createScopedSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -312,14 +339,16 @@ export const steadyNavigationThreadShellsAtom = Atom.make(
     const mayBorrow = (environmentId: EnvironmentId): boolean => {
       const known = borrowing.get(environmentId);
       if (known !== undefined) return known;
-      const entry = get(environmentCatalog.catalogValueAtom).entries.get(environmentId);
+      const catalog = get(environmentCatalog.catalogValueAtom);
+      const entry = catalog.entries.get(environmentId);
       // Not in the machine list yet (the first frames): its cached rows show. A disabled machine,
       // or one whose shell was read, shows only what it has now.
       const borrows =
-        entry === undefined ||
-        (entry.enabled &&
-          entry.unsupportedReason === undefined &&
-          get(steadyShells.snapshotAtom(environmentId)) === null);
+        entry === undefined
+          ? !catalog.isReady
+          : entry.enabled &&
+            entry.unsupportedReason === undefined &&
+            get(steadyShells.snapshotAtom(environmentId)) === null;
       borrowing.set(environmentId, borrows);
       return borrows;
     };
@@ -421,7 +450,7 @@ export function hydrateEnvironmentThreadTailCache(
       }),
     )
     .then((result) => {
-      if (result._tag !== "Success") {
+      if (inFlightTailHydrations.get(environmentId) !== run || result._tag !== "Success") {
         return null;
       }
       hydratedTailEnvironments.add(environmentId);
@@ -479,6 +508,19 @@ export function getCachedThreadBootstrapState(
   };
 }
 
+export function clearMobileThreadCache(
+  environmentId: EnvironmentId,
+  registry: AtomRegistry.AtomRegistry = appAtomRegistry,
+) {
+  hydratedTailEnvironments.delete(environmentId);
+  inFlightTailHydrations.delete(environmentId);
+  registry.update(cachedThreadTailEntriesAtom, (entries) =>
+    new Map([...entries].filter(([, entry]) => entry.environmentId !== environmentId)),
+  );
+  loadedCachedShellSnapshots.delete(environmentId);
+  registry.update(shellReadGeneration(environmentId), (previous) => previous + 1);
+}
+
 export function resetCachedThreadTailHydrationForTests(
   registry: Pick<AtomRegistry.AtomRegistry, "set"> = appAtomRegistry,
 ): void {
@@ -501,6 +543,14 @@ export const launchSubagentRowsAtom = Atom.make((get) => {
   return previousLaunchSubagentRows;
 }).pipe(Atom.withLabel("mobile-launch-subagent-rows"));
 
+/** Follow the same connected hosts as the decision feed, without requesting any extra threads. */
+export const pendingDecisionFeedAtom = Atom.make((get) => {
+  for (const [id, entry] of get(environmentCatalog.catalogValueAtom).entries) {
+    if (entry.enabled && get(environmentPresentations.presentationAtom(id))?.connection.phase === "connected" &&
+      get(serverEnvironment.decisionFeedPending(id))) return true;
+  }
+  return false;
+});
 export const decisionInbox = createDecisionInboxAtoms({
   threadBackedDecisions: true,
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -579,6 +629,13 @@ const appGoatBotReads: GoatBotConversationReads = {
     }
     if (appAtomRegistry.get(connectionRefusedAtom(environmentId))) return null;
     if (appAtomRegistry.get(staleAtom("bots", environmentId)) !== null) return null;
+    const stamp = appAtomRegistry.get(keptBotStampAtom(environmentId));
+    if (stamp !== null) {
+      if (stamp.expires <= Date.now()) return null;
+      const pairing = getKeptSummaryPersistence(appAtomRegistry)?.pairingAtom?.(environmentId);
+      const scope = pairing && appAtomRegistry.get(pairing);
+      if (scope != null && scope !== stamp.scope) return null;
+    }
     const kept = appAtomRegistry.get(keptAtom("bots", environmentId)) as {
       readonly bots?: ReadonlyArray<BotProfile>;
     } | null;

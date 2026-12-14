@@ -37,7 +37,8 @@ function onCreateBodies(source: string): Array<string> {
   return bodies;
 }
 
-const RUST_ENTRY = /\b(GoatClientCoreSockets|ClientCoreEngine|ConversationCache|GoatConversationCacheHost|CardIndexes)\s*\(|\bdefault(Engine|ConversationCache)Config\s*\(/;
+const RUST_ENTRY =
+  /\b(GoatClientCoreSockets|ClientCoreEngine|ConversationCache|GoatConversationCacheHost|CardIndexes|FeedReducerHandle|RowProjectorHandle|GoatFeedReducerBridge)\s*\(|\bdefault(Engine|ConversationCache)Config\s*\(/;
 
 const scratch: Array<string> = [];
 afterEach(() => {
@@ -114,6 +115,9 @@ describe("goat-pen-rs linking", () => {
     expect(podspec).toContain(
       "s.dependency '" + podName(NodePath.join(MODULE_DIR, "../goat-native-controls/ios/GoatNativeControls.podspec")) + "'",
     );
+    expect(podspec).toContain(
+      "s.dependency '" + podName(NodePath.join(MODULE_DIR, "../goat-thread-feed/GoatThreadFeedNative.podspec")) + "'",
+    );
     // The pod may not ask for a newer iOS than the app's deployment target.
     const appTarget = /deploymentTarget:\s*"([\d.]+)"/.exec(read(MOBILE_ROOT, "app.config.ts"))?.[1];
     expect(podspec).toContain(":ios => '" + appTarget + "'");
@@ -121,6 +125,10 @@ describe("goat-pen-rs linking", () => {
     const goatPenProject = autolinkedAndroidProject("@goat/mobile-pen-native");
     expect(goatPenProject).toBeDefined();
     expect(read(MODULE_DIR, "android/build.gradle")).toContain("implementation project(':" + goatPenProject + "')");
+
+    const threadFeedProject = autolinkedAndroidProject("@goat/mobile-thread-feed-native");
+    expect(threadFeedProject).toBeDefined();
+    expect(read(MODULE_DIR, "android/build.gradle")).toContain("implementation project(':" + threadFeedProject + "')");
   });
 
   // CocoaPods, and so every podspec evaluation, exists only on macOS.

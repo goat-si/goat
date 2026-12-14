@@ -28494,7 +28494,7 @@
       "type": "string"
     },
     "SignInChangeKind": {
-      "description": "Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP\nserver (`/api/mcp/oauth/*`) or the GitHub App device sign-in (`forge_github_app`).",
+      "description": "Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP\nserver, the GitHub App device sign-in or the local GOAT account.",
       "oneOf": [
         {
           "const": "mcpOAuth",
@@ -28504,6 +28504,16 @@
         {
           "const": "githubApp",
           "description": "A GitHub App sign-in started, finished, failed, was cancelled or signed out: read\n`forge_github_app` action `status` again.",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "The local account changed. Re-read GET /api/account/status.",
+          "type": "string"
+        },
+        {
+          "const": "accountSignedOut",
+          "description": "Discard outstanding sign-ins before re-reading account status after sign-out or unbind.",
           "type": "string"
         }
       ]
@@ -29648,6 +29658,7 @@
         {
           "enum": [
             "person",
+            "persistence_pause",
             "host",
             "engine",
             "tools_changed",
@@ -30927,6 +30938,10 @@
             }
           ],
           "description": "For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief."
+        },
+        "persistencePausedRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The confirmed pause that can still be continued in this session."
         },
         "pinOrderKey": {
           "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",

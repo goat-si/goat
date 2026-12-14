@@ -363,6 +363,8 @@ pub(super) fn runs_off_the_command_lock(frame: &Command) -> bool {
     matches!(
         frame,
         Command::FleetUpdateCheck { .. }
+        // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
+        | Command::PersistenceControl { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
         // Commits through the Pool record's leader (a quorum round trip): never under the command lock.

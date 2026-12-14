@@ -27,7 +27,22 @@ export function formatEnvironmentQueryError(cause: Cause.Cause<unknown>): string
     : "The environment request failed.";
 }
 
-function queryUpdatedAt(result: AsyncResult.AsyncResult<unknown, unknown>): number {
+// AsyncResult.value falls back to previousSuccess even after the server revoked access.
+const revoked = new WeakSet<object>();
+function denied(result: AsyncResult.AsyncResult<unknown, unknown>): boolean {
+  if (result._tag !== "Failure") return result._tag === "Success" && revoked.has(result);
+  const prior = Option.getOrNull(result.previousSuccess);
+  if (prior && revoked.has(prior)) return true;
+  const refused = result.cause.reasons.some((reason) => {
+    const error = Cause.isFailReason(reason) ? reason.error : Cause.isDieReason(reason) ? reason.defect : null;
+    return typeof error === "object" && error !== null && "_tag" in error && error._tag === "EnvironmentAuthorizationError";
+  });
+  if (refused && prior) revoked.add(prior);
+  return refused;
+}
+
+function queryUpdatedAt(result: AsyncResult.AsyncResult<unknown, unknown>, refused = denied(result)): number {
+  if (refused) return 0;
   return result._tag === "Success"
     ? result.timestamp
     : result._tag === "Failure"
@@ -41,15 +56,16 @@ export function useEnvironmentQuery<A, E>(
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
+  const refused = denied(result);
   return {
-    data: Option.getOrNull(AsyncResult.value(result)),
-    dataUpdatedAt: queryUpdatedAt(result),
+    data: refused ? null : Option.getOrNull(AsyncResult.value(result)),
+    dataUpdatedAt: queryUpdatedAt(result, refused),
     error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause) : null,
     failure:
       result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
     isPending: atom !== null && result.waiting,
-    isSuccess: result._tag === "Success",
-    successResult: result._tag === "Success" && !result.waiting ? result : null,
+    isSuccess: result._tag === "Success" && !refused,
+    successResult: result._tag === "Success" && !result.waiting && !refused ? result : null,
     refresh,
   };
 }

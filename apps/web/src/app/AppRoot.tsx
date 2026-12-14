@@ -1,6 +1,6 @@
 // The app root: scene gating, the providers and app-wide mounts around the workspace.
 import { Suspense, useEffect, useState, type ReactNode } from "react";
-import { useClient } from "../host/HostProvider.tsx";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { StorageCleanupFeed } from "../host/client.ts";
 import { type UiStore } from "../ui-state/uiState.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
@@ -11,6 +11,7 @@ import { hostProviderPort, type HostProviderPort } from "../providers/hostProvid
 import { ProvidersProvider } from "../providers/context.tsx";
 import { startTrayMenuFeed } from "../desktop/trayMenuFeed.ts";
 import { startThreadPopoutOutboxAdoption } from "../desktop/threadPopoutOutbox.ts";
+import { reconcileAccountReturn } from "../auth/cloudAccountClient.ts";
 import { requestSignInReconcile } from "../auth/signInReconcile.ts";
 import { useDesktopStrings } from "../desktop/useDesktopStrings.ts";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
@@ -21,6 +22,7 @@ import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { configureHostedQrFakeScene } from "../hosted/hostedQrAuth.ts";
 import { configureHostedFakeScene, extractAndStripPairingFragment, isHostedBrowserOrigin, isHostedFakeScene } from "../hosted/hostedRuntime.ts";
 import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
+import { Disconnected } from "./workspaceParts.tsx";
 import { Workspace } from "./Workspace.tsx";
 
 export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = isHostedBrowserOrigin()): string | null {
@@ -49,6 +51,8 @@ export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   useDesktopStrings();
   const effectiveScene = applyHostedOriginSceneGate(scene);
+  const refused = useHostSelector((s) => s.accessRefused, Object.is);
+  if (refused && !isHostedBrowserOrigin()) return <Disconnected />;
   if (effectiveScene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
@@ -123,7 +127,10 @@ export function WithProviders({ children }: { children: ReactNode }) {
     // P6-K: Settings > Shortcuts saves to this machine's <dataDir>/keybindings.json when the host keeps it.
     const stopKeybindingsHost = connectKeybindingsHost(client);
     // A sign-in this machine runs (MCP server, GitHub App) changed: the open Settings card re-reads it at once.
-    const stopSignInChanged = client.watchSignInChanged((kind) => requestSignInReconcile(kind));
+    const stopSignInChanged = client.watchSignInChanged((kind) => {
+      if (kind === "account" || kind === "accountSignedOut") void reconcileAccountReturn(kind);
+      else requestSignInReconcile(kind);
+    });
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
     return () => { stopSignInChanged(); stopKeybindingsHost(); stopAppearanceGuard(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };

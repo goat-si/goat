@@ -29,6 +29,7 @@ import { Textarea } from "../../components/ui/textarea.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
+import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
 import {
   decideConnectorApproval,
   installCatalogConnector,
@@ -232,84 +233,42 @@ function InstalledConnectorCard({
       data-connector-card={connector.id}
       className="flex flex-col gap-3 border-t border-border/60 px-3 py-3 first:border-t-0 sm:px-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-foreground">{connector.displayName}</span>
-            <Badge variant={statusBadgeVariant(connector.onboardingState, connector.health)}>
-              {t(statusLabelKey(connector.onboardingState, connector.health))}
-            </Badge>
-            <Badge variant="outline">{placementLabel}</Badge>
-            {draftToSendRequired ? (
-              <Badge variant="warning">{t("settings.connectors.draftSendGuardBadge")}</Badge>
-            ) : null}
+      <div className="flex flex-col gap-2">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <ConnectorBrandChip
+              connectorId={connector.id}
+              presetId={connector.catalogPresetId}
+              size="md"
+            />
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              <span className="max-w-[200px] shrink-0 truncate text-sm font-medium text-foreground">
+                {connector.displayName}
+              </span>
+              <Badge
+                variant={statusBadgeVariant(connector.onboardingState, connector.health)}
+                className="h-5 max-w-[132px] shrink-0 overflow-hidden whitespace-nowrap"
+              >
+                <span className="truncate">
+                  {t(statusLabelKey(connector.onboardingState, connector.health))}
+                </span>
+              </Badge>
+              <Badge
+                variant="outline"
+                className="h-5 max-w-[144px] shrink-0 overflow-hidden whitespace-nowrap"
+              >
+                <span className="truncate">{placementLabel}</span>
+              </Badge>
+              {draftToSendRequired ? (
+                <Badge
+                  variant="warning"
+                  className="h-5 max-w-[152px] shrink-0 overflow-hidden whitespace-nowrap"
+                >
+                  <span className="truncate">{t("settings.connectors.draftSendGuardBadge")}</span>
+                </Badge>
+              ) : null}
+            </div>
           </div>
-          {connector.healthDetail ? (
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {connector.healthDetail}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {connector.onboardingState === "needs_reconsent" ? (
-            <Button
-              size="sm"
-              variant="default"
-              disabled={locked}
-              data-connector-reconsent={connector.id}
-              onClick={() =>
-                void updateConnector(remoteMachineId, {
-                  connectorId: connector.id,
-                  reconsent: true,
-                  expectedSurfaceHash: connector.surfaceHash,
-                })
-              }
-            >
-              {t("settings.connectors.approval.approveInstall")}
-            </Button>
-          ) : null}
-          {oauthSupported ? (
-            <Button
-              size="sm"
-              variant={connector.onboardingState === "needs_auth" ? "default" : "outline"}
-              disabled={locked || isPendingApproval}
-              data-connector-oauth-login={connector.id}
-              onClick={() => void startConnectorOAuthLogin(remoteMachineId, connector.id)}
-            >
-              {connector.onboardingState === "connected"
-                ? t("settings.connectors.actionReauth")
-                : t("settings.connectors.actionSignIn")}
-            </Button>
-          ) : null}
-          {oauthSupported && connector.onboardingState === "connected" ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={locked || isPendingApproval}
-              data-connector-oauth-revoke={connector.id}
-              onClick={() => void revokeConnectorOAuth(remoteMachineId, connector.id)}
-            >
-              {t("settings.connectors.actionSignOut")}
-            </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => setExpanded((prev) => !prev)}
-          >
-            {expanded
-              ? t("settings.connectors.actionHideDetails")
-              : t("settings.connectors.actionManage")}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={locked || !connector.enabled || isPendingApproval}
-            onClick={() => void restartConnector(remoteMachineId, connector.id)}
-          >
-            {t("settings.connectors.actionRestart")}
-          </Button>
           <Switch
             aria-label={t("settings.connectors.toggleConnector", { name: connector.displayName })}
             checked={connector.enabled}
@@ -319,53 +278,122 @@ function InstalledConnectorCard({
             }
           />
         </div>
-      </div>
-
-      {connector.accounts.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5" data-connector-accounts={connector.id}>
-          {connector.accounts.map((acct) => (
-            <div
-              key={acct.id}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-foreground"
-            >
-              <span>{acct.label}</span>
-              {acct.isDefault ? (
-                <span className="text-muted-foreground">
-                  ({t("settings.connectors.defaultAccount")})
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={locked}
-                  className="text-xs underline text-muted-foreground hover:text-foreground disabled:opacity-50"
-                  onClick={() =>
-                    void updateConnector(remoteMachineId, {
-                      connectorId: connector.id,
-                      accountAction: { action: "set_default", accountId: acct.id },
-                    })
-                  }
+        {connector.healthDetail ? (
+          <p className="line-clamp-2 pl-10.5 text-xs leading-relaxed text-muted-foreground">
+            {connector.healthDetail}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-2 pl-10.5">
+          {connector.accounts.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5" data-connector-accounts={connector.id}>
+              {connector.accounts.map((acct) => (
+                <div
+                  key={acct.id}
+                  className="inline-flex h-6 max-w-[240px] shrink-0 items-center gap-1.5 overflow-hidden rounded-full border border-border bg-muted/50 px-2.5 text-xs text-foreground"
                 >
-                  {t("settings.connectors.setDefaultAccount")}
-                </button>
-              )}
-              <button
-                type="button"
+                  <span className="min-w-0 truncate">{acct.label}</span>
+                  {acct.isDefault ? (
+                    <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                      ({t("settings.connectors.defaultAccount")})
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      className="shrink-0 whitespace-nowrap text-xs underline text-muted-foreground hover:text-foreground disabled:opacity-50"
+                      onClick={() =>
+                        void updateConnector(remoteMachineId, {
+                          connectorId: connector.id,
+                          accountAction: { action: "set_default", accountId: acct.id },
+                        })
+                      }
+                    >
+                      {t("settings.connectors.setDefaultAccount")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={locked}
+                    aria-label={t("settings.connectors.removeAccount", { label: acct.label })}
+                    className="shrink-0 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    onClick={() =>
+                      void updateConnector(remoteMachineId, {
+                        connectorId: connector.id,
+                        accountAction: { action: "remove", accountId: acct.id },
+                      })
+                    }
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span />
+          )}
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {connector.onboardingState === "needs_reconsent" ? (
+              <Button
+                size="sm"
+                variant="default"
                 disabled={locked}
-                aria-label={t("settings.connectors.removeAccount", { label: acct.label })}
-                className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                data-connector-reconsent={connector.id}
                 onClick={() =>
                   void updateConnector(remoteMachineId, {
                     connectorId: connector.id,
-                    accountAction: { action: "remove", accountId: acct.id },
+                    reconsent: true,
+                    expectedSurfaceHash: connector.surfaceHash,
                   })
                 }
               >
-                ×
-              </button>
-            </div>
-          ))}
+                {t("settings.connectors.approval.approveInstall")}
+              </Button>
+            ) : null}
+            {oauthSupported ? (
+              <Button
+                size="sm"
+                variant={connector.onboardingState === "needs_auth" ? "default" : "outline"}
+                disabled={locked || isPendingApproval}
+                data-connector-oauth-login={connector.id}
+                onClick={() => void startConnectorOAuthLogin(remoteMachineId, connector.id)}
+              >
+                {connector.onboardingState === "connected"
+                  ? t("settings.connectors.actionReauth")
+                  : t("settings.connectors.actionSignIn")}
+              </Button>
+            ) : null}
+            {oauthSupported && connector.onboardingState === "connected" ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={locked || isPendingApproval}
+                data-connector-oauth-revoke={connector.id}
+                onClick={() => void revokeConnectorOAuth(remoteMachineId, connector.id)}
+              >
+                {t("settings.connectors.actionSignOut")}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setExpanded((prev) => !prev)}
+            >
+              {expanded
+                ? t("settings.connectors.actionHideDetails")
+                : t("settings.connectors.actionManage")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={locked || !connector.enabled || isPendingApproval}
+              onClick={() => void restartConnector(remoteMachineId, connector.id)}
+            >
+              {t("settings.connectors.actionRestart")}
+            </Button>
+          </div>
         </div>
-      ) : null}
+      </div>
 
       {expanded ? (
         <div className="flex flex-col gap-4 rounded-lg border border-border/70 bg-muted/30 p-3">
@@ -563,40 +591,72 @@ function StarterCatalogDialog({
                     <div
                       key={entry.id}
                       data-catalog-entry={entry.id}
-                      className="flex flex-col justify-between gap-2 rounded-xl border border-border bg-card p-3.5"
+                      className="flex h-full min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3.5"
                     >
-                      <div className="flex flex-col gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-medium text-foreground">
-                            {entry.displayName}
-                          </span>
-                          <Badge variant="outline">{t(authModeLabelKey(entry.authMode))}</Badge>
-                          {entry.requiresDraftToSendApproval ? (
-                            <Badge variant="warning">
-                              {t("settings.connectors.draftSendGuardBadge")}
-                            </Badge>
-                          ) : null}
-                          {entry.macosOnly && entry.authMode !== "local_stdio" ? (
-                            <Badge variant="outline">{t("settings.connectors.macosBadge")}</Badge>
-                          ) : null}
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <div className="flex min-w-0 items-start gap-2.5">
+                          <ConnectorBrandChip connectorId={entry.id} presetId={entry.id} size="md" />
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <span className="truncate text-sm font-medium text-foreground">
+                              {entry.displayName}
+                            </span>
+                            <div className="flex min-w-0 flex-wrap items-center gap-1">
+                              <Badge
+                                variant="outline"
+                                className="h-5 max-w-[132px] shrink-0 overflow-hidden whitespace-nowrap"
+                              >
+                                <span className="truncate">{t(authModeLabelKey(entry.authMode))}</span>
+                              </Badge>
+                              {entry.requiresDraftToSendApproval ? (
+                                <Badge
+                                  variant="warning"
+                                  className="h-5 max-w-[136px] shrink-0 overflow-hidden whitespace-nowrap"
+                                >
+                                  <span className="truncate">
+                                    {t("settings.connectors.draftSendGuardBadge")}
+                                  </span>
+                                </Badge>
+                              ) : null}
+                              {entry.macosOnly && entry.authMode !== "local_stdio" ? (
+                                <Badge
+                                  variant="outline"
+                                  className="h-5 max-w-[96px] shrink-0 overflow-hidden whitespace-nowrap"
+                                >
+                                  <span className="truncate">
+                                    {t("settings.connectors.macosBadge")}
+                                  </span>
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </div>
                         </div>
-                        <p className="text-xs leading-relaxed text-muted-foreground">
+                        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                           {entry.description}
                         </p>
                         {entry.guidanceNote ? (
-                          <p className="text-xs leading-relaxed text-muted-foreground/90">
+                          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground/90">
                             {entry.guidanceNote}
                           </p>
                         ) : null}
                       </div>
                       <div className="flex items-center justify-end gap-2 pt-1">
                         {isPhase2 ? (
-                          <Badge variant="outline">
-                            {t("settings.connectors.catalog.phase2Badge")}
+                          <Badge
+                            variant="outline"
+                            className="h-5 max-w-[136px] shrink-0 overflow-hidden whitespace-nowrap"
+                          >
+                            <span className="truncate">
+                              {t("settings.connectors.catalog.phase2Badge")}
+                            </span>
                           </Badge>
                         ) : installed ? (
-                          <Badge variant="default">
-                            {t("settings.connectors.catalog.installedBadge")}
+                          <Badge
+                            variant="default"
+                            className="h-5 max-w-[116px] shrink-0 overflow-hidden whitespace-nowrap"
+                          >
+                            <span className="truncate">
+                              {t("settings.connectors.catalog.installedBadge")}
+                            </span>
                           </Badge>
                         ) : (
                           <Button
@@ -659,8 +719,12 @@ export function ConnectorsHubSection({
       title={t("settings.connectors.hubTitle")}
       headerAction={
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline" data-connectors-machine-scope="">
-            {targetLabel}
+          <Badge
+            variant="outline"
+            data-connectors-machine-scope=""
+            className="h-6 max-w-[180px] shrink-0 overflow-hidden whitespace-nowrap"
+          >
+            <span className="truncate">{targetLabel}</span>
           </Badge>
           <Button
             size="sm"
@@ -705,8 +769,8 @@ export function ConnectorsHubSection({
                 onClick={() => setFilter(tab)}
                 className={
                   active
-                    ? "rounded-md bg-foreground px-2.5 py-1 text-xs font-medium text-background"
-                    : "rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                    ? "h-7 shrink-0 whitespace-nowrap rounded-md bg-foreground px-2.5 text-xs font-medium text-background"
+                    : "h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
                 }
               >
                 {t(`settings.connectors.filter.${tab}`)}
@@ -804,14 +868,24 @@ export function ConnectorsHubSection({
                     window.location.assign(ch.settingsPath);
                   }
                 }}
-                className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/60"
+                className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border/70 bg-muted/30 px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/60"
               >
-                <span className="font-medium text-foreground">{ch.displayName}</span>
-                <Badge variant={ch.connected ? "default" : "outline"}>
-                  {ch.connected
-                    ? t("settings.connectors.channelConnected")
-                    : t("settings.connectors.channelNotConnected")}
-                </Badge>
+                <ConnectorBrandChip connectorId={ch.platform} size="md" />
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    {ch.displayName}
+                  </span>
+                  <Badge
+                    variant={ch.connected ? "default" : "outline"}
+                    className="h-5 max-w-full self-start overflow-hidden px-1.5 whitespace-nowrap"
+                  >
+                    <span className="truncate">
+                      {ch.connected
+                        ? t("settings.connectors.channelConnected")
+                        : t("settings.connectors.channelNotConnected")}
+                    </span>
+                  </Badge>
+                </span>
               </button>
             ))}
           </div>
@@ -827,20 +901,24 @@ export function ConnectorsHubSection({
             {standingGrants.map((grant) => (
               <div
                 key={grant.grantId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs"
+                className="flex min-w-0 items-center justify-between gap-2.5 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs"
               >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono text-foreground">{grant.connectorId}</span>
-                  <span className="text-muted-foreground">·</span>
-                  <span className="font-mono text-foreground">{grant.accountId}</span>
-                  <span className="text-muted-foreground">·</span>
-                  <span className="font-medium text-foreground">{grant.action}</span>
-                  <span className="text-muted-foreground">→</span>
-                  <span className="break-all text-foreground">{grant.recipientOrTarget}</span>
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <ConnectorBrandChip connectorId={grant.connectorId} size="sm" />
+                  <span className="min-w-0 truncate text-foreground">
+                    <span className="font-mono">{grant.connectorId}</span>
+                    <span className="mx-1 text-muted-foreground">·</span>
+                    <span className="font-mono">{grant.accountId}</span>
+                    <span className="mx-1 text-muted-foreground">·</span>
+                    <span className="font-medium">{grant.action}</span>
+                    <span className="mx-1 text-muted-foreground">→</span>
+                    <span>{grant.recipientOrTarget}</span>
+                  </span>
                 </div>
                 <Button
                   size="sm"
                   variant="outline"
+                  className="shrink-0 whitespace-nowrap"
                   disabled={snap.busyKey !== null || readOnlyRemote}
                   onClick={() => void revokeStandingGrant(remoteMachineId, grant.grantId)}
                 >

@@ -1,4 +1,4 @@
-import { goatBotName, type BotRosterEntry } from "@goat2/client-runtime/goatBot";
+import { goatBotName } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
@@ -54,6 +54,8 @@ import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
+
+type BotRosterEntry = ReturnType<typeof useMobileBotRoster>["bots"][number];
 
 const MEMBER_SHAPES: readonly WorkspaceBotShape[] = ["bean", "hex", "squircle", "cloud", "shield"];
 /** Bounded A3 pinned grid cap: 2 rows x 3 bots max. */
@@ -134,7 +136,7 @@ function rosterSessionRef(
   homeRef: ScopedThreadRef | null,
 ): ScopedThreadRef | null {
   const profile = entry.profile;
-  if (profile?.environmentId && profile.sessionThreadId)
+  if (profile && "environmentId" in profile && profile.environmentId && profile.sessionThreadId)
     return scopeThreadRef(profile.environmentId, profile.sessionThreadId);
   if (entry.kind === "main" && homeRef) return homeRef;
   return null;
@@ -196,7 +198,8 @@ function useBotStatus(input: {
       if (excerpt) return excerpt;
     }
     if (input.entry.kind === "main") return gt("Main assistant");
-    return input.entry.profile.purpose.trim() || gt("Member bot");
+    const profile = input.entry.profile;
+    return ("purpose" in profile && profile.purpose.trim()) || gt("Member bot");
   })();
   return { needsYou, working, subtitle };
 }
@@ -423,7 +426,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     gt("Paired machine");
 
   const selectedEnvId = fleetUi.selectedEnvironmentId;
-  const homeRef = home.botRef
+  const homeRef = home.botRef && home.botRef.environmentId === roster.environmentId && roster.readable !== false
     ? scopeThreadRef(home.botRef.environmentId, home.botRef.threadId)
     : null;
   const sessionRefs = roster.bots.map((entry) => rosterSessionRef(entry, homeRef));
@@ -435,13 +438,26 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     : countBotOwnedAsks(inboxState.items, sessionKeys);
   const ownedAsksAt = (index: number): number => {
     const ref = sessionRefs[index];
-    return ref ? (ownedAsks.get(sessionKey(ref)) ?? 0) : 0;
+    if (ref) return ownedAsks.get(sessionKey(ref)) ?? 0;
+    const botId = roster.bots[index]?.profile?.botId;
+    return roster.summary?.asks?.data.asks.filter((ask) => ask.botId === botId).length ?? 0;
   };
 
   const openBotEntry = (entry: BotRosterEntry) => {
+    if (entry.kind === "member" && !("sessionThreadId" in entry.profile) && roster.error) {
+      Alert.alert(entry.profile.name, roster.error);
+      return;
+    }
     selectDetail({
       name: "GoatBot",
-      params: entry.kind === "member" ? { botId: entry.profile.botId } : {},
+      params: entry.kind === "member"
+        ? {
+            botId: entry.profile.botId,
+            ...(!("sessionThreadId" in entry.profile) && roster.environmentId !== null
+              ? { rosterEnvironmentId: roster.environmentId }
+              : {}),
+          }
+        : {},
     });
   };
 
@@ -495,6 +511,11 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const onlineMachines = demoEnabled
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
+  const homeOffline = roster.environmentId !== null && roster.connected === false;
+  const listFailed = roster.connected && !!roster.error;
+  const retryList = listFailed && roster.canRetryBots;
+  const loadingHome = roster.connected && roster.membersUnknown;
+  const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   const fleetNeedsYouCount = fleetMachines.reduce((sum, machine) => sum + machine.waitingCount, 0);
   const activeMachineLabel =
     selectedEnvId !== null
@@ -695,8 +716,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
           </View>
         ) : null}
 
-        {/* Honest syncing / offline recovery strip when paired machines exist but none are online yet */}
-        {!demoEnabled && hasAnyMachine && onlineMachines === 0 ? (
+        {/* The fleet can be online while the selected Bot Home is unreachable. */}
+        {!demoEnabled && hasAnyMachine && (onlineMachines === 0 || homeOffline || loadingHome || listFailed) ? (
           <View
             testID="bots-connection-status-strip"
             accessibilityLiveRegion="polite"
@@ -711,14 +732,16 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
               />
               <View className="min-w-0 flex-1 gap-0.5">
                 <Text className="font-goat-semibold text-[15px] text-foreground">
-                  {workspace.state?.hasConnectingEnvironment
+                  {listFailed || loadingHome ? roster.computerLabel ?? gt("GOAT Bot") : syncing
                     ? gt("Connecting to your machine…")
                     : workspace.state?.networkStatus === "offline"
                       ? gt("You are offline")
-                      : gt("Paired machine is offline")}
+                      : homeOffline && roster.computerLabel
+                        ? gt("Unavailable while {computer} is offline", { computer: roster.computerLabel })
+                        : gt("Paired machine is offline")}
                 </Text>
                 <Text className="text-[13px] leading-5 text-foreground-muted">
-                  {workspace.state?.hasConnectingEnvironment
+                  {listFailed ? roster.error : syncing || loadingHome
                     ? gt("Syncing your bots and recent activity.")
                     : gt("Check that GOAT Desktop is awake and reachable, or open Machines to inspect connection status.")}
                 </Text>
@@ -726,12 +749,12 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Manage machines")}
-              onPress={() => openSettings(navigation, "SettingsEnvironments")}
+              accessibilityLabel={retryList ? gt("Try again") : gt("Manage machines")}
+              onPress={retryList ? roster.retryBots : () => openSettings(navigation, "SettingsEnvironments")}
               className="min-h-11 self-start items-center justify-center rounded-full bg-subtle-strong px-4 py-2 active:opacity-70"
             >
               <Text className="text-sm font-goat-medium text-foreground">
-                {gt("Manage machines")}
+                {retryList ? gt("Try again") : gt("Manage machines")}
               </Text>
             </Pressable>
           </View>
@@ -796,7 +819,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
           environmentId={newBotOn}
           manage={manage}
           mainName={mainName}
-          takenNames={roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ?? [])}
+          takenNames={roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ? [{ name: entry.profile.name }] : [])}
           // A sheet closes only itself: an older sheet's late answer leaves a newer one open.
           onClose={() => setNewBotOn((current) => (current === newBotOn ? null : current))}
           openIfStillHere={() => openIfStillHere(newBotOn)}

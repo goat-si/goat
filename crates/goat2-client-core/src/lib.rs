@@ -36,8 +36,11 @@ pub use indexes::{
     IndexNotifications, IndexSizes, LaunchedBy, NodeCardCount, select_child_cards,
 };
 pub use projection::{
-    EntryRow, FeedEntry, FeedRow, FeedRowKind, LiveBinding, ProjectionError, ProjectorOptions,
-    RowBatch, RowBody, RowOp, RowProjector, TextLane, TextLaneName,
+    DrainBoundsError, DrainLimits, EntryRow, FeedAppliedBatch, FeedApplyOutcome, FeedEntry,
+    FeedReducer, FeedRow, FeedRowKind, FeedViewCommands, LiveBinding, MessageAction,
+    ProjectionError, ProjectorOptions, RowBatch, RowBatchDiff, RowBatchInput, RowBatchRejection,
+    RowBody, RowOp, RowOpInput, RowPosition, RowProjector, TextLane, TextLaneDelta, TextLaneName,
+    TextLaneUpdate,
 };
 pub use scope::{ItemKey, StreamLane, StreamScope, ThreadKey};
 pub use stream::{

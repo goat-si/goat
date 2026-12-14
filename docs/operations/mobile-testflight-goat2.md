@@ -80,23 +80,16 @@ archive.
 
 ### goat-pen-rs in release builds
 
-Before prebuild, the script decides whether this build links goat-pen-rs, and prints the decision
-(also with `--dry-run`):
+TestFlight and Release simulator builds require the client core. The script sets
+`GOAT_MOBILE_REQUIRE_CLIENT_CORE=1` and links the matching `GoatClientCoreFFI.xcframework`
+and Swift bindings. When artifacts are missing or stale it first tries
+`apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios`. A missing toolchain, failed
+build, explicit exclusion or fingerprint mismatch stops the release. The generated Xcode app
+phase also checks the installed pod, including after a Debug prebuild.
 
-- Its artifacts (`ios/Vendor/GoatClientCoreFFI.xcframework` and the generated bindings) match the
-  current Rust sources: linked.
-- They are missing or stale and this Mac has Xcode and the Rust iOS targets: the script runs
-  `apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios` first. A build that fails fails the
-  release.
-- They are missing or stale and this Mac cannot build them: the build leaves goat-pen-rs out with a
-  warning. The app then runs as it did before goat-pen-rs was linked (no conversation cache switch in
-  Settings > Storage). `GOAT_MOBILE_REQUIRE_PEN_RS=1` makes this a failure instead;
-  `GOAT_MOBILE_LINK_PEN_RS=0` always leaves it out.
-
-Android Beta builds (`scripts/android-build.sh` on the Linux build box) follow the same rules with
-`build-goat-pen-rs.sh android` (owner, once: `rustup target add --toolchain 1.95 aarch64-linux-android
-armv7-linux-androideabi i686-linux-android x86_64-linux-android`), and check every native library in the
-APKs for Google Play's 16 KB page alignment.
+Android Release and Beta builds require the matching Kotlin bindings and all four ABI libraries
+in `jniLibs`. The build script and generated Gradle app task both validate the stamp. Local Debug
+builds can still omit the core. See the [module build guide](../../apps/mobile/modules/goat-pen-rs/README.md).
 
 ## Local commands
 

@@ -664,6 +664,31 @@ async fn read_by(
     }
 }
 #[tokio::test]
+async fn oauth_handoff_push_is_local_to_one_data_dir_and_carries_no_identity() {
+    let (dir, host, _) = setup().await;
+    let other = tempfile::tempdir().unwrap();
+    let app =
+        super::router_with_tickets_and_data_dir(host, Default::default(), dir.path().to_owned());
+    let listener = super::test_listener();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ws = connect(&format!("ws://{addr}/ws")).await;
+    crate::account_http::SharedAccountCaches::for_data_dir(Some(other.path())).changed();
+    write(
+        &mut ws,
+        json!({"type":"stop_thread","reqId":"1","clientRequestId":"one","threadId":"t"}),
+    )
+    .await;
+    assert_eq!(read(&mut ws).await["type"], "command_result");
+    crate::account_http::SharedAccountCaches::for_data_dir(Some(dir.path())).changed();
+    assert_eq!(
+        read(&mut ws).await,
+        json!({"type":"sign_in_changed","kind":"account"})
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn auth_commands_bad_frame_and_page() {
     let (_dir, _host, url) = setup().await;
     let err = tokio_tungstenite::connect_async(format!("{url}?token=bad"))

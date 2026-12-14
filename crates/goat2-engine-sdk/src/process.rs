@@ -145,6 +145,13 @@ impl Launch {
         Ok((program, Vec::new()))
     }
 
+    /// Direct CLI only. A command shim that supplies a script to an interpreter has two
+    /// independently replaceable files, so its version cannot be cached by executable alone.
+    pub fn direct_executable(&self) -> Option<PathBuf> {
+        let (program, lead) = self.program_and_lead_args().ok()?;
+        lead.is_empty().then_some(program)
+    }
+
     /// The host's own agent identity and runtime wiring must not leak into an SDK child.
     pub fn without_host_identity(mut self) -> Self {
         self.env_remove_prefixes.extend([

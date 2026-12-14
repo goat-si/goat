@@ -20,6 +20,26 @@ import type { CodexHooksListEntry, CodexHooksStatus } from "@goat2/contracts-rs"
 
 export abstract class FakeHostScenes extends FakeHostState {
 
+  /** Advertise persistence only for the selected model in this test host. */
+  enablePersistenceScene(threadId: string) {
+    const selection = this.world.threads[threadId]?.card.engine.modelSelection;
+    const providers = this.world.providers;
+    const entry = providers?.entries.find((p) => p.instanceId === selection?.instanceId);
+    if (!selection || !providers || !entry) throw new Error("Missing persistence fixture provider");
+    // The demo accounts share model objects. Clone before editing the selected account.
+    const probe = structuredClone(entry.probe);
+    const model = probe.models.find((m) => m.slug === selection.model);
+    if (!model) throw new Error("Missing persistence fixture model");
+    model.shortName = "Demo";
+    const descriptors = model.capabilities?.optionDescriptors ?? [];
+    model.capabilities = { ...model.capabilities, optionDescriptors: [
+      ...descriptors.filter((d) => d.id !== "persistenceMode"),
+      { type: "boolean", id: "persistenceMode", label: "Persistence mode" },
+    ] };
+    entry.probe = probe;
+    providers.run({ type: "refresh_providers", instanceId: entry.instanceId });
+  }
+
   /** Tests: enable the Proactive Bot demo scene with a seeded briefing, pending draft, and audit receipts. */
   enableProactiveScene() {
     const nowMs = this.proactiveNowMs();

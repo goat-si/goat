@@ -105,6 +105,7 @@ export const REMOTE_THREAD_OPS = {
   // phone never approves, goat2-host-ws phone.rs).
   approve_worktree_script: { remote: "owner", since: "remoteWorktreeScripts", what: "Approving a setup script or Git hook of" },
   stop_held_turn: { remote: "owner", since: "remoteMoreThreadCommands", what: "Stopping a held Codex turn of" },
+  persistence_control: { remote: "owner", since: "remoteMoreThreadCommands", what: "Controlling persistence for" },
   goal_control: { remote: "owner", since: "remoteMoreThreadCommands", what: "Controlling the goal of" },
   // timeline
   create_asset_url: { remote: "owner", since: "remoteAssets", what: "Opening images and files of" }, get_turn_item: cmd("Loading item details of"),

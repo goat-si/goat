@@ -553,6 +553,18 @@ it("enqueues a checkbox only when its native text and source slot agree", async 
   );
 });
 
+it("sends CJK display repairs to native but enqueues only the original checkbox edit", async () => {
+  const body = "앞 **확인(1)**까지\n\n- [ ] 한국어__(설명)__은";
+  mocks.rows = [{ ...row(), body }];
+  mocks.taskText = "한국어(설명)은";
+  await act(async () => render());
+  expect(container.textContent).toContain("한국어**\u2060(설명)\u2060**은");
+  await act(async () => button("Native checkbox unchecked").click());
+  expect(mocks.enqueue).toHaveBeenCalledWith(
+    expect.objectContaining({ body: body.replace("[ ]", "[x]") }),
+  );
+});
+
 describe("live note editor", () => {
   const live = async (body: string) => {
     mocks.live = true;

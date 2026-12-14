@@ -3,6 +3,26 @@ package expo.modules.goatthreadfeed
 import java.net.URI
 import java.net.URISyntaxException
 
+/**
+ * An http(s) URL with a host and no user info, control characters or whitespace.
+ * Kept in `FeedPolicies.kt` so WebView popup guards work even when Rust is unlinked.
+ */
+fun feedIsHttpUrl(value: String): Boolean {
+  val lower = value.lowercase()
+  val rest = when {
+    lower.startsWith("https://") -> value.substring(8)
+    lower.startsWith("http://") -> value.substring(7)
+    else -> return false
+  }
+  for (i in value.indices) {
+    val code = value[i].code
+    if (code <= 0x20 || code == 0x7f) return false
+  }
+  val end = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it }
+  val authority = rest.substring(0, end)
+  return authority.isNotEmpty() && !authority.contains('@')
+}
+
 /** Which cookie jar and storage a feed WebView may use. */
 sealed class WebViewIsolation {
   /** A WebView profile of its own: cookies, storage and cache apart from the app's default profile. */

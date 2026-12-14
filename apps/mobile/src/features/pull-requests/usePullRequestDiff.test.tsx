@@ -240,6 +240,14 @@ it.each(["unanimated", "missing-completion"] as const)(
   },
 );
 
+it("drops loaded private patches when the continuation refuses access", async () => {
+  using screen = setup();
+  await screen.succeed(0, patch("private.ts", "second"));
+  act(() => screen.current.loadMore());
+  await act(async () => screen.requests[1]!.reject(Object.assign(new Error("denied"), { code: "permission_denied" })));
+  expect(screen.current.patch).toBe("");
+});
+
 it("retries a failed continuation without discarding loaded files or restarting page one", async () => {
   using screen = setup();
   await screen.succeed(0, patch("first.ts", "second"));

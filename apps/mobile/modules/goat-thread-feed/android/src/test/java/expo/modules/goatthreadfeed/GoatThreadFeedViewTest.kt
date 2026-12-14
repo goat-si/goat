@@ -7,14 +7,18 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import com.facebook.react.bridge.BridgeReactContext
+import com.facebook.react.bridge.JavaOnlyArray
+import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.uimanager.ThemedReactContext
 import expo.modules.kotlin.AppContext
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -30,6 +34,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class GoatThreadFeedViewTest {
+  @Before
+  fun registerTestBackend() {
+    FeedReducerRegistry.register { TestFeedReducerBackend() }
+  }
+
+  @After
+  fun clearTestBackend() {
+    FeedReducerRegistry.clearForTesting()
+  }
   /**
    * Like React Native's ReactViewGroup: Yoga sets the children's frames, so requestLayout() from below goes nowhere
    * and the parent's own measure and layout leave its children alone.
@@ -132,27 +145,57 @@ class GoatThreadFeedViewTest {
   fun runRowBatchRejectsEveryFailureExactlyOnce() {
     val direct: (Runnable) -> Unit = { it.run() }
     val post: (Runnable) -> Boolean = { it.run(); true }
-    val ok: (JsonValue?) -> Map<String, Any> = { mapOf("accepted" to true, "revision" to 1) }
+    val okReduce: (String) -> FeedBackendOutcome = { _ ->
+      FeedBackendOutcome.Rejected(0L, FeedRejection.INVALID, -1)
+    }
+    val okCommit: (FeedBackendOutcome) -> Map<String, Any> = { _ ->
+      mapOf("accepted" to true, "revision" to 1L)
+    }
     fun outcome(
       decoder: (Runnable) -> Unit = direct,
       main: (Runnable) -> Boolean = post,
-      parse: (String) -> JsonValue? = { null },
-      apply: (JsonValue?) -> Map<String, Any> = ok,
+      reduce: (String) -> FeedBackendOutcome = okReduce,
+      commitOnMain: (FeedBackendOutcome) -> Map<String, Any> = okCommit,
     ): List<String> {
       val answers = mutableListOf<String>()
       val logs = mutableListOf<String>()
-      runRowBatch("{}", decoder, main, parse, apply, BatchSettlement({ answers += "resolve" }, { code, _ -> answers += code }), { logs += it })
+      var latched: String? = null
+      runRowBatch(
+        payload = "{}",
+        decoder = decoder,
+        main = main,
+        latchedFailureCode = { latched },
+        latchFailure = { if (latched == null) latched = it },
+        reduce = reduce,
+        commitOnMain = commitOnMain,
+        settlement = BatchSettlement({ answers += "resolve" }, { code, _ -> answers += code }),
+        log = { logs += it },
+      )
       assertTrue(logs.none { it.contains("{}") })
       return answers
     }
     assertEquals(listOf("resolve"), outcome())
     assertEquals(listOf("ERR_FEED_GONE"), outcome(decoder = { throw java.util.concurrent.RejectedExecutionException() }))
-    assertEquals(listOf("ERR_FEED_DECODE"), outcome(parse = { throw IllegalStateException("bad") }))
+    assertEquals(listOf("ERR_FEED_DECODE"), outcome(reduce = { throw IllegalStateException("bad") }))
+    assertEquals(
+      listOf("ERR_FEED_BACKEND_UNAVAILABLE"),
+      outcome(reduce = { throw FeedBackendException("ERR_FEED_BACKEND_UNAVAILABLE", "missing") }),
+    )
     assertEquals(listOf("ERR_FEED_MAIN"), outcome(main = { false }))
-    assertEquals(listOf("ERR_FEED_APPLY"), outcome(apply = { throw IndexOutOfBoundsException() }))
+    assertEquals(listOf("ERR_FEED_APPLY"), outcome(commitOnMain = { throw IndexOutOfBoundsException() }))
     // A throw after the answer (a listener of the resolve) does not answer twice.
     val answers = mutableListOf<String>()
-    runRowBatch("{}", direct, post, { null }, ok, BatchSettlement({ answers += "resolve"; throw IllegalStateException() }, { code, _ -> answers += code }), {})
+    runRowBatch(
+      payload = "{}",
+      decoder = direct,
+      main = post,
+      latchedFailureCode = { null },
+      latchFailure = {},
+      reduce = okReduce,
+      commitOnMain = okCommit,
+      settlement = BatchSettlement({ answers += "resolve"; throw IllegalStateException() }, { code, _ -> answers += code }),
+      log = {},
+    )
     assertEquals(listOf("resolve"), answers)
   }
 
@@ -359,5 +402,44 @@ class GoatThreadFeedViewTest {
     feed.setContentInsets(top = 0)
     relayout(feed)
     checkTop(202)
+  }
+
+  @Test
+  fun structuredReadableMapWithNestedNullAfterIdAppliesCleanly() {
+    val (feed, list) = mountFeed()
+    val batch = JavaOnlyMap.of(
+      "fromRevision", 0.0,
+      "revision", 1.0,
+      "hasMore", false,
+      "ops", JavaOnlyArray.of(
+        JavaOnlyMap.of(
+          "op", "insert",
+          "afterId", null,
+          "rows", JavaOnlyArray.of(
+            JavaOnlyMap.of(
+              "id", "u-null",
+              "kind", "user",
+              "text", JavaOnlyMap.of("base", 0.0, "value", "Nested null OK"),
+            ),
+          ),
+        ),
+      ),
+    )
+    val answers = mutableListOf<Map<String, Any>>()
+    val errors = mutableListOf<String>()
+    feed.applyRowBatch(
+      batch,
+      resolve = { answers += it },
+      reject = { code, msg -> errors += "$code:$msg" },
+    )
+    val deadline = System.currentTimeMillis() + 10_000
+    while (answers.isEmpty() && errors.isEmpty() && System.currentTimeMillis() < deadline) {
+      idle()
+      Thread.sleep(5) // discipline-allow: test-fixed-sleep bounded 10 s poll for real decoder thread, then main
+    }
+    assertEquals(emptyList<String>(), errors)
+    assertEquals(1, answers.size)
+    assertEquals(true, answers[0]["accepted"])
+    assertEquals(1, list.childCount)
   }
 }

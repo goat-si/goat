@@ -45,6 +45,17 @@ pub(super) fn validate_provider(
     }
 }
 
+fn cancelled_start(state: &AccountHttpState, headers: &HeaderMap) -> Response {
+    let mut response = json_response(
+        StatusCode::CONFLICT,
+        json!({
+            "error": "sign_in_cancelled", "message": "Sign-in cancelled by sign-out."
+        }),
+    );
+    attach_origin_cors(&state.http_guard, headers, &mut response);
+    response
+}
+
 pub(super) async fn post_login(
     State(state): State<AccountHttpState>,
     headers: HeaderMap,
@@ -101,9 +112,13 @@ pub(super) async fn post_login(
                             }
                             _ => None,
                         };
+                        let generation = state.pending_handoffs.generation();
                         if let Some(mut r) = manage::reject_if_deleting(&state).await {
                             attach_origin_cors(&state.http_guard, &headers, &mut r);
                             return r;
+                        }
+                        if generation != state.pending_handoffs.generation() {
+                            return cancelled_start(&state, &headers);
                         }
                         // Reserved last, just before Pen: a refused or invalid request never spends a start (#5588).
                         let reserved_at = std::time::Instant::now();
@@ -190,6 +205,11 @@ pub(super) async fn post_login(
                                                     &handoff_nonce,
                                                 )
                                             });
+                                        // Do not let a late start put a nonce back after logout cleared this directory.
+                                        let _account = state.mutation_lock.lock().await;
+                                        if state.pending_handoffs.generation() != generation {
+                                            return cancelled_start(&state, &headers);
+                                        }
                                         let prior_account = state
                                             .last_seen_account_id
                                             .lock()
@@ -204,6 +224,7 @@ pub(super) async fn post_login(
                                         state.pending_handoffs.insert(
                                             oauth_handoff::PendingHandoff {
                                                 nonce: handoff_nonce,
+                                                desktop: oauth_handoff::desktop_origin(&headers),
                                                 device_code: device_code.clone(),
                                                 provider: resp_provider.clone(),
                                                 login_url: login_url.clone(),

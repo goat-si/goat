@@ -17,7 +17,7 @@ import {
   type TextLaneName,
   type WorkStatus,
 } from "../../../modules/goat-thread-feed/src/contract.ts";
-import { validateRow } from "../../../modules/goat-thread-feed/src/reducer.ts";
+import { validateRow } from "../../../modules/goat-thread-feed/src/validate.ts";
 import {
   feedTypographyFromMarkdownSizes,
   threadFeedThemeFromVariables,
@@ -33,7 +33,7 @@ import { splitGoatBotReply } from "./goatBotReplyParts";
 import type { GoatBotChatItem } from "./GoatBotUnreadMarker";
 
 /**
- * GOAT Bot's chat on the native thread feed (PRD Part 12, mobile.feedBot = native). Pure: GoatBotNativeFeed gives it
+ * GOAT Bot's chat on the native thread feed. Pure: GoatBotNativeFeed gives it
  * the chat's rows and live reply text, sends the batches it makes and routes the feed's taps through its action
  * table. Rows the native cells cannot draw keep the chat on the RN feed (goatBotNativeFeedFallback); an open question
  * (its answer buttons) and a failed send (Retry / Discard) are drawn by their RN rows in a strip under the native list

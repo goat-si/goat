@@ -67,6 +67,7 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeAppIconRef } from "./NativeAppIconRef.ts";
 import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
+import type { PersistenceControlAction } from "./PersistenceControlAction.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
 import type { ProactiveAction } from "./ProactiveAction.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
@@ -1177,7 +1178,7 @@ projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "typ
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteMoreThreadCommands`; a host before it refuses the field).
  */
-machine?: MachineRef, } | { "type": "goal_control", reqId: string, clientRequestId: string, threadId: ThreadId, action: GoalControlAction,
+machine?: MachineRef, } | { "type": "persistence_control", reqId: string, clientRequestId: string, threadId: ThreadId, action: PersistenceControlAction, expectedRunId: RunId, machine?: MachineRef, } | { "type": "goal_control", reqId: string, clientRequestId: string, threadId: ThreadId, action: GoalControlAction,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteMoreThreadCommands`; a host before it refuses the field).

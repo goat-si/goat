@@ -17,6 +17,8 @@ import type { FollowUpBehavior } from "../../lib/followUpBehavior";
 import type { ComposerTextPaste } from "../../native/GoatComposerEditor.types";
 
 export interface ThreadComposerProps {
+  readonly persistence?: import("./threadPersistence").PersistenceToggle | undefined;
+  readonly persistencePending?: boolean | undefined;
   readonly isDraft?: boolean;
   readonly canOperateThread: boolean;
   readonly placeholder: string;

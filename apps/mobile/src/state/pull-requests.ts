@@ -5,6 +5,9 @@ import {
   patchPullRequestListEntries,
   pullRequestPendingEditsAtom,
 } from "@goat2/client-runtime/state/pull-requests";
+import { PullRequestListResult } from "@goat2/contracts";
+import { persistQuery } from "@goat2/client-runtime/state/query-persistence";
+import { queryPersistenceKey } from "@goat2/client-runtime/state/runtime";
 import type { EnvironmentId, PullRequestListInput } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -17,7 +20,18 @@ import {
   type PullRequestStatsCache,
   type PullRequestListPages,
 } from "../features/pull-requests/pullRequestList";
+import { queryGeneration } from "../persistence/pairedDisplayCache";
 import { connectionAtomRuntime } from "../connection/runtime";
+
+// While capabilities are unknown, read exactly the persisted head without issuing a host request.
+const listPersistence = persistQuery(PullRequestListResult);
+export const cachedPullRequestList = Atom.family((key: string) => {
+  const target: { environmentId: EnvironmentId; input: PullRequestListInput } = JSON.parse(key);
+  return connectionAtomRuntime.atom(
+    listPersistence.load(target.environmentId, queryPersistenceKey("environment-data:pull-requests:list", target.input))
+      .pipe(Effect.map(Option.getOrNull)),
+  ).pipe(Atom.setIdleTTL(0));
+});
 
 export const pullRequestListPagesKey = (target: {
   readonly environmentId: EnvironmentId;
@@ -30,18 +44,24 @@ const pullRequestListPagesTargets = new WeakMap<
   { readonly environmentId: EnvironmentId; readonly input: PullRequestListInput }
 >();
 /** The pages loaded past each listing's head, keyed by {@link pullRequestListPagesKey}. */
-export const pullRequestListPagesFamily = Atom.family((key: string) => {
+const pagesByOwner = Atom.family((serialized: string) => {
+  const [key] = JSON.parse(serialized) as [string, string];
   const atom = Atom.make<PullRequestListPages | null>(null).pipe(Atom.setIdleTTL(5 * 60_000));
   pullRequestListPagesTargets.set(atom, JSON.parse(key));
   return atom;
 });
 
+export const pullRequestListPagesFamily = (key: string) =>
+  pagesByOwner(JSON.stringify([key, queryGeneration(JSON.parse(key).environmentId)]));
+
 /** Diff stats each environment has answered so far, so rows keep them when they scroll away. */
-export const pullRequestListStatsFamily = Atom.family((_environmentId: string) =>
+const statsByOwner = Atom.family((_environmentId: string) =>
   Atom.make<PullRequestStatsCache>(EMPTY_PULL_REQUEST_STATS_CACHE).pipe(
     Atom.setIdleTTL(5 * 60_000),
   ),
 );
+
+export const pullRequestListStatsFamily = (id: string) => statsByOwner(JSON.stringify([id, queryGeneration(id)]));
 
 export const composerPullRequests = createPullRequestEnvironmentAtoms(connectionAtomRuntime, {
   // Rows on pages past each listing's head; the head itself is patched where it is cached.
@@ -50,7 +70,8 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
       for (const atom of registry.getNodes().keys()) {
         const listing =
           typeof atom === "string" ? undefined : pullRequestListPagesTargets.get(atom);
-        if (listing === undefined || listing.environmentId !== target.environmentId) continue;
+        if (listing === undefined || listing.environmentId !== target.environmentId ||
+            atom !== pullRequestListPagesFamily(JSON.stringify(listing))) continue;
         registry.update(atom as Atom.Writable<PullRequestListPages | null>, (pages) => {
           if (pages === null) return pages;
           const entries = patchPullRequestListEntries(
@@ -69,7 +90,8 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
       for (const atom of registry.getNodes().keys()) {
         const listing =
           typeof atom === "string" ? undefined : pullRequestListPagesTargets.get(atom);
-        if (listing === undefined || listing.environmentId !== target.environmentId) continue;
+        if (listing === undefined || listing.environmentId !== target.environmentId ||
+            atom !== pullRequestListPagesFamily(JSON.stringify(listing))) continue;
         registry.update(atom as Atom.Writable<PullRequestListPages | null>, (pages) => {
           if (pages === null) return pages;
           const entries = editHeldPullRequestListEntries(

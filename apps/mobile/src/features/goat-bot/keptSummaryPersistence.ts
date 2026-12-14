@@ -1,8 +1,10 @@
+import { sha256HexUtf8 } from "@goat2/client";
 import {
   connectionRoutes,
   CredentialStore,
   credentialConnectionId,
   RELAY_ROUTE_ID,
+  type Goat2PenConnectionTarget,
 } from "@goat2/client-runtime/connection";
 import { TokenStore } from "@goat2/client-runtime/authorization";
 import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
@@ -20,6 +22,7 @@ import {
 } from "../../state/foreground-resume-coordinator";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { penMachineRecords, subscribePenMachineRecords } from "../../connection/penMachines";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { runtime } from "../../lib/runtime";
 import {
@@ -29,7 +32,11 @@ import {
   botSummaryPurgeKey,
   MobileDatabase,
 } from "../../persistence/mobile-database";
-import { secureStore } from "../../persistence/namespaced-secure-store";
+import {
+  nativeSecretStore,
+  secureStore,
+  subscribeNativeSecretChange,
+} from "../../persistence/namespaced-secure-store";
 import { environmentSession } from "../../state/session";
 import { createKeptSummaryStore, type KeptKind } from "./keptSummaryStore";
 
@@ -79,6 +86,54 @@ const openStore = () =>
 const accountAtom = Atom.map(managedRelaySessionAtom, (session) => session?.accountId ?? null);
 const fingerprint = (value: string) => digestStringAsync(CryptoDigestAlgorithm.SHA256, value);
 
+// Pen has no HTTP authorization. Bind its route to both peers and its storage scope
+// to the current keychain item, including when an account reuses the same key name.
+const penRoute = (target: Goat2PenConnectionTarget) =>
+  sha256HexUtf8(
+    JSON.stringify([
+      target.environmentId,
+      "pen",
+      target.nodeId,
+      target.noisePub,
+      target.phoneKeyRef,
+    ]),
+  );
+
+async function penScope(target: Goat2PenConnectionTarget): Promise<string | null> {
+  const records = penMachineRecords(secureStore);
+  const machine = await records.read(target.nodeId);
+  if (
+    !machine ||
+    machine.refusedAt !== undefined ||
+    machine.environmentId !== target.environmentId ||
+    machine.noisePub !== target.noisePub ||
+    machine.phoneKeyRef !== target.phoneKeyRef ||
+    !(await records.ids()).includes(target.nodeId)
+  )
+    return null;
+  const key = await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
+  if (!key) return null;
+  const route = penRoute(target);
+  const proof = await fingerprint(JSON.stringify([route, machine.pairedAt, key]));
+  return route + "." + proof;
+}
+
+// Compare a restored scope synchronously on route changes. No credentials enter React state.
+// The asynchronous scopes check still verifies the pairing against secure storage.
+const pairingAtom = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) => {
+    const prepared = Option.getOrNull(get(environmentSession.preparedConnectionValueAtom(id)));
+    if (prepared === null) return null;
+    if (prepared.target?._tag === "Goat2PenConnectionTarget") return penRoute(prepared.target);
+    const auth = prepared.httpAuthorization;
+    if (auth?._tag === "Bearer") return sha256HexUtf8(JSON.stringify([id, "bearer", auth.token]));
+    const account = get(accountAtom);
+    if (auth?._tag === "Dpop")
+      return account === null ? "" : sha256HexUtf8(JSON.stringify([id, "relay", account]));
+    return "";
+  }),
+);
+
 const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
   label: "mobile.keptBotSummary.pairingScopes",
   execute: Effect.fn("MobileKeptBotSummary.pairingScopes")(function* (
@@ -96,9 +151,23 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
     const pairingFingerprint = (kind: string, secret: string) =>
       Effect.promise(() => fingerprint(JSON.stringify([input.id, kind, secret])));
 
+    const penScopes: string[] = [];
     const secrets = new Set<string>();
     let hasRelayRoute = false;
     for (const route of connectionRoutes(entry)) {
+      const target = route.target;
+      if (target._tag === "Goat2PenConnectionTarget") {
+        if (target.environmentId !== input.id) continue;
+        if (
+          input.live &&
+          (prepared?.target?._tag !== "Goat2PenConnectionTarget" ||
+            penRoute(prepared.target) !== penRoute(target))
+        )
+          continue;
+        const scope = yield* Effect.promise(() => penScope(target));
+        if (scope !== null) penScopes.push(scope);
+        continue;
+      }
       const profile = Option.getOrNull(route.profile);
       if (route.target._tag === "RelayConnectionTarget") {
         hasRelayRoute = true;
@@ -141,6 +210,7 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
         registry.get(environmentSession.preparedConnectionValueAtom(input.id)),
       );
       if (prepared !== current) return [];
+      if (prepared?.target?._tag === "Goat2PenConnectionTarget") return penScopes;
       const auth = prepared?.httpAuthorization;
       if (auth?._tag === "Bearer" && secrets.has(auth.token))
         return [yield* pairingFingerprint("bearer", auth.token)];
@@ -156,9 +226,49 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
     const scopes = yield* Effect.forEach(secrets, (secret) => pairingFingerprint("bearer", secret));
     if (hasRelayRoute && relayAccount)
       scopes.push(yield* pairingFingerprint("relay", relayAccount));
-    return scopes;
+    return [...penScopes, ...scopes];
   }),
 });
+
+// Keychain writes can revoke a pairing without replacing the catalog entry. Follow
+// every authorized Pen route, including an alternate behind a preferred LAN path.
+function followPairings(
+  registry: AtomRegistry.AtomRegistry,
+  invalidate: (id: EnvironmentId) => void,
+) {
+  let release: Array<() => void> = [];
+  const stop = registry.subscribe(
+    environmentCatalog.catalogValueAtom,
+    (catalog) => {
+      for (const dispose of release) dispose();
+      release = [];
+      for (const [id, entry] of catalog.entries) {
+        for (const { target } of connectionRoutes(entry)) {
+          if (target._tag !== "Goat2PenConnectionTarget") continue;
+          release.push(subscribeNativeSecretChange(target.phoneKeyRef, () => invalidate(id)));
+          release.push(
+            subscribePenMachineRecords(secureStore, (nodeId, machine) => {
+              if (target.nodeId !== nodeId) return;
+              if (
+                !machine ||
+                machine.refusedAt !== undefined ||
+                machine.environmentId !== id ||
+                machine.phoneKeyRef !== target.phoneKeyRef ||
+                machine.noisePub !== target.noisePub
+              )
+                invalidate(id);
+            }),
+          );
+        }
+      }
+    },
+    { immediate: true },
+  );
+  return () => {
+    stop();
+    for (const dispose of release) dispose();
+  };
+}
 
 export function createMobileKeptSummaryPersistence() {
   const store = openStore();
@@ -205,6 +315,9 @@ export function createMobileKeptSummaryPersistence() {
   return {
     store,
     accountAtom,
+    pairingAtom,
+    preparationAtom: environmentSession.preparedConnectionValueAtom,
+    followPairings,
     observeAccount,
     startMaintenance(onChange: () => void, onFailure: () => void) {
       const maintain = async () => {
@@ -221,6 +334,9 @@ export function createMobileKeptSummaryPersistence() {
       });
     },
     async scopes(registry: AtomRegistry.AtomRegistry, id: EnvironmentId, live: boolean) {
+      const prepared = live
+        ? registry.get(environmentSession.preparedConnectionValueAtom(id))
+        : null;
       const observed = accountWork;
       await observed;
       const account = registry.get(accountAtom);
@@ -229,6 +345,8 @@ export function createMobileKeptSummaryPersistence() {
       if (savedAccount !== (await accountFingerprint(account))) return [];
       const result = await resolveScopes.run(registry, { id, live });
       if (accountWork !== observed || registry.get(accountAtom) !== account) return [];
+      if (live && registry.get(environmentSession.preparedConnectionValueAtom(id)) !== prepared)
+        return [];
       if (result._tag === "Success") return result.value;
       throw new Error("Could not read the local pairing for the bot summary.");
     },

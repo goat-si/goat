@@ -165,6 +165,10 @@ describe("goatBotConversation", () => {
     });
   });
 
+  it("does not prepare a same-id member on another computer after a cached tap", () => {
+    expect(goatBotConversation({ botId: "researcher", rosterEnvironmentId: "other" }, goatBotReads())).toBeNull();
+  });
+
   it("resolves a named member to its own conversation on its own computer", () => {
     expect(goatBotConversation({ botId: "researcher" }, goatBotReads())).toEqual({
       destination: "bot",

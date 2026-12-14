@@ -101,6 +101,7 @@ export interface CloudAccountStoreSnapshot {
   readonly pendingLogin: CloudLoginStartPayload | null;
   readonly loginExpired: boolean;
   readonly loginError: string | null;
+  readonly lastLoginProvider?: CloudAuthProvider;
   readonly busyAction: "google" | "github" | "redeem" | "logout" | "retry" | null;
   readonly nowMs: number;
   readonly fakeMode: AuthGateFakeScene | null;

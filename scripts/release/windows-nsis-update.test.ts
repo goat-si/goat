@@ -10,12 +10,8 @@ import {
   WINDOWS_UPDATE_FOLDER_MARKER_TEXT as MARKER_TEXT,
 } from "./windows-nsis-script.ts";
 
-// Runs the Install and Uninstall sections buildWindowsNsisScript emits against a model of the user's disk and
-// registry (setup.exe /S). StrCmp ignores case; StrCmpS does not. StrCpy honors maxlen and start_offset, including
-// a negative maxlen (drop that many tail characters) and "" maxlen (start_offset only). An uninstaller started
-// with _?=<folder> runs in place ($EXEDIR == $INSTDIR, image locked) and must exit 0 after removing every other
-// install file; a copy under %TEMP% still deletes itself.
-
+// Model setup.exe /S, including case-sensitive StrCmpS, negative StrCpy lengths and locked
+// in-place uninstallers (_?=<folder>). Uninstall from a temporary copy also deletes the executable.
 const APP = "GOAT 2 (Nightly)";
 const EXE = "GOAT 2 (Nightly).exe";
 const LOCALAPPDATA = "C:\\Users\\Jane Doe\\AppData\\Local";
@@ -338,6 +334,8 @@ function run(
               for (const key of [...disk.registryKeys.keys()]) {
                 if (key === root || key.startsWith(root + "\\")) disk.registryKeys.delete(key);
               }
+              // Keep the legacy flat registry view in sync, just like DeleteRegKey below.
+              if (disk.registryKeys.size === 0) disk.registry.clear();
             }
             putFile(disk, proof);
           }
@@ -563,7 +561,8 @@ function run(
         case "WriteRegDWORD": {
           const subkey = args[1] as string;
           const name = args[2] as string;
-          const val = args[3] as string;
+          // NSIS decodes escaped double quotes before writing a registry string.
+          const val = (args[3] as string).replaceAll('$\\"', '"');
           let keyMap = disk.registryKeys.get(subkey);
           if (keyMap === undefined) {
             keyMap = new Map();
@@ -945,6 +944,8 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
     const root = "Software\\Classes\\goat2-nightly";
     const commandKey = root + "\\shell\\open\\command";
+    assert.equal(disk.registryKeys.get(root)?.get("URL Protocol"), "");
+    assert.equal(disk.registryKeys.get(commandKey)?.get(""), `"${DEFAULT_DIR}\\${EXE}" -- "%1"`);
     disk.registryKeys.set(commandKey, new Map([["", `"${DEFAULT_DIR}\\${EXE}" "%1"`]]));
     assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
     assert.equal([...disk.registryKeys.keys()].some((key) => key === root || key.startsWith(root + "\\")), false);

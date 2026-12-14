@@ -572,6 +572,20 @@ export function startAttachmentUpload(input: {
   }
 }
 
+/** An owner change must abort local work without deleting an id on the next host. */
+export function forgetOwnerUpload(imageId: string): void {
+  const job = heldUploadsByImageId.get(imageId);
+  if (job) {
+    heldUploadsByImageId.delete(imageId);
+    job.cancelled = true;
+    job.stopWatchingConnection();
+    job.abort?.();
+    job.release();
+    job.resolveSettled(new WebUploadError({ message: "Upload cancelled" }));
+  }
+  clearUploadState(imageId);
+}
+
 function cancelAttachmentUpload(imageId: string): void {
   const job = heldUploadsByImageId.get(imageId);
   if (!job) {

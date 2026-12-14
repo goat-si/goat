@@ -103,6 +103,12 @@ async function renderBrowser(props: {
   });
   return {
     host,
+    reconnect: async () => {
+      for (const connected of [false, true]) await act(async () => root.render(
+        <HostMemoryBrowser environmentId={ENV} machineLabel="Mac Studio" connected={connected}
+          supported={connected} searchQuery="" />
+      ));
+    },
     unmount: () => {
       act(() => root.unmount());
     },
@@ -191,7 +197,7 @@ describe("HostMemoryBrowser", () => {
       }),
     );
 
-    const { host, unmount } = await renderBrowser();
+    const { host, unmount, reconnect } = await renderBrowser();
     expect(host.textContent).toContain("2 memory files");
     expect(host.textContent).toContain("projects");
     expect(host.textContent).toContain("MEMORY.md");
@@ -209,6 +215,9 @@ describe("HostMemoryBrowser", () => {
       fileButton.click();
     });
     expect(host.textContent).toContain("Real memory content.");
+    await reconnect();
+    expect(host.textContent).toContain("Real memory content.");
+    expect(mocks.readFile).toHaveBeenCalledTimes(2);
     unmount();
   });
 

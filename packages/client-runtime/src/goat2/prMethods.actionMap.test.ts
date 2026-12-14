@@ -19,6 +19,8 @@ const SERVED = {
   "pullRequests.checks": "pull_request_get",
   "pullRequests.invalidate": "refresh flag on the next pull_request_get",
   "pullRequests.subscribeRefreshes": "subscribe_pull_request_refreshes",
+  "pullRequests.filesViewed": "pull_request_viewed_files",
+  "pullRequests.setFilesViewed": "pull_request_set_file_viewed",
   "pullRequests.activity": "pull_request_timeline",
   "pullRequests.diffFileContents": "pull_request_diff_file_contents",
   "pullRequests.linkedThreads": "pull_request_linked_threads",
@@ -75,6 +77,37 @@ describe("phone pull request actions on a GOAT 2 host", () => {
     })));
     expect(isUnknownRequestTagError(result.off, WS_METHODS.gitPreparePullRequestThread)).toBe(true);
     expect(result.on).toEqual(expected);
+  });
+  it("gates viewed reads and ordered per-file writes on the two advertised commands", async () => {
+    const at = "2026-11-01T00:00:00Z";
+    const viewed = { files: [{ path: "one", state: "viewed" as const }], truncated: true };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 0 } }],
+        subscribe_projects: [{ type: "projects", projects: [{ id: "p", title: "P", workspaceRoot: "/repo", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      command: (frame) => frame.type === "pull_request_viewed_files"
+        ? { type: "command_result", ok: true, value: { pullRequestViewedFiles: viewed } }
+        : { type: "command_result", ok: true },
+    });
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, { recordIdentity: false, subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(Stream.filter((item) => item.kind === "snapshot"), Stream.runHead);
+      const ref = { projectId: ProjectId.make("p"), repository: "a/b", number: 7 };
+      const files = [{ path: "one", viewed: false }, { path: "two", viewed: true }];
+      const write = { ...ref, expectedAccountId: "actor", files };
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_viewed_files"] });
+      expect(yield* session.client[WS_METHODS.pullRequestsFilesViewed](ref)).toEqual(viewed);
+      const denied = yield* Effect.flip(session.client[WS_METHODS.pullRequestsSetFilesViewed](write));
+      expect(isUnknownRequestTagError(denied, WS_METHODS.pullRequestsSetFilesViewed)).toBe(true);
+      host.push({ type: "host_status", subId: "status", pullRequestMethods: ["pull_request_set_file_viewed"] });
+      yield* session.client[WS_METHODS.pullRequestsSetFilesViewed](write);
+      const frames = host.sent.filter((f) => f.type === "pull_request_set_file_viewed");
+      expect(frames.map((f) => f.input)).toEqual(files.map((file) => ({ ...file, expectedAccountId: "actor" })));
+      expect(new Set(frames.map((f) => f.clientRequestId)).size).toBe(2);
+    })));
   });
   it("immediately dispatches a PR read when status already advertises it", async () => {
     const at = "2026-11-01T00:00:00Z";

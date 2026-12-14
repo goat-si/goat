@@ -48,13 +48,16 @@ export function useMobileBotWorkHistory(input: {
   readonly home: { readonly isPending: boolean; readonly refresh: () => void };
   /** The computer is connected and lists this bot's tasks; offline nothing is read. */
   readonly enabled: boolean;
+  readonly refused?: boolean;
   /** One opening of Home on one computer for one bot: pages belong to it. */
   readonly scope: string;
   /** The computer and bot alone: an accepted read mark is a fact about them, whichever walk shows. */
   readonly owner: string;
   readonly fallbackTasks?: ReadonlyArray<GoatBotTaskCard> | undefined;
 }) {
-  const { environmentId, botId, enabled, scope, owner } = input;
+  const { environmentId, botId, enabled } = input;
+  const scope = JSON.stringify([input.scope, input.refused === true]);
+  const owner = input.refused ? "" : input.owner;
   const current = input.current ?? NO_LIST;
   const [held, setHeld] = useState({
     scope,

@@ -8,7 +8,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var historyMode = "none"
   private var earlierArmed = true
   private var draggingHistory = false
-  private var reportedHistory: (String, CGFloat, Bool)?
+  private var reportedHistory: (ExactRowID, CGFloat, Bool)?
   let onApprovalDecision = EventDispatcher()
   let onSteer = EventDispatcher()
   let onOpenThread = EventDispatcher()
@@ -28,20 +28,25 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
   private(set) var model = FeedModel()
   let collectionView: FeedCollectionView
-  private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+  private var dataSource: UICollectionViewDiffableDataSource<Int, ExactRowID>!
   private let decodeQueue = DispatchQueue(label: "si.goat.thread-feed.decode", qos: .userInitiated)
+  private let pipelineLock = NSLock()
+  /// Latched terminal pipeline failure: once tripped by a poison, unexpected bridge throw, or commit
+  /// divergence, never silently spawn a fresh revision-0 backend while the view holds earlier rows.
+  private var pipelineFailureCode: String?
+  private var backend: (any FeedReducerBackend)?
   private(set) var anchor = PinnedTailAnchor()
   let webViews = FeedWebViewPool()
   private(set) var theme = FeedTheme.fallback
-  private var markdownCaches: [String: MarkdownCache] = [:]
+  private var markdownCaches: [ExactRowID: MarkdownCache] = [:]
   /// Local collapse state until React Native echoes it back through `updateItem`.
-  private var collapsedOverrides: [String: Bool] = [:]
+  private var collapsedOverrides: [ExactRowID: Bool] = [:]
   private var programmaticScroll = false
   private var insetTop: CGFloat = 0
   private var insetBottom: CGFloat = 0
   /// Side padding of the content column; each cell keeps its own gutter inside it.
   private let sideInsets = FeedSideInsets()
-  private var lastVisibleRange: (String?, String?)?
+  private var lastVisibleRange: (ExactRowID?, ExactRowID?)?
   private var lastThemeJson: String?
   private var observers: [NSObjectProtocol] = []
 
@@ -59,15 +64,15 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     for kind in FeedKind.allCases {
       collectionView.register(feedCellClass(kind), forCellWithReuseIdentifier: kind.rawValue)
     }
-    dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] view, indexPath, id in
-      guard let self, let row = self.model.row(id: id),
+    dataSource = UICollectionViewDiffableDataSource<Int, ExactRowID>(collectionView: collectionView) { [weak self] view, indexPath, id in
+      guard let self, let row = self.model.row(exactId: id),
             let cell = view.dequeueReusableCell(withReuseIdentifier: row.kind.rawValue, for: indexPath) as? FeedCell else {
         return UICollectionViewCell()
       }
       cell.configure(row, theme: self.theme, host: self)
       return cell
     }
-    var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+    var snapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
     snapshot.appendSections([0])
     dataSource.apply(snapshot, animatingDifferences: false)
     webViews.onEvicted = { [weak self] rowId in self?.webViewEvicted(rowId) }
@@ -150,72 +155,225 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
   // MARK: Batches
 
-  /// Parses off the main thread, then applies on main; the completion gets the native result.
-  func applyRowBatch(_ json: String, completion: @escaping ([String: Any]) -> Void) {
-    decodeQueue.async {
-      let decoded = JSONValue.parse(Data(json.utf8))
-      DispatchQueue.main.async { completion(self.apply(decoded)) }
+  private func latchedFailureCode() -> String? {
+    pipelineLock.lock()
+    defer { pipelineLock.unlock() }
+    return pipelineFailureCode
+  }
+
+  private func latchPipelineFailure(code: String = "ERR_FEED_APPLY") {
+    pipelineLock.lock()
+    if pipelineFailureCode == nil {
+      pipelineFailureCode = code
+    }
+    pipelineLock.unlock()
+  }
+
+  /// Lazily creates the per-view Rust reducer backend on `decodeQueue` (never at init, never recreated after terminal failure).
+  private func acquireBackend() throws -> any FeedReducerBackend {
+    if let existing = backend { return existing }
+    guard let created = FeedReducerRegistry.shared.makeBackend() else {
+      throw FeedBackendError.unavailable
+    }
+    backend = created
+    return created
+  }
+
+  /// Reduces a legacy JSON batch off the main thread in Rust, then commits precomputed commands on main.
+  func applyRowBatch(
+    _ json: String,
+    resolve: @escaping ([String: Any]) -> Void,
+    reject: @escaping (String, String) -> Void
+  ) {
+    enqueueBatch(resolve: resolve, reject: reject) { backend in
+      try backend.applyBatchJson(json)
     }
   }
 
-  /// Main thread: applies one decoded batch to the model and the list.
+  /// Reduces a structured batch dictionary off the main thread in Rust (zero JSON.stringify), then commits on main.
+  func applyRowBatch(
+    _ structured: [String: Any],
+    resolve: @escaping ([String: Any]) -> Void,
+    reject: @escaping (String, String) -> Void
+  ) {
+    enqueueBatch(resolve: resolve, reject: reject) { backend in
+      try backend.applyBatchStructured(structured)
+    }
+  }
+
+  /// Legacy completion overload kept for tests.
+  func applyRowBatch(_ json: String, completion: @escaping ([String: Any]) -> Void) {
+    applyRowBatch(
+      json,
+      resolve: completion,
+      reject: { [weak self] _, _ in
+        let rev = self?.model.revision ?? 0
+        completion(["accepted": false, "revision": rev, "reason": FeedRejection.invalid.rawValue, "opIndex": -1])
+      }
+    )
+  }
+
+  private func enqueueBatch(
+    resolve: @escaping ([String: Any]) -> Void,
+    reject: @escaping (String, String) -> Void,
+    reduce: @escaping (any FeedReducerBackend) throws -> FeedBackendOutcome
+  ) {
+    let settleLock = NSLock()
+    var settled = false
+    let finishResolve: ([String: Any]) -> Void = { result in
+      settleLock.lock()
+      let shouldRun = !settled
+      settled = true
+      settleLock.unlock()
+      if shouldRun { resolve(result) }
+    }
+    let finishReject: (String, String) -> Void = { code, message in
+      settleLock.lock()
+      let shouldRun = !settled
+      settled = true
+      settleLock.unlock()
+      if shouldRun { reject(code, message) }
+    }
+
+    if let failedCode = latchedFailureCode() {
+      finishReject(failedCode, "GoatThreadFeed pipeline failed; remount required")
+      return
+    }
+
+    decodeQueue.async { [weak self] in
+      guard let self else {
+        finishReject("ERR_FEED_GONE", "GoatThreadFeed view was released")
+        return
+      }
+      if let failedCode = self.latchedFailureCode() {
+        self.backend = nil
+        finishReject(failedCode, "GoatThreadFeed pipeline failed; remount required")
+        return
+      }
+      let outcome: FeedBackendOutcome
+      do {
+        let reducer = try self.acquireBackend()
+        outcome = try reduce(reducer)
+      } catch let error as FeedBackendError {
+        if case .poisoned = error {
+          self.backend = nil
+          self.latchPipelineFailure(code: error.code)
+        }
+        finishReject(error.code, "GoatThreadFeed reduce failed: \(error)")
+        return
+      } catch {
+        self.backend = nil
+        self.latchPipelineFailure(code: "ERR_FEED_APPLY")
+        finishReject("ERR_FEED_APPLY", "GoatThreadFeed reduce failed: \(error)")
+        return
+      }
+
+      DispatchQueue.main.async { [weak self] in
+        guard let self else {
+          finishReject("ERR_FEED_GONE", "GoatThreadFeed view was released")
+          return
+        }
+        if let failedCode = self.latchedFailureCode() {
+          finishReject(failedCode, "GoatThreadFeed pipeline failed before commit")
+          return
+        }
+        switch outcome {
+        case .rejected(let revision, let reason, let opIndex):
+          finishResolve(["accepted": false, "revision": revision, "reason": reason.rawValue, "opIndex": opIndex])
+        case .applied(let delta):
+          guard self.commitAndUpdate(delta) else {
+            self.latchPipelineFailure(code: "ERR_FEED_APPLY")
+            finishReject("ERR_FEED_APPLY", "GoatThreadFeed view mirror diverged from reducer")
+            return
+          }
+          finishResolve(["accepted": true, "revision": delta.revision])
+        }
+      }
+    }
+  }
+
+  /// Synchronous main-thread helper for isolated UI tests (`ViewTests.swift`).
   @discardableResult
   func apply(_ decoded: JSONValue?) -> [String: Any] {
-    guard let decoded else {
+    guard let decoded, latchedFailureCode() == nil else {
       return ["accepted": false, "revision": model.revision, "reason": FeedRejection.invalid.rawValue, "opIndex": -1]
     }
-    // Copy-on-write: holds the pre-batch rows only so a reset can tell which kept ids changed kind.
-    let previous = model.rows
-    switch model.apply(decoded) {
+    let outcome: FeedBackendOutcome
+    do {
+      let reducer = try acquireBackend()
+      guard let jsonData = try? JSONSerialization.data(withJSONObject: decoded.toFoundation(), options: [.fragmentsAllowed]),
+            let rawJson = String(data: jsonData, encoding: .utf8) else {
+        return ["accepted": false, "revision": model.revision, "reason": FeedRejection.invalid.rawValue, "opIndex": -1]
+      }
+      outcome = try reducer.applyBatchJson(rawJson)
+    } catch {
+      return ["accepted": false, "revision": model.revision, "reason": FeedRejection.invalid.rawValue, "opIndex": -1]
+    }
+    switch outcome {
     case .rejected(let revision, let reason, let opIndex):
       return ["accepted": false, "revision": revision, "reason": reason.rawValue, "opIndex": opIndex]
-    case .applied(let revision, let diff):
-      update(with: diff, previous: previous)
-      return ["accepted": true, "revision": revision]
+    case .applied(let delta):
+      guard commitAndUpdate(delta) else {
+        latchPipelineFailure(code: "ERR_FEED_APPLY")
+        return ["accepted": false, "revision": model.revision, "reason": FeedRejection.revisionGap.rawValue, "opIndex": -1]
+      }
+      return ["accepted": true, "revision": delta.revision]
     }
   }
 
-  private func update(with diff: FeedDiff, previous: [FeedRow]) {
+  private func commitAndUpdate(_ delta: FeedAppliedDelta) -> Bool {
+    let commands = delta.commands
+    let held = (commands.structural && commands.prepended && !anchor.pinned) ? visibleAnchor() : nil
+    guard model.commit(delta) else { return false }
+    update(with: delta, held: held)
+    return true
+  }
+
+  private func update(with delta: FeedAppliedDelta, held: (id: String, top: CGFloat)?) {
+    let diff = delta.diff
+    let commands = delta.commands
     var snapshot = dataSource.snapshot()
-    var structural = false
-    if diff.reset {
-      let ids = model.rows.map(\.id)
-      let kept = Set(snapshot.itemIdentifiers).intersection(ids)
-      let gone = Set(snapshot.itemIdentifiers).subtracting(ids)
-      gone.forEach(forgetRow)
-      kept.forEach { markdownCaches[$0] = nil; collapsedOverrides[$0] = nil }
-      snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+    if commands.reset {
+      for id in commands.resetForgottenIds { forgetRow(id) }
+      markdownCaches.removeAll()
+      collapsedOverrides.removeAll()
+      let newIds = model.rows.map { ExactRowID($0.id) }
+      let changedKindSet = Set(commands.resetKindChangedIds.map(ExactRowID.init))
+      let keptSet = Set(snapshot.itemIdentifiers).intersection(newIds)
+      snapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
       snapshot.appendSections([0])
-      snapshot.appendItems(ids)
-      // Same id and kind: keep the cell and configure it again. A new kind needs a new cell class, which
-      // only a reload dequeues (reconfiguring would hand the new row to the old class).
-      let oldKinds = Dictionary(previous.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
-      let changedKind = kept.filter { id in oldKinds[id] != model.row(id: id)?.kind }
-      changedKind.forEach(forgetRow)
-      snapshot.reconfigureItems(Array(kept.subtracting(changedKind)))
-      snapshot.reloadItems(Array(changedKind))
-      structural = true
-    } else {
+      snapshot.appendItems(newIds)
+      let reconfigured = Array(keptSet.subtracting(changedKindSet))
+      let reloaded = Array(keptSet.intersection(changedKindSet))
+      if !reconfigured.isEmpty { snapshot.reconfigureItems(reconfigured) }
+      if !reloaded.isEmpty { snapshot.reloadItems(reloaded) }
+    } else if commands.structural {
       diff.removed.forEach(forgetRow)
       diff.reloaded.forEach(forgetRow)
       if !(diff.removed.isEmpty && diff.inserted.isEmpty && diff.reloaded.isEmpty) {
-        // The list takes the model's order in one O(rows) step and the data source diffs it: inserting row by row
-        // cost O(rows x inserts) on the main thread, which a catch-up batch after a return from the background hit.
-        snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
         snapshot.appendSections([0])
-        snapshot.appendItems(model.rows.map(\.id))
+        snapshot.appendItems(model.rows.map { ExactRowID($0.id) })
       }
-      // A reloaded row (removed and inserted again in the batch) keeps its identifier: reload it so a fresh cell
-      // (of the row's possibly new kind) shows the new row.
-      if !diff.reloaded.isEmpty { snapshot.reloadItems(diff.reloaded) }
+      if !diff.reloaded.isEmpty { snapshot.reloadItems(diff.reloaded.map(ExactRowID.init)) }
       if !diff.updated.isEmpty {
-        diff.updated.forEach { markdownCaches[$0] = nil; collapsedOverrides[$0] = nil }
-        snapshot.reconfigureItems(diff.updated)
+        for id in diff.updated {
+          let key = ExactRowID(id)
+          markdownCaches[key] = nil
+          collapsedOverrides[key] = nil
+        }
+        snapshot.reconfigureItems(diff.updated.map(ExactRowID.init))
       }
-      structural = !(diff.removed.isEmpty && diff.reloaded.isEmpty && diff.inserted.isEmpty && diff.updated.isEmpty)
+    } else if !diff.updated.isEmpty {
+      for id in diff.updated {
+        let key = ExactRowID(id)
+        markdownCaches[key] = nil
+        collapsedOverrides[key] = nil
+      }
+      snapshot.reconfigureItems(diff.updated.map(ExactRowID.init))
     }
-    let prepending = structural && !anchor.pinned && (previous.first.flatMap { model.position(of: $0.id) } ?? 0) > 0
-    let held = prepending ? visibleAnchor() : nil
+
+    let applySnapshot = commands.reset || commands.structural || !diff.updated.isEmpty
     if let held, let position = model.position(of: held.id) {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
@@ -224,25 +382,24 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       restore(position: position, top: held.top)
       programmaticScroll = false
       CATransaction.commit()
-    } else if structural {
+    } else if applySnapshot {
       dataSource.apply(snapshot, animatingDifferences: false)
     }
-    if !diff.text.isEmpty { updateTextInPlace(diff.text) }
-    followTailIfPinned()
+    if !commands.textUpdates.isEmpty { updateTextInPlace(commands.textUpdates) }
+    if commands.changesContentSize { followTailIfPinned() }
     emitVisibleRange()
   }
 
   /// Streaming: the visible cell takes the new text itself; only that item's height is measured again.
-  private func updateTextInPlace(_ keys: [String]) {
+  private func updateTextInPlace(_ updates: [FeedTextLaneUpdate]) {
     let context = UICollectionViewLayoutInvalidationContext()
     var invalidated: [IndexPath] = []
-    for key in keys {
-      // "id:lane": the lane is after the last colon (row ids may hold colons themselves).
-      guard let colon = key.lastIndex(of: ":"), let lane = FeedLaneName(rawValue: String(key[key.index(after: colon)...])),
-            let row = model.row(id: String(key[..<colon])),
-            let indexPath = dataSource.indexPath(for: row.id) else { continue }
+    for update in updates {
+      let key = ExactRowID(update.id)
+      guard let row = model.row(exactId: key),
+            let indexPath = dataSource.indexPath(for: key) else { continue }
       if let cell = collectionView.cellForItem(at: indexPath) as? FeedCell {
-        cell.updateText(row, lane: lane)
+        cell.updateText(row, lane: update.lane)
       }
       invalidated.append(indexPath)
     }
@@ -252,8 +409,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   private func forgetRow(_ id: String) {
-    markdownCaches[id] = nil
-    collapsedOverrides[id] = nil
+    let key = ExactRowID(id)
+    markdownCaches[key] = nil
+    collapsedOverrides[key] = nil
     webViews.remove(id)
   }
 
@@ -264,7 +422,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     for path in collectionView.indexPathsForVisibleItems.sorted() {
       guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
             frame.maxY > y + insetTop, let id = dataSource.itemIdentifier(for: path) else { continue }
-      return (id, frame.minY - y)
+      return (id.raw, frame.minY - y)
     }
     return nil
   }
@@ -348,8 +506,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let distance = collectionView.contentOffset.y + insetTop
     if distance > 160 { earlierArmed = true }
     let atStart = distance <= 1
-    if action == "position", let last = reportedHistory, last == (held.id, held.top, atStart) { return }
-    reportedHistory = (held.id, held.top, atStart)
+    let exactId = ExactRowID(held.id)
+    if action == "position", let last = reportedHistory, last == (exactId, held.top, atStart) { return }
+    reportedHistory = (exactId, held.top, atStart)
     onHistoryEdge(["rowId": held.id, "top": held.top, "atStart": atStart, "action": action])
   }
 
@@ -387,7 +546,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   /// False for an unknown row.
   @discardableResult
   func scrollToRow(_ rowId: String, position: String, animated: Bool) -> Bool {
-    guard let indexPath = dataSource.indexPath(for: rowId) else { return false }
+    guard let indexPath = dataSource.indexPath(for: ExactRowID(rowId)) else { return false }
     draggingHistory = false
     if let event = anchor.unpin() { emitScroll(event) }
     collectionView.layoutIfNeeded()
@@ -418,7 +577,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let range = (ids.first, ids.last)
     if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1 { return }
     lastVisibleRange = range
-    onVisibleRangeChange(["firstRowId": ids.first ?? NSNull(), "lastRowId": ids.last ?? NSNull()])
+    onVisibleRangeChange(["firstRowId": ids.first?.raw ?? NSNull(), "lastRowId": ids.last?.raw ?? NSNull()])
   }
 
   @objc private func backgroundTapped(_ recognizer: UITapGestureRecognizer) {
@@ -451,7 +610,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   private func webViewEvicted(_ rowId: String) {
-    guard let indexPath = dataSource.indexPath(for: rowId),
+    guard let indexPath = dataSource.indexPath(for: ExactRowID(rowId)),
           let cell = collectionView.cellForItem(at: indexPath) as? FeedWebViewCell else { return }
     cell.showRestore()
   }
@@ -482,20 +641,22 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   func isCollapsed(_ row: FeedRow) -> Bool {
-    collapsedOverrides[row.id] ?? (row.fields["collapsed"]?.bool ?? (row.kind == .tool || row.kind == .reasoning))
+    collapsedOverrides[ExactRowID(row.id)] ?? (row.fields["collapsed"]?.bool ?? (row.kind == .tool || row.kind == .reasoning))
   }
 
   func toggle(row: FeedRow, collapsed: Bool) {
-    collapsedOverrides[row.id] = collapsed
+    let key = ExactRowID(row.id)
+    collapsedOverrides[key] = collapsed
     var snapshot = dataSource.snapshot()
-    snapshot.reconfigureItems([row.id])
+    snapshot.reconfigureItems([key])
     dataSource.apply(snapshot, animatingDifferences: false)
     emit("onToggleRow", ["rowId": row.id, "collapsed": collapsed])
   }
 
   func markdown(rowId: String, text: String) -> (blocks: [MarkdownBlock], unchangedPrefix: Int) {
-    let blocks = markdownCaches[rowId, default: MarkdownCache()].update(text)
-    return (blocks, markdownCaches[rowId]?.unchangedPrefix ?? 0)
+    let key = ExactRowID(rowId)
+    let blocks = markdownCaches[key, default: MarkdownCache()].update(text)
+    return (blocks, markdownCaches[key]?.unchangedPrefix ?? 0)
   }
 }
 

@@ -152,7 +152,7 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
-  const { selectedThread, selectedThreadRef, selectedThreadCreation } = useThreadSelection();
+  const { selectedThread, selectedThreadRef, selectedThreadCreation, hasThreadShell } = useThreadSelection();
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
@@ -310,6 +310,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     return (
       <ThreadRouteContent
         {...props}
+        shellLive={hasThreadShell && routeEnvironmentShellState.status === "live" && !routeEnvironmentShellState.hasError}
         selectedThreadDetailMeta={selectedThreadDetailMeta}
         resolvedFromThreadId={resolvedFromThreadId}
       />
@@ -389,6 +390,7 @@ function ThreadStatusAnnouncementsEffect(props: {
 
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
+    readonly shellLive: boolean;
     readonly selectedThreadDetailMeta: ReturnType<typeof useSelectedThreadDetailMeta>;
     readonly resolvedFromThreadId: ThreadId | null;
   },
@@ -1300,6 +1302,7 @@ function ThreadRouteContent(
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}
         connectionStateLabel={routeConnectionState}
+        persistenceLocked={!props.shellLive || composer.hasDraftModelSelection || composer.selectedThreadDetailBehindShell}
         threadCatchingUp={
           routeConnectionState !== "connected" || selectedThreadDetailMeta.status !== "live"
         }

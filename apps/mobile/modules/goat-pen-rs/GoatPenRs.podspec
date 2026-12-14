@@ -39,4 +39,6 @@ Pod::Spec.new do |s|
   s.dependency 'GoatPenNative'
   # GoatConversationCacheHost joins GoatNativeControls' NativeSuspension.
   s.dependency 'GoatNativeControls'
+  # GoatFeedReducerBridge registers with GoatThreadFeedNative's FeedReducerRegistry.
+  s.dependency 'GoatThreadFeedNative'
 end

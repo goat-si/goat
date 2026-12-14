@@ -379,6 +379,8 @@ crate::open_enum! {
     /// Origin of an explicit stop; absent when it was not recorded.
     pub enum StoppedBy {
         Person => "person",
+        /// Confirmed interruption of a persistent run at the person’s request.
+        PersistencePause => "persistence_pause",
         Host => "host",
         Engine => "engine",
         /// The host stopped the run because its bot's tools were narrowed (v1 `task.cancelled`

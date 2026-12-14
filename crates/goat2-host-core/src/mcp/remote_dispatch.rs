@@ -552,6 +552,9 @@ fn unoffered_model(
     providers: Option<&[goat2_contracts::ServerProviderEntry]>,
     selection: &ModelSelection,
 ) -> Option<String> {
+    if let Err(reason) = crate::bot::models::validate_persistence(providers, selection) {
+        return Some(reason.into());
+    }
     if selection.model == "default" {
         return None;
     }
@@ -619,6 +622,15 @@ fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
     );
     assert_eq!(unoffered_model(Some(&list), &select("other", "x")), None);
     assert_eq!(unoffered_model(None, &select(&instance, "x")), None);
+    let mut persistent = select(&instance, &offered);
+    persistent.options = Some(
+        serde_json::from_value(json!([
+            {"id":"persistenceMode","value":true}
+        ]))
+        .unwrap(),
+    );
+    assert!(unoffered_model(None, &persistent).is_some());
+    assert!(unoffered_model(Some(&list), &persistent).is_some());
     let mut empty = entry;
     empty.probe.models.clear();
     assert_eq!(

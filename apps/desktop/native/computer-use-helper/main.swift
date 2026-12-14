@@ -356,6 +356,10 @@ final class DriverService {
       ].compactMap { $0 }.filter { $0 > 1 }))
 
   init() {
+    // Both service and --mcp start as a disclaimed executable, outside LaunchServices.
+    // Register the accessory app before the first (potentially cached) TCC read.
+    // The overlay and service event loops start only after the hello has been sent.
+    NSApplication.shared.setActivationPolicy(.accessory)
     privateMode.onPrivacyTriggered = { [weak self] reason in
       self?.recording.abortIfActive(reason: reason)
     }
@@ -435,6 +439,7 @@ final class DriverService {
       let result: [String: Any]
       switch method {
       case "permissions": result = permissions(prompt: params["prompt"] as? Bool == true)
+      case "desktopWindows": result = desktopWindows()
       case "listApps": result = try listApps()
       case "watch": result = try privateMode.watch(params)
       case "unwatch": result = try privateMode.unwatch(params)
@@ -558,6 +563,29 @@ final class DriverService {
       "bundleId": bundleId,
       "pid": Int(getpid()),
     ]
+  }
+
+  func silentScreenRecording() -> Bool {
+    GrantSettle.silentScreenRecording(
+      preflight: CGPreflightScreenCaptureAccess,
+      wait: { seconds in
+        if Thread.isMainThread {
+          RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds))
+        } else {
+          Thread.sleep(forTimeInterval: seconds)
+        }
+      })
+  }
+
+  /// Only the verified host's private service pipe can request the picker inventory.
+  /// Recheck here even if hello was positive. Never use a title as grant evidence.
+  private func desktopWindows() -> [String: Any] {
+    let granted = silentScreenRecording()
+    let rows = HelperSafety.desktopWindows(granted: granted) {
+      CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+        kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+    return ["screenRecording": granted, "accessibility": AXIsProcessTrusted(), "windows": rows]
   }
 
   func driverEnvironment(_ settable: [[String: Any]]) -> [String: String] {
@@ -1126,7 +1154,7 @@ func runService() -> Never {
       screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess(),
       nativeRecordingAvailable: NativeRecordingController.isAvailable,
-      extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"]))
+      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"]))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
@@ -1148,7 +1176,6 @@ func runService() -> Never {
   }
   // Session overlays are AppKit panels, so the service runs AppKit's loop, which also serves
   // the main dispatch queue the signal sources above use.
-  NSApplication.shared.setActivationPolicy(.accessory)
   NSApplication.shared.run()
   dispatchMain()
 }

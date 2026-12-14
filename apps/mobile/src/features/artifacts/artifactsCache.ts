@@ -6,7 +6,7 @@ import type { ArtifactDetail, ArtifactRecord } from "./artifactsModel";
 // stale; only its lifetime in the cache is bounded. Shown offline with a "Cached copy" badge. A live list
 // read to its last page that leaves an artifact out (deleted on the machine) drops its cached versions and texts.
 
-const PREFIX = "artifacts:v1";
+export const ARTIFACT_PREFIX = "artifacts:v1";
 /** Texts kept per machine; the least recently read go first. */
 export const ARTIFACT_CACHE_MAX_TEXTS = 40;
 /** Largest text kept (the host caps a version at 1 MiB). */
@@ -31,6 +31,10 @@ function parse<T>(raw: string | null): T | null {
 }
 
 export interface ArtifactCache {
+  readonly warmText?: (id: string, version: string, sha: string) => Promise<void>;
+  readonly current?: () => boolean;
+  readonly remove: (artifactId: string) => void;
+  readonly clear: () => void;
   readonly readList: () => Cached<ReadonlyArray<ArtifactRecord>> | null;
   /** `complete`: the list holds every artifact on the machine, so cached copies of the others can go. */
   readonly writeList: (
@@ -47,7 +51,7 @@ export interface ArtifactCache {
 }
 
 export function createArtifactCache(kv: HotShellKvStore, environmentId: string): ArtifactCache {
-  const base = PREFIX + ":" + environmentId;
+  const base = ARTIFACT_PREFIX + ":" + environmentId;
   const listKey = base + ":list";
   const detailKey = (id: string) => base + ":detail:" + id;
   const textKey = (id: string, versionId: string, sha: string) => base + ":text:" + id + ":" + versionId + ":" + sha;
@@ -60,7 +64,9 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
     const versionAt = key.lastIndexOf(":", shaAt - 1);
     return versionAt < prefix.length ? null : key.slice(prefix.length, versionAt);
   };
+  let closed = false;
   const safe = (fn: () => void) => {
+    if (closed) return;
     try {
       fn();
     } catch {
@@ -68,6 +74,7 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
     }
   };
   const read = <T>(key: string): Cached<T> | null => {
+    if (closed) return null;
     try {
       return parse<Cached<T>>(kv.getStringSync(key));
     } catch {
@@ -75,6 +82,29 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
     }
   };
   const cache: ArtifactCache = {
+    remove: (id) => safe(() => {
+      kv.deleteKeySync(detailKey(id));
+      const keys = parse<TextIndex>(kv.getStringSync(indexKey))?.keys ?? [];
+      const kept = keys.filter((key) => {
+        if (textKeyArtifactId(key) !== id) return true;
+        kv.deleteKeySync(key);
+        return false;
+      });
+      if (kept.length !== keys.length) kv.setStringSync(indexKey, JSON.stringify({ keys: kept }));
+      const listed = cache.readList();
+      if (listed !== null) kv.setStringSync(listKey, JSON.stringify({
+        ...listed, value: listed.value.filter((item) => item.artifactId !== id),
+      }));
+    }),
+    clear: () => {
+      closed = true;
+      const keys = parse<TextIndex>(kv.getStringSync(indexKey))?.keys ?? [];
+      for (const key of keys) if (textKeyArtifactId(key) !== null) kv.deleteKeySync(key);
+      for (const id of parse<string[]>(kv.getStringSync(base + ":details")) ?? []) kv.deleteKeySync(detailKey(id));
+      kv.deleteKeySync(base + ":details");
+      kv.deleteKeySync(indexKey);
+      kv.deleteKeySync(listKey);
+    },
     readList: () => read<ReadonlyArray<ArtifactRecord>>(listKey),
     writeList: (list, now, options) =>
       safe(() => {
@@ -102,7 +132,12 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
       }),
     readDetail: (id) => read<ArtifactDetail>(detailKey(id)),
     writeDetail: (detail, now) =>
-      safe(() => kv.setStringSync(detailKey(detail.artifact.artifactId), JSON.stringify({ value: detail, savedAtMs: now }))),
+      safe(() => {
+        const id = detail.artifact.artifactId;
+        const keys = parse<string[]>(kv.getStringSync(base + ":details")) ?? [];
+        if (!keys.includes(id)) kv.setStringSync(base + ":details", JSON.stringify([...keys, id]));
+        kv.setStringSync(detailKey(id), JSON.stringify({ value: detail, savedAtMs: now }));
+      }),
     readText: (id, versionId, sha) => read<string>(textKey(id, versionId, sha)),
     writeText: (id, versionId, sha, text, now) =>
       safe(() => {

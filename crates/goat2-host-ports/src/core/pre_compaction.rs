@@ -626,15 +626,18 @@ pub fn build_pre_compact_fork_records(
         workspace: source.workspace.clone(),
         client_request_id: Some(client_request_id),
         request_hash: None,
-        engine: source.engine.clone(),
+        engine: goat2_contracts::EngineConfig {
+            model_selection: source.engine.model_selection.without_persistence(),
+            ..source.engine.clone()
+        },
         follow_up_mode: source.follow_up_mode.clone(),
     };
     let switch = LogEvent::ProviderSwitched(Box::new(goat2_contracts::ProviderSwitched {
         context_handoff_id: handoff_id,
         provider_instance_id: source.engine.provider_instance_id.clone(),
-        model_selection: source.engine.model_selection.clone(),
+        model_selection: created.engine.model_selection.clone(),
         from_provider_instance_id: source.engine.provider_instance_id.clone(),
-        from_model_selection: source.engine.model_selection.clone(),
+        from_model_selection: created.engine.model_selection.clone(),
         strategy: goat2_contracts::HandoffStrategy::CheckpointSummary,
     }));
     (created, switch)

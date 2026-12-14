@@ -87,9 +87,14 @@ impl Utf16Text {
         self.units
     }
 
-    /// Stream offset just past the held text (`base + len`).
+    /// Stream offset just past the held text (`base + len`), saturating on `u64` overflow.
     pub fn end(&self) -> u64 {
-        self.base + self.units
+        self.base.saturating_add(self.units)
+    }
+
+    /// Checked stream offset just past the held text (`None` on `u64` overflow).
+    pub fn checked_end(&self) -> Option<u64> {
+        self.base.checked_add(self.units)
     }
 
     /// True when no text is held.
@@ -107,6 +112,7 @@ impl Utf16Text {
         let mut unit = self.end();
         let mut since = self.since_mark;
         let offset = self.buf.len();
+        let mut added = 0u64;
         for (byte, c) in text.char_indices() {
             if since >= MARK_STRIDE {
                 self.marks.push(Mark {
@@ -116,11 +122,12 @@ impl Utf16Text {
                 since = 0;
             }
             let n = c.len_utf16() as u64;
-            unit += n;
-            since += n;
+            unit = unit.saturating_add(n);
+            added = added.saturating_add(n);
+            since = since.saturating_add(n);
         }
         self.buf.push_str(text);
-        self.units = unit - self.base;
+        self.units = self.units.saturating_add(added);
         self.since_mark = since;
     }
 
@@ -150,13 +157,13 @@ impl Utf16Text {
                 });
             }
             let n = c.len_utf16() as u64;
-            if at + n > unit {
+            if at.saturating_add(n) > unit {
                 return Some(Located {
                     byte: from + byte,
                     mid_pair: true,
                 });
             }
-            at += n;
+            at = at.saturating_add(n);
         }
         Some(Located {
             byte: self.buf.len(),
@@ -175,27 +182,62 @@ impl Utf16Text {
 
     /// Keep the last `max` UTF-16 units without splitting a surrogate pair (`keepTail` in
     /// threadSync.ts: a cut on a low surrogate moves one unit later). Returns true when text was dropped.
+    ///
+    /// Computes the drop count relative to `self.units` (never subtracting from a saturated `end()`)
+    /// so trimming stays exact even if `base + units` would exceed `u64::MAX`.
     pub fn keep_tail(&mut self, max: u64) -> bool {
         if self.units <= max {
             return false;
         }
-        let cut = self.end() - max;
-        let Some(at) = self.locate_in_buf(cut) else {
+        let drop_units = self.units - max;
+        let Some(at) = self.locate_relative_in_buf(drop_units) else {
             return false;
         };
-        let (byte, unit) = if at.mid_pair {
+        let (byte, actual_drop) = if at.mid_pair {
             let width = self.buf[at.byte..].chars().next().map_or(0, char::len_utf8);
-            (at.byte + width, cut + 1)
+            (at.byte + width, drop_units.saturating_add(1))
         } else {
-            (at.byte, cut)
+            (at.byte, drop_units)
         };
-        self.drop_front(byte, unit);
+        self.drop_front_relative(byte, actual_drop);
         true
     }
 
-    fn drop_front(&mut self, byte: usize, unit: u64) {
-        self.units -= unit - self.base;
-        self.base = unit;
+    fn locate_relative_in_buf(&self, rel_unit: u64) -> Option<Located> {
+        if rel_unit > self.units {
+            return None;
+        }
+        if let Some(target) = self.base.checked_add(rel_unit)
+            && self.checked_end().is_some()
+        {
+            return self.locate_in_buf(target);
+        }
+        let mut at = 0u64;
+        for (byte, c) in self.buf[self.start..].char_indices() {
+            if at == rel_unit {
+                return Some(Located {
+                    byte: self.start + byte,
+                    mid_pair: false,
+                });
+            }
+            let n = c.len_utf16() as u64;
+            if at.saturating_add(n) > rel_unit {
+                return Some(Located {
+                    byte: self.start + byte,
+                    mid_pair: true,
+                });
+            }
+            at = at.saturating_add(n);
+        }
+        Some(Located {
+            byte: self.buf.len(),
+            mid_pair: false,
+        })
+    }
+
+    fn drop_front_relative(&mut self, byte: usize, dropped_units: u64) {
+        self.units = self.units.saturating_sub(dropped_units);
+        self.base = self.base.saturating_add(dropped_units);
         self.start = byte;
         let keep = self.marks.partition_point(|m| m.byte < byte);
         self.marks.drain(..keep);

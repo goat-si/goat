@@ -132,6 +132,19 @@ describe("offline cache", () => {
     expect(cache.pinnedIds([record("art_a", "A", 1)])).toEqual(new Set());
   });
 
+  it("evicts a deleted detail opened directly without a list, and fences a late write", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    cache.writeDetail(detail(true), 100);
+    cache.writeText("art_a", "artv_1", "sha1", "private", 100);
+    cache.remove("art_a");
+    expect(cache.readDetail("art_a")).toBeNull();
+    expect(cache.readText("art_a", "artv_1", "sha1")).toBeNull();
+    cache.clear();
+    cache.writeDetail(detail(true), 101);
+    expect(createArtifactCache(kv, "env").readDetail("art_a")).toBeNull();
+  });
+
   it("evicts the least recently cached texts past the cap", () => {
     const kv = createMemoryKvBackend();
     const cache = createArtifactCache(kv, "env");

@@ -263,3 +263,21 @@ describe("model picker failures (#3556)", () => {
     },
   );
 });
+
+it("reserves persistence for the dedicated control and keeps explicit off during other edits", async () => {
+  const onUpdateOptionSelections = vi.fn();
+  const mode = { id: "persistenceMode", value: false };
+  await using mounted = await mountSession({
+    selectedModel: { ...opus.selection, options: [mode] },
+    optionDescriptors: [
+      { type: "boolean", id: mode.id, label: "Persistence" },
+      { type: "boolean", id: "fastMode", label: "Fast" },
+    ],
+    onUpdateOptionSelections,
+  });
+  expect(mounted.session().descriptors.map(({ id }) => id)).toEqual(["fastMode"]);
+  await act(async () => mounted.session().applyOptionChange(mode.id, true));
+  expect(onUpdateOptionSelections).not.toHaveBeenCalled();
+  await act(async () => mounted.session().applyOptionChange("fastMode", true));
+  expect(onUpdateOptionSelections).toHaveBeenCalledWith([{ id: "fastMode", value: true }, mode]);
+});

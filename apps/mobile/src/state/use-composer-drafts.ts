@@ -1,3 +1,4 @@
+import { withoutPersistence } from "@goat2/client/persistence";
 import { mergeReferencedComposerContext } from "./mergeReferencedComposerContext";
 import {
   caretAfterInsertion,
@@ -660,7 +661,7 @@ export function decodePersistedComposerState(value: unknown): {
         // Queued-edit sessions are memory-only; persisted drafts would outlive their run association and become unreachable.
         .filter(([key]) => !isQueuedEditDraftKey(key)),
     ),
-    stickyModelSelection: parsed.stickyModelSelection ?? null,
+    stickyModelSelection: parsed.stickyModelSelection ? withoutPersistence(parsed.stickyModelSelection) : null,
     modelOptionMemory: parsed.modelOptionMemory ?? {},
     cloudDrafts: {
       accountId: parsed.cloudAccountId ?? null,
@@ -1292,7 +1293,7 @@ function updateComposerDrafts(
 }
 
 export function setStickyComposerModelSelection(modelSelection: ModelSelection): void {
-  appAtomRegistry.set(stickyComposerModelSelectionAtom, modelSelection);
+  appAtomRegistry.set(stickyComposerModelSelectionAtom, withoutPersistence(modelSelection));
   schedulePersistComposerState();
 }
 

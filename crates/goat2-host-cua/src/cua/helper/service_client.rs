@@ -462,3 +462,21 @@ fn leader_exited_unreaped(pid: u32) -> bool {
         false
     }
 }
+
+/// One short-lived service, not an agent session. The launcher verifies its parent and
+/// the service's greeting must match the signed helper we resolved. Never log the reply.
+#[cfg(target_os = "macos")]
+pub(crate) async fn desktop_windows(app: &HelperApp) -> Option<Value> {
+    let mut client = HelperServiceClient::spawn(app, 0, Default::default())
+        .await
+        .ok()?;
+    let reply = if (1..=i32::MAX as u32).contains(&client.hello.pid)
+        && client.hello.features.iter().any(|f| f == "desktopWindows")
+    {
+        client.request("desktopWindows", json!({})).await.ok()
+    } else {
+        None
+    };
+    client.shutdown().await;
+    reply
+}

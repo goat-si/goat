@@ -191,6 +191,7 @@ export function buildWindowsNsisScript(params: {
   const helperCommand = (proof: string, mode: "scan" | "close" | "protocol"): string =>
     `  nsExec::ExecToStack '"$1" -NoProfile -ExecutionPolicy Bypass -File "${helperTarget(mode)}" "$INSTDIR" "${proof}" ${mode} ${scheme} "${tempHelperCopy}"'`;
   const defaultInstallDir = `$LOCALAPPDATA\\Programs\\${appName}`;
+  const protocolKey = `Software\\Classes\\${scheme}`;
   const registryLines = (displayVersion: string): string[] => [
     `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
     `  WriteRegStr HKCU "${uninstallKey}" "DisplayName" "${appName}"`,
@@ -202,6 +203,9 @@ export function buildWindowsNsisScript(params: {
     `  WriteRegStr HKCU "${uninstallKey}" "QuietUninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\" /S"`,
     `  WriteRegDWORD HKCU "${uninstallKey}" "NoModify" 1`,
     `  WriteRegDWORD HKCU "${uninstallKey}" "NoRepair" 1`,
+    `  WriteRegStr HKCU "${protocolKey}" "" "URL:${appName}"`,
+    `  WriteRegStr HKCU "${protocolKey}" "URL Protocol" ""`,
+    `  WriteRegStr HKCU "${protocolKey}\\shell\\open\\command" "" "$\\"$INSTDIR\\${exeName}$\\" -- $\\"%1$\\""`,
     `  WriteRegStr HKCU "${aumidKey}" "DisplayName" "${appName}"`,
     `  WriteRegStr HKCU "${aumidKey}" "IconUri" "$INSTDIR\\${exeName}"`,
   ];

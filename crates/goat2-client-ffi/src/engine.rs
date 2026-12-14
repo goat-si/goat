@@ -154,6 +154,14 @@ impl ClientCoreEngine {
         Ok(read(&locked(&self.state)?.core))
     }
 
+    /// Crate-internal read-only access to the locked `ClientCore` (Level 4 in the FFI lock hierarchy).
+    pub(crate) fn with_core_ref<R>(
+        &self,
+        read: impl FnOnce(&ClientCore) -> R,
+    ) -> Result<R, ClientCoreError> {
+        self.read(read)
+    }
+
     /// Run `change` on the core under its lock, then send the wake-up it owes with no lock held.
     fn mutate<R>(&self, change: impl FnOnce(&mut ClientCore) -> R) -> Result<R, ClientCoreError> {
         self.mutate_state(|state| change(&mut state.core))

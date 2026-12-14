@@ -49,6 +49,7 @@ async function render(props: {
   supportsFiles: boolean;
   disabled?: boolean;
   onOpenMediaStudio?: () => void;
+  persistence?: { enabled: boolean; disabled: boolean; toggle: () => void };
 }) {
   const handlers = {
     onPickMedia: vi.fn(async () => {}),
@@ -137,5 +138,17 @@ it("a Take Photo that throws or rejects stays inside the menu and the app keeps 
   } finally {
     process.off("unhandledRejection", onUnhandled);
     warn.mockRestore();
+  }
+});
+
+it("toggles persistence from the composer without changing the order of attachments", async () => {
+  const toggle = vi.fn();
+  const view = await render({ supportsFiles: false, persistence: { enabled: false, disabled: false, toggle } });
+  try {
+    expect(view.choices()).toEqual(["Photo Library", "Take Photo", "Persistence mode"]);
+    await view.press("Persistence mode");
+    expect(toggle).toHaveBeenCalledOnce();
+  } finally {
+    await view.unmount();
   }
 });

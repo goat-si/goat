@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -24,6 +25,12 @@ vi.mock("../../persistence/hot-shell-store", () => ({
     deleteKeySync: (k: string) => void mocks.kv.delete(k),
   },
 }));
+vi.mock("./useArtifactCache", async () => {
+  const { createArtifactCache } = await import("./artifactsCache");
+  const { defaultHotShellKvStore } = await import("../../persistence/hot-shell-store");
+  const { useState } = await import("react");
+  return { useArtifactCache: () => useState(() => createArtifactCache(defaultHotShellKvStore, "env"))[0] };
+});
 vi.mock("./artifactsClient", () => ({ getArtifactCommand: {} }));
 vi.mock("./ArtifactsBrowser", () => ({ ArtifactsBrowser: (props: { initialArtifact: { title: string }; connecting?: boolean }) => <div data-testid="viewer" data-connecting={String(props.connecting === true)}>{props.initialArtifact.title}</div> }));
 import type { HotShellKvStore } from "../../persistence/hot-shell-store";
@@ -49,6 +56,14 @@ beforeEach(() => {
   mocks.get.mockReset();
   mocks.kv.clear();
   mocks.phase = "connected";
+});
+
+it("purges earlier copies after denial on an uncached deep link", async () => {
+  cache().writeList([{ ...record, artifactId: "other" }], Date.now());
+  mocks.get.mockResolvedValue(AsyncResult.failure(Cause.fail({ code: "permission_denied" })));
+  const { root } = await render();
+  expect(cache().readList()).toBeNull();
+  act(() => root.unmount());
 });
 
 it("resolves an artifact id from a thread before opening the viewer", async () => {
@@ -94,7 +109,7 @@ it("waits for the connection instead of failing when nothing is cached", async (
 });
 
 it("still reports a failed read once the machine is connected", async () => {
-  mocks.get.mockResolvedValue(AsyncResult.failure(new Error("boom") as never));
+  mocks.get.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("boom"))));
   const { host, root } = await render();
   expect(host.textContent).toContain("Could not load artifacts");
   expect(host.textContent).toContain("Retry");

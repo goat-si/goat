@@ -42,6 +42,17 @@ struct GrantSettleTests {
       if !ok { failures += 1 }
     }
 
+    for onAt in [0.0, 0.3, nil] {
+      var elapsed = 0.0
+      let screen = FakeGrant(onAt: onAt)
+      let result = GrantSettle.silentScreenRecording(
+        preflight: { screen.read(at: elapsed, prompt: false) },
+        wait: { elapsed += $0 })
+      check("helper hello handles immediate, late and denied Screen Recording",
+        result == (onAt != nil) && abs(elapsed - (onAt ?? GrantSettle.screenRecordingWindow)) < 1e-9
+          && screen.prompts == 0, "result=\(result) elapsed=\(elapsed)")
+    }
+
     let granted = run(prompt: false, accessibilityOnAt: 0, screenOnAt: 0)
     check(
       "grants already on are reported at once, without waiting",

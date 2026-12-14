@@ -93,7 +93,10 @@ vi.mock("../../Stack", () => ({
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: AtomRegistry.make(),
 }));
+vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {}, clearMobileResumeData: vi.fn() }));
+vi.mock("../../installDisplayCache", () => ({ installDisplayCache: () => () => {} }));
 vi.mock("../goat-bot/keptPerComputerStore", () => ({
+  connectionRefusedAtom: vi.fn(),
   installKeptSummaryPersistence: () => () => {},
 }));
 vi.mock("../goat-bot/keptSummaryPersistence", () => ({

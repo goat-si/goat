@@ -96,6 +96,8 @@ import {
   type PullRequestParams,
 } from "./usePullRequestDiff";
 import { PullRequestReadStatus } from "./PullRequestPresentation";
+import { useQueryGenerations, queryGeneration } from "../../persistence/pairedDisplayCache";
+import { queryDenied } from "../../persistence/queryDenied";
 import { useSafeGT } from "../../i18n/safeGT";
 import { usePullRequestFilesSection } from "./PullRequestFiles";
 import { usePullRequestMaintainerEdits } from "./usePullRequestMaintainerEdits";
@@ -159,6 +161,11 @@ function PullRequestOverview(props: {
 }
 
 export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestParams>) {
+  const generation = useQueryGenerations([route.params.environmentId]);
+  return <PullRequestForOwner key={generation} route={route} />;
+}
+
+function PullRequestForOwner({ route }: StaticScreenProps<PullRequestParams>) {
   const gt = useSafeGT();
   const returnToList = useAndroidWorkspaceBack();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -243,7 +250,9 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
   const { refresh: refreshDetail } = result;
   useFocusEffect(refreshDetail);
   const pr = usePullRequestLiveChecks(params, result.data);
-  const summary = params.initialSummary;
+  const generation = queryGeneration(params.environmentId);
+  const summary = queryDenied(result.cause) || (generation && generation !== "0:0:0")
+    ? undefined : params.initialSummary;
   const identity = pr ?? summary;
   const terminology = sourceControlClients.get(identity?.provider).changeRequest;
   const permissions = usePullRequestPermissions(params, pr);
@@ -781,7 +790,8 @@ export function PullRequestFileRouteScreen(props: PullRequestFileRouteProps) {
   const navigation =
     useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList, "PullRequestFile">>();
   const ready = usePullRequestDiffEntry(navigation);
-  if (ready) return <PullRequestFileRouteContent {...props} />;
+  const generation = useQueryGenerations([props.route.params.environmentId]);
+  if (ready) return <PullRequestFileRouteContent key={generation} {...props} />;
   const title = props.route.params.commit ? gt("Commit changes") : gt("Changes");
   return (
     <View className="flex-1 bg-screen">
@@ -1194,6 +1204,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
               tokensResetKey={bridge.tokensResetKey}
               collapsedFileIdsJson={bridge.collapsedFileIdsJson}
               onDebug={onDebug}
+              {...(Platform.OS === "ios" ? { showsViewedCheckbox: Boolean(commit) || viewed.canToggle } : {})}
               viewedFileIdsJson={bridge.viewedFileIdsJson}
               selectedRowIdsJson={bridge.selectedRowIdsJson}
               onPressLine={(event) => {

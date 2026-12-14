@@ -143,6 +143,33 @@ fn fixed_time_same_day_before_after_and_weekday_rollover() {
 }
 
 #[test]
+fn scheduled_threads_inherit_ordinary_preferences_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, clock) = fixed_clock(1_796_153_400_000);
+    let service = ScheduledTaskService::open(dir.path(), Some(clock)).unwrap();
+    let mut request = base_interval_request("project", "Check changes");
+    request.creator_model_selection = Some(
+        serde_json::from_value(serde_json::json!({
+            "instanceId": "local", "model": "m", "options": [
+                {"id": "reasoningEffort", "value": "high"},
+                {"id": "persistenceMode", "value": true}
+            ]
+        }))
+        .unwrap(),
+    );
+    let created = service.create_task(request).unwrap();
+    let saved = service
+        .get_task(&created.scheduled_task_id)
+        .unwrap()
+        .unwrap();
+    let options = saved.creator_model_selection.unwrap().options.unwrap();
+    assert_eq!(
+        serde_json::to_value(options).unwrap(),
+        serde_json::json!([{"id":"reasoningEffort", "value":"high"}])
+    );
+}
+
+#[test]
 fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
     let dir = tempfile::tempdir().unwrap();
     let base_now = 1_796_153_400_000_i64;

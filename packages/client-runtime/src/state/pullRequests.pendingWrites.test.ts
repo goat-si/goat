@@ -80,6 +80,63 @@ it.effect("shows a pending title in detail and rolls it back if the host refuses
   ),
 );
 
+it.effect("does not show or accept a pending title after the same id changes owners", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const sent = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const sends: string[] = [];
+      const client = {
+        [WS_METHODS.pullRequestsSubscribeRefreshes]: () => Stream.never,
+        [WS_METHODS.pullRequestsDetail]: () => Effect.succeed({ title: "Original", labels: [] }),
+        [WS_METHODS.pullRequestsUpdate]: (input: { title: string }) =>
+          Effect.gen(function* () {
+            sends.push(input.title);
+            yield* Deferred.succeed(sent, undefined);
+            yield* Deferred.await(release);
+            return;
+          }),
+      } as unknown as WsRpcProtocolClient;
+      const { atoms, registry, runtime } = yield* makeTestRuntime(client);
+      let owner = "a";
+      const { installQueryCacheOwner } = yield* Effect.promise(() => import("./runtime.ts"));
+      const stop = installQueryCacheOwner(runtime, { generation: () => owner, failed: () => {} });
+      yield* Effect.addFinalizer(() => Effect.sync(stop));
+      const target = {
+        environmentId: TARGET.environmentId,
+        input: {
+          projectId: ProjectId.make("project-1"),
+          host: "github.example.com",
+          repository: "acme/web",
+          number: 1,
+        },
+      };
+      const detail = atoms.detail(target);
+      registry.mount(detail);
+      yield* AtomRegistry.getResult(registry, detail, { suspendOnWaiting: true });
+      const writing = yield* Effect.promise(() =>
+        atoms.update.run(registry, { ...target, input: { ...target.input, title: "Edited" } }),
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(sent);
+      expect(Option.getOrThrow(AsyncResult.value(registry.get(detail))).title).toBe("Edited");
+      // The command sent its frame synchronously. Let schedule() register the serial lane before the next click.
+      yield* Effect.promise(() => Promise.resolve());
+      const queued = atoms.update.run(registry, { ...target, input: { ...target.input, title: "Queued" } });
+      owner = "b";
+      const next = atoms.detail(target);
+      registry.mount(next);
+      yield* AtomRegistry.getResult(registry, next, { suspendOnWaiting: true });
+      const during = Option.getOrThrow(AsyncResult.value(registry.get(next))).title;
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(writing);
+      yield* Effect.promise(() => queued);
+      expect(sends).toEqual(["Edited"]);
+      expect(during).toBe("Original");
+      expect(Option.getOrThrow(AsyncResult.value(registry.get(next))).title).toBe("Original");
+    }),
+  ),
+);
+
 it.effect("keeps a later queued title when an earlier write fails", () =>
   Effect.scoped(
     Effect.gen(function* () {

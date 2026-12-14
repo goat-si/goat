@@ -2,13 +2,97 @@
 //! `allowed_tools`), fail-whole JSON-RPC batch validation, universal host-mediation checks,
 //! engine mount filtering (`--disallowedTools`), and independent host-verified 401 replay safety.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use goat2_contracts::{
-    BotConnectorBindings, BotToolAllowlist, BotTools, ConnectorAccessLevel, ConnectorHealthStatus,
-    ConnectorManifestRecord, ConnectorOnboardingState,
+    BotConnectorBindings, BotProfile, BotToolAllowlist, BotTools, ConnectorAccessLevel,
+    ConnectorHealthStatus, ConnectorManifestRecord, ConnectorOnboardingState, ThreadCard, ThreadId,
 };
 use serde_json::Value;
+
+/// v1 `BotToolNameList` (`botProfile.ts:27-29`): at most 256 names, each at most 256 characters.
+pub const BOT_TOOLS_MAX_NAMES: usize = 256;
+pub const BOT_TOOLS_MAX_NAME_CHARS: usize = 256;
+/// The switch that turns bot tool limits on (`HostOptions::bot_tools_enabled`).
+pub const BOT_TOOLS_SWITCH_ENV: &str = "GOAT2_BOT_TOOLS";
+
+/// v1 `task.cancelled` reason (`channelBotToolRevocation.ts:31`).
+pub fn bot_tools_stopped_reason(bot: &BotProfile) -> String {
+    format!("Stopped: {}'s tools changed", bot.name)
+}
+
+/// v1 `BotToolNameList`: each name trimmed and non-empty.
+pub fn check_bot_tools(tools: &BotTools) -> Result<(), String> {
+    for (kind, list) in [
+        ("mcpServers", &tools.mcp_servers),
+        ("skills", &tools.skills),
+    ] {
+        let BotToolAllowlist::Only(names) = list else {
+            continue;
+        };
+        if names.len() > BOT_TOOLS_MAX_NAMES {
+            return Err(format!(
+                "tools.{kind} lists more than {BOT_TOOLS_MAX_NAMES} names"
+            ));
+        }
+        for name in names {
+            if name.trim().is_empty() || name.trim() != name {
+                return Err(format!("tools.{kind} names must be trimmed and not empty"));
+            }
+            if name.chars().count() > BOT_TOOLS_MAX_NAME_CHARS {
+                return Err(format!(
+                    "tools.{kind} names must be at most {BOT_TOOLS_MAX_NAME_CHARS} characters"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Computes BFS ancestor depth from `card` to `bot.session_thread_id` (or `Some(0)` if directly
+/// bound via `card.bot_id`), capped at 1024 visited cards.
+pub fn bot_capability_depth(
+    card: &ThreadCard,
+    bot: &BotProfile,
+    lookup: impl Fn(&ThreadId) -> Option<ThreadCard>,
+) -> Option<usize> {
+    let mut pending = VecDeque::from([(card.clone(), 0usize)]);
+    let mut visited = HashSet::new();
+    let mut direct_bot_id = false;
+    while let Some((card, depth)) = pending.pop_front() {
+        if !visited.insert(card.id.clone()) {
+            continue;
+        }
+        if card.id == bot.session_thread_id {
+            return Some(depth);
+        }
+        direct_bot_id |= card.bot_id.as_ref() == Some(&bot.bot_id);
+        if visited.len() > 1024 {
+            return None;
+        }
+        let mut parents = Vec::new();
+        if let Some(parent) = card.parent {
+            parents.push(parent.thread_id);
+        }
+        if let Some(launch) = card.launched_by
+            && launch.environment_id.is_none()
+        {
+            parents.push(ThreadId::new(launch.thread_id.as_str()));
+        }
+        if let Some(side) = card.side_chat_of {
+            parents.push(side);
+        }
+        if let Some(fork) = card.forked_from {
+            parents.push(fork.thread_id);
+        }
+        pending.extend(
+            parents
+                .into_iter()
+                .filter_map(|id| lookup(&id).map(|card| (card, depth + 1))),
+        );
+    }
+    direct_bot_id.then_some(0)
+}
 
 use crate::policy::{ExternalSendClassification, ExternalSendLabeler};
 

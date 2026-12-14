@@ -55,6 +55,16 @@ function checkManualDirect(routes: readonly string[]): void {
 export const MACHINE_INDEX_KEY = "goat.pen.machines";
 export const MACHINE_KEY_PREFIX = "goat.pen.machine.";
 
+type PairingListener = (nodeId: string, machine: PenMachine | null) => void;
+const pairingListeners = new WeakMap<PenMachineStorage, Set<PairingListener>>();
+
+export function subscribePenMachineRecords(storage: PenMachineStorage, listener: PairingListener) {
+  const listeners = pairingListeners.get(storage) ?? new Set<PairingListener>();
+  pairingListeners.set(storage, listeners);
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 export function penMachineRecords(storage: PenMachineStorage) {
   const items = nodeItems(storage, MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, "Pen machine record");
   const read = async (nodeId: string): Promise<PenMachine | undefined> => {
@@ -66,6 +76,17 @@ export function penMachineRecords(storage: PenMachineStorage) {
   };
   return {
     ...items,
+    async set(nodeId: string, value: string) {
+      await items.set(nodeId, value);
+      const listeners = pairingListeners.get(storage);
+      if (!listeners?.size) return;
+      const machine = JSON.parse(value) as PenMachine;
+      for (const listener of listeners) listener(nodeId, machine);
+    },
+    async remove(nodeId: string) {
+      await items.remove(nodeId);
+      for (const listener of pairingListeners.get(storage) ?? []) listener(nodeId, null);
+    },
     read,
     async list(): Promise<PenMachine[]> {
       const machines: PenMachine[] = [];

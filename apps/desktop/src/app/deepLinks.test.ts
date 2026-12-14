@@ -176,7 +176,7 @@ describe("deepLinks", () => {
 
   it("classifies and routes valid goat2://oauth/callback links and rejects invalid schemes, paths, or duplicate params", () => {
     const appUrl = "goat2://app/";
-    for (const scheme of ["goat2", "goat2-dev", "goat2-preview"] as const) {
+    for (const scheme of ["goat2", "goat2-nightly", "goat2-dev", "goat2-preview"] as const) {
       const raw = `${scheme}://oauth/callback?state=st_123&handoff=hd_456&platform=discord`;
       const classified = classifyIncomingDeepLink(raw, appUrl);
       assert.deepEqual(classified, {
@@ -209,7 +209,7 @@ describe("deepLinks", () => {
     for (const bad of [
       "https://oauth/callback?state=s&handoff=h",
       "goat://oauth/callback?state=s&handoff=h",
-      "goat2-nightly://oauth/callback?state=s&handoff=h",
+      "goat2-other://oauth/callback?state=s&handoff=h",
       "goat2://oauth/other?state=s&handoff=h",
       "goat2://oauth/callback/extra?state=s&handoff=h",
       "goat2://settings/callback?state=s&handoff=h",
@@ -225,6 +225,24 @@ describe("deepLinks", () => {
       assert.equal(parseOAuthCallbackDeepLink(bad), null, `expected null for ${bad}`);
       assert.equal(classifyIncomingDeepLink(bad, appUrl), null, `expected null classification for ${bad}`);
     }
+  });
+
+  it("returns to the current page across channels and platforms", () => {
+    for (const scheme of ["goat2", "goat2-nightly", "goat2-dev", "goat2-preview"]) {
+      const app = scheme + "://app/";
+      for (const path of ["open", "open/", "app/focus", "oauth/callback", "oauth/callback/"]) {
+        const raw = scheme.toUpperCase() + "://" + path;
+        assert.equal(classifyIncomingDeepLink(raw, app)?.kind, "focus", raw);
+      }
+      for (const bad of ["open?code=x", "user@open", "open:3", "app/focus?code=x", "oauth/callback#x"]) {
+        assert.equal(classifyIncomingDeepLink(scheme + "://" + bad, app), null);
+      }
+      for (const platform of ["win32", "linux", "darwin"] as const) {
+        assert.deepEqual(resolveProtocolRegistrationSchemes({ isDevelopment: true, isPackaged: true,
+          platform, env: {}, desktopScheme: scheme, allowThreadProtocol: false }), [scheme]);
+      }
+    }
+    assert.equal(classifyIncomingDeepLink("goat2-dev://open", "goat2://app/"), null);
   });
 
   it("registers protocol clients safely without hijacking goat-thread in Dev", () => {
@@ -308,7 +326,9 @@ describe("deepLinks", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.protocol, "goat2-dev");
     assert.equal(calls[0]!.path, "C:\\electron.exe");
-    assert.equal(calls[0]!.args?.length, 1);
+    assert.equal(calls[0]!.args?.length, 2);
+    assert.match(calls[0]!.args?.[0] ?? "", /dist[\\/]main\.js$/u);
+    assert.equal(calls[0]!.args?.[1], "--");
   });
 
   it("validates open-file paths as absolute local paths", () => {

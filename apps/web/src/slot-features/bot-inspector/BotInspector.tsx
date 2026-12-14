@@ -202,11 +202,12 @@ export function BotInspector({
   const { now } = useHostContext();
   // goat2_p7_host_events S5: the work ledger's rows name queued, stalled and usage-limited work and deliverables; only
   // from a host that keeps the ledger (host_status.botWorkLedger, GOAT2_BOT_WATCHDOG).
-  const ledgerOn = useHostCapability(useClient(), "botWorkLedger") === true;
+  const ledgerSupport = useHostCapability(client, "botWorkLedger");
   // A bot on another machine: this host's work rows and views of the same bot id are not its (every main is `goat`).
   const remoteMachine = bot.card?.machine;
   const ledgerWork = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
   // A worker archived here leaves the Tasks list even while the host still holds its row (#5893).
+  const ledgerOn = ledgerSupport === true || (ledgerSupport === null && ledgerWork !== undefined);
   const work = liveBotWorkRows(ledgerWork, hostState.cards);
   const parent = useThread(bot.threadId && remoteMachine ? threadKey(bot.threadId, remoteMachine) : bot.threadId);
   const slack = useSlackHubState();

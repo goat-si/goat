@@ -2098,3 +2098,69 @@ fn review_comment_optional_hunk_roundtrip_and_older_payload() {
         serde_json::from_value::<goat2_contracts::PullRequestThreadComment>(with_hunk).is_err()
     );
 }
+
+#[test]
+fn persistence_control_is_closed_and_fenced_by_run() {
+    for action in ["pause", "resume"] {
+        let frame = serde_json::json!({
+            "type": "persistence_control", "reqId": "req", "clientRequestId": "cmd",
+            "threadId": "thread", "action": action, "expectedRunId": "run"
+        });
+        let decoded: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(decoded.client_request_id(), Some("cmd"));
+        assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+        let schema = validator("client_frame");
+        assert!(schema.is_valid(&frame));
+        for (field, value) in [
+            ("action", Value::from("stop")),
+            ("unexpected", Value::from(true)),
+            ("expectedRunId", Value::from("")),
+            ("expectedRunId", Value::Null),
+            ("threadId", Value::from("")),
+            ("machine", Value::Null),
+        ] {
+            let mut bad = frame.clone();
+            bad[field] = value;
+            assert!(decode("client_frame", bad.clone()).is_err(), "{bad}");
+            assert!(!schema.is_valid(&bad), "{bad}");
+        }
+    }
+}
+
+#[test]
+fn persistence_is_explicit_and_stripped_only_for_new_threads() {
+    for (option, expected) in [
+        (
+            serde_json::json!({"id":"persistenceMode","value":true}),
+            Some(true),
+        ),
+        (
+            serde_json::json!({"id":"persistenceMode","value":false}),
+            Some(false),
+        ),
+        (
+            serde_json::json!({"id":"reasoningEffort","value":"persistent"}),
+            Some(true),
+        ),
+        (
+            serde_json::json!({"id":"persistenceMode","value":"true"}),
+            None,
+        ),
+    ] {
+        let selected: ModelSelection = serde_json::from_value(serde_json::json!({
+            "model":"m", "instanceId":"i",
+            "options":[{"id":"serviceTier","value":"default"}, option]
+        }))
+        .unwrap();
+        assert_eq!(selected.persistence_mode(), expected);
+        let inherited = selected.without_persistence();
+        assert_eq!(inherited.persistence_mode(), None);
+        assert_eq!(
+            inherited.options.unwrap(),
+            vec![ProviderOptionSelection {
+                id: "serviceTier".into(),
+                value: ProviderOptionSelectionValue::Text("default".into())
+            }]
+        );
+    }
+}

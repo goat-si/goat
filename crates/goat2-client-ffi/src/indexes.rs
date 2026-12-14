@@ -109,6 +109,14 @@ impl CardIndexes {
         let mut inner = self.inner.lock().map_err(|_| ClientCoreError::Poisoned)?;
         Ok(call(&mut inner))
     }
+
+    pub(crate) fn with_core<R>(
+        &self,
+        call: impl FnOnce(&CoreCardIndexes) -> R,
+    ) -> Result<R, ClientCoreError> {
+        let inner = self.inner.lock().map_err(|_| ClientCoreError::Poisoned)?;
+        Ok(call(&inner))
+    }
 }
 
 #[uniffi::export]

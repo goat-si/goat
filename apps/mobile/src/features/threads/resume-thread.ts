@@ -24,6 +24,7 @@ type Command<Input, E> = (request: {
 }) => Promise<AtomCommandResult<unknown, E>>;
 
 interface ResumedThread {
+  readonly persistencePausedRunId?: RunId | null;
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
   readonly runtimeMode: RuntimeMode;
@@ -81,7 +82,8 @@ export async function resumeThread<E>(
   const failed = await saveComposerModes(input);
   if (failed !== null) return failed;
   // The server holds the queue behind a stopped or usage-limited run until that run is continued.
-  if (input.resumableRunId !== null) {
+  // A confirmed persistence pause has its own continuation. Queue Resume only releases queued work.
+  if (input.resumableRunId !== null && !thread.persistencePausedRunId) {
     const continued = await input.startTurn({
       environmentId,
       input: {

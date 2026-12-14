@@ -361,7 +361,7 @@ struct AccountHttpState {
     mutation_lock: Arc<tokio::sync::Mutex<()>>,
     login_starts: Arc<LoginStartLimiter>,
     /// Keeps this data dir's shared caches registered while a router uses them.
-    _shared_caches: Arc<SharedAccountCaches>,
+    shared_caches: Arc<SharedAccountCaches>,
 }
 
 /// Most sign-in starts one data dir forwards to Pen within [LOGIN_START_WINDOW] (#5588). Each start asks the login
@@ -415,7 +415,10 @@ impl LoginStartLimiter {
 /// The account caches every router of one data dir shares (the desktop router and the phone
 /// router), so a sign-out, unbind or deletion through either clears the pending sign-ins and the
 /// account state the other would use, and both count against one sign-in start limit.
-struct SharedAccountCaches {
+pub(crate) struct SharedAccountCaches {
+    // Last sign-out generation. A later completion may coalesce with the wake, but cannot
+    // hide the sign-out from an already connected window.
+    changes: tokio::sync::watch::Sender<u64>,
     redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload, std::time::Instant)>>>,
     last_seen_account_id: Arc<Mutex<Option<String>>>,
     login_prior_accounts: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
@@ -424,8 +427,18 @@ struct SharedAccountCaches {
 }
 
 impl SharedAccountCaches {
+    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn changed(&self) {
+        self.changes
+            .send_replace(self.pending_handoffs.generation());
+    }
+
     fn fresh() -> Arc<Self> {
         Arc::new(Self {
+            changes: tokio::sync::watch::channel(0).0,
             redeemed_cache: Arc::new(Mutex::new(None)),
             last_seen_account_id: Arc::new(Mutex::new(None)),
             login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -436,7 +449,7 @@ impl SharedAccountCaches {
 
     /// The caches for `data_dir` (one per canonical folder while any router holds them); a
     /// router without a data dir gets its own.
-    fn for_data_dir(data_dir: Option<&std::path::Path>) -> Arc<Self> {
+    pub(crate) fn for_data_dir(data_dir: Option<&std::path::Path>) -> Arc<Self> {
         type Registry =
             Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<SharedAccountCaches>>>;
         static REGISTRY: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
@@ -484,7 +497,7 @@ impl AccountHttpState {
             http_client: oauth_handoff::build_auth_http_client(),
             mutation_lock,
             login_starts: shared.login_starts.clone(),
-            _shared_caches: shared,
+            shared_caches: shared,
         }
     }
 }
@@ -544,7 +557,7 @@ pub fn router_with_client_and_host(
         http_client: oauth_handoff::build_auth_http_client(),
         mutation_lock,
         login_starts: shared.login_starts.clone(),
-        _shared_caches: shared,
+        shared_caches: shared,
     };
     Router::new()
         .route(

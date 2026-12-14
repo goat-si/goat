@@ -249,6 +249,7 @@ pub(crate) fn sync_bot_after_deferred_switch(
         return Ok(());
     }
     let had_pending = record.pending_deferred_switch.is_some();
+    let active_selection = active_selection.without_persistence();
     let profile_changed = record.profile.default_model_selection != active_selection;
     if !had_pending && !profile_changed {
         return Ok(());
@@ -488,7 +489,7 @@ fn create_bot_with_id_chosen_by(
         face,
         role,
         session_thread_id: card.id,
-        default_model_selection: model_selection,
+        default_model_selection: model_selection.without_persistence(),
         instructions,
         archived_at: None,
         exclude_shared_memory: false,
@@ -618,6 +619,9 @@ fn update_bot_record_if(
         .as_ref()
         .and_then(|r| r.pending_deferred_switch.clone());
     let mut model_chosen_by = stored.and_then(|r| r.model_chosen_by);
+    // A deferred switch belongs to this thread. Only its ordinary options are defaults.
+    let requested = profile.default_model_selection;
+    profile.default_model_selection = requested.without_persistence();
     let changed = profile.default_model_selection != old_selection;
     model_chosen_by = match writer {
         Writer::Person { model_selected } if changed || model_selected => {
@@ -635,7 +639,7 @@ fn update_bot_record_if(
         && changed
     {
         if pending.instance_id == profile.default_model_selection.instance_id {
-            pending_deferred_switch = Some(profile.default_model_selection.clone());
+            pending_deferred_switch = Some(requested);
         } else if matches!(writer, Writer::Person { .. }) {
             // The person picked another provider since: the old pending switch is superseded.
             pending_deferred_switch = None;
@@ -812,7 +816,7 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                     dirty = true;
                 }
                 if let Some(card) = host.inner.store.card(&record.profile.session_thread_id) {
-                    let active = thread_selection(&card);
+                    let active = thread_selection(&card).without_persistence();
                     if let Some(pending) = record.pending_deferred_switch.clone() {
                         let same_provider = card.engine.provider_instance_id == pending.instance_id;
                         if same_provider {
@@ -845,8 +849,9 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                                     pending.instance_id
                                 );
                             }
-                            if record.profile.default_model_selection != pending {
-                                record.profile.default_model_selection = pending;
+                            let default = pending.without_persistence();
+                            if record.profile.default_model_selection != default {
+                                record.profile.default_model_selection = default;
                                 dirty = true;
                             }
                         }

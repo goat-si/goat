@@ -9,7 +9,7 @@ import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const mocks = vi.hoisted(() => ({ failPage: false }));
+const mocks = vi.hoisted(() => ({ failPage: false, cacheReads: 0 }));
 
 vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -81,6 +81,10 @@ vi.mock("../../state/pull-requests", async () => {
     Atom.make<ReturnType<typeof pullRequestListHead> | null>(null),
   );
   return {
+    cachedPullRequestList: Atom.family((_key: string) => Atom.make(() => {
+      mocks.cacheReads++;
+      return AsyncResult.success(page({}));
+    })),
     pullRequestListPagesKey: (target: unknown) => JSON.stringify(target),
     pullRequestListPagesFamily: pages,
     pullRequestListStatsFamily: Atom.family((_key: string) => Atom.make(new Map())),
@@ -96,11 +100,12 @@ vi.mock("../../state/pull-requests", async () => {
 
 import { usePullRequestList } from "./usePullRequestList";
 
-function setup(ids: readonly string[], labels = new Map<EnvironmentId, string>()) {
+function setup(ids: readonly string[], labels = new Map<EnvironmentId, string>(), cacheOnly = false) {
   mocks.failPage = false;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const registry = AtomRegistry.make();
   const targets = ids.map((id) => ({
+    ...(cacheOnly ? { cacheOnly } : {}),
     environmentId: EnvironmentId.make(id),
     input: { state: "open" as const },
   }));
@@ -130,6 +135,22 @@ function setup(ids: readonly string[], labels = new Map<EnvironmentId, string>()
     },
   };
 }
+
+it("retires the mounted cache-only reader when its pairing is cleared", async () => {
+  const { installDisplayStore, clearDisplayData } = await import("../../persistence/pairedDisplayCache");
+  const { createMemoryKvBackend } = await import("../../persistence/hot-shell-store");
+  const stop = installDisplayStore({ kv: createMemoryKvBackend(), now: Date.now, scopes: async () => [],
+    seal: async (s) => s, open: async (s) => s });
+  try {
+    using probe = setup(["machine"], undefined, true);
+    expect(probe.latest.entries).toEqual([]);
+    expect(mocks.cacheReads).toBe(1);
+    await act(async () => clearDisplayData("machine"));
+    expect(mocks.cacheReads).toBe(2);
+  } finally {
+    stop();
+  }
+});
 
 it("summarizes unreachable environments in empty PR list details while retaining other errors (#2464)", async () => {
   using probe = setup(

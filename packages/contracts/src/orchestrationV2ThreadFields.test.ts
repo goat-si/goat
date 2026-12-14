@@ -57,6 +57,21 @@ describe("latest answer excerpt on thread shells", () => {
   });
 });
 
+it("round trips confirmed persistence pauses and remains compatible with older shell caches", () => {
+  const older = Schema.decodeUnknownSync(
+    OrchestrationV2ThreadShellJson.mapFields(({ persistencePausedRunId: _run, ...fields }) => fields),
+  );
+  expect(decode(shell).persistencePausedRunId).toBeUndefined();
+  for (const persistencePausedRunId of ["run-1", null]) {
+    const encoded = Schema.encodeSync(OrchestrationV2ThreadShellJson)(decode({ ...shell, persistencePausedRunId }));
+    expect(decode(encoded).persistencePausedRunId).toBe(persistencePausedRunId);
+    expect(older(encoded)).not.toHaveProperty("persistencePausedRunId");
+  }
+  for (const persistencePausedRunId of [false, 42, " "]) {
+    expect(() => decode({ ...shell, persistencePausedRunId })).toThrow();
+  }
+});
+
 it("reads background wake state across older clients and servers", () => {
   const decodeOlder = Schema.decodeUnknownSync(
     OrchestrationV2ThreadShellJson.mapFields(

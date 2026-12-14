@@ -55,6 +55,9 @@ const mocks = vi.hoisted(() => ({
     membersUnknown: false,
     groups: { main: null },
     listedBots: [] as Array<{ readonly name: string }>,
+    connected: true,
+    canRetryBots: true,
+    error: null as string | null,
     retryBots: vi.fn(),
     bots: [{ kind: "main" as const, profile: null }] as Array<
       | {
@@ -70,9 +73,9 @@ const mocks = vi.hoisted(() => ({
           readonly profile: {
             readonly botId: string;
             readonly name: string;
-            readonly purpose: string;
-            readonly environmentId: string;
-            readonly sessionThreadId: string;
+            readonly purpose?: string;
+            readonly environmentId?: string;
+            readonly sessionThreadId?: string;
           };
         }
     >,
@@ -447,11 +450,79 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.membersUnknown = false;
     mocks.roster.listedBots = [];
     mocks.roster.retryBots = vi.fn();
+    mocks.roster.connected = true;
+    mocks.roster.error = null;
+    mocks.roster.canRetryBots = true;
     mocks.workspace.environments = [];
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
     mocks.threads = [];
     mocks.homeBotRef = null;
+  });
+
+  it.each([false, true])("offers Home recovery with 8/10 online after a tab return (connected %s)", (connected) => {
+    mocks.workspace.environments = Array.from({ length: 10 }, (_, i) => ({
+      environmentId: i === 0 ? "env-uuid-mac" : "peer-" + i,
+      environmentLabel: i === 0 ? "Mac Studio" : "Peer " + i,
+      connectionState: (connected ? i < 8 : i > 1) ? "connected" : "disconnected",
+    }));
+    mocks.roster.connected = connected;
+    mocks.roster.error = connected ? "Connection reset" : null;
+    mocks.roster.bots.push({ kind: "member", profile: { botId: "one", name: "Scout" } });
+    renderBots().unmount();
+    const screen = renderBots();
+    try {
+      expect(screen.host.querySelector('[data-testid="bots-machine-pill"]')?.textContent).toContain("8/10");
+      expect(screen.host.textContent).toContain("Scout");
+      const strip = screen.host.querySelector('[data-testid="bots-connection-status-strip"]');
+      expect(strip?.textContent).toContain(connected ? "Connection reset" : "Mac Studio");
+      act(() => strip?.querySelector("button")?.click());
+      if (connected) expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
+      else expect(mocks.openSettings).toHaveBeenCalledOnce();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("explains a refusal without offering a retry", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.error = "Not permitted";
+    mocks.roster.canRetryBots = false;
+    const screen = renderBots();
+    try {
+      expect(screen.host.textContent).toContain("Not permitted");
+      expect(screen.host.textContent).not.toContain("Try again");
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("keeps a failed projected member tap on Home with the error and retry", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.error = "Connection reset";
+    mocks.roster.bots.push({ kind: "member", profile: { botId: "one", name: "Scout" } });
+    const screen = renderBots();
+    try {
+      const row = screen.host.querySelector<HTMLButtonElement>('button[aria-label^="Open Scout"]');
+      act(() => row?.click());
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      expect(mocks.alert).toHaveBeenCalledWith("Scout", "Connection reset");
+      expect(screen.host.textContent).toContain("Try again");
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("reports Home sync before capabilities arrive without claiming the network is offline", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.membersUnknown = true;
+    const screen = renderBots();
+    try {
+      expect(screen.host.textContent).toContain("Syncing your bots and recent activity.");
+      expect(screen.host.textContent).not.toContain("offline");
+    } finally {
+      screen.unmount();
+    }
   });
 
   it("shows a selected remote machine from fleet presence even before it has cards", () => {
@@ -1175,6 +1246,28 @@ describe("BotsTabScreen live production data", () => {
     expect(host.querySelector('[data-testid="machine-pill-icon"]')).not.toBeNull();
 
     unmount();
+  });
+
+  it("uses saved pins and opens a projected row on its original computer before profiles arrive", () => {
+    const environmentId = "env-uuid-mac";
+    mocks.workspace.environments = [{ environmentId, environmentLabel: "Studio", connectionState: "connecting" }];
+    defaultHotShellKvStore.setStringSync(MOBILE_BOT_PINNED_KEY, JSON.stringify({ [environmentId]: ["two"] }));
+    mocks.roster.bots = [
+      { kind: "main", profile: { name: "Main" } },
+      { kind: "member", profile: { botId: "one", name: "One" } },
+      { kind: "member", profile: { botId: "two", name: "Two" } },
+    ];
+    const screen = renderBots();
+    const grid = screen.host.querySelector('[data-testid="bots-pinned-grid"]');
+    expect(grid?.textContent).toContain("Two");
+    expect(grid?.textContent).not.toContain("One");
+    expect(screen.host.textContent).toContain("Member bot");
+    const row = screen.host.querySelector<HTMLButtonElement>('button[aria-label^="Open One"]');
+    act(() => row?.click());
+    expect(mocks.selectDetail).toHaveBeenCalledWith({
+      name: "GoatBot", params: { botId: "one", rosterEnvironmentId: environmentId },
+    });
+    screen.unmount();
   });
 
   it("keeps an unpinned bot unpinned across tab switches and restarts, even with no member left pinned", () => {

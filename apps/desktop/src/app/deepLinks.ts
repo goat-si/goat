@@ -9,7 +9,7 @@ export const GOAT_THREAD_LINK_PROTOCOL = "goat-thread";
 export const GOAT_THREAD_LINK_PREFIX = `${GOAT_THREAD_LINK_PROTOCOL}://v1/`;
 const DESKTOP_PRODUCTION_SCHEME = "goat2";
 const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
-const DESKTOP_OAUTH_CALLBACK_SCHEMES = ["goat2", "goat2-dev", "goat2-preview"] as const;
+const DESKTOP_OAUTH_CALLBACK_SCHEMES = ["goat2", "goat2-dev", "goat2-nightly", "goat2-preview"] as const;
 export type OAuthCallbackScheme = (typeof DESKTOP_OAUTH_CALLBACK_SCHEMES)[number];
 
 const CONTROL_OR_WHITESPACE = /[\s\u0000-\u001f\u007f]/;
@@ -68,13 +68,14 @@ export type ClassifiedIncomingLink =
   | DesktopThreadDeepLink
   | DesktopOAuthCallbackDeepLink
   | DesktopSettingsDeepLink
+  | { readonly kind: "focus"; readonly url: string }
   | DesktopAppDeepLink;
 
 /** What main hands the renderer on goat2:deep-link, queued until the page says it listens (DEEP_LINK_READY). */
 export type DesktopRendererDeepLink = DesktopThreadDeepLink | DesktopSettingsDeepLink;
 
 /** The schemes GOAT 2 desktop apps serve their page from; a settings link must use the running app's own one. */
-const DESKTOP_APP_SCHEMES: ReadonlySet<string> = new Set(["goat2", "goat2-dev", "goat2-nightly", "goat2-preview"]);
+const DESKTOP_APP_SCHEMES: ReadonlySet<string> = new Set(DESKTOP_OAUTH_CALLBACK_SCHEMES);
 const SETTINGS_PAGE_SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_SETTINGS_SEGMENTS = 3;
 
@@ -296,6 +297,13 @@ export function classifyIncomingDeepLink(
   applicationUrl: string,
 ): ClassifiedIncomingLink | null {
   if (rawUrl === undefined || rawUrl.length === 0) return null;
+  // Account returns carry no payload. Structured channel callbacks below still finish in Settings.
+  const focus = /^(goat2(?:-dev|-nightly|-preview)?):\/\/(?:open|app\/focus|oauth\/callback)\/?$/i.exec(rawUrl);
+  if (focus?.[1] && !CONTROL_OR_WHITESPACE.test(rawUrl)) {
+    return applicationUrl.toLowerCase().startsWith(focus[1].toLowerCase() + "://app/")
+      ? { kind: "focus", url: rawUrl } : null;
+  }
+  if (/^[a-z0-9-]+:\/\/app\/focus(?:[/?#]|$)/i.test(rawUrl)) return null;
   const threadId = parseThreadLinkUrl(rawUrl);
   if (threadId !== null) {
     return { kind: "thread", threadId, url: rawUrl };
@@ -359,7 +367,7 @@ export function describeIncomingDeepLink(
           ? "oauth callback"
           : classified.kind === "settings"
             ? "settings"
-            : "app page";
+            : classified.kind === "focus" ? "focus" : "app page";
   return `deep link ${scheme}://${LOGGED_HOST.test(host) ? host : "?"}: ${decision}`;
 }
 
@@ -419,10 +427,11 @@ export function registerDefaultProtocolClients(
   const registered: string[] = [];
   for (const scheme of schemes) {
     try {
-      const ok =
-        options.defaultApp === true && options.argv[1] !== undefined
-          ? appLike.setAsDefaultProtocolClient(scheme, options.execPath, [resolve(options.argv[1])])
-          : appLike.setAsDefaultProtocolClient(scheme);
+      const args = options.defaultApp === true && options.argv[1] !== undefined ? [resolve(options.argv[1])] : [];
+      if (options.platform === "win32") args.push("--");
+      const ok = args.length > 0
+        ? appLike.setAsDefaultProtocolClient(scheme, options.execPath, args)
+        : appLike.setAsDefaultProtocolClient(scheme);
       if (ok) registered.push(scheme);
       options.log?.(`protocol client ${scheme}: ${ok ? "registered" : "not registered"}`);
     } catch (error) {

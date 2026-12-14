@@ -15,6 +15,7 @@ import {
 } from "@goat2/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 
+import { clearDisplayData } from "../../persistence/pairedDisplayCache";
 import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -115,6 +116,7 @@ export const cloudAccountService = createCloudAccountService<CloudAuthClient>({
   },
   // A not-yet-presented onboarding request belongs to the account that left.
   onSignOutTransition: () => {
+    clearDisplayData();
     clearConnectOnboardingRequest();
     if (!hasActiveKeptSummaryAccount()) purgeKeptSummaries(appAtomRegistry);
   },

@@ -640,7 +640,12 @@ impl PermissionStatus {
             }
             Some(_) => return false,
         };
-        let host_bundle = expected_bundle;
+        self.source_attributed_to(expected, expected_bundle)
+    }
+
+    /// Shared by readiness and helper hello reconciliation. The source is driver-supplied,
+    /// so neither zero nor an out-of-range macOS pid_t identifies a process.
+    pub(crate) fn source_attributed_to(&self, expected: u32, bundle: &str) -> bool {
         let Some(source) = self.source.as_ref() else {
             return false;
         };
@@ -648,12 +653,14 @@ impl PermissionStatus {
         let responsible = source.get("responsible_pid").and_then(Value::as_u64);
         let driver_bundle_agrees = match source.get("responsible_bundle_id") {
             None | Some(Value::Null) => true,
-            Some(Value::String(id)) => id == host_bundle,
+            Some(Value::String(id)) => id == bundle,
             Some(_) => false,
         };
         source.get("embedded").and_then(Value::as_bool) == Some(true)
             && source.get("attribution").and_then(Value::as_str) == Some("host")
-            && matches!((pid, responsible), (Some(pid), Some(r)) if r == u64::from(expected) && r != pid)
+            && (1..=i32::MAX as u32).contains(&expected)
+            && matches!((pid, responsible), (Some(pid), Some(r))
+                if (1..=i32::MAX as u64).contains(&pid) && r == u64::from(expected) && r != pid)
             && driver_bundle_agrees
     }
 

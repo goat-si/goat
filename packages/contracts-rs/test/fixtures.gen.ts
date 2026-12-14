@@ -2557,6 +2557,15 @@ export const client_frame__permission_guide_shown = {
   "type": "permission_guide_reply"
 } satisfies ClientFrame;
 
+export const client_frame__persistence_control = {
+  "action": "pause",
+  "clientRequestId": "pause-1",
+  "expectedRunId": "run-1",
+  "reqId": "request-1",
+  "threadId": "thread-1",
+  "type": "persistence_control"
+} satisfies ClientFrame;
+
 export const client_frame__pin_thread = {
   "clientRequestId": "example",
   "orderKey": "a0",

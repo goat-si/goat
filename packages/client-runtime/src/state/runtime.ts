@@ -1,7 +1,7 @@
 import { runInEnvironment } from "./environmentRun.ts";
 import { revalidateOnMount } from "./runtimeRevalidation.ts";
-import { environmentConnectionAtoms } from "./environmentConnections.ts";
-export { environmentSessionGenerationAtom } from "./environmentConnections.ts";
+import { environmentConnectionAtoms, queryCacheOwners, queryCommandLease } from "./environmentConnections.ts";
+export { environmentSessionGenerationAtom, installQueryCacheOwner } from "./environmentConnections.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { followStreamInEnvironment } from "./environmentStreams.ts";
@@ -211,9 +211,7 @@ export function createAtomCommandScheduler(): AtomCommandScheduler {
 
   const stateFor = (registry: AtomRegistry.AtomRegistry): AtomCommandSchedulerState => {
     const existing = registryStates.get(registry);
-    if (existing !== undefined) {
-      return existing;
-    }
+    if (existing !== undefined) return existing;
     const state: AtomCommandSchedulerState = {
       serial: new Map(),
       singleFlight: new Map(),
@@ -454,15 +452,16 @@ export function createRuntimeCommand<R, ER, W, A, E>(
   const concurrency = options.concurrency ?? { mode: "parallel" as const };
   return {
     label: options.label,
-    run: (registry, input) =>
-      settleAtomCommandResult(() =>
+    run: (registry, input) => {
+      const current = queryCommandLease(runtime, options.label, input);
+      return settleAtomCommandResult(() =>
         scheduler.schedule(registry, concurrency, input, () => {
-          const atom = runtime
-            .atom(options.execute(input, registry))
-            .pipe(Atom.withLabel(options.label));
+          if (current && !current()) return Promise.resolve(AsyncResult.failure<A, E | ER>(Cause.interrupt()));
+          const atom = runtime.atom(options.execute(input, registry)).pipe(Atom.withLabel(options.label));
           return executeAtomQuery(registry, atom, { reportDefect: false, reportFailure: false });
         }),
-      ),
+      );
+    },
   };
 }
 
@@ -590,6 +589,9 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
   const membersByCache = new WeakMap<Atom.Atom<unknown>, Atom.Atom<unknown>>();
   const family = Atom.family((key: string) => {
     const target = parseEnvironmentRpcKey<Input>(key);
+    const guard = options.persistence && queryCacheOwners.get(runtime);
+    const generation = guard?.generation(target.environmentId);
+    const current = () => generation === guard?.generation(target.environmentId);
     const idleTtlMs = options.idleTtlMs ?? 5 * 60_000;
     const queryAtom = runtime
       .atom<
@@ -686,28 +688,24 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
             ? execute().pipe(Effect.map(share))
             : execute().pipe(
                 Effect.map(share),
-                Effect.tap((value) => onAnswer(target, value, get.registry)),
+                Effect.tap((value) => current() ? onAnswer(target, value, get.registry) : Effect.never),
               );
         if (!options.persistence) return answer();
         const persistence = options.persistence;
         const cacheKey = queryPersistenceKey(options.label, target.input);
-        const previous = Option.flatMap(
-          get.self<AsyncResult.AsyncResult<A, unknown>>(),
-          AsyncResult.value,
-        );
+        const previous = Option.flatMap(get.self<AsyncResult.AsyncResult<A, unknown>>(), AsyncResult.value);
         return Effect.gen(function* () {
           const cached = Option.isSome(previous)
             ? previous
             : yield* persistence.load(target.environmentId, cacheKey);
-          if (
-            Option.isSome(cached) &&
-            (connection === null || connection[0].phase !== "connected")
-          ) {
-            return cached.value;
-          }
+          if (!current()) return yield* Effect.interrupt;
+          if (Option.isSome(cached) && connection?.[0].phase !== "connected") return cached.value;
           if (Option.isNone(previous) && Option.isSome(cached)) yield* emit(cached.value);
           return yield* answer().pipe(
-            Effect.tap((value) => persistence.save(target.environmentId, cacheKey, value)),
+            Effect.tapError((error) => Effect.sync(() => {
+              if (current()) guard?.failed(target.environmentId, error, cacheKey);
+            })),
+            Effect.tap((value) => current() ? persistence.save(target.environmentId, cacheKey, value) : Effect.never),
           );
         });
       })
@@ -728,7 +726,10 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
     membersByCache.set(cache, member);
     return member;
   });
-  return (target) => family(environmentRpcKey(target));
+  return (target) => {
+    const owner = options.persistence && queryCacheOwners.get(runtime);
+    return family(owner ? JSON.stringify([target.environmentId, target.input, owner.generation(target.environmentId)]) : environmentRpcKey(target));
+  };
 }
 
 export function createEnvironmentSubscriptionAtomFamily<R, ER, Input, A, E>(
@@ -962,15 +963,14 @@ export function createEnvironmentRpcCommand<
     ...(options.scheduler === undefined ? {} : { scheduler: options.scheduler }),
     ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
     execute: (input: Input, registry, environmentId) => {
-      const target = {
-        environmentId,
-        input,
-      };
+      const target = { environmentId, input };
+      const current = queryCommandLease(runtime, options.label, target);
       let started: Started | undefined;
       // Routing requires consent on the origin as well as the actual destination.
       // The transport check below deliberately checks the destination again.
       return permissions.authorize(registry, environmentId, input).pipe(
         Effect.andThen(() => {
+          if (current && !current()) return Effect.interrupt;
           started = options.onStart?.(target, registry);
           return (
             options.execute?.(input, registry, environmentId) ?? requestGuarded(options.tag, input)
@@ -981,7 +981,7 @@ export function createEnvironmentRpcCommand<
             createCommandPermissions(runtime, method).authorize(registry, id, payload),
         }),
         Effect.tap(
-          (result) => options.onSuccess?.(target, registry, result, started) ?? Effect.void,
+          (result) => current && !current() ? Effect.interrupt : options.onSuccess?.(target, registry, result, started) ?? Effect.void,
         ),
         Effect.onExit((exit) => options.onSettled?.(target, registry, exit) ?? Effect.void),
       );

@@ -7,8 +7,8 @@ import GoatNativeControls
 /// goat2-client-cache) in one SQLite file, driven by NativeSuspension so no connection or file lock survives into a
 /// suspended app (0xdead10cc), and serving the JS thread persistence (src/connection/conversation-cache.ts).
 ///
-/// Built only when JS starts it, which it does only with mobile.conversationCache = "on": with "off" no host exists, no
-/// file is created and NativeSuspension has no participant. No Expo import: the smoke test compiles it with the
+/// Until JS requests thread persistence, no host or file exists and NativeSuspension has no participant.
+/// No Expo import: the smoke test compiles it with the
 /// generated bindings. Call the work methods on one serial queue (GoatConversationCacheModule's), never the main thread;
 /// NativeSuspension calls the lifecycle methods on its own queue.
 public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked Sendable {

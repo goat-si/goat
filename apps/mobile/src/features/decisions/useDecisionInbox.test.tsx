@@ -136,6 +136,7 @@ vi.mock("../../state/threads", async () => {
   const emptyChildApprovals = Atom.make([]);
   return {
     olderSettledThreads: { shelfAtom: () => settledShelf },
+    pendingDecisionFeedAtom: Atom.make(false),
     decisionInbox: { botQuestionsAtom: () => fixture.items, itemsAtom: fixture.items, summaryAtom: fixture.summary },
     threadEnvironment: { respondToApproval: "approval", respondToUserInput: "userInput" },
     environmentThreads: { stateAtom },

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 import { defineConfig, normalizePath } from "vite-plus";
@@ -259,6 +260,7 @@ const reactTests = [
   "src/features/threads/thread-inspector-navigation.test.tsx",
   "src/features/diffs/nativeReviewDiffSurface.test.tsx",
   "src/features/pull-requests/usePullRequestDiff.test.tsx",
+  "src/features/pull-requests/usePullRequestFilesViewed.test.tsx",
   "src/features/pull-requests/guide/useReviewGuide.test.tsx",
   "src/features/settings/SettingsServerControlsRouteScreen.test.tsx",
   "src/features/home/HomeRouteScreen.apk.test.tsx",
@@ -362,6 +364,12 @@ export default defineConfig({
           {
             name: "mobile-release-react-compiler",
             enforce: "pre",
+            // Exercise the chart with Metro's iOS-first resolution, including imports inside a platform shim.
+            resolveId(source, importer) {
+              if (source !== "./UsageDailyChart" || !importer?.startsWith(sourceRoot)) return;
+              const ios = sourceRoot + "features/usage/UsageDailyChart.ios.tsx";
+              if (existsSync(ios)) return ios;
+            },
             async transform(code, id) {
               if (
                 !normalizePath(id).startsWith(sourceRoot) ||

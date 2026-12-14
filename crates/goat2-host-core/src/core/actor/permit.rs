@@ -271,6 +271,19 @@ impl Actor {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.memory_forced_withdrawn);
+        if !for_goal
+            && next_batch
+                .iter()
+                .any(|q| goat2_host_ports::core::persistence::is_resume(&q.input_id))
+            && (rotate.is_some()
+                || pending_handoff_fresh
+                || memory_forced_withdrawn
+                || !self.valid_resume_batch(&card, &next_batch, card.engine_ref.as_ref()))
+        {
+            self.fail_before_send(permit, "The paused session is no longer available.")
+                .await;
+            return;
+        }
         self.memory_reset_pending = false;
         // An interrupt sent out of band for a stopped start of this session names no turn, and the
         // engine applies it to whatever it dispatches when it lands: no turn goes to this session
@@ -404,6 +417,10 @@ impl Actor {
         };
         self.pgen += 1;
         let pgen = self.pgen;
+        let new_user_thread = card.kind == goat2_contracts::ThreadKind::User
+            && card.engine_ref.is_none()
+            && card.forked_from.is_none()
+            && !pending_handoff_fresh;
         let spec_cwd = engine.cwd.clone();
         let spec = SessionSpec {
             provider_catalog_epoch: 0,
@@ -812,6 +829,24 @@ impl Actor {
                         first_message_preamble: None,
                     });
                     spec.skills = session_skills;
+                    // Only this admitted first input may warm its own process. No host-start,
+                    // focus, resume or background refill. All final admission checks still run.
+                    let factory = if new_user_thread
+                        && !host.is_shutting_down()
+                        && !host.new_run_pressure_held()
+                        && host
+                            .inner
+                            .store
+                            .card(&spec.thread_id)
+                            .is_some_and(|current| {
+                                current.engine.provider_instance_id
+                                    == spec.engine.provider_instance_id
+                                    && current.engine_ref.is_none()
+                            }) {
+                        factory.prewarm_new_thread(&spec).unwrap_or(factory)
+                    } else {
+                        factory
+                    };
                     // User-configured MCP servers may carry stored credentials or reach an
                     // already-authenticated account. Do not resolve or attach them to a session
                     // whose capability ceiling excludes personal vaults.

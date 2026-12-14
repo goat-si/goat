@@ -457,6 +457,7 @@ fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
         json!({"type":"reorder_pinned_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "orderKey":"a0"}),
         json!({"type":"stop_held_turn", "reqId":"r", "clientRequestId":"c", "threadId":"t", "nativeTurnId":"turn-1"}),
         json!({"type":"goal_control", "reqId":"r", "clientRequestId":"c", "threadId":"t", "action":"pause"}),
+        json!({"type":"persistence_control", "reqId":"r", "clientRequestId":"c", "threadId":"t", "action":"pause", "expectedRunId":"run"}),
     ] {
         let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
         assert!(

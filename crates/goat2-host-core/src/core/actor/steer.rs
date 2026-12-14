@@ -30,6 +30,12 @@ impl Actor {
         let Phase::Running(run) = &self.phase else {
             return Ok(None); // Not running: it starts the next turn.
         };
+        if goat2_host_ports::core::persistence::is_resume(&q.input_id) {
+            return Err(Refusal::new(
+                Reason::SteerRefused,
+                "Resume must start its own turn.",
+            ));
+        }
         if self.is_codex_compact(
             &q.text,
             q.attachments.is_empty(),

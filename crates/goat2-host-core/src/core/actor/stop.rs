@@ -72,7 +72,7 @@ impl Actor {
     /// The runtime mode of the turn running now, if any.
     pub(super) fn turn_runtime_mode(&self) -> Option<&goat2_contracts::RuntimeMode> {
         match &self.phase {
-            Phase::Running(run) => Some(&run.runtime_mode),
+            Phase::Running(run) => Some(&run.settings.runtime_mode),
             _ => None,
         }
     }
@@ -178,6 +178,9 @@ impl Actor {
         if cascade {
             run.cascade_hold = hold;
         }
+        // An ordinary interrupt must never mint a confirmed pause.
+        let stopped_by =
+            stopped_by.filter(|by| *by != goat2_contracts::StoppedBy::PersistencePause);
         let user_stopped = stopped_by == Some(goat2_contracts::StoppedBy::Person);
         // The first interrupt's reason and stopper win.
         if run.interrupted_by.is_none() {
@@ -372,7 +375,12 @@ impl Actor {
                 // the cascade to wait children stop without it and are not marked. The first
                 // stopper wins: a Stop pressed while an earlier, unmarked stop is still ending
                 // the turn does not mark it, nor does it replace an interrupt's InterruptedBy.
-                if mark_person && !already_stopping && run.interrupted_by.is_none() {
+                // An explicit Stop cancels a pending pause. The original interrupt
+                // is already in flight, so do not send another one or change Done.
+                let replaces_pause = mark_person && std::mem::take(&mut run.pause_requested);
+                if replaces_pause
+                    || (mark_person && !already_stopping && run.interrupted_by.is_none())
+                {
                     run.interrupted_by = Some(Box::new(InterruptedBy {
                         reason: None,
                         stopped_by: Some(goat2_contracts::StoppedBy::Person),
@@ -388,7 +396,7 @@ impl Actor {
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
                 // A fenced watchdog Stop acknowledges the already-stopping run without sending
                 // a second interrupt, which could fail and tear down the engine session.
-                if already_stopping && expected_run.is_some() {
+                if replaces_pause || (already_stopping && expected_run.is_some()) {
                     return Ok(Some(run_id));
                 }
                 if turn_id.is_empty() {
@@ -491,7 +499,9 @@ impl Actor {
                 if !already_stopping && run.interrupted_by.is_none() && reason.is_some() {
                     run.interrupted_by = Some(Box::new(InterruptedBy {
                         reason: reason.clone(),
-                        stopped_by: stopped_by.clone(),
+                        stopped_by: stopped_by
+                            .clone()
+                            .filter(|by| *by != goat2_contracts::StoppedBy::PersistencePause),
                     }));
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());

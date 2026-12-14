@@ -22,6 +22,7 @@ import { HARNESS_NOW, setUpDom, waitFor } from "./botHomeAppHarness.tsx";
 vi.setConfig({ testTimeout: 30_000 });
 
 // The Reviewer's own question, from its thread's lines (the needs-you dock above the composer shows it).
+const TRANSCRIPT = "It loads the Antigravity model list per account";
 const MESSAGE = "Merge PR #7712 into main?";
 const PREVIEW = "Your call on #7712";
 const REFUSED = "GOAT did not accept this device.";
@@ -134,17 +135,22 @@ describe("a host that refuses this device", () => {
     unmountApp();
     // Accepted since: an offline restart shows the cached chat again.
     const offline = await mountApp(new OfflineTransport());
-    await waitFor(() => offline.textContent?.includes(MESSAGE), "the cached message after acceptance");
+    await waitFor(() => offline.textContent?.includes(PREVIEW), "the cached transcript after acceptance");
+    expect(JSON.stringify(mounted?.client.getSnapshot().state.threads["t-reviewer"]?.lines)).toContain(TRANSCRIPT);
+    expect(offline.textContent).not.toContain(MESSAGE);
   });
 
   it("a dropped connection is no refusal: the cached chat stays, also after an offline restart (guard)", async () => {
     const { host, container } = await seeReviewer();
     await act(async () => host.drop());
-    expect(container.textContent).toContain(MESSAGE);
+    expect(container.textContent).toContain(PREVIEW);
+    expect(container.textContent).not.toContain(MESSAGE);
     expect(container.textContent).not.toContain(REFUSED);
     unmountApp();
     const offline = await mountApp(new OfflineTransport());
-    await waitFor(() => offline.textContent?.includes(MESSAGE), "the cached message offline");
+    await waitFor(() => offline.textContent?.includes(PREVIEW), "the cached transcript offline");
+    expect(JSON.stringify(mounted?.client.getSnapshot().state.threads["t-reviewer"]?.lines)).toContain(TRANSCRIPT);
+    expect(offline.textContent).not.toContain(MESSAGE);
     expect(offline.textContent).not.toContain(REFUSED);
   });
 });

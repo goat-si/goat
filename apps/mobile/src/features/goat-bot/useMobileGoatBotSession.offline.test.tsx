@@ -328,6 +328,26 @@ it("keeps availability connecting without flashing unsupported, offline, or perm
   await botSessions.disposeMobileGoatBotEnvironment(a);
 });
 
+it("keeps chat work through a null config query and forgets it on refusal", async () => {
+  const a = EnvironmentId.make("env");
+  harness.supportsTaskThreads = true;
+  harness.botRef = bot(a);
+  harness.environments = [environment("env")];
+  harness.lists = { "env/main": ["task-1"] };
+  await render();
+  expect(view.session.keptWork?.list.rows).toHaveLength(1);
+  harness.configMissing = true;
+  await render();
+  expect(view.session.keptWork?.list.rows).toHaveLength(1);
+  harness.environments = [{ ...environment("env", false), refused: true }];
+  await render();
+  expect(view.session.keptWork).toBeNull();
+  harness.environments = [environment("env", false)];
+  await render();
+  expect(view.session.keptWork).toBeNull();
+  await botSessions.disposeMobileGoatBotEnvironment(a);
+});
+
 it("keeps keptWork across offline -> connected while listBotThreads is pending, and drops on settled empty/failure", async () => {
   const a = EnvironmentId.make("env");
   harness.supportsTaskThreads = true;

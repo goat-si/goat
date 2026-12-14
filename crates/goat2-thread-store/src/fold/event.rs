@@ -26,6 +26,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         LogEvent::GoalUpdated(e) => card.goal = e.goal.clone(),
         LogEvent::SessionCleared(_) => {
+            card.persistence_paused_run_id = None;
             card.engine_ref = None;
             card.context_usage = None;
             card.goal = None;
@@ -38,6 +39,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         // (A -> B -> C or A -> B -> A) supersede the pending handoff id while preserving the
         // original source provider/model from A. A failed handoff does not undo the move.
         LogEvent::ProviderSwitched(e) => {
+            card.persistence_paused_run_id = None;
             let origin = fold.pending_handoff.take();
             card.engine.provider_instance_id = e.provider_instance_id.clone();
             card.engine.model_selection = e.model_selection.clone();
@@ -93,12 +95,18 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 card.last_title_regeneration = Some(result.clone());
             }
             if let Some(id) = &e.provider_instance_id {
+                if id != &card.engine.provider_instance_id {
+                    card.persistence_paused_run_id = None;
+                }
                 card.engine.provider_instance_id = id.clone();
             }
             if let Some(title) = &e.title {
                 card.title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
             }
             if let Some(selection) = &e.model_selection {
+                if selection != &card.engine.model_selection {
+                    card.persistence_paused_run_id = None;
+                }
                 card.engine.model_selection = selection.clone();
             }
             if let Some(mode) = &e.runtime_mode {
@@ -157,6 +165,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::InputAccepted(e) => {
+            card.persistence_paused_run_id = None;
             if e.from.is_human() {
                 record_activity(card, &line.at);
             }
@@ -298,6 +307,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         },
         LogEvent::RunStarted(e) => {
+            card.persistence_paused_run_id = None;
             record_activity(card, &line.at);
             fold.report = None;
             fold.active_run_id = Some(e.run_id.clone());
@@ -450,6 +460,12 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 .as_deref()
                 .map(|r| clamp_chars(r, goat2_contracts::limits::LATEST_RUN_REASON_MAX_CHARS));
             if is_active(fold, &e.run_id) {
+                card.persistence_paused_run_id = (e.outcome == RunOutcome::Interrupted
+                    && e.stopped_by == Some(StoppedBy::PersistencePause)
+                    && fold.active_run_reached_engine
+                    && card.engine_ref.is_some()
+                    && card.engine.model_selection.persistence_mode() == Some(true))
+                .then(|| e.run_id.clone());
                 if let Some(usage) = &e.token_usage {
                     card.context_usage = Some(usage.clone());
                 }

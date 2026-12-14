@@ -1,11 +1,14 @@
+import { deadlineStore } from "@goat2/client/clock";
 import { useAtomSet, useAtomValue, RegistryContext } from "@effect/atom-react";
-import { accessDenied } from "@goat2/client-runtime/goatBot";
+import type { ConnectionCatalogEntry } from "@goat2/client-runtime/connection";
 import type { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { queryDenied } from "../../persistence/queryDenied";
+import { samePairings } from "./keptAnswerWrites";
 import { channelEnvironment } from "../../state/channels";
 import { environmentPresentations } from "../../state/presentation";
 import type { EnvironmentQueryView } from "../../state/query";
@@ -14,6 +17,8 @@ import {
   computerKey,
   connectionRefusedAtom,
   keptAtom,
+  keptBotStampAtom,
+  getKeptSummaryPersistence,
   keptReadEpochAtom,
   refuseConnection,
   refuseKeptRead,
@@ -24,13 +29,15 @@ import {
   startOver,
   type KeptKind,
 } from "./keptPerComputerStore";
+import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { openAsks } from "./openAsksRead";
 
 export { resetKeptPerComputerForTests } from "./keptPerComputerStore";
 
+const NO_STAMP = Atom.make(null);
 const NO_KEPT = Atom.make<unknown>(null);
 const NO_EPOCH = Atom.make(0);
-const NOT_STALE = Atom.make<number | null>(null);
+const NOT_STALE = Atom.make(null);
 const NOT_READABLE = Atom.make(false);
 const NOT_STARTING_OVER = Atom.make(false);
 const NOT_REFUSED = Atom.make(false);
@@ -39,12 +46,14 @@ const botListOf = (environmentId: EnvironmentId, members: boolean) =>
   channelEnvironment.listBots({ environmentId, input: members ? { includeDeleted: true } : {} });
 // Derived in the same pass as the roster's own read, so no reader shows a line after a refusal.
 const readableAtom = Atom.family((key: string) => {
+  const displayOnly = key.startsWith("display-");
   const environmentId = key.slice(key.indexOf(":") + 1) as EnvironmentId;
   return Atom.make((get) => {
     if (!get(environmentCatalog.catalogValueAtom).entries.has(environmentId)) return false;
     if (get(connectionRefusedAtom(environmentId))) return false;
     const presentation = get(environmentPresentations.presentationsAtom).get(environmentId);
-    const restarting = get(staleAtom("bots", environmentId)) !== null;
+    const restart = get(staleAtom("bots", environmentId));
+    const restarting = restart !== null && !(displayOnly && restart.route);
     // Its config not loaded (a re-add, a cold start), whether it lists bots is unknown.
     const capabilities = presentation?.serverConfig?.environment.capabilities;
     if (capabilities === undefined) return !restarting;
@@ -54,7 +63,7 @@ const readableAtom = Atom.family((key: string) => {
     if (presentation?.connection.phase !== "connected") return true;
     // Refused in the render the answer arrives.
     const list = get(botListOf(environmentId, capabilities.goatBotMembers === true));
-    return !(list._tag === "Failure" && accessDenied(Cause.squash(list.cause)));
+    return !(list._tag === "Failure" && queryDenied(Cause.squash(list.cause)));
   });
 });
 // Unreadable only because a restart's fresh bot list has not answered: nothing refuses it now.
@@ -68,7 +77,7 @@ const startingOverAtom = Atom.family((key: string) => {
       ?.serverConfig?.environment.capabilities;
     if (capabilities?.goatBotProfiles !== true) return true;
     const list = get(botListOf(environmentId, capabilities.goatBotMembers === true));
-    return !(list._tag === "Failure" && !list.waiting && accessDenied(Cause.squash(list.cause)));
+    return !(list._tag === "Failure" && !list.waiting && queryDenied(Cause.squash(list.cause)));
   });
 });
 // An unlisted computer is never refused, whatever its flag says.
@@ -102,26 +111,48 @@ export function followKeptPerComputerCatalog(registry: AtomRegistry.AtomRegistry
   setReadRefresher(registry, (environmentId, kind) => {
     for (const read of readsOf(environmentId, kind)) registry.refresh(read);
   });
-  let known = new Set<EnvironmentId>();
+  let known = new Map<EnvironmentId, ConnectionCatalogEntry>();
   const stopCatalog = registry.subscribe(
     environmentCatalog.catalogValueAtom,
     (catalog) => {
-      const now = new Set(catalog.entries.keys());
-      for (const environmentId of known)
-        if (!now.has(environmentId)) {
+      const before = known;
+      known = new Map(catalog.entries);
+      for (const [environmentId, previous] of before) {
+        const current = known.get(environmentId);
+        if (!current) {
           purgeKeptSummary(registry, environmentId);
           registry.set(connectionRefusedAtom(environmentId), false);
           for (const kind of KEPT_KINDS) startOver(registry, environmentId, kind);
+          continue;
         }
-      known = now;
+        // A bearer re-registration can reuse the URL and environment ID while
+        // preparation is absent. Fence warm readers even with no mounted roster.
+        if (samePairings(previous, current)) continue;
+        const stamp = registry.get(keptBotStampAtom(environmentId));
+        if (stamp === null && registry.get(keptAtom("bots", environmentId)) === null) continue;
+        const pairing = getKeptSummaryPersistence(registry)?.pairingAtom?.(environmentId);
+        const route = pairing ? registry.get(pairing) : null;
+        // The old prepared connection may also lag behind the new registration.
+        // Its projection must not be restored while the replacement is pending.
+        startOver(registry, environmentId, "bots", true, route === stamp?.scope ? null : route);
+        startOver(registry, environmentId, "asks");
+      }
     },
     { immediate: true },
   );
   const connected = new Set<EnvironmentId>();
+  const unsupported = new Set<EnvironmentId>();
   const stopConnections = registry.subscribe(
     environmentPresentations.presentationsAtom,
     (presentations) => {
-      for (const [environmentId, { connection }] of presentations) {
+      for (const [environmentId, { connection, serverConfig }] of presentations) {
+        if (serverConfig?.environment.capabilities.goatBotProfiles === false) {
+          if (!unsupported.has(environmentId)) {
+            unsupported.add(environmentId);
+            startOver(registry, environmentId, "bots");
+            purgeKeptSummary(registry, environmentId);
+          }
+        } else unsupported.delete(environmentId);
         const refused = connectionRefusedAtom(environmentId);
         if (connection.phase === "connected") {
           if (!connected.has(environmentId) && registry.get(refused)) registry.set(refused, false);
@@ -155,6 +186,16 @@ export function useKeptPerComputer<A>(
   offline: boolean,
   keepInMemory = true,
 ): A | null {
+  return useKeptRead(kind, environmentId, live, offline, keepInMemory).data;
+}
+
+export function useKeptRead<A>(
+  kind: KeptKind,
+  environmentId: EnvironmentId | null,
+  live: EnvironmentQueryView<A>,
+  offline: boolean,
+  keepInMemory = true,
+) {
   const registry = useContext(RegistryContext);
   const readable = useComputerReadable(environmentId);
   const atom = environmentId === null ? NO_KEPT : keptAtom(kind, environmentId);
@@ -163,17 +204,38 @@ export function useKeptPerComputer<A>(
   const restart = useAtomValue(environmentId === null ? NOT_STALE : staleAtom(kind, environmentId));
   const readEpochAtom = environmentId === null ? NO_EPOCH : keptReadEpochAtom(environmentId);
   const readEpoch = useAtomValue(readEpochAtom);
+  const botComputer = kind === "bots" ? environmentId : null;
+  const stamp = useAtomValue(botComputer === null ? NO_STAMP : keptBotStampAtom(botComputer));
+  const pairingAtom =
+    botComputer === null
+      ? undefined
+      : getKeptSummaryPersistence(registry)?.pairingAtom?.(botComputer);
+  const pairing = useAtomValue(pairingAtom ?? NO_STAMP);
+  const answer = live.successResult;
+  const readAt = answer?.timestamp;
+  const expiry = readAt === undefined ? stamp?.expires : readAt + KEPT_SUMMARY_TTL;
+  const deadline = deadlineStore(botComputer === null ? null : (expiry ?? null));
+  const expired = useSyncExternalStore(
+    deadline.subscribe,
+    deadline.getSnapshot,
+    deadline.getSnapshot,
+  );
+  const switched = stamp?.scope != null && pairing !== null && stamp.scope !== pairing;
   const stale = restart !== null;
   // Starting over, only a settled answer seen during this restart ends it.
-  const answered = stale && live.successResult !== null;
+  const answered = stale && answer != null && !expired;
   const settled = live.isSuccess ? live.data : null;
-  const answer = live.successResult;
-  const denied = accessDenied(live.cause);
+  const denied = queryDenied(live.cause);
   // oxlint-disable-next-line goat/react-effect-budget -- Remember each computer's last answer so it still reads after that computer drops.
   useEffect(() => {
     if (environmentId === null || registry.get(readEpochAtom) !== readEpoch) return;
     if (denied) {
       refuseKeptRead(registry, environmentId, kind);
+      return;
+    }
+    if (expired || switched) {
+      if (!stale)
+        startOver(registry, environmentId, kind, true, switched && !expired ? pairing : null);
       return;
     }
     if (answered) {
@@ -192,7 +254,28 @@ export function useKeptPerComputer<A>(
       registry.get(staleAtom(kind, environmentId)) === null &&
       !registry.get(connectionRefusedAtom(environmentId));
     if (!unchanged) return;
-    if (keepInMemory && settled !== null && settled !== stored) store(settled);
+    if (pairingAtom && registry.get(pairingAtom) !== pairing) return;
+    if (keepInMemory && settled !== null) {
+      // A temporary detach does not invalidate a previously bound answer. A
+      // new answer without a prepared credential cannot become a cached profile.
+      const unbound =
+        pairingAtom &&
+        !pairing &&
+        (stamp?.scope === "" || stamp?.expires !== expiry || settled !== stored);
+      const scope = unbound ? "" : (pairing ?? stamp?.scope ?? null);
+      if (
+        botComputer !== null &&
+        readAt !== undefined &&
+        (stamp?.expires !== expiry || stamp?.scope !== scope)
+      )
+        registry.set(keptBotStampAtom(botComputer), {
+          expires: readAt + KEPT_SUMMARY_TTL,
+          // The sentinel forces a fresh read when a route appears, even after remount.
+          scope,
+        });
+      const cached = unbound ? null : settled;
+      if (cached !== stored) store(cached);
+    }
     if (answer !== null && !offline) rememberKeptAnswer(registry, environmentId, kind, answer);
   }, [
     registry,
@@ -204,6 +287,14 @@ export function useKeptPerComputer<A>(
     keepInMemory,
     readEpochAtom,
     readEpoch,
+    botComputer,
+    expired,
+    switched,
+    stamp,
+    expiry,
+    readAt,
+    pairing,
+    pairingAtom,
     stored,
     stale,
     restart,
@@ -212,10 +303,19 @@ export function useKeptPerComputer<A>(
     readable,
     store,
   ]);
-  if (stale || denied || !readable) return null;
-  if (live.data !== null) return live.data;
-  if (offline || live.isPending) return stored;
-  return null;
+  if (stale || denied || !readable || expired || switched) return { data: null, display: null };
+  // A failed query can still expose its previous success through AsyncResult.value.
+  if (live.data !== null && (kind !== "bots" || live.error === null))
+    return { data: live.data, display: null };
+  if (offline || live.isDisabled || (live.isPending && live.error === null))
+    return { data: stored, display: null };
+  // A failed read must not grant actions from an old profile. Only the roster
+  // projects this timestamped answer to the same display fields as SQLite.
+  const display =
+    stamp && stored && live.error !== null
+      ? { value: stored, readAt: stamp.expires - KEPT_SUMMARY_TTL, scope: stamp.scope ?? "" }
+      : null;
+  return { data: null, display };
 }
 
 /**
@@ -223,18 +323,25 @@ export function useKeptPerComputer<A>(
  * not been refused since it last connected, and its bot list is not refused or starting over.
  * Kept answers and cached messages from it show only while this holds.
  */
-export function useComputerReadable(environmentId: EnvironmentId | null): boolean {
-  return useAtomValue(
-    environmentId === null ? NOT_READABLE : readableAtom(computerKey(environmentId)),
-  );
+function readGate(environmentId: EnvironmentId, displayOnly: boolean) {
+  const key = computerKey(environmentId);
+  return readableAtom(displayOnly ? "display-" + key : key);
+}
+
+export function useComputerReadable(
+  environmentId: EnvironmentId | null,
+  displayOnly = false,
+): boolean {
+  return useAtomValue(environmentId === null ? NOT_READABLE : readGate(environmentId, displayOnly));
 }
 
 /** The same check, read from the store when a callback acts, ahead of the next render. */
 export function isComputerReadable(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
+  displayOnly = false,
 ): boolean {
-  return registry.get(readableAtom(computerKey(environmentId)));
+  return registry.get(readGate(environmentId, displayOnly));
 }
 
 /**

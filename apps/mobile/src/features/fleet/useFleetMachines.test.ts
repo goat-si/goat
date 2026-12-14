@@ -687,7 +687,56 @@ describe("useFleetMachines bounded fan-in", () => {
     expect(interests).toEqual(["remote:visible", "remote:focus"]);
     act(() => { fleet.update([{ status: { machine: { nodeId: "remote", name: "Remote" }, state: "offline" } }]); });
     expect(rendered[1]).toMatchObject({ label: "Remote", status: "offline" });
+    act(() => fleet.close());
+    expect(rendered[1]).toMatchObject({ label: "Remote", status: "offline" });
+    const next = new FleetInterestSession("paired", "paired", { openMachine: () => {}, setMachineInterest: () => {} });
+    act(() => next.update([]));
+    expect(rendered).toHaveLength(1);
+    act(() => next.close());
     act(() => { selectFleetMachine(null); fleet.close(); root.unmount(); });
+  });
+
+  it("never synthesizes a hidden machine from an old shell after a live answer", () => {
+    const id = EnvironmentId.make("paired");
+    const registry = AtomRegistry.make();
+    mocks.workspaceEnvironments = [{ environmentId: id, environmentLabel: "Paired", connectionState: "connected", isEnabled: true }];
+    let rendered: ReadonlyArray<FleetMachineSummary> = [];
+    const thread = { environmentId: id, id: "t", source: { remoteMachine: { nodeId: "r", name: "Hidden" } } };
+    function Probe() { rendered = useFleetMachines({ extraThreads: [thread as never] }); return null; }
+    const root = createRoot(document.createElement("div"));
+    const fleet = new FleetInterestSession("paired", "paired", { openMachine: () => {}, setMachineInterest: () => {} });
+    try {
+      act(() => fleet.update([{ status: { machine: { nodeId: "r", name: "Hidden" }, state: "offline", hidden: true } }]));
+      act(() => root.render(createElement(RegistryContext.Provider, { value: registry }, createElement(Probe))));
+      expect(rendered.map((row) => row.label)).toEqual(["Paired"]);
+    } finally {
+      act(() => { root.unmount(); fleet.close(); });
+    }
+  });
+
+  it("reopens saved peers as offline without a socket and removes them on revoke", async () => {
+    const { installDisplayStore, displayStore: previous } = await import("../../persistence/pairedDisplayCache");
+    const { createMemoryKvBackend } = await import("../../persistence/hot-shell-store");
+    expect(previous).toBeUndefined();
+    const stop = installDisplayStore({ kv: createMemoryKvBackend(), scopes: async () => ["pair"],
+      now: Date.now, seal: async (s) => s, open: async (s) => s });
+    const { displayStore, clearDisplayData } = await import("../../persistence/pairedDisplayCache");
+    const id = EnvironmentId.make("paired");
+    const registry = AtomRegistry.make();
+    mocks.workspaceEnvironments = [{ environmentId: id, environmentLabel: "Paired", connectionState: "connecting", isEnabled: true }];
+    let rows: ReadonlyArray<FleetMachineSummary> = [];
+    function Probe() { rows = useFleetMachines(); return null; }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await displayStore!.write(id, "fleet", JSON.stringify([{ nodeId: "r", name: "Remote", off: false }]));
+      await act(async () => root.render(createElement(RegistryContext.Provider, { value: registry }, createElement(Probe))));
+      expect(rows[1]).toMatchObject({ label: "Remote", status: "offline", waitingCount: 0 });
+      await act(async () => clearDisplayData(id));
+      expect(rows).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      stop();
+    }
   });
 
   it("caps thread-index fan-in strictly at MAX_LIVE_MACHINES (3) even when 30 machines exist", () => {

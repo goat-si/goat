@@ -55,7 +55,7 @@ import { choreWorker, MobileGeneralWorkTimeline } from "./MobileGeneralWorkTimel
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
 import { useMobileHomeCurrentWork } from "./useMobileHomeCurrentWork";
-import { type GoatBotKeptWork, goatBotWorkListScope, useKeptWork } from "./useKeptWhileOffline";
+import { type GoatBotKeptWork, useWorkScope, useKeptChildren, useKeptWork, useWorkRefused } from "./useKeptWhileOffline";
 import { useMobileBotWorkHistory } from "./useMobileBotWorkHistory";
 import { useMobileHistoryAnnouncements } from "./useMobileHistoryAnnouncements";
 import { useAfterSheetGone } from "./useAfterSheetGone";
@@ -176,14 +176,14 @@ export function MobileBotWork(props: {
     : undefined;
   const member = props.member ?? null;
   const poolBrain = useMobilePoolBrain(member === null ? environmentId : null);
-  const enabled = mobileBotHomeListShown({
+  const supported = mobileBotHomeListShown({
     connected: selected?.connected === true,
     capabilities,
     member: member !== null,
   });
   const botName = props.botName ?? member?.name ?? "GOAT Bot";
   const threads = useEnvironmentQuery(
-    environmentId && enabled && (member === null || capabilities?.goatBotMembers === true)
+    environmentId && supported && !selected?.refused
       ? channelEnvironment.listBotThreads({
           environmentId,
           input: member === null ? {} : { botId: member.botId },
@@ -191,9 +191,17 @@ export function MobileBotWork(props: {
       : null,
   );
   const threadScope = JSON.stringify([environmentId, member?.threadId ?? home.botRef?.threadId]);
-  const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
+  const workScope = useWorkScope(environmentId, member?.botId ?? null);
+  const refused = useWorkRefused(workScope, threads, selected?.refused === true);
+  const enabled = supported && !refused;
   const offline = selected?.connected !== true;
-  const listData = useKeptWork(threads.data, workScope, offline, props.chatWork, threads.isPending);
+  const awaitingConfig = !offline && capabilities === undefined;
+  const keep = !refused && (offline || awaitingConfig);
+  const chatTasks = refused ? undefined : props.chatTasks;
+  const listData = useKeptWork(
+    refused ? null : threads.data, workScope, keep, refused ? null : props.chatWork,
+    enabled && threads.isPending,
+  );
   const rows = listData?.rows ?? [];
   const [ownOpen, setOwnOpen] = useState(false);
   const open = props.open ?? ownOpen;
@@ -212,9 +220,10 @@ export function MobileBotWork(props: {
     loaded: threads.successResult !== null,
     home: threads,
     enabled: enabled && open && !props.taskId,
-    scope: JSON.stringify([workOwner, sheet.generation]),
+    scope: JSON.stringify([workScope, workOwner, sheet.generation]),
+    refused,
     owner: workOwner,
-    fallbackTasks: props.chatTasks,
+    fallbackTasks: chatTasks,
   });
   useMobileHistoryAnnouncements(open && !props.taskId ? history : null);
   // Home lists older work with the current list; a task's own screen reads the current list only.
@@ -237,7 +246,7 @@ export function MobileBotWork(props: {
       ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
       : null,
   );
-  const childData = useKeptWork(children.data, workScope, offline, undefined, children.isPending);
+  const childData = useKeptChildren(children, JSON.stringify([workScope, childTaskId]), keep, refused);
   const work = environmentId
     ? groupBotWork(homeRows, childData?.groups ?? [], environmentId, homeRemote)
     : { inProgress: [], done: [] };
@@ -366,13 +375,7 @@ export function MobileBotWork(props: {
       ? channelEnvironment.listChildWork({ environmentId, input: { taskIds: [...expanded] } })
       : null,
   );
-  const expandedData = useKeptWork(
-    expandedChildren.data,
-    workScope,
-    offline,
-    undefined,
-    expandedChildren.isPending,
-  );
+  const expandedData = useKeptChildren(expandedChildren, JSON.stringify([workScope, expanded]), keep, refused);
   const detailWork =
     environmentId && expanded.length > 0
       ? groupBotWork(homeRows, expandedData?.groups ?? [], environmentId, homeRemote)
@@ -591,7 +594,7 @@ export function MobileBotWork(props: {
         ),
       );
     }
-    if (enabled && threads.error) {
+    if (supported && threads.error) {
       homeItems.push(
         message(
           "tasks-error",
@@ -615,7 +618,7 @@ export function MobileBotWork(props: {
     // Known tasks stay listed through a refresh and a failed one; only a read that succeeded with
     // nothing in it says there are no tasks. Tasks the chat shows are listed from the conversation
     // even before the list loads or when it fails.
-    if (!enabled) {
+    if (!enabled && !awaitingConfig && !refused) {
       homeItems.push(
         message(
           "tasks-unavailable",
@@ -627,8 +630,8 @@ export function MobileBotWork(props: {
         ),
       );
     }
-    if (enabled || (selected?.connected !== true && listData !== null)) {
-      const loading = enabled && threads.data === null && !threads.error;
+    if (enabled || keep && (listData !== null || awaitingConfig)) {
+      const loading = listData === null && !threads.error;
       if (loading)
         homeItems.push(
           message(
@@ -636,7 +639,7 @@ export function MobileBotWork(props: {
             <PerceivedLatencySkeleton variant="bot-hub" label="Loading tasks…" />,
           ),
         );
-      if (listData !== null || (props.chatTasks ?? []).length > 0) {
+      if (listData !== null || (chatTasks ?? []).length > 0) {
         homeItems.push(
           ...mobileBotTaskListItems({
             gt,
@@ -644,7 +647,7 @@ export function MobileBotWork(props: {
             chips,
             ticking: open && (props.seen ?? props.visible) && peekEntry === null,
             work: environmentId
-              ? botHomeWork(homeRows, children.data?.groups ?? [], environmentId, homeRemote, chips)
+              ? botHomeWork(homeRows, childData?.groups ?? [], environmentId, homeRemote, chips)
               : { running: [], waiting: [], finished: [] },
             showAllFinished,
             ...history.snoozeList,
@@ -681,7 +684,7 @@ export function MobileBotWork(props: {
             canUpdate: actions.canUpdate,
             openable: enabled,
             rows: homeRows,
-            chatTasks: props.chatTasks ?? [],
+            chatTasks: chatTasks ?? [],
             history: props.taskId
               ? undefined
               : {

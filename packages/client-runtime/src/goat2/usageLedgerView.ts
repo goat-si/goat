@@ -9,6 +9,8 @@ import {
 } from "@goat2/usage-model";
 import type { UsageLedgerAggregate, UsageLedgerBucket } from "@goat2/contracts-rs";
 
+export { mapProviderUsageWindowToV1 } from "@goat2/usage-model";
+export { GOAT2_SUBSCRIBE_FLEET_USAGE_METHOD, type Goat2FleetUsageUpdate } from "./usageMethods.ts";
 export { buildUsageSummaryFromLedgerSnapshot } from "./usageMethods.ts";
 export {
   GOAT2_SCOPED_USAGE_LEDGER_METHOD,

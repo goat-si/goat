@@ -8,6 +8,11 @@ set -euo pipefail
 host=$(hostname -s)
 case "$host" in lidge|lidgeai*|lidge-*) ;; *) echo "android-build: run on lidge only (this is $host)"; exit 2;; esac
 task=${1:-assembleDebug}
+case "$task/${APP_VARIANT:-development}" in
+  *[Rr]elease*|*[Bb]eta*|*/production|*/preview)
+    export GOAT_MOBILE_REQUIRE_CLIENT_CORE=1
+    ;;
+esac
 root=$(git rev-parse --show-toplevel)
 sha=$(git rev-parse --short=11 HEAD)
 export JAVA_HOME=${JAVA_HOME:-$HOME/opt/jdk-17}
@@ -40,9 +45,7 @@ trap cleanup EXIT
 cd "$root"
 pnpm install --frozen-lockfile >/dev/null
 apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh android
-# goat-pen-rs (the Rust client core and conversation cache): built and linked when this machine can build it. Without
-# the Android Rust targets it is left out (the app runs as before it was linked) unless GOAT_MOBILE_REQUIRE_PEN_RS=1;
-# a build that starts and fails fails this script. Prebuild then gets the outcome as strict settings.
+# Debug can omit the library. Distribution builds require every packaged ABI.
 pen_rs=apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh
 pen_rs_mode=$(node apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs mode)
 pen_rs_linked=0
@@ -61,9 +64,12 @@ else
     export GOAT_MOBILE_LINK_PEN_RS=0
     unset GOAT_MOBILE_REQUIRE_PEN_RS
   else
-    echo "android-build: goat-pen-rs is required but cannot be built here (preflight exit $pen_rs_preflight)" >&2
+    echo "android-build: goat-pen-rs jniLibs and fingerprint are required but cannot be built here (preflight exit $pen_rs_preflight)" >&2
     exit 1
   fi
+fi
+if [ "${GOAT_MOBILE_REQUIRE_CLIENT_CORE:-}" = 1 ]; then
+  node apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs release android
 fi
 ( cd apps/mobile && CI=1 EXPO_NO_GIT_STATUS=1 APP_VARIANT="${APP_VARIANT-development}" npx expo prebuild --clean --platform android --no-install )
 # AGP's SDK download switch also installs NDK/CMake; the owner provisions missing components.

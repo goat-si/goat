@@ -509,7 +509,7 @@ pub(super) async fn execute_remote_launch(
     let defaulted_cwd = resolved_cwd.is_none();
     let resolved_cwd = resolved_cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
     let selection = model_selection
-        .or(fallback_model_selection)
+        .or_else(|| fallback_model_selection.map(|s| s.without_persistence()))
         .unwrap_or_else(|| ModelSelection {
             instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
             model: "default".to_owned(),

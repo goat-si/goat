@@ -24,6 +24,7 @@ pub mod goat1_import;
 pub mod handoff;
 pub mod inbox_feed;
 pub mod mcp_ops;
+pub mod persistence;
 /// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
 pub mod pr_sync_rechecks;
 /// 65% context fork pre-compaction & 9-section structured checkpoint summaries.

@@ -44,11 +44,6 @@ const SettingsHubNodesRouteScreen = deferredScreen(
     (require("./SettingsHubNodesRouteScreen") as typeof import("./SettingsHubNodesRouteScreen"))
       .SettingsHubNodesRouteScreen,
 );
-const SettingsLabsRouteScreen = deferredScreen(
-  () =>
-    (require("./SettingsLabsRouteScreen") as typeof import("./SettingsLabsRouteScreen"))
-      .SettingsLabsRouteScreen,
-);
 const SettingsMemoryRouteScreen = deferredScreen(
   () =>
     (require("./SettingsMemoryRouteScreen") as typeof import("./SettingsMemoryRouteScreen"))
@@ -99,11 +94,6 @@ export function goatSettingsScreens<Options extends NativeStackNavigationOptions
       screen: SettingsDecisionInboxRouteScreen,
       linking: "settings/decision-inbox",
       options: { ...pageOptions, title: "Decision inbox" },
-    }),
-    SettingsLabs: createNativeStackScreen({
-      screen: SettingsLabsRouteScreen,
-      linking: "settings/labs",
-      options: { ...pageOptions, title: "Labs" },
     }),
   };
 }

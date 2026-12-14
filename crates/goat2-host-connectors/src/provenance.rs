@@ -62,6 +62,36 @@ impl TurnProvenance {
     }
 }
 
+/// A person typed this message in a GOAT client (desktop, web, phone, or another of their
+/// machines' window relayed over ui_thread_control): `InputSource::User` with no agent author,
+/// no sending thread and no MCP entry.
+pub fn is_person_composed_input(
+    source: &goat2_contracts::InputSource,
+    created_by: Option<&goat2_contracts::Actor>,
+    sender_thread_id: Option<&goat2_contracts::ThreadId>,
+    creation_source: Option<&goat2_contracts::CreationSource>,
+) -> bool {
+    matches!(source, goat2_contracts::InputSource::User)
+        && matches!(created_by, None | Some(goat2_contracts::Actor::User))
+        && sender_thread_id.is_none()
+        && creation_source != Some(&goat2_contracts::CreationSource::Mcp)
+}
+
+/// Effective send mode for MCP and agent-to-agent `thread.send` calls: preserves explicit
+/// `Interrupt` and leaves unknown modes untouched so validation still rejects them, while
+/// coercing omitted/`Followup`/`Collect` modes to `Steer`.
+pub fn agent_send_mode(
+    requested: Option<goat2_contracts::InputMode>,
+) -> Option<goat2_contracts::InputMode> {
+    match requested {
+        Some(goat2_contracts::InputMode::Interrupt) => Some(goat2_contracts::InputMode::Interrupt),
+        Some(goat2_contracts::InputMode::Unknown(u)) => {
+            Some(goat2_contracts::InputMode::Unknown(u))
+        }
+        _ => Some(goat2_contracts::InputMode::Steer),
+    }
+}
+
 /// Classifies the initial turn provenance for a run batch from host-authoritative input metadata.
 /// Only returns `DirectUser` when EVERY input in the batch is a direct interactive `InputSource::User`
 /// AND the run is not a background wake, bot channel/routine thread, or child subagent thread.

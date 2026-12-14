@@ -250,6 +250,7 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
         ));
     };
     let mut target_engine = card.engine.clone();
+    target_engine.model_selection = target_engine.model_selection.without_persistence();
     if let Some((_, parent_card, _)) = &child {
         target_engine.runtime_mode = capped_mode(
             &target_engine.runtime_mode,

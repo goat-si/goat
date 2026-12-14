@@ -27,6 +27,9 @@ const feed = vi.hoisted(() => ({
   throwAfterApplyLeft: 0,
   /** Calls the view never answers. */
   hangLeft: 0,
+  /** Simulates ERR_FEED_BACKEND_UNAVAILABLE rejection from native applyRowBatch. */
+  backendUnavailable: false,
+  applyCalls: 0,
 }));
 const calls = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -45,6 +48,13 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
       useImperativeHandle(ref, () => ({
         prepareForHistory: feed.prepare,
         applyRowBatch: async (batch: RowBatch) => {
+          feed.applyCalls += 1;
+          if (feed.backendUnavailable) {
+            const err = Object.assign(new Error("GoatThreadFeed reduce failed: unavailable"), {
+              code: "ERR_FEED_BACKEND_UNAVAILABLE",
+            });
+            throw err;
+          }
           if (feed.hangLeft > 0) {
             feed.hangLeft -= 1;
             return new Promise(() => {});
@@ -203,6 +213,8 @@ afterEach(async () => {
   feed.throwsLeft = 0;
   feed.throwAfterApplyLeft = 0;
   feed.hangLeft = 0;
+  feed.backendUnavailable = false;
+  feed.applyCalls = 0;
   live.text.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -577,4 +589,22 @@ it("stays native and permits retry when layout has no visible history anchor yet
   expect(byTestId("native-feed")).not.toBeNull();
   await act(async () => container().querySelector("button")!.click());
   expect(history.onLoadEarlier).toHaveBeenCalledOnce();
+});
+
+it("falls back to RN on frame 0 when isBackendAvailable() reports false", async () => {
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { isBackendAvailable: () => false } },
+  });
+  await show(props([bot("b1", "Current")]));
+  expect(byTestId("rn-feed")).not.toBeNull();
+  expect(byTestId("native-feed")).toBeNull();
+  expect(feed.applyCalls).toBe(0);
+});
+
+it("treats ERR_FEED_BACKEND_UNAVAILABLE as terminal and falls back to RN immediately without retrying", async () => {
+  feed.backendUnavailable = true;
+  await show(props([bot("b1", "Current")]));
+  expect(byTestId("rn-feed")).not.toBeNull();
+  expect(feed.applyCalls).toBe(1);
 });

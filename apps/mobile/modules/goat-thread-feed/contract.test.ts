@@ -201,17 +201,23 @@ describe("native sources", () => {
     const kotlin = kotlinSource();
     for (const source of [swift, kotlin]) {
       expect(source).not.toMatch(/reloadData\(|notifyDataSetChanged\(|UIHostingConfiguration|ReactRootView/);
+      // Production Swift and Kotlin views are dumb views backed by the Rust SSOT (zero duplicated reducers or main-thread DiffUtil).
+      expect(source).not.toMatch(
+        /\bLinkedRows\b|\bfunc feedValidateRow\b|\bfun feedValidateRow\b|DiffUtil\.calculateDiff|import .*DiffUtil|\bSCHEMAS\b/,
+      );
     }
     expect(swift).toContain("reconfigureItems");
     expect(kotlin).toContain("notifyItemChanged(");
     expect(kotlin).not.toContain("submitList(");
   });
 
-  it("decodes batches off the main thread and exposes the contract functions and events", () => {
+  it("reduces batches off the main thread in Rust and exposes the contract functions and events", () => {
     const swift = swiftSource();
     const kotlin = kotlinSource();
     for (const source of [swift, kotlin]) {
       expect(source).toContain('AsyncFunction("applyRowBatch")');
+      expect(source).toContain('Function("isBackendAvailable")');
+      expect(source).toContain('"structuredBatch"');
       expect(source).toContain('AsyncFunction("evaluateInWebView")');
       expect(source).toContain('AsyncFunction("scrollToRow")');
       expect(source).toContain('Prop("contentPaddingLeft")');
@@ -224,6 +230,12 @@ describe("native sources", () => {
     expect(FEED_EVENT_NAMES).toContain("onBackgroundTap");
     expect(swift).toContain("DispatchQueue(label:");
     expect(kotlin).toContain("Executors.newSingleThreadExecutor");
+    // Android uses ReadableMap (not Map<String, Any?>) so nested nulls like afterId: null never crash Expo's JSI converter.
+    expect(kotlin).toContain("Either<String, ReadableMap>");
+    // Hot structural path in GoatThreadFeedView.tsx passes structured batches directly without JSON.stringify.
+    const tsView = readFileSync(here("./src/GoatThreadFeedView.tsx"), "utf8");
+    expect(tsView).toContain("shouldUseLegacyJsonBatch()");
+    expect(tsView).toContain("shouldUseLegacyJsonBatch() ? JSON.stringify(batch) : batch");
   });
 
   it("keeps WebViews sandboxed and the existing bridge shim", () => {

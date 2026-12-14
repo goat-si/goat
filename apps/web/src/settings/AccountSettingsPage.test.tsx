@@ -940,6 +940,30 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     expect(container.textContent).not.toContain(BLOCKED_NOTICE);
   });
 
+  it("retries a stopped GitHub mesh join with GitHub from Settings", async () => {
+    const base = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
+    const data = { ...base.data!, providers: { google: "enabled", github: "enabled" } as const,
+      meshJoin: { ...base.data!.meshJoin!, requiresSignIn: true } };
+    const started: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/login")) {
+        started.push(JSON.parse(String(init?.body)).provider);
+        return jsonResponse({ ...loginBody, provider: "github" });
+      }
+      if (String(input).endsWith("/complete")) return new Promise<Response>(() => undefined);
+      return jsonResponse(data);
+    });
+    __resetCloudAccountStoreForTests({ snapshot: { ...base, fakeMode: null, lastLoginProvider: "github", data },
+      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" }, fetchImpl });
+    vi.spyOn(window, "open").mockImplementation(() => fakeTab() as unknown as Window);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    await settle();
+    act(() => container.querySelector<HTMLButtonElement>("[data-mesh-join-retry-signin]")!.click());
+    await settle();
+    expect(started).toEqual(["github"]);
+    act(() => __resetCloudAccountStoreForTests({ config: null }));
+  });
+
   it("signs in again from a refused mesh join through the same tap path, and says why when it cannot", async () => {
     const base = buildFakeAccountSnapshot("auth-gate-mesh-pending");
     const meshJoin = { ...base.data!.meshJoin!, state: "refused" as const, requiresSignIn: true, canRetry: true, reason: null };

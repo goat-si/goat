@@ -18,8 +18,8 @@
 //! (the main bot's first start) still follows the catalog default or the best other provider.
 
 use goat2_contracts::{
-    ModelSelection, ProviderInstanceId, ProviderOptionDescriptor, ProviderOptionRole,
-    ProviderOptionSelection, ProviderOptionSelectionValue, ServerProviderEntry,
+    ModelSelection, PERSISTENCE_MODE_OPTION, ProviderInstanceId, ProviderOptionDescriptor,
+    ProviderOptionRole, ProviderOptionSelection, ProviderOptionSelectionValue, ServerProviderEntry,
     ServerProviderModel, ServerProviderState,
 };
 
@@ -38,6 +38,68 @@ pub fn is_reasoning_option_id(id: &str) -> bool {
 /// `thinking` (`goat2-engine-sdk` pi/probe.rs), kept out of the cross-provider remap above.
 pub fn is_effort_option_id(id: &str) -> bool {
     id == "thinking" || is_reasoning_option_id(id)
+}
+
+/// An explicit opt-in requires the exact model on the executing provider. An old catalog
+/// can never prevent a person from turning the mode off.
+pub fn validate_persistence(
+    providers: Option<&[ServerProviderEntry]>,
+    selection: &ModelSelection,
+) -> Result<(), &'static str> {
+    let options = selection.options.as_deref().unwrap_or_default();
+    validate_persistence_options(options)?;
+    if selection.persistence_mode() != Some(true) {
+        return Ok(());
+    }
+    let supported = providers
+        .and_then(|list| list.iter().find(|e| e.instance_id == selection.instance_id))
+        .filter(|e| {
+            e.enabled
+                && e.probe.installed
+                && !is_checking_status(e)
+                && !matches!(
+                    e.probe.status,
+                    ServerProviderState::Disabled | ServerProviderState::Error
+                )
+        })
+        .is_some_and(|e| advertises_persistence(&e.driver, &e.probe.models, &selection.model));
+    if !supported {
+        return Err("The selected provider and model do not advertise persistence mode.");
+    }
+    Ok(())
+}
+
+fn advertises_persistence(driver: &str, models: &[ServerProviderModel], slug: &str) -> bool {
+    driver == goat2_contracts::EngineDriver::Codex.driver_kind() && models.iter().find(|m| m.slug == slug)
+        .and_then(|m| m.capabilities.as_ref())
+        .and_then(|c| c.option_descriptors.as_deref())
+        .is_some_and(|descriptors| {
+            descriptors.iter().any(|d| {
+                matches!(d, ProviderOptionDescriptor::Boolean { id, .. } if id == PERSISTENCE_MODE_OPTION)
+            })
+        })
+}
+
+/// Check before merging remote overrides so a duplicate cannot hide a malformed option.
+pub fn validate_persistence_options(
+    options: &[ProviderOptionSelection],
+) -> Result<(), &'static str> {
+    if !options
+        .iter()
+        .any(ProviderOptionSelection::is_persistence_option)
+    {
+        return Ok(());
+    }
+    let mut modes = options.iter().filter(|o| o.id == PERSISTENCE_MODE_OPTION);
+    if modes
+        .next()
+        .is_some_and(|option| !matches!(option.value, ProviderOptionSelectionValue::Flag(_)))
+        || modes.next().is_some()
+        || options.iter().filter(|o| o.id == "reasoningEffort").count() > 1
+    {
+        return Err("Use a single boolean persistenceMode option.");
+    }
+    Ok(())
 }
 
 /// Filter and remap model `options` against a target model's `optionDescriptors`:
@@ -133,29 +195,32 @@ pub fn sanitize_selection_options_reporting_with(
         out.options = None;
         return (out, Vec::new());
     }
-    let Some(list) = providers else {
-        return (out, Vec::new());
-    };
-    let model = list
-        .iter()
-        .find(|e| e.instance_id == selection.instance_id)
-        .and_then(|e| e.probe.models.iter().find(|m| m.slug == selection.model));
-    let dropped = match model
+    let entry =
+        providers.and_then(|list| list.iter().find(|e| e.instance_id == selection.instance_id));
+    let same_driver = entry.map_or(!cross_provider, |e| {
+        e.driver == goat2_contracts::EngineDriver::Codex.driver_kind()
+    });
+    if !same_driver
+        && opts
+            .iter()
+            .any(ProviderOptionSelection::is_persistence_option)
+    {
+        out = selection.without_persistence();
+    }
+    let model = entry.and_then(|e| e.probe.models.iter().find(|m| m.slug == selection.model));
+    let descriptors = model
         .and_then(|m| m.capabilities.as_ref())
         .and_then(|c| c.option_descriptors.as_deref())
-    {
-        Some(descriptors) => {
-            let dropped = dropped_options(Some(opts), descriptors);
-            out.options = sanitize_options_for_descriptors(Some(opts), descriptors);
-            dropped
-        }
-        None if cross_provider && model.is_some() => {
-            let dropped = opts.iter().map(|o| o.id.clone()).collect();
-            out.options = None;
-            dropped
-        }
-        None => Vec::new(),
+        .or_else(|| (cross_provider && model.is_some()).then_some(&[][..]));
+    let Some(descriptors) = descriptors else {
+        return (out, Vec::new());
     };
+    let (options, dropped) = model_options(
+        out.options.as_deref(),
+        descriptors,
+        same_driver && out.persistence_mode().is_some(),
+    );
+    out.options = options;
     (out, dropped)
 }
 
@@ -364,11 +429,29 @@ pub fn dropped_options(
     options: Option<&[ProviderOptionSelection]>,
     descriptors: &[ProviderOptionDescriptor],
 ) -> Vec<String> {
+    model_options(options, descriptors, false).1
+}
+
+/// Preserve ordinary effort and the validated override together, including a disable
+/// after a catalog downgrade. All other options follow the normal descriptor policy.
+fn model_options(
+    options: Option<&[ProviderOptionSelection]>,
+    descriptors: &[ProviderOptionDescriptor],
+    preserve_persistence: bool,
+) -> (Option<Vec<ProviderOptionSelection>>, Vec<String>) {
     let mut kept: Vec<ProviderOptionSelection> = Vec::new();
     let mut dropped = Vec::new();
     for opt in options.unwrap_or_default() {
-        let mapped = sanitize_options_for_descriptors(Some(std::slice::from_ref(opt)), descriptors)
-            .and_then(|mapped| mapped.into_iter().next());
+        let mapped = if preserve_persistence
+            && (opt.is_persistence_option()
+                || (opt.id == "reasoningEffort"
+                    && matches!(&opt.value, ProviderOptionSelectionValue::Text(v) if !v.is_empty())))
+        {
+            Some(opt.clone())
+        } else {
+            sanitize_options_for_descriptors(Some(std::slice::from_ref(opt)), descriptors)
+                .and_then(|mapped| mapped.into_iter().next())
+        };
         match mapped {
             Some(mapped) => match kept.iter().find(|k| k.id == mapped.id) {
                 Some(earlier) if earlier.value == mapped.value => {}
@@ -378,7 +461,7 @@ pub fn dropped_options(
             None => dropped.push(opt.id.clone()),
         }
     }
-    dropped
+    ((!kept.is_empty()).then_some(kept), dropped)
 }
 
 /// Why nothing in `models` may stand in for `selected`.
@@ -408,6 +491,15 @@ pub fn resolve_selection(
     selection: &ModelSelection,
     may_substitute: bool,
 ) -> Result<ModelSelection, ModelRefusal> {
+    if validate_persistence_options(selection.options.as_deref().unwrap_or_default()).is_err()
+        || (selection.persistence_mode() == Some(true)
+            && !advertises_persistence(driver, models, &selection.model))
+    {
+        return Err(ModelRefusal::OptionsDropped {
+            model: selection.model.clone(),
+            dropped: vec![PERSISTENCE_MODE_OPTION.into()],
+        });
+    }
     let model = match resolve(models, driver, &selection.model) {
         Some(model) => model,
         None if may_substitute => {
@@ -433,11 +525,16 @@ pub fn resolve_selection(
         .and_then(|m| m.capabilities.as_ref())
         .and_then(|c| c.option_descriptors.as_deref())
     {
-        let dropped = dropped_options(selection.options.as_deref(), descriptors);
+        let (options, dropped) = model_options(
+            selection.options.as_deref(),
+            descriptors,
+            driver == goat2_contracts::EngineDriver::Codex.driver_kind()
+                && selection.persistence_mode().is_some(),
+        );
         if !dropped.is_empty() && !may_substitute {
             return Err(ModelRefusal::OptionsDropped { model, dropped });
         }
-        next.options = sanitize_options_for_descriptors(selection.options.as_deref(), descriptors);
+        next.options = options;
     }
     next.model = model;
     Ok(next)
@@ -459,3 +556,7 @@ pub enum Decision {
         next: ModelSelection,
     },
 }
+
+#[cfg(test)]
+#[path = "persistence_tests.rs"]
+mod persistence_tests;

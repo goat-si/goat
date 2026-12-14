@@ -9,5 +9,4 @@ export type GoatSettingsPageTarget =
   | "SettingsChannels"
   | "SettingsConnectors"
   | "SettingsHubNodes"
-  | "SettingsDecisionInbox"
-  | "SettingsLabs";
+  | "SettingsDecisionInbox";

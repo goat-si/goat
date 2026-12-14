@@ -26,7 +26,10 @@ mod indexes;
 mod listener;
 mod raw_ingress;
 mod records;
+mod row_batch_ffi;
 mod types;
+pub mod zstd_bridge;
+pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};
 
 pub use activity::{MonotonicClock, SystemClock};
 pub use cache::{
@@ -46,6 +49,17 @@ pub use records::{
     MAX_BUDGET_BYTES, MAX_INGEST_FRAMES, MAX_LISTENERS, MAX_ROUTES, RawIngestAction,
     RawIngestDecision, ResyncRequest, ScopeWindow, SourceWindow, TransportActivity, WindowCursor,
     WindowEntry, WindowRequest,
+};
+pub use row_batch_ffi::{
+    FeedReducerHandle, FfiApprovalDecision, FfiDrainOutcome, FfiEntryRow, FfiFeedAppliedBatch,
+    FfiFeedApplyOutcome, FfiFeedEntry, FfiFeedRow, FfiFeedRowKind, FfiFeedViewCommands,
+    FfiFollowTitle, FfiLiveBinding, FfiMediaItem, FfiMediaItemKind, FfiMessageAction, FfiOpCounts,
+    FfiPlanItem, FfiPlanItemState, FfiProjectorOptions, FfiProjectorStats, FfiRowBatch,
+    FfiRowBatchDiff, FfiRowBatchInput, FfiRowBatchLimits, FfiRowBatchRejection, FfiRowBody,
+    FfiRowOp, FfiRowOpInput, FfiRowPosition, FfiStatusTone, FfiTextLane, FfiTextLaneDelta,
+    FfiTextLaneName, FfiTextLaneUpdate, FfiWorkStatus, MAX_NESTED_ITEMS_PER_ROW,
+    MAX_REMOVE_IDS_PER_OP, MAX_ROW_BATCH_BYTES, MAX_ROW_BATCH_OPS, MAX_ROW_BATCH_ROWS,
+    RowProjectorError, RowProjectorHandle, feed_is_http_url, row_batch_limits,
 };
 
 /// The default limits (see [EngineConfig]).

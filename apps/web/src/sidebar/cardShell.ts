@@ -88,12 +88,13 @@ export interface Goat2SidebarCard {
   readonly repositoryKey?: string | undefined;
   /** The main checkout of the card's folder, served by its owning host (absent from older hosts; folderPlacement.ts). */
   readonly checkout?: { readonly mainRoot?: string | null | undefined } | null | undefined;
-  readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string }; readonly runtimeMode: string; readonly cwd: string };
+  readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null }; readonly runtimeMode: string; readonly cwd: string };
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
   readonly latestAnswerExcerpt: string;
   /** The run the host says is active (host ThreadCard.activeRunId). */
   readonly activeRunId?: string | null | undefined;
+  readonly persistencePausedRunId?: string;
   /** The host's counts of this thread's local children (host ThreadCard.children, derived from its child cards). */
   readonly children?: { readonly running: number } | null | undefined;
   readonly archivedAt: string | null;

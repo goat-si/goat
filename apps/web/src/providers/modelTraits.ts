@@ -34,7 +34,8 @@ export function isReasoningSelect(descriptor: ProviderOptionDescriptor): descrip
 
 // Prompt-injected levels such as Ultrathink still work when typed, but pickers do not offer them.
 export function selectableProviderOptionChoices(descriptor: SelectDescriptor) {
-  return descriptor.options.filter((option) => !descriptor.promptInjectedValues?.includes(option.id));
+  return descriptor.options.filter((option) => !descriptor.promptInjectedValues?.includes(option.id)
+    && !(descriptor.id === "reasoningEffort" && option.id === "persistent"));
 }
 
 /** The reasoning select the effort slider drives, or null when the model has none. */
@@ -138,6 +139,7 @@ export function traitsTriggerLabel(descriptors: ReadonlyArray<ProviderOptionDesc
   let reasoningLabelIndex = -1;
   const labels: string[] = [];
   for (const descriptor of descriptors) {
+    if (descriptor.id === "persistenceMode") continue;
     if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
       speedLabel = descriptor.currentValue === true ? "Fast" : null;
       fastModeFallbackLabel = speedLabel ?? "Normal";

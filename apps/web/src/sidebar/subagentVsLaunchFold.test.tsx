@@ -607,3 +607,16 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     expect(hueA).not.toBe(hueB);
   });
 });
+
+it("shows a persistence cue on the live thread row and distinguishes confirmed pauses", () => {
+  const basic = makeCard("basic", "Basic", 0);
+  const engine = { ...basic.engine, modelSelection: { ...basic.engine.modelSelection, options: [{ id: "persistenceMode", value: true }] } };
+  const active = makeCard("active", "Active", 1, { engine, activeRunId: "a", status: "running" });
+  const paused = makeCard("paused", "Paused", 2, { engine, persistencePausedRunId: "b" });
+  const { container } = renderSidebar({ cards: { basic, active, paused } });
+  for (const [id, state] of [["basic", null], ["active", "on"], ["paused", "paused"]] as const) {
+    const row = container.querySelector(`[data-sidebar-row="goat2-local:${id}"]`);
+    expect(row, id).not.toBeNull();
+    expect(row?.querySelector("[data-persistence-indicator]")?.getAttribute("data-persistence-indicator") ?? null).toBe(state);
+  }
+});

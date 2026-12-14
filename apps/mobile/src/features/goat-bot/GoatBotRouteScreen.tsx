@@ -38,6 +38,7 @@ export function GoatBotRouteScreen({
 }: StaticScreenProps<{
   taskId?: string;
   botId?: string;
+  rosterEnvironmentId?: string;
   taskTitle?: string;
   attentionRequest?: string;
   attentionNative?: string;
@@ -54,7 +55,7 @@ export function GoatBotRouteScreen({
   const seen = focused && active;
   const { botRef, environments } = useMobileGoatBotHomeMode();
   const botId = route.params?.botId;
-  const { member, main, listedBots, missing } = useMobileGoatBotMember(botId);
+  const { member, main, listedBots, missing } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
   const taskId = route.params?.taskId;
   const mainChat = !taskId && botId === undefined;
   const preview = useMobileBotPreview(botRef);

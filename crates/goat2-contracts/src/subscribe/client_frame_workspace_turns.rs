@@ -859,6 +859,24 @@ macro_rules! client_frame_workspace_turns {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Pause the named live run or continue the named confirmed pause once.
+            #[serde(deserialize_with = "closed_persistence_control")]
+            #[schemars(extend("additionalProperties" = false))]
+            PersistenceControl {
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(with = "String", length(min = 1, max = 256))]
+                thread_id: ThreadId,
+                action: crate::PersistenceControlAction,
+                #[schemars(with = "String", length(min = 1, max = 256))]
+                expected_run_id: RunId,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Direct non-chat 1-click control of a thread's native provider goal
             /// (`thread/goal/set { origin: "user", status: "active" | "paused" }` and
             /// `thread/goal/clear { origin: "user" }`). Never injects a user chat message, never sends

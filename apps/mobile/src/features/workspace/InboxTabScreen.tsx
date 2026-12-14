@@ -25,7 +25,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useProject, useThreadShell } from "../../state/entities";
-import { decisionInbox } from "../../state/threads";
+import { decisionInbox, pendingDecisionFeedAtom } from "../../state/threads";
 import {
   useSavedRemoteConnection,
   useSavedRemoteConnections,
@@ -646,7 +646,13 @@ function FocusedInboxContent(props: {
   const groupedByMachine = [...groupedMachineMap.values()];
 
   const userInput = current?.kind === "user_input" ? current.request : null;
-  const partial = state.loadingRefs.length > 0 || state.errors.length > 0 || Boolean(state.overflowRefs?.length);
+  // A transport change precedes the first decision feed. Keep unresolved coverage distinct from zero.
+  const pendingFeed = useAtomValue(pendingDecisionFeedAtom);
+  const reading = pendingFeed || state.loadingRefs.length > 0 || workspace.state?.isLoadingConnections ||
+    workspace.environments.some((env) => env.isEnabled && (
+      env.connectionState === "connecting" || env.connectionState === "reconnecting"
+    ));
+  const partial = reading || state.errors.length > 0 || Boolean(state.overflowRefs?.length);
   const unlistedApprovals = state.unlistedApprovals ?? 0;
   const liveCount = liveInboxBadgeCount({
     demoEnabled: props.demo.enabled,
@@ -903,7 +909,7 @@ function FocusedInboxContent(props: {
           ) : (
             <>
               {/* Non-blocking loading skeleton (first load) or inline syncing strip */}
-              {state.loadingRefs.length > 0 ? (
+              {reading ? (
                 current === null ? (
                   <View className="gap-3">
                     <Text className="px-1 text-sm text-foreground-muted">

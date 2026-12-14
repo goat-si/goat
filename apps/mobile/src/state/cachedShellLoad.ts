@@ -13,18 +13,20 @@ export function loadCachedShellSnapshot(
   environmentId: EnvironmentId,
   loaded: Map<EnvironmentId, OrchestrationV2ShellSnapshot>,
   scheduler?: HydrationScheduler,
+  current: () => boolean = () => true,
 ): Effect.Effect<OrchestrationV2ShellSnapshot | null, never, Persistence.EnvironmentCacheStore> {
   return Effect.flatMap(Persistence.EnvironmentCacheStore, (store) =>
     store.loadShell(environmentId),
   ).pipe(
     withHydrationSlot(environmentId, "sleeping", scheduler),
     Effect.map((option) => {
+      if (!current()) return null;
       const snapshot = Option.getOrNull(option);
       if (snapshot !== null) loaded.set(environmentId, snapshot);
       return snapshot;
     }),
     Effect.catch(() =>
-      Effect.succeed<OrchestrationV2ShellSnapshot | null>(loaded.get(environmentId) ?? null),
+      Effect.succeed<OrchestrationV2ShellSnapshot | null>(current() ? loaded.get(environmentId) ?? null : null),
     ),
   );
 }

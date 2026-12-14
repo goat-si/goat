@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import type { SearchOverlayMode } from "./CommandPalette.logic";
-import { CommandPaletteDialogFrame } from "./CommandPaletteDialogFrame";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 
@@ -9,15 +8,7 @@ export function CommandPaletteDialog(props: {
   setOpen: (open: boolean) => void;
   children: ReactNode;
 }) {
-  return (
-    <CommandPaletteDialogFrame mode={props.mode} setOpen={props.setOpen}>
-      {props.mode === "files" ? (
-        <ProjectFilePicker setOpen={props.setOpen} />
-      ) : props.mode === "content" ? (
-        <ProjectContentSearchDialog onOpenChange={props.setOpen} />
-      ) : (
-        props.children
-      )}
-    </CommandPaletteDialogFrame>
-  );
+  if (props.mode === "files") return <ProjectFilePicker setOpen={props.setOpen} />;
+  if (props.mode === "content") return <ProjectContentSearchDialog onOpenChange={props.setOpen} />;
+  return props.children;
 }

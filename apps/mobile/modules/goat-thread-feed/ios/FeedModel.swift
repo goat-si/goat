@@ -1,7 +1,28 @@
 import Foundation
 
-/// JSON as decoded from a row batch. Decoding runs off the main thread; the model applies on main.
-enum JSONValue: Equatable, Sendable {
+/// UTF-8 byte-exact row identifier so Swift `Dictionary`/`Set`/`UICollectionViewDiffableDataSource`
+/// never collapse canonically-equivalent strings (e.g. "caf\u{00E9}" vs "cafe\u{0301}") that Rust
+/// and JS treat as distinct row IDs.
+public struct ExactRowID: Hashable, Sendable {
+  public let raw: String
+
+  public init(_ raw: String) {
+    self.raw = raw
+  }
+
+  public static func == (lhs: ExactRowID, rhs: ExactRowID) -> Bool {
+    lhs.raw.utf8.elementsEqual(rhs.raw.utf8)
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    for byte in raw.utf8 {
+      hasher.combine(byte)
+    }
+  }
+}
+
+/// JSON-shaped value held in `FeedRow.fields` for native cell rendering and theme decoding.
+public enum JSONValue: Equatable, Sendable {
   case null
   case bool(Bool)
   case number(Double)
@@ -9,12 +30,12 @@ enum JSONValue: Equatable, Sendable {
   case array([JSONValue])
   case object([String: JSONValue])
 
-  static func parse(_ data: Data) -> JSONValue? {
+  public static func parse(_ data: Data) -> JSONValue? {
     guard let raw = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return nil }
     return from(raw)
   }
 
-  static func from(_ raw: Any) -> JSONValue? {
+  public static func from(_ raw: Any) -> JSONValue? {
     switch raw {
     case is NSNull: return .null
     case let number as NSNumber:
@@ -40,27 +61,38 @@ enum JSONValue: Equatable, Sendable {
     }
   }
 
-  var string: String? { if case .string(let value) = self { return value }; return nil }
-  var bool: Bool? { if case .bool(let value) = self { return value }; return nil }
-  var number: Double? { if case .number(let value) = self { return value }; return nil }
-  var array: [JSONValue]? { if case .array(let value) = self { return value }; return nil }
-  var object: [String: JSONValue]? { if case .object(let value) = self { return value }; return nil }
+  public var string: String? { if case .string(let value) = self { return value }; return nil }
+  public var bool: Bool? { if case .bool(let value) = self { return value }; return nil }
+  public var number: Double? { if case .number(let value) = self { return value }; return nil }
+  public var array: [JSONValue]? { if case .array(let value) = self { return value }; return nil }
+  public var object: [String: JSONValue]? { if case .object(let value) = self { return value }; return nil }
 
   /// A non-negative integer that a JS number represents exactly.
-  var count: Int? {
+  public var count: Int? {
     guard case .number(let value) = self, value >= 0, value <= 9_007_199_254_740_991,
           value.rounded(.towardZero) == value else { return nil }
     return Int(value)
   }
 
-  subscript(key: String) -> JSONValue? { object?[key] }
+  public subscript(key: String) -> JSONValue? { object?[key] }
+
+  public func toFoundation() -> Any {
+    switch self {
+    case .null: return NSNull()
+    case .bool(let v): return v
+    case .number(let v): return v
+    case .string(let v): return v
+    case .array(let items): return items.map { $0.toFoundation() }
+    case .object(let dict): return dict.mapValues { $0.toFoundation() }
+    }
+  }
 }
 
-enum FeedKind: String, CaseIterable, Sendable {
+public enum FeedKind: String, CaseIterable, Sendable {
   case user, assistant, reasoning, tool, diff, plan, approval, subagent, artifact, media, status, separator,
        botActivity, htmlRender, mcpApp
 
-  var lanes: [FeedLaneName] {
+  public var lanes: [FeedLaneName] {
     switch self {
     case .user, .assistant, .reasoning, .status: return [.text]
     case .tool: return [.output]
@@ -68,58 +100,74 @@ enum FeedKind: String, CaseIterable, Sendable {
     }
   }
 
-  var isWebView: Bool { self == .htmlRender || self == .mcpApp }
+  public var isWebView: Bool { self == .htmlRender || self == .mcpApp }
 }
 
-enum FeedLaneName: String, CaseIterable, Sendable {
+public enum FeedLaneName: String, CaseIterable, Sendable {
   case text, output
 }
 
-/// `{ base, value }` of `goat2-client-core` `ChangeBatch`; `units` caches `value.utf16.count`.
-struct TextLane: Equatable, Sendable {
-  var base: Int
-  var value: String
-  var units: Int
+/// `{ base, value }` projected by Rust `goat2-client-core`.
+public struct TextLane: Equatable, Sendable {
+  public var base: Int
+  public var value: String
 
-  init(base: Int, value: String) {
-    self.init(base: base, value: value, units: value.utf16.count)
-  }
-
-  init(base: Int, value: String, units: Int) {
+  public init(base: Int, value: String) {
     self.base = base
     self.value = value
-    self.units = units
   }
-
-  var end: Int { base + units }
 }
 
-struct FeedRow: Equatable, Sendable {
-  let id: String
-  let kind: FeedKind
-  var text: TextLane?
-  var output: TextLane?
-  /// Every field as sent (kind-specific fields are read by the cells).
-  var fields: [String: JSONValue]
+public struct FeedRow: Equatable, Sendable {
+  public let id: String
+  public let kind: FeedKind
+  public var text: TextLane?
+  public var output: TextLane?
+  /// Kind-specific fields projected from Rust for native cell rendering.
+  public var fields: [String: JSONValue]
 
-  func lane(_ name: FeedLaneName) -> TextLane? { name == .text ? text : output }
+  public init(id: String, kind: FeedKind, text: TextLane?, output: TextLane?, fields: [String: JSONValue]) {
+    self.id = id
+    self.kind = kind
+    self.text = text
+    self.output = output
+    self.fields = fields
+  }
 
-  mutating func setLane(_ name: FeedLaneName, _ lane: TextLane?) {
+  public func lane(_ name: FeedLaneName) -> TextLane? { name == .text ? text : output }
+
+  public mutating func setLane(_ name: FeedLaneName, _ lane: TextLane?) {
     if name == .text { text = lane } else { output = lane }
   }
 }
 
-struct FeedDiff: Equatable, Sendable {
-  var reset = false
-  var inserted: [String] = []
-  var removed: [String] = []
-  var reloaded: [String] = []
-  var updated: [String] = []
+public struct FeedDiff: Equatable, Sendable {
+  public var reset: Bool
+  public var inserted: [String]
+  public var removed: [String]
+  public var reloaded: [String]
+  public var updated: [String]
   /// `id:lane` keys whose text changed in place.
-  var text: [String] = []
+  public var text: [String]
+
+  public init(
+    reset: Bool = false,
+    inserted: [String] = [],
+    removed: [String] = [],
+    reloaded: [String] = [],
+    updated: [String] = [],
+    text: [String] = []
+  ) {
+    self.reset = reset
+    self.inserted = inserted
+    self.removed = removed
+    self.reloaded = reloaded
+    self.updated = updated
+    self.text = text
+  }
 }
 
-enum FeedRejection: String, Error, Sendable {
+public enum FeedRejection: String, Error, Sendable {
   case revisionGap = "revision_gap"
   case offsetMismatch = "offset_mismatch"
   case unknownId = "unknown_id"
@@ -127,334 +175,297 @@ enum FeedRejection: String, Error, Sendable {
   case invalid
 }
 
-enum FeedBatchOutcome: Equatable, Sendable {
-  case applied(revision: Int, diff: FeedDiff)
+public struct FeedRowPosition: Equatable, Sendable {
+  public let id: String
+  public let position: Int
+
+  public init(id: String, position: Int) {
+    self.id = id
+    self.position = position
+  }
+}
+
+public struct FeedTextLaneUpdate: Equatable, Sendable {
+  public let id: String
+  public let lane: FeedLaneName
+  public let position: Int
+
+  public init(id: String, lane: FeedLaneName, position: Int) {
+    self.id = id
+    self.lane = lane
+    self.position = position
+  }
+}
+
+public enum FeedTextLaneDelta: Equatable, Sendable {
+  case append(id: String, lane: FeedLaneName, position: Int, text: String, base: Int)
+  case replace(id: String, lane: FeedLaneName, position: Int, base: Int, value: String)
+}
+
+/// Precomputed native view commands projected by Rust `goat2-client-core::FeedReducer`.
+public struct FeedViewCommands: Equatable, Sendable {
+  public let reset: Bool
+  public let structural: Bool
+  public let resetForgottenIds: [String]
+  public let resetKindChangedIds: [String]
+  public let resetKeptSameKindCount: Int
+  public let resetRemovedPositionsDesc: [Int]
+  public let resetInsertedPositionsAsc: [FeedRowPosition]
+  public let resetReboundPositionsAsc: [Int]
+  public let removedPositionsDesc: [Int]
+  public let insertedPositionsAsc: [FeedRowPosition]
+  public let updatedPositions: [FeedRowPosition]
+  public let textUpdates: [FeedTextLaneUpdate]
+  public let prepended: Bool
+  public let changesContentSize: Bool
+
+  public init(
+    reset: Bool = false,
+    structural: Bool = false,
+    resetForgottenIds: [String] = [],
+    resetKindChangedIds: [String] = [],
+    resetKeptSameKindCount: Int = 0,
+    resetRemovedPositionsDesc: [Int] = [],
+    resetInsertedPositionsAsc: [FeedRowPosition] = [],
+    resetReboundPositionsAsc: [Int] = [],
+    removedPositionsDesc: [Int] = [],
+    insertedPositionsAsc: [FeedRowPosition] = [],
+    updatedPositions: [FeedRowPosition] = [],
+    textUpdates: [FeedTextLaneUpdate] = [],
+    prepended: Bool = false,
+    changesContentSize: Bool = false
+  ) {
+    self.reset = reset
+    self.structural = structural
+    self.resetForgottenIds = resetForgottenIds
+    self.resetKindChangedIds = resetKindChangedIds
+    self.resetKeptSameKindCount = resetKeptSameKindCount
+    self.resetRemovedPositionsDesc = resetRemovedPositionsDesc
+    self.resetInsertedPositionsAsc = resetInsertedPositionsAsc
+    self.resetReboundPositionsAsc = resetReboundPositionsAsc
+    self.removedPositionsDesc = removedPositionsDesc
+    self.insertedPositionsAsc = insertedPositionsAsc
+    self.updatedPositions = updatedPositions
+    self.textUpdates = textUpdates
+    self.prepended = prepended
+    self.changesContentSize = changesContentSize
+  }
+}
+
+public struct FeedAppliedDelta: Equatable, Sendable {
+  public let fromRevision: Int
+  public let revision: Int
+  public let diff: FeedDiff
+  public let commands: FeedViewCommands
+  public let resetRows: [FeedRow]
+  public let orderedIds: [String]
+  public let changedRows: [FeedRow]
+  public let textDeltas: [FeedTextLaneDelta]
+
+  public init(
+    fromRevision: Int,
+    revision: Int,
+    diff: FeedDiff,
+    commands: FeedViewCommands,
+    resetRows: [FeedRow] = [],
+    orderedIds: [String] = [],
+    changedRows: [FeedRow] = [],
+    textDeltas: [FeedTextLaneDelta] = []
+  ) {
+    self.fromRevision = fromRevision
+    self.revision = revision
+    self.diff = diff
+    self.commands = commands
+    self.resetRows = resetRows
+    self.orderedIds = orderedIds
+    self.changedRows = changedRows
+    self.textDeltas = textDeltas
+  }
+}
+
+public enum FeedBackendOutcome: Equatable, Sendable {
+  case applied(FeedAppliedDelta)
   case rejected(revision: Int, reason: FeedRejection, opIndex: Int)
 }
 
-private enum FieldType {
-  case string, bool, count, height, status, tone, url, strings, decisions, planItems, mediaItems, actions
-}
+public enum FeedBackendError: Error, Sendable {
+  case unavailable
+  case batchTooLarge(String)
+  case poisoned
+  case bridge(String)
 
-private let schemas: [FeedKind: (required: [String: FieldType], optional: [String: FieldType])] = [
-  .user: ([:], ["pending": .bool, "timestamp": .string, "meta": .string, "actions": .actions]),
-  .assistant: ([:], ["streaming": .bool, "model": .string, "meta": .string, "actions": .actions]),
-  .reasoning: ([:], ["collapsed": .bool, "label": .string]),
-  .tool: (["title": .string, "status": .status], ["summary": .string, "collapsed": .bool, "finished": .bool]),
-  .diff: (["path": .string, "additions": .count, "deletions": .count], ["turnId": .string]),
-  .plan: (["title": .string, "items": .planItems], [:]),
-  .approval: (["requestId": .string, "title": .string, "decisions": .decisions, "labels": .strings],
-              ["detail": .string, "command": .string, "resolved": .bool]),
-  .subagent: (["threadId": .string, "title": .string, "status": .status], ["detail": .string, "canSteer": .bool, "steerLabel": .string]),
-  .artifact: (["artifactId": .string, "title": .string], ["subtitle": .string, "templateId": .string, "templateLabel": .string]),
-  .media: (["items": .mediaItems], [:]),
-  .status: (["tone": .tone], [:]),
-  .separator: (["label": .string], [:]),
-  .botActivity: (["threadId": .string, "title": .string, "status": .status], ["machine": .string, "detail": .string]),
-  .htmlRender: (["uri": .url, "title": .string, "height": .height], ["preloadScript": .string, "themeScript": .string, "restoreLabel": .string]),
-  .mcpApp: (["title": .string, "appUri": .url, "document": .string, "frameDomains": .strings, "height": .height], ["restoreLabel": .string]),
-]
-
-let feedApprovalDecisions = ["accept", "acceptForSession", "decline", "cancel"]
-private let workStatuses: Set<String> = ["running", "waiting", "done", "failed"]
-private let statusTones: Set<String> = ["info", "warning", "danger"]
-
-/// An http(s) URL with a host and no user info, control characters or whitespace.
-func feedIsHttpUrl(_ value: String) -> Bool {
-  let lower = value.lowercased()
-  let rest: Substring
-  if lower.hasPrefix("https://") { rest = value.dropFirst(8) } else if lower.hasPrefix("http://") { rest = value.dropFirst(7) } else { return false }
-  if value.utf16.contains(where: { $0 <= 0x20 || $0 == 0x7f }) { return false }
-  let authority = rest.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
-  return !authority.isEmpty && !authority.contains("@")
-}
-
-private func fieldIsValid(_ type: FieldType, _ value: JSONValue?) -> Bool {
-  guard let value else { return false }
-  switch type {
-  case .string: return value.string != nil
-  case .bool: return value.bool != nil
-  case .count: return value.count != nil
-  case .height: if let number = value.number { return number.isFinite && number > 0 }; return false
-  case .status: return value.string.map(workStatuses.contains) ?? false
-  case .tone: return value.string.map(statusTones.contains) ?? false
-  case .url: return value.string.map(feedIsHttpUrl) ?? false
-  case .strings: return value.array?.allSatisfy { $0.string != nil } ?? false
-  case .decisions:
-    guard let items = value.array, !items.isEmpty else { return false }
-    let names = items.compactMap(\.string)
-    return names.count == items.count && Set(names).count == names.count && names.allSatisfy(feedApprovalDecisions.contains)
-  case .planItems:
-    return value.array?.allSatisfy { item in
-      item["text"]?.string != nil && ["pending", "active", "done"].contains(item["state"]?.string ?? "")
-    } ?? false
-  case .mediaItems:
-    return value.array?.allSatisfy { item in
-      item["id"]?.string != nil && item["label"]?.string != nil
-        && ["image", "video", "file"].contains(item["kind"]?.string ?? "")
-    } ?? false
-  case .actions:
-    return value.array?.allSatisfy { item in
-      !(item["id"]?.string ?? "").isEmpty && item["label"]?.string != nil
-        && (item["symbol"] == nil || item["symbol"]?.string != nil)
-    } ?? false
+  public var code: String {
+    switch self {
+    case .unavailable: return "ERR_FEED_BACKEND_UNAVAILABLE"
+    case .batchTooLarge: return "ERR_FEED_BATCH_TOO_LARGE"
+    case .poisoned: return "ERR_FEED_POISONED"
+    case .bridge: return "ERR_FEED_DECODE"
+    }
   }
 }
 
-/// The row if it satisfies its kind's schema (same rules as the TS reference `validateRow`).
-func feedValidateRow(_ value: JSONValue?) -> FeedRow? {
-  guard let object = value?.object, let id = object["id"]?.string, !id.isEmpty,
-        let kind = object["kind"]?.string.flatMap(FeedKind.init(rawValue:)),
-        let schema = schemas[kind] else { return nil }
-  var lanes: [FeedLaneName: TextLane] = [:]
-  for name in FeedLaneName.allCases {
-    guard let raw = object[name.rawValue] else { continue }
-    guard kind.lanes.contains(name), let base = raw["base"]?.count, let text = raw["value"]?.string else { return nil }
-    lanes[name] = TextLane(base: base, value: text)
-  }
-  for (field, type) in schema.required where !fieldIsValid(type, object[field]) { return nil }
-  for (field, type) in schema.optional where object[field] != nil && !fieldIsValid(type, object[field]) { return nil }
-  // Every approval button has a localized title.
-  if kind == .approval, object["labels"]?.array?.count != object["decisions"]?.array?.count { return nil }
-  return FeedRow(id: id, kind: kind, text: lanes[.text], output: lanes[.output], fields: object)
+public protocol FeedReducerBackend: AnyObject, Sendable {
+  func applyBatchStructured(_ batch: [String: Any]) throws -> FeedBackendOutcome
+  func applyBatchJson(_ rawJson: String) throws -> FeedBackendOutcome
+  func reset() throws
 }
 
-private func isHighSurrogate(_ unit: UInt16) -> Bool { unit >= 0xD800 && unit <= 0xDBFF }
-private func isLowSurrogate(_ unit: UInt16) -> Bool { unit >= 0xDC00 && unit <= 0xDFFF }
+/// Process-wide registry populated lazily by `GoatPenRsModule.OnCreate` (never calls into Rust at registration).
+public final class FeedReducerRegistry: @unchecked Sendable {
+  public static let shared = FeedReducerRegistry()
 
-/// The feed's rows and revision. `apply` is all-or-nothing and returns the exact list diff.
-struct FeedModel: Sendable {
-  private(set) var revision = 0
-  private(set) var rows: [FeedRow] = []
-  private var positions: [String: Int] = [:]
+  private let lock = NSLock()
+  private var factory: (@Sendable () -> any FeedReducerBackend)?
 
-  func row(id: String) -> FeedRow? { positions[id].map { rows[$0] } }
+  private init() {}
 
-  func position(of id: String) -> Int? { positions[id] }
-
-  mutating func apply(_ batch: JSONValue) -> FeedBatchOutcome {
-    guard let from = batch["fromRevision"]?.count, let to = batch["revision"]?.count,
-          let ops = batch["ops"]?.array else {
-      return .rejected(revision: revision, reason: .invalid, opIndex: -1)
-    }
-    if from != revision { return .rejected(revision: revision, reason: .revisionGap, opIndex: -1) }
-    if to <= from { return .rejected(revision: revision, reason: .invalid, opIndex: -1) }
-    var work = Work(rows: rows, positions: positions)
-    for (index, op) in ops.enumerated() {
-      do { try work.apply(op) } catch let reason as FeedRejection {
-        return .rejected(revision: revision, reason: reason, opIndex: index)
-      } catch {
-        return .rejected(revision: revision, reason: .invalid, opIndex: index)
-      }
-    }
-    work.finish()
-    let diff = work.diff(from: rows)
-    rows = work.rows
-    positions = work.positions
-    revision = to
-    return .applied(revision: to, diff: diff)
+  public func register(_ factory: @escaping @Sendable () -> any FeedReducerBackend) {
+    lock.lock()
+    self.factory = factory
+    lock.unlock()
   }
 
-  /// The rows' order as links between ids, for a batch's structural ops: an insert or remove costs the rows it names,
-  /// where moving them in an array and indexing every position again cost O(rows) per op (O(rows x ops) on the main
-  /// thread for a catch-up batch after a return from the background).
-  private struct LinkedRows {
-    var rowById: [String: FeedRow] = [:]
-    var next: [String: String] = [:]
-    var prev: [String: String] = [:]
-    var head: String?
-    var tail: String?
-
-    init(_ rows: [FeedRow]) {
-      rowById.reserveCapacity(rows.count)
-      for row in rows { link(row, after: tail) }
-    }
-
-    mutating func link(_ row: FeedRow, after: String?) {
-      let following: String?
-      if let after { following = next[after] } else { following = head }
-      rowById[row.id] = row
-      prev[row.id] = after
-      next[row.id] = following
-      if let after { next[after] = row.id } else { head = row.id }
-      if let following { prev[following] = row.id } else { tail = row.id }
-    }
-
-    mutating func unlink(_ id: String) {
-      let before = prev.removeValue(forKey: id)
-      let after = next.removeValue(forKey: id)
-      rowById[id] = nil
-      if let before { next[before] = after } else { head = after }
-      if let after { prev[after] = before } else { tail = before }
-    }
-
-    var ordered: [FeedRow] {
-      var out: [FeedRow] = []
-      out.reserveCapacity(rowById.count)
-      var cursor = head
-      while let id = cursor, let row = rowById[id] {
-        out.append(row)
-        cursor = next[id]
-      }
-      return out
-    }
+  public func clearForTesting() {
+    lock.lock()
+    self.factory = nil
+    lock.unlock()
   }
 
-  private struct Work {
-    var rows: [FeedRow]
-    var positions: [String: Int]
-    /// Set by the batch's first insert or remove; `finish` lays it back out as `rows`.
-    var linked: LinkedRows?
-    var removedDuringBatch = Set<String>()
-    var updated = Set<String>()
-    var textKeys = Set<String>()
-    var reset = false
+  public var isAvailable: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return factory != nil
+  }
 
-    mutating func reindex() {
-      positions.removeAll(keepingCapacity: true)
-      for (index, row) in rows.enumerated() { positions[row.id] = index }
-    }
+  public func makeBackend() -> (any FeedReducerBackend)? {
+    lock.lock()
+    let current = factory
+    lock.unlock()
+    return current?()
+  }
+}
 
-    mutating func finish() {
-      guard let linked else { return }
-      rows = linked.ordered
-      self.linked = nil
-      reindex()
-    }
+public let feedApprovalDecisions = ["accept", "acceptForSession", "decline", "cancel"]
 
-    func contains(_ id: String) -> Bool {
-      if let linked { return linked.rowById[id] != nil }
-      return positions[id] != nil
-    }
+/// Dumb view mirror of Rust's `FeedReducer` state: holds only projected rows and applies Rust deltas in O(touched)/O(N).
+public struct FeedModel: Sendable {
+  public private(set) var revision = 0
+  public private(set) var rows: [FeedRow] = []
+  private var positions: [ExactRowID: Int] = [:]
 
-    func row(_ id: String) -> FeedRow? {
-      if let linked { return linked.rowById[id] }
-      return positions[id].map { rows[$0] }
-    }
+  public init() {}
 
-    mutating func setRow(_ row: FeedRow) {
-      if linked != nil { linked?.rowById[row.id] = row } else if let position = positions[row.id] { rows[position] = row }
-    }
+  public func row(id: String) -> FeedRow? { row(exactId: ExactRowID(id)) }
 
-    mutating func linkedRows() -> LinkedRows {
-      if let linked { return linked }
-      let made = LinkedRows(rows)
-      linked = made
-      return made
-    }
+  public func row(exactId: ExactRowID) -> FeedRow? {
+    positions[exactId].map { rows[$0] }
+  }
 
-    mutating func apply(_ op: JSONValue) throws {
-      guard let object = op.object else { throw FeedRejection.invalid }
-      switch object["op"]?.string {
-      case "insert":
-        guard let afterRaw = object["afterId"], let rawRows = object["rows"]?.array,
-              afterRaw == .null || afterRaw.string != nil else { throw FeedRejection.invalid }
-        var incoming: [FeedRow] = []
-        for raw in rawRows {
-          guard let row = feedValidateRow(raw) else { throw FeedRejection.invalid }
-          incoming.append(row)
-        }
-        var seen = Set<String>()
-        for row in incoming {
-          if seen.contains(row.id) || contains(row.id) { throw FeedRejection.duplicateId }
-          seen.insert(row.id)
-        }
-        let after = afterRaw.string
-        if let after, !contains(after) { throw FeedRejection.unknownId }
-        var order = linkedRows()
-        linked = nil
-        var anchor = after
-        for row in incoming {
-          order.link(row, after: anchor)
-          anchor = row.id
-        }
-        linked = order
-      case "appendText":
-        guard let id = object["id"]?.string, let lane = object["lane"]?.string.flatMap(FeedLaneName.init(rawValue:)),
-              let offset = object["offset"]?.count, let base = object["base"]?.count,
-              let text = object["text"]?.string else { throw FeedRejection.invalid }
-        guard var row = row(id) else { throw FeedRejection.unknownId }
-        guard row.kind.lanes.contains(lane) else { throw FeedRejection.invalid }
-        let held = row.lane(lane) ?? TextLane(base: 0, value: "")
-        if offset != held.end { throw FeedRejection.offsetMismatch }
-        if base < held.base { throw FeedRejection.invalid }
-        let joined = held.value + text
-        let joinedUnits = held.units + text.utf16.count
-        let drop = base - held.base
-        if drop > joinedUnits { throw FeedRejection.invalid }
-        var next = TextLane(base: base, value: joined, units: joinedUnits)
-        if drop > 0 {
-          let utf16 = joined.utf16
-          let cut = utf16.index(utf16.startIndex, offsetBy: drop)
-          if drop < joinedUnits, isHighSurrogate(utf16[utf16.index(before: cut)]), isLowSurrogate(utf16[cut]) {
-            throw FeedRejection.invalid
-          }
-          guard let start = cut.samePosition(in: joined.unicodeScalars) else { throw FeedRejection.invalid }
-          next.value = String(joined.unicodeScalars[start...])
-          next.units = joinedUnits - drop
-        }
-        row.setLane(lane, next)
-        setRow(row)
-        textKeys.insert(id + ":" + lane.rawValue)
-      case "replaceText":
-        guard let id = object["id"]?.string, let lane = object["lane"]?.string.flatMap(FeedLaneName.init(rawValue:)),
-              let base = object["base"]?.count, let text = object["text"]?.string else { throw FeedRejection.invalid }
-        guard var row = row(id) else { throw FeedRejection.unknownId }
-        guard row.kind.lanes.contains(lane) else { throw FeedRejection.invalid }
-        row.setLane(lane, TextLane(base: base, value: text))
-        setRow(row)
-        textKeys.insert(id + ":" + lane.rawValue)
-      case "updateItem":
-        guard var incoming = feedValidateRow(object["row"]) else { throw FeedRejection.invalid }
-        guard let held = row(incoming.id) else { throw FeedRejection.unknownId }
-        guard held.kind == incoming.kind else { throw FeedRejection.invalid }
-        if incoming.text == nil { incoming.text = held.text }
-        if incoming.output == nil { incoming.output = held.output }
-        setRow(incoming)
-        updated.insert(incoming.id)
-      case "remove":
-        guard let raw = object["ids"]?.array else { throw FeedRejection.invalid }
-        let ids = raw.compactMap(\.string)
-        guard ids.count == raw.count, Set(ids).count == ids.count else { throw FeedRejection.invalid }
-        for id in ids where !contains(id) { throw FeedRejection.unknownId }
-        var order = linkedRows()
-        linked = nil
-        for id in ids { order.unlink(id) }
-        linked = order
-        removedDuringBatch.formUnion(ids)
-      case "resetWindow":
-        guard let rawRows = object["rows"]?.array else { throw FeedRejection.invalid }
-        var incoming: [FeedRow] = []
-        for raw in rawRows {
-          guard let row = feedValidateRow(raw) else { throw FeedRejection.invalid }
-          incoming.append(row)
-        }
-        if Set(incoming.map(\.id)).count != incoming.count { throw FeedRejection.duplicateId }
-        rows = incoming
-        linked = nil
-        reindex()
-        reset = true
-      default:
-        throw FeedRejection.invalid
+  public func position(of id: String) -> Int? { positions[ExactRowID(id)] }
+
+  public func position(of exactId: ExactRowID) -> Int? { positions[exactId] }
+
+  public mutating func reset() {
+    revision = 0
+    rows = []
+    positions = [:]
+  }
+
+  /// Commits a Rust-projected delta into the local view mirror. Returns `false` if `fromRevision` does not match.
+  @discardableResult
+  public mutating func commit(_ delta: FeedAppliedDelta) -> Bool {
+    guard delta.fromRevision == revision else { return false }
+
+    if delta.diff.reset {
+      rows = delta.resetRows
+      var nextPositions: [ExactRowID: Int] = [:]
+      nextPositions.reserveCapacity(rows.count)
+      for (index, row) in rows.enumerated() {
+        nextPositions[ExactRowID(row.id)] = index
       }
+      positions = nextPositions
+      revision = delta.revision
+      return true
     }
 
-    func diff(from old: [FeedRow]) -> FeedDiff {
-      var diff = FeedDiff()
-      if reset { diff.reset = true; return diff }
-      let oldIds = Set(old.map(\.id))
-      for row in rows {
-        if !oldIds.contains(row.id) { diff.inserted.append(row.id) }
-        else if removedDuringBatch.contains(row.id) { diff.reloaded.append(row.id) }
-        else if updated.contains(row.id) { diff.updated.append(row.id) }
-        else {
-          for lane in FeedLaneName.allCases where textKeys.contains(row.id + ":" + lane.rawValue) {
-            diff.text.append(row.id + ":" + lane.rawValue)
-          }
+    if !delta.commands.structural {
+      var changedById: [ExactRowID: FeedRow] = [:]
+      changedById.reserveCapacity(delta.changedRows.count)
+      for row in delta.changedRows {
+        changedById[ExactRowID(row.id)] = row
+      }
+      for item in delta.commands.updatedPositions {
+        guard item.position >= 0, item.position < rows.count,
+              let updated = changedById[ExactRowID(item.id)] else { return false }
+        rows[item.position] = updated
+      }
+      for laneDelta in delta.textDeltas {
+        guard applyTextDelta(laneDelta, to: &rows) else { return false }
+      }
+      revision = delta.revision
+      return true
+    }
+
+    var changedById: [ExactRowID: FeedRow] = [:]
+    changedById.reserveCapacity(delta.changedRows.count)
+    for row in delta.changedRows {
+      changedById[ExactRowID(row.id)] = row
+    }
+    var nextRows: [FeedRow] = []
+    nextRows.reserveCapacity(delta.orderedIds.count)
+    var nextPositions: [ExactRowID: Int] = [:]
+    nextPositions.reserveCapacity(delta.orderedIds.count)
+    for (index, id) in delta.orderedIds.enumerated() {
+      let key = ExactRowID(id)
+      let resolved: FeedRow
+      if let changed = changedById[key] {
+        resolved = changed
+      } else if let oldIndex = positions[key], oldIndex < rows.count {
+        resolved = rows[oldIndex]
+      } else {
+        return false
+      }
+      nextRows.append(resolved)
+      nextPositions[key] = index
+    }
+    for laneDelta in delta.textDeltas {
+      guard applyTextDelta(laneDelta, to: &nextRows) else { return false }
+    }
+    rows = nextRows
+    positions = nextPositions
+    revision = delta.revision
+    return true
+  }
+
+  private func applyTextDelta(_ laneDelta: FeedTextLaneDelta, to target: inout [FeedRow]) -> Bool {
+    switch laneDelta {
+    case let .append(id, lane, position, text, base):
+      guard position >= 0, position < target.count, ExactRowID(target[position].id) == ExactRowID(id) else {
+        return false
+      }
+      // Mutate stored lane in place (avoid copying TextLane out to a local var, which triggers Swift String COW copies).
+      if lane == .text {
+        if target[position].text != nil {
+          target[position].text!.base = base
+          target[position].text!.value.append(text)
+        } else {
+          target[position].text = TextLane(base: base, value: text)
+        }
+      } else {
+        if target[position].output != nil {
+          target[position].output!.base = base
+          target[position].output!.value.append(text)
+        } else {
+          target[position].output = TextLane(base: base, value: text)
         }
       }
-      diff.removed = old.filter { positions[$0.id] == nil }.map(\.id)
-      return diff
+      return true
+    case let .replace(id, lane, position, base, value):
+      guard position >= 0, position < target.count, ExactRowID(target[position].id) == ExactRowID(id) else {
+        return false
+      }
+      target[position].setLane(lane, TextLane(base: base, value: value))
+      return true
     }
   }
 }

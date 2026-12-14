@@ -9435,3 +9435,45 @@ async fn a_usage_limit_without_a_snapshot_takes_its_reset_from_the_error_text() 
     });
     assert_eq!(retry_reset, Some(Some(resets[0].clone())));
 }
+
+#[tokio::test]
+async fn new_thread_prewarm_is_single_use_and_never_resumes() {
+    let recording = load("codex-0.167.0/basic.json");
+    let mut opts = options(&recording);
+    let starts = std::path::PathBuf::from(&opts.env_set[0].1).with_extension("starts");
+    opts.env_set.push((
+        "GOAT2_FAKE_CODEX_STARTS".into(),
+        starts.clone().into_os_string(),
+    ));
+    let factory = CodexEngineFactory::new(opts);
+    let new = spec(RuntimeMode::ApprovalRequired, None);
+    assert!(
+        factory
+            .prewarm_new_thread(&spec(RuntimeMode::ApprovalRequired, Some("old")))
+            .is_none()
+    );
+    let warm = factory
+        .prewarm_new_thread(&new)
+        .expect("new thread should prewarm");
+    assert!(
+        factory.prewarm_new_thread(&new).is_none(),
+        "pool must be bounded"
+    );
+    let session = warm.start(new).await.expect("start with warm process");
+    let started = std::fs::read_to_string(&starts).unwrap();
+    assert_eq!(
+        started.lines().count(),
+        1,
+        "warm start should not spawn twice"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        session.session.process_group_id(),
+        Some(started.trim().parse().unwrap())
+    );
+    finish(session).await;
+    std::fs::remove_file(starts).unwrap();
+}
+
+#[path = "engine/persistence.rs"]
+mod persistence;

@@ -43,6 +43,7 @@ export type MobileConnectorAccessLevel = "off" | "read_only" | "read_write";
 export interface MobileConnectorManifestRecord {
   readonly id: string;
   readonly displayName: string;
+  readonly catalogPresetId?: string;
   readonly enabled: boolean;
   readonly onboardingState: string;
   readonly surfaceHash?: string;

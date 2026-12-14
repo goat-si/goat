@@ -171,6 +171,7 @@ pub(super) fn clear_host_account_caches(state: &AccountHttpState) {
         priors.clear();
     }
     state.pending_handoffs.clear();
+    state.shared_caches.changed();
     if let Some(dir) = &state.data_dir {
         let _ = std::fs::remove_file(dir.join("account").join("state.json"));
         let temp_web = super::shared_temp_web_sessions_for_data_dir(dir);

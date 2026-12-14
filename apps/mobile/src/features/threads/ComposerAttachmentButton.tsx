@@ -22,6 +22,7 @@ function runMenuAction(action: () => Promise<void> | void): void {
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
   readonly size?: "regular" | "large";
+  readonly persistence?: import("./threadPersistence").PersistenceToggle | undefined;
   readonly supportsFiles: boolean;
   readonly onPickMedia: () => Promise<void>;
   readonly onPickFiles: () => Promise<void>;
@@ -40,6 +41,16 @@ export function ComposerAttachmentButton(props: {
       ? [{ id: "media-studio", title: gt("Media Studio"), image: "photo.on.rectangle" } satisfies MenuAction]
       : []),
   ];
+  if (props.persistence) {
+    listed.push({
+      id: "persistence",
+      title: gt("Persistence mode"),
+      subtitle: gt("Keeps working on longer tasks in this thread. May use more time and tokens."),
+      image: "repeat",
+      state: props.persistence.enabled ? "on" : "off",
+      attributes: { disabled: props.persistence.disabled },
+    });
+  }
   // UIMenu opens upward from the composer's + and then lists its actions bottom-up, so iOS gets them reversed to
   // read Photo Library first from the top, as the Android menu does dropping down.
   const actions = Platform.OS === "ios" ? [...listed].reverse() : listed;
@@ -72,7 +83,9 @@ export function ComposerAttachmentButton(props: {
       accessibilityRole="button"
       actions={actions}
       onPressAction={({ nativeEvent }) => {
-        if (nativeEvent.event === "photos") {
+        if (nativeEvent.event === "persistence") {
+          if (props.persistence && !props.persistence.disabled) runMenuAction(props.persistence.toggle);
+        } else if (nativeEvent.event === "photos") {
           runMenuAction(props.onPickMedia);
         } else if (nativeEvent.event === "camera") {
           runMenuAction(props.onTakePhoto);

@@ -1,5 +1,8 @@
 package expo.modules.goatpenrs
 
+import expo.modules.goatpenrs.core.clientWsZstdOffer
+import expo.modules.goatpenrs.core.decodeClientWsZstd
+import expo.modules.goatthreadfeed.FeedReducerRegistry
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -11,7 +14,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
  */
 class GoatPenRsModule : Module() {
   /**
-   * Built on the first attachSocket: a launch that never attaches (mobile.clientCore = "rn") never loads the Rust
+   * Built on the first attachSocket: a launch that never attaches never loads the Rust
    * library (the default EngineConfig argument alone would load it through JNA). Guarded by this module's monitor.
    */
   private var sockets: GoatClientCoreSockets? = null
@@ -56,8 +59,18 @@ class GoatPenRsModule : Module() {
     Name("GoatPenRs")
     Events("onTransportActivity", "onCoreError")
 
+    OnCreate {
+      FeedReducerRegistry.register(GoatFeedReducerBridge::create)
+    }
+
     OnDestroy {
       takeForDestroy()?.detachAll()
+    }
+
+    // Direct WebSocket codec only. The Go Pen reader cannot deliver raw Z1 messages.
+    Function("offerClientWsZstd") { reqId: String -> clientWsZstdOffer(reqId) }
+    Function("decodeClientWsZstd") { bytes: ByteArray, mode: String ->
+      decodeClientWsZstd(bytes, mode)
     }
 
     // Each call takes one map lookup and one short engine call; none waits on I/O or another thread.

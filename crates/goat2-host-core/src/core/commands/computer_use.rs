@@ -112,6 +112,13 @@ pub(super) async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) 
             .any(|s| s == "computer-use");
     let has_app_engine = host.inner.opts.app_engine.is_some();
     let computer_use_enabled = has_app_engine && !computer_use_disabled_by_setting;
+    #[cfg(target_os = "macos")]
+    let provider = if provider.is_none() {
+        crate::cua::desktop_apps::packaged_provider(&host.inner.opts.data_dir, computer_use_enabled)
+            .await
+    } else {
+        provider
+    };
     let home_dir = host.inner.opts.skills_home_dir.clone();
     let assets = host.inner.files.assets().clone();
 

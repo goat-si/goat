@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { registerLinuxTarballDesktopEntry } from "./linuxDesktopEntry.ts";
+import { registerLinuxTarballDesktopEntry, refreshLinuxDesktopEntries } from "./linuxDesktopEntry.ts";
 
 for (const [exe, scheme, directory] of [
   ["goat2-desktop", "goat2", "goat2"],
@@ -67,3 +67,19 @@ for (const [exe, scheme, directory] of [
     }
   });
 }
+
+test("a Nightly update leaves the Stable launcher alone", async () => {
+  const root = await mkdtemp(join(tmpdir(), "goat2-desktop-entry-"));
+  try {
+    const stable = join(root, "goat2-desktop.desktop");
+    const original = "[Desktop Entry]\nExec=/stable %U\nMimeType=x-scheme-handler/goat2;";
+    await writeFile(stable, original);
+    const nightly = join(root, "goat2-desktop-nightly.desktop");
+    await writeFile(nightly, original.replace("goat2;", "goat2-nightly;"));
+    await refreshLinuxDesktopEntries({ applicationsDir: root, execPath: "/nightly/GOAT 2 %f.AppImage", scheme: "goat2-nightly", execFile: async () => {} });
+    assert.equal(await readFile(stable, "utf8"), original);
+    assert.ok((await readFile(nightly, "utf8")).includes('Exec=env -- "/nightly/GOAT 2 %%f.AppImage" %U'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

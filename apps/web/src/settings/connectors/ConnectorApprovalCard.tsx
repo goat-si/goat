@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Badge } from "../../components/ui/badge.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { useWebT } from "../../i18n/index.ts";
+import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
 
 interface ConnectorApprovalCardProps {
   readonly preview: ConnectorApprovalPreview;
@@ -22,8 +23,12 @@ function OriginBadge({ origin }: { readonly origin: ApprovalOrigin }) {
       })
     : t("settings.connectors.approval.originThread", { thread: origin.threadId });
   return (
-    <Badge variant="outline" data-connector-approval-origin="">
-      {label}
+    <Badge
+      variant="outline"
+      data-connector-approval-origin=""
+      className="h-5 max-w-[200px] shrink-0 overflow-hidden whitespace-nowrap"
+    >
+      <span className="truncate">{label}</span>
     </Badge>
   );
 }
@@ -43,16 +48,24 @@ export function ConnectorApprovalCard({
         className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-semibold">
-              {t("settings.connectors.approval.draftSendTitle")}
-            </span>
-            <Badge variant="warning">
-              {t("settings.connectors.approval.fullAccessGuardBadge")}
-            </Badge>
-            {preview.origin ? <OriginBadge origin={preview.origin} /> : null}
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <ConnectorBrandChip connectorId={preview.connectorId} size="md" />
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              <span className="max-w-[240px] truncate text-sm font-semibold">
+                {t("settings.connectors.approval.draftSendTitle")}
+              </span>
+              <Badge
+                variant="warning"
+                className="h-5 max-w-[172px] shrink-0 overflow-hidden whitespace-nowrap"
+              >
+                <span className="truncate">
+                  {t("settings.connectors.approval.fullAccessGuardBadge")}
+                </span>
+              </Badge>
+              {preview.origin ? <OriginBadge origin={preview.origin} /> : null}
+            </div>
           </div>
-          <span className="font-mono text-xs text-muted-foreground">
+          <span className="max-w-[180px] shrink-0 truncate font-mono text-xs text-muted-foreground">
             {preview.connectorId} · {preview.accountId}
           </span>
         </div>
@@ -138,14 +151,24 @@ export function ConnectorApprovalCard({
       className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-semibold">
-            {t("settings.connectors.approval.installTitle", { name: preview.displayName })}
-          </span>
-          <Badge variant="outline">{t("settings.connectors.approval.humanOnlyBadge")}</Badge>
-          {preview.origin ? <OriginBadge origin={preview.origin} /> : null}
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <ConnectorBrandChip connectorId={preview.connectorId} size="md" />
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <span className="max-w-[240px] truncate text-sm font-semibold">
+              {t("settings.connectors.approval.installTitle", { name: preview.displayName })}
+            </span>
+            <Badge
+              variant="outline"
+              className="h-5 max-w-[160px] shrink-0 overflow-hidden whitespace-nowrap"
+            >
+              <span className="truncate">{t("settings.connectors.approval.humanOnlyBadge")}</span>
+            </Badge>
+            {preview.origin ? <OriginBadge origin={preview.origin} /> : null}
+          </div>
         </div>
-        <span className="font-mono text-xs text-muted-foreground">{preview.connectorId}</span>
+        <span className="max-w-[160px] shrink-0 truncate font-mono text-xs text-muted-foreground">
+          {preview.connectorId}
+        </span>
       </div>
 
       <dl
@@ -186,17 +209,32 @@ export function ConnectorApprovalCard({
           {t("settings.connectors.approval.fieldToolRisks")}
         </dt>
         <dd className="flex flex-wrap gap-1.5 text-foreground">
-          <Badge variant="outline">
-            {t("settings.connectors.approval.readCount", { count: preview.readTools.length })}
+          <Badge
+            variant="outline"
+            className="h-5 max-w-[120px] shrink-0 overflow-hidden whitespace-nowrap"
+          >
+            <span className="truncate">
+              {t("settings.connectors.approval.readCount", { count: preview.readTools.length })}
+            </span>
           </Badge>
-          <Badge variant="outline">
-            {t("settings.connectors.approval.writeCount", { count: preview.writeTools.length })}
+          <Badge
+            variant="outline"
+            className="h-5 max-w-[120px] shrink-0 overflow-hidden whitespace-nowrap"
+          >
+            <span className="truncate">
+              {t("settings.connectors.approval.writeCount", { count: preview.writeTools.length })}
+            </span>
           </Badge>
           {preview.externalSendTools.length > 0 ? (
-            <Badge variant="warning">
-              {t("settings.connectors.approval.sendCount", {
-                count: preview.externalSendTools.length,
-              })}
+            <Badge
+              variant="warning"
+              className="h-5 max-w-[156px] shrink-0 overflow-hidden whitespace-nowrap"
+            >
+              <span className="truncate">
+                {t("settings.connectors.approval.sendCount", {
+                  count: preview.externalSendTools.length,
+                })}
+              </span>
             </Badge>
           ) : null}
         </dd>

@@ -776,5 +776,10 @@ pub(crate) fn resolve_new_thread_defaults(
         .clone()
         .unwrap_or(DEFAULT_RUNTIME_MODE);
 
-    Ok((cwd, model_selection, runtime_mode, project_id_opt))
+    Ok((
+        cwd,
+        model_selection.without_persistence(),
+        runtime_mode,
+        project_id_opt,
+    ))
 }

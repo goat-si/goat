@@ -104,6 +104,32 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
     expect(container.querySelector("[data-mesh-join-verify-code]")?.textContent).toBe("482 913");
   });
 
+  it("opens locally during a status retry and keeps hosted sign-in gated", () => {
+    const snapshotOverride = { ...buildFakeAccountSnapshot("auth-gate-mesh-waiting"), busyAction: "retry" as const };
+    const onUnlocked = vi.fn();
+    const { container, rerender } = mountGate({ snapshotOverride, onUnlocked });
+    const button = container.querySelector<HTMLButtonElement>("[data-mesh-join-use-local]");
+    act(() => button?.click());
+    expect(onUnlocked).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("Browser sign-in complete");
+    rerender({ snapshotOverride, hideLocalSkip: true });
+    expect(container.querySelector("[data-mesh-join-use-local]")).toBeNull();
+  });
+
+  it("offers a fresh login when Pen has no eligible members to retry in the background", () => {
+    const snap = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
+    const snapshotOverride = { ...snap, lastLoginProvider: "github" as const, data: { ...snap.data!,
+      providers: { ...snap.data!.providers, github: "enabled" as const },
+      meshJoin: { ...snap.data!.meshJoin!, requiresSignIn: true } } };
+    const onHostedSignIn = vi.fn();
+    const { container } = mountGate({ snapshotOverride, onHostedSignIn });
+    expect(container.querySelector("[data-mesh-join-retry-signin]")?.textContent).toContain("Sign in again");
+    expect(container.querySelector("[data-mesh-join-use-local]")).not.toBeNull();
+    expect(container.textContent).not.toContain("continues in the background");
+    act(() => container.querySelector<HTMLButtonElement>("[data-mesh-join-retry-signin]")?.click());
+    expect(onHostedSignIn).toHaveBeenCalledWith("github");
+  });
+
   it("renders waiting_for_online_member and conflict_non_solo states cleanly", () => {
     const waitingSnap = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
     const { container, rerender } = mountGate({ snapshotOverride: waitingSnap });

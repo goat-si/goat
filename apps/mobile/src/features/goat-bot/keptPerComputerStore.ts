@@ -1,27 +1,20 @@
 import { forgetNewBotEnvironment } from "@goat2/client-runtime/goatBot";
-import { removedWithRelay } from "@goat2/client-runtime/connection";
-import {
-  ChannelListBotsResult,
-  ChannelListOpenAsksResult,
-  type EnvironmentId,
-} from "@goat2/contracts";
+import { connectionRoutes, removedWithRelay } from "@goat2/client-runtime/connection";
+import type { EnvironmentId } from "@goat2/contracts";
+import { createAnswerWrites, type AnswerPersistence } from "./keptAnswerWrites";
 import * as Equal from "effect/Equal";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import * as Schema from "effect/Schema";
 
 import { environmentCatalog } from "../../connection/catalog";
-import { KEPT_KINDS, type KeptKind, type createKeptSummaryStore } from "./keptSummaryStore";
+import { KEPT_KINDS, type KeptKind } from "./keptSummaryStore";
 
 export { KEPT_KINDS, type KeptKind } from "./keptSummaryStore";
 
-type Persistence = {
-  readonly store: ReturnType<typeof createKeptSummaryStore>;
-  readonly scopes: (
+type Persistence = AnswerPersistence & {
+  readonly followPairings?: (
     registry: AtomRegistry.AtomRegistry,
-    id: EnvironmentId,
-    live: boolean,
-  ) => Promise<ReadonlyArray<string>>;
-  readonly accountAtom: Atom.Atom<string | null>;
+    invalidate: (id: EnvironmentId) => void,
+  ) => () => void;
   readonly observeAccount?: (accountId: string | null) => Promise<void>;
   readonly startMaintenance?: (onChange: () => void, onFailure: () => void) => () => void;
 };
@@ -29,24 +22,96 @@ const installed = new WeakMap<AtomRegistry.AtomRegistry, Persistence>();
 export const getKeptSummaryPersistence = (registry: AtomRegistry.AtomRegistry) =>
   installed.get(registry);
 export const keptSummaryChangeAtom = Atom.make(0).pipe(Atom.keepAlive);
-const observed = new WeakSet<object>();
-const isBots = Schema.is(ChannelListBotsResult);
-const isAsks = Schema.is(ChannelListOpenAsksResult);
+const writes = new WeakMap<AtomRegistry.AtomRegistry, ReturnType<typeof createAnswerWrites>>();
 const noteSummaryChange = (registry: AtomRegistry.AtomRegistry) =>
   registry.update(keptSummaryChangeAtom, (value) => value + 1);
 const reportStorageFailure = () => console.warn("Could not update the offline bot summary.");
 
+interface PenAccount {
+  readonly phoneKeyRef: string;
+  readonly session: {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): {
+      readonly account: {
+        readonly accountId: string;
+        readonly machines: readonly { readonly nodeId: string; readonly revokedAt?: number }[];
+      } | null;
+    };
+  };
+}
+
+// Account-approved Pen machines use a separate phone identity from the managed relay.
+// Its sign-out removes the keychain record before the catalog necessarily changes.
+function followPenAccount(
+  registry: AtomRegistry.AtomRegistry,
+  { session, phoneKeyRef }: PenAccount,
+) {
+  let previous = session.getSnapshot().account;
+  return session.subscribe(() => {
+    const account = session.getSnapshot().account;
+    if (account === previous) return;
+    const switched = previous !== null && previous.accountId !== account?.accountId;
+    previous = account;
+    const revoked = new Set(
+      account?.machines
+        .filter((machine) => machine.revokedAt !== undefined)
+        .map((machine) => machine.nodeId),
+    );
+    if (!switched && revoked.size === 0) return;
+    for (const [id, entry] of registry.get(environmentCatalog.catalogValueAtom).entries) {
+      if (
+        connectionRoutes(entry).some(
+          ({ target }) =>
+            target._tag === "Goat2PenConnectionTarget" &&
+            target.phoneKeyRef === phoneKeyRef &&
+            (switched || revoked.has(target.nodeId)),
+        )
+      )
+        refuseConnection(registry, id);
+    }
+  });
+}
+
 export function installKeptSummaryPersistence(
   registry: AtomRegistry.AtomRegistry,
   persistence: Persistence,
+  penAccount?: PenAccount,
 ): () => void {
   installed.set(registry, persistence);
-  const stopMaintenance = persistence.startMaintenance?.(
+  const writer = createAnswerWrites(
+    registry,
+    persistence,
     () => noteSummaryChange(registry),
     reportStorageFailure,
   );
+  writes.set(registry, writer);
+  // A temporary Clerk detach also sets null. Keep the last identity for comparison on
+  // reattach. Explicit sign-out already purges summaries and refuses relay-only machines.
+  let account = registry.get(persistence.accountAtom);
+  const stopAccount = registry.subscribe(persistence.accountAtom, (next) => {
+    if (next === null || account === next) return writer.retry();
+    const switched = account !== null;
+    account = next;
+    if (!switched) return writer.retry();
+    for (const id of registry.get(environmentCatalog.catalogValueAtom).entries.keys())
+      for (const kind of KEPT_KINDS) startOver(registry, id, kind, false);
+    purgeKeptSummaries(registry);
+  });
+  const stopPairings = persistence.followPairings?.(registry, (id) => {
+    if (!registry.get(connectionRefusedAtom(id))) refuseConnection(registry, id);
+  });
+  const stopPen = penAccount && followPenAccount(registry, penAccount);
+  const stopMaintenance = persistence.startMaintenance?.(() => {
+    writer.retry();
+    noteSummaryChange(registry);
+  }, reportStorageFailure);
   return () => {
+    stopAccount();
+    stopPen?.();
+    stopPairings?.();
     stopMaintenance?.();
+    writer.stop();
+    writes.delete(registry);
     installed.delete(registry);
   };
 }
@@ -60,6 +125,7 @@ export async function observeKeptSummaryAccount(
   const work = observe(accountId);
   noteSummaryChange(registry);
   await work;
+  writes.get(registry)?.retry();
   noteSummaryChange(registry);
 }
 
@@ -69,21 +135,7 @@ export function rememberKeptAnswer(
   kind: KeptKind,
   answer: { readonly timestamp: number; readonly value: unknown },
 ): void {
-  const persistence = installed.get(registry);
-  if (persistence === undefined || observed.has(answer)) return;
-  observed.add(answer);
-  const lease = persistence.store.lease(id);
-  void persistence
-    .scopes(registry, id, true)
-    .then(async ([scope]) => {
-      if (scope === undefined || !persistence.store.isCurrent(lease)) return;
-      if (kind === "bots" && isBots(answer.value))
-        await persistence.store.keep(lease, "bots", scope, answer.timestamp, answer.value);
-      else if (kind === "asks" && isAsks(answer.value))
-        await persistence.store.keep(lease, "asks", scope, answer.timestamp, answer.value);
-      if (persistence.store.isCurrent(lease)) noteSummaryChange(registry);
-    })
-    .catch(reportStorageFailure);
+  writes.get(registry)?.remember(id, kind, answer);
 }
 
 export function purgeKeptSummary(
@@ -92,6 +144,7 @@ export function purgeKeptSummary(
 ): void {
   const persistence = installed.get(registry);
   if (persistence === undefined) return;
+  for (const kind of KEPT_KINDS) writes.get(registry)?.cancel(environmentId, kind);
   void persistence.store.purge(environmentId).catch(reportStorageFailure);
   noteSummaryChange(registry);
 }
@@ -99,6 +152,7 @@ export function purgeKeptSummary(
 export function purgeKeptSummaries(registry: AtomRegistry.AtomRegistry): void {
   const persistence = installed.get(registry);
   if (persistence === undefined) return;
+  writes.get(registry)?.stop();
   void persistence.store.purgeAll().catch(reportStorageFailure);
   // Direct pairings remain signed in. Refresh their queries to fence earlier answers while
   // retaining their in-memory profiles for the screens that can still read those computers.
@@ -112,9 +166,14 @@ export function purgeKeptSummaries(registry: AtomRegistry.AtomRegistry): void {
 
 let generation = 0;
 const keptFamily = Atom.family((_key: string) => Atom.make<unknown>(null).pipe(Atom.keepAlive));
+export const keptBotStampAtom = Atom.family((_id: EnvironmentId) =>
+  Atom.make<{ readonly expires: number; readonly scope: string | null } | null>(null).pipe(
+    Atom.keepAlive,
+  ),
+);
 const flagFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));
 const restartFamily = Atom.family((_key: string) =>
-  Atom.make<number | null>(null).pipe(Atom.keepAlive),
+  Atom.make<{ readonly route: string | null } | null>(null).pipe(Atom.keepAlive),
 );
 const epochFamily = Atom.family((_key: string) => Atom.make(0).pipe(Atom.keepAlive));
 let restarts = 0;
@@ -158,11 +217,14 @@ export function startOver(
   environmentId: EnvironmentId,
   kind: KeptKind,
   refresh = true,
+  route: string | null = null,
 ) {
+  writes.get(registry)?.cancel(environmentId, kind);
   const restart = ++restarts;
   registry.set(keptReadEpochAtom(environmentId), restart);
-  registry.set(staleAtom(kind, environmentId), restart);
+  registry.set(staleAtom(kind, environmentId), { route });
   registry.set(keptAtom(kind, environmentId), null);
+  if (kind === "bots") registry.set(keptBotStampAtom(environmentId), null);
   if (refresh) refreshers.get(registry)?.(environmentId, kind);
 }
 
@@ -186,9 +248,12 @@ export function refuseKeptRead(
   environmentId: EnvironmentId,
   refusedKind: KeptKind,
 ) {
-  const freshKinds = KEPT_KINDS.filter(
-    (kind) => registry.get(staleAtom(kind, environmentId)) === null,
-  );
+  // A route change fences full answers but may still show that route's own
+  // summary. A refusal must revoke that exception as well.
+  const freshKinds = KEPT_KINDS.filter((kind) => {
+    const restart = registry.get(staleAtom(kind, environmentId));
+    return restart === null || restart.route !== null;
+  });
   if (freshKinds.length === 0) return;
   purgeKeptSummary(registry, environmentId);
   for (const kind of freshKinds) startOver(registry, environmentId, kind, kind !== refusedKind);

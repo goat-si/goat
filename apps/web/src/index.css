@@ -2204,6 +2204,11 @@ code {
   margin: 1rem 0;
 }
 
+.chat-markdown > p[data-hangul] {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
 .chat-markdown-math-display .katex-display {
   margin: 0;
 }

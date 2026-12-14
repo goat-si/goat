@@ -720,6 +720,13 @@ impl Actor {
                     };
                     let _ = reply.send(result);
                 }
+                Msg::PersistenceControl {
+                    action,
+                    expected,
+                    reply,
+                } => {
+                    let _ = reply.send(Box::pin(self.persistence_control(action, expected)).await);
+                }
                 Msg::GoalControl { action, reply } => {
                     if let Some(fut) = self.on_goal_control(action, reply) {
                         fut.await;

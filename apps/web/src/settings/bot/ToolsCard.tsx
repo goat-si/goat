@@ -18,6 +18,7 @@ import { useClient } from "../../host/HostProvider.tsx";
 import { useBotToolsSupported } from "../../host/botToolsCapability.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
+import { ConnectorBrandChip } from "../connectors/ConnectorBrandChip.tsx";
 import { useConnectorsSnapshot } from "../connectors/connectorsStore.ts";
 import { BotCard, FieldLabel, InlineError, Note, fieldStyle, useCardCommand } from "./ui.tsx";
 
@@ -257,8 +258,21 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                 }}
               >
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span style={text(13, INK, 500)}>{conn.displayName}</span>
-                  <div role="radiogroup" aria-label={conn.displayName} style={{ display: "flex", gap: 4 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 140px" }}>
+                    <ConnectorBrandChip connectorId={conn.id} presetId={conn.catalogPresetId} size="sm" />
+                    <span
+                      style={{
+                        ...text(13, INK, 500),
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {conn.displayName}
+                    </span>
+                  </span>
+                  <div role="radiogroup" aria-label={conn.displayName} style={{ display: "flex", flexShrink: 0, gap: 4 }}>
                     {ACCESS_LEVELS.map((opt) => {
                       const active = level === opt;
                       return (
@@ -271,7 +285,9 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                           data-bot-connector-access={`${conn.id}:${opt}`}
                           onClick={() => updateConnectorGrant(conn.id, { access: opt })}
                           style={{
-                            padding: "4px 8px",
+                            height: 26,
+                            maxWidth: 112,
+                            padding: "0 8px",
                             borderRadius: 6,
                             fontSize: 12,
                             fontWeight: active ? 600 : 500,
@@ -279,6 +295,10 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                             background: active ? "var(--foreground)" : "transparent",
                             color: active ? "var(--background)" : "var(--muted-foreground)",
                             cursor: !editable || cmd.busy ? "default" : "pointer",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            flexShrink: 0,
                           }}
                         >
                           {accessLabel(opt)}
@@ -289,7 +309,9 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                 </div>
                 {level !== "off" && conn.accounts.length > 0 ? (
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                    <span style={text(12, MUTED)}>{tr("settings.connectors.allowedAccountsLabel")}</span>
+                    <span style={{ ...text(12, MUTED), whiteSpace: "nowrap" }}>
+                      {tr("settings.connectors.allowedAccountsLabel")}
+                    </span>
                     <button
                       type="button"
                       disabled={!editable || cmd.busy}
@@ -297,13 +319,19 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                       aria-pressed={grant?.allowedAccounts === undefined}
                       onClick={() => updateConnectorGrant(conn.id, { allowedAccounts: null })}
                       style={{
-                        padding: "2px 8px",
+                        height: 24,
+                        maxWidth: 136,
+                        padding: "0 8px",
                         borderRadius: 999,
                         fontSize: 12,
                         border: "1px solid var(--border)",
                         background: grant?.allowedAccounts === undefined ? "var(--foreground)" : "transparent",
                         color: grant?.allowedAccounts === undefined ? "var(--background)" : "var(--muted-foreground)",
                         cursor: !editable || cmd.busy ? "default" : "pointer",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        flexShrink: 0,
                       }}
                     >
                       {tr("settings.connectors.allAccounts")}
@@ -327,13 +355,19 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                             )
                           }
                           style={{
-                            padding: "2px 8px",
+                            height: 24,
+                            maxWidth: 168,
+                            padding: "0 8px",
                             borderRadius: 999,
                             fontSize: 12,
                             border: "1px solid var(--border)",
                             background: selected ? "var(--muted)" : "transparent",
                             color: selected ? "var(--foreground)" : "var(--muted-foreground)",
                             cursor: !editable || cmd.busy ? "default" : "pointer",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            flexShrink: 0,
                           }}
                         >
                           {acct.label}

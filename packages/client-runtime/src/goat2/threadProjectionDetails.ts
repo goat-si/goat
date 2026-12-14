@@ -1,3 +1,4 @@
+import { workspacePreparationLog } from "../state/turnItemPresentation.ts";
 import {
   EnvironmentId,
   NodeId,
@@ -100,13 +101,14 @@ export function projectWorkspacePreparationItem(
   item: Extract<TurnItem, { type: "workspace_preparation" }>,
   base: Record<string, unknown>,
 ): Record<string, unknown> {
+  const log = workspacePreparationLog(item.log);
   const code = trimNonEmpty(item.reason)?.slice(0, 128) ?? "workspace_preparation";
   const failure: Record<string, unknown> = {
     class: "unknown",
     message: nonBlank(item.error, "Workspace preparation failed").slice(0, 4096),
     code,
     retryable: Boolean(item.canRetry),
-    ...(typeof item.log === "string" ? { log: item.log.slice(0, 6000) } : {}),
+    ...(log ? { log } : {}),
     ...(item.setupScriptApproval !== undefined
       ? { setupScriptApproval: item.setupScriptApproval }
       : {}),

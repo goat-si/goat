@@ -103,6 +103,8 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "func onTransportActivity(activity: TransportActivity) throws",
         "case textAppended(scope: StreamScope, item: ItemKey, lane: StreamLane, kind: StreamKind, offset: UInt64, text: String, base: UInt64, rev: UInt64",
         "public enum StreamKind",
+        "func clientWsZstdOffer(",
+        "func decodeClientWsZstd(",
         "case other(name: String",
         "public struct ThreadKey",
         "extension ChangeBatch: Sendable {}",
@@ -116,6 +118,17 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "func recordCards(cards: [ChildCard]) throws  -> IndexNotifications",
         "func drainNotifications() throws  -> IndexNotifications",
         "public func childListKey(parentThreadId: String) -> String",
+        // Stage 2: Rust SSOT feed reducer and typed RowBatch projector, sync calls only.
+        "open class FeedReducerHandle: FeedReducerHandleProtocol, @unchecked Sendable",
+        "func applyBatch(batch: FfiRowBatch) throws  -> FfiFeedApplyOutcome",
+        "func applyBatchInput(batch: FfiRowBatchInput) throws  -> FfiFeedApplyOutcome",
+        "func applyBatchJson(rawJson: String) throws  -> FfiFeedApplyOutcome",
+        "open class RowProjectorHandle: RowProjectorHandleProtocol, @unchecked Sendable",
+        "func drainIntoStore(store: FeedReducerHandle, byteBudget: UInt64) throws  -> FfiDrainOutcome",
+        "public func rowBatchLimits() -> FfiRowBatchLimits",
+        "public func feedIsHttpUrl(url: String) -> Bool",
+        "public enum FfiTextLaneDelta",
+        "public struct FfiFeedViewCommands",
     ] {
         assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
     }
@@ -136,6 +149,8 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "fun `subscribeActivity`(`listener`: ActivityListener): kotlin.ULong",
         "interface ActivityListener",
         "sealed class Change",
+        "fun `clientWsZstdOffer`(",
+        "fun `decodeClientWsZstd`(",
         "sealed class StreamKind",
         "data class ThreadKey",
         "sealed class ClientCoreException",
@@ -146,6 +161,17 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "data class RawIngestDecision",
         "open class CardIndexes: Disposable, AutoCloseable, CardIndexesInterface",
         "fun `recordCards`(`cards`: List<ChildCard>): IndexNotifications",
+        // Stage 2: Rust SSOT feed reducer and typed RowBatch projector, sync calls only.
+        "open class FeedReducerHandle: Disposable, AutoCloseable, FeedReducerHandleInterface",
+        "fun `applyBatch`(`batch`: FfiRowBatch): FfiFeedApplyOutcome",
+        "fun `applyBatchInput`(`batch`: FfiRowBatchInput): FfiFeedApplyOutcome",
+        "fun `applyBatchJson`(`rawJson`: kotlin.String): FfiFeedApplyOutcome",
+        "open class RowProjectorHandle: Disposable, AutoCloseable, RowProjectorHandleInterface",
+        "fun `drainIntoStore`(`store`: FeedReducerHandle, `byteBudget`: kotlin.ULong): FfiDrainOutcome",
+        "fun `rowBatchLimits`(): FfiRowBatchLimits",
+        "fun `feedIsHttpUrl`(`url`: kotlin.String): kotlin.Boolean",
+        "sealed class FfiTextLaneDelta",
+        "data class FfiFeedViewCommands",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }

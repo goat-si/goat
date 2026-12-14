@@ -201,6 +201,13 @@ impl EngineSession for FakeSession {
                 shared
                     .active_turn
                     .insert(self.thread_id.clone(), turn_id.clone());
+                if settings.model_selection.persistence_mode() == Some(true) {
+                    shared
+                        .persistent_turn
+                        .insert(self.thread_id.clone(), turn_id.clone());
+                } else {
+                    shared.persistent_turn.remove(&self.thread_id);
+                }
                 // Like Codex: the recorded turn is running, so its TurnStarted comes before any
                 // of its items (and possibly before this answer reaches the host).
                 if let Some(run_id) = &settings.run_id {
@@ -420,53 +427,11 @@ impl EngineSession for FakeSession {
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
-        let hold = {
-            let mut shared = self.engine.shared.lock().expect("fake");
-            // An opened (released or dropped) hold holds nothing and counts nothing.
-            let hold = shared
-                .interrupt_call_hold
-                .clone()
-                .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
-            if hold.is_some() {
-                shared.interrupt_calls_held += 1;
-            }
-            hold
-        };
-        if hold.is_some() {
-            // Counted down also when this call is dropped while it waits.
-            let _held = HeldInterruptCall(self.engine.shared.clone());
-            wait_for_release(hold).await;
-        }
-        let was_active = {
-            let mut shared = self.engine.shared.lock().expect("fake");
-            shared.calls.push(FakeCall::Interrupt {
-                thread_id: self.thread_id.clone(),
-                turn_id: turn_id.to_owned(),
-            });
-            if turn_id.is_empty() {
-                self.empty_interrupts.fetch_add(1, Ordering::SeqCst);
-                shared.empty_interrupt_notify.notify_waiters();
-            }
-            let active =
-                shared.active_turn.get(&self.thread_id).map(String::as_str) == Some(turn_id);
-            if active && shared.hold_interrupts {
-                shared
-                    .held_interrupts
-                    .push((self.thread_id.clone(), turn_id.to_owned()));
-                return Ok(());
-            }
-            if active {
-                shared.active_turn.remove(&self.thread_id);
-            }
-            active
-        };
-        if was_active {
-            let _ = self.tx.send(EngineEvent::TurnFinished {
-                turn_id: turn_id.to_owned(),
-                outcome: TurnOutcome::Interrupted,
-            });
-        }
-        Ok(())
+        self.interrupt_turn(turn_id, false).await
+    }
+
+    async fn pause_persistence(&self, turn_id: &str) -> Result<(), EngineError> {
+        self.interrupt_turn(turn_id, true).await
     }
 
     async fn stop_held_turn(
@@ -720,6 +685,74 @@ impl EngineSession for FakeSession {
 }
 
 impl FakeSession {
+    async fn interrupt_turn(&self, turn_id: &str, pause: bool) -> Result<(), EngineError> {
+        let hold = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            // An opened (released or dropped) hold holds nothing and counts nothing.
+            let hold = shared
+                .interrupt_call_hold
+                .clone()
+                .filter(|hold| !*hold.borrow() && hold.has_changed().is_ok());
+            if hold.is_some() {
+                shared.interrupt_calls_held += 1;
+            }
+            hold
+        };
+        if hold.is_some() {
+            // Counted down also when this call is dropped while it waits.
+            let _held = HeldInterruptCall(self.engine.shared.clone());
+            wait_for_release(hold).await;
+        }
+        let was_active = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            if pause
+                && (shared.active_turn.get(&self.thread_id).map(String::as_str) != Some(turn_id)
+                    || shared
+                        .persistent_turn
+                        .get(&self.thread_id)
+                        .map(String::as_str)
+                        != Some(turn_id)
+                    || shared.held_turn_started.contains_key(&self.thread_id)
+                    || shared.exited_sessions.contains(&self.thread_id)
+                    || shared
+                        .held_interrupts
+                        .iter()
+                        .any(|(id, turn)| id == &self.thread_id && turn == turn_id))
+            {
+                return Err(EngineError::NotAllowed(
+                    "No matching persistent turn.".into(),
+                ));
+            }
+            shared.calls.push(FakeCall::Interrupt {
+                thread_id: self.thread_id.clone(),
+                turn_id: turn_id.to_owned(),
+            });
+            if turn_id.is_empty() {
+                self.empty_interrupts.fetch_add(1, Ordering::SeqCst);
+                shared.empty_interrupt_notify.notify_waiters();
+            }
+            let active =
+                shared.active_turn.get(&self.thread_id).map(String::as_str) == Some(turn_id);
+            if active && shared.hold_interrupts {
+                shared
+                    .held_interrupts
+                    .push((self.thread_id.clone(), turn_id.to_owned()));
+                return Ok(());
+            }
+            if active {
+                shared.active_turn.remove(&self.thread_id);
+            }
+            active
+        };
+        if was_active {
+            let _ = self.tx.send(EngineEvent::TurnFinished {
+                turn_id: turn_id.to_owned(),
+                outcome: TurnOutcome::Interrupted,
+            });
+        }
+        Ok(())
+    }
+
     /// `shutdown` (`may_hang`: as [FakeEngine::hang_shutdown](super::FakeEngine::hang_shutdown) says) or the
     /// process end of `force_shutdown`.
     async fn stop_process(&self, may_hang: bool) {

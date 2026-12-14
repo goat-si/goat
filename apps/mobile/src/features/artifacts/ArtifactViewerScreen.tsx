@@ -1,11 +1,13 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId } from "@goat2/contracts";
+import * as Cause from "effect/Cause";
+import { queryDenied } from "../../persistence/queryDenied";
 import { AsyncResult } from "effect/reactivity";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
+import { useArtifactCache } from "./useArtifactCache";
 import { useWorkspaceState } from "../../state/workspace";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -13,18 +15,28 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { submittedThreadParams } from "../threads/thread-route-state";
 import { ArtifactsBrowser } from "./ArtifactsBrowser";
-import { createArtifactCache } from "./artifactsCache";
+import type { ArtifactCache } from "./artifactsCache";
 import { getArtifactCommand } from "./artifactsClient";
 import type { ArtifactRecord } from "./artifactsModel";
 
-export function ArtifactViewerScreen({ route }: StaticScreenProps<{
+type ViewerProps = StaticScreenProps<{
   environmentId: string;
   machineLabel: string;
   artifact?: ArtifactRecord;
   artifactId?: string;
   version?: number;
   showActions?: boolean;
-}>) {
+}>;
+
+export function ArtifactViewerScreen({ route }: ViewerProps) {
+  const cache = useArtifactCache(route.params.environmentId);
+  const gt = useSafeGT();
+  if (cache === "denied") return <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>;
+  const key = JSON.stringify([route.params.environmentId, route.params.artifactId ?? route.params.artifact?.artifactId]);
+  return cache ? <Viewer key={key} route={route} cache={cache} /> : <AppActivityIndicator />;
+}
+
+function Viewer({ route, cache }: ViewerProps & { cache: ArtifactCache }) {
   const navigation = useNavigation();
   const gt = useSafeGT();
   const workspace = useWorkspaceState();
@@ -34,16 +46,14 @@ export function ArtifactViewerScreen({ route }: StaticScreenProps<{
   const connected = phase === "connected";
   // The link to the machine is coming up: nothing has failed yet, so wait for it instead of reporting an error.
   const connecting = phase === "connecting" || phase === "reconnecting";
-  const cache = useMemo(() => createArtifactCache(defaultHotShellKvStore, String(environmentId)), [environmentId]);
   const get = useAtomCommand(getArtifactCommand, { reportFailure: false });
   const getRef = useRef(get);
   useLayoutEffect(() => { getRef.current = get; });
-  const [artifact, setArtifact] = useState<ArtifactRecord | null>(route.params.artifact ?? null);
+  const [artifact, setArtifact] = useState<ArtifactRecord | null>(null);
   const [status, setStatus] = useState<"loading" | "waiting" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (route.params.artifact !== undefined) { setArtifact(route.params.artifact); return; }
-    const artifactId = route.params.artifactId;
+    const artifactId = route.params.artifactId ?? route.params.artifact?.artifactId;
     if (!artifactId) { setStatus("failed"); return; }
     // A copy read earlier opens at once, online or not; the viewer refreshes it live once connected.
     const cached = cache.readDetail(artifactId)?.value.artifact
@@ -53,6 +63,8 @@ export function ArtifactViewerScreen({ route }: StaticScreenProps<{
     let active = true;
     setStatus("loading");
     void getRef.current({ environmentId, input: { artifactId } }).then((result) => {
+      if (cache.current?.() === false) return;
+      if (AsyncResult.isFailure(result) && queryDenied(Cause.squash(result.cause))) cache.clear();
       if (!active) return;
       if (AsyncResult.isSuccess(result)) setArtifact(result.value.artifact);
       else setStatus("failed");

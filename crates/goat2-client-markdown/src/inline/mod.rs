@@ -162,20 +162,29 @@ impl Finder {
     }
 }
 
-/// Maximal backtick runs by length, each with a forward-only cursor.
+/// Maximal backtick or dollar runs by length, each with a forward-only cursor.
 #[derive(Debug, Default)]
-struct Ticks {
+struct RunsByLength {
     by_len: HashMap<usize, (Vec<usize>, usize)>,
 }
 
-impl Ticks {
-    fn build(b: &[u8]) -> Self {
+impl RunsByLength {
+    fn build(b: &[u8], marker: u8) -> Self {
         let mut by_len: HashMap<usize, (Vec<usize>, usize)> = HashMap::new();
+        // A dollar within a code span cannot close a preceding currency
+        // symbol or formula. This scan owns its own forward-only cursor.
+        let mut ticks = None;
         let mut i = 0;
         while i < b.len() {
-            if b[i] == BACKTICK {
+            if marker == b'$' && b[i] == b'\\' {
+                i += 2;
+            } else if marker == b'$' && b[i] == BACKTICK {
+                let width = b[i..].iter().take_while(|&&c| c == BACKTICK).count();
+                let index = ticks.get_or_insert_with(|| Self::build(b, BACKTICK));
+                i = index.closer(width, i + width).unwrap_or(i) + width;
+            } else if b[i] == marker {
                 let start = i;
-                while i < b.len() && b[i] == BACKTICK {
+                while i < b.len() && b[i] == marker {
                     i += 1;
                 }
                 by_len.entry(i - start).or_default().0.push(start);
@@ -186,7 +195,7 @@ impl Ticks {
         Self { by_len }
     }
 
-    /// The first run of exactly `len` backticks starting at or after `from`.
+    /// The first run of exactly `len` markers starting at or after `from`.
     fn closer(&mut self, len: usize, from: usize) -> Option<usize> {
         let (runs, cursor) = self.by_len.get_mut(&len)?;
         while *cursor < runs.len() && runs[*cursor] < from {
@@ -229,7 +238,7 @@ fn flanking(before: char, after: char) -> (bool, bool) {
 fn is_special(b: u8) -> bool {
     matches!(
         b,
-        b'\n' | b'\\' | BACKTICK | b'*' | b'_' | b'~' | b'[' | b'!' | b']' | b'<' | b'&'
+        b'\n' | b'\\' | BACKTICK | b'$' | b'*' | b'_' | b'~' | b'[' | b'!' | b']' | b'<' | b'&'
     )
 }
 
@@ -340,7 +349,8 @@ struct Parser<'a> {
     /// (first node, close node, link) of explicit links and images.
     link_ranges: Vec<(usize, usize, usize)>,
     image_ranges: Vec<(usize, usize, usize)>,
-    ticks: Option<Ticks>,
+    ticks: Option<RunsByLength>,
+    dollars: Option<RunsByLength>,
     angle: Finder,
     dquote: Finder,
     squote: Finder,
@@ -365,6 +375,7 @@ pub(crate) fn parse_inline(content: &Content, utf16: &Utf16Index) -> RichText {
         link_ranges: Vec::new(),
         image_ranges: Vec::new(),
         ticks: None,
+        dollars: None,
         angle: Finder::default(),
         dquote: Finder::default(),
         squote: Finder::default(),
@@ -382,6 +393,7 @@ impl Parser<'_> {
                 b'\n' => self.newline(),
                 b'\\' => self.backslash(),
                 BACKTICK => self.code_span(),
+                b'$' => self.literal_math(),
                 b'*' | b'_' => self.delim_run(c),
                 b'~' => self.tilde(),
                 b'[' => {
@@ -397,8 +409,9 @@ impl Parser<'_> {
                 b']' => self.close_bracket(),
                 b'<' => {
                     if !self.angle_autolink() {
-                        self.push_text(self.pos, self.pos + 1);
-                        self.pos += 1;
+                        let end = self.raw_tag_end().unwrap_or(self.pos + 1);
+                        self.push_text(self.pos, end);
+                        self.pos = end;
                     }
                 }
                 b'&' => self.entity(),
@@ -546,11 +559,73 @@ impl Parser<'_> {
         }
     }
 
+    // This renderer displays formulas as source. Keep the markers and their contents
+    // together so emphasis cannot consume a subscript or cross a formula boundary.
+    fn literal_math(&mut self) {
+        let at = self.pos;
+        let b = self.b;
+        let width = b[at..].iter().take_while(|&&c| c == b'$').count();
+        let mut end = at + width;
+        if width <= 2
+            && b.get(end)
+                .is_some_and(|c| !c.is_ascii_whitespace() || width == 2)
+        {
+            let dollars = self
+                .dollars
+                .get_or_insert_with(|| RunsByLength::build(b, b'$'));
+            if let Some(close) = dollars.closer(width, end)
+                && (width == 2 || !b[close - 1].is_ascii_whitespace())
+            {
+                end = close + width;
+            }
+        }
+        self.push_text(at, end);
+        self.pos = end;
+    }
+
+    // Raw HTML is displayed literally. Stop on another '<' so a run of invalid
+    // tags cannot rescan a suffix. Angle autolinks have already had first refusal.
+    fn raw_tag_end(&self) -> Option<usize> {
+        let start = self.pos + 1;
+        let b = self.b;
+        let first = *b.get(start)?;
+        if !first.is_ascii_alphabetic() && !matches!(first, b'/' | b'!' | b'?') {
+            return None;
+        }
+        let mut quote = None;
+        for (offset, &byte) in b[start..].iter().enumerate() {
+            match byte {
+                b'<' => return None,
+                b'\'' | b'"' if quote == Some(byte) => quote = None,
+                b'\'' | b'"' if quote.is_none() => quote = Some(byte),
+                b'>' if quote.is_none() => {
+                    let end = start + offset + 1;
+                    // A complete HTML block occupies the paragraph. Do not treat an
+                    // inline tag preceding ordinary Markdown as the whole block.
+                    if self.pos == 0 {
+                        let name = self.t[start..end].split([' ', '\t', '\n', '>']).next()?;
+                        if !name.is_empty()
+                            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                            && self.t.trim_end().ends_with(&format!("</{name}>"))
+                        {
+                            return Some(b.len());
+                        }
+                    }
+                    return Some(end);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn code_span(&mut self) {
         let at = self.pos;
         let n = self.b[at..].iter().take_while(|&&c| c == BACKTICK).count();
         let b = self.b;
-        let ticks = self.ticks.get_or_insert_with(|| Ticks::build(b));
+        let ticks = self
+            .ticks
+            .get_or_insert_with(|| RunsByLength::build(b, BACKTICK));
         match ticks.closer(n, at + n) {
             Some(close) => {
                 let raw = self.t[at + n..close].replace('\n', " ");
@@ -603,8 +678,14 @@ impl Parser<'_> {
         let (left, right) = flanking(before, after);
         let (can_open, can_close) = if ch == b'_' {
             (
-                left && (!right || is_unicode_punct(before)),
-                right && (!left || is_unicode_punct(after)),
+                // Only relax intraword underscores against punctuation on the inside.
+                left && (!right
+                    || is_unicode_punct(before)
+                    || (is_cjk(before) && is_unicode_punct(after))),
+                right
+                    && (!left
+                        || is_unicode_punct(after)
+                        || (is_cjk(after) && is_unicode_punct(before))),
             )
         } else {
             (left, right)
