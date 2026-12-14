@@ -45,3 +45,80 @@ Screen & System Audio Recording and `accessibility` reports `true`.
   - `node scripts/check-ratchets.ts` — PASS (`crates/goat2-host-core/src/` net delta: 0).
   - `pnpm --filter @goat2/desktop typecheck` — exit 0.
 - `NOT RUN:` Signed Nightly `.app` live E2E on macOS 26 with TCC System Settings toggle (requires signed Nightly build + interactive macOS Privacy & Security toggle).
+
+## 2026-12-14 follow-up on #5637
+
+Devin reported that Nightly `b3d33bb14542`, which contains #5843, still showed
+`permission_missing` after a full relaunch on macOS 26.6.2. The earlier diagnosis
+did not account for a negative helper preflight. The report includes neither the raw
+helper hello nor a capture attempt, so the reason for that Mac's negative result
+remains unconfirmed.
+
+### Audit against goat2 at ad596c798b6e
+
+- `crates/goat2-host-cua/src/cua/status.rs:738` starts the driver. Its packaged
+  path in `driver/stdio_start.rs:27` uses the verified helper with `--mcp`.
+  The launcher checks its parent, then re-execs the disclaimed service
+  (`apps/desktop/native/computer-use-helper/main.swift:269`).
+  `McpRelay.swift:77` read Screen Recording once before AppKit registration.
+  The service greeting at `main.swift:1126` also preceded registration.
+  Only the explicit permissions RPC allowed a settling interval.
+- A driver attributed to Electron, the Rust host, itself, or another helper
+  would produce `identity_unverified` at `crates/goat2-host-cua/src/cua/status/answer.rs:112`.
+  The reported state got past this check. The parser accepts an omitted responsible
+  bundle only with the exact helper PID and the embedded host attribution.
+- `crates/goat2-host-cua/src/cua/desktop_apps/live.rs:459` read both grants
+  and window names in the host. A separate helper grant could never supply titles.
+- Compared GOAT 1 `origin/dev` at `bd37d35b33`, helper `main.swift:453` and
+  `Frames.swift:126`. Retained GOAT 2's existing public preflight and live
+  capture guards. No v1 code copied.
+
+### Changes and proof on goat/8af2183e at dc7f139ba4
+
+The disclaimed service initializes AppKit before the greeting. The MCP greeting
+and picker retry a negative Screen Recording preflight silently for up to two
+seconds. A persistent false stays false. Window metadata never implies permission.
+The host uses the same source predicate for reconciliation and readiness, rejecting
+zero and out-of-range PIDs. Logs limit bundle names to known GOAT identities,
+classify other values, and omit raw source data and titles.
+
+For the enabled packaged picker, `desktop_apps/helper_windows.rs:64` verifies the
+responsible GOAT app and channel. `helper/service_client.rs:469` opens a fresh
+service for one feature-gated request. Its bounded answer carries both helper
+grants and on-screen window rows. A missing or malformed reply yields no titles.
+The host merges by PID and retains exclusions, deduplication and label limits.
+
+- RED with the single-read Swift implementation, a grant arriving at 300 ms
+  was missed. Before the Rust changes, the two `packaged_nightly_` cases failed
+  on the host-only snapshot and an invalid driver PID accepted as ready.
+- GREEN `cargo test --locked -p goat2-host-cua` passed 979 with 7 ignored and
+  no failures. Includes the fresh service pipe, rejected bundle, actual returned
+  title, malformed reply and denied grant cases.
+- The two pure Swift suites `GrantSettleTests` and `HelperSafetyTests` passed
+  159 checks including the worst-case escaped reply. From the helper directory,
+  `xcrun swiftc -O -target arm64-apple-macos13.0 -lbsm -o <scratch-output> *.swift`
+  linked successfully.
+- #5963 removed the private SPI ratchet from the base. Running its analyzer
+  from `5989d1d01f` over the 11 changed production inputs found zero violations.
+- NOT RUN: Live signed Nightly macOS 26.6.2 grant, relaunch, capture and revocation.
+  The task excluded live data. A packaged retest should compare the new
+  preflight log fields with Settings and the picker before and after revocation.
+
+### Review follow-up at 96275a8508
+
+Astra found no blocking issues on `dc7f139ba4`. Its two P2s concerned an
+unavailable helper being treated as a denial and a disabled packaged host
+falling back to host titles. The disabled picker regression failed before this
+follow-up. The packaged provider now returns inventory alone when disabled or
+unavailable, and distinguishes `helper_unavailable` from `permissions_needed`.
+The latter requires a well-formed permission reply.
+
+- `cargo test --locked -p goat2-host-cua` passed 980 with 7 ignored and zero failures.
+- `cargo clippy --locked --all-targets -p goat2-host-cua -- -D warnings`,
+  `cargo fmt --check` and `node scripts/check-discipline.ts` exited 0.
+- `cargo check --locked -p goat2-host-core` and
+  `cargo test --locked -p goat2-host --lib unified_skills_and_zero_prompt_desktop_apps_over_ws`
+  passed on `dc7f139ba4`. The WebSocket test uses an injected desktop provider.
+- Repeated the WebSocket test on `96275a8508` with 1 pass and 0 failures.
+  `pnpm run check:ratchets` passed. The historical private SPI scan again
+  reported 0 findings on the same 11 production files.
