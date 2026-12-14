@@ -1,85 +1,115 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/hero-dark.svg">
-    <img alt="GOAT 2: bot-first coding agents, on every machine you own, from any screen" src="./assets/readme/hero-light.svg" width="100%">
+    <img src="./assets/readme/hero-light.svg" width="100%" alt="GOAT 2. Bot-first coding agents, on every machine you own.">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://trygoat.ai/goat2-download/">Download Nightly</a> ·
-  <a href="https://github.com/goat-si/goat2-releases/releases">Releases</a> ·
-  <a href="#quick-start-nightly">Install server</a> ·
-  <a href="./pen/README.md">Pen 2 mesh</a> ·
-  <a href="./docs/structure/README.md">How it is built</a> ·
-  <a href="https://github.com/goat-si/goat/tree/dev">GOAT 1 (Stable)</a>
+  <strong><a href="https://github.com/goat-si/goat2-releases/releases">Download Nightly</a></strong> ·
+  <a href="https://trygoat.ai">Join the Stable 1.0 waitlist</a> ·
+  <a href="#headless-server">Install a server</a> ·
+  <a href="https://nightly.app.trygoat.ai">Web Nightly (restricted)</a> ·
+  <a href="#architecture">Architecture</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/goat-si/goat2-releases/releases"><img alt="Latest GOAT 2 Nightly" src="https://img.shields.io/github/v/release/goat-si/goat2-releases?include_prereleases&label=nightly&color=111111"></a>
-  <a href="#migration-status"><img alt="Migrating from GOAT 1 — Nightly only" src="https://img.shields.io/badge/status-migrating%20%7C%20nightly--only-111111"></a>
-  <a href="./LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-111111"></a>
-  <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-111111">
-</p>
+**GOAT 2** is an open-source, bot-first Agentic Development Environment (ADE). A standalone Rust host runs your coding agents on the machine you choose. You can start a task on your laptop, send the tests to a Linux server, and review the result from your phone.
 
-<a id="migration-status"></a>
+Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each [runtime stamp](./packages/runtime-stamp) records the model, machine, permissions and workspace at the start of a run, plus the CLI version and account details when available.
 
-> [!IMPORTANT]
-> **Migration from GOAT 1 (`dev`) is in progress — GOAT 2 currently ships Nightly builds only.**
->
-> - Active development has moved to **`goat2`** (now the default branch), and GOAT 2 is actively migrating remaining workflows and acceptance coverage from GOAT 1.
-> - Only **Nightly** builds are available right now ([trygoat.ai/goat2-download](https://trygoat.ai/goat2-download/) · [goat-si/goat2-releases](https://github.com/goat-si/goat2-releases/releases)). Stable releases will be promoted once the full acceptance suite passes.
-> - Need a **Stable** release today? Use **GOAT 1** on the [`dev` branch](https://github.com/goat-si/goat/tree/dev) ([goat-si/goat-releases](https://github.com/goat-si/goat-releases/releases), currently `v0.1.20`), which continues receiving manual releases until GOAT 2 stabilizes.
-> - **Side-by-side safe:** GOAT 2 Nightly uses its own app ID (`si.goat.goat2.nightly`), port (`3874`), and data directory (`~/.goat2`), completely isolated from GOAT 1 (`~/.goat/desktop` and `~/.goat/desktop-nightly`).
+## Start with Nightly
 
-GOAT 2 is a bot-first, lightweight, multi-engine Agent Development Environment (ADE) that runs the coding agents you already use — Codex, Claude Code, ACP agents, Cursor, OpenCode, Muse, Pi, and OmO — on the machines you own. It puts bots in the foreground and folds worker threads beneath them, backed by a standalone Rust engine host (`goat2-host`), a zero-hub encrypted machine mesh (**Pen 2**), file-first thread logs and synced Markdown memory, and per-run **runtime stamps** recording the exact CLI version, model, machine, account, permissions, and workspace behind every run.
+Nightly builds are available now for macOS, Windows, and Linux. [Get the desktop app](https://github.com/goat-si/goat2-releases/releases) or [browse downloads](https://trygoat.ai/download/). [Join the Stable 1.0 waitlist](https://trygoat.ai) for release news.
 
-## Every machine in a zero-hub mesh
+1. **Sign in to your agent.** Install a supported CLI such as Codex or Claude Code and sign in on the machine where you want it to work.
+2. **Open GOAT 2 (Nightly).** Give the [main bot](./docs/user-guides/bots-and-threads.md) a task in your project. Try “Find where we decide which requests to retry. Show me the tests before changing anything.”
+3. **Add another machine when you need one.** Open **Settings → Machines → Add a machine** and follow the [pairing guide](./docs/user-guides/connecting-computers.md). The remote machine uses its own provider login.
 
-Each machine you work on runs a standalone Rust `goat2-host` daemon decoupled from the UI. Desktop, browser, and mobile clients talk to your local host over WebSocket (`/ws`), while **Pen 2** (`goat2-pen`) links your laptops, desktops, and headless servers into an end-to-end encrypted peer mesh with key-derived identities and relay ciphertext forwarding — no central hub required.
+### Headless server
+
+Install the Rust host (`goat2-host`) and CLI (`goat2`) on a machine without a desktop. Choose the Nightly channel explicitly.
+
+**macOS (Apple Silicon) and Linux (x64, arm64)**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly
+```
+
+**Windows (x64, arm64) in PowerShell**
+
+```powershell
+iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly
+```
+
+Run `goat2-host status` to check the service. The [Pen 2 guide](./pen/README.md) covers joining a mesh by invite.
+
+## Bring your own agents
+
+GOAT talks directly to the official CLIs and SDKs on the execution machine. You keep your provider accounts and logins. Model requests don’t go through a GOAT proxy.
+
+| Agent | How GOAT connects | Rust driver |
+|---|---|---|
+| Codex | `codex app-server` over JSON-RPC | [`goat2-engine-codex`](./crates/goat2-engine-codex) |
+| Claude Code | `claude` with `stream-json` | [`goat2-engine-claude`](./crates/goat2-engine-claude) |
+| Cursor | `cursor-agent acp` | [`goat2-engine-cursor`](./crates/goat2-engine-cursor) |
+| OpenCode | 1.x and 2.x over HTTP and server-sent events (SSE) | [`goat2-engine-opencode`](./crates/goat2-engine-opencode) |
+| Antigravity, Grok, fx and registry agents | Agent Client Protocol (ACP) | [`goat2-engine-acp`](./crates/goat2-engine-acp) |
+| Muse, Pi and OmO | SDK drivers | [`goat2-engine-sdk`](./crates/goat2-engine-sdk) |
+
+## Architecture
+
+Each machine runs [`goat2-host`](./crates/goat2-host) independently of the window you use to reach it. Close the laptop you used to start a job on a server and the server keeps working.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/map-dark.svg">
-    <img alt="Diagram: desktop, browser and phone clients connect over WebSocket to goat2-host on your machine, which manages bots, file-first threads, multi-engine drivers, Markdown memory, Computer Use and progressive MCP, and links peer machines over the Pen 2 zero-hub encrypted mesh" src="./assets/readme/map-light.svg" width="100%">
+    <img src="./assets/readme/map-light.svg" width="100%" alt="Desktop, web, mobile and Chrome clients reach the Rust host. It manages agents, threads, memory and tools, and connects to peer hosts over Pen 2.">
   </picture>
 </p>
 
-## What GOAT 2 brings
+The 64 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions. The [Rust workspace](./Cargo.toml) also includes a [mobile bridge](./apps/mobile/modules/goat-pen-rs).
 
-- **Bot-first workspace & runtime stamps.** Keep long-lived bots in the foreground with delegated worker threads folded underneath, and inspect the exact `RuntimeStamp` (CLI version, model, machine, permissions, workspace) attached to every run.
-- **Standalone Rust engine host & thin Electron shell.** `goat2-host` ([`crates/goat2-host`](./crates/goat2-host)) owns thread execution, storage, MCP, and fleet coordination independently of the thin Electron window shell ([`apps/desktop`](./apps/desktop)) and React UI ([`apps/web`](./apps/web)).
-- **Multi-engine orchestration.** Drives official CLIs and protocols directly — Codex `app-server` ([`goat2-engine-codex`](./crates/goat2-engine-codex)), Claude Code `stream-json` ([`goat2-engine-claude`](./crates/goat2-engine-claude)), ACP agents including Antigravity, Grok, fx, and registry agents ([`goat2-engine-acp`](./crates/goat2-engine-acp)), plus native Cursor ([`goat2-engine-cursor`](./crates/goat2-engine-cursor)), OpenCode ([`goat2-engine-opencode`](./crates/goat2-engine-opencode)), Muse, Pi and OmO ([`goat2-engine-sdk`](./crates/goat2-engine-sdk)); Slack runs in [`goat2-host-channels`](./crates/goat2-host-channels).
-- **Pen 2 zero-hub encrypted mesh & Fleet.** End-to-end encrypted Go mesh daemon (`goat2-pen` in [`pen/`](./pen)) paired with [`goat2-mesh`](./crates/goat2-mesh), [`goat2-fleet`](./crates/goat2-fleet), and OpenRaft coordination ([`goat2-control`](./crates/goat2-control)) for remote threads, files, terminals, Git panels, and placement across machines.
-- **File-first threads & synced Markdown memory.** Per-thread folder storage (`goat.jsonl` + `card.json` with a rebuildable SQLite card index, no duplicate transcript database) in [`goat2-thread-store`](./crates/goat2-thread-store), paired with Markdown + FTS5 memory and multi-device Pen 2 sync in [`goat2-memory`](./crates/goat2-memory).
-- **Progressive MCP control plane.** Built-in `/mcp` endpoint exposing `goat_describe` and `goat_call` for discoverable, permission-checked thread, task, fleet, and computer-use control, plus [`goat2-acp-mcp-bridge`](./crates/goat2-acp-mcp-bridge) for stdio-only agents.
-- **Computer Use & isolated browser automation.** Bounded QuickJS screen-cell runtime ([`goat2-screen-cell`](./crates/goat2-screen-cell)) paired with the pinned `cua-driver` desktop automation helper and the sandboxed Rust DirectCDP headless browser ([`direct_cdp`](./crates/goat2-host-screen/src/direct_cdp/)) with capture-time secret redaction.
-- **Mobile companion & channels.** Expo iOS and Android companion app ([`apps/mobile`](./apps/mobile)) for monitoring bots, answering approvals, and inspecting remote threads on the go, plus Slack and pluggable channel sidecars ([`goat2-host-channels`](./crates/goat2-host-channels)).
+| Client | What runs there |
+|---|---|
+| [Desktop](./apps/desktop) | A thin Electron shell provides windows, the tray and native integration for the [React UI](./apps/web). |
+| [Web](./apps/web) | The browser connects to the host over [WebSocket](./docs/structure/30_wire.md) for live threads and controls. |
+| [Mobile](./apps/mobile) | The Expo companion for iOS and Android calls the Rust client core through UniFFI ([`goat2-client-ffi`](./crates/goat2-client-ffi)). It connects over Pen 2. The [transport protocol](./crates/goat2-mobile-transport) defines QUIC, but the [current client](./apps/mobile/src/connection/transportNegotiation.ts) does not offer it. |
+| [Chrome](./apps/chrome-extension) | The Manifest V3 extension connects selected tabs through Native Messaging. The bridge opens no TCP port. |
 
-## Quick start (Nightly)
+### Connect machines with Pen 2
 
-> **Reminder:** Only **Nightly** builds are published while migration from GOAT 1 is underway. Pass `--channel nightly` (or `-Channel nightly` on Windows) when running the headless installer.
+[Pen 2](./pen) is a zero-hub, end-to-end encrypted mesh written in Go. Each machine derives its `nodeId` from its Ed25519 public key. Peers can connect directly or use a self-hosted relay that forwards only encrypted session traffic.
 
-1. **Set up a provider CLI** on the machine that will run your agents (for example Codex, Claude Code, Cursor, OpenCode, or an ACP agent).
-2. **Install GOAT 2 (Nightly).**
-   - **Desktop app:** Download the latest Nightly build for macOS (Apple Silicon, Developer ID signed & notarized), Linux (`x64` / `arm64`), or Windows (`x64` / `arm64`) from [trygoat.ai/goat2-download](https://trygoat.ai/goat2-download/) or [goat-si/goat2-releases](https://github.com/goat-si/goat2-releases/releases).
-   - **Headless server & CLI (`goat2-host`, `goat2`):**
+The [Pen 2 protocol](./pen/protocol/CONTRACT.md) uses Noise IK with X25519. When peers negotiate hybrid post-quantum key exchange, they combine **X25519 + ML-KEM-768**. Release signatures follow a [separate policy](#release-channels--isolation).
 
-     ```bash
-     # macOS (Apple Silicon) & Linux (x64, arm64)
-     curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly
-     ```
+Open a remote thread, terminal, file or Git panel through [`goat2-mesh`](./crates/goat2-mesh). [`goat2-fleet`](./crates/goat2-fleet) tracks machine capacity. [`goat2-control`](./crates/goat2-control) uses OpenRaft to coordinate which machine holds a bot’s lease and where work runs.
 
-     ```powershell
-     # Windows (x64, arm64 — PowerShell)
-     iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
-     powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly
-     ```
+### Threads, memory and code search
 
-3. **Check your host and connect your machines.** Run `goat2-host status` (or open **GOAT 2 (Nightly)**) to verify the host is running, and follow [`pen/README.md`](./pen/README.md) to link additional machines into your Pen 2 mesh.
+- **Threads.** [`goat2-thread-store`](./crates/goat2-thread-store) writes each thread to an append-only `goat.jsonl`. Its `card.json` and SQLite card index are rebuildable. [Full-text search](./crates/goat2-host-search) uses a separate SQLite FTS5 index.
+- **Memory.** [`goat2-memory`](./crates/goat2-memory) stores notes in Markdown, indexes them with FTS5 and syncs them across devices over Pen 2. Optional local ONNX inference adds semantic search.
+- **Repository map.** [`goat2-repo-map`](./crates/goat2-repo-map) extracts symbols and references with Tree-sitter for Rust, TypeScript/TSX, Swift, Kotlin, Go and Python. It uses PageRank to surface the most relevant files and definitions first.
 
-### Release channels & isolation
+### Progressive MCP and Code Mode
 
-All GOAT 2 channels use separate bundle IDs, ports, and data directories so they run cleanly beside each other and beside GOAT 1 (`~/.goat/`):
+External agents connect to [`/mcp`](./crates/goat2-host-mcp). They discover capabilities with `goat_describe` and invoke them with `goat_call`. When enabled, Code Mode (`goat_run`) combines calls in sandboxed JavaScript. [`goat2-acp-mcp-bridge`](./crates/goat2-acp-mcp-bridge) connects agents that only speak MCP over stdio.
+
+### Computer, browser and phone use
+
+[`goat_screen_run`](./crates/goat2-host-screen) runs bounded [QuickJS cells](./crates/goat2-screen-cell) for screen tasks. A bot can inspect a desktop app, check a page in a browser or test a flow on a physical phone.
+
+| Surface | Implementation |
+|---|---|
+| Desktop | [`goat2-host-cua`](./crates/goat2-host-cua) uses the pinned `cua-driver` helper. |
+| Headless browser | The sandboxed [Rust DirectCDP backend](./crates/goat2-host-screen/src/direct_cdp/) controls Chromium and masks secrets in PNG captures before they leave the host. |
+| Physical phone or tablet | [`goat2-phone`](./crates/goat2-phone) connects to the `agent-iphone` sidecar for iOS, iPadOS and Android without root or jailbreak. |
+
+Bots can also receive messages through **Slack, Discord and Telegram**. [`goat2-host-channels`](./crates/goat2-host-channels) supports additional channels through pluggable sidecars.
+
+## Release channels & isolation
+
+Each channel has its own app identity, data directory and host port, so you can install them side by side.
 
 | Channel | Status | Desktop App | Bundle ID | Data Directory | Host Port |
 |---|---|---|---|---|---|
@@ -87,58 +117,20 @@ All GOAT 2 channels use separate bundle IDs, ports, and data directories so they
 | **Stable** | Upcoming (post-acceptance) | `GOAT 2` | `si.goat.goat2` | `~/.goat2-release` | `3875` |
 | **Dev** | Local source builds | `GOAT 2 (Dev)` | `si.goat.goat2.dev` | `~/.goat2-dev` | `3873` |
 
-Releases, signed desktop/host update feeds (`feeds/nightly.json`, `feeds/host-nightly.json`), and `SHA256SUMS` + `SHA256SUMS.sig` live in [goat-si/goat2-releases](https://github.com/goat-si/goat2-releases), independent of GOAT 1's [goat-si/goat-releases](https://github.com/goat-si/goat-releases). See [`docs/RELEASE.md`](./docs/RELEASE.md) for the full release and verification contract.
+[GOAT 2 releases](https://github.com/goat-si/goat2-releases/releases) include update feeds and checksums. For host updates, the [verification policy](./crates/goat2-host-service/src/update/pq.rs) always requires an Ed25519 signature on `SHA256SUMS`. Stable requires **Ed25519 + ML-DSA-65**. Nightly can accept Ed25519 alone when the second key or signature is absent. See the [release guide](./docs/RELEASE.md) for verification steps.
 
-## Documentation
+## Explore the source
 
-| Topic | Read |
-|---|---|
-| Downloads, channels & verification | [Release guide](./docs/RELEASE.md) · [Nightly downloads](https://trygoat.ai/goat2-download/) · [goat2-releases](https://github.com/goat-si/goat2-releases/releases) |
-| Pen 2 encrypted machine mesh | [Pen 2 guide](./pen/README.md) |
-| Code structure, processes & wire protocol | [Structure index](./docs/structure/README.md) · [Repository map](./docs/structure/00_map.md) · [Processes](./docs/structure/10_processes.md) · [On-disk data](./docs/structure/20_data.md) · [Wire protocol](./docs/structure/30_wire.md) |
-| Layered Rust host crates | [Host crate architecture](./docs/structure/41_host_crates.md) |
-| Architecture & product decisions | [Decisions](./docs/DECISIONS.md) · [Design](./docs/DESIGN.md) |
-| Behaviour parity & v1 provenance | [Parity specs](./docs/parity/README.md) · [Provenance](./docs/PROVENANCE.md) |
-| GOAT 1 (Stable, maintenance mode) | [`dev` branch](https://github.com/goat-si/goat/tree/dev) · [GOAT 1 releases](https://github.com/goat-si/goat-releases/releases) |
-
-## Repository layout
-
-| Area | Path | Description |
-|---|---|---|
-| **Desktop shell** | [`apps/desktop`](./apps/desktop) | Electron desktop shell (windows, preload bridge, tray, in-app browser) |
-| **Web UI** | [`apps/web`](./apps/web) | React UI (`@goat2/web`): Bot Home (Roster, Chat, Overview), Thread view, Pull Requests |
-| **Mobile app** | [`apps/mobile`](./apps/mobile) | Expo mobile companion app (iOS & Android) |
-| **Rust workspace** | [`crates/`](./crates) | `goat2-host` facade + layered `goat2-host-*` crates, engine drivers, thread store, Markdown memory, Computer Use, mesh, fleet, OpenRaft control, and parity harness |
-| **Shared TS packages** | [`packages/`](./packages) | Effect Schema contracts, generated `ts-rs` bindings ([`contracts-rs`](./packages/contracts-rs)), `RuntimeStamp`, provider/bot UI primitives, secret redaction, and the lifted v1 client closure ([`contracts`](./packages/contracts), [`shared`](./packages/shared), [`client-runtime`](./packages/client-runtime), [`pen-protocol`](./packages/pen-protocol)) |
-| **Pen 2 mesh** | [`pen/`](./pen) | Zero-hub E2E encrypted mesh daemon (`goat2-pen`, Go) and mobile gomobile bindings |
-| **Native & tooling** | [`native/`](./native) · [`scripts/`](./scripts) · [`docs/`](./docs) | Native VT terminal integration (`libghostty-vt`), build/release/ratchet scripts, and architecture/parity docs |
+[Repository map](./docs/structure/00_map.md) · [Processes](./docs/structure/10_processes.md) · [Storage](./docs/structure/20_data.md) · [Wire protocol](./docs/structure/30_wire.md) · [Host crates](./docs/structure/41_host_crates.md) · [Design](./DESIGN.md) · [Decisions](./docs/DECISIONS.md)
 
 <details>
-<summary>Full Rust crate &amp; package breakdown</summary>
+<summary>Rust crates, TypeScript packages and build tools</summary>
 
-#### Core & engine crates
+### Rust
 
-| Crate | Description |
-|---|---|
-| [`crates/goat2-host`](./crates/goat2-host) | Engine host daemon (`goat2-host`), CLI (`goat2`), and facade over layered [`goat2-host-*`](./docs/structure/41_host_crates.md) crates |
-| [`crates/goat2-contracts`](./crates/goat2-contracts) | Shared wire and disk contracts (`ts-rs`, JSON Schema) |
-| [`crates/goat2-thread-store`](./crates/goat2-thread-store) | Per-thread folder store (`goat.jsonl`, `card.json`, rebuildable SQLite card index) |
-| [`crates/goat2-memory`](./crates/goat2-memory) | Markdown + FTS5 memory layer and Pen 2 multi-device sync engine |
-| [`crates/goat2-engine-api`](./crates/goat2-engine-api) | Engine seam traits and types shared across drivers |
-| [`crates/goat2-engine-codex`](./crates/goat2-engine-codex) | Codex `app-server` JSON-RPC stdio driver |
-| [`crates/goat2-engine-claude`](./crates/goat2-engine-claude) | Claude Code `stream-json` stdio driver |
-| [`crates/goat2-engine-acp`](./crates/goat2-engine-acp) | ACP driver (Antigravity, Grok, fx, and ACP registry agents) |
-| [`crates/goat2-acp-mcp-bridge`](./crates/goat2-acp-mcp-bridge) | Stdio-to-HTTP MCP bridge for ACP agents without native HTTP MCP |
-| [`crates/goat2-engine-sdk`](./crates/goat2-engine-sdk) | SDK & JSONL RPC drivers (Cursor, OpenCode, Muse, Pi, OmO) |
-| [`crates/goat2-screen-cell`](./crates/goat2-screen-cell) | Bounded QuickJS evaluation core for Computer Use screen cells |
-| [`crates/goat2-secret-redaction`](./crates/goat2-secret-redaction) | Rust secret redaction engine backed by the shared ruleset |
-| [`crates/goat2-sandbox`](./crates/goat2-sandbox) | OS process sandboxing primitives |
-| [`crates/goat2-mesh`](./crates/goat2-mesh) | Host-side Pen 2 device mesh client and service stream |
-| [`crates/goat2-fleet`](./crates/goat2-fleet) | Local device measurement, admission, and fleet projection |
-| [`crates/goat2-control`](./crates/goat2-control) | OpenRaft control record for leases, placement, schedules, and inbox index |
-| [`crates/goat2-parity`](./crates/goat2-parity) | Behaviour specs and recorded-session verification harness |
+The [host](./crates/goat2-host) brings together the [wire contracts](./crates/goat2-contracts), [engine interfaces](./crates/goat2-engine-api), drivers and services described above. [Secret redaction](./crates/goat2-secret-redaction), [OS sandboxing](./crates/goat2-sandbox) and [parity tests](./crates/goat2-parity) live in separate crates.
 
-#### TypeScript packages
+### TypeScript packages
 
 | Package | Description |
 |---|---|
@@ -150,10 +142,12 @@ Releases, signed desktop/host update feeds (`feeds/nightly.json`, `feeds/host-ni
 | [`packages/agent-cursor`](./packages/agent-cursor) | Agent cursor state and overlay primitives |
 | [`packages/secret-redaction`](./packages/secret-redaction) | Shared secret redaction ruleset (`rules.json`) |
 | [`packages/usage-model`](./packages/usage-model) | Token and cost usage models |
-| [`packages/contracts`](./packages/contracts) | `@goat2/contracts`: lifted v1 Effect Schema contracts |
-| [`packages/shared`](./packages/shared) | `@goat2/shared`: lifted v1 shared helpers (Markdown pipeline, themes, relay auth, usage) |
-| [`packages/client-runtime`](./packages/client-runtime) | `@goat2/client-runtime`: lifted v1 client runtime the mobile app runs (connections, state, GOAT 2 session) |
+| [`packages/shared`](./packages/shared) | `@goat2/shared`: shared helpers (Markdown pipeline, themes, relay auth, usage) |
+| [`packages/client-runtime`](./packages/client-runtime) | `@goat2/client-runtime`: shared connection, authorization and session APIs for web and mobile |
 | [`packages/pen-protocol`](./packages/pen-protocol) | `@goat2/pen-protocol`: Pen wire and client (Noise, relay, tunnel) |
+| [`packages/goat2-client`](./packages/goat2-client) | `@goat2/client` shared client logic |
+
+See [`native/`](./native) for terminal integration, [`scripts/`](./scripts) for builds and checks, and the [structure index](./docs/structure/README.md) for a guided tour.
 
 </details>
 
@@ -166,23 +160,17 @@ Releases, signed desktop/host update feeds (`feeds/nightly.json`, `feeds/host-ni
 - **Rust** `1.95` (edition 2024, see [`rust-toolchain.toml`](./rust-toolchain.toml) and [`Cargo.toml`](./Cargo.toml))
 - **Go** `1.26.0` (only when building [`pen/`](./pen), see [`pen/go.mod`](./pen/go.mod))
 
-### Run locally
+Install dependencies with `pnpm install`. For web development, run the host and React UI in separate terminals. The host package has multiple binaries, so select `--bin goat2-host` when using `cargo run`.
 
 ```sh
-pnpm install                  # Install TypeScript workspace dependencies
-pnpm dev:web                  # Start the React web UI (http://127.0.0.1:5733)
-cargo run -p goat2-host       # Start the standalone Rust engine host (/health, /ws, /mcp)
-pnpm dev:desktop              # Launch the Electron desktop shell
+cargo run -p goat2-host --bin goat2-host -- serve
+pnpm dev:web                 # http://127.0.0.1:5733
 ```
 
-### Build & test
+For the Electron shell, use `pnpm dev:desktop`. See [Contributing](./CONTRIBUTING.md) and the [parity specifications](./docs/parity/README.md) before submitting a change.
 
-```sh
-pnpm typecheck                       # Typecheck all TypeScript workspace packages
-pnpm check:ratchets                  # Enforce repository size, layer, and quality ratchets
-pnpm --filter @goat2/web test        # Run web unit tests (Vitest)
-cargo test --workspace --locked      # Run all Rust workspace tests
-```
+<details>
+<summary>Linux builds with glibc older than 2.38</summary>
 
 On Linux with glibc older than 2.38 (Ubuntu 22.04, Debian 12), goat2-host's default `semantic-onnx` feature cannot link
 the prebuilt static ONNX Runtime, and the build stops early with a message saying so. Pass the feature the Linux release
@@ -200,6 +188,24 @@ so semantic search and the tests that run ONNX inference need the pinned 1.31.1 
 to its absolute path, put it beside the executable, or install it on the system library path.
 `node scripts/release/fetch-server-runtime.ts --platform linux --arch x64 --out <dir> --cache-dir <dir>` (`--arch arm64`
 on ARM) downloads it from Microsoft's NuGet package, with the server's Node and herdr-core, and checks its SHA-256.
+
+</details>
+
+### Build & test
+
+```sh
+pnpm typecheck                       # Typecheck all TypeScript workspace packages
+pnpm check:ratchets                  # Enforce repository size, layer, and quality ratchets
+pnpm --filter @goat2/web test        # Run web unit tests (Vitest)
+cargo test --workspace --locked      # Run all Rust workspace tests
+```
+
+<details>
+<summary>Looking for GOAT 1?</summary>
+
+The [`dev` branch](https://github.com/goat-si/goat/tree/dev) and [GOAT 1 releases](https://github.com/goat-si/goat-releases/releases) remain available. To bring your projects and conversations into GOAT 2, follow the [import guide](./docs/user-guides/moving-from-goat1.md).
+
+</details>
 
 ## Code signing policy
 
