@@ -337,3 +337,29 @@ describe("planRowBatch", () => {
     }
   });
 });
+
+it("reuses history while diffing 15 text appends and 15 tool completions", () => {
+  const history = Array.from({ length: 110 }, (_, i) => [
+    message("u" + i, "user", "Question " + i),
+    message("a" + i, "assistant", "Completed answer " + i),
+  ]).flat();
+  const project = (i: number) => mapThreadFeedRows([
+    ...history,
+    entry({ type: "activity-group", id: "work", activities: Array.from({ length: i }, (_, k) =>
+      activity("tool" + k, "Completed " + k)) }),
+    message("tail", "assistant", "x".repeat(i), { streaming: true }),
+  ], context);
+  let held = project(0);
+  let state = apply(emptyFeedState(), planRowBatch([], held, 0));
+  let rebuilt = 0;
+  for (let i = 1; i <= 15; i++) {
+    const next = project(i);
+    rebuilt += history.filter((_, index) => next[index] !== held[index]).length;
+    const batch = planRowBatch(held, next, state.revision);
+    expect(batch?.ops.map((op) => op.op)).toEqual(["insert", "appendText"]);
+    state = apply(state, batch);
+    held = next;
+  }
+  expect(state.rows).toEqual(held);
+  expect(rebuilt).toBe(0);
+});

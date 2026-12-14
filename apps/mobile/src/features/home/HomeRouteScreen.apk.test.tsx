@@ -1,9 +1,15 @@
+import { encodeRemoteMachineThreadId } from "@goat2/client";
+import { ThreadId } from "@goat2/contracts";
+import { makeThreadShellFixture } from "../../test-fixtures";
 import { act, Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 const { state, Children, Button } = vi.hoisted(() => ({
   state: {
+    threads: [] as ReturnType<typeof makeThreadShellFixture>[],
+    groups: vi.fn(),
+    options: vi.fn(),
     os: "android",
     enabled: true,
     ota: false,
@@ -122,7 +128,7 @@ vi.mock("../../state/workspace", () => ({
 }));
 vi.mock("../../state/use-environment-pull-refresh", () => ({ useHomePullRefresh: () => ({}) }));
 vi.mock("../../state/use-pending-new-tasks", () => ({
-  useLaunchingThreads: () => [],
+  useLaunchingThreads: () => state.threads,
   usePendingNewTasks: () => [],
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
@@ -150,8 +156,11 @@ vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({
   useMobileGoatBotModeButton: () => ({ mode: state.bot ? "bot" : "threads" }),
 }));
 vi.mock("./ThreadUndoNotice", () => ({ ThreadUndoNotice: () => null }));
-vi.mock("./MobileThreadGroupsSection", () => ({ MobileThreadGroupsSection: () => null }));
-vi.mock("./HomeScreen", () => ({ HomeScreen: () => "Threads" }));
+vi.mock("./MobileThreadGroupsSection", () => ({ MobileThreadGroupsSection: state.groups }));
+vi.mock("./HomeScreen", () => ({ HomeScreen: ({ threads, projectOptions }: { threads: typeof state.threads; projectOptions: unknown }) => {
+  state.options(projectOptions);
+  return threads[0]?.title ?? "Threads";
+} }));
 vi.mock("./HomeHeader", () => ({ HomeHeader: () => null }));
 vi.mock("./WorkspaceConnectionTitle", () => ({ getConnectionAwareBrandHeaderOptions: () => ({}) }));
 vi.mock("./home-route-visibility", () => ({
@@ -311,4 +320,29 @@ it.each([
   expect(button("Check")).toBeUndefined();
   expect(state.device).not.toHaveBeenCalled();
   expect(state.check).not.toHaveBeenCalled();
+});
+
+it("skips empty group projections during populated local and remote Home updates", async () => {
+  state.enabled = false;
+  state.threads = Array.from({ length: 120 }, (_, i) => makeThreadShellFixture({
+    id: ThreadId.make(i % 2 ? encodeRemoteMachineThreadId("peer", "t-" + i) : "t-" + i),
+  }));
+  try {
+    await home();
+    commits.mockClear();
+    state.groups.mockClear();
+    for (let i = 0; i < 30; i++) {
+      state.threads = state.threads.map((thread, index) => index === i ? {
+        ...thread, title: "Title " + i,
+        source: { ...thread.source, seq: i + 1, contextUsage: { usedTokens: i + 1 } },
+      } : thread);
+      await home();
+    }
+    expect(container.textContent).toContain("Title 0");
+    expect(commits).toHaveBeenCalledTimes(30);
+    expect.soft(new Set(state.options.mock.calls.map(([options]) => options)).size).toBe(1);
+    expect(state.groups).not.toHaveBeenCalled();
+  } finally {
+    state.threads = [];
+  }
 });

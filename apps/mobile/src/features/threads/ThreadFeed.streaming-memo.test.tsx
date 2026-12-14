@@ -1,5 +1,5 @@
-import { MessageId, RunId, TurnItemId } from "@goat2/contracts";
-import { act, type ReactNode } from "react";
+import { EnvironmentId, MessageId, RunId, TurnItemId } from "@goat2/contracts";
+import { act, Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import "../../testing/memoryNativeHarness";
@@ -10,6 +10,8 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "../../lib/threadActivity";
+import { AssistantMarkdownBlocks } from "./AssistantMarkdownBlocks";
+import { UserMessageContent } from "./thread-feed/UserMessageContent";
 import { assistantMessage, projected, userMessage } from "../../lib/threadActivity.testkit";
 
 vi.mock("react-native-reanimated", () => {
@@ -570,4 +572,53 @@ describe("ThreadFeed streaming row memoization", () => {
     const foldedMap = deriveMobileTurnCopyTextByTerminalId([visibleFeed[1]!], terminalIds);
     expect(foldedMap.get("m-seg-2")).toBeUndefined();
   });
+});
+
+it("leaves 110 completed user and Markdown pairs alone during live text updates", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const history = buildThreadFeed(Array.from({ length: 110 }, (_, i) => {
+    const runId = RunId.make("history-" + i);
+    return [userMessage(), assistantMessage()].map((raw, j) => {
+      const id = "msg-" + i + "-" + j;
+      return projected({ ...raw, id: TurnItemId.make(id), messageId: MessageId.make(id), runId,
+        text: "History **" + id + "**" }, 2 * i + j);
+    });
+  }).flat());
+  const root = createRoot(document.createElement("div"));
+  const commits = vi.fn();
+  const appearanceKey = {};
+  const shared = {
+    markdownStyles: { nativeTextStyle: {} as never },
+    linkHandlers: { onLinkPress: () => {}, fileContextMenu: () => undefined, onFileContextMenuAction: () => {} },
+    renderImage: () => null,
+  };
+  const draw = (text: string) => act(async () => {
+    const feed = [...history, ...buildThreadFeed([projected({ ...assistantMessage(), streaming: true, text }, 220)])];
+    const lookups = {
+      failedRunIds: new Set<RunId>(), terminalAssistantMessageIds: computeTerminalAssistantMessageIds(feed),
+      compactionLabelsByEntryId: new Map(),
+    };
+    root.render(<>{feed.map((entry, index) => (
+      <IsolatedFeedEntry key={entry.id} entry={entry} index={index} appearanceKey={appearanceKey}
+        {...deriveIsolatedFeedRowProps(entry, lookups)} render={() => entry.type !== "message" ? null : (
+          <Profiler id={index === history.length ? "tail" : entry.message.role} onRender={commits}>
+            {entry.message.role === "user"
+              ? <UserMessageContent {...shared} text={entry.message.text} environmentId={EnvironmentId.make("env")} reviewCommentColors={{} as never} />
+              : <AssistantMarkdownBlocks {...shared} markdown={entry.message.text} iconSubtleColor="currentColor" />}
+          </Profiler>
+        )} />
+    ))}</>);
+  });
+  try {
+    await draw("initial");
+    for (const role of ["user", "assistant"]) {
+      expect(commits.mock.calls.filter(([id]) => id === role)).toHaveLength(110);
+    }
+    commits.mockClear();
+    for (let i = 1; i <= 15; i++) await draw("x".repeat(i));
+    expect(commits.mock.calls.map(([id]) => id)).toEqual(Array(15).fill("tail"));
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

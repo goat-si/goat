@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
-import { act, createElement, useEffect, type ReactNode } from "react";
+import { act, Profiler, createElement, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
@@ -420,7 +420,7 @@ it("measures feed and composer when the screen receives tool progress", async ()
   mocks.feedRenders = 0;
   mocks.composerRenders = 0;
   const root = createRoot(document.createElement("div"));
-  const history = Array.from({ length: 30 }, (_, i) =>
+  const history = Array.from({ length: 110 }, (_, i) =>
     projected(
       {
         ...userMessage(),
@@ -441,20 +441,26 @@ it("measures feed and composer when the screen receives tool progress", async ()
           output,
           runId: RunId.make("active"),
         },
-        30,
+        110,
       ),
     ]);
   const props = makeProps(LOCAL_THREAD_ID, { selectedThreadFeed: feed("one") });
   try {
-    await act(async () => root.render(createElement(ThreadDetailScreen, props)));
+    await act(async () => root.render(<Profiler id="thread" onRender={() => {}}><ThreadDetailScreen {...props} /></Profiler>));
     const before = { feed: mocks.feedRenders, composer: mocks.composerRenders };
-    await act(async () =>
-      root.render(createElement(ThreadDetailScreen, { ...props, selectedThreadFeed: feed("two") })),
-    );
+    const commits = vi.fn();
+    for (let i = 0; i < 15; i++) {
+      await act(async () => root.render(
+        <Profiler id="thread" onRender={commits}>
+          <ThreadDetailScreen {...props} selectedThreadFeed={feed("progress-" + i)} />
+        </Profiler>,
+      ));
+    }
+    expect(commits).toHaveBeenCalledTimes(15);
     expect({
       feed: mocks.feedRenders - before.feed,
       composer: mocks.composerRenders - before.composer,
-    }).toEqual({ feed: 1, composer: 0 });
+    }).toEqual({ feed: 15, composer: 0 });
   } finally {
     await act(async () => root.unmount());
   }

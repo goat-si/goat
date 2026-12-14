@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { AtomRegistry } from "effect/reactivity";
-import { act, memo } from "react";
+import { act, memo, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { makeThreadShellFixture } from "../../test-fixtures";
@@ -41,8 +42,8 @@ const emptySet = new Set<string>();
 const emptyMap = new Map<string, unknown>();
 const pendingTasks = [] as const;
 const NOW = "2026-06-02T00:00:00.000Z";
-const shells = Array.from({ length: 20 }, (_, index) => makeThreadShellFixture({
-  environmentId: env, id: ThreadId.make(`thread-${index}`), title: `Thread ${index}`,
+const shells = Array.from({ length: 120 }, (_, index) => makeThreadShellFixture({
+  environmentId: env, id: ThreadId.make(index % 2 ? encodeRemoteMachineThreadId("peer", "thread-" + index) : "thread-" + index), title: `Thread ${index}`,
 }));
 
 describe("Home list render isolation", () => {
@@ -52,9 +53,14 @@ describe("Home list render isolation", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const registry = AtomRegistry.make();
     const root = createRoot(document.createElement("div"));
+    const commits = vi.fn();
+    const headers = vi.fn();
     const counts = new Map<string, number>();
     const Row = memo(({ item }: { item: ThreadListV2ListItem }) => {
-      if (item.type !== "v2-thread") return null;
+      if (item.type !== "v2-thread") {
+        headers(item.type);
+        return null;
+      }
       const id = String(item.item.thread.id);
       counts.set(id, (counts.get(id) ?? 0) + 1);
       return <span>{item.item.thread.title}</span>;
@@ -72,19 +78,34 @@ describe("Home list render isolation", () => {
       return <>{items.map((item) => <Row key={item.key} item={item} />)}</>;
     }
     const render = (threads: readonly EnvironmentThreadShell[], now = NOW) => root.render(
-      <RegistryContext.Provider value={registry}><List threads={threads} now={now} /></RegistryContext.Provider>,
+      <RegistryContext.Provider value={registry}><Profiler id="list" onRender={commits}><List threads={threads} now={now} /></Profiler></RegistryContext.Provider>,
     );
     try {
       await act(async () => render(shells));
-      expect(counts.size).toBe(20);
-      expect([...counts.values()]).toEqual(Array(20).fill(1));
+      expect(counts.size).toBe(120);
+      expect([...counts.values()]).toEqual(Array(120).fill(1));
       const changed = shells.map((thread, index) => index === 0
         ? { ...thread, updatedAt: "2026-06-02T00:00:01.000Z", source: { ...thread.source, latestAnswerExcerpt: "Streaming update" } }
         : thread);
       await act(async () => render(changed));
       expect(counts.get("thread-0")).toBe(2);
       expect([...counts.entries()].filter(([id]) => id !== "thread-0").map(([, count]) => count))
-        .toEqual(Array(19).fill(1));
+        .toEqual(Array(119).fill(1));
+      commits.mockClear();
+      headers.mockClear();
+      counts.clear();
+      let current = changed;
+      for (let i = 0; i < 30; i++) {
+        current = current.map((thread, index) => index === i ? {
+          ...thread, title: "Changed " + i,
+          source: { ...thread.source, status: i % 2 ? "running" as const : "idle" as const,
+            seq: i + 1, contextUsage: { usedTokens: i + 1 } },
+        } : thread);
+        await act(async () => render(current));
+      }
+      expect(commits).toHaveBeenCalledTimes(30);
+      expect([...counts.values()]).toEqual(Array(30).fill(1));
+      expect(headers).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       registry.dispose();

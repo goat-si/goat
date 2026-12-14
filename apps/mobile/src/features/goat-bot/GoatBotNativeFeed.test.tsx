@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { EnvironmentId } from "@goat2/contracts";
-import { act, forwardRef, StrictMode, useImperativeHandle, type ReactNode } from "react";
+import { act, Profiler, forwardRef, StrictMode, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -17,6 +17,7 @@ const feed = vi.hoisted(() => ({
   props: null as null | Record<string, unknown>,
   state: null as unknown,
   batches: [] as unknown[],
+  prepare: vi.fn(async () => ({ rowId: "b1", top: 21 })),
   refuse: false,
   /** Calls that throw, as applyRowBatch does before the native view is attached. */
   throwsLeft: 0,
@@ -32,7 +33,7 @@ const calls = vi.hoisted(() => ({
   openExternal: vi.fn(async () => true),
   copy: vi.fn(async () => true),
 }));
-const live = vi.hoisted(() => ({ text: new Map<string, string>() }));
+const live = vi.hoisted(() => ({ listeners: new Set<() => void>(), text: new Map<string, string>() }));
 
 vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async () => {
   const { applyRowBatch: apply, emptyFeedState: empty } = await import("../../../modules/goat-thread-feed/src/reducer.ts");
@@ -40,6 +41,7 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
     GoatThreadFeedView: forwardRef(function FakeFeed(props: Record<string, unknown>, ref) {
       feed.props = props;
       useImperativeHandle(ref, () => ({
+        prepareForHistory: feed.prepare,
         applyRowBatch: async (batch: RowBatch) => {
           if (feed.hangLeft > 0) {
             feed.hangLeft -= 1;
@@ -77,9 +79,16 @@ vi.mock("../../state/threads", () => ({ environmentThreadShells: { threadRefsAto
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: calls.openExternal }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: calls.copy }));
 vi.mock("./goatBotFileLinks", () => ({ openGoatBotFileLink: calls.openFile }));
-vi.mock("./useGoatBotReplyText", () => ({
-  useGoatBotReplyText: (_env: unknown, _thread: unknown, _source: unknown, itemId: string) => live.text.get(itemId) ?? null,
-}));
+vi.mock("./useGoatBotReplyText", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useGoatBotReplyText: (_env: unknown, _thread: unknown, _source: unknown, itemId: string) =>
+      useSyncExternalStore((notify) => {
+        live.listeners.add(notify);
+        return () => { live.listeners.delete(notify); };
+      }, () => live.text.get(itemId) ?? null),
+  };
+});
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeVariables: (defaultThemeVariables as Record<string, Record<string, string>>).light,
@@ -94,6 +103,13 @@ vi.mock("react-native", () => ({
   ScrollView: ({ children, testID }: { children?: ReactNode; testID?: string }) => <div data-testid={testID}>{children}</div>,
 }));
 
+vi.mock("../threads/ThreadFeedLoadEarlierControl", () => ({
+  ThreadFeedLoadEarlierControl: ({ onLoadEarlier }: { onLoadEarlier: () => void }) =>
+    <button onClick={onLoadEarlier}>Earlier</button>,
+}));
+vi.mock("./goatBotReplyParts", { spy: true });
+import { splitGoatBotReply } from "./goatBotReplyParts";
+import { goatBotChatRows } from "./goatBotChatRows";
 import { GoatBotNativeFeed, type GoatBotNativeFeedProps } from "./GoatBotNativeFeed";
 
 const at = "2026-12-12T03:00:00.000Z";
@@ -148,9 +164,13 @@ const resolve = vi.fn(async (): Promise<string | null> => null);
 const shown = vi.fn();
 const pinned = vi.fn();
 
+const commits = vi.fn();
 async function show(next: GoatBotNativeFeedProps) {
   root ??= createRoot(container().appendChild(document.createElement("div")));
-  await act(async () => root!.render(<GoatBotNativeFeed {...next} />));
+  await act(async () => {
+    live.listeners.forEach((notify) => notify());
+    root!.render(<Profiler id="bot" onRender={commits}><GoatBotNativeFeed {...next} /></Profiler>);
+  });
   // Let queued batches reach the fake view.
   await act(async () => {
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
@@ -419,4 +439,62 @@ it("resends when the view never answers a batch", async () => {
     await vi.advanceTimersByTimeAsync(5_100);
   });
   expect(rows().map((row) => row.id)).toEqual(["u1"]);
+});
+
+it("checks only new text for rich content across streaming and task updates", async () => {
+  const history = Array.from({ length: 110 }, (_, i) => [
+    user("u" + i, "Question " + i), bot("b" + i, "Completed **reply** " + i),
+  ]).flat();
+  const active = bot("tail", "");
+  const streaming = { streaming: new Set(["tail"]), streamingSources: new Map([["tail", "source"]]) };
+  const project = (i: number) => goatBotChatRows([
+    ...history, { ...active, kind: "task", id: "work-" + i } as GoatBotRow, active,
+  ], (row) => row.kind === "task");
+  const oldParses = () => vi.mocked(splitGoatBotReply).mock.calls.filter(([text]) => text.startsWith("Completed")).length;
+  await show(props(project(0), streaming));
+  expect(oldParses()).toBeGreaterThanOrEqual(110);
+  vi.mocked(splitGoatBotReply).mockClear();
+  commits.mockClear();
+  for (let i = 1; i <= 15; i++) {
+    live.text.set("tail", "x".repeat(i));
+    await show(props(project(i), streaming));
+  }
+  expect(rows().at(-1)?.text?.value).toBe("x".repeat(15));
+  expect(commits.mock.calls.length).toBeGreaterThanOrEqual(15);
+  expect(feed.batches).toHaveLength(16);
+  expect(oldParses()).toBe(0);
+  live.text.set("tail", "| A | B |\n| --- | --- |\n| 1 | 2 |");
+  await show(props(project(16), streaming));
+  expect(byTestId("rn-feed")).not.toBeNull();
+});
+
+it("prepares before paging, guards loading and retry, and refreshes only after the last prepend", async () => {
+  const earlier = vi.fn();
+  const refresh = vi.fn();
+  const history = { cursor: "page", hasMoreHistory: true, loading: false, error: null,
+    onLoadEarlier: earlier, onLoadThrough: async () => true };
+  const first = bot("b1", "One");
+  const controls = { history, canPage: true, pullRefresh: { refreshing: false, onRefresh: refresh } };
+  const edge = (action: string) => nativeEvent("onHistoryEdge", { atStart: true, rowId: "b1", top: 21, action });
+  await show(props([first], controls));
+  expect(feed.props?.historyMode).toBe("earlier");
+  await edge("position");
+  await edge("refresh");
+  expect(refresh).not.toHaveBeenCalled();
+  expect(earlier).not.toHaveBeenCalled();
+  await edge("earlier");
+  expect(feed.prepare).toHaveBeenCalledOnce();
+  expect(earlier).toHaveBeenCalledOnce();
+  await show(props([first], { ...controls, history: { ...history, loading: true } }));
+  await edge("earlier");
+  await show(props([first], { ...controls, history: { ...history, error: "offline" } }));
+  await edge("earlier");
+  expect(earlier).toHaveBeenCalledOnce();
+  await act(async () => container().querySelector("button")!.click());
+  expect(earlier).toHaveBeenCalledTimes(2);
+  await show(props([user("u0", "Hello"), first], { ...controls, history: undefined }));
+  expect(rows().map((row) => row.id)).toEqual(["u0", "b1"]);
+  expect(feed.props?.historyMode).toBe("refresh");
+  await edge("refresh");
+  expect(refresh).toHaveBeenCalledOnce();
 });

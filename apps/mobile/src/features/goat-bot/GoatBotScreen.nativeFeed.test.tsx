@@ -16,6 +16,7 @@ vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: tru
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [] }) }));
 const nativeFeed = vi.hoisted(() => ({ mounted: 0, top: undefined as number | undefined }));
 const historyState = vi.hoisted(() => ({
+  revision: 0,
   controls: undefined as
     | undefined
     | {
@@ -26,6 +27,9 @@ const historyState = vi.hoisted(() => ({
         readonly onLoadEarlier: () => void;
         readonly onLoadThrough: (entryId: string) => Promise<boolean>;
       },
+}));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: () => ({ historyRevision: historyState.revision }),
 }));
 vi.mock("./useGoatBotHistoryControls", () => ({
   useGoatBotHistoryControls: () => historyState.controls,
@@ -66,6 +70,7 @@ afterEach(() => {
   nativeFeed.top = undefined;
   vi.restoreAllMocks();
   historyState.controls = undefined;
+  historyState.revision = 0;
 });
 
 it("carries the glass header from the empty RN chat into the first native message", async () => {
@@ -177,7 +182,7 @@ it("keeps the RN list when the native feed cannot take the palette", async () =>
   }
 });
 
-it("keeps a chat with earlier history on the RN list so scroll-up auto-load works without a pinned header", async () => {
+it("keeps a chat with earlier history on an older build on the RN list so scroll-up auto-load works without a pinned header", async () => {
   linkedView();
   setupComposer();
   screenSession.rows = [reply("one"), reply("two")];
@@ -203,5 +208,54 @@ it("keeps a chat with earlier history on the RN list so scroll-up auto-load work
     expect(((list.props?.data ?? []) as GoatBotRow[]).map((row) => row.id)).toEqual(["one", "two"]);
   } finally {
     await view.unmount();
+  }
+});
+
+it("keeps a supported chat with earlier history native on revision 1", async () => {
+  linkedView();
+  setupComposer();
+  historyState.revision = 1;
+  vi.spyOn(mapper, "goatBotNativeFeedTheme").mockReturnValue(mapper.goatBotNativeFeedTheme(defaultThemeVariables.light, 16));
+  screenSession.rows = [reply("one"), reply("two")];
+  historyState.controls = {
+    cursor: "before", hasMoreHistory: true, loading: false, error: null,
+    onLoadEarlier: vi.fn(), onLoadThrough: async () => true,
+  };
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    await settle();
+    expect(nativeFeed.mounted).toBeGreaterThan(0);
+    expect(list.props).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("keeps RN history stable while Bot Home filters work and the tail advances", async () => {
+  vi.stubGlobal("expo", undefined);
+  setupComposer();
+  screenSession.supportsTaskThreads = true;
+  const history = Array.from({ length: 110 }, (_, i) => reply("history-" + i, {
+    firstInGroup: true, groupPosition: "single",
+  }));
+  const chat = (i: number) => {
+    screenSession.rows = [...history, reply("tail", { text: "Streaming " + i })];
+    return <GoatBotScreen visible />;
+  };
+  const view = await render(chat(0));
+  try {
+    expect(list.rowRender).toHaveBeenCalledWith("history-0");
+    list.rowRender.mockClear();
+    list.headerRender.mockClear();
+    list.editorRender.mockClear();
+    for (let i = 1; i <= 15; i++) await view.rerender(chat(i));
+    expect.soft(list.headerRender).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain("Streaming 15");
+    expect.soft(list.editorRender.mock.calls.length).toBe(0);
+    expect(list.rowRender).toHaveBeenCalledTimes(15);
+    expect(list.rowRender.mock.calls.every(([id]) => id === "tail")).toBe(true);
+  } finally {
+    await view.unmount();
+    screenSession.supportsTaskThreads = false;
   }
 });

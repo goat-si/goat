@@ -261,6 +261,9 @@ vi.mock("./MobileBotWork", () => ({
   },
 }));
 const list = vi.hoisted(() => ({
+  rowRender: vi.fn(),
+  headerRender: vi.fn(),
+  editorRender: vi.fn(),
   props: null as Record<string, unknown> | null,
   scrollToIndex: vi.fn(),
   scrollToEnd: vi.fn(),
@@ -294,8 +297,9 @@ vi.mock("./GoatBotFace", () => ({
     onPress?: () => void;
     onNewChat?: () => void;
     newChatDisabled?: boolean;
-  }) =>
-    props.onPress ? (
+  }) => {
+    list.headerRender();
+    return props.onPress ? (
       <>
         <button aria-label={`Chip ${props.title}`} onClick={props.onPress}>
           {props.title}
@@ -309,7 +313,8 @@ vi.mock("./GoatBotFace", () => ({
           />
         ) : null}
       </>
-    ) : null,
+    ) : null;
+  },
   GoatBotProgressFace: (props: { state: string; inView: boolean }) => (
     <i data-face={`${props.state}:${props.inView}`} />
   ),
@@ -422,6 +427,7 @@ vi.mock("../../native/GoatComposerEditor", async () => {
   const { useImperativeHandle } = await import("react");
   return {
     ComposerEditor: (props: ComposerEditorProps) => {
+      list.editorRender();
       picker.paste = props.onPasteImages ?? null;
       // The editor's handle, so a test sees the chat focus or blur the message box.
       useImperativeHandle(props.ref, () => keyboard.editor);
@@ -719,9 +725,10 @@ vi.mock("@legendapp/list/react-native", async () => {
   type Render = ((item: { item: GoatBotRow }) => ReactNode) | undefined;
   // Like LegendList, a mounted row draws again only when its item or extraData changes.
   const Row = memo(
-    (props: { item: GoatBotRow; extra: unknown; render: Render }) => (
-      <div data-row={props.item.id}>{props.render?.({ item: props.item })}</div>
-    ),
+    (props: { item: GoatBotRow; extra: unknown; render: Render }) => {
+      list.rowRender(props.item.id);
+      return <div data-row={props.item.id}>{props.render?.({ item: props.item })}</div>;
+    },
     (before, after) => before.item === after.item && before.extra === after.extra,
   );
   return {
