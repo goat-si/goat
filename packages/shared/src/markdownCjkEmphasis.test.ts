@@ -57,3 +57,26 @@ it("skips long non-candidates and handles repeated protected spans in source ord
     unit.replace(")**", ")\u2060**").repeat(512),
   );
 });
+
+it("preserves formula bytes when a code span contains a dollar before the actual closer", () => {
+  for (const marker of ["$", "$$"]) {
+    const formula = marker + "x `b$ c` 한국어__(설명)__은 d" + marker;
+    expect(markdownWithCommonMarkCjkEmphasis(formula)).toBe(formula);
+    expect(markdownWithCommonMarkCjkEmphasis(formula + " **확인(1)**도")).toBe(
+      formula + " **확인(1)\u2060**도",
+    );
+  }
+});
+
+it.each([
+  "$x `b$ c` 한국어__(설명)__은 d$",
+  "$$x `b$ c` 한국어__(설명)__은 d$$",
+  "\\(한국어__(설명)__은\\)",
+  "\\[한국어__(설명)__은\\]",
+])("does not mistake a price for the formula opener in %s", (formula) => {
+  expect(markdownWithCommonMarkCjkEmphasis(formula)).toBe(formula);
+  const prefix = "가격 $5, " + formula;
+  expect(markdownWithCommonMarkCjkEmphasis(prefix + " **완료(1)**도")).toBe(
+    prefix + " **완료(1)\u2060**도",
+  );
+});

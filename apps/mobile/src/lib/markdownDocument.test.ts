@@ -46,6 +46,14 @@ async function rendered(markdown: string) {
 }
 
 describe("CJK emphasis in native Markdown", () => {
+  it("keeps native formula contents literal and repairs the trailing Korean phrase", async () => {
+    const formula = "$x `b$ c` 한국어__(설명)__은 d$";
+    const source = formula + " **확인(1)**도";
+    expect(markdownForNativeParsing(source)).toBe(formula + " **확인(1)\u2060**도");
+    expect(await rendered(source)).toBe(formula + " <b>확인(1)</b>도");
+    expect(await rendered("$x `b$ c` d$ **확인(1)**도")).toBe("$x `b$ c` d$ <b>확인(1)</b>도");
+  });
+
   it.each([
     [
       "잠시 뒤 `.3` 올라가면 거기에 **버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + `IMG_3390~3392` 수정(#6016)**까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.",

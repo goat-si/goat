@@ -177,6 +177,7 @@ function blockEdits(source: string, block: Node): Edit[] {
   const pending: Edit[] = [];
   let depth = 0;
   let dollar = 0;
+  let beforeFormula = 0;
   const syntax = /[\\`$*|~=^_]/g;
   const text = source.slice(start, end);
   let match: RegExpExecArray | null;
@@ -184,9 +185,6 @@ function blockEdits(source: string, block: Node): Edit[] {
     const i = start + match.index;
     const codeEnd = ranges.codeEnds.get(i);
     if (codeEnd !== undefined) {
-      // A real formula is opaque to remark. Reaching parsed code means a
-      // preceding unmatched dollar was prose (for example, a price).
-      dollar = 0;
       syntax.lastIndex = codeEnd - start;
       continue;
     }
@@ -202,8 +200,20 @@ function blockEdits(source: string, block: Node): Edit[] {
       let j = i + 1;
       while (source[j] === "$") j++;
       const width = j - i;
-      if (width === dollar) dollar = 0;
-      else if (!dollar) dollar = width;
+      // A price can precede code containing a dollar. Keep edits provisional
+      // until a matching run *outside* code proves this was a formula. MD4C
+      // can recognize that pair even when remark exposes its contents.
+      // Mirror MD4C's flanking check: a dollar followed by a letter
+      // cannot close the price in "$5, $x ...$".
+      const before = charBefore(source, i);
+      const after = charAt(source, j);
+      if (width === dollar && (!after || /[\s\p{P}\p{S}]/u.test(after))) {
+        pending.length = beforeFormula;
+        dollar = 0;
+      } else if (width <= 2 && (!before || /[\s\p{P}\p{S}]/u.test(before))) {
+        dollar = width;
+        beforeFormula = pending.length;
+      }
       syntax.lastIndex = j - start;
       continue;
     }
@@ -218,7 +228,6 @@ function blockEdits(source: string, block: Node): Edit[] {
       }
       continue;
     }
-    if (dollar) return [];
     const opening = i === mark.start;
     const j = i + mark.size;
     const left = mark.left && PUNCTUATION.test(charAt(source, mark.start + mark.size));
@@ -275,7 +284,7 @@ export function markdownWithCommonMarkCjkEmphasis(markdown: string): string {
   };
   // Most replies only need the attention tokenizer. Avoid the GFM autolink and
   // table scanners on that hot path.
-  const parser = /[|$]|~~/.test(source) ? extendedParser : emphasisParser;
+  const parser = /[|$]|~~|\\[(\[]/.test(source) ? extendedParser : emphasisParser;
   visit(parser.parse(source));
   if (edits.length === 0) return markdown;
   const parts = [markdown.slice(0, markdown.length - source.length)];
