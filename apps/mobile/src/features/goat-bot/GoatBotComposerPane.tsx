@@ -308,7 +308,10 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
       recovery.suspend();
       return;
     }
-    if (!ownerKey || !sendEnvironmentId) return;
+    if (!ownerKey || !sendEnvironmentId) {
+      if (retireEditor && !suspended) return recovery.guardUnbound(retireEditor);
+      return;
+    }
     if (suspended) {
       return recovery.resume(ownerKey, (saved) => {
         setLocal(true);

@@ -84,8 +84,14 @@ function useMobileBotProfiles(botId?: string) {
     if (!poolRoute) return listed?.bots;
     return live && listed ? poolProfiles(poolRoute, live) : undefined;
   }, [supportsProfiles, listed, live, poolRoute]);
+  // A refused pairing removes the route. Keep its label for the denial only,
+  // without using it as a roster or chat destination.
+  const refusal = poolRoute === null
+    ? home.environments.find((entry) => entry.environmentId === home.pickedEnvironmentId && entry.refused)
+    : undefined;
   return {
     poolRoute,
+    refusal,
     selected,
     environmentId,
     capabilities,
@@ -209,7 +215,7 @@ const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
  * once the roster has answered, so it never falls back to main.
  */
 export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironmentId?: string) {
-  const { selected, environmentId, capabilities, profiles, bots, connected, poolRoute } = useMobileBotProfiles(botId);
+  const { selected, environmentId, capabilities, profiles, bots, connected, poolRoute, refusal } = useMobileBotProfiles(botId);
   // Hold a logical selection while the elected owner remaps physical ids. A different
   // cluster or a missing mapping must never silently open a namesake.
   const request = JSON.stringify([rosterEnvironmentId, botId]);
@@ -238,7 +244,9 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
     member,
     main: botRosterGroups(listedBots).main,
     listedBots,
-    refusedBy: !moved && refused ? (selected?.label ?? environmentId) : null,
+    refusedBy: refusal && (!rosterEnvironmentId || rosterEnvironmentId === refusal.environmentId || previous)
+      ? (refusal.label ?? refusal.environmentId)
+      : !moved && refused ? (selected?.label ?? environmentId) : null,
     missing:
       botId !== undefined &&
       member === null &&

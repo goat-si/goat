@@ -25,6 +25,7 @@ import {
   setupComposer,
   typeInto,
 } from "./goatBotScreenTestHarness";
+import { clearDisplayData } from "../../persistence/pairedDisplayCache";
 import { GoatBotScreen } from "./GoatBotScreen";
 
 // The draft belongs to the bot, task and destination it is written for. Each test re-renders the
@@ -514,3 +515,35 @@ it("parks a pick still being read, and reports a lost file without sending or dr
     await chat.close();
   }
 });
+
+it.each(["logout", "pairing", "prior owner"])(
+  "never parks a mounted unresolved draft after %s retirement",
+  async (boundary) => {
+    const pending = { owner: "pending", account: boundary, logicalBot: "origin/goat" };
+    setup(boundary === "prior owner" ? main : null);
+    composer.canType = true;
+    screenSession.draftScope = boundary === "prior owner" ? { ...pending, owner: "A" } : pending;
+    const chat = await open(<GoatBotScreen visible />);
+    try {
+      if (boundary === "prior owner") {
+        move(null);
+        screenSession.draftScope = pending;
+        await chat.view.rerender(<GoatBotScreen visible />);
+      }
+      await typeInto(chat.view.container, "Unconfirmed draft");
+      expect(chat.typed()).toBe("Unconfirmed draft");
+      await act(async () => clearDisplayData(boundary === "logout" ? undefined : "replacement"));
+      expect(chat.typed()).toBe("");
+      move(main);
+      screenSession.draftScope = { ...pending, owner: "B" };
+      await chat.view.rerender(<GoatBotScreen visible />);
+      expect(chat.typed()).toBe("");
+      expect(chat.button("Restore draft")).toBeUndefined();
+      expect(chat.button("Move draft here")).toBeUndefined();
+      expect(screenSession.send).not.toHaveBeenCalled();
+    } finally {
+      screenSession.draftScope = undefined;
+      await chat.close();
+    }
+  },
+);

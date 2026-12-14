@@ -11,7 +11,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import { GoatBotRouteScreen } from "./GoatBotRouteScreen";
-import { keptAtom } from "./keptPerComputerStore";
+import { connectionRefusedAtom, keptAtom } from "./keptPerComputerStore";
 import { mobilePoolObserver, poolOwnerSnapshot } from "./mobilePoolOwner";
 
 vi.mock("react-native", () => ({ Text: "span", View: "div", Alert: {} }));
@@ -176,7 +176,7 @@ function mountRoute(status: HostStatus, botId?: string) {
     source.close();
     registry.dispose();
   };
-  return { host, show, source, writes, unmount };
+  return { host, show, source, writes, registry, unmount };
 }
 
 it.each([
@@ -215,6 +215,18 @@ it("keeps the ordinary roster once when the paired host has no Pool", async () =
     await show();
     expect(host.textContent).toBe("goat-chat-1");
     expect(writes).toHaveBeenCalledTimes(1);
+  } finally {
+    await unmount();
+  }
+});
+
+it("shows a refused member's computer while its Pool route is unavailable", async () => {
+  const { host, show, registry, unmount } = mountRoute(frame("1"), "reviewer1");
+  try {
+    await show();
+    expect(host.textContent).toBe("reviewer-chat-1");
+    await act(async () => registry.set(connectionRefusedAtom(env), true));
+    expect(host.textContent).toBe("GOAT on Desktop did not accept this device");
   } finally {
     await unmount();
   }

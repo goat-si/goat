@@ -29,6 +29,9 @@ function createRecovery() {
   // Drop the original editor and any pending picker at a permission boundary.
   // Only the separately retained local files may survive revalidation.
   let retireEditor: (() => void) | undefined;
+  // This editor may have no pairing yet, or follow an older confirmed owner.
+  // Its unmount must not park a draft after the retirement sweep.
+  let unbound: (() => void) | undefined;
   let draft: LocalDraft | null = null;
   let suspended = false;
   let leases: (() => void)[] = [];
@@ -47,14 +50,19 @@ function createRecovery() {
     suspended = false;
   }
   function retire(id?: string) {
-    if (id != null && owner?.environment !== id) return;
-    retireEditor?.();
-    clear();
+    const matches = id == null || owner?.environment === id;
+    if (!matches && !unbound) return;
+    unbound?.();
+    unbound = undefined;
+    if (matches) {
+      retireEditor?.();
+      clear();
+    }
     epoch++;
     publish();
   }
   function boundary(id: string | undefined, temporary: boolean) {
-    if (!temporary || !id) return retire(id);
+    if (!temporary || !id || unbound) return retire(id);
     if (owner?.environment !== id) return;
     validation++;
     if (suspended) return;
@@ -82,6 +90,11 @@ function createRecovery() {
     generation: () => epoch,
     suspended: () => suspended,
     suspend: () => { if (owner) boundary(owner.environment, true); },
+    guardUnbound(discard: () => void) {
+      if (discard === retireEditor) return;
+      unbound = discard;
+      return () => { if (unbound === discard) unbound = undefined; };
+    },
     bind(environment: string, key: string, destination: string, retireCurrent?: () => void) {
       if (suspended) return;
       if (owner?.key === key) {
