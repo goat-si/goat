@@ -196,6 +196,11 @@ pub enum Msg {
         ceiling: goat2_contracts::RuntimeMode,
         reply: Reply<crate::api::InterruptOutcome>,
     },
+    PersistenceControl {
+        action: goat2_contracts::PersistenceControlAction,
+        expected: RunId,
+        reply: Reply<Option<InputId>>,
+    },
     /// Direct non-chat 1-click thread goal control (Resume / Pause / Clear).
     GoalControl {
         action: goat2_contracts::GoalControlAction,
@@ -403,6 +408,7 @@ impl std::fmt::Debug for Msg {
             Msg::SwitchProvider { .. } => "switch_provider",
             Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
             Msg::Stop { .. } | Msg::StopCascade { .. } | Msg::StopStalled { .. } => "stop",
+            Msg::PersistenceControl { .. } => "persistence_control",
             Msg::GoalControl { .. } => "goal_control",
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",

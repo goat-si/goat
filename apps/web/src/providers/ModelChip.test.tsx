@@ -32,16 +32,9 @@ function keyDownEvent(
   key: string,
   options: { isComposing?: boolean; keyCode?: number; bubbles?: boolean; cancelable?: boolean; shiftKey?: boolean } = {},
 ): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", {
-    key,
-    isComposing: options.isComposing ?? false,
-    shiftKey: options.shiftKey ?? false,
-    bubbles: options.bubbles ?? true,
-    cancelable: options.cancelable ?? true,
-  });
-  if (options.keyCode !== undefined) {
-    Object.defineProperty(event, "keyCode", { value: options.keyCode, configurable: true });
-  }
+  const { keyCode, ...init } = options;
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+  if (keyCode !== undefined) Object.defineProperty(event, "keyCode", { value: keyCode, configurable: true });
   return event;
 }
 
@@ -168,6 +161,40 @@ describe("ModelChip IME guards (W7-3c)", () => {
     const trigger = document.querySelector<HTMLButtonElement>("[data-model-effort]")!;
     expect(trigger.disabled).toBe(true);
     expect(trigger.getAttribute("aria-description")).toBe("Applying model change…");
+  });
+
+  it("offers opt-in below the effort slider and only shows an active composer toggle", () => {
+    const port = makePort(entries);
+    function Chip() {
+      const [enabled, set] = useState(false);
+      return <ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread"
+        persistence={{ enabled, supported: true, disabled: false, toggle: () => set(!enabled) }} />;
+    }
+    render(<ProvidersProvider port={port}><Chip /></ProvidersProvider>);
+    const bar = () => document.querySelector('[data-persistence-toggle="composer"]');
+    expect(bar()).toBeNull();
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    const row = document.querySelector<HTMLButtonElement>("[data-effort-layer] [data-persistence-toggle]")!;
+    expect(row.getAttribute("aria-pressed")).toBe("false");
+    act(() => row.click());
+    expect(bar()?.getAttribute("aria-pressed")).toBe("true");
+    expect(row.getAttribute("aria-pressed")).toBe("true");
+    act(() => row.click());
+    expect(bar()).toBeNull();
+  });
+
+  it("never exposes persistence in generic model or effort controls", async () => {
+    const altered = structuredClone(entries);
+    const model = altered.find((entry) => entry.instanceId === initialSelection.instanceId)!.probe.models.find((item) => item.slug === initialSelection.model)!;
+    model.capabilities!.optionDescriptors!.push({ type: "boolean", id: "persistenceMode", label: "Persistence mode" });
+    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Default" /></ProvidersProvider>);
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    expect(document.querySelector('[data-extra-option="persistenceMode"]')).toBeNull();
+    expect(document.querySelector("[data-persistence-toggle]")).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!.click());
+    expect(document.querySelector("[data-model-panel]")).not.toBeNull();
+    expect(document.querySelector('[data-option-row="persistenceMode"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Persistence mode"]')).toBeNull();
   });
 
   it("shows the provider's Fast Mode switch and changes only that option", () => {

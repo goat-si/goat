@@ -28,6 +28,7 @@ import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ComposerExtraOptions, ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
+import { PersistenceToggle, type PersistenceChoice } from "./PersistenceToggle.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
@@ -210,7 +211,8 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
 
-export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, lockedReason = null }: {
+export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, lockedReason = null, persistence }: {
+  persistence?: PersistenceChoice | undefined;
   entriesOverride?: ServerProviderEntry[] | null; /** Why the chip cannot change the model (a thread on another machine), shown on the chip. */ lockedReason?: string | null;
   selection: Selection | null;
   /** A model change is waiting for the host: sending waits too, so the chip says why. */
@@ -406,10 +408,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             </button>
           </HintTooltip>
           {effortOpen && onChange ? <AnchoredPopup anchor={effortRef} popupRef={effortPopupRef} placement={{ side: "top", align: "end", gap: 8 }} zIndex={30} data-effort-popup="">
-            <ComposerEffortLayer selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusSlider={focusEffortSlider} onPick={handlePick} />
+            <ComposerEffortLayer persistence={deferredSelection ? undefined : persistence} selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusSlider={focusEffortSlider} onPick={handlePick} />
           </AnchoredPopup> : null}
         </>
       ) : null}
+      {persistence?.enabled && <PersistenceToggle choice={persistence} />}
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>{t("providers.modelChip.applying")}</span> : null}
       {!applying && !error && deferredSelection && deferredShort ? (
         <span
@@ -482,6 +485,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       {open && onChange ? (
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker
+            persistence={deferredSelection ? undefined : persistence}
             entries={entries}
             loaded={listed !== null}
             remote={entriesOverride !== undefined}
@@ -511,8 +515,8 @@ function translateTrait(label: string, t: ReturnType<typeof useWebT>): string {
   return key ? t(key) : label;
 }
 
-function ComposerEffortLayer({ selection: given, model, reasoning, disabled, focusSlider, onPick }: {
-  selection: Selection; model: ServerProviderModel | undefined; reasoning: SelectDescriptor; disabled: boolean; focusSlider: (input: HTMLInputElement | null) => void; onPick: (s: Selection) => void;
+function ComposerEffortLayer({ persistence, selection: given, model, reasoning, disabled, focusSlider, onPick }: {
+  persistence?: PersistenceChoice | undefined; selection: Selection; model: ServerProviderModel | undefined; reasoning: SelectDescriptor; disabled: boolean; focusSlider: (input: HTMLInputElement | null) => void; onPick: (s: Selection) => void;
 }) {
   const t = useWebT();
   const selection = persisted(given, model);
@@ -537,6 +541,7 @@ function ComposerEffortLayer({ selection: given, model, reasoning, disabled, foc
         </SliderPrimitive.Track>
       </SliderPrimitive.Control>
     </SliderPrimitive.Root>
+    {persistence && <PersistenceToggle choice={persistence} panel />}
     {tier && selectableProviderOptionChoices(tier).length > 1 ? <div><div style={text(12, MUTED, 500)}>{t("modelChip.effort.serviceTier")}</div><div role="group" aria-label={t("modelChip.effort.serviceTier")} style={{ backgroundColor: "var(--goat2-surface-muted, #ECECEC66)", borderRadius: 8, display: "flex", gap: 2, padding: 2 }}>
       {selectableProviderOptionChoices(tier).map((choice) => <button key={choice.id} type="button" disabled={disabled} aria-pressed={optionValue(selection, tier) === choice.id} onClick={() => onPick(withOption(selection, tier.id, choice.id))} style={{ all: "unset", ...text(12, INK, 500), cursor: disabled ? "default" : "pointer", flex: 1, textAlign: "center", padding: 5, borderRadius: 6, ...(optionValue(selection, tier) === choice.id ? { backgroundColor: "var(--goat2-popover, #FFFFFF)", boxShadow: "var(--goat2-shadow-effort-thumb)" } : {}) }}>{translateTrait(choice.label, t)}</button>)}
     </div></div> : null}
@@ -629,7 +634,7 @@ function OptionRows({ selection, model, onPick }: { selection: Selection; model:
   const reasoning = reasoningOf(model);
   const speed = speedOf(model);
   // A Speed row already covers speed: a fastMode switch next to a service tier would be a second speed control (review P3).
-  const rest = descriptorsOf(model).filter((d) => d !== reasoning && d.id !== speed?.id && !(speed && d.id === "fastMode")
+  const rest = descriptorsOf(model).filter((d) => d.id !== "persistenceMode" && d !== reasoning && d.id !== speed?.id && !(speed && d.id === "fastMode")
     && !(d.type === "select" && selectableProviderOptionChoices(d).length < 2));
   if (rest.length === 0) return null;
   const sel = persisted(selection, model);
@@ -685,7 +690,8 @@ function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onCh
  * Opens on the currently selected model's provider tab without auto-focusing Search; picking a model keeps
  * the panel open so effort and speed follow it.
  */
-export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false }: {
+export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false, persistence }: {
+  persistence?: PersistenceChoice | undefined;
   remote?: boolean;
   entries: ServerProviderEntry[];
   /** False while the provider list has not arrived (or another machine's read failed): nothing is known to be missing. */
@@ -888,6 +894,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
           <EffortColumn selection={selection} model={current} onPick={onPick} />
         </div>
         <SpeedRow selection={selection} model={current} onPick={onPick} />
+        {persistence && <PersistenceToggle choice={persistence} panel />}
         <OptionRows selection={selection} model={current} onPick={onPick} />
       </div>
     </div>

@@ -842,6 +842,25 @@ describe("GOAT 2 command methods", () => {
     });
   });
 
+  it("sends both persistenceMode values alongside ordinary effort on model changes", async () => {
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      for (const value of [true, false]) {
+        yield* dispatchGoat2Command(wire, {
+          type: "thread.model-selection.set", commandId: cid(String(value)), threadId: tid(),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("local"), model: "model",
+            options: [{ id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value }],
+          },
+        });
+      }
+      return host.sent;
+    })));
+    expect(sent).toMatchObject([true, false].map((value) => ({
+      type: "change_thread", threadId: "thread-1",
+      modelSelection: { options: [{ id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value }] },
+    })));
+  });
+
   it("maps thread.create to start_thread for real and synthetic folder projects", async () => {
     const { sent } = await run(
       scoped((host, wire) =>

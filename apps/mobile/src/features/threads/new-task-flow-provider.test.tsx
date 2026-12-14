@@ -412,6 +412,21 @@ const firstMessage = {
   createdAt: "2026-11-11T00:00:00Z",
 };
 
+it("sends persistence only with its own draft without teaching the next one its options", async () => {
+  const { setStickyComposerModelSelection } = await import("../../state/use-composer-drafts");
+  const { rememberModelOptions } = await import("../../state/use-model-option-memory");
+  using screen = setup();
+  await screen.render(true);
+  const model = { instanceId: "local", model: "example" };
+  const options = [{ id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value: true }];
+  act(() => mocks.writeSettings(screen.current.draftKey, { modelSelection: model }));
+  act(() => screen.current.setSelectedModelOptions(options));
+  act(() => screen.current.setPrompt("Continue"));
+  expect(screen.current.buildPendingTaskMessage(firstMessage)?.modelSelection).toEqual({ ...model, options });
+  expect(rememberModelOptions).not.toHaveBeenCalled();
+  expect(setStickyComposerModelSelection).not.toHaveBeenCalled();
+});
+
 it("builds no first message from a new draft that asks /side, and says why", async () => {
   using screen = setup();
   await screen.render(true);

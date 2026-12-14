@@ -52,3 +52,46 @@ crate::open_enum! {
     Plan => "plan",
     }
 }
+
+/// Per-thread override, separate from the ordinary reasoning choice restored on disable.
+pub const PERSISTENCE_MODE_OPTION: &str = "persistenceMode";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistenceControlAction {
+    Pause,
+    Resume,
+}
+
+impl ProviderOptionSelection {
+    pub fn is_persistence_option(&self) -> bool {
+        self.id == PERSISTENCE_MODE_OPTION
+            || (self.id == "reasoningEffort"
+                && matches!(&self.value, ProviderOptionSelectionValue::Text(value) if value == "persistent"))
+    }
+}
+
+impl ModelSelection {
+    /// Explicit false also fences the next start from adopting an existing turn.
+    pub fn persistence_mode(&self) -> Option<bool> {
+        let options = self.options.as_deref()?;
+        if let Some(option) = options.iter().find(|o| o.id == PERSISTENCE_MODE_OPTION) {
+            return match option.value {
+                ProviderOptionSelectionValue::Flag(value) => Some(value),
+                ProviderOptionSelectionValue::Text(_) => None,
+            };
+        }
+        options
+            .iter()
+            .any(ProviderOptionSelection::is_persistence_option)
+            .then_some(true)
+    }
+
+    pub fn without_persistence(&self) -> Self {
+        let mut selection = self.clone();
+        if let Some(options) = &mut selection.options {
+            options.retain(|option| !option.is_persistence_option());
+        }
+        selection
+    }
+}

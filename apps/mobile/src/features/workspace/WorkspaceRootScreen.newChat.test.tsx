@@ -79,6 +79,10 @@ vi.mock("../home/HomeRouteScreen", () => ({
   ),
 }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
     mocks.dock = props;
@@ -149,9 +153,14 @@ describe("iPhone Threads Compose", () => {
   });
 
   it("keeps the Terminals filter's + on the terminal launcher", async () => {
+    const frames: FrameRequestCallback[] = [];
+    using _frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
     setThreadsTabFilter("terminals");
     const view = await renderRoot();
     try {
+      expect(view.container.querySelector('[data-testid="phone-home"]')).toBeNull();
+      act(() => frames.splice(0).forEach((cb) => cb(0)));
+      act(() => frames.splice(0).forEach((cb) => cb(16)));
       const home = view.container.querySelector('[data-testid="phone-home"]');
       expect(home).not.toBeNull();
       expect(mocks.dock?.composer).toBe("terminal");

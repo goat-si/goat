@@ -2,6 +2,7 @@
 // hover preview, as ThreadSidebarList draws it.
 import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { persistenceEnabled } from "@goat2/client/persistence";
 import { SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -35,7 +36,9 @@ export const SidebarRowItem = memo(function SidebarRowItem({ hoverCard, hoverKey
   return (
     <SidebarThreadHoverPreview threadId={hoverCard.id} environmentId={row.thread.environmentId} threadKey={hoverKey} threadTitle={hoverCard.title} card={hoverCard}
       isActive={row.isActive} dragging={hoverDragging} onPrewarm={client ? () => prewarmRowThread(client, hoverKey) : undefined} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
-      <SortableThreadRow {...row} wokeAt={wokeAt} />
+      <SortableThreadRow {...row} wokeAt={wokeAt}
+        persistence={hoverCard.kind !== "bot" && !hoverCard.fenced && persistenceEnabled(hoverCard.engine.modelSelection)
+          ? hoverCard.persistencePausedRunId ? "paused" : "on" : null} />
     </SidebarThreadHoverPreview>
   );
 });

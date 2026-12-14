@@ -60,6 +60,7 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         Msg::Stop {
             reply: Some(reply), ..
         } => drop(reply.send(Err(gone()))),
+        Msg::PersistenceControl { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::GoalControl { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ResumeQueue(reply) | Msg::HoldQueue { reply, .. } => drop(reply.send(Err(gone()))),

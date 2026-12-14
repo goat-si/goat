@@ -318,6 +318,28 @@ afterEach(() => {
 });
 
 describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {
+  it("marks persistent and confirmed paused threads without replacing the title", () => {
+    const base = makeThreadShellFixture({ environmentId: ENV_ID, id: ThreadId.make("persistent"), title: "Task" });
+    const rows = [null, RunId.make("paused-run")].map((persistencePausedRunId, index) => ({
+      ...base,
+      id: ThreadId.make(`thread-${index}`),
+      modelSelection: { ...base.modelSelection, options: [{ id: "persistenceMode", value: true }] },
+      persistencePausedRunId,
+    }));
+    const view = mount(<div>{[base, ...rows].map((thread) => (
+      <ThreadListV2Row
+        key={thread.id} thread={thread} variant="card" wokeAt={null}
+        timeLabel="5m" snoozePresetMinute="2026-12-03T12:05"
+        project={null} providers={undefined} providerInstance={null} environmentLabel={null}
+        {...noopRowCallbacks}
+      />
+    ))}</div>);
+    expect(view.querySelectorAll('[data-symbol="repeat"]')).toHaveLength(1);
+    expect(view.querySelectorAll('[data-symbol="pause"]')).toHaveLength(1);
+    expect(view.querySelector('[data-row*="Persistence mode"][data-row*="Paused"]')?.textContent)
+      .toContain("Task");
+  });
+
   it("folds two remote threads launched on two machines under their host launcher into one Priority row with '2 threads'", () => {
     const coordinator = makeThreadShellFixture({
       environmentId: ENV_ID,

@@ -263,6 +263,16 @@ impl Actor {
             Command::Interrupt { turn_id, reply } => {
                 let _ = reply.send(self.interrupt(&turn_id));
             }
+            Command::PausePersistence { turn_id, reply } => {
+                // Already queued completions and goal changes take precedence.
+                while let Ok(inbound) = self.inbound.try_recv() {
+                    self.on_inbound_event(Some(inbound)).await;
+                    if self.exited {
+                        return;
+                    }
+                }
+                self.pause_persistence(turn_id, reply);
+            }
             Command::StopHeldTurn {
                 native_turn_id,
                 reply,
@@ -309,7 +319,7 @@ impl Actor {
             Command::GoalControl { reply, .. } => {
                 let _ = reply.send(Err(EngineError::Transport(reason)));
             }
-            Command::Answer { reply, .. } => {
+            Command::PausePersistence { reply, .. } | Command::Answer { reply, .. } => {
                 let _ = reply.send(Err(EngineError::Transport(reason)));
             }
             Command::ReadSubagentDetail { reply, .. } => {

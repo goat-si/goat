@@ -4,6 +4,7 @@ import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts"
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
 import { stagePaletteItems } from "../stagePaletteItems";
+import { persistencePaletteItems } from "../persistencePaletteItems";
 import { diffPaletteItems } from "../diffPaletteItems";
 import { snapShotPaletteItems } from "../snapShotPaletteItems";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
@@ -204,6 +205,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     browserClaimPaletteItem(),
     ...stagePaletteItems(),
     ...diffPaletteItems(routeThreadRef),
+    ...persistencePaletteItems(),
     ...snapShotPaletteItems(),
     ...rightPanelPaletteItems(routeThreadRef !== null),
   ];

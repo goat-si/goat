@@ -1,4 +1,5 @@
 // Model selection, runtime mode and plan mode of a thread column (split from ThreadMode.tsx).
+import { withoutPersistence } from "@goat2/client/persistence";
 import { useWelcomeDefault } from "../../onboarding/useWelcomeDefault.ts";
 import { useEffect, useEffectEvent, useState } from "react";
 import { firstHealthyProviderSelection, useLastUsedModelSelection, writePersistedLastUsedModel } from "../../surfaces.ts";
@@ -23,13 +24,14 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   const providerLock = useProviderLock(card);
   // NEW-CHAT-MODEL-01: pre-select last-used model/effort on New Chat (falling back to welcome default or first healthy provider).
   const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null);
-  const selectionMachine = newTarget.selectionMachineKey;
+  const selectionMachine = JSON.stringify([newTarget.selectionMachineKey, newTarget.projectId]);
   const setNewSelection = (selection: Selection | null) => {
     setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
     if (selection && !newTarget.machine) writePersistedLastUsedModel(selection);
   };
   const lastUsedModel = useLastUsedModelSelection();
-  const savedDefault = useWelcomeDefault();
+  const welcome = useWelcomeDefault();
+  const savedDefault = welcome ? withoutPersistence(welcome) : null;
   const localNewChatFallback: Selection | null = newTarget.machine
     ? null
     : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
@@ -64,7 +66,7 @@ export function useThreadModes({ card, newTarget, setNewSelection, run, threadMa
   // as v1 applies project defaults to a fresh draft.
   const applyProjectModel = useEffectEvent(() => {
     const m = newTarget.modelSelection;
-    if (m) setNewSelection({ instanceId: m.instanceId, model: m.model, ...(m.options ? { options: m.options.map((o) => ({ id: o.id, value: o.value })) } : {}) });
+    if (m) setNewSelection(withoutPersistence({ instanceId: m.instanceId, model: m.model, ...(m.options ? { options: m.options.map((o) => ({ id: o.id, value: o.value })) } : {}) }));
   });
   // Keyed by value (project + default), so a re-sent projects frame keeps a model the person picked.
   useEffect(() => {

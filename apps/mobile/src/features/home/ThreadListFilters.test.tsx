@@ -348,7 +348,7 @@ describe("ThreadListFilters row alignment", () => {
       const host = document.createElement("div");
       const root = createRoot(host);
       const onToggle = vi.fn();
-      const render = (selected: boolean) => act(() => root.render(
+      const render = (selected: boolean, count: number | null = 2) => act(() => root.render(
         <ThreadListFilters
           gutter={0}
           environments={[{ environmentId: EnvironmentId.make("env-1"), label: "Mac" }]}
@@ -357,14 +357,17 @@ describe("ThreadListFilters row alignment", () => {
           selectedProjectKey="proj"
           onEnvironmentChange={vi.fn()}
           onProjectChange={vi.fn()}
-          terminals={{ count: 2, selected, onToggle }}
+          terminals={{ count, selected, onToggle }}
         />,
       ));
       try {
+        render(false, null);
+        const pending = host.querySelector('[aria-label="Terminals"]');
+        expect(pending?.textContent).toBe("Terminals");
         render(false);
         const row = host.querySelector('[data-horizontal="true"][data-row-align="center"]')!;
         const button = row.querySelector<HTMLButtonElement>('[role="button"][aria-label="Terminals, 2 running"]');
-        expect(button).not.toBeNull();
+        expect(button).toBe(pending);
         expect(button?.textContent).toContain("Terminals 2");
         expect(button?.getAttribute("aria-selected")).toBe("false");
         expect(button?.classList.contains("min-h-[44px]")).toBe(true);

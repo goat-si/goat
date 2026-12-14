@@ -359,6 +359,7 @@ function childCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined
     a.title === b.title &&
     a.status === b.status &&
     a.activeRunId === b.activeRunId &&
+    a.persistencePausedRunId === b.persistencePausedRunId &&
     a.activeRunStartedAt === b.activeRunStartedAt &&
     a.latestRunCompletedAt === b.latestRunCompletedAt &&
     a.latestRunOutcome === b.latestRunOutcome &&
@@ -385,6 +386,7 @@ function ownCardViewEqual(a: ThreadCard | undefined, b: ThreadCard | undefined):
     a.botId === b.botId &&
     a.status === b.status &&
     a.activeRunId === b.activeRunId &&
+    a.persistencePausedRunId === b.persistencePausedRunId &&
     a.activeRunStartedAt === b.activeRunStartedAt &&
     a.appliedSeq === b.appliedSeq &&
     engineDriverEqual(a.engineRef?.driver, b.engineRef?.driver) &&

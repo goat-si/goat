@@ -132,6 +132,7 @@ macro_rules! forwarded {
             }
             ClientFrame::ReorderPinnedThread { machine: $bind, .. }
             | ClientFrame::StopHeldTurn { machine: $bind, .. }
+            | ClientFrame::PersistenceControl { machine: $bind, .. }
             | ClientFrame::GoalControl { machine: $bind, .. } => {
                 $body(ThreadCommandKind::MoreCommand)
             }
@@ -245,6 +246,10 @@ mod tests {
             (
                 serde_json::json!({"type":"memory_turn_receipt","reqId":"r","clientRequestId":"c","threadId":"t","turnId":"turn","machine":machine}),
                 ThreadCommandKind::MergeReceipts,
+            ),
+            (
+                serde_json::json!({"type":"persistence_control","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"action":"resume","expectedRunId":"run"}),
+                ThreadCommandKind::MoreCommand,
             ),
             (
                 serde_json::json!({"type": "goal_control", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "action": "resume"}),

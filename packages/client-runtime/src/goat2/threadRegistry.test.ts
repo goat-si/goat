@@ -9,6 +9,7 @@ import {
   removeGoat2ThreadCard,
   selectGoat2ChildCards,
   onGoat2ChildCardsChange,
+  onGoat2ThreadCardChange,
 } from "./threadRegistry.ts";
 
 const card = (id: string, overrides: Partial<ThreadCard> = {}): ThreadCard =>
@@ -23,6 +24,23 @@ const delegated = (threadId: string, environmentId: string) =>
   ({ kind: "launch", threadId, environmentId, environmentLabel: null, threadTitle: null, via: "delegate_task" }) as NonNullable<ThreadCard["launchedBy"]>;
 
 describe("GOAT 2 child cards", () => {
+  it("notifies own and child readers when only the confirmed persistence pause changes", () => {
+    const wire = {} as Parameters<typeof recordGoat2ThreadCard>[0];
+    const idle = card("child", { status: "idle", parent: { threadId: "parent", byItemId: "item" } });
+    recordGoat2ThreadCard(wire, idle);
+    let own = 0;
+    let children = 0;
+    const offOwn = onGoat2ThreadCardChange(wire, "child", () => { own++; });
+    const offChildren = onGoat2ChildCardsChange(wire, "parent", () => { children++; });
+    const paused = { ...idle, persistencePausedRunId: "observed-run" };
+    recordGoat2ThreadCard(wire, paused);
+    recordGoat2ThreadCard(wire, { ...paused });
+    recordGoat2ThreadCard(wire, idle);
+    offOwn();
+    offChildren();
+    expect({ own, children }).toEqual({ own: 2, children: 2 });
+  });
+
   it("lists remote tasks under their launcher when the launch names its machine by another node id", () => {
     const cc05 = { nodeId: "uuid-cc05", name: "cc-05" };
     const lidge = { nodeId: "uuid-lidge", name: "lidge" };

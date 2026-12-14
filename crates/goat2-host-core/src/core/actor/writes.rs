@@ -271,10 +271,10 @@ impl Actor {
         // A continuation never shares a batch: start_continuation takes it alone, and inside a
         // larger batch it would go out with start_turn as a prompt. First: it runs alone;
         // later: the batch stops before it.
-        if let Some(at) = batch
-            .iter()
-            .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
-        {
+        if let Some(at) = batch.iter().position(|q| {
+            goat2_host_ports::core::persistence::is_resume(&q.input_id)
+                || self.continuations.iter().any(|(id, _)| *id == q.input_id)
+        }) {
             batch.truncate(at.max(1));
         }
         batch

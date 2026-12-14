@@ -1,3 +1,4 @@
+import { persistenceEnabled } from "@goat2/client/persistence";
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import * as Dialog from "../../components/ui/Dialog";
 import React, { useCallback, useEffect, useMemo } from "react";
@@ -443,7 +444,6 @@ export function NewTaskFlowProvider(
     if (!selectedModel || !selectedProjectDraftKey) {
       return;
     }
-    rememberModelOptions(selectedModel.instanceId, selectedModel.model, options ?? []);
     const nextSelection: ModelSelection = options
       ? { ...selectedModel, options }
       : {
@@ -453,6 +453,9 @@ export function NewTaskFlowProvider(
     updateComposerDraftSettings(selectedProjectDraftKey, {
       modelSelection: nextSelection,
     });
+    // Enabling pins an ordinary effort. Do not teach another draft that implicit choice.
+    if (persistenceEnabled(nextSelection) !== persistenceEnabled(selectedModel)) return;
+    rememberModelOptions(selectedModel.instanceId, selectedModel.model, options ?? []);
     setStickyComposerModelSelection(nextSelection);
   };
 

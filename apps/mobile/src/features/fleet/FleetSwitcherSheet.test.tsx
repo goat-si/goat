@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { EnvironmentId, ProviderInstanceId } from "@goat2/contracts";
-import { act, type ReactNode } from "react";
+import { Profiler, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -379,6 +379,34 @@ describe("MachinePill & FleetSwitcherSheet", () => {
     expect(onPress).toHaveBeenCalledOnce();
 
     act(() => root.unmount());
+  });
+
+  it("commits the sheet and chip before building matching machine rows", () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const commits: string[] = [];
+    const record = () => {
+      const chip = host.querySelector('[data-testid="fleet-filter-needs_you"]');
+      const rows = host.querySelector('[data-testid="legend-list"]');
+      if (chip) commits.push([chip.getAttribute("aria-selected"), Boolean(rows)].join("/"));
+    };
+    try {
+      act(() => root.render(
+        <Profiler id="switcher" onRender={record}>
+          <FleetSwitcherSheet open machines={makeThirtyMachines()} pinnedIds={[]} recentIds={[]}
+            selectedEnvironmentId={null} onClose={vi.fn()} onTogglePin={vi.fn()}
+            onSelectMachine={vi.fn()} onPairMachine={vi.fn()} />
+        </Profiler>,
+      ));
+      expect(commits[0]).toBe("false/false");
+      expect(commits.at(-1)).toBe("false/true");
+      commits.length = 0;
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="fleet-filter-needs_you"]')!.click());
+      expect(commits[0]).toBe("true/false");
+      expect(commits.at(-1)).toBe("true/true");
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("filters 30 machines by health chip & search and switches in 2 taps", () => {

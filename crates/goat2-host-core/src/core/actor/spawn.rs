@@ -47,6 +47,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         Msg::SwitchProvider { .. }
         | Msg::ReconcileBotProvider { .. }
         | Msg::ChangeThread(..)
+        | Msg::PersistenceControl { .. }
         | Msg::GoalControl { .. }
         | Msg::Resolve(..)
         | Msg::ResolveEscalation(..)

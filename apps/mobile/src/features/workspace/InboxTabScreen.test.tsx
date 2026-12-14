@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { WorkspaceTabsContext } from "./workspace-tabs-context";
+import { initialWorkspaceTabsState } from "./workspace-tabs-state";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -60,8 +63,16 @@ vi.mock("react-native", () => ({
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
-  ScrollView: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  ScrollView: (props: {
+    children?: ReactNode;
+    testID?: string;
+    contentOffset?: { y: number };
+    onScroll?: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
+  }) => (
+    <div data-testid={props.testID} data-offset={props.contentOffset?.y}
+      onScroll={() => props.onScroll?.({ nativeEvent: { contentOffset: { y: 128 } } })}>
+      {props.children}
+    </div>
   ),
   Pressable: (props: {
     children?: ReactNode;
@@ -339,9 +350,19 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
 
     const host = document.createElement("div");
     const root = createRoot(host);
-    act(() => {
-      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
-    });
+    let offset = 0;
+    const render = (active: boolean) => act(() => root.render(
+      <WorkspaceTabsContext value={{
+        state: initialWorkspaceTabsState("inbox"), dispatch: vi.fn(), settingsOpen: false,
+        isTabActive: () => active, bottomClearance: 0,
+        getScrollOffset: () => offset, recordScrollOffset: (_, next) => { offset = next; },
+      }}>
+        <NativeWorkspaceTabActivityContext value={{ active, isActive: () => active }}>
+          <InboxTabScreen onOpenAccountMenu={() => {}} />
+        </NativeWorkspaceTabActivityContext>
+      </WorkspaceTabsContext>,
+    ));
+    render(true);
 
     // Grouped view is default and groups items by machine
     expect(host.querySelector('[data-testid="inbox-grouped-list"]')).not.toBeNull();
@@ -370,6 +391,13 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
       decisionFilter.click();
     });
     expect(host.querySelector('[data-testid="approval-card"]')).toBeNull();
+
+    act(() => host.querySelector("[data-offset]")?.dispatchEvent(new Event("scroll")));
+    render(false);
+    expect(host.querySelector('[data-testid="inbox-grouped-list"]')).toBeNull();
+    render(true);
+    expect(host.querySelector('[data-testid="inbox-filter-decision"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(host.querySelector("[data-offset]")?.getAttribute("data-offset")).toBe("128");
 
     // Reset to All and toggle Focus mode -> hides grouped list below focus card
     const allFilter = host.querySelector('[data-testid="inbox-filter-all"]') as HTMLButtonElement;

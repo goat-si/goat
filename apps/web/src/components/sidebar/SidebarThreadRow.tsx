@@ -128,6 +128,7 @@ import { InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+import { PersistenceIcon } from "../../providers/PersistenceToggle.tsx";
 import { useWebT } from "../../i18n/index.ts";
 
 // Retain each trigger's Base UI root; keep a popup mounted after its first open for exit transitions.
@@ -441,6 +442,7 @@ type SidebarThreadRowProps = {
   sweepAction: SidebarSweepAction | null;
   snoozeWakeLabelText: string | null;
   wokeAt: string | null;
+  persistence?: "on" | "paused" | null;
   isActive: boolean;
   // Set on the active row only; scrolls it into view when a reveal is owed.
   revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
@@ -1008,6 +1010,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       onThreadActivate={onThreadActivate}
     />
   );
+  const translate = useWebT();
+  const persistenceLabel = props.persistence
+    ? `${translate("thread.persistence.mode")} · ${props.persistence === "paused" ? translate("thread.persistence.paused") : translate("thread.persistence.on")}`
+    : undefined;
+  const persistenceIndicator = props.persistence && (
+    <span data-persistence-indicator={props.persistence} className="inline-flex shrink-0 text-muted-foreground" aria-hidden="true">
+      <PersistenceIcon paused={props.persistence === "paused"} />
+    </span>
+  );
   const draftIndicator = hasUnsentDraft ? (
     <RowTooltip popup={<TooltipPopup side="top">Unsent draft</TooltipPopup>}>
       <TooltipTrigger
@@ -1076,6 +1087,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 data-sidebar-row={threadKey}
                 data-sidebar-parent={props.navigationParent}
                 aria-label={accessibility.label}
+                aria-description={persistenceLabel}
                 aria-current={accessibility.current}
                 data-testid="sidebar-row-slim"
                 aria-busy={isRegeneratingTitle || undefined}
@@ -1100,6 +1112,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {props.project ? <ProjectFavicon project={props.project} className="size-4" /> : null}
             </span>
             {draftIndicator}
+            {persistenceIndicator}
             {title}
             {externalLauncherBadge}
             {historyArchiveHint}
@@ -1310,6 +1323,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               data-sidebar-row={threadKey}
               data-sidebar-parent={props.navigationParent}
               aria-label={accessibility.label}
+              aria-description={persistenceLabel}
               aria-current={accessibility.current}
               data-testid="sidebar-row-card"
               aria-busy={isRegeneratingTitle || undefined}
@@ -1349,6 +1363,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   />
                 ) : null}
                 {draftIndicator}
+                {persistenceIndicator}
                 {title}
                 {historyArchiveHint}
                 {pinIndicator}

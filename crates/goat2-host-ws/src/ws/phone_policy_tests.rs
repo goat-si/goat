@@ -208,3 +208,23 @@ fn codex_hooks_phone_policy_blocks_remote_pivot_and_mutations() {
     );
     assert!(!phone_frame_allowed(&local_cwd_list));
 }
+
+#[test]
+fn persistence_controls_require_operate_on_the_owning_host() {
+    for action in ["pause", "resume"] {
+        let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "persistence_control", "reqId": "request", "clientRequestId": "key",
+            "threadId": "thread", "expectedRunId": "run", "action": action,
+        }))
+        .unwrap();
+        assert!(phone_frame_allowed_for_scopes(
+            &frame,
+            &["orchestration:operate"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes(
+            &frame,
+            &["orchestration:read"]
+        ));
+        assert!(!temporary_web_frame_allowed(&frame));
+    }
+}

@@ -199,6 +199,7 @@ pub(super) async fn start_launched_codex(
     // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let terminal_recheck = options.terminal_recheck;
+    let (goal_knowledge, goal_ready) = tokio::sync::watch::channel(GoalKnowledge::Pending);
     let actor = Actor {
         busy: busy.clone(),
         codex_zone,
@@ -231,6 +232,7 @@ pub(super) async fn start_launched_codex(
         // lists turns before sending (v1 CodexTurnStartGuard.ts:58-73,113-116).
         thread_active: opened_active,
         goal_active: false,
+        goal_knowledge,
         goal_revision: 0,
         goal_delivery: Arc::clone(&goal_delivery),
         held_goal: None,
@@ -292,6 +294,7 @@ pub(super) async fn start_launched_codex(
             commands,
             busy,
             goal_delivery,
+            goal_ready,
             pgid,
             redact,
             output_redaction,

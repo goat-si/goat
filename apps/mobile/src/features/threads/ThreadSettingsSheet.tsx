@@ -12,6 +12,11 @@ import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions, nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import { withRememberedModelOptions } from "../../state/use-model-option-memory";
+import { AuthOrchestrationOperateScope } from "@goat2/contracts";
+import { machineTransportId } from "../../lib/fleetMachineKey";
+import { useEnvironmentScope } from "../../state/session";
+import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
+import { persistenceCatalogReady, persistenceToggle } from "./threadPersistence";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { ThreadSettingsCatalogScreen } from "./ThreadSettingsCatalog";
 import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
@@ -133,6 +138,13 @@ export function ExistingThreadModelPickerRouteScreen() {
 
 function useNewTaskSettingsSession(): ThreadSettingsSessionProps {
   const flow = useNewTaskFlow();
+  const transport = flow.selectedEnvironmentId ? machineTransportId(flow.selectedEnvironmentId) : null;
+  const connected = useRemoteEnvironmentRuntime(transport)?.connectionState === "connected";
+  const canOperate = useEnvironmentScope(transport, AuthOrchestrationOperateScope);
+  const descriptors = resolveProviderOptionDescriptors({
+    capabilities: flow.selectedModelOption?.capabilities,
+    selections: flow.selectedModel?.options,
+  });
   return {
     environmentId: flow.selectedEnvironmentId,
     projectId: flow.selectedProject?.id ?? null,
@@ -144,10 +156,13 @@ function useNewTaskSettingsSession(): ThreadSettingsSessionProps {
     onPromptChange: flow.setPrompt,
     onSelectModel: (option) => flow.setSelectedModelKey(option.key, option.selection.options),
     restoreSelection: withRememberedModelOptions,
-    optionDescriptors: resolveProviderOptionDescriptors({
-      capabilities: flow.selectedModelOption?.capabilities,
-      selections: flow.selectedModel?.options,
-    }),
+    optionDescriptors: descriptors,
+    persistence: persistenceToggle(
+      flow.selectedModel,
+      persistenceCatalogReady(flow.selectedProviderStatus) && !flow.selectedModelOption?.isUnavailable ? descriptors : [],
+      !connected || !canOperate || flow.submitting || !flow.draftKey,
+      (selection) => flow.setSelectedModelOptions(selection.options),
+    ),
     onUpdateOptionSelections: flow.setSelectedModelOptions,
     runtimeMode: flow.runtimeMode,
     onUpdateRuntimeMode: flow.setRuntimeMode,

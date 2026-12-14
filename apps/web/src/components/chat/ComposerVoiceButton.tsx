@@ -8,7 +8,15 @@ import type { EnvironmentId } from "@goat2/contracts";
 import { subscribeDesktopHostEndpoint } from "../../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../../host/hostHttpBase.ts";
 import { useWebT } from "../../i18n/index.ts";
-import { VoiceModelDialog } from "../../speech/VoiceModelDialog.tsx";
+import { deferredDialog } from "../../deferredDialog.ts";
+import type { VoiceModelDialogProps } from "../../speech/VoiceModelDialog.tsx";
+
+// The microphone only needs speech status until the person opens model management.
+const VoiceModelDialog = deferredDialog<VoiceModelDialogProps>(
+  () => import("../../speech/VoiceModelDialog.tsx").then((m) => m.VoiceModelDialog),
+  (props) => props.open,
+  (props) => props.onOpenChange(false),
+);
 
 export interface ComposerSpeechCapability {
   readonly backendAttached: boolean;

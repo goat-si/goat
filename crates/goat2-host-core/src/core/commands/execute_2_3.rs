@@ -834,6 +834,23 @@ pub(super) async fn execute_3(
                 ..thread_value(&thread_id)
             })
         }
+        Command::PersistenceControl {
+            thread_id,
+            action,
+            expected_run_id,
+            ..
+        } => {
+            let input_id = ask(host, &thread_id, |reply| Msg::PersistenceControl {
+                action,
+                expected: expected_run_id,
+                reply,
+            })
+            .await?;
+            Ok(CommandValue {
+                input_id,
+                ..thread_value(&thread_id)
+            })
+        }
         Command::GoalControl {
             thread_id, action, ..
         } => {

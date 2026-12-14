@@ -135,6 +135,10 @@ vi.mock("./InboxTabScreen", () => ({ InboxTabScreen: () => null }));
 vi.mock("./LibraryTabScreen", () => ({ LibraryTabScreen: () => null }));
 vi.mock("./ThreadsTabDemoView", () => ({ ThreadsTabDemoView: () => null }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: () => null,
   museDockBottomClearance: () => 0,

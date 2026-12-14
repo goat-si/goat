@@ -295,7 +295,7 @@ export function ThreadListFilters(
     /** List padding the scroller bleeds through so pills start where row content does. */
     readonly gutter: number;
     readonly terminals?: {
-      readonly count: number;
+      readonly count: number | null;
       readonly selected: boolean;
       readonly onToggle: () => void;
     } | undefined;
@@ -363,14 +363,18 @@ export function ThreadListFilters(
           <Pressable
             testID="threads-filter-terminals"
             accessibilityRole="button"
-            accessibilityLabel={gt("Terminals, {count} running", { count: terminals.count })}
+            accessibilityLabel={
+              terminals.count === null
+                ? gt("Terminals")
+                : gt("Terminals, {count} running", { count: terminals.count })
+            }
             accessibilityState={{ selected: terminals.selected }}
             onPress={terminals.onToggle}
             className="min-h-[44px] justify-center active:opacity-70"
             hitSlop={Platform.OS === "android" ? 2 : undefined}
           >
             <Chip
-              label={`${gt("Terminals")} ${terminals.count}`}
+              label={terminals.count === null ? gt("Terminals") : `${gt("Terminals")} ${terminals.count}`}
               icon={{ ios: "terminal", android: "terminal" }}
               selected={terminals.selected}
               glass

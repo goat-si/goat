@@ -4591,5 +4591,12 @@
   "f09eef7d73da2dca": "Lecture de la réponse",
   "f433bbf4425b5f10": "Couper la lecture des réponses",
   "f8a31591a7f50ead": "Vous parlez",
-  "23a273ce9ed33e2c": "La voix suit le fil ouvert sur cet ordinateur. Le service vocal reçoit les derniers messages. Vos paroles peuvent être envoyées dans le chat."
+  "23a273ce9ed33e2c": "La voix suit le fil ouvert sur cet ordinateur. Le service vocal reçoit les derniers messages. Vos paroles peuvent être envoyées dans le chat.",
+  "17a79c96c63bcfd7": "Indisponible pour ce modèle. Désactivez le mode ou changez de modèle.",
+  "46e7d42c830417d9": "Aucune confirmation pour le moment. Vérifiez le fil avant de réessayer.",
+  "588f38ab224b90d0": "Mode persistant",
+  "9db27eb84c8f526f": "Mise en pause…",
+  "a91619f11d412da0": "Reprise…",
+  "af3f9791c9b0fc08": "Utilisez les commandes de l’objectif",
+  "ed111aee56c2f91c": "Poursuit les tâches longues dans ce fil. Peut nécessiter plus de temps et de jetons."
 }

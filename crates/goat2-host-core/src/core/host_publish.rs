@@ -7,7 +7,7 @@ use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
 impl Host {
     /// Append and broadcast. Every log write goes through here.
     pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.append_with(id, events, false, true)
+        self.append_with(id, events, None, true)
     }
 
     pub fn set_doorbell(
@@ -55,7 +55,7 @@ impl Host {
     }
 
     pub fn append_replay(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.append_with(id, events, false, false)
+        self.append_with(id, events, None, false)
     }
 
     /// Called under the approval registry's publication guard, before store and live delivery.
@@ -241,18 +241,17 @@ impl Host {
         id: &ThreadId,
         events: Vec<LogEvent>,
     ) -> StoreResult<Appended> {
-        self.append_with(id, events, true, true)
+        self.append_with(id, events, None, true)
     }
 
     pub(super) fn append_with(
         &self,
         id: &ThreadId,
         mut events: Vec<LogEvent>,
-        durable: bool,
+        pause_selection: Option<&goat2_contracts::ModelSelection>,
         ring: bool,
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
-        let _ = durable;
         // Before sealing, so a long output moved to blobs/ is clean too.
         crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
@@ -276,7 +275,25 @@ impl Host {
                         if r.outcome == goat2_contracts::RequestOutcome::Resend
                 )
         });
-        let appended = self.inner.store.append(id, events)?;
+        let appended = if let Some(expected) = pause_selection {
+            // A model change can race the engine's interruption. Decide the marker on the
+            // same locked card that receives the finish, retaining all normal publication effects.
+            self.inner
+                .store
+                .append_decided(id, &mut |card| {
+                    if &card.engine.model_selection != expected {
+                        for event in &mut events {
+                            if let LogEvent::RunFinished(end) = event {
+                                end.stopped_by = None;
+                            }
+                        }
+                    }
+                    std::mem::take(&mut events)
+                })?
+                .ok_or_else(|| crate::store::StoreError::ThreadMissing(id.to_string()))?
+        } else {
+            self.inner.store.append(id, events)?
+        };
         if touches_queue {
             if let Ok(mut qs) = self.inner.held_queues.lock() {
                 let _ = qs.bump_revision(&self.inner.opts.data_dir, id, appended.card.applied_seq);

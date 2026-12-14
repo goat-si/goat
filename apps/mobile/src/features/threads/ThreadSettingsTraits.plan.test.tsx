@@ -2,16 +2,31 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+const persistence = vi.hoisted(() => ({
+  visible: false, disabled: false, enabled: false, toggle: vi.fn(),
+}));
 const state = vi.hoisted(() => ({ supported: false as boolean | undefined, mode: "default" as "default" | "plan", select: vi.fn(), planOn: false, runtimeWritable: true }));
 vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
     return state.planOn;
   },
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => new Map([["machine", { providers: [{ instanceId: "codex", showInteractionModeToggle: state.supported }] }]]) }));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => new Map([["machine", { providers: [{ instanceId: "local", showInteractionModeToggle: state.supported }] }]]) }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
-  return { View: ({ children }: { children?: React.ReactNode }) => createElement("div", null, children), Pressable: ({ children }: { children?: React.ReactNode }) => createElement("div", null, children) };
+  return { View: ({ children }: { children?: React.ReactNode }) => createElement("div", null, children), Pressable: (props: {
+    children?: React.ReactNode;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+    accessibilityState?: { checked: boolean };
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => props.accessibilityRole === "switch"
+    ? createElement("button", {
+      role: "switch", "aria-label": props.accessibilityLabel,
+      "aria-checked": props.accessibilityState?.checked, disabled: props.disabled, onClick: props.onPress,
+    }, props.children)
+    : createElement("div", null, props.children) };
 });
 vi.mock("../../components/ui/AppText", async () => { const { createElement } = await import("react"); return { AppText: ({ children }: { children?: React.ReactNode }) => createElement("span", null, children) }; });
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -24,10 +39,12 @@ vi.mock("../../components/ui/Menu", async () => {
 vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: {} }));
 vi.mock("./ChatGptSharingStatus", () => ({ ChatGptSharingStatus: () => null }));
 vi.mock("./ReasoningStepSlider", () => ({ ReasoningStepSlider: () => null }));
-vi.mock("./thread-settings-session", () => ({ useThreadSettingsSession: () => ({ environmentId: "machine", providerInstanceId: "codex", descriptors: [], promptTraits: {}, appliedModel: null, appliedModelSelection: null, reportedModelSelection: null, runtimeMode: "full-access", runtimeModeChoices: [], interactionMode: state.mode, onUpdateInteractionMode: state.select, onUpdateRuntimeMode: state.runtimeWritable ? vi.fn() : undefined }) }));
+vi.mock("./thread-settings-session", () => ({ useThreadSettingsSession: () => ({ persistence: persistence.visible ? { ...persistence } : undefined, environmentId: "machine", providerInstanceId: "local", descriptors: [], promptTraits: {}, appliedModel: null, appliedModelSelection: null, reportedModelSelection: null, runtimeMode: "full-access", runtimeModeChoices: [], interactionMode: state.mode, onUpdateInteractionMode: state.select, onUpdateRuntimeMode: state.runtimeWritable ? vi.fn() : undefined }) }));
 import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
 
 afterEach(() => {
+  persistence.visible = false;
+  persistence.toggle.mockReset();
   state.planOn = false;
   state.runtimeWritable = true;
   state.select.mockReset();
@@ -87,4 +104,41 @@ it("offers Build and Plan, with Plan mode on, only for the selected host-support
   await act(() => plan!.click());
   expect(state.select).toHaveBeenCalledWith("plan");
   await act(() => view.root.unmount());
+});
+
+it("shows one accessible thread switch with its usage hint and honors the lock", async () => {
+  persistence.visible = true;
+  persistence.disabled = true;
+  persistence.enabled = true;
+  const { container, root } = await render();
+  const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"]');
+  try {
+    expect(container.querySelectorAll('[role="switch"]')).toHaveLength(1);
+    expect(toggle()?.getAttribute("aria-label")).toBe("Persistence mode");
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("May use more time and tokens.");
+    await act(() => toggle()?.click());
+    expect(persistence.toggle).not.toHaveBeenCalled();
+    persistence.disabled = false;
+    await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
+    await act(() => toggle()?.click());
+    expect(persistence.toggle).toHaveBeenCalledOnce();
+  } finally {
+    await act(() => root.unmount());
+  }
+});
+
+it("keeps the opt-in switch in settings while off and omits it without support", async () => {
+  const { container, root } = await render();
+  const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Persistence mode"]');
+  try {
+    expect(toggle()).toBeNull();
+    Object.assign(persistence, { visible: true, disabled: false, enabled: false });
+    await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    await act(() => toggle()?.click());
+    expect(persistence.toggle).toHaveBeenCalledOnce();
+  } finally {
+    await act(() => root.unmount());
+  }
 });

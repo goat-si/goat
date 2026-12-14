@@ -51,9 +51,10 @@ import {
   sanitizeContextLabel,
 } from "@goat2/client";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
-import { DateTime, Effect, Schema, Stream } from "effect";
+import { buildPersistenceControlCommand } from "@goat2/client/persistence";
+import { DateTime, Effect, Option, Schema, Stream } from "effect";
 import type { CommandBody } from "./frames.ts";
-import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId, REMOTE_MACHINE_ID_PREFIX, wireThread } from "./remoteThreadIdentity.ts";
 import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
 import { supportsGoat2PlanMode } from "./providersConfig.ts";
 import {
@@ -1975,6 +1976,34 @@ export function stopGoat2HeldTurn(
           }),
       ),
     );
+}
+
+export const GOAT2_PERSISTENCE_CONTROL_METHOD = "goat2.persistenceControl" as const;
+
+const persistenceControlId = Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed());
+const decodePersistenceControl = Schema.decodeUnknownOption(
+  Schema.Struct({
+    threadId: persistenceControlId,
+    action: Schema.Literals(["pause", "resume"]),
+    expectedRunId: persistenceControlId,
+  }),
+  { onExcessProperty: "error" },
+);
+
+export function controlGoat2Persistence(wire: Wire, input: unknown): Effect.Effect<void, Error> {
+  const decoded = decodePersistenceControl(input);
+  if (Option.isNone(decoded)) return Effect.fail(new Error("Invalid persistence control request."));
+  const { threadId } = decoded.value;
+  if (threadId.startsWith(REMOTE_MACHINE_ID_PREFIX) && !decodeRemoteMachineThreadId(threadId)) {
+    return Effect.fail(new Error("Invalid remote thread ID."));
+  }
+  // Only the scoped thread id determines the owner. The wire checks remote support before sending.
+  return wire.command(buildPersistenceControlCommand(decoded.value)).pipe(
+    Effect.asVoid,
+    Effect.mapError((error) =>
+      new Error(wireErrorMessage(error, "Persistence control outcome unknown", "Connection closed while updating persistence")),
+    ),
+  );
 }
 
 export const GOAT2_GOAL_CONTROL_METHOD = "goat2.goalControl" as const;

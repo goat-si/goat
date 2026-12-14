@@ -322,6 +322,15 @@ impl Actor {
                 _ => None,
             })
             .unwrap_or_default();
+        if input_ids
+            .iter()
+            .any(goat2_host_ports::core::persistence::is_resume)
+        {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "A paused continuation cannot be retried as a new message. Send a new request.",
+            ));
+        }
         // Each input once per stalled run: one an earlier Retry already sent (all of them, or the
         // first ones before a refusal) is not sent again.
         let key = |input: &InputId| format!("retry:{run_id}:{input}");

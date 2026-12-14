@@ -399,7 +399,24 @@ impl Actor {
                     let (outcome, reason) = match outcome {
                         TurnOutcome::Done => (RunOutcome::Completed, None),
                         TurnOutcome::Failed { reason } => (RunOutcome::Failed, Some(reason)),
-                        TurnOutcome::Interrupted => (RunOutcome::Interrupted, None),
+                        TurnOutcome::Interrupted => {
+                            if let Phase::Running(run) = &mut self.phase
+                                && run.pause_requested
+                                && self
+                                    .host
+                                    .runtime_of(&self.id)
+                                    .and_then(|rt| rt.run_stop)
+                                    .is_some_and(|stop| {
+                                        stop.run_id == run.run_id && stop.unresponsive_at.is_none()
+                                    })
+                            {
+                                run.interrupted_by = Some(Box::new(InterruptedBy {
+                                    reason: None,
+                                    stopped_by: Some(goat2_contracts::StoppedBy::PersistencePause),
+                                }));
+                            }
+                            (RunOutcome::Interrupted, None)
+                        }
                     };
                     self.finish_run(outcome, reason).await;
                 }

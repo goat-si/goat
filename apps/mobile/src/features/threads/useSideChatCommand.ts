@@ -1,3 +1,4 @@
+import { withoutPersistence } from "@goat2/client/persistence";
 import { remoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import {
@@ -261,7 +262,7 @@ export function useSideChatCommand() {
               threadId: targetId,
               projectId: thread.projectId,
               title,
-              modelSelection: thread.modelSelection,
+              modelSelection: withoutPersistence(thread.modelSelection),
               runtimeMode: thread.runtimeMode,
               interactionMode: "default",
               branch: thread.branch,

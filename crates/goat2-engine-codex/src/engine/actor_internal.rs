@@ -37,6 +37,40 @@ impl Actor {
             } => self
                 .terminals
                 .answered(generation, &answers, Instant::now()),
+            Internal::PersistenceInterrupt {
+                ticket,
+                turn_id,
+                accepted,
+                reply,
+            } => {
+                let current = self
+                    .owned
+                    .as_mut()
+                    .filter(|o| o.ticket == ticket && o.turn_id == turn_id);
+                if !accepted || current.as_ref().is_some_and(|o| !o.pause_requested) {
+                    if let Some(owned) = current.filter(|o| o.pause_requested) {
+                        owned.interrupting = false;
+                        owned.pause_requested = false;
+                    }
+                    let _ = reply.send(Err(EngineError::Transport(
+                        "The server did not confirm the pause request.".into(),
+                    )));
+                    return;
+                }
+                let running = current.is_some_and(|o| o.pending_finish.is_none());
+                if running {
+                    self.stopped_turns.insert(turn_id.clone());
+                    self.stop_deadline = Some(Instant::now() + self.options.stop_grace);
+                }
+                let targets = self.subagents.stop(&turn_id);
+                self.spawn_interrupts(targets);
+                if !running {
+                    for emit in self.subagents.sweep(&turn_id) {
+                        self.emit_subagent(emit);
+                    }
+                }
+                let _ = reply.send(Ok(()));
+            }
             Internal::GoalRead { revision, result } => {
                 while let Ok(inbound) = self.inbound.try_recv() {
                     Box::pin(self.on_inbound_event(Some(inbound))).await;
@@ -45,11 +79,22 @@ impl Actor {
                     }
                 }
                 if revision != self.goal_revision {
+                    // A newer observation wins. A command alone does not prove inactivity.
+                    self.goal_knowledge.send_if_modified(|state| {
+                        if *state != GoalKnowledge::Pending {
+                            return false;
+                        }
+                        *state = GoalKnowledge::Unknown;
+                        true
+                    });
                     return;
                 }
                 if let Ok(value) = result
-                    && let Some(goal) = value.get("goal").and_then(provider_goal)
+                    && let Some(raw) = value.get("goal")
+                    && let Some(goal) = provider_goal(raw)
+                    && (raw.is_null() || goal.is_some())
                 {
+                    self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                     self.goal_active = goal.as_ref().is_some_and(|goal| {
                         goal.status == goat2_contracts::ProviderGoalStatus::Active
                     });
@@ -57,6 +102,8 @@ impl Actor {
                     if !self.goal_active && !self.goal_activating {
                         self.release_hold();
                     }
+                } else {
+                    self.goal_knowledge.send_replace(GoalKnowledge::Unknown);
                 }
             }
             Internal::GoalActivated { generation, result } => {
@@ -313,6 +360,7 @@ impl Actor {
                         }
                     };
                     self.goal_active = false;
+                    self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                     match command {
                         GoalControl::Clear => self.publish_goal(None),
                         GoalControl::Pause => {
@@ -491,6 +539,7 @@ impl Actor {
                                 == Some("paused") =>
                         {
                             self.goal_active = false;
+                            self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                             let goal = value.get("goal").and_then(provider_goal).flatten();
                             self.held_goal = None;
                             self.publish_goal(goal.clone());
@@ -516,6 +565,7 @@ impl Actor {
                         Ok(value) => {
                             if let Some(cleared) = value.get("cleared").and_then(Value::as_bool) {
                                 self.goal_active = false;
+                                self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                                 self.held_goal = None;
                                 self.publish_goal(None);
                                 self.release_hold();
@@ -601,6 +651,17 @@ impl Actor {
                 ticket,
                 result,
             } => {
+                if self.dispatch.as_ref().is_some_and(|d| {
+                    d.attempt == attempt && d.settings.model_selection.persistence_mode().is_some()
+                }) {
+                    // A different run's start or late reply may already be queued.
+                    while let Ok(inbound) = self.inbound.try_recv() {
+                        Box::pin(self.on_inbound_event(Some(inbound))).await;
+                        if self.exited {
+                            return;
+                        }
+                    }
+                }
                 self.on_turn_start_answer(attempt, ticket, result).await;
             }
             Internal::CompactAnswered {
@@ -658,6 +719,7 @@ impl Actor {
             }
             Internal::ConfigRead {
                 attempt,
+                supported,
                 summary,
                 native_code_mode,
             } => {
@@ -681,6 +743,12 @@ impl Actor {
                     d.attempt == attempt && matches!(d.phase, DispatchPhase::Configuring)
                 });
                 if !current {
+                    return;
+                }
+                if !supported {
+                    self.finish_dispatch(TurnStartResult::Declined {
+                        reason: "Could not verify persistence mode for this model. Refresh models or turn persistence mode off.".into(),
+                    });
                     return;
                 }
                 if self.thread_active || self.native_running.is_some() || self.resume_busy {

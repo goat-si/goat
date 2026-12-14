@@ -1,3 +1,4 @@
+import { withoutPersistence } from "@goat2/client/persistence";
 import type { ProviderOptionSelection } from "@goat2/contracts";
 import { appAtomRegistry } from "./atom-registry";
 import {
@@ -29,7 +30,8 @@ function lookupModelOptionsInState(
   instanceId: string,
   model: string,
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
-  return state[instanceId]?.[model];
+  const options = state[instanceId]?.[model];
+  return withoutPersistence({ options }).options;
 }
 
 export function rememberModelOptions(
@@ -41,7 +43,8 @@ export function rememberModelOptions(
     return;
   }
   const current = appAtomRegistry.get(modelOptionMemoryAtom);
-  const next = recordModelOptionsInState(current, String(instanceId), model, options);
+  const ordinary = withoutPersistence({ options }).options;
+  const next = recordModelOptionsInState(current, String(instanceId), model, ordinary);
   if (next !== current) {
     appAtomRegistry.set(modelOptionMemoryAtom, next);
     schedulePersistComposerState();

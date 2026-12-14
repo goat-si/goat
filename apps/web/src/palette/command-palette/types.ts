@@ -4,12 +4,14 @@ import type {
   CommandPaletteOpenIntent,
   CommandPaletteReturnContext,
   CommandPaletteView,
+  SearchOverlayMode,
 } from "../../components/CommandPalette.logic";
 
 /** GOAT 2 (lane RP): a palette view that only says, in place (role="alert"), why its action cannot run. */
 export type NoticePaletteView = CommandPaletteView & { readonly notice?: string };
 
 export type OpenCommandPaletteDialogProps = {
+  readonly mode: SearchOverlayMode;
   readonly open: boolean;
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly setOpen: (open: boolean) => void;

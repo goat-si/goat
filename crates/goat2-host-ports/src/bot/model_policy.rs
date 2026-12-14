@@ -58,6 +58,38 @@ pub fn refusal(
     }
 }
 
+/// Validate the original request and sanitize it against one snapshot. A missing
+/// capability is a refusal even with permissive handling of ordinary options.
+pub fn explicit_pick_with(
+    providers: Option<&[ServerProviderEntry]>,
+    selection: &ModelSelection,
+    cross_provider: bool,
+    strict: bool,
+) -> Result<ModelSelection, Box<ModelUnavailable>> {
+    let unsupported = |unsupported_options| {
+        Box::new(ModelUnavailable {
+            unsupported_options,
+            ..refusal(ModelUnavailableReason::OptionsUnsupported, selection, None)
+        })
+    };
+    let persistence_refusal = || unsupported(vec![goat2_contracts::PERSISTENCE_MODE_OPTION.into()]);
+    super::models::validate_persistence(providers, selection).map_err(|_| persistence_refusal())?;
+    let (sanitized, dropped) = super::models::sanitize_selection_options_reporting_with(
+        providers,
+        selection,
+        cross_provider,
+    );
+    // Effort remapping must neither synthesize nor clear a persistence request.
+    if (sanitized.persistence_mode() == Some(true)) != (selection.persistence_mode() == Some(true))
+    {
+        return Err(persistence_refusal());
+    }
+    if strict && !dropped.is_empty() {
+        return Err(unsupported(dropped));
+    }
+    Ok(sanitized)
+}
+
 /// One machine of the Pool as fresh evidence shows it: its role and whether its provider check
 /// for the selection's provider is ready, with the models it lists.
 #[derive(Debug, Clone, PartialEq, Eq)]

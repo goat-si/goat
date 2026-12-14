@@ -236,6 +236,14 @@ closed_frame!(closed_stop_held_turn, (String, String, ThreadId, String, Option<c
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(deserialize_with = "client_frame_id")] native_turn_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.native_turn_id, r.machine));
+closed_frame!(closed_persistence_control, (String, String, ThreadId, crate::PersistenceControlAction, RunId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] thread_id: String,
+    action: crate::PersistenceControlAction,
+    #[serde(deserialize_with = "client_frame_id")] expected_run_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, ThreadId(r.thread_id), r.action, RunId(r.expected_run_id), r.machine));
 closed_frame!(closed_goal_control, (String, String, ThreadId, crate::GoalControlAction, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, action: crate::GoalControlAction,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>

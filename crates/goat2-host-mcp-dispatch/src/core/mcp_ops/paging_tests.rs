@@ -59,6 +59,7 @@ fn card(id: &str, updated_at: &str) -> ThreadCard {
         latest_run_completed_at: None,
         latest_run_outcome: None,
         latest_run_reason: None,
+        persistence_paused_run_id: None,
         last_snooze_wake_at: None,
         updated_at: updated_at.into(),
         epoch: Epoch::new("ep-1"),

@@ -10,6 +10,7 @@ import { REPLAY_MAX_BYTES } from "@goat2/contracts-rs";
 import type { AppearanceThemeAction, AppearanceThemeSnapshot, ClientAppearanceSettings, EnvironmentThemeRecord, MachineRef } from "@goat2/contracts-rs";
 import { demoFolderExists, demoHostEntry, demoHostListing, demoProjectListing, demoProjectLogoUrl } from "../fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
+import { persistenceEnabled } from "@goat2/client/persistence";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
 import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
 import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
@@ -711,6 +712,10 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         for (const person of candidates) if (raw.input.assignees.includes(person.login) && raw.input.assigned !== undefined) person.isAssigned = raw.input.assigned;
         return this.ok();
       }
+    }
+    if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.modelSelection &&
+        persistenceEnabled(frame.modelSelection) && !this.supportsPersistenceMode(frame.modelSelection)) {
+      return this.fail("not_allowed", "This model does not support persistence.");
     }
     if ((frame.type === "start_thread" || frame.type === "change_thread") && frame.interactionMode === "plan" && !this.opts.planModeEnabled) {
       return this.fail("not_allowed", "Plan mode is not enabled");

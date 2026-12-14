@@ -9474,3 +9474,6 @@ async fn new_thread_prewarm_is_single_use_and_never_resumes() {
     finish(session).await;
     std::fs::remove_file(starts).unwrap();
 }
+
+#[path = "engine/persistence.rs"]
+mod persistence;

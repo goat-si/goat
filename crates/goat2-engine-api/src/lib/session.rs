@@ -179,6 +179,25 @@ impl ProbeOptions {
     }
 }
 
+/// Reserved input id prefix for a host-admitted persistence continuation.
+/// Drivers can enforce additional guards, never grant admission from this prefix.
+pub const PERSISTENCE_RESUME_INPUT_PREFIX: &str = "persist:";
+
+/// The host preserves the original input id under a usage-limit retry.
+/// Return the complete persistence id so the host can also check its session key.
+pub fn persistence_resume_id(id: &InputId) -> Option<&str> {
+    let mut raw = id.as_str();
+    while let Some(rest) = raw.strip_prefix("retry:") {
+        let (run, original) = rest.split_once(':')?;
+        if run.is_empty() || original.is_empty() {
+            return None;
+        }
+        raw = original;
+    }
+    raw.starts_with(PERSISTENCE_RESUME_INPUT_PREFIX)
+        .then_some(raw)
+}
+
 /// Controls one engine process.
 ///
 /// The host's thread actor awaits `start_turn`, `start_continuation`, `steer`, `interrupt` and
@@ -269,6 +288,11 @@ pub trait EngineSession: Send + Sync {
         self.start_continuation(key, inputs, settings).await
     }
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;
+    /// Request an interrupt of this exact running persistent turn. Success acknowledges
+    /// the request only. A pause requires a matching interrupted finish as well.
+    async fn pause_persistence(&self, _turn_id: &str) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("persistence pause".into()))
+    }
     /// Stop a specific unowned native turn that holds a pending start on this session, without
     /// cancelling the pending start itself (so the held message starts once that foreign turn
     /// ends). Default returns `None` for drivers without unowned native-turn start holds.

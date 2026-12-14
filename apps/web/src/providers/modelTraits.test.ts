@@ -1,7 +1,7 @@
 // v1 composer traits label (packages/client-runtime/src/modelTraits.ts buildTraitsTriggerDisplay @916b5ccc1b2) and
 // withImplicitFastModeDefault (packages/shared/src/model.ts), on the wire descriptors the providers frame carries.
 import { describe, expect, it } from "vitest";
-import { composerTraitsLabel, descriptorsWithSelection, findReasoningDescriptor, isReasoningSelect, modelSelectionsEqual, traitsTriggerLabel, withImplicitFastModeDefault, type ProviderOptionDescriptor } from "./modelTraits.ts";
+import { selectableProviderOptionChoices, composerTraitsLabel, descriptorsWithSelection, findReasoningDescriptor, isReasoningSelect, modelSelectionsEqual, traitsTriggerLabel, withImplicitFastModeDefault, type ProviderOptionDescriptor } from "./modelTraits.ts";
 
 const effort: ProviderOptionDescriptor = { type: "select", id: "reasoningEffort", label: "Reasoning", currentValue: "high",
   options: [{ id: "low", label: "Low" }, { id: "high", label: "High", isDefault: true }] };
@@ -12,6 +12,13 @@ const label = (ds: ProviderOptionDescriptor[], options?: Array<{ id: string; val
   traitsTriggerLabel(descriptorsWithSelection(ds, withImplicitFastModeDefault(ds, options)));
 
 describe("composer traits label (v1 buildTraitsTriggerDisplay)", () => {
+  it("keeps the legacy persistent effort out of ordinary steps and default labels", () => {
+    if (effort.type !== "select") throw new Error("expected effort choices");
+    const steps = selectableProviderOptionChoices({ ...effort, options: [...effort.options, { id: "persistent", label: "Persistent" }] });
+    expect(steps).toEqual(effort.options);
+    expect(label([effort, { type: "boolean", id: "persistenceMode", label: "Persistence mode" }])).toBe("High");
+  });
+
   it("puts the speed after the reasoning step, and shows only the step on the standard tier", () => {
     expect(label([effort, tier])).toBe("High");
     expect(label([effort, tier], [{ id: "reasoningEffort", value: "low" }, { id: "serviceTier", value: "priority" }])).toBe("Low Fast");

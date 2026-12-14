@@ -306,6 +306,14 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "nativeTurnId",
         ],
         Some("goal_control") => &["type", "reqId", "clientRequestId", "threadId", "action"],
+        Some("persistence_control") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "action",
+            "expectedRunId",
+        ],
         // ui_thread_control.mcp_apps/1: never `machine` (no second hop).
         Some("mcp_app_request") => &[
             "type",

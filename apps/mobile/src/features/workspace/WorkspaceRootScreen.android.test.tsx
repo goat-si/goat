@@ -76,6 +76,10 @@ vi.mock("./WorkspaceTabPanes", () => ({
     props.renderTab(props.selected),
 }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
     mocks.dock = props;
@@ -190,9 +194,14 @@ it("starts a new chat at once from the Threads composer row", async () => {
 });
 
 it("keeps the Terminals filter's composer row on the terminal launcher", async () => {
+  const frames: FrameRequestCallback[] = [];
+  using _frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
   setThreadsTabFilter("terminals");
   try {
     using root = await renderRoot(selected("threads"));
+    expect(root.container.querySelector('[data-testid="phone-home"]')).toBeNull();
+    act(() => frames.splice(0).forEach((cb) => cb(0)));
+    act(() => frames.splice(0).forEach((cb) => cb(16)));
     const home = root.container.querySelector('[data-testid="phone-home"]');
     expect(home).not.toBeNull();
     expect(mocks.dock?.composer).toBe("terminal");

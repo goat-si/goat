@@ -18,3 +18,9 @@ The Terminals button follows Machine so its position stays fixed when the thread
 - `pnpm --filter @goat/mobile test` passed 10,403 tests across 1,106 files, with one opt-in measurement skipped. `GOAT2_FLEET_PERF=1 pnpm --filter @goat/mobile test fleet-perf.test.tsx` then passed all four tests including that measurement. `pnpm check:ratchets` passed with the lowered ceiling.
 
 NOT RUN: Release Hermes simulator and visual captures. The coordinator owns light and dark evidence of both views before merge. This lane does not label or merge the PR.
+
+## Integration with instant tab transitions
+
+PR #6030 at `61c4a2e3ffdf3b00456f33ba317b9a138cae8e94` conflicted with #6029 at `4f72a825137c6f2f491436d0aaccce5eb2dcf8bd`. Both phone roots keep the cold `WorkspaceTabBody` boundary. Changing its key on a toggle would tear down the shared scroller, so the boundary now stays mounted. `apps/mobile/src/features/home/HomeScreen.tsx` defers the view switch below the controls and renders noninteractive transition rows while the selection settles. No outgoing list remains clickable or accessible during that commit. The live count subscription now defers inside `apps/mobile/src/features/workspace/ThreadsTerminalsView.tsx`. The button withholds its count until ready, including in its accessibility label.
+
+The React Profiler probe in `apps/mobile/src/features/home/HomeSyncIndicator.test.tsx` first observed list content in the urgent commit. After the fix, both directions committed the selected control and transition rows first. The iPhone and Android root tests advance the cold frame callbacks explicitly and check that Home survives toggles. Observed 165 focused tests passing in 16 files, plus mobile typecheck, lint, i18n, frontend layers and zero compiler bailouts in the nine changed production files. These tests establish commit ordering. Device timing and visual evidence remain with the coordinator.

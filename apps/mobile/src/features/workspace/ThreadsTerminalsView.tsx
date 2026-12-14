@@ -1,6 +1,7 @@
 import { terminalsChipCount } from "@goat2/client";
 import type { EnvironmentId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
+import { useDeferredValue } from "react";
 import { ScrollView, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -27,7 +28,10 @@ export function useThreadsTabTerminals(selectedMachine: EnvironmentId | null) {
       environment.connectionState === "connected" &&
       (transport === null || environment.environmentId === transport),
   );
-  const summaries = useTerminalSummariesAcross(environments.map((environment) => environment.environmentId));
+  const ready = useDeferredValue(true, false);
+  const summaries = useTerminalSummariesAcross(
+    ready ? environments.map((environment) => environment.environmentId) : [],
+  );
   const terminals = summaries.filter(({ environmentId, summary }) =>
     terminalMatchesMachine(selectedMachine, environmentId, summary.threadId),
   );
@@ -36,7 +40,7 @@ export function useThreadsTabTerminals(selectedMachine: EnvironmentId | null) {
     terminals,
     toggle: {
       selected,
-      count: terminalsChipCount(terminals.map(({ summary }) => summary)),
+      count: ready ? terminalsChipCount(terminals.map(({ summary }) => summary)) : null,
       onToggle: () => setThreadsTabFilter(selected ? "all" : "terminals"),
     },
   };

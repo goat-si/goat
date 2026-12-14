@@ -4591,5 +4591,12 @@
   "f09eef7d73da2dca": "Leyendo la respuesta",
   "f433bbf4425b5f10": "Silenciar respuestas",
   "f8a31591a7f50ead": "Estás hablando",
-  "23a273ce9ed33e2c": "La voz sigue al hilo abierto en este equipo. El proveedor recibe los mensajes recientes y lo que digas puede enviarse al chat."
+  "23a273ce9ed33e2c": "La voz sigue al hilo abierto en este equipo. El proveedor recibe los mensajes recientes y lo que digas puede enviarse al chat.",
+  "17a79c96c63bcfd7": "No disponible para este modelo. Desactiva el modo o cambia de modelo.",
+  "46e7d42c830417d9": "Aún no hay confirmación. Revisa el hilo antes de volver a intentarlo.",
+  "588f38ab224b90d0": "Modo persistente",
+  "9db27eb84c8f526f": "Pausando…",
+  "a91619f11d412da0": "Reanudando…",
+  "af3f9791c9b0fc08": "Usa los controles del objetivo",
+  "ed111aee56c2f91c": "Continúa con tareas largas en este hilo. Puede consumir más tiempo y tokens."
 }

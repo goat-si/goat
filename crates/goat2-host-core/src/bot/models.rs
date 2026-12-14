@@ -18,18 +18,8 @@ pub fn sanitize_selection_options(
     selection: &ModelSelection,
     cross_provider: bool,
 ) -> ModelSelection {
-    sanitize_selection_options_reporting(host, selection, cross_provider).0
-}
-
-/// [sanitize_selection_options] and the ids of the options it dropped (or could not carry with
-/// the same value), for the bot model policy's strict explicit picks.
-pub(crate) fn sanitize_selection_options_reporting(
-    host: &Host,
-    selection: &ModelSelection,
-    cross_provider: bool,
-) -> (ModelSelection, Vec<String>) {
     let current = host.inner.providers.current();
-    sanitize_selection_options_reporting_with(current.as_deref(), selection, cross_provider)
+    sanitize_selection_options_reporting_with(current.as_deref(), selection, cross_provider).0
 }
 
 fn decide(host: &Host, list: &[ServerProviderEntry], bot: &BotProfile) -> Decision {
@@ -313,7 +303,10 @@ async fn reconcile_locked(host: &Host) {
         };
         // Never stripped or substituted: a selection the target catalog cannot run as chosen
         // waits (pending switch, profile and thread untouched); [reconcile] reports why.
-        let selection = match deferred_selection(host, &bot.default_model_selection) {
+        let pending = super::registry::persisted_pending_deferred_switch(host, &card)
+            .filter(|s| s.without_persistence() == bot.default_model_selection);
+        let wanted = pending.as_ref().unwrap_or(&bot.default_model_selection);
+        let selection = match deferred_selection(host, wanted) {
             Ok(Some(selection)) => selection,
             Ok(None) | Err(_) => continue,
         };

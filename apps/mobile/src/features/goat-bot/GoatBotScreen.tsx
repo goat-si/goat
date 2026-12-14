@@ -24,7 +24,6 @@ import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   lazy,
-  startTransition,
   Suspense,
   useCallback,
   useContext,
@@ -343,9 +342,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // The home sheet never opens over a keyboard left up behind it.
   const openHome = useCallback(() => {
     composerPaneRef.current?.dismiss();
-    startTransition(() => {
-      setHomeOpen(true);
-    });
+    setHomeOpen(true);
   }, []);
   const changeHomeOpen = useCallback((next: boolean) => {
     if (next) composerPaneRef.current?.dismiss();

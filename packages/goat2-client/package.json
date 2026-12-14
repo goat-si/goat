@@ -664,6 +664,10 @@
       "types": "./src/queueRpc.ts",
       "import": "./src/queueRpc.ts"
     },
+    "./persistence": {
+      "types": "./src/persistence.ts",
+      "import": "./src/persistence.ts"
+    },
     "./goal-control": {
       "types": "./src/goalControl.ts",
       "import": "./src/goalControl.ts"

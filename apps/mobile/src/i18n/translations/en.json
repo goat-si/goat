@@ -4591,5 +4591,12 @@
   "f09eef7d73da2dca": "Speaking",
   "f433bbf4425b5f10": "Silence replies",
   "f8a31591a7f50ead": "You’re speaking",
-  "23a273ce9ed33e2c": "On this computer, voice follows the thread you open. Recent messages go to the voice provider. Speech can be sent as chat messages."
+  "23a273ce9ed33e2c": "On this computer, voice follows the thread you open. Recent messages go to the voice provider. Speech can be sent as chat messages.",
+  "17a79c96c63bcfd7": "Unavailable for this model. Turn it off or change models.",
+  "46e7d42c830417d9": "No confirmation yet. Check the thread before retrying.",
+  "588f38ab224b90d0": "Persistence mode",
+  "9db27eb84c8f526f": "Pausing…",
+  "a91619f11d412da0": "Resuming…",
+  "af3f9791c9b0fc08": "Use the goal controls",
+  "ed111aee56c2f91c": "Keeps working on longer tasks in this thread. May use more time and tokens."
 }

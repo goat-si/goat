@@ -22,6 +22,11 @@ let root: Root;
 const json = (body: unknown, init: number = 200) => new Response(JSON.stringify(body), { status: init, headers: { "Content-Type": "application/json" } });
 const tick = async () => { await act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); }); };
 const mic = () => host.querySelector<HTMLButtonElement>("[data-composer-voice-button]")!;
+async function clickMicrophone() {
+  act(() => mic().click());
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await tick();
+}
 const dialog = () => document.body.querySelector<HTMLElement>("[data-voice-model-dialog]");
 const button = (label: string, within: ParentNode) => Array.from(within.querySelectorAll("button")).find((b) => b.textContent === label)!;
 
@@ -55,7 +60,7 @@ describe("voice model download from the microphone", () => {
     expect(mic().style.backgroundColor).toBe("transparent");
     expect(mic().style.border).not.toContain("1px");
 
-    act(() => mic().click()); await tick();
+    await clickMicrophone();
     expect(start).not.toHaveBeenCalled();
     const open = dialog()!;
     expect(open.textContent).toContain("Voice models");
@@ -102,7 +107,7 @@ describe("voice model download from the microphone", () => {
     catalog = { ...catalog, download: { modelId: TINY.id, state: "failed", downloadedBytes: 0, totalBytes: TINY.size, error: "model download HTTP 503" } };
     act(() => root.render(createElement(V1I18n, null, createElement(ComposerVoiceButton, { onClick: vi.fn() }))));
     await tick();
-    act(() => mic().click()); await tick();
+    await clickMicrophone();
     const row = dialog()!.querySelector<HTMLElement>('[data-voice-model="' + TINY.id + '"]')!;
     expect(row.textContent).toContain("Download failed: model download HTTP 503");
     expect(button("Download", row).disabled).toBe(false);
@@ -113,7 +118,7 @@ describe("voice model download from the microphone", () => {
     act(() => root.render(createElement(V1I18n, null, createElement(ComposerVoiceButton, { onClick: vi.fn() }))));
     await tick();
     expect(mic().dataset["voiceState"]).toBe("unavailable");
-    act(() => mic().click()); await tick();
+    await clickMicrophone();
     expect(dialog()).toBeNull();
   });
 });
@@ -122,7 +127,7 @@ describe("a download that finishes while the dialog is closed", () => {
   it("still turns the microphone ready", async () => {
     act(() => root.render(createElement(V1I18n, null, createElement(ComposerVoiceButton, { onClick: vi.fn() }))));
     await tick();
-    act(() => mic().click()); await tick();
+    await clickMicrophone();
     const row = dialog()!.querySelector<HTMLElement>('[data-voice-model="' + PARAKEET.id + '"]')!;
     const downloading = { modelId: PARAKEET.id, state: "downloading", downloadedBytes: 1_000_000, totalBytes: PARAKEET.size };
     catalog = { ...catalog, download: downloading };

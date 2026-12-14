@@ -1,3 +1,4 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
 import { ThreadsTerminalsView, useThreadsTabTerminals } from "../workspace/ThreadsTerminalsView";
 import { machineTransportId, threadMachineLabel } from "../fleet/threadMachine";
@@ -237,6 +238,9 @@ export function HomeScreen(props: HomeScreenProps) {
 
 function PhoneThreadsHome(props: HomeScreenProps & { readonly onNewTerminal: () => void }) {
   const scope = useThreadsTabTerminals(props.selectedEnvironmentId);
+  // Commit the pill and dock first. Unmount the old actions while the new list is deferred.
+  const settledTerminals = useDeferredValue(scope.toggle.selected);
+  const switching = settledTerminals !== scope.toggle.selected;
   const searching = useWorkspaceTabs()?.state.tabs.threads.searchMode !== "resting";
   return (
     <>
@@ -250,7 +254,9 @@ function PhoneThreadsHome(props: HomeScreenProps & { readonly onNewTerminal: () 
         onProjectChange={props.onProjectChange}
         terminals={searching && !scope.toggle.selected ? undefined : scope.toggle}
       />
-      {scope.toggle.selected ? (
+      {switching || (scope.toggle.selected && scope.toggle.count === null) ? (
+        <TransitionRows />
+      ) : scope.toggle.selected ? (
         <ThreadsTerminalsView scope={scope} onNewTerminal={props.onNewTerminal} />
       ) : (
         <HomeThreadList {...props} />

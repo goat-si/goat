@@ -1,3 +1,4 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import { useAtomValue } from "@effect/atom-react";
 import { type EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@goat2/contracts";
@@ -17,9 +18,8 @@ import {
   usageSourceMessages,
 } from "@goat2/shared/usageFormat";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
-import { lazy, Suspense, use, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, use, useDeferredValue, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, RefreshControl, View } from "react-native";
-import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -152,6 +152,15 @@ function UsageScreen(props: {
     param: props.tabParam ?? (pairedFleetVisible ? undefined : "limits"),
     fleetVisible,
   });
+  const switchingTab = useDeferredValue(tab) !== tab;
+  const settledRange = useDeferredValue(range);
+  const settledMetric = useDeferredValue(metric);
+  const settledScope = useDeferredValue(scope);
+  const settledKind = useDeferredValue(chartKind);
+  const settledView = useDeferredValue(longRangeView);
+  const switchingChart = settledRange !== range || settledMetric !== metric ||
+    settledScope !== scope || settledKind !== chartKind || settledView !== longRangeView;
+  const showChart = tab === "usage" && !switchingTab && !switchingChart;
   const selectedPeer = scope.kind === "machine"
     ? peers.find((peer) => peer.via === scope.via && peer.machine.nodeId === scope.machine.nodeId)
     : undefined;
@@ -210,7 +219,7 @@ function UsageScreen(props: {
     (environment) => environment.canReadDiagnostics,
   );
 
-  const days = trimLeadingIdleDays(enumerateDays(window.sinceDay, window.untilDay), merged.daily, range === "all");
+  const days = showChart ? trimLeadingIdleDays(enumerateDays(window.sinceDay, window.untilDay), merged.daily, range === "all") : [];
   // Hours only when they add up to the day totals: a server that reports days only keeps the day as one column.
   const useHourlyChart =
     isPast24Hours && (hourlyCoversDays(merged.hourly, merged.daily) || merged.daily.length === 0);
@@ -273,7 +282,7 @@ function UsageScreen(props: {
       ? machineReportOf(scoped.ledger, scope.machine.nodeId)
       : null;
   const scopedUsage =
-    scopedMode &&
+    showChart && scopedMode &&
     scoped.ledger !== null &&
     (scope.kind === "fleet" || selectedReport?.status === "reporting")
       ? scopedLedgerUsage({
@@ -298,7 +307,7 @@ function UsageScreen(props: {
 
   const showHeatmap = heatmapRange !== null && longRangeView === "heatmap";
   const connectedHeatmap =
-    showHeatmap && !scopedMode && periodOnlyModel === undefined
+    showChart && showHeatmap && !scopedMode && periodOnlyModel === undefined
       ? buildDayTotalsHeatmap(merged.daily, {
           range: heatmapRange,
           metric,
@@ -519,13 +528,9 @@ function UsageScreen(props: {
         }
       >
         <SegmentedControl options={tabOptions} selected={tab} onSelect={setTab} role="tab" />
-        <Animated.View
-          key={tab}
-          entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
-          className="gap-6"
-        >
-          {showingFleet ? (
-            <Suspense fallback={null}>
+        <View key={tab} className="gap-6">
+          {switchingTab ? <TransitionRows /> : showingFleet ? (
+            <Suspense fallback={<TransitionRows />}>
               {peers.map(({ machine, online }) => (
                 <Pressable
                   key={machine.nodeId}
@@ -617,7 +622,7 @@ function UsageScreen(props: {
                   onSelect={(next) => next.kind === "machine" ? selectMachine(next.machine) : setScope(next)}
                 />
               ) : null}
-              {scope.kind !== "connected" ? (
+              {switchingChart ? <TransitionRows /> : scope.kind !== "connected" ? (
                 scopedUsage !== null ? (
                   <View className="gap-6">
                     <ChartCard
@@ -783,7 +788,7 @@ function UsageScreen(props: {
               )}
             </>
           )}
-        </Animated.View>
+        </View>
       </ScrollView>
     </SettingsScreen>
   );

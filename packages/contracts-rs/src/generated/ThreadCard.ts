@@ -186,6 +186,10 @@ effectiveCwd?: string, engineRef: EngineRef | null, status: ThreadStatus, needsY
  */
 activeRunId?: RunId,
 /**
+ * The confirmed pause that can still be continued in this session.
+ */
+persistencePausedRunId?: RunId,
+/**
  * When the run in `activeRunId` started (C5-25, lane F: the live "Working 3m" on lists): the
  * `run.started` line's `at`, copied from `Fold.activeRunStartedAt` like `activeRunId`, and
  * cleared with it. Absent-only; null is invalid. Absent while a run is active means unknown:

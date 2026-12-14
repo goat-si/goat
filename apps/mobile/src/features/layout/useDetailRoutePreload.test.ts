@@ -8,6 +8,8 @@ import {
   scheduleDetailRouteGroupPreload,
 } from "../../deferred-route-screens";
 
+vi.mock("react-native", () => ({ View: "View" }));
+
 const MOBILE_ROOT = NodePath.resolve(__dirname, "../../..");
 const WORKSPACE_ROOT = NodePath.resolve(MOBILE_ROOT, "../..");
 const babel = NodeModule.createRequire(NodePath.join(MOBILE_ROOT, "package.json"))("@babel/core") as {

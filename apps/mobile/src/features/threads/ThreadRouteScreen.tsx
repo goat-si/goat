@@ -18,7 +18,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@goat2/client-runtime/worktree-setup";
 import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useDeferredValue, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { remotePanelCapability, subscribeRemotePanelCapability } from "@goat2/client/remote-capabilities";
 import * as Option from "effect/Option";
 import {
@@ -152,7 +152,7 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
-  const { selectedThread, selectedThreadRef, selectedThreadCreation } = useThreadSelection();
+  const { selectedThread, selectedThreadRef, selectedThreadCreation, hasThreadShell } = useThreadSelection();
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
@@ -310,6 +310,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     return (
       <ThreadRouteContent
         {...props}
+        shellLive={hasThreadShell && routeEnvironmentShellState.status === "live" && !routeEnvironmentShellState.hasError}
         selectedThreadDetailMeta={selectedThreadDetailMeta}
         resolvedFromThreadId={resolvedFromThreadId}
       />
@@ -389,6 +390,7 @@ function ThreadStatusAnnouncementsEffect(props: {
 
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
+    readonly shellLive: boolean;
     readonly selectedThreadDetailMeta: ReturnType<typeof useSelectedThreadDetailMeta>;
     readonly resolvedFromThreadId: ThreadId | null;
   },
@@ -421,7 +423,10 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailMeta = props.selectedThreadDetailMeta;
   const selectedThreadDetail = useSelectedThreadProjection()?.projection ?? null;
-  const auxiliaryQueriesEnabled = shouldLoadThreadAuxiliaryQueries({
+  // A resolved creation can still have the local id in route.params. Publish
+  // the resolved binding immediately so the draft editor survives the handoff.
+  const auxiliaryReady = useDeferredValue(true, false);
+  const auxiliaryQueriesEnabled = auxiliaryReady && shouldLoadThreadAuxiliaryQueries({
     hasDetail: selectedThreadDetailMeta.hasDetail,
     hasPendingCreation: selectedThreadCreation !== null,
   });
@@ -1300,6 +1305,7 @@ function ThreadRouteContent(
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}
         connectionStateLabel={routeConnectionState}
+        persistenceLocked={!props.shellLive || composer.hasDraftModelSelection || composer.selectedThreadDetailBehindShell}
         threadCatchingUp={
           routeConnectionState !== "connected" || selectedThreadDetailMeta.status !== "live"
         }

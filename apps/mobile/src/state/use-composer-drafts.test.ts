@@ -1,3 +1,4 @@
+import { rememberedModelOptions, rememberModelOptions } from "./use-model-option-memory";
 import { createGoatBotSendQueue } from "@goat2/client-runtime/goatBot";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import {
@@ -1735,6 +1736,22 @@ describe("mobile composer drafts", () => {
     });
     await expect(retargetSavedNewTaskDraft(`${key}-gone`, to)).resolves.toBe(false);
     expect(appAtomRegistry.get(composerDraftsAtom)[`${key}-gone`]).toBeUndefined();
+  });
+
+  it("keeps mode out of sticky and per-model preferences, including restored preferences", () => {
+    const ordinary = { id: "reasoningEffort", value: "high" };
+    const options = [ordinary, { id: "persistenceMode", value: true }];
+    const model = { instanceId: ProviderInstanceId.make("local"), model: "example", options };
+    setStickyComposerModelSelection(model);
+    rememberModelOptions(model.instanceId, model.model, options);
+    expect(appAtomRegistry.get(stickyComposerModelSelectionAtom)?.options).toEqual([ordinary]);
+    expect(appAtomRegistry.get(modelOptionMemoryAtom).local?.example).toEqual([ordinary]);
+    appAtomRegistry.set(modelOptionMemoryAtom, { local: { example: options } });
+    expect(rememberedModelOptions(model.instanceId, model.model)).toEqual([ordinary]);
+    const restored = decodePersistedComposerState({
+      schemaVersion: 1, drafts: {}, stickyModelSelection: model,
+    });
+    expect(restored.stickyModelSelection?.options).toEqual([ordinary]);
   });
 
   it("merges persisted option memory without replacing newer choices", async () => {

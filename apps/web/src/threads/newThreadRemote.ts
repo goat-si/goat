@@ -1,3 +1,4 @@
+import { withoutPersistence } from "@goat2/client/persistence";
 import type { MachineRef, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { defaultSelection, startableSelection, type Selection } from "../providers/ModelChip.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -13,7 +14,7 @@ export function selectionForMachine(
   if (picked?.machine === machine) return picked.selection;
   if (providers !== null) {
     for (const candidate of [picked?.selection, fallback]) {
-      if (candidate && startableSelection(candidate, providers, null).ok) return candidate;
+      if (candidate && startableSelection(candidate, providers, null).ok) return withoutPersistence(candidate);
     }
   }
   return defaultSelection(providers);

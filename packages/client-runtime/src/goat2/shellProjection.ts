@@ -371,6 +371,11 @@ function shell(
     ...(typeof card.botId === "string" && card.botId.trim() ? { botId: card.botId } : {}),
     ...(card.kind === "bot" ? { botSession: true } : {}),
     latestRunId: null, activeRunId: card.fenced ? null : card.activeRunId ?? null,
+    persistencePausedRunId:
+      !card.fenced && typeof card.persistencePausedRunId === "string" &&
+      card.persistencePausedRunId.length > 0 && card.persistencePausedRunId.trim() === card.persistencePausedRunId
+        ? card.persistencePausedRunId
+        : null,
     activityRunStartedAt: card.fenced ? null : date(card.activeRunStartedAt),
     latestRunCompletedAt: date(card.latestRunCompletedAt), status,
     goal,

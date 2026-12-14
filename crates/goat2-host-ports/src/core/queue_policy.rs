@@ -90,6 +90,12 @@ pub fn editable(q: &QueuedInput, text: Option<&str>) -> Result<(), Refusal> {
             "child-completion wakes cannot be edited or cancelled",
         ));
     }
+    if text.is_some() && super::persistence::is_resume(&q.input_id) {
+        return Err(Refusal::new(
+            Reason::NotAllowed,
+            "Cancel the resume to send a different message.",
+        ));
+    }
     if text.is_some_and(|text| text.trim().is_empty()) {
         return Err(Refusal::new(
             Reason::InvalidRequest,
@@ -167,7 +173,7 @@ pub struct PromoteState {
 
 pub fn promote(q: Option<&QueuedInput>, state: PromoteState) -> Result<(), Refusal> {
     let q = q.ok_or_else(|| Refusal::new(Reason::NotQueued, "the input is no longer queued"))?;
-    let reason = if state.continuation {
+    let reason = if state.continuation || super::persistence::is_resume(&q.input_id) {
         Some("an engine continuation cannot be steered")
     } else if child(q) {
         Some("a child-completion wake cannot be steered")

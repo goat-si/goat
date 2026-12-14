@@ -1,6 +1,6 @@
 //! Which provider options a child thread starts with (P4-F).
 //!
-//! A child that names no options keeps its parent's, reasoning effort included. On the parent's
+//! A child inherits ordinary options, including effort, but never persistence. On the parent's
 //! own instance and model every inherited option stays (filtered to ids the model still lists);
 //! on the same instance with another model only the options that model accepts, id and value,
 //! carry over (none when its descriptors are unknown); on another instance none do, so an option
@@ -68,23 +68,24 @@ pub fn inherited_child_options(
     if !same_instance {
         return None;
     }
-    let kept: Vec<_> = match (same_model, descriptors) {
-        (true, None) => return Some(parent.to_vec()),
-        (true, Some(d)) => parent
-            .iter()
-            .filter(|o| d.iter().any(|x| descriptor_id(x) == o.id))
-            .cloned()
-            .collect(),
-        (false, None) => return None,
-        (false, Some(d)) => parent.iter().filter(|o| accepts(d, o)).cloned().collect(),
-    };
+    let kept: Vec<_> = parent
+        .iter()
+        .filter(|o| !o.is_persistence_option())
+        .filter(|o| match (same_model, descriptors) {
+            (true, None) => true,
+            (true, Some(d)) => d.iter().any(|x| descriptor_id(x) == o.id),
+            (false, None) => false,
+            (false, Some(d)) => accepts(d, o),
+        })
+        .cloned()
+        .collect();
     (same_model || !kept.is_empty()).then_some(kept)
 }
 
-/// The selection a remote `task.create` sends the peer. Nothing named: `None`, so the peer runs
-/// the parent's exact selection. Otherwise the parent's instance and model fill what is not named,
-/// and options follow [inherited_child_options] (the peer's descriptors are not known here, so a
-/// model switch carries none) with the requested ones applied over them.
+/// The selection a remote `task.create` sends the peer. With no target, use the peer fallback
+/// unless thread-only options need removing. Otherwise inherit the unnamed fields and apply
+/// the requested options over [inherited_child_options]. A model switch carries none because
+/// the peer's descriptors are unknown here.
 pub fn remote_child_selection(
     parent: &ModelSelection,
     instance: Option<String>,
@@ -92,7 +93,8 @@ pub fn remote_child_selection(
     options: Option<Vec<ProviderOptionSelection>>,
 ) -> Option<ModelSelection> {
     if instance.is_none() && model.is_none() && options.is_none() {
-        return None;
+        let inherited = parent.without_persistence();
+        return (inherited != *parent).then_some(inherited);
     }
     let instance_id = instance.map_or_else(|| parent.instance_id.clone(), ProviderInstanceId::new);
     let same_instance = instance_id == parent.instance_id;
@@ -121,7 +123,7 @@ pub fn launch_selection(
         && caller.instance_id == forwarded.instance_id
         && caller.model == forwarded.model
     {
-        forwarded.options = caller.options.clone();
+        forwarded.options = caller.without_persistence().options;
     }
     forwarded
 }
@@ -151,6 +153,78 @@ mod tests {
             "options": values.iter().map(|v| serde_json::json!({"id": v, "label": v})).collect::<Vec<_>>(),
         }]))
         .unwrap()
+    }
+
+    #[test]
+    fn persistence_never_inherits_but_explicit_child_choices_survive() {
+        let ordinary = text("reasoningEffort", "high");
+        let extra = text("verbosity", "low");
+        let enabled = ProviderOptionSelection {
+            id: "persistenceMode".into(),
+            value: ProviderOptionSelectionValue::Flag(true),
+        };
+        for mode in [
+            enabled.clone(),
+            ProviderOptionSelection {
+                value: ProviderOptionSelectionValue::Flag(false),
+                ..enabled.clone()
+            },
+            text("reasoningEffort", "persistent"),
+        ] {
+            let mut inherited = vec![extra.clone()];
+            if mode.id == "persistenceMode" {
+                inherited.push(ordinary.clone());
+            }
+            let mut all = inherited.clone();
+            all.push(mode);
+            let caller = parent("local", all);
+            let expected = parent("local", inherited);
+            let bare = ModelSelection {
+                options: None,
+                ..caller.clone()
+            };
+            assert_eq!(launch_selection(Some(&caller), bare), expected);
+            assert_eq!(
+                remote_child_selection(&caller, None, None, None),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                remote_child_selection(&caller, None, Some("m1".into()), None),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                inherited_child_options(caller.options.as_deref(), true, true, None),
+                expected.options
+            );
+            let explicit = parent("local", vec![enabled.clone()]);
+            assert_eq!(launch_selection(Some(&caller), explicit.clone()), explicit);
+            let child = remote_child_selection(&caller, None, None, explicit.options).unwrap();
+            assert!(child.options.unwrap().contains(&enabled));
+        }
+    }
+
+    #[test]
+    fn persistence_is_never_inherited_even_if_advertised() {
+        let opts = [
+            text("reasoningEffort", "persistent"),
+            ProviderOptionSelection {
+                id: "persistenceMode".into(),
+                value: ProviderOptionSelectionValue::Flag(true),
+            },
+        ];
+        let mut descriptors = effort(&["persistent"]);
+        descriptors.push(
+            serde_json::from_value(serde_json::json!({
+                "type": "boolean", "id": "persistenceMode", "label": "Persistence"
+            }))
+            .unwrap(),
+        );
+        for same in [true, false] {
+            assert!(
+                inherited_child_options(Some(&opts), true, same, Some(&descriptors))
+                    .is_none_or(|v| v.is_empty())
+            );
+        }
     }
 
     #[test]

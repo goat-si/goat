@@ -2,6 +2,14 @@
 
 use super::*;
 
+impl Dispatch {
+    fn is_persistence_resume(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|input| goat2_engine_api::persistence_resume_id(&input.input_id).is_some())
+    }
+}
+
 impl Actor {
     pub(super) async fn start_turn(
         &mut self,
@@ -403,6 +411,19 @@ impl Actor {
                     reason: "Codex is still running a turn; send /goal again when it ends.".into(),
                 });
             }
+            // A steer cannot set or clear the previous effort.
+            Some(_)
+                if dispatch
+                    .settings
+                    .model_selection
+                    .persistence_mode()
+                    .is_some() =>
+            {
+                self.finish_dispatch(TurnStartResult::RefusedUnowned {
+                    reason: "Wait for the running turn to finish before changing persistence mode."
+                        .into(),
+                });
+            }
             // v1 CodexTurnStartGuard.ts:139-213: an ordinary start onto a turn GOAT never owned is
             // sent into it as a steer, and the run adopts that turn.
             Some(turn) => {
@@ -518,6 +539,17 @@ impl Actor {
         let conn = self.conn.clone();
         let internal = self.internal.clone();
         let cwd = self.cwd.clone();
+        let mut goal_ready = dispatch
+            .is_persistence_resume()
+            .then(|| self.goal_knowledge.subscribe());
+        let selection = &dispatch.settings.model_selection;
+        let check = (selection.persistence_mode() == Some(true)).then(|| {
+            (
+                selection.model.clone(),
+                self.redact.clone(),
+                self.options.guard_list_timeout,
+            )
+        });
         tokio::spawn(async move {
             let reply = conn
                 .request_value(
@@ -532,8 +564,30 @@ impl Actor {
                     .map(str::to_string)
             });
             let native_code_mode = reply.as_ref().and_then(extract_codex_native_code_mode);
+            let supported = match check {
+                Some((model, redact, limit)) => {
+                    crate::probe::supports_persistence(
+                        &conn,
+                        &redact,
+                        &model,
+                        Instant::now() + limit,
+                    )
+                    .await
+                }
+                None => true,
+            };
+            if supported
+                && let Some(ready) = &mut goal_ready
+                && ready
+                    .wait_for(|state| *state != GoalKnowledge::Pending)
+                    .await
+                    .is_err()
+            {
+                return; // The session ended.
+            }
             let _ = internal.send(Internal::ConfigRead {
                 attempt,
+                supported,
                 summary,
                 native_code_mode,
             });
@@ -567,10 +621,23 @@ impl Actor {
     }
 
     pub(super) fn send_configured_turn_start(&mut self, attempt: u64, summary: Option<String>) {
+        let goal_busy = self.persistence_goal_busy();
         let Some(dispatch) = self.dispatch.as_mut() else {
             return;
         };
         if dispatch.attempt != attempt || !matches!(dispatch.phase, DispatchPhase::Configuring) {
+            return;
+        }
+        // The native goal may have changed while the host was admitting the
+        // continuation or while this connection was reading its catalog.
+        if dispatch.is_persistence_resume()
+            && (dispatch.settings.model_selection.persistence_mode() != Some(true) || goal_busy)
+        {
+            self.finish_dispatch(TurnStartResult::Declined {
+                reason:
+                    "Cannot resume until persistence mode is on and the goal is confirmed inactive."
+                        .into(),
+            });
             return;
         }
         dispatch.phase = DispatchPhase::Sending;

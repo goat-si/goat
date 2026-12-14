@@ -1265,7 +1265,9 @@ export function NewTaskDraftScreen(props: {
         }
         canSwitchThreadProvider
         onUpdateThreadModelSelection={(selection) =>
-          flow.setSelectedModelKey(`${selection.instanceId}:${selection.model}`, selection.options)
+          selection.instanceId === flow.selectedModel?.instanceId && selection.model === flow.selectedModel.model
+            ? flow.setSelectedModelOptions(selection.options)
+            : flow.setSelectedModelKey(`${selection.instanceId}:${selection.model}`, selection.options)
         }
         onUpdateThreadRuntimeMode={flow.setRuntimeMode}
         onUpdateThreadInteractionMode={flow.planModeEnabled ? flow.setInteractionMode : undefined}

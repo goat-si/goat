@@ -1,3 +1,4 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { PullRequestLabels } from "./PullRequestLabels";
 import { Toolbar } from "../../components/ui/Toolbar";
@@ -52,7 +53,7 @@ import { type PullRequestDetail } from "@goat2/contracts";
 import { PullRequestOverviewLoading } from "./PullRequestOverviewLoading";
 import { copyPullRequestLink, sharePullRequestLink } from "./pullRequestLink";
 import { PullRequestIdentity } from "./PullRequestIdentity";
-import { use, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { use, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Platform, RefreshControl, StyleSheet, View } from "react-native";
 import { PullRequestTabScrollView } from "./PullRequestTabScrollView";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -162,12 +163,22 @@ function PullRequestOverview(props: {
 
 export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestParams>) {
   const generation = useQueryGenerations([route.params.environmentId]);
-  return <PullRequestForOwner key={generation} route={route} />;
+  const returnToList = useAndroidWorkspaceBack();
+  const ready = useDeferredValue(true, false);
+  return ready ? (
+    <PullRequestForOwner key={generation} route={route} returnToList={returnToList} />
+  ) : (
+    <View className="flex-1 bg-screen">
+      <NativeStackScreenOptions options={{ title: `#${route.params.number}` }} />
+      <TransitionRows />
+    </View>
+  );
 }
 
-function PullRequestForOwner({ route }: StaticScreenProps<PullRequestParams>) {
+function PullRequestForOwner({ route, returnToList }: StaticScreenProps<PullRequestParams> & {
+  readonly returnToList: ReturnType<typeof useAndroidWorkspaceBack>;
+}) {
   const gt = useSafeGT();
-  const returnToList = useAndroidWorkspaceBack();
   const { layout } = useAdaptiveWorkspaceLayout();
   const sidebarHeaderItem = useWorkspaceSidebarHeaderItem();
   const navigation = useNavigation();

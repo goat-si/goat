@@ -6,6 +6,12 @@ import { AsyncResult } from "effect/reactivity";
 import { clearRemoteSideChatForkCapability, setRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 import { CommandId, OrchestrationV2DispatchCommandError } from "@goat2/contracts";
 
+const parentModel = {
+  instanceId: "local",
+  model: "standard",
+  options: [{ id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value: true }],
+};
+
 const test = vi.hoisted(() => ({
   shells: [] as unknown[],
   allowed: true,
@@ -127,12 +133,13 @@ it.each([false, true])("sends and opens the host-created side chat (fork attempt
   await act(async () => {
     await send?.({
       thread: { id: "host-parent", environmentId: `host-env-${hasRun}`, projectId: "project", title: "Parent",
-        latestRun: hasRun ? {} : null, runtimeMode: "full-access", lineage: { relationshipToParent: "fork" }, sideChatOf: null } as never,
+        modelSelection: parentModel, latestRun: hasRun ? {} : null, runtimeMode: "full-access", lineage: { relationshipToParent: "fork" }, sideChatOf: null } as never,
       threadKey: `host-env-${hasRun}:host-parent`, text: "/side question", connected: true, hasAttachmentsOrContext: false,
     });
   });
   expect(test.create).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
     threadId: "new-id", sideChatOf: "host-parent",
+    modelSelection: { instanceId: "local", model: "standard", options: [{ id: "reasoningEffort", value: "high" }] },
   }) }));
   expect(test.start).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({
     threadId: "host-side", message: expect.objectContaining({ text: "question" }),
@@ -601,6 +608,7 @@ it("expires an unforked side chat after a later removal", async () => {
   await act(async () => root.render(<Harness />));
   const thread = {
     id: "empty-parent",
+    modelSelection: parentModel,
     environmentId: "empty-env",
     projectId: "project",
     title: "Task",
@@ -774,6 +782,7 @@ it("starts and opens a remote side chat when host_status.remoteSideChatFork is t
       await send?.({
         thread: {
           id: "goat2-remote:studio:parent-1",
+          modelSelection: parentModel,
           environmentId: envId,
           projectId: "goat2-folder:remote:studio:/repo",
           title: "Remote Parent",
@@ -848,6 +857,7 @@ it("reuses a delayed remote pending side chat across higher shell snapshotSequen
     await act(async () => root.render(<Harness />));
     const localParent = {
       id: "local-sibling",
+      modelSelection: parentModel,
       environmentId: envId,
       projectId: "project",
       title: "Local Parent",
@@ -858,6 +868,7 @@ it("reuses a delayed remote pending side chat across higher shell snapshotSequen
     } as never;
     const remoteParent = {
       id: "goat2-remote:studio:parent-delayed",
+      modelSelection: parentModel,
       environmentId: envId,
       projectId: "goat2-folder:remote:studio:/repo",
       title: "Remote Parent",
@@ -967,6 +978,7 @@ it("retains unobserved pending remote side chat on transient/disconnect/unknown_
     await act(async () => root.render(<Harness />));
     const remoteParent = {
       id: "goat2-remote:studio:parent-err",
+      modelSelection: parentModel,
       environmentId: envId,
       projectId: "goat2-folder:remote:studio:/repo",
       title: "Remote Parent",
