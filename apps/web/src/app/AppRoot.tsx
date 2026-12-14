@@ -11,6 +11,7 @@ import { hostProviderPort, type HostProviderPort } from "../providers/hostProvid
 import { ProvidersProvider } from "../providers/context.tsx";
 import { startTrayMenuFeed } from "../desktop/trayMenuFeed.ts";
 import { startThreadPopoutOutboxAdoption } from "../desktop/threadPopoutOutbox.ts";
+import { reconcileAccountReturn } from "../auth/cloudAccountClient.ts";
 import { requestSignInReconcile } from "../auth/signInReconcile.ts";
 import { useDesktopStrings } from "../desktop/useDesktopStrings.ts";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
@@ -123,7 +124,10 @@ export function WithProviders({ children }: { children: ReactNode }) {
     // P6-K: Settings > Shortcuts saves to this machine's <dataDir>/keybindings.json when the host keeps it.
     const stopKeybindingsHost = connectKeybindingsHost(client);
     // A sign-in this machine runs (MCP server, GitHub App) changed: the open Settings card re-reads it at once.
-    const stopSignInChanged = client.watchSignInChanged((kind) => requestSignInReconcile(kind));
+    const stopSignInChanged = client.watchSignInChanged((kind) => {
+      if (kind === "account") void reconcileAccountReturn();
+      else requestSignInReconcile(kind);
+    });
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
     return () => { stopSignInChanged(); stopKeybindingsHost(); stopAppearanceGuard(); stopAppearanceHost(); stopSnoozeSettings(); installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };

@@ -117,6 +117,8 @@ pub enum SignInChangeKind {
     /// A GitHub App sign-in started, finished, failed, was cancelled or signed out: read
     /// `forge_github_app` action `status` again.
     GithubApp,
+    /// The local account changed. Re-read GET /api/account/status.
+    Account,
 }
 
 /// How GOAT obtained its OAuth client id for a server.

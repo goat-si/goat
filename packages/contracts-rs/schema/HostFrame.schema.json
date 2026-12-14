@@ -28351,6 +28351,11 @@
           "const": "githubApp",
           "description": "A GitHub App sign-in started, finished, failed, was cancelled or signed out: read\n`forge_github_app` action `status` again.",
           "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "The local account changed. Re-read GET /api/account/status.",
+          "type": "string"
         }
       ]
     },

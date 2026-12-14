@@ -419,7 +419,9 @@ export function CloudAuthGate({
                   : isMeshJoinReady
                     ? tr("authGate.readySubtitle")
                     : activeMeshJoin !== null
-                      ? tr("authGate.connectSubtitle")
+                      ? activeMeshJoin.state === "waiting_for_online_member" && !hideLocalSkip
+                        ? tr("authGate.meshJoinStartHere")
+                        : tr("authGate.connectSubtitle")
                       : tr("authGate.subtitle")}
               </p>
             </div>
@@ -950,24 +952,26 @@ export function CloudAuthGate({
                         : tr("authGate.continueWithoutSignIn")}
                     </button>
                   ) : null}
-                  <p
-                    data-auth-gate-skip-caption=""
-                    className="goat2-onb-copy"
-                    style={{
-                      margin: 0,
-                      maxWidth: "40ch",
-                      fontFamily: FONT,
-                      fontSize: 12,
-                      lineHeight: "17px",
-                      color: MUTED,
-                      textAlign: "center",
-                      textWrap: "pretty",
-                    }}
-                  >
-                    {activeMeshJoin !== null
-                      ? tr("authGate.useWhileWaitingCaption")
-                      : tr("authGate.continueWithoutSignInCaption")}
-                  </p>
+                  {activeMeshJoin?.requiresSignIn !== true ? (
+                    <p
+                      data-auth-gate-skip-caption=""
+                      className="goat2-onb-copy"
+                      style={{
+                        margin: 0,
+                        maxWidth: "40ch",
+                        fontFamily: FONT,
+                        fontSize: 12,
+                        lineHeight: "17px",
+                        color: MUTED,
+                        textAlign: "center",
+                        textWrap: "pretty",
+                      }}
+                    >
+                      {activeMeshJoin !== null
+                        ? tr("authGate.useWhileWaitingCaption")
+                        : tr("authGate.continueWithoutSignInCaption")}
+                    </p>
+                  ) : null}
                 </>
               ) : null}
               {snap.pendingLogin === null && activeMeshJoin === null && data !== null && !data.authenticated ? (

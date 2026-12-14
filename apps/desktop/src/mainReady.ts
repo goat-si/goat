@@ -77,8 +77,8 @@ export function registerProtocolClients(input: Parameters<typeof protocolClientO
     return;
   }
   void import("./app/linuxDesktopEntry.ts").then(async ({ registerLinuxTarballDesktopEntry, refreshLinuxDesktopEntries }) => {
-    if (await registerLinuxTarballDesktopEntry({ execPath: process.execPath, log: input.log })) return;
-    await refreshLinuxDesktopEntries({ execPath: process.execPath, log: input.log });
+    if (!process.env.APPIMAGE && await registerLinuxTarballDesktopEntry({ execPath: process.execPath, scheme: input.scheme, log: input.log })) return;
+    await refreshLinuxDesktopEntries({ execPath: process.env.APPIMAGE || process.execPath, scheme: input.scheme, log: input.log });
     register();
   }).catch((error: unknown) => {
     input.log(`Linux desktop registration failed: ${String(error)}`);

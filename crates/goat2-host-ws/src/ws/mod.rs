@@ -209,6 +209,7 @@ struct App {
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     /// Shared temporary web session registry for real-time Desktop UI alerts.
     temp_web_sessions: Option<Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>,
+    account: Option<Arc<crate::account_http::SharedAccountCaches>>,
     /// Host-shared home-side OAuth loopback relay for remote provider sign-in.
     provider_oauth_relay: Arc<crate::provider_oauth_relay::ProviderOAuthRelay>,
     /// Tests only ([WriterPause]); None in a served router.
@@ -403,13 +404,13 @@ pub fn router(host: Arc<dyn WsHost>) -> Router {
     router_with(host, WsOptions::default())
 }
 pub fn router_with(host: Arc<dyn WsHost>, options: WsOptions) -> Router {
-    router_inner(host, options, None, None, None)
+    router_inner(host, options, None, None, None, None)
 }
 pub fn router_with_tickets(
     host: Arc<dyn WsHost>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
 ) -> Router {
-    router_inner(host, WsOptions::default(), Some(tickets), None, None)
+    router_inner(host, WsOptions::default(), Some(tickets), None, None, None)
 }
 pub fn router_with_tickets_and_data_dir(
     host: Arc<dyn WsHost>,
@@ -431,7 +432,16 @@ pub fn router_with_tickets_data_dir_and_orchestration(
         orchestration,
         ..WsOptions::default()
     };
-    router_inner(host, options, Some(tickets), Some(sessions), None)
+    router_inner(
+        host,
+        options,
+        Some(tickets),
+        Some(sessions),
+        Some(crate::account_http::SharedAccountCaches::for_data_dir(
+            Some(&data_dir),
+        )),
+        None,
+    )
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -457,13 +467,14 @@ fn router_paused(
     options: WsOptions,
     pause: Option<Arc<WriterPause>>,
 ) -> Router {
-    router_inner(host, options, None, None, pause)
+    router_inner(host, options, None, None, None, pause)
 }
 fn router_inner(
     host: Arc<dyn WsHost>,
     options: WsOptions,
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     temp_web_sessions: Option<Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>,
+    account: Option<Arc<crate::account_http::SharedAccountCaches>>,
     pause: Option<Arc<WriterPause>>,
 ) -> Router {
     // screen.app({ host }) reaches other machines through this host's Pen 2 dialer.
@@ -492,6 +503,7 @@ fn router_inner(
             locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             ws_tickets,
             temp_web_sessions,
+            account,
             provider_oauth_relay: Arc::default(),
             pause,
         })
@@ -576,6 +588,7 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
         locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         ws_tickets: None,
         temp_web_sessions: None,
+        account: None,
         pause: None,
         provider_oauth_relay: Arc::new(crate::provider_oauth_relay::ProviderOAuthRelay::new()),
     }

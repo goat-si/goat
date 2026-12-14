@@ -172,6 +172,9 @@ pub(super) async fn connection(
     // poll. Never to phones. Connect sends nothing: a client reads the status when it opens.
     let _sign_in_tasks: Vec<AbortOnDrop> = if phone.is_none() {
         let mut watches = Vec::new();
+        if let Some(account) = &app.account {
+            watches.push((goat2_contracts::SignInChangeKind::Account, account.watch()));
+        }
         if let Some(rx) = app.host.mcp_oauth_api().and_then(|api| api.watch_changes()) {
             watches.push((goat2_contracts::SignInChangeKind::McpOAuth, rx));
         }

@@ -473,7 +473,6 @@ export function AccountMeshJoinPanel({
             type="button"
             className="goat2-onb-btn-primary"
             data-mesh-join-use-local=""
-            disabled={busy}
             onClick={onUseLocalWhileWaiting}
             style={PRIMARY_BTN}
           >
@@ -484,13 +483,14 @@ export function AccountMeshJoinPanel({
           <button
             type="button"
             className="goat2-onb-btn-secondary"
-            data-mesh-join-refresh=""
+            data-mesh-join-retry-signin={meshJoin.requiresSignIn ? "" : undefined}
+            data-mesh-join-refresh={meshJoin.requiresSignIn ? undefined : ""}
             disabled={busy}
-            onClick={onRetryStatus}
+            onClick={meshJoin.requiresSignIn ? () => onRetrySignIn(preferredProvider) : onRetryStatus}
             style={COMPACT_BTN}
           >
             <RefreshCwIcon size={13} />
-            <span>{tr("authGate.meshJoinCheckNow")}</span>
+            <span>{meshJoin.requiresSignIn ? tr("authGate.meshJoinSignInAgain") : tr("authGate.meshJoinCheckNow")}</span>
           </button>
           <button
             type="button"

@@ -303,15 +303,16 @@ async fn the_callback_completes_at_pen_under_the_account_lock() {
     });
     let dir = tempfile::tempdir().unwrap();
     let (desktop, desktop_handle) = desktop_app(pen, Some(dir.path()), &auth_base).await;
+    let mut changed =
+        crate::account_http::SharedAccountCaches::for_data_dir(Some(dir.path())).watch();
     let state = start_direct(&desktop).await;
-    let callback = test_http()
-        .get(format!(
-            "{desktop}/api/account/oauth/callback?state={state}&handoff=GOAT-HANDOFF-4"
-        ))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(callback.status(), reqwest::StatusCode::OK);
+    let callback = tokio::spawn(
+        test_http()
+            .get(format!(
+                "{desktop}/api/account/oauth/callback?state={state}&handoff=GOAT-HANDOFF-4"
+            ))
+            .send(),
+    );
     tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
         .await
         .expect("Pen is asked to finish the sign-in");
@@ -320,7 +321,17 @@ async fn the_callback_completes_at_pen_under_the_account_lock() {
         lock.try_lock().is_err(),
         "a sign-out has to wait for Pen to finish this sign-in"
     );
+    assert!(!changed.has_changed().unwrap());
+    assert!(
+        !callback.is_finished(),
+        "no browser success before Pen responds"
+    );
     release.send(()).unwrap();
+    let callback = callback.await.unwrap().unwrap();
+    assert!(changed.has_changed().unwrap());
+    assert_eq!(*changed.borrow_and_update(), 1);
+    assert_eq!(callback.status(), reqwest::StatusCode::OK);
+    assert!(!callback.text().await.unwrap().contains("://open"));
     let _released = tokio::time::timeout(std::time::Duration::from_secs(10), lock.lock())
         .await
         .expect("the lock is released once Pen answered");
@@ -382,4 +393,123 @@ async fn the_callback_redeems_nothing_when_the_account_state_is_unknown() {
     assert_eq!(retried.status(), reqwest::StatusCode::OK);
     desktop_handle.abort();
     auth_handle.abort();
+}
+
+struct RefusingPen(Arc<RecordingPenClient>);
+
+#[async_trait]
+impl PenAccountClient for RefusingPen {
+    async fn call(
+        &self,
+        request: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, PenAccountError> {
+        match request["op"].as_str() {
+            Some("account.login.complete") => {
+                Err(PenAccountError::Refused("private-detail".into()))
+            }
+            Some("account.status") => Ok(json!({"signedIn":true,"accountId":"previous"})),
+            _ => self.0.call(request, timeout).await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn refused_pen_completion_never_claims_success_or_returns_the_previous_account() {
+    let (auth, _, server) = spawn_mock_auth_server(None).await;
+    let pen = Arc::new(RefusingPen(recording_pen(&Arc::default())));
+    let (base, handle) = desktop_app(pen, None, &auth).await;
+    for manual in [false, true] {
+        let nonce = start_direct(&base).await;
+        let response = if manual {
+            test_http()
+                .post(format!("{base}/api/account/login/handoff"))
+                .bearer_auth("secret-ui-token")
+                .json(&json!({"handoffCode":"manual-test"}))
+                .send()
+                .await
+                .unwrap()
+        } else {
+            test_http()
+                .get(format!(
+                    "{base}/api/account/oauth/callback?state={nonce}&handoff=browser-test"
+                ))
+                .send()
+                .await
+                .unwrap()
+        };
+        assert!(!response.status().is_success());
+        let body = response.text().await.unwrap();
+        for forbidden in ["Signed in", "private-detail", "previous", "://open"] {
+            assert!(!body.contains(forbidden));
+        }
+    }
+    handle.abort();
+    server.abort();
+}
+
+#[test]
+fn desktop_return_origin_is_exact_and_never_a_callback_parameter() {
+    for scheme in ["goat2", "goat2-dev", "goat2-nightly", "goat2-preview"] {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("origin", format!("{scheme}://app").parse().unwrap());
+        assert_eq!(super::super::desktop_origin(&headers), Some(scheme));
+        headers.insert("origin", format!("{scheme}://app.example").parse().unwrap());
+        assert_eq!(super::super::desktop_origin(&headers), None);
+    }
+}
+
+struct JoiningPen(Arc<RecordingPenClient>, &'static str);
+#[async_trait]
+impl PenAccountClient for JoiningPen {
+    async fn call(
+        &self,
+        request: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, PenAccountError> {
+        if request["op"] == "account.login.complete" {
+            return Ok(
+                json!({"account":{"signedIn":true,"accountId":"old-account"},"meshJoin":{"state":self.1}}),
+            );
+        }
+        self.0.call(request, timeout).await
+    }
+}
+
+#[tokio::test]
+async fn waiting_and_terminal_join_states_never_claim_a_previous_identity() {
+    let (auth, _, server) = spawn_mock_auth_server(None).await;
+    for mode in [
+        "waiting_for_online_member",
+        "pending_approval",
+        "joining",
+        "refused",
+        "expired",
+        "conflict_non_solo",
+    ] {
+        let pen = Arc::new(JoiningPen(recording_pen(&Arc::default()), mode));
+        let (base, handle) = desktop_app(pen, None, &auth).await;
+        let nonce = start_direct(&base).await;
+        let response = test_http()
+            .get(format!(
+                "{base}/api/account/oauth/callback?state={nonce}&handoff=browser-test&scheme=goat2"
+            ))
+            .send()
+            .await
+            .unwrap();
+        let waiting = matches!(
+            mode,
+            "waiting_for_online_member" | "pending_approval" | "joining"
+        );
+        assert_eq!(response.status().is_success(), waiting, "{mode}");
+        let body = response.text().await.unwrap();
+        assert_eq!(body.contains("Browser sign-in complete"), waiting);
+        assert!(
+            !body.contains("Signed in")
+                && !body.contains("://open")
+                && !body.contains("old-account")
+        );
+        handle.abort();
+    }
+    server.abort();
 }

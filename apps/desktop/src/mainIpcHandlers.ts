@@ -55,6 +55,7 @@ export interface MainIpcBindings {
   };
   /** P15: how main builds its windows, for the thread popouts (window/threadPopouts.ts). */
   readonly threadPopoutWindow: ThreadPopoutWindowOptions;
+  readonly revealReturn: (win: Electron.BrowserWindow) => void;
   readonly reveal: (win: Electron.BrowserWindow) => void;
   /** Part 4-2 2.9c: leaves every tab's and the window page's HTML fullscreen; OS fullscreen stays (window/fullscreenExit.ts). */
   readonly exitFullscreen: (win: Electron.BrowserWindow | undefined) => void;
@@ -191,7 +192,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   const revealWindowIpc = (event: Electron.IpcMainInvokeEvent) => {
     if (!b.trustedInvoke(event)) return;
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (win && !win.isDestroyed()) b.reveal(win);
+    if (win && !win.isDestroyed()) b.revealReturn(win);
   };
 
   // P15 thread popouts (window/threadPopoutWindow.ts): built on the first request, from the subsystems chunk.
@@ -513,6 +514,12 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const line = describeIncomingDeepLink(url, classified, b.applicationUrl);
     if (line !== null) b.log(line);
     if (classified === null) return false;
+    if (classified.kind === "focus") {
+      const win = b.mainWindow();
+      if (win && !win.isDestroyed()) b.revealReturn(win);
+      else if (b.subsystemsInstalled()) b.createWindow();
+      return true;
+    }
     if (classified.kind === "thread") {
       // P15: a link to a thread that is popped out brings its popout forward.
       const openKey =

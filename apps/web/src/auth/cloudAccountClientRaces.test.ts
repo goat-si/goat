@@ -9,6 +9,9 @@ import {
   parseCloudAccountStatus,
   refreshCloudAccountStatus,
   signOutCloudAccount,
+  skipCloudAuthGateLocally,
+  reconcileAccountReturn,
+  submitCloudLoginHandoff,
   type CloudAccountStoreSnapshot,
 } from "./cloudAccountClient.ts";
 
@@ -90,6 +93,80 @@ describe("cloudAccountClient sign-out and account-switch races", () => {
     });
     return { promise, resolve };
   }
+
+  it("never restores a previous user from a manual handoff answered after logout", async () => {
+    const manual = deferred<Response>();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/handoff")
+      ? manual.promise : jsonResponse(statusBody(null)));
+    __resetCloudAccountStoreForTests({ snapshot: signedInSnapshot("first"), config: CONFIG, fetchImpl });
+    const result = submitCloudLoginHandoff("test-handoff");
+    await signOutCloudAccount();
+    manual.resolve(jsonResponse(statusBody("first")));
+    await result;
+    expect(getCloudAccountHttpBridge().snapshot.data?.authenticated).toBe(false);
+  });
+
+  it("wakes the desktop on mesh wait and supersedes a stale focus read", async () => {
+    const stale = deferred<Response>();
+    const revealWindow = vi.fn(async () => {});
+    vi.stubGlobal("goat2Desktop", { revealWindow });
+    const waiting = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
+    let reads = 0;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/login")) return jsonResponse(loginBody("pending"));
+      if (String(input).endsWith("/complete")) return new Promise<Response>(() => undefined);
+      return ++reads === 1 ? stale.promise : jsonResponse(waiting.data);
+    });
+    try {
+      __resetCloudAccountStoreForTests({ config: CONFIG, fetchImpl });
+      await beginCloudSignIn("google");
+      const old = refreshCloudAccountStatus({ silent: true });
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(revealWindow).toHaveBeenCalledOnce());
+      stale.resolve(jsonResponse(statusBody(null)));
+      await old;
+      expect(getCloudAccountHttpBridge().snapshot.data?.meshJoin?.state).toBe("waiting_for_online_member");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("handles the account WS signal immediately after re-login, even after local dismissal", async () => {
+    const waiting = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/logout")) return jsonResponse(statusBody(null));
+      if (String(input).endsWith("/login")) return jsonResponse(loginBody("another"));
+      if (String(input).endsWith("/complete")) return new Promise<Response>(() => undefined);
+      return jsonResponse(waiting.data);
+    });
+    __resetCloudAccountStoreForTests({ snapshot: signedInSnapshot("first"), config: CONFIG, fetchImpl });
+    await signOutCloudAccount();
+    skipCloudAuthGateLocally();
+    await beginCloudSignIn("google");
+    expect(getCloudAccountHttpBridge().snapshot.skippedLocal).toBe(false);
+    await reconcileAccountReturn();
+    expect(getCloudAccountHttpBridge().snapshot.pendingLogin).toBeNull();
+    expect(getCloudAccountHttpBridge().snapshot.data?.meshJoin?.state).toBe("waiting_for_online_member");
+    skipCloudAuthGateLocally();
+    await reconcileAccountReturn();
+    expect(getCloudAccountHttpBridge().snapshot.skippedLocal).toBe(true);
+    await signOutCloudAccount();
+  });
+
+  it("keeps a fresh browser attempt open across focus and visibility while Pen echoes the old wait", async () => {
+    const waiting = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/login")) return jsonResponse(loginBody("new-login"));
+      if (String(input).endsWith("/complete")) return new Promise<Response>(() => undefined);
+      return jsonResponse(waiting.data);
+    });
+    __resetCloudAccountStoreForTests({ snapshot: { ...waiting, fakeMode: null }, config: CONFIG, fetchImpl });
+    await beginCloudSignIn("google");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await reconcileAccountReturn();
+    expect(getCloudAccountHttpBridge().snapshot.pendingLogin?.deviceCode).toBe("new-login");
+    cancelCloudSignIn();
+  });
 
   it("drops a status read that started before sign-out instead of restoring the signed-out account", async () => {
     const staleStatus = deferred<Response>();

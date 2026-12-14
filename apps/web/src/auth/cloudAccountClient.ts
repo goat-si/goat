@@ -114,6 +114,7 @@ let accountSwitch: { readonly deviceCode: string; readonly fromAccountId: string
 let loginAbort: AbortController | null = null;
 let completeInFlight = false;
 let statusRefreshInFlight = false;
+let statusRead = 0;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
 let testFetchOverride: FetchLike | undefined;
 
@@ -253,7 +254,20 @@ export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null):
   emit(buildFakeAccountSnapshot(scene));
 }
 
+// An account push is only an invalidation. The authenticated HTTP read or the existing
+// completion request must confirm this window's pending sign-in before it takes focus.
+export function reconcileAccountReturn() {
+  return refreshCloudAccountStatus({ silent: true, immediate: true });
+}
+
+function wakeSignInWindow(): void {
+  if (state.pendingLogin && typeof window !== "undefined") {
+    void window.goat2Desktop?.revealWindow?.().catch(() => undefined);
+  }
+}
+
 function emitAuthenticatedStatus(data: CloudAccountStatusPayload): void {
+  wakeSignInWindow();
   stopLoginTimers();
   const wasSkippedLocal = state.skippedLocal === true;
   const completedJoin =
@@ -262,8 +276,9 @@ function emitAuthenticatedStatus(data: CloudAccountStatusPayload): void {
     !isBlockingMeshJoinState(data.meshJoin?.state);
   if (isBlockingMeshJoinState(data.meshJoin?.state)) syncMeshJoinPolling(data.meshJoin);
   else clearMeshJoinPollTimer();
-  writeSkippedLocalFlag(false);
-  emit({ ...state, phase: "ready", data, error: null, pendingLogin: null, loginExpired: false, loginError: null, skippedLocal: false, meshJoinCompleted: completedJoin ? true : state.meshJoinCompleted, busyAction: null, nowMs: Date.now() });
+  const keepLocal = wasSkippedLocal && isBlockingMeshJoinState(data.meshJoin?.state) && state.pendingLogin === null;
+  writeSkippedLocalFlag(keepLocal);
+  emit({ ...state, phase: "ready", data, error: null, pendingLogin: null, loginExpired: false, loginError: null, skippedLocal: keepLocal, meshJoinCompleted: completedJoin ? true : state.meshJoinCompleted, busyAction: null, nowMs: Date.now() });
 }
 
 export function acknowledgeCloudMeshJoinCompleted(): void {
@@ -273,11 +288,13 @@ export function acknowledgeCloudMeshJoinCompleted(): void {
 
 export async function refreshCloudAccountStatus(opts?: {
   readonly silent?: boolean;
+  readonly immediate?: boolean;
 }): Promise<CloudAccountStatusPayload | null> {
   if (state.fakeMode !== null) return state.data;
   const config = activeConfig();
   if (!config) return null;
-  if (opts?.silent && statusRefreshInFlight) return state.data;
+  if (opts?.silent && !opts.immediate && statusRefreshInFlight) return state.data;
+  const read = ++statusRead;
   const key = configKey(config);
   hydratedForKey = key;
   statusRefreshInFlight = true;
@@ -295,9 +312,15 @@ export async function refreshCloudAccountStatus(opts?: {
   }
   try {
     const data = await fetchCloudAccountStatus(config, activeFetch());
-    if (epoch !== accountEpoch) return state.data;
+    if (read !== statusRead || epoch !== accountEpoch) return state.data;
     penRetryAttempts = 0;
     const authChanged = prevAuth !== data.authenticated || prevAcctId !== (data.account?.accountId ?? null);
+    // A new browser flow can start while Pen still reports the last attempt's waiting or
+    // expired join. Only a new join or the device-bound completion can finish this retry.
+    const previous = state.data?.meshJoin;
+    if (state.pendingLogin && !data.authenticated && previous && data.meshJoin &&
+        previous.state === data.meshJoin.state && previous.targetMeshId === data.meshJoin.targetMeshId &&
+        previous.requestId === data.meshJoin.requestId && previous.expiresAt === data.meshJoin.expiresAt) return state.data;
     const switchStillOnPreviousAccount =
       data.authenticated &&
       state.pendingLogin !== null &&
@@ -316,13 +339,15 @@ export async function refreshCloudAccountStatus(opts?: {
         phase: "ready",
         data,
         error: null,
-        busyAction: opts?.silent ? state.busyAction : null,
+        busyAction: opts?.silent && state.busyAction !== "retry" ? state.busyAction : null,
         nowMs: Date.now(),
       });
     } else if (data.authenticated) {
       emitAuthenticatedStatus(data);
     } else if (data.meshJoin) {
       if (state.pendingLogin !== null) {
+        accountEpoch += 1;
+        wakeSignInWindow();
         stopLoginTimers();
       }
       emit({
@@ -333,7 +358,7 @@ export async function refreshCloudAccountStatus(opts?: {
         pendingLogin: null,
         loginExpired: false,
         loginError: null,
-        busyAction: opts?.silent ? state.busyAction : null,
+        busyAction: opts?.silent && state.busyAction !== "retry" ? state.busyAction : null,
         nowMs: Date.now(),
       });
       syncMeshJoinPolling(data.meshJoin);
@@ -344,7 +369,7 @@ export async function refreshCloudAccountStatus(opts?: {
         phase: "ready",
         data,
         error: null,
-        busyAction: opts?.silent ? state.busyAction : null,
+        busyAction: opts?.silent && state.busyAction !== "retry" ? state.busyAction : null,
         nowMs: Date.now(),
       });
     }
@@ -353,7 +378,7 @@ export async function refreshCloudAccountStatus(opts?: {
     }
     return data;
   } catch (err) {
-    if (epoch !== accountEpoch) return state.data;
+    if (read !== statusRead || epoch !== accountEpoch) return state.data;
     if (err instanceof AccountHttpError && err.status === 404) {
       // Host does not expose /api/account/status: keep local-only flow unblocked.
       if (!opts?.silent && state.data === null) {
@@ -388,7 +413,7 @@ export async function refreshCloudAccountStatus(opts?: {
     }
     return null;
   } finally {
-    statusRefreshInFlight = false;
+    if (read === statusRead) statusRefreshInFlight = false;
   }
 }
 
@@ -455,6 +480,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
           emitAuthenticatedStatus(updated);
           refreshActiveMachineIdentity();
         } else if (updated.meshJoin) {
+          wakeSignInWindow();
           accountEpoch += 1;
           stopLoginTimers();
           writeSkippedLocalFlag(false);
@@ -514,11 +540,11 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
   if (typeof window !== "undefined") {
     const onFocus = (): void => {
       if (!state.pendingLogin) return;
-      void refreshCloudAccountStatus({ silent: true });
+      void reconcileAccountReturn();
     };
     const onVisibility = (): void => {
       if (typeof document !== "undefined" && document.visibilityState === "visible" && state.pendingLogin) {
-        void refreshCloudAccountStatus({ silent: true });
+        void reconcileAccountReturn();
       }
     };
     const onResume = (): void => {
@@ -529,7 +555,7 @@ function startLoginCompletionPolling(login: CloudLoginStartPayload): void {
         loginAbort = null;
         completeInFlight = false;
       }
-      void refreshCloudAccountStatus({ silent: true });
+      void reconcileAccountReturn();
       attemptCompleteOnce();
     };
     window.addEventListener("focus", onFocus);
@@ -589,11 +615,15 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
     const login = await startCloudAccountLogin(config, provider, state.data?.loginUrl, activeFetch());
     // Cancelled or signed out while the host was starting it: the user no longer wants this sign-in.
     if (epoch !== accountEpoch) return;
+    accountEpoch += 1;
+    writeSkippedLocalFlag(false);
     accountSwitch = fromAccountId !== null ? { deviceCode: login.deviceCode, fromAccountId } : null;
     emit({
       ...state,
       busyAction: null,
       pendingLogin: login,
+      skippedLocal: false,
+      meshJoinCompleted: false,
       loginExpired: false,
       loginError: null,
       nowMs: Date.now(),
@@ -629,51 +659,19 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
   }
   const config = activeConfig();
   if (!config) throw new Error("Local host is not connected.");
+  const epoch = accountEpoch;
+  const generation = loginGeneration;
   const deviceCode = state.pendingLogin?.deviceCode;
   const parsed = await redeemCloudLoginHandoff(
     config,
     { handoffCode, ...(deviceCode ? { deviceCode } : {}) },
     activeFetch(),
   );
-  if (parsed?.authenticated) {
+  if (epoch !== accountEpoch || generation !== loginGeneration) return null;
+  if (parsed?.authenticated || parsed?.meshJoin) {
     accountEpoch += 1;
-    stopLoginTimers();
-    clearMeshJoinPollTimer();
-    writeSkippedLocalFlag(false);
-    emit({
-      ...state,
-      phase: "ready",
-      data: parsed,
-      error: null,
-      pendingLogin: null,
-      loginExpired: false,
-      loginError: null,
-      skippedLocal: false,
-      meshJoinCompleted: false,
-      busyAction: null,
-      nowMs: Date.now(),
-    });
-    refreshActiveMachineIdentity();
-    return parsed;
-  }
-  if (parsed?.meshJoin) {
-    accountEpoch += 1;
-    stopLoginTimers();
-    writeSkippedLocalFlag(false);
-    emit({
-      ...state,
-      phase: "ready",
-      data: parsed,
-      error: null,
-      pendingLogin: null,
-      loginExpired: false,
-      loginError: null,
-      skippedLocal: false,
-      meshJoinCompleted: false,
-      busyAction: null,
-      nowMs: Date.now(),
-    });
-    syncMeshJoinPolling(parsed.meshJoin);
+    emitAuthenticatedStatus(parsed);
+    if (parsed.authenticated) refreshActiveMachineIdentity();
     return parsed;
   }
   const refreshed = await refreshCloudAccountStatus({ silent: true });
@@ -866,6 +864,7 @@ function attachStoreWatchers(): void {
     const onFocusOrVisible = (): void => {
       if (state.fakeMode !== null || state.pendingLogin !== null) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (isBlockingMeshJoinState(state.data?.meshJoin?.state)) { void reconcileAccountReturn(); return; }
       const now = Date.now();
       if (now - lastBackgroundRefreshAt < BACKGROUND_FOCUS_COOLDOWN_MS) return;
       lastBackgroundRefreshAt = now;

@@ -858,7 +858,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const authGateEligible = !isHostedLive && ((!client.getSnapshot().demo && !scene) || isForcedAuthGate);
   const cloudAccountSnap = useCloudAccountStore(authGateEligible);
   const authGateKey = `${cloudAccountSnap.data?.account?.accountId ?? "anon"}:${cloudAccountSnap.data?.authenticated ? "1" : "0"}:${cloudAccountSnap.data?.earlyAccess?.tier ?? ""}`;
-  const authGateDismissed = authGateDismissedForKey === authGateKey;
+  const authGateDismissed = authGateDismissedForKey === authGateKey && (isForcedAuthGate || cloudAccountSnap.skippedLocal === true);
   const setAuthGateDismissed = (dismissed: boolean) => setAuthGateDismissedForKey(dismissed ? authGateKey : null);
   const authGateBlocking =
     hostedAuthBlocking ||

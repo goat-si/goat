@@ -204,6 +204,7 @@ pub(super) async fn post_login(
                                         state.pending_handoffs.insert(
                                             oauth_handoff::PendingHandoff {
                                                 nonce: handoff_nonce,
+                                                desktop: oauth_handoff::desktop_origin(&headers),
                                                 device_code: device_code.clone(),
                                                 provider: resp_provider.clone(),
                                                 login_url: login_url.clone(),
