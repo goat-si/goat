@@ -486,10 +486,7 @@ pub(super) async fn execute_1(
             let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);
-            if host
-                .control_plane_slot()
-                .get()
-                .is_some_and(|cp| cp.is_auto())
+            if host.hub_managed()
                 && (bot_id
                     .as_ref()
                     .is_some_and(|id| host.roster_bot(id).is_none())

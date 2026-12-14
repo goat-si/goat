@@ -71,6 +71,9 @@ async fn prepare(host: &Host, target: &str, takeover: bool, adoption: bool) -> O
     } else {
         None
     };
+    if v.me == v.hub.owner {
+        active_roster(host, &v.hub)?;
+    }
     let operation = if let Some(g) = &v.hub.grant {
         require(
             g.machine == target && !v.hub.pinned,
@@ -132,7 +135,8 @@ async fn prepare(host: &Host, target: &str, takeover: bool, adoption: bool) -> O
 pub(super) async fn verify_copy(host: &Host, v: &View) -> Outcome<rank::Rank> {
     let receipt = clean_target(v, &v.me)?;
     let (rank, body) = copy(host, receipt).await?;
-    let roster = archive::verify_replica(host, &format!("copy-{}", receipt.digest), &body).await?;
+    let roster =
+        archive::verify_candidate(host, &format!("copy-{}", receipt.digest), &body).await?;
     require(
         roster.keys().eq(v.hub.roster.keys()),
         "invalid Hub copy roster",

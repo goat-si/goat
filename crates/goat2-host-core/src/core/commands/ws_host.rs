@@ -313,11 +313,7 @@ impl WsHost for Host {
     }
 
     fn bot_event_visible(&self, id: &BotId) -> bool {
-        !self
-            .control_plane_slot()
-            .get()
-            .is_some_and(|cp| cp.is_auto())
-            || self.roster_bot(id).is_some()
+        !self.hub_managed() || self.roster_bot(id).is_some()
     }
 
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {

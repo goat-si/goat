@@ -667,15 +667,16 @@ pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> CommandRepl
 /// Fails closed for the main bot.
 pub async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     let _lifecycle = lock_bot_lifecycle(bot_id).await;
+    let stamp = crate::util::now_rfc3339();
     roster::edit(
         host,
-        roster::Edit::Archive(bot_id),
-        archive_local(host, bot_id),
+        roster::Edit::Archive(bot_id, &stamp),
+        archive_local(host, bot_id, &stamp),
     )
     .await
 }
 
-async fn archive_local(host: &Host, bot_id: &BotId) -> CommandReply {
+async fn archive_local(host: &Host, bot_id: &BotId, stamp: &str) -> CommandReply {
     let bot = host
         .bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
@@ -696,10 +697,9 @@ async fn archive_local(host: &Host, bot_id: &BotId) -> CommandReply {
 
     // 1. Mark archived_at FIRST (atomic save + BotChanged broadcast) so no concurrent send,
     //    MCP thread_send, or scheduled firing can sneak in while we drain active work.
-    let now = crate::util::now_rfc3339();
     let updated = registry::update_bot_if(host, bot_id, |b| {
         if b.archived_at.is_none() {
-            b.archived_at = Some(now);
+            b.archived_at = Some(stamp.to_owned());
             true
         } else {
             false

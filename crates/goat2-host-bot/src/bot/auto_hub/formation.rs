@@ -53,7 +53,7 @@ struct Invitation {
     adopt: bool,
 }
 
-const RECORD: &str = "fleet-assignment.json";
+use goat2_host_core::bot::runtime::ASSIGNMENT as RECORD;
 
 pub(super) fn load(host: &Host) -> Result<Option<Assignment>> {
     match std::fs::read(host.options().data_dir.join(RECORD)) {
@@ -391,7 +391,9 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
             .await?;
         let pen = mesh.peers.get(leader_id).ok_or("leader binding lost")?;
         barrier::freeze(host).await?;
-        if rank::activity(host, h.roster).await? != rank {
+        if transfer::active_roster(host, &h).is_err()
+            || rank::activity(host, h.roster).await? != rank
+        {
             barrier::thaw(host);
             return Err("activity changed during adoption".into());
         }

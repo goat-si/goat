@@ -211,10 +211,7 @@ impl Host {
         // The scheduler and internal wake producers supply their own oneshot
         // instead of calling ask. Relay only after the same durable receipt.
         if matches!(msg, Msg::Input(..) | Msg::Wake(..))
-            && self
-                .control_plane_slot()
-                .get()
-                .is_some_and(|cp| cp.is_auto())
+            && self.hub_managed()
             && self.is_bot_conversation(id)
         {
             let (input, reply, wake) = match msg {

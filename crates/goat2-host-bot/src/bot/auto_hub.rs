@@ -494,6 +494,19 @@ async fn tick(host: &Host, previous: &mut Option<(String, u64, u64, bool, bool)>
     if n.read(|s| s.hub.is_none()).await && n.metrics_view().leading {
         init(host).await?;
     }
+    // Only an installed owner can replay a lifecycle effect. A dirty
+    // intermediate copy must finish replication before another roster CAS.
+    if let Ok(hub) = state(host).await
+        && hub.ready()
+        && hub.reservations.get(&hub.owner) == Some(&n.id())
+        && transfer::active_roster(host, &hub).is_err()
+        && !host.bot_runtime().bot_writes_frozen(host)
+    {
+        if hub.dirty.is_some() {
+            return transfer::tick(host).await;
+        }
+        host.reconcile_roster().await?;
+    }
     // Remember pre-upgrade archives while generation one still proves
     // their origin, even for people who never visit Settings.
     if previous.is_none()

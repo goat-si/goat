@@ -4,9 +4,7 @@ use crate::bot::{pool_brain, pool_view};
 use goat2_control::state::{ControlState, HUB_ENTRY_VERSION};
 
 pub(crate) fn automatic(host: &Host) -> bool {
-    host.control_plane_slot()
-        .get()
-        .is_some_and(|cp| cp.is_auto())
+    host.hub_managed()
 }
 
 /// Resolve the logical main only when Home, the roster and the physical claim agree.

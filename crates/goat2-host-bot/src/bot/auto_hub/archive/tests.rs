@@ -585,3 +585,36 @@ async fn cleared_session_keeps_its_boundary_on_the_destination() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn intermediate_archive_can_replicate_but_cannot_install_as_a_live_roster() {
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let main = a.bot(&BotId::new("goat")).unwrap();
+    let member = registry::create_bot(
+        &a,
+        "Member".into(),
+        "purpose".into(),
+        main.face.clone(),
+        main.default_model_selection.clone(),
+        BotRole::Member,
+    )
+    .unwrap();
+    let mut bots = roster();
+    bots.insert(format!("A/{}", member.bot_id), member.bot_id.to_string());
+    let mut m = decode(&export(&a, &bots).await.unwrap()).unwrap();
+    m.bots
+        .get_mut(&format!("A/{}", member.bot_id))
+        .unwrap()
+        .profile
+        .archived_at = Some("2026-12-14T00:00:00Z".into());
+    let data = canonical(&m).unwrap();
+    verify_replica(&b, "copy", &data).await.unwrap();
+    assert!(verify_candidate(&b, "copy", &data).await.is_err());
+    assert!(
+        stage(&b, "pending", &data).await.is_err(),
+        "staged archived mapped member"
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}

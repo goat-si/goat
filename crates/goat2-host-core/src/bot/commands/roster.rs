@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::control_plane::roster::{self, unavailable};
+use crate::control_plane::roster::{self, Pending, View, unavailable};
 use goat2_contracts::{BotId, BotProfile, BotRole};
 use goat2_control::{ControlNode, state::HubState};
 
@@ -16,69 +16,37 @@ fn missing() -> CommandError {
     command_error(Reason::BotNotFound, "bot not found")
 }
 
-struct View {
-    node: Arc<ControlNode>,
-    hub: HubState,
+// None is reserved for standalone/manual. Contention, an empty learner and
+// an uninstalled generation must never fall through to the local registry.
+#[allow(clippy::result_large_err)] // reason: preserve the shared command error at admission
+fn read(host: &Host) -> Result<Option<View>, CommandError> {
+    let Some(cp) = host.control_plane_slot().get().filter(|cp| cp.is_auto()) else {
+        return if host.hub_managed() {
+            Err(unavailable())
+        } else {
+            Ok(None)
+        };
+    };
+    if (host.options().bot_runtime.is_some() && !host.bot_runtime().fleet_hub_enabled(host))
+        || host.bot_runtime().bot_writes_frozen(host)
+        || host.is_shutting_down()
+    {
+        return Err(unavailable());
+    }
+    let local = host.this_machine().ok_or_else(unavailable)?;
+    View::installed(cp, &local.node_id)
+        .map(Some)
+        .ok_or_else(unavailable)
 }
 
-impl View {
-    // None is reserved for standalone/manual. Contention, an empty learner and
-    // an uninstalled generation must never fall through to the local registry.
-    #[allow(clippy::result_large_err)] // reason: preserve the shared command error at admission
-    fn read(host: &Host) -> Result<Option<Self>, CommandError> {
-        let Some(cp) = host.control_plane_slot().get().filter(|cp| cp.is_auto()) else {
-            return Ok(None);
-        };
-        let node = cp.node().ok_or_else(unavailable)?;
-        if (host.options().bot_runtime.is_some() && !host.bot_runtime().fleet_hub_enabled(host))
-            || host.bot_runtime().bot_writes_frozen(host)
-            || host.is_shutting_down()
-        {
-            return Err(unavailable());
-        }
-        let local = host.this_machine().ok_or_else(unavailable)?;
-        let hub = roster::installed(&node, &local.node_id).ok_or_else(unavailable)?;
-        if !cp.node().is_some_and(|now| Arc::ptr_eq(&node, &now)) {
-            return Err(unavailable());
-        }
-        Ok(Some(Self { node, hub }))
-    }
-
-    fn archive(&self, host: &Host, bot: &BotProfile) -> Option<roster::Archived> {
-        archive(host, &self.node, &self.hub, bot).ok().flatten()
-    }
-
-    fn contains(&self, bot: &BotProfile) -> bool {
-        bot.archived_at.is_none()
-            && self.hub.roster.iter().any(|(key, id)| {
-                id == bot.bot_id.as_str() && (key == &self.hub.main) == (bot.role == BotRole::Main)
-            })
-    }
-
-    #[allow(clippy::result_large_err)] // reason: preserve the shared command error at admission
-    fn clean(&self) -> Result<(), CommandError> {
-        if self.hub.dirty.is_some() || !self.node.metrics_view().leading {
-            return Err(unavailable());
-        }
-        Ok(())
-    }
-
-    async fn commit(
-        &self,
-        host: &Host,
-        roster: BTreeMap<String, String>,
-    ) -> Result<(), CommandError> {
-        let current = Self::read(host)?.ok_or_else(unavailable)?;
-        current.clean()?;
-        let prior = &self.hub;
-        if !Arc::ptr_eq(&self.node, &current.node)
-            || prior.generation != current.hub.generation
-            || prior.roster_revision != current.hub.roster_revision
-        {
-            return Err(unavailable());
-        }
-        roster::publish(&self.node, prior, roster, || host.notify_host_status()).await
-    }
+async fn commit(
+    host: &Host,
+    view: &View,
+    next: BTreeMap<String, String>,
+) -> Result<(), CommandError> {
+    let current = read(host)?.ok_or_else(unavailable)?;
+    view.commit(current, || host.notify_host_status(), next)
+        .await
 }
 
 impl Host {
@@ -96,18 +64,22 @@ impl Host {
     }
 
     pub(crate) fn project_bots(&self, management: bool) -> Vec<BotProfile> {
-        let Ok(view) = View::read(self) else {
+        let Ok(view) = read(self) else {
             return Vec::new();
         };
         let mut bots = self.bots_snapshot();
         if let Some(view) = view {
-            bots.retain(|b| view.contains(b) || management && view.archive(self, b).is_some());
+            bots.retain(|b| {
+                view.contains(b)
+                    || management
+                        && archive(self, &view.node, &view.hub, b).is_ok_and(|a| a.is_some())
+            });
         }
         bots
     }
 
     pub fn roster_bot(&self, id: &BotId) -> Option<BotProfile> {
-        let view = View::read(self).ok()?;
+        let view = read(self).ok()?;
         self.bot(id)
             .filter(|bot| view.is_none_or(|view| view.contains(bot)))
     }
@@ -177,7 +149,10 @@ pub(crate) fn edit<'a, E: From<CommandError> + 'a>(
     edit: Edit<'a>,
     effect: impl Future<Output = Result<CommandValue, E>> + 'a,
 ) -> impl Future<Output = Result<CommandValue, E>> + 'a {
-    Box::pin(EDITOR.scope(host.clone(), edit_inner(host, edit, Box::pin(effect))))
+    Box::pin(EDITOR.scope(host.clone(), async move {
+        let editor = enter(host, Some(edit)).await?;
+        run_edit(host, editor.view, edit, Box::pin(effect)).await
+    }))
 }
 
 tokio::task_local! { static EDITOR: Host; }
@@ -200,43 +175,80 @@ impl Host {
             .map(Some)
             .map_err(|_| "Hub roster edit in progress".into())
     }
+
+    pub async fn reconcile_roster(&self) -> Result<(), String> {
+        EDITOR
+            .scope(self.clone(), enter(self, None))
+            .await
+            .map(drop)
+            .map_err(|e| e.message)
+    }
+}
+
+// Hold the same exclusive admission across recovery and the requested edit.
+struct Editor<'a> {
+    _guard: Option<tokio::sync::RwLockWriteGuard<'a, ()>>,
+    _ticket: BotWrite,
+    view: Option<View>,
+}
+
+async fn enter<'a>(
+    host: &'a Host,
+    requested: Option<Edit<'_>>,
+) -> Result<Editor<'a>, CommandError> {
+    let guard = if host.hub_managed() {
+        Some(host.bot_admission().try_edit().ok_or_else(unavailable)?)
+    } else {
+        None
+    };
+    let mut view = read(host)?;
+    if let Some(view) = &view {
+        view.clean()?;
+        if guard.is_none() || BotWrite::current(host).is_some() {
+            return Err(unavailable());
+        }
+    }
+    let _ticket = BotWrite::admit(host).map_err(|why| command_error(Reason::BrainFenced, why))?;
+
+    if let Some(current) = &view
+        && let Some(pending) = current.pending(host.bots_snapshot(), requested, |id| {
+            registry::is_safe_bot_id(id).then(|| archive_path(host, id))
+        })?
+    {
+        let edit = pending.edit();
+        let effect = async {
+            match &pending {
+                Pending::Restore(id) => super::restore_local(host, id).await,
+                Pending::Archive(id, stamp) => super::archive_local(host, id, stamp).await,
+            }
+        };
+        Box::pin(run_edit(host, view, edit, Box::pin(effect))).await?;
+        let current = read(host)?.ok_or_else(unavailable)?;
+        current.clean()?;
+        view = Some(current);
+    }
+    Ok(Editor {
+        _guard: guard,
+        _ticket,
+        view,
+    })
 }
 
 /// Stage under the normal bot guard. Actor requests share that guard. Release
 /// the transfer writer and finish sealing BEFORE submitting the clean-only
 /// roster CAS. Keep a separate local ticket through publication and resealing.
-async fn edit_inner<E: From<CommandError>>(
+async fn run_edit<E: From<CommandError>>(
     host: &Host,
+    view: Option<View>,
     edit: Edit<'_>,
     effect: impl Future<Output = Result<CommandValue, E>>,
 ) -> Result<CommandValue, E> {
-    let editor = if host
-        .control_plane_slot()
-        .get()
-        .is_some_and(|cp| cp.is_auto())
-    {
-        Some(host.bot_admission().try_edit().ok_or_else(unavailable)?)
-    } else {
-        None
-    };
-    let view = View::read(host)?;
-    if let Some(view) = &view {
-        view.clean()?;
-        if editor.is_none() || BotWrite::current(host).is_some() {
-            return Err(unavailable().into());
-        }
-    }
-    let _ticket = BotWrite::admit(host).map_err(|why| command_error(Reason::BrainFenced, why))?;
-
     let mut next = view
         .as_ref()
         .map(|v| v.hub.roster.clone())
         .unwrap_or_default();
     let previous = if view.is_some() && matches!(edit, Edit::Create) {
         host.bots_snapshot()
-            .into_iter()
-            .map(|bot| bot.bot_id)
-            .collect::<Vec<_>>()
     } else {
         Vec::new()
     };
@@ -257,7 +269,7 @@ async fn edit_inner<E: From<CommandError>>(
         prepare(host, view, edit, &mut next)?;
         if matches!(edit, Edit::Delete(_)) || next != view.hub.roster {
             begin().await?.finish(host).await.map_err(uncertain)?;
-            view.commit(host, next.clone()).await?;
+            commit(host, view, next.clone()).await?;
         }
     }
     let write = begin().await?;
@@ -267,12 +279,13 @@ async fn edit_inner<E: From<CommandError>>(
                 if !publish_first {
                     prepare(host, view, edit, &mut next)?;
                 } else if let Edit::Restore(id) = edit {
-                    let now = View::read(host)?.ok_or_else(unavailable)?;
+                    let now = read(host)?.ok_or_else(unavailable)?;
                     let bot = host.bot(id).ok_or_else(missing)?;
                     if !Arc::ptr_eq(&view.node, &now.node)
                         || now.hub.roster != next
-                        || !now
-                            .archive(host, &bot)
+                        || !archive(host, &now.node, &now.hub, &bot)
+                            .ok()
+                            .flatten()
                             .is_some_and(|a| a.published(&now.hub))
                     {
                         return Err(unavailable().into());
@@ -290,21 +303,17 @@ async fn edit_inner<E: From<CommandError>>(
     }
     let id = result.bot_id.as_ref().ok_or_else(missing)?;
     if matches!(edit, Edit::Create) {
-        if previous.contains(id) {
+        if previous.iter().any(|bot| &bot.bot_id == id) {
             return if host.roster_bot(id).is_some() {
                 Ok(result)
             } else {
                 Err(missing().into())
             };
         }
-        let key = format!("{}/{}", view.hub.owner, id);
-        if next.contains_key(&key) || view.hub.tombstones.contains_key(&key) {
-            return Err(unavailable().into());
-        }
-        next.insert(key, id.to_string());
+        view.insert(&mut next, id)?;
     }
-    view.commit(host, next).await?;
-    let update = if matches!(edit, Edit::Archive(_)) {
+    commit(host, &view, next).await?;
+    let update = if matches!(edit, Edit::Archive(..)) {
         CardUpdate::BotRemoved { bot_id: id.clone() }
     } else {
         CardUpdate::BotChanged(Arc::new(host.roster_bot(id).ok_or_else(unavailable)?))
@@ -329,10 +338,7 @@ pub(crate) fn publishes(host: &Host, frame: &crate::api::Command) -> bool {
             | Command::RestoreBot { .. }
             | Command::DeleteBot { .. }
             | Command::ResolveBotProposal { accept: true, .. }
-    ) && host
-        .control_plane_slot()
-        .get()
-        .is_some_and(|cp| cp.is_auto())
+    ) && host.hub_managed()
 }
 
 /// A cached reply can carry the full profile. Check the current owner before
@@ -344,11 +350,7 @@ pub(crate) fn admit(
     local: bool,
 ) -> Result<(), CommandError> {
     use crate::api::Command;
-    if !host
-        .control_plane_slot()
-        .get()
-        .is_some_and(|cp| cp.is_auto())
-    {
+    if !host.hub_managed() {
         return Ok(());
     }
     let id = match frame {
@@ -362,10 +364,11 @@ pub(crate) fn admit(
             bot_id: Some(id), ..
         } => BotId::new(id),
         Command::RestoreBot { bot_id, .. } | Command::DeleteBot { bot_id, .. } if !local => {
-            let view = View::read(host)?.ok_or_else(unavailable)?;
+            let view = read(host)?.ok_or_else(unavailable)?;
             let bot = host.bot(bot_id).ok_or_else(missing)?;
-            return view
-                .archive(host, &bot)
+            return archive(host, &view.node, &view.hub, &bot)
+                .ok()
+                .flatten()
                 .filter(|a| {
                     !a.local_only()
                         && (!a.published(&view.hub) || matches!(frame, Command::RestoreBot { .. }))
@@ -379,7 +382,7 @@ pub(crate) fn admit(
         | Command::ArchiveBot { .. }
         | Command::RestoreBot { .. }
         | Command::DeleteBot { .. } => {
-            View::read(host)?.ok_or_else(unavailable)?;
+            read(host)?.ok_or_else(unavailable)?;
             return Ok(());
         }
         Command::ChangeThread { thread_id, .. }

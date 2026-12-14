@@ -566,3 +566,182 @@ async fn refused_restore_preserves_profile_session_and_queue_for_retry() {
     host.shutdown().await;
     cp.shutdown().await;
 }
+
+async fn cancel_lifecycle(host: &Host, id: &BotId, restore: bool) {
+    use super::super::roster::{self, Edit};
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let stamp = crate::util::now_rfc3339();
+    let edit = if restore {
+        Edit::Restore(id)
+    } else {
+        Edit::Archive(id, &stamp)
+    };
+    let mut pending = Box::pin(roster::edit(host, edit, async {
+        if !restore {
+            super::super::archive_local(host, id, &stamp).await?;
+        }
+        started.send(()).unwrap();
+        std::future::pending::<crate::api::CommandReply>().await
+    }));
+    tokio::select! {
+        result = &mut pending => panic!("unexpected lifecycle result {result:?}"),
+        result = ready => result.unwrap(),
+    }
+    drop(pending);
+    assert!(host.bot(id).unwrap().archived_at.is_some());
+    assert!(host.is_queue_held(&host.bot(id).unwrap().session_thread_id));
+}
+
+async fn check_projection(host: &Host, cp: &ControlPlaneHandle, id: &BotId, restored: bool) {
+    let hub = cp.node().unwrap().read(|s| s.hub.clone().unwrap()).await;
+    let listed = run_cmd(
+        host,
+        ClientFrame::ListBots {
+            machine: None,
+            req_id: "projection".into(),
+            client_request_id: "projection".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .bots
+    .unwrap();
+    assert_eq!(listed.len(), hub.roster.len());
+    assert!(listed.iter().all(|bot| {
+        bot.archived_at.is_none()
+            && hub
+                .roster
+                .values()
+                .any(|mapped| mapped == bot.bot_id.as_str())
+    }));
+    assert_eq!(host.roster_bot(id).is_some(), restored);
+    assert_eq!(
+        host.is_queue_held(&host.bot(id).unwrap().session_thread_id),
+        !restored
+    );
+    assert!(host.bots().iter().any(|bot| bot.bot_id == *id));
+}
+
+#[tokio::test]
+async fn unrelated_create_finishes_interrupted_restore_before_advancing_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let id = create_member_bot(&host, "old", "Old").await.bot_id;
+    super::super::archive_bot(&host, &id).await.unwrap();
+    cancel_lifecycle(&host, &id, true).await;
+    create_member_bot(&host, "next", "Next").await;
+    check_projection(&host, &cp, &id, true).await;
+    assert_eq!(
+        cp.node()
+            .unwrap()
+            .read(|s| s.hub.as_ref().unwrap().roster_revision)
+            .await,
+        5
+    );
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn unrelated_create_finishes_interrupted_archive_before_advancing_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, cp) = owner(dir.path()).await;
+    let id = create_member_bot(&host, "old", "Old").await.bot_id;
+    cancel_lifecycle(&host, &id, false).await;
+    create_member_bot(&host, "next", "Next").await;
+    check_projection(&host, &cp, &id, false).await;
+    let hub = cp.node().unwrap().read(|s| s.hub.clone().unwrap()).await;
+    assert_eq!(hub.roster_revision, 4);
+    assert_eq!(hub.tombstones[&format!("here/{id}")], 3);
+    super::super::restore_bot(&host, &id).await.unwrap();
+    assert!(host.roster_bot(&id).is_some());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_reconciles_both_pending_lifecycle_steps_for_roster_readers() {
+    for restore in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, _, cp) = owner(dir.path()).await;
+        let id = create_member_bot(&host, "old", "Old").await.bot_id;
+        if restore {
+            super::super::archive_bot(&host, &id).await.unwrap();
+        }
+        cancel_lifecycle(&host, &id, restore).await;
+        let machine = host.this_machine().unwrap();
+        host.shutdown().await;
+        cp.shutdown().await;
+        drop((host, cp));
+        let host = open_test_host(dir.path()).await;
+        host.set_machine(machine.clone());
+        let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
+            dir.path().into(),
+            machine.node_id,
+        ))
+        .await
+        .unwrap();
+        assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while host.roster_main().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("owner re-elected");
+        host.reconcile_roster().await.unwrap();
+        host.reconcile_roster().await.unwrap();
+        check_projection(&host, &cp, &id, restore).await;
+        let revision = cp
+            .node()
+            .unwrap()
+            .read(|s| s.hub.as_ref().unwrap().roster_revision)
+            .await;
+        assert_eq!(revision, if restore { 4 } else { 3 });
+        host.shutdown().await;
+        cp.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn stale_or_remapped_pending_intents_block_recovery_and_unrelated_edits() {
+    use super::super::roster::{self, Edit};
+    for restore in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, _, cp) = owner(dir.path()).await;
+        let id = create_member_bot(&host, "old", "Old").await.bot_id;
+        if restore {
+            super::super::archive_bot(&host, &id).await.unwrap();
+        }
+        cancel_lifecycle(&host, &id, restore).await;
+        let node = cp.node().unwrap();
+        let before = node.read(|s| s.hub.clone().unwrap()).await;
+        let archived = host.bot(&id).unwrap();
+        let path = crate::bot::registry::bot_dir(dir.path(), &id).join("roster-archive.json");
+        let original: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let intent = if restore { "restoring" } else { "archiving" };
+        for field in ["key", "revision", "generation", "bot", "archived_at"] {
+            let mut invalid = original.clone();
+            match field {
+                "key" => invalid[field] = "different/key".into(),
+                "revision" | "generation" => invalid[intent][field] = 0.into(),
+                _ => invalid[intent][field] = "replaced".into(),
+            }
+            std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+            assert!(host.reconcile_roster().await.is_err());
+            let result: crate::api::CommandReply = roster::edit(&host, Edit::Create, async {
+                panic!("must refuse before local effects")
+            })
+            .await;
+            assert_eq!(result.unwrap_err().reason, "brain_fenced");
+            assert_eq!(node.read(|s| s.hub.clone().unwrap()).await, before);
+            assert_eq!(host.bot(&id).unwrap(), archived);
+        }
+        std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+        host.reconcile_roster().await.unwrap();
+        check_projection(&host, &cp, &id, restore).await;
+        host.shutdown().await;
+        cp.shutdown().await;
+    }
+}

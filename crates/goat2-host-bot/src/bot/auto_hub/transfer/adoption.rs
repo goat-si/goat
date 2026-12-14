@@ -101,6 +101,7 @@ pub(in crate::bot::auto_hub) async fn seal(
         .map_err(|_| "Hub still has writers")?;
     let v = View::read(host).await?;
     v.require_leader()?;
+    active_roster(host, &v.hub)?;
     require(
         v.me == v.hub.owner
             && v.hub.ready()

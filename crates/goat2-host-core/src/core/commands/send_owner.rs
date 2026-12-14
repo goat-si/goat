@@ -43,11 +43,7 @@ pub(in crate::core) fn check_send_owner(
     thread: &ThreadId,
     expected: Option<&ExpectedPoolOwner>,
 ) -> Result<(), Refusal> {
-    if !host
-        .control_plane_slot()
-        .get()
-        .is_some_and(|cp| cp.is_auto())
-    {
+    if !host.hub_managed() {
         return if expected.is_none() {
             Ok(())
         } else {

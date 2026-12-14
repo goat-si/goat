@@ -363,6 +363,16 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
     Ok(())
 }
 
+pub(super) fn active_roster(host: &Host, hub: &HubState) -> Outcome<()> {
+    require(
+        hub.roster.values().all(|id| {
+            host.bot(&goat2_contracts::BotId::new(id))
+                .is_some_and(|bot| bot.archived_at.is_none())
+        }),
+        "Hub roster edit still pending",
+    )
+}
+
 /// A transient, cancellation-safe sampling barrier. It never persists retirement
 /// or leaves a candidate frozen if the founding computer disconnects.
 pub(super) async fn stable_rank(host: &Host, cluster: &str) -> Outcome<rank::Rank> {
@@ -382,6 +392,7 @@ pub(super) async fn stable_rank(host: &Host, cluster: &str) -> Outcome<rank::Ran
             && !host.bot_runtime().bot_writes_frozen(host),
         "Hub candidate changed",
     )?;
+    active_roster(host, &view.hub)?;
     let sampled = rank::activity(host, view.hub.roster.clone()).await?;
     let current = View::read(host).await?;
     require(

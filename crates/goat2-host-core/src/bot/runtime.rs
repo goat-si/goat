@@ -306,9 +306,11 @@ pub trait BotRuntime: Send + Sync + 'static {
     }
 
     fn bot_writes_frozen(&self, host: &Host) -> bool {
-        host.bot_admission()
-            .enter(&host.options().data_dir)
-            .is_err()
+        host.hub_unavailable()
+            || host
+                .bot_admission()
+                .enter(&host.options().data_dir)
+                .is_err()
     }
 
     async fn flush_bot_write(&self, _host: &Host) -> Result<(), String> {
@@ -317,7 +319,7 @@ pub trait BotRuntime: Send + Sync + 'static {
 }
 
 mod admission;
-pub use admission::Admission;
+pub use admission::{ASSIGNMENT, Admission};
 
 /// The local admission lasts through replication, including when the Raft writer
 /// must be released to let the transfer service seal a clean revision.
@@ -329,6 +331,9 @@ pub struct BotWrite {
 
 impl BotWrite {
     pub fn admit(host: &Host) -> Result<Self, String> {
+        if host.hub_unavailable() {
+            return Err("Assigned Fleet Hub is unavailable".into());
+        }
         Ok(Self {
             _ticket: host.bot_admission().enter(&host.options().data_dir)?,
             transfer: None,
@@ -351,11 +356,7 @@ impl BotWrite {
             ))
         };
         let ticket = Self::admit(host).map_err(refuse)?;
-        if host
-            .control_plane_slot()
-            .get()
-            .is_some_and(|cp| cp.is_auto())
-        {
+        if host.hub_managed() {
             if host.runtime_of(&caller.thread_id).is_none_or(|rt| {
                 rt.active_run.as_ref() != Some(&caller.run_id)
                     || rt.process_generation != caller.process_generation

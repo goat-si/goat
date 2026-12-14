@@ -1231,3 +1231,72 @@ async fn fresh_solo_can_update_main_before_the_first_periodic_renewal() {
     host.shutdown().await;
     cp.shutdown().await;
 }
+
+#[tokio::test]
+async fn assigned_member_never_reverts_to_an_unfenced_local_bot_on_restart() {
+    use crate::control_plane::ControlPlaneHandle;
+    for failed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let original = open_host_as(dir.path(), Some(true), Some("first")).await;
+        let member = create_member(&original, "Planner").await;
+        talk_to(&original, &member, "Existing plan").await;
+        original.shutdown().await;
+        drop(original);
+        std::fs::write(
+            dir.path().join("fleet-assignment.json"),
+            br#"{"mesh":"fixture","founder":"first","origin":"first","cluster":"00367b68-60ef-4499-831b-c9af71b92617","operation":"00367b68-60ef-4499-831b-c9af71b92618"}"#,
+        ).unwrap();
+        let host = open_host_as(dir.path(), Some(failed), Some("first")).await;
+        let cp = if failed {
+            ControlPlaneHandle::failed("unreadable cluster".into())
+        } else {
+            ControlPlaneHandle::disabled()
+        };
+        assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+        let send = host
+            .command(ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "stale".into(),
+                client_request_id: "stale".into(),
+                thread_id: member.session_thread_id.clone(),
+                text: "Stale write".into(),
+                mode: goat2_contracts::InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+                expected_pool_owner: None,
+                model_override: None,
+            })
+            .await;
+        assert!(send.is_err(), "former owner accepted a stale member write");
+        assert!(host.roster_bots().is_empty());
+        assert!(
+            host.command(ClientFrame::ArchiveBot {
+                req_id: "archive".into(),
+                client_request_id: "archive".into(),
+                machine: None,
+                bot_id: member.bot_id.clone(),
+            })
+            .await
+            .is_err()
+        );
+        assert!(host.bot(&member.bot_id).unwrap().archived_at.is_none());
+        let personal: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type":"start_thread","reqId":"personal","clientRequestId":"personal",
+            "kind":"user","title":"Personal","modelSelection":{"instanceId":"codex","model":"gpt-5"},
+            "cwd":dir.path()
+        })).unwrap();
+        let id = host.command(personal).await.unwrap().thread_id.unwrap();
+        talk_on(&host, &id, "Unrelated work").await;
+        assert!(host.bot_runtime().begin_bot_write(&host).await.is_err());
+        assert!(
+            crate::bot::pool_brain::output_allowed(&host, &member.session_thread_id)
+                .await
+                .is_err()
+        );
+        assert!(said(&log(&host, &member), "Existing plan"));
+        assert!(!said(&log(&host, &member), "Stale write"));
+        host.shutdown().await;
+        cp.shutdown().await;
+    }
+}

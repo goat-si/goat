@@ -9,6 +9,154 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+
+pub struct View {
+    pub node: Arc<ControlNode>,
+    pub hub: HubState,
+}
+
+impl View {
+    pub fn installed(cp: &super::ControlPlaneHandle, local: &str) -> Option<Self> {
+        let node = cp.node()?;
+        let hub = installed(&node, local)?;
+        cp.node().filter(|now| Arc::ptr_eq(&node, now))?;
+        Some(Self { node, hub })
+    }
+
+    pub fn contains(&self, bot: &BotProfile) -> bool {
+        bot.archived_at.is_none()
+            && self.hub.roster.iter().any(|(key, id)| {
+                id == bot.bot_id.as_str() && (key == &self.hub.main) == (bot.role == BotRole::Main)
+            })
+    }
+
+    #[allow(clippy::result_large_err)] // reason: preserve the shared command error at admission
+    pub fn clean(&self) -> Result<(), CommandError> {
+        if self.hub.dirty.is_some() || !self.node.metrics_view().leading {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::result_large_err)] // reason: preserve the shared command error at admission
+    pub fn insert(
+        &self,
+        next: &mut BTreeMap<String, String>,
+        id: &BotId,
+    ) -> Result<(), CommandError> {
+        let key = format!("{}/{}", self.hub.owner, id);
+        if next.contains_key(&key) || self.hub.tombstones.contains_key(&key) {
+            return Err(unavailable());
+        }
+        next.insert(key, id.to_string());
+        Ok(())
+    }
+
+    pub async fn commit(
+        &self,
+        current: Self,
+        applied: impl FnOnce(),
+        roster: BTreeMap<String, String>,
+    ) -> Result<(), CommandError> {
+        current.clean()?;
+        let prior = &self.hub;
+        if !Arc::ptr_eq(&self.node, &current.node)
+            || prior.generation != current.hub.generation
+            || prior.roster_revision != current.hub.roster_revision
+        {
+            return Err(unavailable());
+        }
+        publish(&self.node, prior, roster, applied).await
+    }
+
+    /// A mapped archived profile can only be one unfinished lifecycle edit.
+    /// Reject ambiguous, missing or stale receipts before changing any state.
+    #[allow(clippy::result_large_err)] // reason: preserve the shared command error at admission
+    pub fn pending(
+        &self,
+        bots: Vec<BotProfile>,
+        requested: Option<Edit<'_>>,
+        path: impl Fn(&BotId) -> Option<std::path::PathBuf>,
+    ) -> Result<Option<Pending>, CommandError> {
+        let mut result = None;
+        for bot in bots {
+            let Some(stamp) = &bot.archived_at else {
+                continue;
+            };
+            let Some((key, _)) = self
+                .hub
+                .roster
+                .iter()
+                .find(|(_, id)| id.as_str() == bot.bot_id.as_str())
+            else {
+                continue;
+            };
+            if result.is_some()
+                || bot.role != BotRole::Member
+                || key == &self.hub.main
+                || bot.bot_id.as_str() == "pool-standin"
+            {
+                return Err(unavailable());
+            }
+            let bytes = std::fs::read(path(&bot.bot_id).ok_or_else(unavailable)?)
+                .map_err(|_| unavailable())?;
+            let receipt: Archived = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+            if receipt.cluster != self.node.lineage().id
+                || receipt.thread != bot.session_thread_id
+                || &receipt.key != key
+            {
+                return Err(unavailable());
+            }
+            result = Some(
+                if receipt
+                    .restoring
+                    .as_ref()
+                    .is_some_and(|r| r.matches(&self.hub, &bot.bot_id, stamp))
+                {
+                    Pending::Restore(bot.bot_id)
+                } else if receipt.restoring.is_none()
+                    && receipt.original_at.is_none()
+                    && Some(receipt.revision) == self.hub.roster_revision.checked_add(1)
+                    && receipt
+                        .archiving
+                        .as_ref()
+                        .is_some_and(|r| r.matches(&self.hub, &bot.bot_id, stamp))
+                {
+                    Pending::Archive(bot.bot_id, stamp.clone())
+                } else {
+                    return Err(unavailable());
+                },
+            );
+        }
+        if let (Some(request), Some(pending)) = (requested, &result)
+            && request.id() == pending.edit().id()
+        {
+            // Explicit retries run their own effect. Never turn a pending restore
+            // into a new archive or delete (or vice versa).
+            return match (request, pending) {
+                (Edit::Archive(..), Pending::Archive(..))
+                | (Edit::Restore(_), Pending::Restore(_)) => Ok(None),
+                _ => Err(command_error(Reason::BotNotFound, "bot not found")),
+            };
+        }
+        Ok(result)
+    }
+}
+
+pub enum Pending {
+    Archive(BotId, String),
+    Restore(BotId),
+}
+
+impl Pending {
+    pub fn edit(&self) -> Edit<'_> {
+        match self {
+            Self::Archive(id, stamp) => Edit::Archive(id, stamp),
+            Self::Restore(id) => Edit::Restore(id),
+        }
+    }
+}
 
 pub fn installed(node: &ControlNode, local: &str) -> Option<HubState> {
     let metrics = node.metrics_view();
@@ -108,15 +256,26 @@ pub struct Archived {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     original_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    restoring: Option<Restore>,
+    restoring: Option<Intent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archiving: Option<Intent>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Restore {
+struct Intent {
     generation: u64,
     revision: u64,
     bot: BotId,
     archived_at: String,
+}
+
+impl Intent {
+    fn matches(&self, hub: &HubState, id: &BotId, stamp: &str) -> bool {
+        self.generation == hub.generation
+            && self.revision == hub.roster_revision
+            && &self.bot == id
+            && self.archived_at == stamp
+    }
 }
 
 fn next_revision(hub: &HubState) -> io::Result<u64> {
@@ -152,7 +311,8 @@ impl Archived {
         next: &mut BTreeMap<String, String>,
     ) -> io::Result<()> {
         if !self.published(h) {
-            self.restoring = Some(Restore {
+            self.archiving = None;
+            self.restoring = Some(Intent {
                 generation: h.generation,
                 revision: next_revision(h)?,
                 bot: bot.bot_id.clone(),
@@ -178,6 +338,7 @@ pub fn record_archive(
     hub: &HubState,
     bot: &BotProfile,
     key: String,
+    stamp: &str,
 ) -> io::Result<()> {
     let _lock = DISCOVERY
         .lock()
@@ -189,6 +350,12 @@ pub fn record_archive(
         revision: next_revision(hub)?,
         original_at: None,
         restoring: None,
+        archiving: Some(Intent {
+            generation: hub.generation,
+            revision: hub.roster_revision,
+            bot: bot.bot_id.clone(),
+            archived_at: stamp.to_owned(),
+        }),
     }
     .save(path)
 }
@@ -233,6 +400,7 @@ pub fn archive(
                 revision: 0,
                 original_at: Some(stamp.clone()),
                 restoring: None,
+                archiving: None,
             };
             receipt.save(path)?;
             return Ok(Some(receipt));
@@ -252,12 +420,10 @@ pub fn archive(
         // An ordinary archived profile in the current mapping can also be
         // an interrupted archive. Only the exact restore intent can resume.
         h.roster.get(&receipt.key).is_some_and(|v| v == id.as_str())
-            && receipt.restoring.as_ref().is_some_and(|r| {
-                r.generation == h.generation
-                    && r.revision == h.roster_revision
-                    && &r.bot == id
-                    && &r.archived_at == stamp
-            })
+            && receipt
+                .restoring
+                .as_ref()
+                .is_some_and(|r| r.matches(h, id, stamp))
     } else if let Some(original) = &receipt.original_at {
         receipt.revision == 0
             && original == stamp
@@ -290,7 +456,7 @@ pub fn archived_key(
 #[derive(Clone, Copy)]
 pub enum Edit<'a> {
     Create,
-    Archive(&'a BotId),
+    Archive(&'a BotId, &'a str),
     Restore(&'a BotId),
     Delete(&'a BotId),
 }
@@ -299,7 +465,7 @@ impl<'a> Edit<'a> {
     pub fn id(self) -> Option<&'a BotId> {
         match self {
             Self::Create => None,
-            Self::Archive(id) | Self::Restore(id) | Self::Delete(id) => Some(id),
+            Self::Archive(id, _) | Self::Restore(id) | Self::Delete(id) => Some(id),
         }
     }
 
@@ -318,7 +484,7 @@ impl<'a> Edit<'a> {
         if self.id() != Some(&bot.bot_id) || bot.role == BotRole::Main {
             return Err(missing());
         }
-        if matches!(self, Self::Archive(_)) {
+        if let Self::Archive(_, stamp) = self {
             let key = next
                 .iter()
                 .find(|(_, physical)| physical.as_str() == bot.bot_id.as_str())
@@ -326,7 +492,11 @@ impl<'a> Edit<'a> {
                 .filter(|key| key != &h.main)
                 .ok_or_else(missing)?;
             next.remove(&key);
-            return record_archive(path, node, h, bot, key).map_err(failed);
+            if bot.archived_at.is_some() {
+                // A retry has already verified the exact receipt. Keep its original stamp.
+                return Ok(());
+            }
+            return record_archive(path, node, h, bot, key, stamp).map_err(failed);
         }
         let receipt = archive(path, node, h, bot, archived_session)
             .map_err(failed)?

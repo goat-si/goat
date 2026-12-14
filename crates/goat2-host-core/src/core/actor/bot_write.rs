@@ -65,10 +65,7 @@ impl Writes {
             return Some((msg, entry));
         }
         let host = &actor.host;
-        let check_owner = host
-            .control_plane_slot()
-            .get()
-            .is_some_and(|cp| cp.is_auto())
+        let check_owner = host.hub_managed()
             && (matches!(
                 msg,
                 Msg::Input(..)

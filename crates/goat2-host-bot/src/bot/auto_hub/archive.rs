@@ -383,6 +383,7 @@ fn decode(bytes: &[u8]) -> ResultOf<Manifest> {
 #[derive(Clone, Copy, PartialEq)]
 enum Operation {
     Verify,
+    Candidate,
     Stage,
     Activate,
 }
@@ -390,6 +391,16 @@ enum Operation {
 fn install(host: &Host, op: &str, bytes: &[u8], action: Operation) -> ResultOf<Roster> {
     let activate = action == Operation::Activate;
     let manifest = decode(bytes)?;
+    // The first seal of an archive edit can legitimately contain an archived
+    // member until the roster CAS. It is durable data but cannot become Home.
+    if action != Operation::Verify
+        && manifest
+            .bots
+            .values()
+            .any(|m| m.profile.archived_at.is_some())
+    {
+        return Err("Hub roster edit needs recovery before installation".into());
+    }
     let key = hash(op.as_bytes());
     let map = manifest.mapping(&key)?;
     let dir = operation_dir(host, op, action == Operation::Stage)?;
@@ -542,6 +553,14 @@ pub async fn stage(
 /// installation needs a second persistent copy and a recovery receipt.
 pub(super) async fn verify_replica(host: &Host, operation: &str, bytes: &[u8]) -> ResultOf<Roster> {
     validate(host, operation, bytes, Operation::Verify).await
+}
+
+pub(super) async fn verify_candidate(
+    host: &Host,
+    operation: &str,
+    bytes: &[u8],
+) -> ResultOf<Roster> {
+    validate(host, operation, bytes, Operation::Candidate).await
 }
 
 async fn validate(

@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+pub const ASSIGNMENT: &str = "fleet-assignment.json";
 const MARKER: &str = "hub-writes.frozen";
 
 #[derive(Default)]
@@ -10,7 +11,30 @@ pub struct Admission {
     // None until first use, including hosts started with auto formation disabled.
     closed: Mutex<Option<bool>>,
     tickets: Arc<()>,
+    assigned_at_open: std::sync::OnceLock<bool>,
     pub(crate) roster: tokio::sync::RwLock<()>,
+}
+
+impl super::Host {
+    /// The assignment is committed before a desktop can join or retire. An
+    /// absent, disabled or broken node cannot turn that record into a solo.
+    pub fn hub_managed(&self) -> bool {
+        self.control_plane_slot()
+            .get()
+            .is_some_and(|cp| cp.is_auto())
+            || *self.bot_admission().assigned_at_open.get_or_init(|| {
+                !matches!(std::fs::symlink_metadata(self.options().data_dir.join(ASSIGNMENT)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            })
+    }
+
+    pub(super) fn hub_unavailable(&self) -> bool {
+        self.hub_managed()
+            && self
+                .control_plane_slot()
+                .get()
+                .is_none_or(|cp| !cp.is_active() || !cp.is_auto())
+    }
 }
 
 impl Admission {

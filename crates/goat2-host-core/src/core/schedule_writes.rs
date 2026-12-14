@@ -36,11 +36,7 @@ impl Host {
             return Ok(Some(write));
         }
         let ticket = BotWrite::admit(self).map_err(ScheduleError::PermissionDenied)?;
-        if self
-            .control_plane_slot()
-            .get()
-            .is_some_and(|cp| cp.is_auto())
-        {
+        if self.hub_managed() {
             let thread = caller
                 .filter(|thread| {
                     self.is_bot_conversation(thread)

@@ -112,10 +112,7 @@ pub(super) fn waits_for_actor(host: &Host, frame: &Command) -> bool {
         | Command::StopThread { thread_id, .. } => thread_id,
         _ => return false,
     };
-    host.control_plane_slot()
-        .get()
-        .is_some_and(|cp| cp.is_auto())
-        && host.is_bot_conversation(id)
+    host.hub_managed() && host.is_bot_conversation(id)
 }
 
 pub(super) async fn run<T, E>(
