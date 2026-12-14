@@ -1,0 +1,62 @@
+# Thread persistence
+
+## Scope and baseline
+
+At `f9f9aaaad904edd0e6a557cadf46bc2fb2727ed6`, model choices already survived reconnect through
+`crates/goat2-contracts/src/model.rs:22–36` and `crates/goat2-thread-store/src/fold/event.rs:101–103`.
+The earlier option shape is covered by `packages/contracts/src/modelSelection.test.ts:16–20` at
+`bd37d35b333b06b79ef3de8c69716730300e1510`. Thread persistence is a new opt-in.
+
+## Design decisions
+
+- Keep ordinary reasoning and service preferences intact. Advertise the switch per model and
+  validate support at dispatch. Preserve a deliberate off choice when support changes.
+- Pause targets one owned run. Only confirmed engine interruption creates a resumable card.
+  General Stop, a completed turn racing Pause and process loss must never offer this continuation.
+- Resume is explicit and consumes the observed pause once. The host verifies the current session
+  and input state again before admission. No prompt or attachment replay and no automatic retries.
+- Keep goal and permission controls independent. Do not pass the switch to new chats or children.
+  Show the owner’s published state on the shared desktop renderer and on paired devices.
+
+## Verification
+
+The base ratchet check passed with 91,391 of 91,495 permitted host core lines. The initial frame
+roundtrip failed because the control was unknown. The independent design recheck cleared all five
+blockers covering completion races, foreign turns, inheritance, session clearing and phone reload.
+
+NOT RUN: Release and simulator certification remain separate from the source checks.
+
+## Implementation and checks
+
+On `5568d331ec613e5bcc3dd3419563e88955539705` the implementation spans the model option
+and closed control frame (`1bf9ce3eed1`), paired shell (`af253e0de36`), web and mobile
+(`ff564ef4051`, `d4f32fafa0d`, `8b96d9714dd`), model selection and routing
+(`02f12193da2`, `0307b96815b`), engine (`135ebc3e71d`) and actor. The command partition
+moved unchanged except for the new operation. Host execution owns the final eligibility check.
+The default is off. Use the composer or model panel, or press Cmd/Ctrl+Alt+P in the focused
+thread. Pause interrupts the current turn. Resume sends one new continuation in the same
+session. Existing queued messages keep their own queue controls.
+
+Observed during integration, with fake sessions and isolated data:
+
+- `cargo test --locked -p goat2-contracts --test roundtrip` passed 47 tests. Generated artifacts
+  passed six checks. `cargo test --locked -p goat2-thread-store --test active_run` passed five,
+  including the initially missing pause ID after restart. The driver test binary passed 17
+  persistence cases, including foreign turns, pending steer, real interruption and lost replies.
+- The phone operation scope, peer routing and closed remote frame tests passed, as did the
+  scheduled and forked thread inheritance checks. Clippy with all targets and warnings denied
+  passed on an integration snapshot of the fourteen affected crates.
+- `pnpm --filter @goat2/client test` passed 2,448 tests. Four affected client runtime suites passed
+  101. The focused web suites passed 158. Mobile passed 2,270 tests including compiler, color
+  coverage and locales after supplying the missing parent model in side chat fixtures.
+- Chromium exposed a stale subscription cursor after a live change. The composer now checks
+  the last event in the matching epoch too. The two theme flows and the narrow keyboard and
+  command palette flow passed. The design reviewer inspected eight light and dark captures
+  with zero blocking findings. These captures exercise the shared renderer using seeded data.
+- Workspace typecheck, web translations, lint and ratchets passed during integration.
+  The first size check caught three files above the limit. Dedicated keyboard and palette tests
+  and a compact import resolved it without raising caps. `node scripts/check-discipline.ts
+  f9f9aaaad904 HEAD` reported zero findings on the implementation commit.
+
+NOT RUN: paid provider execution, packaged desktop launch, cross-machine live mesh,
+Release simulator, full CI and release. The coordinator owns final mobile evidence.
