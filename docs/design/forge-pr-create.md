@@ -103,3 +103,21 @@ the caller omitted the guard. Before returning success the GitHub adapter must
 match the POST response head SHA to that observation as well as checking the
 repository pair, branch names and URL. Missing or changed SHA after POST is
 non-retryable unknown with reconciliation guidance.
+
+### Account binding (D-1 revision)
+
+A repository pin alone does not bind an account. Resolve the host's credential
+source for the exact base host and repository using ForgeHost's existing selection
+(including stored, App and CLI sources). After local policy admission, take one
+verified snapshot. Require a supported provider, matching origin and usable
+credential. Use a request-scoped driver bound to this snapshot for all remote
+reads and the POST, including when the login would otherwise be implicit.
+Never reselect an ambient CLI login or send the snapshot to another host. Resolve
+the source again and compare fresh identity immediately before dispatch, respecting
+the credential fence. On switch, revocation or unavailable credentials refuse
+without POST. A switch after the comparison cannot redirect the pinned operation.
+The approval is for this host's selected account at execution, with no credentials
+or identifiers in the receipt. State on fork cards that maintainers may edit
+the branch, preserving GOAT 1 behavior. An injected fake driver may supply its
+own isolated authority. Cover switched, missing and wrong-host credentials with
+offline tests asserting zero writes as well as a successful pinned request.
