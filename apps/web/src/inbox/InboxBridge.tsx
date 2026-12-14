@@ -4,10 +4,11 @@
 // waiting thread is a card row, and once it is loaded only remote waiting threads the stream does not list yet (an
 // unreachable peer) are. The bounded per-thread watches are the fallback for a host that refuses or loses the stream
 // and for demo mode, which has no inbox items.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "../surfaces.shell.ts";
 import type { InboxFeed } from "@goat2/client";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
@@ -80,11 +81,13 @@ export function InboxBridge(): null {
   const client = useClient();
   const t = useWebT();
   const cards = useHostSelector((s) => selectInboxCards(s.state.cards), shallowRecordEqual);
-  const connected = useHostSelector((s) => s.connection === "open", Object.is);
+  const epoch = useHostConnectionEpoch(client);
+  const connected = epoch >= 0;
   const demo = useHostSelector((s) => s.demo !== null, Object.is);
   // This machine's node id, so the inbox never names a remote launcher after a same-id local thread (seam inbox/feed.ts).
   const localNodeId = findLocalFleetMachine(useFleetFeed().snapshot)?.status.machine.nodeId ?? null;
-  const [inboxFeed, setInboxFeed] = useState<InboxFeed | null>(null);
+  const [received, setInboxFeed] = useState<InboxFeed | null>(null);
+  const inboxFeed = connected && received === client.liveInbox ? received : null;
   const hostInbox = !demo && inboxFeed?.loaded ? inboxFeed : null;
   // The host refused the stream or gave up on it (InboxFeed.unavailable), or there is no host stream (demo).
   const fallback = demo || (inboxFeed !== null && !inboxFeed.loaded);
@@ -145,13 +148,14 @@ export function InboxBridge(): null {
     },
     shallowRecordEqual,
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     const threads: Record<string, InboxThread> = {};
     const outdated: string[] = [];
     for (const id of waiting) {
       const view = views[id];
       if (!view) continue;
       if (view.subscriptionErrorCode === "remote_outdated") { outdated.push(id); continue; }
+      if (!connected || !view.caughtUp) continue;
       let entry = entries.get(view);
       if (!entry) {
         const derived = deriveThreadCached(view);
@@ -171,9 +175,20 @@ export function InboxBridge(): null {
       localNodeId,
     });
   }, [connected, cards, views, waiting, unwatched, hostInbox, localNodeId]);
-  useEffect(() => () => setGoat2InboxSource(null), []);
-  useEffect(() => installGoat2InboxPort({
+  useLayoutEffect(() => () => setGoat2InboxSource(null), []);
+  useLayoutEffect(() => installGoat2InboxPort({
     resolve: async (body) => {
+      const now = client.getSnapshot();
+      const view = now.state.threads[body.threadId];
+      const current = hostInbox ? client.liveInbox === hostInbox && hostInbox.items.some((item) => {
+        const id = item.from.threadId || item.dock?.threadId || item.pending?.threadId;
+        return item.status === "open" && id && threadKey(id, item.machine) === body.threadId &&
+          (item.pending?.requestId ?? item.dock?.requestId ?? item.id) === body.requestId;
+      }) : view?.caughtUp && deriveThreadCached(view).openRequests.some((item) => item.requestId === body.requestId);
+      if (!connected || now.connection !== "open" || now.accessRefused || now.disconnectCount !== epoch ||
+          !current) {
+        return { ok: false, message: t("inbox.error.notConnected") };
+      }
       const r = await client.command({ type: "resolve_request", ...body } as Parameters<typeof client.command>[0]);
       if (r.ok) return { ok: true };
       const machine = client.getSnapshot().state.cards[body.threadId]?.machine;
@@ -182,6 +197,6 @@ export function InboxBridge(): null {
         : r.error?.message ?? "The host did not take this answer.";
       return { ok: false, message };
     },
-  }), [client, t]);
+  }), [client, t, epoch, connected, hostInbox]);
   return null;
 }

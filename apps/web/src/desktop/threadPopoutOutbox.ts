@@ -9,8 +9,12 @@ import { threadKey } from "../host/threadIdentity.ts";
 export const THREAD_POPOUT_OUTBOX_PREFIX = "goat2.outbox.v1:popout:";
 
 /** The stored outbox of the popout showing this thread. */
-export function threadPopoutOutboxKey(ref: DesktopThreadPopoutRef): string {
-  return THREAD_POPOUT_OUTBOX_PREFIX + threadKey(ref.threadId, ref.machineId === null ? null : { nodeId: ref.machineId });
+function outboxPrefix(scope?: string | null) {
+  return scope ? `goat2.outbox.v2.${scope}:popout:` : THREAD_POPOUT_OUTBOX_PREFIX;
+}
+
+export function threadPopoutOutboxKey(ref: DesktopThreadPopoutRef, scope?: string | null): string {
+  return outboxPrefix(scope) + threadKey(ref.threadId, ref.machineId === null ? null : { nodeId: ref.machineId });
 }
 
 const STATUSES: ReadonlySet<string> = new Set(["queued", "sending", "confirmed", "unconfirmed", "failed"]);
@@ -21,7 +25,7 @@ const isEntry = (value: unknown): value is OutboxEntry => {
     e["target"] !== null && Array.isArray(e["reqIds"]) && typeof e["status"] === "string" && STATUSES.has(e["status"]);
 };
 
-type AdoptingClient = { adoptOutboxEntries(entries: ReadonlyArray<OutboxEntry>): number };
+type AdoptingClient = { readonly storageScope?: string | null; adoptOutboxEntries(entries: ReadonlyArray<OutboxEntry>): number };
 
 /** Moves a closed popout's kept messages into this client's outbox and drops its stored list. */
 export function adoptThreadPopoutOutbox(client: AdoptingClient, storageKey: string, storage: Storage = localStorage): number {
@@ -49,23 +53,23 @@ export function startThreadPopoutOutboxAdoption(
   popouts: DesktopThreadPopoutsBridge | undefined,
   storage: Storage = localStorage,
 ): () => void {
-  if (popouts === undefined) return () => {};
+  if (popouts === undefined || client.storageScope === null || client.storageScope?.startsWith("volatile:")) return () => {};
   let stopped = false;
   void popouts.list().then(
     (open) => {
       if (stopped) return;
-      const owned = new Set(open.map(threadPopoutOutboxKey));
+      const owned = new Set(open.map((ref) => threadPopoutOutboxKey(ref, client.storageScope)));
       const orphans: string[] = [];
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (key !== null && key.startsWith(THREAD_POPOUT_OUTBOX_PREFIX) && !owned.has(key)) orphans.push(key);
+        if (key !== null && key.startsWith(outboxPrefix(client.storageScope)) && !owned.has(key)) orphans.push(key);
       }
       for (const key of orphans) adoptThreadPopoutOutbox(client, key, storage);
     },
     () => undefined,
   );
   const stopClosed = popouts.onClosed?.((ref) => {
-    if (!stopped) adoptThreadPopoutOutbox(client, threadPopoutOutboxKey(ref), storage);
+    if (!stopped) adoptThreadPopoutOutbox(client, threadPopoutOutboxKey(ref, client.storageScope), storage);
   });
   return () => {
     stopped = true;

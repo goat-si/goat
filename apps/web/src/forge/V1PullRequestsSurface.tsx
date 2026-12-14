@@ -170,7 +170,7 @@ export function V1PullRequestsSurface({
 }: V1PullRequestsSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const { port, enabled, version } = useForgePort(client);
+  const { port, enabled, reconnecting, version } = useForgePort(client);
   const currentScope = `${threadId ?? ""}\u0000${cwd ?? ""}`;
   const [stateFilter, setStateFilter] = useState<StateFilter>("open");
   const [query, setQuery] = useState("");
@@ -245,7 +245,7 @@ export function V1PullRequestsSurface({
   );
 
   return (
-    <div data-right-panel="pull-requests" className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
+    <div inert={reconnecting || undefined} data-right-panel="pull-requests" className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
       <div className="shrink-0 border-b border-border/60 px-2 py-1.5">
         <h3 className="sr-only">{webT("nav.pullRequests")}</h3>
         <div className="flex flex-wrap items-center gap-1.5">

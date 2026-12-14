@@ -138,7 +138,7 @@ export function useThreadComposerState(input: {
     pasteUploadChipIds,
     pasteUploadsHeld = false,
   } = input;
-  const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
+  const draftKey = sideChatDraft ? null : composerDraftKeyForThread(explicitDraftKey ?? threadId);
   const historyScopeKey = explicitDraftKey ?? threadId;
   const persisted = useComposerDraft(draftKey);
   const sideDraftChips = useSideChatDraftChips(sideChatDraft ? threadId : null);

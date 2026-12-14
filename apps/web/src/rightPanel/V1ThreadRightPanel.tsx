@@ -265,7 +265,8 @@ function PresentRightPanel(
     !hasWorkspace && client && props.threadId
       ? worktreeNotReadyReason(findThreadCard(client.getSnapshot().state.cards, props.threadId))
       : null;
-  const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(client);
+  const { port: forgePort, enabled: forgeEnabled, reconnecting, version: forgeVersion } = useForgePort(client);
+  const showForge = forgeEnabled || reconnecting;
   const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;
   const currentBranch = resolveThreadCurrentBranch(client, props.threadId);
   const [linkedPrEntry, setLinkedPrEntry] = useState<{
@@ -276,6 +277,7 @@ function PresentRightPanel(
   const linkedPr = linkedPrs[0] ?? null;
   // ratchet-allow react-effect-hooks -- resolves all thread-linked PRs for launcher availability only while right panel is open and forge capability is active
   useEffect(() => {
+    if (reconnecting && open && props.threadId !== null) return;
     if (!forgeEnabled || !open || props.threadId === null) {
       setLinkedPrEntry({ scope: linkedPrScope, prs: [] });
       return;
@@ -298,7 +300,7 @@ function PresentRightPanel(
         if (!cancelled) setLinkedPrEntry({ scope: linkedPrScope, prs: [] });
       });
     return () => { cancelled = true; };
-  }, [forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, currentBranch, forgeVersion, forgePort]);
+  }, [forgeEnabled, reconnecting, open, props.threadId, props.cwd, linkedPrScope, currentBranch, forgeVersion, forgePort]);
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
   // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
   const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
@@ -617,7 +619,7 @@ function PresentRightPanel(
     <div data-right-panel="diff" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
     </div>
-  ) : forgeEnabled && activeSurface.kind === "pull-requests" ? (
+  ) : showForge && activeSurface.kind === "pull-requests" ? (
     // P3-G / S12: the Pull Requests list tab (gated on host forge capability).
     <V1PullRequestsSurface
       key={`${scopedThreadKey(ref)}:${props.cwd ?? ""}`}
@@ -633,7 +635,7 @@ function PresentRightPanel(
           url: summary.url,
         })}
     />
-  ) : forgeEnabled && activeSurface.kind === "pull-request" ? (
+  ) : showForge && activeSurface.kind === "pull-request" ? (
     // P3-G / S12: the Pull Request detail tab (Summary / Guide / Timeline / Code, gated on host forge capability).
     <V1PullRequestDetailSurface
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
@@ -818,11 +820,11 @@ function PresentRightPanel(
       terminalAvailable={hasWorkspace && terminals !== null}
       diffAvailable={hasWorkspace}
       filesAvailable={hasWorkspace}
-      pullRequestAvailable={forgeEnabled && hasWorkspace && linkedPr !== null}
-      pullRequestsAvailable={forgeEnabled && hasWorkspace}
+      pullRequestAvailable={showForge && hasWorkspace && linkedPr !== null}
+      pullRequestsAvailable={showForge && hasWorkspace}
       deviceAvailable={props.threadId !== null}
       offeredSurfaces={offeredRightPanelSurfaces({
-        forgeEnabled,
+        forgeEnabled: showForge,
         hasLinkedPr: linkedPr !== null,
       })}
       bottomOverlay={

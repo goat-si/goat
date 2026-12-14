@@ -70,6 +70,10 @@ describe("desktop host endpoint handover (P4-A)", () => {
     listener!(current);
     expect(setEndpoint).toHaveBeenCalledWith("ws://127.0.0.1:1/ws", "t1", "pending");
     setEndpoint.mockRestore();
+    const owner = h.localSession?.getSnapshot().client;
+    expect(owner?.storageScope).toBeTruthy();
+    expect(owner?.getSnapshot().connection).toBe("connecting");
+    owner?.close();
     h.client.close();
     h.transport!.close();
     expect(listener).toBeNull();
@@ -125,5 +129,75 @@ it("scopes persisted shell snapshots to the same endpoint and credential only", 
   } finally {
     cache.clear?.();
     for (const host of [prior, ...clients]) host.client.close();
+  }
+});
+
+it("retires the old desktop owner before rebinding a changed credential", () => {
+  type Endpoint = { wsUrl: string; token: string };
+  const listeners = new Set<(endpoint: Endpoint) => void>();
+  let endpoint = { wsUrl: "ws://localhost:1/ws", token: "fixture-a" };
+  window.goat2Host = {
+    ...endpoint, getHostEndpoint: () => endpoint,
+    onHostEndpointChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  };
+  const host = createHostFromLocation(loc(""))!;
+  try {
+    for (const cb of [...listeners]) cb(endpoint);
+    expect(host.client.getSnapshot().intentionallyClosed).toBe(false);
+    endpoint = { ...endpoint, token: "fixture-b" };
+    for (const cb of [...listeners]) cb(endpoint);
+    expect(host.client.getSnapshot().intentionallyClosed).toBe(true);
+  } finally {
+    host.localSession?.getSnapshot().client.close();
+    delete window.goat2Host;
+  }
+});
+
+it("never adopts a queued desktop send from an unbound legacy identity", () => {
+  localStorage.setItem("goat2.outbox.v1", JSON.stringify([{ status: "queued", clientRequestId: "prior", text: "prior" }]));
+  window.goat2Host = { wsUrl: "ws://localhost:1/ws", token: "fixture" };
+  const host = createHostFromLocation(loc(""))!;
+  try {
+    expect(host.client.getSnapshot().outbox).toEqual([]);
+  } finally {
+    host.client.close();
+    delete window.goat2Host;
+    localStorage.removeItem("goat2.outbox.v1");
+  }
+});
+
+it("does not persist raw question text inside scoped cache storage", () => {
+  const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=fixture"))!;
+  const cache = (host.client as unknown as { cache: import("./client.ts").CacheStorage }).cache;
+  try {
+    cache.save({ cards: {}, bots: {}, lines: { t: [
+      { type: "request.opened", summary: "private question", requestId: "req", kind: "question" } as import("./wire.ts").LogLine,
+    ] } });
+    window.dispatchEvent(new Event("pagehide"));
+    expect(JSON.stringify(localStorage)).not.toContain("private question");
+  } finally {
+    cache.clear?.();
+    host.client.close();
+  }
+});
+
+it("isolates account changes on the same endpoint, including queued work", async () => {
+  const { invalidateAccount } = await import("./hostIdentity.ts");
+  const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=account-fixture"))!;
+  const session = host.localSession!;
+  const stop = session.subscribe(() => {});
+  const prior = session.getSnapshot().client;
+  const key = `goat2.outbox.v2.${prior.storageScope}`;
+  try {
+    localStorage.setItem(key, JSON.stringify([{ status: "queued", clientRequestId: "prior", text: "prior" }]));
+    invalidateAccount();
+    const current = session.getSnapshot().client;
+    expect(current).not.toBe(prior);
+    expect(current.getSnapshot().outbox).toEqual([]);
+    expect(current.storageScope).not.toBe(prior.storageScope);
+  } finally {
+    session.getSnapshot().client.close();
+    localStorage.removeItem(key);
+    stop();
   }
 });

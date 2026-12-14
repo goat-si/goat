@@ -1,4 +1,4 @@
-import { lazy, StrictMode, Suspense } from "react";
+import { lazy, StrictMode, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
 // v1 CSS scoped to [data-v1] (postcss.config.js); loaded with the app so the bot-home baselines prove it leaks nothing.
@@ -12,7 +12,7 @@ import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRo
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
-import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
+import { HostProvider, createHostFromLocation, useClient, type HostContextValue } from "./host/HostProvider.tsx";
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
 import { isElectronRenderer } from "./electronEnv.ts";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
@@ -47,13 +47,26 @@ const ThreadPopoutRoute = lazy(() => import("./popout/ThreadPopoutRoute.tsx").th
 /** How long the first render waits for its start route chunks before it renders with their placeholders. */
 const FIRST_FRAME_WAIT_MS = 3_000;
 
+function sessionUi(client: HostContextValue["client"], initial: Partial<UiState>) {
+  const scope = client.storageScope;
+  return new UiStore(initial, scene ? null : client.getSnapshot().demo ? "goat2.demo.ui.v1"
+    : scope && !scope.startsWith("volatile:") ? `goat2.ui.v2.${scope}` : null);
+}
+
+// HostProvider remounts this subtree only on an owner change, never on socket loss.
+function SessionApp({ initial, ui }: { initial: HostContextValue["client"]; ui: UiStore }) {
+  const client = useClient();
+  const [store] = useState(() => client === initial ? ui : sessionUi(client, {}));
+  return <App ui={store} scene={scene} />;
+}
+
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   if (location.pathname.startsWith("/popout/thread/")) {
     createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host}><Suspense fallback={null}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>);
     requestAnimationFrame(() => scheduleMarkdownPrewarm());
     return;
   }
-  const ui = new UiStore(sceneState, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
+  const ui = sessionUi(host.client, sceneState);
   if (scene === "12P-1") host.client.sendMessage({ botId: "reviewer", threadId: "t-reviewer" }, "#7712: if the list comes back empty, keep the previous list", "followup");
   // P14-4a: the bots and threads screens are route chunks (app/workspaceRoutes.tsx), and the hosted full-screen views
   // (app/hostedGate.tsx) are chunks a hosted page needs. The start mode's chunk loads before the first render, so the
@@ -76,7 +89,7 @@ function render(host: HostContextValue, ui: UiStore) {
       <RootErrorBoundary>
         <HostProvider value={host}>
           <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
-            <V1I18n><div data-host-shell><OlderHostBanner /><div data-host-app><App ui={ui} scene={scene} /></div></div></V1I18n>
+            <V1I18n><div data-host-shell><OlderHostBanner /><div data-host-app><SessionApp initial={host.client} ui={ui} /></div></div></V1I18n>
           </V1TooltipProvider>
         </HostProvider>
       </RootErrorBoundary>

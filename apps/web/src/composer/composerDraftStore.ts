@@ -1,3 +1,4 @@
+import { getActiveHostClient } from "../host/HostProvider.tsx";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
 // composerDraftPersistence.ts (P14-6): typing waits for a 300 ms pause and then an idle period, discrete changes
@@ -204,7 +205,11 @@ const persistence = createDraftPersistence({
   blobDatabase: "goat2-composer-drafts",
   debounceMs: COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
   storage: getLocalStorageSafe,
-  snapshot: () => pruneDrafts(useComposerDraftStoreInternal.getState().byKey),
+  snapshot: () => {
+    const drafts = pruneDrafts(useComposerDraftStoreInternal.getState().byKey);
+    for (const key of Object.keys(drafts)) if (key.startsWith("volatile:")) delete drafts[key];
+    return drafts;
+  },
   sanitize: sanitizeDraftEntry,
   // A spilled draft read back from IndexedDB (never one this window changed since its last write).
   hydrate: (key, entry) => {
@@ -297,7 +302,9 @@ function updateKey(
 }
 
 export function composerDraftKeyForThread(threadId: string | null): string {
-  return threadId ?? NEW_THREAD_DRAFT_KEY;
+  const key = threadId ?? NEW_THREAD_DRAFT_KEY;
+  const scope = getActiveHostClient()?.storageScope;
+  return scope ? `${scope}:${key}` : key;
 }
 
 export function getComposerDraft(key: string): ComposerDraftEntry {

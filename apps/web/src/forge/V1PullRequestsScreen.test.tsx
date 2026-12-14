@@ -572,7 +572,7 @@ it("keeps rows while renegotiating without issuing reads, then reconciles an emp
   const listeners = new Set<() => void>();
   let live = true;
   let epoch = 0;
-  const listPullRequests = vi.fn(async () => listResult(epoch === 0 ? [MINE] : []));
+  const listPullRequests = vi.fn(async () => listResult(epoch < 3 ? [MINE] : []));
   const port = {
     ...createTestForgePort({ enabled: true }),
     isEnabled: () => live,
@@ -589,6 +589,13 @@ it("keeps rows while renegotiating without issuing reads, then reconciles an emp
   change(false);
   expect(container.textContent).toContain(MINE.title);
   expect(listPullRequests.mock.calls).toHaveLength(calls);
+  await act(async () => root.render(<V1PullRequestsScreen projects={[{ ...PROJECTS[0]!, id: "other", workspaceRoot: "/other" }]} projectsUnavailable={null} />));
+  expect(container.textContent).not.toContain(MINE.title);
+  change(true);
+  await flush();
+  expect(container.textContent).toContain(MINE.title);
+  change(false);
+  expect(container.textContent).toContain(MINE.title);
   change(true);
   await flush();
   expect(container.textContent).not.toContain(MINE.title);

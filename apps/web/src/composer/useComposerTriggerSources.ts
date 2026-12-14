@@ -312,7 +312,7 @@ export function useComposerTriggerSources(
   });
   const issues = useComposerIssueSource(activePrPort, resolvedPullRequestScope, prQuery, threadId);
   const localCwd = machine ? null : cwd;
-  const fileSearchScopeKey = resolvedThreadMachine?.nodeId;
+  const fileSearchScopeKey = JSON.stringify([client?.rendererSession, resolvedThreadMachine?.nodeId, threadId]);
   const computerUseFeed = useComputerUseTargetsFeed(client, threadId);
   const mentionUsageSnapshot = useSyncExternalStore(
     subscribeMentionUsageStore,
@@ -343,7 +343,7 @@ export function useComposerTriggerSources(
   const activePort = pathSearchPort ?? defaultPort;
 
   // `@` workspace files/folders async search state (debounced + cancellable).
-  const [pathResult, setPathResult] = useState<{ entries: ReadonlyArray<WorkspacePathEntry>; target: { cwd: string; query: string } | null }>({ entries: [], target: null });
+  const [pathResult, setPathResult] = useState<{ entries: ReadonlyArray<WorkspacePathEntry>; target: { cwd: string; query: string; scope: string } | null }>({ entries: [], target: null });
   const [pathLoading, setPathLoading] = useState(false);
   const [pathError, setPathError] = useState<string | null>(null);
   const [pathRetryNonce, setPathRetryNonce] = useState(0);
@@ -396,7 +396,7 @@ export function useComposerTriggerSources(
         .search({ cwd, query: pathQuery, signal: controller.signal })
         .then((res) => {
           if (controller.signal.aborted) return;
-          setPathResult({ entries: res.entries, target: { cwd, query: normalizedPathQuery } });
+          setPathResult({ entries: res.entries, target: { cwd, query: normalizedPathQuery, scope: fileSearchScopeKey } });
           setPathError(null);
           setPathLoading(false);
         })
@@ -464,7 +464,7 @@ export function useComposerTriggerSources(
           rawQuery: trigger.query,
           cwd,
           threadId,
-          pathEntries: pathResult.entries,
+          pathEntries: pathResult.target?.scope === fileSearchScopeKey && pathResult.target.cwd === cwd ? pathResult.entries : [],
           pathSearchTarget: pathResult.target,
           browserTabs,
           cards,
@@ -526,6 +526,7 @@ export function useComposerTriggerSources(
     draftMachine,
     cwd,
     pathResult,
+    fileSearchScopeKey,
     browserTabs,
     cards,
     threadSearch,

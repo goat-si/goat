@@ -419,3 +419,63 @@ it("drops private replay for a new reader until this connection answers, includi
   stop();
   client.close();
 });
+
+it("invalidates the loaded inbox immediately on device refusal, even before close", () => {
+  const transport = new ScriptedTransport();
+  const callbacks = new Set<(reason: "permission") => void>();
+  const client = new HostClient(Object.assign(transport, {
+    onRefusal(cb: (reason: "permission") => void) { callbacks.add(cb); return () => { callbacks.delete(cb); }; },
+  }), { outbox: memoryStorage(), cache: null, demo: null });
+  transport.open();
+  const seen = vi.fn();
+  const stop = client.watchInbox(seen);
+  const subId = subscribeInboxFrames(transport).at(-1)!.subId;
+  transport.emit({ type: "inbox", subId, items: [makeInboxItem(1)] });
+  expect(seen.mock.lastCall?.[0].items).toHaveLength(1);
+  for (const cb of callbacks) cb("permission");
+  expect(seen.mock.lastCall?.[0].items).toEqual([]);
+  transport.emit({ type: "inbox", subId, items: [makeInboxItem(2)] });
+  expect(seen.mock.lastCall?.[0].items).toEqual([]);
+  stop();
+  client.close();
+});
+
+it("a denied fleet subscription clears the last peers for mounted and new readers", () => {
+  const transport = new ScriptedTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  transport.open();
+  const seen = vi.fn();
+  const end = client.watchFleet(seen);
+  const subId = transport.sent.find((f) => f.type === "subscribe_fleet")!.subId;
+  transport.emit({ type: "fleet", subId, snapshot: { machines: [], alerts: [] } } as unknown as HostFrame);
+  expect(seen.mock.lastCall?.[0].snapshot).not.toBeNull();
+  transport.emit({ type: "error", subId, code: "permission_denied", message: "denied" });
+  expect(seen.mock.lastCall?.[0].snapshot).toBeNull();
+  const later = vi.fn();
+  const release = client.watchFleet(later);
+  expect(later.mock.lastCall?.[0].snapshot).toBeNull();
+  end();
+  release();
+  client.close();
+});
+
+it("keeps confirmed work rows during negotiation and drops them when the host withdraws support", () => {
+  const transport = new ScriptedTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const status = (botWorkLedger: boolean) => {
+    const subId = transport.sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
+    transport.emit({ type: "host_status", subId, botWorkLedger } as HostFrame);
+  };
+  transport.open();
+  status(true);
+  const subId = transport.sent.find((f) => f.type === "subscribe_cards")!.subId;
+  transport.emit({ type: "bot_work_changed", subId, botId: "goat", rows: [{ workKey: "work" }] } as HostFrame);
+  const work = () => client.getSnapshot().state.botWork?.goat;
+  expect(work()).toHaveLength(1);
+  transport.close();
+  transport.open();
+  expect(work()).toHaveLength(1);
+  status(false);
+  expect(work()).toBeUndefined();
+  client.close();
+});

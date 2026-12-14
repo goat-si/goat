@@ -13,11 +13,11 @@ it("keeps previous success on transient failure only and accepts a live empty li
   const failed = (tag: string) => AsyncResult.failure(Cause.fail({ _tag: tag }), { previousSuccess });
   const host = document.createElement("div");
   const root = createRoot(host);
-  function Probe({ result }: { result: ReturnType<typeof failed> | null }) {
+  function Probe({ result }: { result: AsyncResult.AsyncResult<string[], { _tag: string }> | null }) {
     const view = useEnvironmentQuery(result && Atom.make(result));
     return <span>{JSON.stringify([view.data, view.dataUpdatedAt])}</span>;
   }
-  const render = (result: ReturnType<typeof failed> | null) => {
+  const render = (result: AsyncResult.AsyncResult<string[], { _tag: string }> | null) => {
     act(() => root.render(<Probe result={result} />));
     return host.textContent;
   };
@@ -26,6 +26,7 @@ it("keeps previous success on transient failure only and accepts a live empty li
     expect(render(null)).toBe("[null,0]");
     expect(render(AsyncResult.success<string[]>([], { timestamp: 456 }))).toBe("[[],456]");
     expect(render(failed("EnvironmentAuthorizationError"))).toBe("[null,0]");
+    expect(render(failed("Disconnected"))).toBe("[null,0]");
   } finally {
     act(() => root.unmount());
   }

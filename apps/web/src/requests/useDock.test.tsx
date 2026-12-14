@@ -2,11 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { HostClient } from "../host/client.ts";
-import { FakeHost } from "../host/fakeHost.ts";
-import { demoWorld } from "../host/demoWorld.ts";
+import { connectedClient, makeBotCard, threadSubId } from "../bot-home/botChatTestHarness.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
+import { deriveThreadCached } from "../host/HostProvider.tsx";
 import { useComposerDock } from "./useDock.tsx";
 
 const captured = vi.hoisted(() => ({ resolve: null as null | ((body: { requestId: string; outcome: string }) => Promise<string | null>) }));
@@ -16,13 +15,28 @@ vi.mock("../surfaces.ts", () => ({ V1Boundary: ({ children }: { children: unknow
 } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 it("shows localized peer update guidance when remote control is outdated", async () => {
-  const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
+  const machine = { nodeId: "peer", name: "Studio" };
+  const { client, transport } = connectedClient(makeBotCard("t", { machine }));
+  const key = threadKey("t", machine);
+  const end = client.watchThread(key);
+  const subId = threadSubId(transport);
+  transport.emit({ type: "thread_event", threadId: "t", machine, subId, line: {
+    v: 1, seq: 1, at: "2026-12-01T00:00:00Z", type: "request.opened",
+    requestId: "r", runId: null, itemId: null, kind: "approval", summary: "Confirm",
+  } });
+  transport.emit({ type: "thread_caught_up", threadId: "t", machine, subId, cursor: { epoch: "e1", seq: 1 } });
+  const { openRequests } = deriveThreadCached(client.getSnapshot().state.threads[key]);
   const command = vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "r", ok: false, error: { code: "unavailable", reason: "remote_outdated", message: "old", retryable: false } });
-  function Dock() { useComposerDock({ threadId: "t", machine: { nodeId: "peer", name: "Studio" }, openRequests: [], requestItems: {}, hasOlder: false, draft: "", setDraft: () => {}, locale: "en" }); return null; }
+  function Dock() { useComposerDock({ threadId: "t", machine: { nodeId: "peer", name: "Studio" }, openRequests, requestItems: {}, hasOlder: false, draft: "", setDraft: () => {}, locale: "en" }); return null; }
   const root = createRoot(document.createElement("div"));
   act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: () => new Date() }, children: createElement(Dock) })));
   expect(await captured.resolve!({ requestId: "r", outcome: "accept" })).toBe("Update GOAT 2 on Studio to view and answer its requests.");
   expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "resolve_request", threadId: "t", machine: { nodeId: "peer", name: "Studio" } }), expect.any(String));
+  const stale = captured.resolve!;
+  act(() => { transport.setState("closed"); transport.setState("open"); });
+  await stale({ requestId: "r", outcome: "accept" });
+  expect(command).toHaveBeenCalledTimes(1);
   act(() => root.unmount());
+  end();
   client.close();
 });

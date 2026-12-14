@@ -176,9 +176,9 @@ function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
   } as ThreadCard;
 }
 
-function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | null; supported?: boolean }) {
+function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true; card?: ThreadCard | null; supported?: boolean }) {
   const transport = new ScriptedTransport();
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null, storageScope: opts.storageScope ?? null });
   const port = hostProviderPort(client);
   let currentCard: ThreadCard | null = opts.card === undefined ? startedCard() : opts.card;
 
@@ -603,4 +603,13 @@ it("keeps the draft and file picker scope on the machine that owns a colliding t
   write("remote only");
   renderCard(card);
   expect(draft()).toContain("local only");
+});
+
+it("never shows the prior endpoint's same-id draft when ownership changes", () => {
+  const card = startedCard({ id: "two-owners" });
+  mountThreadColumn({ card, storageScope: "owner-a" });
+  write("Draft from A");
+  cleanup?.();
+  const { host } = mountThreadColumn({ card, storageScope: "owner-b" });
+  expect(host.querySelector('[data-testid="composer-editor"]')?.textContent).not.toContain("Draft from A");
 });
