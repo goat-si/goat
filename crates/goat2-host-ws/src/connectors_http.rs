@@ -371,28 +371,36 @@ async fn post_bot_scope(
         Ok(v) => v,
         Err(r) => return r,
     };
-    // Validate `authorizedPeerNodeIds` upfront (pure check, zero side effects) so a later
-    // scope/bot validation or `UpdateBot` failure never leaves a peer authorization persisted.
-    if let Some(peers) = req.authorized_peer_node_ids.as_ref()
-        && let Err(err) =
-            goat2_host_ports::connectors::peer_proxy::PeerMcpProxyPool::validate_peer_node_ids(
-                peers,
-            )
-    {
+    let has_scope_fields =
+        req.connectors.is_some() || req.connector_id.is_some() || req.access.is_some();
+    if req.authorized_peer_node_ids.is_some() && has_scope_fields {
         return finish(
             &s,
             &headers,
             json_response(
                 StatusCode::BAD_REQUEST,
-                json!({ "code": "invalid_peer_binding", "message": err }),
+                json!({
+                    "code": "mixed_bot_scope_and_peer_update",
+                    "message": "Update bot connector scope and authorizedPeerNodeIds in separate requests."
+                }),
             ),
         );
     }
-    if req.connectors.is_none()
-        && req.connector_id.is_none()
-        && req.access.is_none()
-        && let Some(peers) = req.authorized_peer_node_ids.as_ref()
-    {
+    if let Some(peers) = req.authorized_peer_node_ids.as_ref() {
+        if let Err(err) =
+            goat2_host_ports::connectors::peer_proxy::PeerMcpProxyPool::validate_peer_node_ids(
+                peers,
+            )
+        {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "code": "invalid_peer_binding", "message": err }),
+                ),
+            );
+        }
         if !s
             .host
             .bots()
@@ -472,17 +480,9 @@ async fn post_bot_scope(
             &headers,
             json_response(
                 StatusCode::BAD_REQUEST,
-                json!({ "code": "invalid_request", "message": "Provide connectors or connectorId + access." }),
+                json!({ "code": "invalid_request", "message": "Provide connectors, connectorId + access, or authorizedPeerNodeIds." }),
             ),
         );
-    };
-    let svc_for_peers = if req.authorized_peer_node_ids.is_some() {
-        match service_or_503(&s, &headers) {
-            Ok(v) => Some(v),
-            Err(r) => return *r,
-        }
-    } else {
-        None
     };
     let rid = format!("conn-bot-scope-{}", uuid::Uuid::new_v4().simple());
     let frame = goat2_contracts::ClientFrame::UpdateBot {
@@ -504,25 +504,11 @@ async fn post_bot_scope(
         connectors: Some(merged_bindings),
     };
     match s.host.command(frame).await {
-        Ok(val) => {
-            if let (Some(svc), Some(peers)) = (svc_for_peers, req.authorized_peer_node_ids.as_ref())
-                && let Err(err) = svc.proxy_pool.set_bot_authorized_peers(&req.bot_id, peers)
-            {
-                return finish(
-                    &s,
-                    &headers,
-                    json_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        json!({ "code": "peer_binding_persist_failed", "message": err }),
-                    ),
-                );
-            }
-            finish(
-                &s,
-                &headers,
-                json_response(StatusCode::OK, json!({ "ok": true, "bot": val.bot })),
-            )
-        }
+        Ok(val) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "ok": true, "bot": val.bot })),
+        ),
         Err(err) => finish(
             &s,
             &headers,
@@ -1928,8 +1914,8 @@ mod tests {
         let unbound_json: serde_json::Value = unbound_resp.json().await.unwrap();
         assert_eq!(unbound_json["code"], "peer_bot_not_authorized");
 
-        // Authorize `peer-node-alpha` for `bot-scout` with ReadWrite on `gmail` via local HTTP API.
-        let auth_peer_resp = client
+        // Mixed bot-scope + peer-binding request MUST be rejected with 400 (no partial commit!).
+        let mixed_resp = client
             .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
             .bearer_auth("tok-secret")
             .json(&json!({
@@ -1941,7 +1927,34 @@ mod tests {
             .send()
             .await
             .unwrap();
+        assert_eq!(mixed_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let mixed_json: serde_json::Value = mixed_resp.json().await.unwrap();
+        assert_eq!(mixed_json["code"], "mixed_bot_scope_and_peer_update");
+
+        // Authorize `peer-node-alpha` for `bot-scout` and set ReadWrite on `gmail` in separate atomic requests.
+        let auth_peer_resp = client
+            .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "botId": "bot-scout",
+                "authorizedPeerNodeIds": ["peer-node-alpha"],
+            }))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(auth_peer_resp.status(), reqwest::StatusCode::OK);
+        let scope_gmail_resp = client
+            .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "botId": "bot-scout",
+                "connectorId": "gmail",
+                "access": "read_write",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(scope_gmail_resp.status(), reqwest::StatusCode::OK);
 
         // Now authorized `peer-node-alpha` calling as `bot-scout` hits real executing-peer D5 guards!
         let del_resp = client
