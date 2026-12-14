@@ -35,3 +35,28 @@ it("keeps only sidebar labels at construction, never scripts, and drops them on 
     cache.clear?.();
   }
 });
+
+it("keeps transcript prose without projecting private request summaries on a cold timeline", async () => {
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { HostProvider, useThreadView } = await import("./HostProvider.tsx");
+  const { demoWorld } = await import("./demoWorld.ts");
+  const { OfflineTransport } = await import("./transport.ts");
+  const source = demoWorld().threads["t-reviewer"]!;
+  const cache = localStorageCache("test.timeline", 0);
+  cache.save({ cards: { "t-reviewer": source.card }, bots: {}, lines: { "t-reviewer": source.lines } });
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache, demo: null });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  function Preview() { return JSON.stringify(useThreadView("t-reviewer")?.lines); }
+  try {
+    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(Preview) })));
+    expect(container.textContent).toContain("Finished reviewing opencodex");
+    expect(container.textContent).not.toContain("Merge PR #7712 into main?");
+  } finally {
+    act(() => root.unmount());
+    client.close();
+    cache.clear?.();
+  }
+});

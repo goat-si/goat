@@ -77,3 +77,71 @@ it("a cold popout verifies the owner and the main window adopts its encrypted of
     expect(main.client.getSnapshot().outbox.map((entry) => entry.text)).toEqual(["held in popout"]);
   } finally { stop(); main.client.close(); }
 });
+
+it("does not allow edits while the preload is still waiting for its first endpoint", async () => {
+  const config = { wsUrl: "ws://localhost:2/ws", token: "fixture-ready" };
+  const listeners = new Set<(value: typeof config) => void>();
+  let ready = false;
+  const pending = Promise.withResolvers<Response>();
+  __resetCloudAccountStoreForTests({ fetchImpl: () => pending.promise });
+  vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+  window.goat2Host = {
+    wsUrl: null, token: null,
+    getHostEndpoint: () => ready ? config : { wsUrl: null, token: null, status: "pending" },
+    onHostEndpointChanged: (cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; },
+  };
+  const host = createHostFromLocation()!;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<HostProvider value={host}><textarea /></HostProvider>));
+    expect(container.querySelector("textarea")).toBeNull();
+    act(() => { ready = true; for (const cb of [...listeners]) cb(config); });
+    expect(container.querySelector("textarea")).toBeNull();
+    await act(async () => { pending.resolve(Response.json({ authenticated: true, account: { accountId: "desktop" } })); });
+    expect(container.querySelector("textarea")).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.localSession?.getSnapshot().client.close();
+  }
+});
+
+it("starts B's own read while A's background refresh is still in flight", async () => {
+  const { refreshCloudAccountStatus, useCloudAccountStore } = await import("../auth/cloudAccountClient.ts");
+  function Observer() { useCloudAccountStore(); return null; }
+  let endpoint = { wsUrl: "ws://localhost:3/ws", token: "fixture-a" };
+  const listeners = new Set<(value: typeof endpoint) => void>();
+  const a = Promise.withResolvers<Response>();
+  const b = Promise.withResolvers<Response>();
+  const status = (accountId: string) => Response.json({ authenticated: true, account: { accountId } });
+  const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(status("a")).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+  __resetCloudAccountStoreForTests({ fetchImpl });
+  vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+  window.goat2Host = {
+    ...endpoint, getHostEndpoint: () => endpoint,
+    onHostEndpointChanged(cb) { listeners.add(cb); return () => { listeners.delete(cb); }; },
+  };
+  const host = createHostFromLocation()!;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<><Observer /><HostProvider value={host}><textarea /></HostProvider></>));
+    expect(container.querySelector("textarea")).not.toBeNull();
+    const refresh = refreshCloudAccountStatus({ silent: true });
+    act(() => {
+      endpoint = { wsUrl: "ws://localhost:4/ws", token: "fixture-b" };
+      for (const cb of [...listeners]) cb(endpoint);
+    });
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    await act(async () => { b.resolve(status("b")); });
+    const owner = host.localSession!.getSnapshot().client;
+    expect(owner.storageScope).not.toMatch(/^volatile:/);
+    expect(container.querySelector("textarea")).not.toBeNull();
+    await act(async () => { a.resolve(status("a")); await refresh; });
+    expect(host.localSession!.getSnapshot().client).toBe(owner);
+  } finally {
+    act(() => root.unmount());
+    host.localSession?.getSnapshot().client.close();
+  }
+});
