@@ -1,5 +1,7 @@
 package expo.modules.goatpenrs
 
+import expo.modules.goatpenrs.core.clientWsZstdOffer
+import expo.modules.goatpenrs.core.decodeClientWsZstd
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -58,6 +60,12 @@ class GoatPenRsModule : Module() {
 
     OnDestroy {
       takeForDestroy()?.detachAll()
+    }
+
+    // Direct WebSocket codec only. The Go Pen reader cannot deliver raw Z1 messages.
+    Function("offerClientWsZstd") { reqId: String -> clientWsZstdOffer(reqId) }
+    Function("decodeClientWsZstd") { bytes: ByteArray, mode: String ->
+      decodeClientWsZstd(bytes, mode)
     }
 
     // Each call takes one map lookup and one short engine call; none waits on I/O or another thread.
