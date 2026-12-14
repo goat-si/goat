@@ -56,3 +56,10 @@ The first audit of `9425fd4fb274f1c6e1c03b9be8db8886f4f28bb9` found a false revo
 The final-head gate results and both independent code verdicts belong in the handoff so the reviewed SHA remains unchanged. The release freeze prohibits merging, CI labels and screenshot waivers.
 
 NOT RUN: Release Hermes iOS simulator, native Swift/Kotlin builds and Android device verification on this Linux lane. The simulator lane must verify the exact head and upload the populated screen before merge.
+
+## Integration and full mobile check
+
+- The review of `254a5b1c4bf4f9449a723501ae5891cc90054d77` identified two additional route-cache mismatches. Tests reproduced both lost hints. The repair in `4e2e0f1805` limits eviction to raced candidates and keeps existing allowlisted relay hints with their original age when the same node returns only addresses.
+- `0624c951f5906ad45e1bf3538c5d339846e78d36` incorporated `76835563cc73535077eeeb9a3f817a721eb5e103` after the Stage 1 landing. Both dependencies, the Kotlin imports, the relay lists and the dictionary stayed in the build. The Stage 1 codec and its exports match the base. The first auditor confirmed these changes and closure of all previous findings. The uncached Go suite passed, Rust passed 110 tests including the shared bridge, and 303 targeted mobile tests passed with one Darwin-only skip.
+- The full mobile run then found six APK harness failures from the missing React Native switch and one freeze guard failure. Added the switch to the existing mock and reviewed the 15 synchronous calls on each platform. The 21 affected APK, freeze and queue tests passed. The guard continues to reject any unlisted entry.
+- A live Go echo test reproduced a rejected PCM frame on the speech route. The FFI now recognizes the same speech prefix as the Go bridge and restricts outgoing raw frames to even, nonempty PCM16 chunks up to 16 KiB. Both native shells check the encoded size before decoding. Speech in the app continues to use Go.

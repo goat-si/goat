@@ -216,7 +216,8 @@ public final class GoatPenRsModule: Module {
     }
 
     Function("penSendBinary") { (socketId: String, dataBase64: String) throws -> Bool in
-      guard let data = Data(base64Encoded: dataBase64) else {
+      // Base64 length of the largest permitted 16 KiB PCM16 chunk.
+      guard dataBase64.utf8.count <= 21_848, let data = Data(base64Encoded: dataBase64) else {
         throw NSError(domain: "GoatPenRs", code: 4, userInfo: [NSLocalizedDescriptionKey: "invalid base64 data"])
       }
       try self.ensureTransport().sendBinary(socketId: socketId, data: data)

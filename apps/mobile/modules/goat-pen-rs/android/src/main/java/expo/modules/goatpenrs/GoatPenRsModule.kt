@@ -194,6 +194,8 @@ class GoatPenRsModule : Module() {
     }
 
     Function("penSendBinary") { socketId: String, dataBase64: String ->
+      // Base64 length of the largest permitted 16 KiB PCM16 chunk.
+      require(dataBase64.length <= 21_848) { "speech frame too large" }
       val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
       ensureTransport().sendBinary(socketId, bytes)
       true

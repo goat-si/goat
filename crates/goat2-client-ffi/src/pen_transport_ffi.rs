@@ -570,8 +570,7 @@ impl PenTransportManager {
                 parse_open_options(&options, &self.inner.config, &self.inner.direct_cache)?;
             let handle = self.inner.ensure_runtime_handle()?;
 
-            let is_speech = options.ws_path.starts_with("/api/speech/")
-                || options.ws_path.starts_with("/speech/");
+            let is_speech = options.ws_path.starts_with("/ws/speech/");
             let slot = Arc::new(SocketSlot {
                 socket_id: options.socket_id.clone(),
                 generation: options.generation,
@@ -709,15 +708,21 @@ impl PenTransportManager {
         })
     }
 
-    /// Enqueues a raw binary WebSocket frame onto an open socket's bounded FIFO queue.
+    /// Enqueues a PCM16 chunk on a speech socket. Machine traffic uses negotiated SchemaBinary.
     pub fn send_binary(&self, socket_id: String, data: Vec<u8>) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
-            if data.len() > MAX_WS_FRAME_BYTES {
+            // Match GoatPen SendSpeech. Machine frames must use the negotiated schema path.
+            const MAX_PCM_BYTES: usize = 16 * 1024;
+            let slot = self.lookup_active_slot(&socket_id)?;
+            if !slot.is_speech
+                || data.is_empty()
+                || data.len() > MAX_PCM_BYTES
+                || !data.len().is_multiple_of(2)
+            {
                 return Err(PenTransportError::InvalidArgument {
-                    reason: format!("binary frame exceeds {MAX_WS_FRAME_BYTES} bytes"),
+                    reason: "invalid PCM16 speech frame".into(),
                 });
             }
-            let slot = self.lookup_active_slot(&socket_id)?;
             slot.outbound
                 .try_push(OutboundWsFrame::Binary(data))
                 .map_err(|e| PenTransportError::QueueFull {

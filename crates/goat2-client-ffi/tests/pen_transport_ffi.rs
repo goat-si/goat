@@ -702,3 +702,33 @@ fn learns_direct_from_authenticated_go_and_reconnects_without_a_relay() {
     assert!(mgr.open_socket(opts, l).is_err());
     mgr.shutdown();
 }
+
+#[test]
+fn only_the_go_speech_route_accepts_unframed_pcm() {
+    let go = GoResponder::spawn();
+    let manager = PenTransportManager::new(test_transport_config()).expect("manager");
+    for (id, path) in [("voice", "/ws/speech/live"), ("other", "/speech/live")] {
+        let mut opts = make_open_opts(&go, id, 1, "echo");
+        opts.ws_path = path.into();
+        let (listener, rx) = RecordingListener::new();
+        manager.open_socket(opts, listener).expect("open");
+        wait_for(&rx, Duration::from_secs(10), |e| {
+            matches!(e, RecordedEvent::Open { .. })
+        });
+        if id == "voice" {
+            manager
+                .send_binary(id.into(), vec![1, 2])
+                .expect("send pcm");
+            let event = wait_for(&rx, Duration::from_secs(5), |e| {
+                matches!(e, RecordedEvent::Binary { .. } | RecordedEvent::Close(_))
+            });
+            assert!(matches!(event, RecordedEvent::Binary { data,.. } if data == [1,2]));
+            for bad in [vec![], vec![1], vec![0; 16 * 1024 + 2]] {
+                assert!(manager.send_binary(id.into(), bad).is_err());
+            }
+        } else {
+            assert!(manager.send_binary(id.into(), vec![1, 2]).is_err());
+        }
+    }
+    manager.shutdown();
+}
