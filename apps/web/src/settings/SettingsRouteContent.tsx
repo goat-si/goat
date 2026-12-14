@@ -349,7 +349,15 @@ export function SettingsRouteContent({
             paddingBlock: 28,
           }}
         >
-          <SkillsMcpSettingsScreen />
+          <SkillsMcpSettingsScreen
+            onOpenChannel={(channel) =>
+              setUi((s) => ({
+                settingsPath: SETTINGS_BOTS_CHANNELS_PATH,
+                settingsHash: undefined,
+                settingsSearch: withPreservedScope(s.settingsSearch, { channel }),
+              }))
+            }
+          />
         </V1Boundary>
       );
       break;

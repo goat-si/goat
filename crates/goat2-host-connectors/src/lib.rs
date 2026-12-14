@@ -26,7 +26,7 @@ use serde_json::Value;
 use crate::catalog::{default_channel_summaries, find_catalog_entry, starter_catalog};
 use crate::health::ConnectorHealthMonitor;
 use crate::peer_proxy::PeerMcpProxyPool;
-use crate::policy::StandingGrantStore;
+use crate::policy::{EffectiveEmailPayload, StandingGrantStore};
 use crate::provenance::{
     APPROVAL_TTL_MS, ApprovalActor, ApprovalOutcome, HumanConnectorApprovalStore,
     ProvenanceApprovalError, RunProvenanceTracker, TurnProvenance, compute_install_approval_hash,
@@ -36,6 +36,8 @@ use crate::scope::ConsentedToolMetadata;
 
 /// Unified facade owning connector registry, standing grants, provenance/approvals, health, and
 /// Pen 2 proxy pool. Held once inside `McpState` (`Inner.mcp`) with zero new top-level `Inner` fields.
+type DraftSendReceiptKey = (String, String, String, u64);
+
 pub struct ConnectorService {
     pub registry: ConnectorRegistry,
     pub standing_grants: StandingGrantStore,
@@ -44,6 +46,9 @@ pub struct ConnectorService {
     pub health: ConnectorHealthMonitor,
     pub proxy_pool: PeerMcpProxyPool,
     tool_meta_cache: std::sync::Mutex<BTreeMap<String, BTreeMap<String, ConsentedToolMetadata>>>,
+    /// Single-use receipt IDs issued upon human Draft->Send approval, keyed by
+    /// `(connector_id, account_id, effective_payload_hash, policy_version)`.
+    draft_send_receipts: std::sync::Mutex<BTreeMap<DraftSendReceiptKey, Vec<String>>>,
 }
 
 impl ConnectorService {
@@ -59,6 +64,7 @@ impl ConnectorService {
             health: ConnectorHealthMonitor::default(),
             proxy_pool: PeerMcpProxyPool::default(),
             tool_meta_cache: std::sync::Mutex::new(BTreeMap::new()),
+            draft_send_receipts: std::sync::Mutex::new(BTreeMap::new()),
         }))
     }
 
@@ -294,9 +300,243 @@ impl ConnectorService {
                     let _ = self.registry.upsert(rec);
                 }
             }
-            ApprovalOutcome::Approved { .. } => {}
+            ApprovalOutcome::Approved { preview, .. } => {
+                if let ConnectorApprovalPreview::DraftToSend {
+                    connector_id,
+                    account_id,
+                    effective_payload_hash,
+                    policy_version,
+                    to,
+                    ..
+                } = preview.as_ref()
+                {
+                    let recipient_target = if to.is_empty() {
+                        "draft".to_owned()
+                    } else {
+                        to.join(",")
+                    };
+                    if let Ok(receipt) = self.standing_grants.issue_receipt(
+                        account_id,
+                        connector_id,
+                        "draft_send",
+                        &recipient_target,
+                        effective_payload_hash,
+                        *policy_version,
+                        now_ms,
+                    ) {
+                        let mut queue = self
+                            .draft_send_receipts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        queue
+                            .entry((
+                                connector_id.clone(),
+                                account_id.clone(),
+                                effective_payload_hash.clone(),
+                                *policy_version,
+                            ))
+                            .or_default()
+                            .push(receipt.receipt_id);
+                    }
+                }
+            }
         }
         Ok(outcome)
+    }
+
+    /// Builds a canonical `EffectiveEmailPayload` from Gmail/mail tool arguments (including Bcc,
+    /// attachments, full text/HTML body, and resolved draft digest).
+    pub fn build_effective_email_payload(
+        connector_id: &str,
+        account_id: &str,
+        action: &str,
+        args: &Value,
+        policy_version: u64,
+    ) -> EffectiveEmailPayload {
+        let str_list = |key: &str| -> Vec<String> {
+            match args.get(key) {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                Some(Value::String(s)) => s
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let attachments: Vec<(String, String, String)> = args
+            .get("attachments")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|item| {
+                        let name = item
+                            .get("name")
+                            .or_else(|| item.get("filename"))
+                            .and_then(Value::as_str)
+                            .or_else(|| item.as_str())
+                            .unwrap_or("attachment")
+                            .to_owned();
+                        let ct = item
+                            .get("contentType")
+                            .or_else(|| item.get("mimeType"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("application/octet-stream")
+                            .to_owned();
+                        let digest = item
+                            .get("sha256")
+                            .or_else(|| item.get("digest"))
+                            .or_else(|| item.get("content"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        (name, ct, digest)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        EffectiveEmailPayload {
+            account_id: account_id.to_owned(),
+            connector_id: connector_id.to_owned(),
+            action: action.to_owned(),
+            from_label: args
+                .get("from")
+                .or_else(|| args.get("fromLabel"))
+                .and_then(Value::as_str)
+                .unwrap_or(account_id)
+                .to_owned(),
+            to: str_list("to"),
+            cc: str_list("cc"),
+            bcc: str_list("bcc"),
+            subject: args
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            body_text_full: args
+                .get("body")
+                .or_else(|| args.get("bodyText"))
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            body_html_full: args
+                .get("bodyHtml")
+                .or_else(|| args.get("html"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            attachments,
+            draft_id: args
+                .get("draftId")
+                .or_else(|| args.get("draft_id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            resolved_draft_canonical_digest: args
+                .get("resolvedDraftCanonicalDigest")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            policy_version,
+        }
+    }
+
+    /// Registers (or returns an existing unexpired) pending human-only `DraftToSend` approval card
+    /// bound to the complete effective email payload hash.
+    pub fn register_or_get_draft_to_send_approval(
+        &self,
+        payload: &EffectiveEmailPayload,
+        origin: Option<ApprovalOrigin>,
+        now_ms: i64,
+    ) -> ConnectorApprovalPreview {
+        let effective_hash = payload.effective_payload_hash();
+        for existing in self.approvals.list_pending(now_ms) {
+            if let ConnectorApprovalPreview::DraftToSend {
+                ref connector_id,
+                ref account_id,
+                ref effective_payload_hash,
+                policy_version,
+                ..
+            } = existing
+                && connector_id == &payload.connector_id
+                && account_id == &payload.account_id
+                && effective_payload_hash == &effective_hash
+                && policy_version == payload.policy_version
+            {
+                return existing;
+            }
+        }
+        let body_preview: String = payload.body_text_full.chars().take(600).collect();
+        let preview = ConnectorApprovalPreview::DraftToSend {
+            approval_id: format!("cap_{}", uuid::Uuid::new_v4().simple()),
+            approval_hash: effective_hash.clone(),
+            connector_id: payload.connector_id.clone(),
+            account_id: payload.account_id.clone(),
+            from_label: payload.from_label.clone(),
+            to: payload.to.clone(),
+            cc: payload.cc.clone(),
+            bcc: payload.bcc.clone(),
+            subject: payload.subject.clone(),
+            body_preview,
+            attachment_names: payload.attachments.iter().map(|(n, _, _)| n.clone()).collect(),
+            draft_id: payload.draft_id.clone(),
+            effective_payload_hash: effective_hash,
+            policy_version: payload.policy_version,
+            enforced_even_at_full_access: true,
+            origin,
+            expires_at_ms: now_ms.saturating_add(APPROVAL_TTL_MS),
+        };
+        self.approvals.register_pending(preview.clone());
+        preview
+    }
+
+    /// Atomically verifies and consumes ONE single-use human-approved Draft->Send receipt matching
+    /// `(account_id, connector_id, effective_payload_hash, policy_version)`.
+    pub fn consume_approved_draft_send_atomic(
+        &self,
+        account_id: &str,
+        connector_id: &str,
+        effective_payload_hash: &str,
+        policy_version: u64,
+        now_ms: i64,
+    ) -> bool {
+        let mut queue = self
+            .draft_send_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let key = (
+            connector_id.to_owned(),
+            account_id.to_owned(),
+            effective_payload_hash.to_owned(),
+            policy_version,
+        );
+        let Some(ids) = queue.get_mut(&key) else {
+            return false;
+        };
+        while let Some(receipt_id) = ids.pop() {
+            if self.standing_grants.consume_receipt_atomic(
+                &receipt_id,
+                account_id,
+                connector_id,
+                "draft_send",
+                effective_payload_hash,
+                policy_version,
+                now_ms,
+            ) {
+                if ids.is_empty() {
+                    queue.remove(&key);
+                }
+                return true;
+            }
+        }
+        queue.remove(&key);
+        false
     }
 
     /// Records verified tool descriptors observed from `tools/list` and checks for `surface_hash`

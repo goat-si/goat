@@ -343,20 +343,133 @@ async fn handle_gateway(
                 );
             }
         }
+        let bot_bindings = broker.bot_bindings_for(&grant.thread_id);
+        let policy_version = bot_bindings.as_ref().map(|b| b.policy_version).unwrap_or(0);
+        let requested_account = headers
+            .get("x-goat-connector-account")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         if let Some(svc) = broker.connectors_service()
             && let Some(rec) = svc.registry.get(&server)
         {
+            let active_account = requested_account.clone().or_else(|| {
+                rec.accounts
+                    .iter()
+                    .find(|a| a.is_default)
+                    .or_else(|| rec.accounts.first())
+                    .map(|a| a.id.clone())
+            });
             let tool_meta = svc.cached_tool_meta(&server);
             if let goat2_host_ports::connectors::scope::ScopeDecision::Deny { code, message } =
                 goat2_host_ports::connectors::scope::BotScopeEvaluator::evaluate_jsonrpc_body(
                     &rec,
-                    None,
-                    None,
+                    active_account.as_deref(),
+                    bot_bindings.as_ref(),
                     &tool_meta,
                     payload,
                 )
             {
                 return refusal(StatusCode::FORBIDDEN, code, message);
+            }
+        }
+        // D5 Gmail Draft->Send enforcement even at Full Access: fail-whole check across all batch
+        // items BEFORE forwarding; registers pending human approval preview and consumes single-use
+        // receipt atomically only when all send items are approved.
+        let mut draft_send_payloads = Vec::new();
+        for item in &items {
+            if item.get("method").and_then(Value::as_str) == Some("tools/call")
+                && let Some(tool_name) = item
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                && matches!(
+                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify(
+                        &server,
+                        tool_name
+                    ),
+                    goat2_host_ports::connectors::policy::ExternalSendClassification::GmailDraftToSend
+                )
+            {
+                let acct = requested_account
+                    .clone()
+                    .or_else(|| {
+                        broker.connectors_service().and_then(|svc| {
+                            svc.registry.get(&server).and_then(|rec| {
+                                rec.accounts
+                                    .iter()
+                                    .find(|a| a.is_default)
+                                    .or_else(|| rec.accounts.first())
+                                    .map(|a| a.id.clone())
+                            })
+                        })
+                    })
+                    .unwrap_or_else(|| "default".to_owned());
+                let args = item
+                    .get("params")
+                    .and_then(|p| p.get("arguments"))
+                    .unwrap_or(&Value::Null);
+                let email_payload =
+                    goat2_host_ports::connectors::ConnectorService::build_effective_email_payload(
+                        &server,
+                        &acct,
+                        tool_name,
+                        args,
+                        policy_version,
+                    );
+                draft_send_payloads.push(email_payload);
+            }
+        }
+        if !draft_send_payloads.is_empty() {
+            let Some(svc) = broker.connectors_service() else {
+                return refusal(
+                    StatusCode::FORBIDDEN,
+                    "draft_to_send_approval_required",
+                    "Human Draft-to-Send approval is required even at Full Access.".to_owned(),
+                );
+            };
+            let now = goat2_host_ports::connectors::ConnectorService::now_ms();
+            for email_payload in &draft_send_payloads {
+                let hash = email_payload.effective_payload_hash();
+                let consumed = svc.consume_approved_draft_send_atomic(
+                    &email_payload.account_id,
+                    &email_payload.connector_id,
+                    &hash,
+                    email_payload.policy_version,
+                    now,
+                );
+                if !consumed {
+                    let origin = Some(goat2_contracts::ApprovalOrigin {
+                        thread_id: goat2_contracts::ThreadId::from(grant.thread_id.as_str()),
+                        parent_thread_id: None,
+                        bot_name: None,
+                        role: Some("agent".to_owned()),
+                        depth: 0,
+                    });
+                    let preview =
+                        svc.register_or_get_draft_to_send_approval(email_payload, origin, now);
+                    let (approval_id, approval_hash) = match &preview {
+                        goat2_contracts::ConnectorApprovalPreview::DraftToSend {
+                            approval_id,
+                            approval_hash,
+                            ..
+                        } => (approval_id.as_str(), approval_hash.as_str()),
+                        _ => ("", ""),
+                    };
+                    return (
+                        StatusCode::FORBIDDEN,
+                        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+                        axum::Json(serde_json::json!({
+                            "code": "draft_to_send_approval_required",
+                            "message": "Human Draft-to-Send approval is required even at Full Access.",
+                            "approvalId": approval_id,
+                            "approvalHash": approval_hash,
+                            "effectivePayloadHash": hash,
+                        })),
+                    )
+                        .into_response();
+                }
             }
         }
     }

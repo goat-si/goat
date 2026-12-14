@@ -86,6 +86,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/artifacts/render/{token}/{slug}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
+    ("/api/connectors/bots", Wire::NoStore),
     ("/peer/connectors/snapshot", Wire::NoStore),
     (
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",

@@ -34,8 +34,10 @@ import {
   installCatalogConnector,
   refreshConnectors,
   restartConnector,
+  revokeConnectorOAuth,
   revokeStandingGrant,
   saveConnectorVaultSecret,
+  startConnectorOAuthLogin,
   uninstallConnector,
   updateConnector,
   useConnectorsSnapshot,
@@ -47,6 +49,7 @@ interface ConnectorsHubSectionProps {
   readonly remoteMachineId: string | null;
   readonly targetLabel: string;
   readonly isLive: boolean;
+  readonly onOpenChannel?: ((platform: string) => void) | undefined;
 }
 
 function PlugIcon() {
@@ -149,10 +152,12 @@ function statusLabelKey(state: ConnectorOnboardingState, health: ConnectorHealth
 function InstalledConnectorCard({
   connector,
   remoteMachineId,
+  readOnlyRemote,
   busyKey,
 }: {
   readonly connector: ConnectorManifestRecord;
   readonly remoteMachineId: string | null;
+  readonly readOnlyRemote: boolean;
   readonly busyKey: string | null;
 }) {
   const t = useWebT();
@@ -165,12 +170,15 @@ function InstalledConnectorCard({
   const [secretSavedNotice, setSecretSavedNotice] = useState(false);
 
   const busy = busyKey !== null;
+  const locked = busy || readOnlyRemote;
   const isPendingApproval = connector.onboardingState === "pending_approval";
+  const oauthSupported = connector.spec.tierKind === "mcp" && connector.spec.oauth_supported;
   const draftToSendRequired =
     connector.spec.tierKind === "mcp" && connector.spec.requires_draft_to_send_approval;
 
   const handleSaveInstructions = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (readOnlyRemote) return;
     void updateConnector(remoteMachineId, {
       connectorId: connector.id,
       customInstructions: instructions,
@@ -180,6 +188,7 @@ function InstalledConnectorCard({
 
   const handleAddAccount = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (readOnlyRemote) return;
     const id = newAccountId.trim().toLowerCase();
     const label = newAccountLabel.trim() || id;
     if (!id) return;
@@ -197,6 +206,7 @@ function InstalledConnectorCard({
 
   const handleSaveSecret = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (readOnlyRemote) return;
     const trimmed = secretValue.trim();
     if (!trimmed) return;
     void saveConnectorVaultSecret(remoteMachineId, connector.id, secretSlot.trim(), trimmed).then(
@@ -241,6 +251,30 @@ function InstalledConnectorCard({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {oauthSupported ? (
+            <Button
+              size="sm"
+              variant={connector.onboardingState === "needs_auth" ? "default" : "outline"}
+              disabled={locked || isPendingApproval}
+              data-connector-oauth-login={connector.id}
+              onClick={() => void startConnectorOAuthLogin(remoteMachineId, connector.id)}
+            >
+              {connector.onboardingState === "connected"
+                ? t("settings.connectors.actionReauth")
+                : t("settings.connectors.actionSignIn")}
+            </Button>
+          ) : null}
+          {oauthSupported && connector.onboardingState === "connected" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={locked || isPendingApproval}
+              data-connector-oauth-revoke={connector.id}
+              onClick={() => void revokeConnectorOAuth(remoteMachineId, connector.id)}
+            >
+              {t("settings.connectors.actionSignOut")}
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant="outline"
@@ -254,7 +288,7 @@ function InstalledConnectorCard({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy || !connector.enabled || isPendingApproval}
+            disabled={locked || !connector.enabled || isPendingApproval}
             onClick={() => void restartConnector(remoteMachineId, connector.id)}
           >
             {t("settings.connectors.actionRestart")}
@@ -262,7 +296,7 @@ function InstalledConnectorCard({
           <Switch
             aria-label={t("settings.connectors.toggleConnector", { name: connector.displayName })}
             checked={connector.enabled}
-            disabled={busy || isPendingApproval}
+            disabled={locked || isPendingApproval}
             onCheckedChange={(enabled) =>
               void updateConnector(remoteMachineId, { connectorId: connector.id, enabled })
             }
@@ -285,8 +319,8 @@ function InstalledConnectorCard({
               ) : (
                 <button
                   type="button"
-                  disabled={busy}
-                  className="text-xs underline text-muted-foreground hover:text-foreground"
+                  disabled={locked}
+                  className="text-xs underline text-muted-foreground hover:text-foreground disabled:opacity-50"
                   onClick={() =>
                     void updateConnector(remoteMachineId, {
                       connectorId: connector.id,
@@ -299,9 +333,9 @@ function InstalledConnectorCard({
               )}
               <button
                 type="button"
-                disabled={busy}
+                disabled={locked}
                 aria-label={t("settings.connectors.removeAccount", { label: acct.label })}
-                className="text-xs text-muted-foreground hover:text-foreground"
+                className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
                 onClick={() =>
                   void updateConnector(remoteMachineId, {
                     connectorId: connector.id,
@@ -335,7 +369,7 @@ function InstalledConnectorCard({
               className="text-xs"
             />
             <div className="flex justify-end">
-              <Button type="submit" size="sm" variant="outline" disabled={busy}>
+              <Button type="submit" size="sm" variant="outline" disabled={locked}>
                 {t("settings.connectors.saveInstructions")}
               </Button>
             </div>
@@ -349,6 +383,7 @@ function InstalledConnectorCard({
               <Input
                 id={`conn-acct-id-${connector.id}`}
                 value={newAccountId}
+                disabled={readOnlyRemote}
                 onChange={(e) => setNewAccountId(e.target.value)}
                 placeholder={t("settings.connectors.accountIdPlaceholder")}
                 className="h-8 text-xs"
@@ -361,12 +396,13 @@ function InstalledConnectorCard({
               <Input
                 id={`conn-acct-label-${connector.id}`}
                 value={newAccountLabel}
+                disabled={readOnlyRemote}
                 onChange={(e) => setNewAccountLabel(e.target.value)}
                 placeholder={t("settings.connectors.accountLabelPlaceholder")}
                 className="h-8 text-xs"
               />
             </div>
-            <Button type="submit" size="sm" variant="outline" disabled={busy}>
+            <Button type="submit" size="sm" variant="outline" disabled={locked}>
               {t("settings.connectors.addAccount")}
             </Button>
           </form>
@@ -379,6 +415,7 @@ function InstalledConnectorCard({
               <Input
                 id={`conn-sec-slot-${connector.id}`}
                 value={secretSlot}
+                disabled={readOnlyRemote}
                 onChange={(e) => setSecretSlot(e.target.value)}
                 className="h-8 font-mono text-xs"
               />
@@ -392,6 +429,7 @@ function InstalledConnectorCard({
                 type="password"
                 autoComplete="off"
                 value={secretValue}
+                disabled={readOnlyRemote}
                 onChange={(e) => {
                   setSecretValue(e.target.value);
                   setSecretSavedNotice(false);
@@ -400,7 +438,7 @@ function InstalledConnectorCard({
                 className="h-8 text-xs"
               />
             </div>
-            <Button type="submit" size="sm" variant="outline" disabled={busy || !secretValue.trim()}>
+            <Button type="submit" size="sm" variant="outline" disabled={locked || !secretValue.trim()}>
               {t("settings.connectors.saveSecret")}
             </Button>
             {secretSavedNotice ? (
@@ -414,7 +452,7 @@ function InstalledConnectorCard({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy}
+              disabled={locked}
               onClick={() => void uninstallConnector(remoteMachineId, connector.id)}
             >
               {t("settings.connectors.actionUninstall")}
@@ -545,7 +583,7 @@ function StarterCatalogDialog({
                         ) : (
                           <Button
                             size="sm"
-                            disabled={busyKey !== null}
+                            disabled={busyKey !== null || remoteMachineId !== null}
                             data-catalog-install-btn={entry.id}
                             onClick={() =>
                               void installCatalogConnector(
@@ -582,11 +620,13 @@ export function ConnectorsHubSection({
   remoteMachineId,
   targetLabel,
   isLive,
+  onOpenChannel,
 }: ConnectorsHubSectionProps): ReactNode {
   const t = useWebT();
   const [filter, setFilter] = useState<HubFilter>("all");
   const [catalogOpen, setCatalogOpen] = useState(false);
   const snap = useConnectorsSnapshot(remoteMachineId, isLive);
+  const readOnlyRemote = remoteMachineId !== null;
 
   const connectors = snap.data?.connectors ?? [];
   const catalog = snap.data?.catalog ?? [];
@@ -614,7 +654,7 @@ export function ConnectorsHubSection({
           </Button>
           <Button
             size="sm"
-            disabled={!isLive}
+            disabled={!isLive || readOnlyRemote}
             data-connectors-add-btn=""
             onClick={() => setCatalogOpen(true)}
           >
@@ -624,6 +664,15 @@ export function ConnectorsHubSection({
         </div>
       }
     >
+      {readOnlyRemote ? (
+        <div
+          role="status"
+          data-connectors-remote-readonly=""
+          className="border-b border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground sm:px-4"
+        >
+          {t("settings.connectors.remoteReadOnlyBanner", { machine: targetLabel })}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2.5 sm:px-4">
         <div className="flex items-center gap-1.5" role="tablist" aria-label={t("settings.connectors.hubTitle")}>
           {(["all", "mcp", "channels"] as const).map((tab) => {
@@ -672,7 +721,7 @@ export function ConnectorsHubSection({
             <ConnectorApprovalCard
               key={preview.approvalId}
               preview={preview}
-              busy={snap.busyKey !== null}
+              busy={snap.busyKey !== null || readOnlyRemote}
               onDecide={(id, hash, approve) =>
                 void decideConnectorApproval(remoteMachineId, {
                   approvalId: id,
@@ -691,7 +740,12 @@ export function ConnectorsHubSection({
             title={t("settings.connectors.emptyTitle")}
             description={t("settings.connectors.emptyDescription")}
             control={
-              <Button size="sm" variant="outline" disabled={!isLive} onClick={() => setCatalogOpen(true)}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!isLive || readOnlyRemote}
+                onClick={() => setCatalogOpen(true)}
+              >
                 {t("settings.connectors.openCatalog")}
               </Button>
             }
@@ -703,6 +757,7 @@ export function ConnectorsHubSection({
                 key={connector.id}
                 connector={connector}
                 remoteMachineId={remoteMachineId}
+                readOnlyRemote={readOnlyRemote}
                 busyKey={snap.busyKey}
               />
             ))}
@@ -719,10 +774,19 @@ export function ConnectorsHubSection({
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             {channels.map((ch) => (
-              <div
+              <button
                 key={ch.platform}
+                type="button"
                 data-connector-channel={ch.platform}
-                className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs"
+                aria-label={t("settings.connectors.openChannelSettings", { name: ch.displayName })}
+                onClick={() => {
+                  if (onOpenChannel) {
+                    onOpenChannel(ch.platform);
+                  } else if (typeof window !== "undefined") {
+                    window.location.assign(ch.settingsPath);
+                  }
+                }}
+                className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/60"
               >
                 <span className="font-medium text-foreground">{ch.displayName}</span>
                 <Badge variant={ch.connected ? "default" : "outline"}>
@@ -730,7 +794,7 @@ export function ConnectorsHubSection({
                     ? t("settings.connectors.channelConnected")
                     : t("settings.connectors.channelNotConnected")}
                 </Badge>
-              </div>
+              </button>
             ))}
           </div>
         </div>
@@ -759,7 +823,7 @@ export function ConnectorsHubSection({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={snap.busyKey !== null}
+                  disabled={snap.busyKey !== null || readOnlyRemote}
                   onClick={() => void revokeStandingGrant(remoteMachineId, grant.grantId)}
                 >
                   {t("settings.connectors.revokeGrant")}

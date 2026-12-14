@@ -277,6 +277,7 @@ for (const theme of ["light", "dark"] as const) {
     const hub = page.locator("#connectors-hub");
     await expect(hub).toBeVisible();
     await expect(hub.locator("[data-connector-card=\"gmail\"]")).toBeVisible();
+    await expect(hub.locator("[data-connector-oauth-login=\"gmail\"]")).toBeVisible();
     await expect(hub.locator("[data-connector-approval-card=\"draft_to_send\"]")).toBeVisible();
     await expect(hub.locator("[data-draft-send-bcc]")).toContainText("audit@example.com");
     await expect(hub.locator("[data-connectors-standing-grants]")).toContainText("#ops-alerts");
@@ -288,7 +289,7 @@ for (const theme of ["light", "dark"] as const) {
     await hub.locator("[data-connectors-standing-grants]").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${shots}/connectors-hub-lower-${theme}.png`, fullPage: false });
 
-    // Scroll back up, open Starter Catalog dialog and capture full centered modal
+    // Scroll back up, open Starter Catalog dialog and capture top + lower modal (Apple Apps & Phase 2)
     await hub.locator("[data-connectors-add-btn]").scrollIntoViewIfNeeded();
     await hub.locator("[data-connectors-add-btn]").click();
     const dialog = page.locator("[data-connector-catalog-dialog]");
@@ -299,6 +300,12 @@ for (const theme of ["light", "dark"] as const) {
     await expect(dialog.locator("[data-catalog-entry=\"generic-rest-api-key\"]")).toBeVisible();
     await page.screenshot({
       path: `${shots}/connectors-catalog-${theme}.png`,
+      fullPage: false,
+      animations: "disabled",
+    });
+    await dialog.locator("[data-catalog-entry=\"generic-rest-api-key\"]").scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: `${shots}/connectors-catalog-lower-${theme}.png`,
       fullPage: false,
       animations: "disabled",
     });

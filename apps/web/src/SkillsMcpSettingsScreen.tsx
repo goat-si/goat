@@ -107,7 +107,11 @@ function SettingsReadIssueNotice({ issue }: { readonly issue: HostSettingsReadIs
   );
 }
 
-export function SkillsMcpSettingsScreen() {
+export function SkillsMcpSettingsScreen({
+  onOpenChannel,
+}: {
+  readonly onOpenChannel?: ((platform: string) => void) | undefined;
+} = {}) {
   const host = useHostSkillsMcpSettings();
   return (
     <FallbackToastProviders>
@@ -116,6 +120,7 @@ export function SkillsMcpSettingsScreen() {
           remoteMachineId={host.remoteTarget?.nodeId ?? null}
           targetLabel={host.targetLabel}
           isLive={host.status === "live"}
+          onOpenChannel={onOpenChannel}
         />
         <AgentToolsSection host={host} />
         <McpServersSection host={host} />

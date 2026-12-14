@@ -149,4 +149,13 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     expect(el.querySelector("[data-connectors-filter=\"mcp\"]")).not.toBeNull();
     expect(el.querySelector("[data-connectors-filter=\"channels\"]")).not.toBeNull();
   });
+
+  it("disables mutations and shows read-only notice when viewing a remote machine", () => {
+    const el = mount(
+      <ConnectorsHubSection remoteMachineId="node-mac-studio" targetLabel="Mac Studio" isLive={true} />,
+    );
+    expect(el.querySelector("[data-connectors-remote-readonly]")).not.toBeNull();
+    const addBtn = el.querySelector<HTMLButtonElement>("[data-connectors-add-btn]");
+    expect(addBtn?.disabled).toBe(true);
+  });
 });

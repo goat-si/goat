@@ -11,8 +11,10 @@ import { useEnvironments } from "../../state/environments";
 import { SettingsScreen } from "./components/SettingsScreen";
 import {
   useMobileConnectors,
+  type MobileApprovalOrigin,
   type MobileConnectorAccessLevel,
   type MobileConnectorApprovalPreview,
+  type MobileConnectorBotSummary,
   type MobileConnectorManifestRecord,
   type MobileConnectorsController,
 } from "./useMobileConnectors";
@@ -62,6 +64,15 @@ function StatusPill(props: { readonly label: string; readonly testID?: string })
   );
 }
 
+function OriginLine(props: { readonly origin: MobileApprovalOrigin }) {
+  const gt = useSafeGT();
+  const { origin } = props;
+  const label = origin.botName
+    ? gt("Requested by {bot} ({role})", { bot: origin.botName, role: origin.role ?? "subagent" })
+    : gt("Requested from thread {thread}", { thread: origin.threadId });
+  return <StatusPill label={label} testID="mobile-approval-origin" />;
+}
+
 function ApprovalCard(props: {
   readonly preview: MobileConnectorApprovalPreview;
   readonly busy: boolean;
@@ -81,6 +92,11 @@ function ApprovalCard(props: {
           </Text>
           <StatusPill label={gt("Enforced even at Full Access")} />
         </View>
+        {preview.origin ? (
+          <View className="flex-row flex-wrap">
+            <OriginLine origin={preview.origin} />
+          </View>
+        ) : null}
         <Text className="text-xs text-foreground-muted">
           {gt("From")}: {preview.fromLabel}
         </Text>
@@ -95,6 +111,11 @@ function ApprovalCard(props: {
         {preview.bcc.length > 0 ? (
           <Text testID="mobile-draft-send-bcc" className="text-xs font-medium text-foreground">
             {gt("Bcc")}: {preview.bcc.join(", ")}
+          </Text>
+        ) : null}
+        {preview.attachmentNames.length > 0 ? (
+          <Text testID="mobile-draft-send-attachments" className="text-xs text-foreground">
+            {gt("Attachments")}: {preview.attachmentNames.join(", ")}
           </Text>
         ) : null}
         <Text className="text-sm font-medium text-foreground">{preview.subject}</Text>
@@ -119,6 +140,13 @@ function ApprovalCard(props: {
     );
   }
 
+  const commandLine = preview.command
+    ? [preview.command, ...(preview.args ?? [])].join(" ")
+    : null;
+  const readCount = preview.readTools?.length ?? 0;
+  const writeCount = preview.writeTools?.length ?? 0;
+  const sendCount = preview.externalSendTools?.length ?? 0;
+
   return (
     <View
       testID={`mobile-connector-approval-${preview.approvalId}`}
@@ -130,11 +158,33 @@ function ApprovalCard(props: {
         </Text>
         <StatusPill label={gt("Human approval required")} />
       </View>
+      {preview.origin ? (
+        <View className="flex-row flex-wrap">
+          <OriginLine origin={preview.origin} />
+        </View>
+      ) : null}
       {preview.serverUrl ? (
         <Text className="text-xs text-foreground-muted">{preview.serverUrl}</Text>
       ) : null}
+      {commandLine ? (
+        <Text testID="mobile-install-command" className="text-xs text-foreground">
+          {gt("Command")}: {commandLine}
+        </Text>
+      ) : null}
       <Text className="text-xs text-foreground-muted">
         {gt("Domains")}: {preview.allowedDomains.join(", ") || gt("None")}
+      </Text>
+      {preview.scopes && preview.scopes.length > 0 ? (
+        <Text testID="mobile-install-scopes" className="text-xs text-foreground-muted">
+          {gt("Scopes")}: {preview.scopes.join(", ")}
+        </Text>
+      ) : null}
+      <Text testID="mobile-install-tools-summary" className="text-xs text-foreground-muted">
+        {gt("Tools: {read} read, {write} write, {send} external send", {
+          read: String(readCount),
+          write: String(writeCount),
+          send: String(sendCount),
+        })}
       </Text>
       <View className="flex-row justify-end gap-2 pt-1">
         <ActionButton
@@ -156,18 +206,22 @@ function ApprovalCard(props: {
 
 function ConnectorItemCard(props: {
   readonly connector: MobileConnectorManifestRecord;
+  readonly selectedBot: MobileConnectorBotSummary | null;
   readonly controller: MobileConnectorsController;
 }) {
   const gt = useSafeGT();
-  const { connector, controller } = props;
+  const { connector, selectedBot, controller } = props;
   const [vaultExpanded, setVaultExpanded] = useState(false);
   const [slotName, setSlotName] = useState("oauth_client_id");
   const [secretValue, setSecretValue] = useState("");
   const [secretSaved, setSecretSaved] = useState(false);
-  const [scopePreview, setScopePreview] = useState<MobileConnectorAccessLevel>("read_only");
   const busy = controller.busyKey !== null;
   const isPending = connector.onboardingState === "pending_approval";
   const oauthSupported = connector.spec.tierKind === "mcp" && connector.spec.oauth_supported === true;
+  const effectiveBotAccess: MobileConnectorAccessLevel =
+    selectedBot?.connectors?.connectors[connector.id]?.access ??
+    selectedBot?.connectors?.defaultAccess ??
+    "read_write";
 
   const statusText =
     connector.onboardingState === "pending_approval"
@@ -209,6 +263,14 @@ function ConnectorItemCard(props: {
             onPress={() => void controller.startOAuthLogin(connector.id)}
           />
         ) : null}
+        {oauthSupported && connector.onboardingState === "connected" ? (
+          <ActionButton
+            label={gt("Sign out")}
+            disabled={busy || isPending}
+            testID={`mobile-connector-oauth-revoke-${connector.id}`}
+            onPress={() => void controller.revokeOAuth(connector.id)}
+          />
+        ) : null}
         <ActionButton
           label={connector.enabled ? gt("Disable") : gt("Enable")}
           disabled={busy || isPending}
@@ -222,35 +284,50 @@ function ConnectorItemCard(props: {
         />
       </View>
 
-      <View className="flex-row items-center gap-1.5">
-        <Text className="text-xs text-foreground-muted">{gt("Bot default")}:</Text>
-        {(["off", "read_only", "read_write"] as const).map((level) => {
-          const active = scopePreview === level;
-          const label =
-            level === "off" ? gt("Off") : level === "read_only" ? gt("Read") : gt("Read & Write");
-          return (
-            <Pressable
-              key={level}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: active }}
-              onPress={() => setScopePreview(level)}
-              className={
-                active
-                  ? "min-h-9 items-center justify-center rounded-full bg-foreground px-3 py-1"
-                  : "min-h-9 items-center justify-center rounded-full border border-border bg-screen px-3 py-1"
-              }
-            >
-              <Text
+      {selectedBot ? (
+        <View className="flex-row flex-wrap items-center gap-1.5">
+          <Text className="text-xs text-foreground-muted">
+            {gt("{bot} access", { bot: selectedBot.name })}:
+          </Text>
+          {(["off", "read_only", "read_write"] as const).map((level) => {
+            const active = effectiveBotAccess === level;
+            const label =
+              level === "off"
+                ? gt("Off")
+                : level === "read_only"
+                  ? gt("Read")
+                  : gt("Read & Write");
+            return (
+              <Pressable
+                key={level}
+                accessibilityRole="radio"
+                accessibilityLabel={label}
+                accessibilityState={{ selected: active, disabled: busy }}
+                disabled={busy}
+                testID={`mobile-bot-scope-${connector.id}-${level}`}
+                onPress={() =>
+                  void controller.setBotScope(selectedBot.botId, connector.id, level)
+                }
                 className={
-                  active ? "text-xs font-medium text-screen" : "text-xs font-medium text-foreground"
+                  active
+                    ? "min-h-11 min-w-11 items-center justify-center rounded-full bg-foreground px-3.5 py-2 disabled:opacity-50"
+                    : "min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-screen px-3.5 py-2 disabled:opacity-50"
                 }
               >
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+                <Text
+                  className={
+                    active
+                      ? "text-xs font-medium text-screen"
+                      : "text-xs font-medium text-foreground"
+                  }
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
 
       {vaultExpanded ? (
         <View className="gap-2 rounded-xl border border-border bg-screen p-3">
@@ -308,6 +385,7 @@ export function MobileConnectorsBody(props: { readonly controller: MobileConnect
   const gt = useSafeGT();
   const { controller } = props;
   const { state, busyKey, actionError, refresh } = controller;
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const [pasteState, setPasteState] = useState("");
   const [pasteCode, setPasteCode] = useState("");
   const [showPasteFallback, setShowPasteFallback] = useState(false);
@@ -341,10 +419,32 @@ export function MobileConnectorsBody(props: { readonly controller: MobileConnect
     );
   }
 
-  const { snapshot } = state;
+  const { snapshot, bots } = state;
+  const selectedBot = bots.find((b) => b.botId === selectedBotId) ?? bots[0] ?? null;
 
   return (
     <View className="gap-4">
+      {bots.length > 1 ? (
+        <View className="gap-2" testID="mobile-connectors-bot-picker">
+          <Text className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">
+            {gt("Bot connector scope")}
+          </Text>
+          <View className="flex-row flex-wrap gap-2">
+            {bots.map((bot) => {
+              const active = selectedBot?.botId === bot.botId;
+              return (
+                <ActionButton
+                  key={bot.botId}
+                  primary={active}
+                  label={bot.name}
+                  testID={`mobile-connectors-bot-${bot.botId}`}
+                  onPress={() => setSelectedBotId(bot.botId)}
+                />
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
       {actionError ? (
         <View className="rounded-xl border border-border bg-card p-3">
           <Text testID="connectors-action-error" className="text-xs text-foreground">
@@ -391,6 +491,7 @@ export function MobileConnectorsBody(props: { readonly controller: MobileConnect
             <ConnectorItemCard
               key={connector.id}
               connector={connector}
+              selectedBot={selectedBot}
               controller={controller}
             />
           ))
@@ -485,7 +586,7 @@ export function SettingsConnectorsRouteScreen() {
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-4 px-5 pt-4 pb-8"
       >
-        <MobileConnectorsBody controller={controller} />
+        <MobileConnectorsBody key={selected?.environmentId ?? "none"} controller={controller} />
       </ScreenScrollView>
     </SettingsScreen>
   );

@@ -599,7 +599,9 @@ export declare const GeneralSettingsScreen: ComponentType<{
 }>;
 
 /** Settings > Skills & MCP (W4-3): AgentToolsSettings, external McpServersSettings, and GlobalSkillsSettings. */
-export declare const SkillsMcpSettingsScreen: ComponentType;
+export declare const SkillsMcpSettingsScreen: ComponentType<{
+  readonly onOpenChannel?: ((platform: string) => void) | undefined;
+}>;
 
 /** Which machine Settings › Devices edits: the connected host, or a notice for a machine it cannot reach yet. */
 export type V1DeviceSettingsTarget =

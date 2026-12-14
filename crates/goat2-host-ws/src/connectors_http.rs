@@ -43,6 +43,8 @@ use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, proxy_peer_http, valid_machine_id};
 
 pub const PEER_CONNECTORS_SNAPSHOT_PATH: &str = "/peer/connectors/snapshot";
+pub const CONNECTORS_BOTS_PATH: &str = "/api/connectors/bots";
+pub const CONNECTORS_BOT_SCOPE_PATH: &str = "/api/connectors/bot-scope";
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const PEER_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -108,6 +110,14 @@ pub fn router(
             CONNECTORS_VAULT_SECRET_PATH,
             post(post_vault_secret).options(preflight_post),
         )
+        .route(
+            CONNECTORS_BOTS_PATH,
+            get(get_bots).options(preflight_get),
+        )
+        .route(
+            CONNECTORS_BOT_SCOPE_PATH,
+            post(post_bot_scope).options(preflight_post),
+        )
         .with_state(state)
 }
 
@@ -122,6 +132,8 @@ pub fn phone_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
     };
     Router::new()
         .route(CONNECTORS_SNAPSHOT_PATH, get(get_snapshot))
+        .route(CONNECTORS_BOTS_PATH, get(get_bots))
+        .route(CONNECTORS_BOT_SCOPE_PATH, post(post_bot_scope))
         .route(CONNECTORS_UPDATE_PATH, post(post_update))
         .route(
             CONNECTORS_STANDING_GRANT_REVOKE_PATH,
@@ -235,6 +247,33 @@ fn machine_param(query: Option<&str>) -> Option<String> {
         .filter(|m| valid_machine_id(m))
 }
 
+fn reject_remote_mutation(
+    s: &ConnectorsHttpState,
+    headers: &HeaderMap,
+    query: Option<&str>,
+) -> Result<(), Box<Response>> {
+    if let Some(machine) = machine_param(query) {
+        let is_local = s
+            .host
+            .this_machine()
+            .is_some_and(|m| m.node_id == machine);
+        if !is_local {
+            return Err(Box::new(finish(
+                s,
+                headers,
+                json_response(
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "code": "remote_mutation_unsupported",
+                        "message": "Connector mutations apply only to the local host; switch scope to This machine or manage connectors on that host directly."
+                    }),
+                ),
+            )));
+        }
+    }
+    Ok(())
+}
+
 async fn get_local_snapshot_only(
     State(s): State<ConnectorsHttpState>,
     headers: HeaderMap,
@@ -248,8 +287,141 @@ async fn get_local_snapshot_only(
         .this_machine()
         .map(|m| m.node_id)
         .unwrap_or_else(|| "local".to_owned());
-    let snap = svc.snapshot(machine_id, true, None);
+    let channels = s.host.connector_channel_summaries();
+    let snap = svc.snapshot(machine_id, true, Some(channels));
     finish(&s, &headers, json_response(StatusCode::OK, json!(snap)))
+}
+
+async fn get_bots(
+    State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
+    let bots: Vec<Value> = s
+        .host
+        .bots()
+        .into_iter()
+        .filter(|b| b.archived_at.is_none())
+        .map(|b| {
+            json!({
+                "botId": b.bot_id,
+                "name": b.name,
+                "role": b.role,
+                "connectors": b.connectors,
+            })
+        })
+        .collect();
+    finish(&s, &headers, json_response(StatusCode::OK, json!({ "bots": bots })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotScopeUpdateRequest {
+    bot_id: String,
+    #[serde(default)]
+    connectors: Option<goat2_contracts::BotConnectorBindings>,
+    #[serde(default)]
+    connector_id: Option<String>,
+    #[serde(default)]
+    access: Option<goat2_contracts::ConnectorAccessLevel>,
+}
+
+async fn post_bot_scope(
+    State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
+        return *r;
+    }
+    let req: BotScopeUpdateRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let merged_bindings = if let Some(explicit) = req.connectors {
+        explicit
+    } else if let (Some(connector_id), Some(access)) = (req.connector_id, req.access) {
+        let Some(bot) = s.host.bots().into_iter().find(|b| b.bot_id.as_str() == req.bot_id) else {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "code": "bot_not_found", "message": "Bot not found." }),
+                ),
+            );
+        };
+        let mut bindings = bot.connectors.unwrap_or(goat2_contracts::BotConnectorBindings {
+            default_access: goat2_contracts::ConnectorAccessLevel::ReadWrite,
+            policy_version: 0,
+            connectors: std::collections::BTreeMap::new(),
+        });
+        bindings.policy_version = bindings.policy_version.saturating_add(1);
+        let entry = bindings
+            .connectors
+            .entry(connector_id)
+            .or_insert(goat2_contracts::BotConnectorGrant {
+                access,
+                allowed_accounts: None,
+                allowed_tools: None,
+                approval_override: None,
+            });
+        entry.access = access;
+        bindings
+    } else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "invalid_request", "message": "Provide connectors or connectorId + access." }),
+            ),
+        );
+    };
+    let rid = format!("conn-bot-scope-{}", uuid::Uuid::new_v4().simple());
+    let frame = goat2_contracts::ClientFrame::UpdateBot {
+        req_id: rid.clone(),
+        client_request_id: rid,
+        bot_id: goat2_contracts::BotId::from(req.bot_id.as_str()),
+        machine: None,
+        name: None,
+        purpose: None,
+        face: None,
+        default_model_selection: None,
+        instructions: None,
+        exclude_shared_memory: None,
+        capabilities: None,
+        approved_fallbacks: None,
+        runtime_mode: None,
+        final_confirm: None,
+        tools: None,
+        connectors: Some(merged_bindings),
+    };
+    match s.host.command(frame).await {
+        Ok(val) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "ok": true, "bot": val.bot })),
+        ),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": err.reason, "message": err.message }),
+            ),
+        ),
+    }
 }
 
 async fn get_snapshot(
@@ -320,10 +492,14 @@ struct InstallRequest {
 
 async fn post_install(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
         return *r;
     }
     let req: InstallRequest = match read_json(&s, &headers, body).await {
@@ -339,11 +515,50 @@ async fn post_install(
         _ => ConnectorPlacement::RemoteUrl,
     };
     match svc.install_from_catalog_human(&req.preset_id, placement) {
-        Ok(rec) => finish(
-            &s,
-            &headers,
-            json_response(StatusCode::OK, json!({ "connector": rec })),
-        ),
+        Ok(rec) => {
+            // Also register the MCP server in host `settings.mcp_servers` so OAuth login & gateway
+            // injection resolve it immediately without manual duplication.
+            if let goat2_contracts::ConnectorTierSpec::Mcp {
+                url,
+                command,
+                args,
+                ..
+            } = &rec.spec
+            {
+                let server_input = if let Some(url) = url {
+                    Some(goat2_contracts::McpServerInput::Http {
+                        enabled: true,
+                        url: url.clone(),
+                        headers: std::collections::BTreeMap::new(),
+                    })
+                } else {
+                    command.as_ref().map(|cmd| goat2_contracts::McpServerInput::Stdio {
+                        enabled: true,
+                        command: cmd.clone(),
+                        args: args.clone(),
+                        env: std::collections::BTreeMap::new(),
+                    })
+                };
+                if let Some(server) = server_input {
+                    let rid = format!("conn-install-{}", uuid::Uuid::new_v4().simple());
+                    let _ = s
+                        .host
+                        .command(goat2_contracts::ClientFrame::UpsertMcpServer {
+                            req_id: rid.clone(),
+                            client_request_id: rid,
+                            name: rec.id.clone(),
+                            server,
+                            machine: None,
+                        })
+                        .await;
+                }
+            }
+            finish(
+                &s,
+                &headers,
+                json_response(StatusCode::OK, json!({ "connector": rec })),
+            )
+        }
         Err(err) => finish(
             &s,
             &headers,
@@ -380,10 +595,14 @@ enum AccountAction {
 
 async fn post_update(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
         return *r;
     }
     let req: UpdateRequest = match read_json(&s, &headers, body).await {
@@ -487,10 +706,14 @@ struct ConnectorIdRequest {
 
 async fn post_uninstall(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
         return *r;
     }
     let req: ConnectorIdRequest = match read_json(&s, &headers, body).await {
@@ -522,10 +745,14 @@ async fn post_uninstall(
 
 async fn post_restart(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
         return *r;
     }
     let req: ConnectorIdRequest = match read_json(&s, &headers, body).await {
@@ -576,10 +803,14 @@ struct RevokeGrantRequest {
 
 async fn post_revoke_grant(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
         return *r;
     }
     let req: RevokeGrantRequest = match read_json(&s, &headers, body).await {
@@ -609,10 +840,14 @@ async fn post_revoke_grant(
 
 async fn post_decide_approval(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
         return *r;
     }
     let req: ConnectorApprovalDecisionRequest = match read_json(&s, &headers, body).await {
@@ -659,10 +894,14 @@ struct VaultSecretRequest {
 
 async fn post_vault_secret(
     State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Err(r) = reject_remote_mutation(&s, &headers, query.as_deref()) {
         return *r;
     }
     let req: VaultSecretRequest = match read_json(&s, &headers, body).await {
@@ -871,6 +1110,8 @@ mod tests {
     struct FakeConnectorsHost {
         svc: Arc<ConnectorService>,
         store: Arc<dyn goat2_host_store::ThreadStore>,
+        bots: std::sync::Mutex<Vec<goat2_contracts::BotProfile>>,
+        upserted_mcp: std::sync::Mutex<Vec<String>>,
     }
 
     #[async_trait::async_trait]
@@ -885,7 +1126,7 @@ mod tests {
             self.store.clone()
         }
         fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
-            Vec::new()
+            self.bots.lock().unwrap().clone()
         }
         fn watch_cards(
             &self,
@@ -919,15 +1160,40 @@ mod tests {
         }
         async fn command(
             &self,
-            _: goat2_contracts::ClientFrame,
+            frame: goat2_contracts::ClientFrame,
         ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-            Err(goat2_contracts::CommandError {
-                code: goat2_contracts::AgentSurfaceErrorCode::InvalidRequest,
-                reason: "unsupported".into(),
-                message: "unsupported".into(),
-                retryable: false,
-                details: None,
-            })
+            match frame {
+                goat2_contracts::ClientFrame::UpsertMcpServer { name, .. } => {
+                    self.upserted_mcp.lock().unwrap().push(name);
+                    Ok(goat2_contracts::CommandValue::default())
+                }
+                goat2_contracts::ClientFrame::UpdateBot {
+                    bot_id, connectors, ..
+                } => {
+                    let mut guard = self.bots.lock().unwrap();
+                    if let Some(bot) = guard.iter_mut().find(|b| b.bot_id == bot_id) {
+                        if let Some(bindings) = connectors {
+                            bot.connectors = Some(bindings);
+                        }
+                        Ok(goat2_contracts::CommandValue::default())
+                    } else {
+                        Err(goat2_contracts::CommandError {
+                            code: goat2_contracts::AgentSurfaceErrorCode::NotFound,
+                            reason: "bot_not_found".into(),
+                            message: "Bot not found.".into(),
+                            retryable: false,
+                            details: None,
+                        })
+                    }
+                }
+                _ => Err(goat2_contracts::CommandError {
+                    code: goat2_contracts::AgentSurfaceErrorCode::InvalidRequest,
+                    reason: "unsupported".into(),
+                    message: "unsupported".into(),
+                    retryable: false,
+                    details: None,
+                }),
+            }
         }
         fn watch_projects(
             &self,
@@ -982,10 +1248,23 @@ mod tests {
         let (lane_store, _) =
             goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
         let store: Arc<dyn goat2_host_store::ThreadStore> = Arc::new(lane_store);
-        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+        let sample_bot: goat2_contracts::BotProfile = serde_json::from_value(json!({
+            "botId": "bot-scout",
+            "name": "Scout",
+            "purpose": "Test bot",
+            "face": { "shape": "round", "color": "slate", "goat": false },
+            "role": "member",
+            "sessionThreadId": "thr-scout",
+            "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6.1-sol" }
+        }))
+        .expect("sample bot");
+        let fake_host = Arc::new(FakeConnectorsHost {
             svc: svc.clone(),
             store,
+            bots: std::sync::Mutex::new(vec![sample_bot]),
+            upserted_mcp: std::sync::Mutex::new(Vec::new()),
         });
+        let host: Arc<dyn WsHost> = fake_host.clone();
         let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
         let base = serve(router(
             host.clone(),
@@ -1123,5 +1402,77 @@ mod tests {
             .unwrap();
         assert_eq!(send_resp.status(), reqwest::StatusCode::FORBIDDEN);
         assert_no_store(&send_resp);
+
+        // P1-2: Remote-scoped mutations MUST be refused with 403 remote_mutation_unsupported + no-store
+        let remote_vault = client
+            .post(format!("{base}{CONNECTORS_VAULT_SECRET_PATH}?machine=node-remote"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "connectorId": "gmail",
+                "slotName": "oauth_client_secret",
+                "value": "should-not-write",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(remote_vault.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_no_store(&remote_vault);
+        let rv_json: serde_json::Value = remote_vault.json().await.unwrap();
+        assert_eq!(rv_json["code"], "remote_mutation_unsupported");
+
+        // P1-5: Human catalog install ALSO registers the HTTP MCP server in settings.mcp_servers
+        let install_resp = client
+            .post(format!("{base}{CONNECTORS_INSTALL_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({ "presetId": "github" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(install_resp.status(), reqwest::StatusCode::OK);
+        assert_no_store(&install_resp);
+        assert!(
+            fake_host
+                .upserted_mcp
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| n == "github"),
+            "catalog install must upsert settings.mcp_servers for OAuth & gateway"
+        );
+
+        // P1-4: GET /api/connectors/bots and POST /api/connectors/bot-scope persist bot scopes
+        let bots_resp = client
+            .get(format!("{base}{CONNECTORS_BOTS_PATH}"))
+            .bearer_auth("tok-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bots_resp.status(), reqwest::StatusCode::OK);
+        assert_no_store(&bots_resp);
+        let bots_json: serde_json::Value = bots_resp.json().await.unwrap();
+        assert_eq!(bots_json["bots"][0]["botId"], "bot-scout");
+
+        let scope_resp = client
+            .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "botId": "bot-scout",
+                "connectorId": "github",
+                "access": "read_only",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(scope_resp.status(), reqwest::StatusCode::OK);
+        assert_no_store(&scope_resp);
+        let updated_bot = fake_host.bots.lock().unwrap()[0].clone();
+        assert_eq!(
+            updated_bot
+                .connectors
+                .as_ref()
+                .and_then(|c| c.connectors.get("github"))
+                .map(|g| g.access),
+            Some(goat2_contracts::ConnectorAccessLevel::ReadOnly)
+        );
     }
 }

@@ -1,4 +1,12 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+vi.mock("react-native", () => ({
+  Linking: {
+    openURL: vi.fn(),
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
+}));
+
 import { shouldHandleAppLink } from "../../lib/appLinking";
 import { filterSettingsSections } from "./settings-search";
 import { parseConnectorOAuthReturnUrl } from "./useMobileConnectors";

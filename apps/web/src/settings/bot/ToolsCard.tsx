@@ -97,7 +97,7 @@ function connectorsNarrowed(
     return (
       next.defaultAccess !== "read_write" ||
       Object.values(next.connectors).some(
-        (g) => g !== undefined && (g.access !== "read_write" || (g.allowedAccounts?.length ?? 0) > 0),
+        (g) => g !== undefined && (g.access !== "read_write" || g.allowedAccounts !== undefined),
       )
     );
   }
@@ -109,8 +109,8 @@ function connectorsNarrowed(
     const prevAccess = prev?.access ?? saved.defaultAccess;
     const currAccess = curr?.access ?? next.defaultAccess;
     if (accessRank(currAccess) < accessRank(prevAccess)) return true;
-    if (curr?.allowedAccounts) {
-      if (!prev?.allowedAccounts) return true;
+    if (curr?.allowedAccounts !== undefined) {
+      if (prev?.allowedAccounts === undefined) return true;
       if (prev.allowedAccounts.some((a) => !curr.allowedAccounts?.includes(a))) return true;
     }
   }
@@ -124,7 +124,8 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   const supported = useBotToolsSupported(client);
   const cmd = useCardCommand(bot.botId + ":tools");
   const connectorsSnap = useConnectorsSnapshot(null, supported === true);
-  const installedConnectors = connectorsSnap.data?.connectors ?? [];
+  const botConnectorScopesSupported = connectorsSnap.data?.botConnectorScopesSupported === true;
+  const installedConnectors = botConnectorScopesSupported ? (connectorsSnap.data?.connectors ?? []) : [];
   const saved = bot.tools ?? ALL_TOOLS;
   const savedConnectors = bot.connectors;
   const [draft, setDraft] = useState<Draft>({});
@@ -136,7 +137,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   };
   const next: BotTools = { mcpServers: listOf(shown.mcpServers), skills: listOf(shown.skills) };
   const activeConnectors: BotConnectorBindings = connectorsDraft ?? savedConnectors ?? {
-    defaultAccess: "off",
+    defaultAccess: "read_write",
     policyVersion: 0,
     connectors: {},
   };
@@ -186,14 +187,19 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
     });
     cmd.setError(null);
   };
-  const toggleAllowedAccount = (connectorId: string, accountId: string) => {
+  const toggleAllowedAccount = (
+    connectorId: string,
+    allAccountIds: readonly string[],
+    accountId: string,
+  ) => {
     const existing = activeConnectors.connectors[connectorId];
-    const current = existing?.allowedAccounts ?? [];
+    // Semantics: undefined = all accounts allowed; string[] (including []) = explicit allowlist.
+    const current = existing?.allowedAccounts ?? [...allAccountIds];
     const nextList = current.includes(accountId)
       ? current.filter((a) => a !== accountId)
       : [...current, accountId];
     updateConnectorGrant(connectorId, {
-      allowedAccounts: nextList.length > 0 ? nextList : null,
+      allowedAccounts: nextList,
     });
   };
   const save = async () => {
@@ -284,9 +290,28 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                 {level !== "off" && conn.accounts.length > 0 ? (
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                     <span style={text(12, MUTED)}>{tr("settings.connectors.allowedAccountsLabel")}</span>
+                    <button
+                      type="button"
+                      disabled={!editable || cmd.busy}
+                      data-bot-connector-account-all={conn.id}
+                      aria-pressed={grant?.allowedAccounts === undefined}
+                      onClick={() => updateConnectorGrant(conn.id, { allowedAccounts: null })}
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        fontSize: 12,
+                        border: "1px solid var(--border)",
+                        background: grant?.allowedAccounts === undefined ? "var(--foreground)" : "transparent",
+                        color: grant?.allowedAccounts === undefined ? "var(--background)" : "var(--muted-foreground)",
+                        cursor: !editable || cmd.busy ? "default" : "pointer",
+                      }}
+                    >
+                      {tr("settings.connectors.allAccounts")}
+                    </button>
                     {conn.accounts.map((acct) => {
                       const selected =
-                        !grant?.allowedAccounts || grant.allowedAccounts.includes(acct.id);
+                        grant?.allowedAccounts === undefined ||
+                        grant.allowedAccounts.includes(acct.id);
                       return (
                         <button
                           key={acct.id}
@@ -294,7 +319,13 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                           disabled={!editable || cmd.busy}
                           data-bot-connector-account={`${conn.id}:${acct.id}`}
                           aria-pressed={selected}
-                          onClick={() => toggleAllowedAccount(conn.id, acct.id)}
+                          onClick={() =>
+                            toggleAllowedAccount(
+                              conn.id,
+                              conn.accounts.map((a) => a.id),
+                              acct.id,
+                            )
+                          }
                           style={{
                             padding: "2px 8px",
                             borderRadius: 999,
@@ -309,6 +340,11 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                         </button>
                       );
                     })}
+                    {grant?.allowedAccounts?.length === 0 ? (
+                      <span data-bot-connector-no-accounts={conn.id} style={text(12, MUTED)}>
+                        {tr("settings.connectors.noAccountsAllowed")}
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

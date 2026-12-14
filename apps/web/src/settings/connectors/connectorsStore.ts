@@ -6,6 +6,7 @@ import type {
   ConnectorsSnapshot,
 } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
+import { hasDesktopOpener, openInDesktopBrowser } from "../../auth/browserTab.ts";
 import { subscribeDesktopHostEndpoint } from "../../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../../host/hostHttpBase.ts";
 import { hostedHttp } from "../../hosted/hostedHttp.ts";
@@ -320,6 +321,102 @@ export function saveConnectorVaultSecret(
     "/api/connectors/vault-secret",
     { connectorId, slotName, value },
   );
+}
+
+function isSafeOAuthLaunchUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" &&
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function startConnectorOAuthLogin(
+  remoteMachineId: string | null,
+  server: string,
+  accountId?: string,
+): Promise<ConnectorMutationOutcome> {
+  if (remoteMachineId !== null) {
+    return {
+      ok: false,
+      code: "remote_mutation_unsupported",
+      message: "Remote connector changes are read-only here.",
+    };
+  }
+  const key = connectorsScopeKey(remoteMachineId);
+  const entry = getOrCreateEntry(key);
+  const endpoint = resolveEndpoint();
+  if (!endpoint) {
+    return { ok: false, code: "host_offline", message: "GOAT host is offline." };
+  }
+  emit(entry, {
+    ...entry.snapshot,
+    busyKey: `oauth:${server}`,
+    errorCode: null,
+    errorMessage: null,
+  });
+  try {
+    const response = await endpoint.fetchFn(`${endpoint.base}/api/mcp/oauth/login`, {
+      method: "POST",
+      headers: buildHeaders(endpoint.token, true),
+      cache: "no-store",
+      body: JSON.stringify({
+        server,
+        ...(accountId ? { accountId } : {}),
+      }),
+    });
+    const raw = (await response.json().catch(() => null)) as
+      | ({ readonly authorizationUrl?: string } & ErrorBody)
+      | null;
+    if (!response.ok || !raw?.authorizationUrl || !isSafeOAuthLaunchUrl(raw.authorizationUrl)) {
+      const code = raw?.code ?? `http_${response.status}`;
+      const message = raw?.message ?? `OAuth sign-in failed (${response.status})`;
+      emit(entry, {
+        ...entry.snapshot,
+        busyKey: null,
+        errorCode: code,
+        errorMessage: message,
+      });
+      return { ok: false, code, message };
+    }
+    if (hasDesktopOpener()) {
+      await openInDesktopBrowser(raw.authorizationUrl);
+    } else if (typeof window !== "undefined") {
+      window.open(raw.authorizationUrl, "_blank", "noopener,noreferrer");
+    }
+    await refreshConnectors(remoteMachineId);
+    return { ok: true };
+  } catch (caught) {
+    const message = caught instanceof Error ? caught.message : "Network error.";
+    emit(entry, {
+      ...entry.snapshot,
+      busyKey: null,
+      errorCode: "network_error",
+      errorMessage: message,
+    });
+    return { ok: false, code: "network_error", message };
+  }
+}
+
+export async function revokeConnectorOAuth(
+  remoteMachineId: string | null,
+  server: string,
+): Promise<ConnectorMutationOutcome> {
+  if (remoteMachineId !== null) {
+    return {
+      ok: false,
+      code: "remote_mutation_unsupported",
+      message: "Remote connector changes are read-only here.",
+    };
+  }
+  return runConnectorPost(remoteMachineId, `oauth-revoke:${server}`, "/api/mcp/oauth/revoke", {
+    server,
+  });
 }
 
 const noopSubscribe = () => () => undefined;

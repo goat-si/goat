@@ -44,6 +44,11 @@ pub use net_guard::NetGuard;
 /// when a session starts and again on every gateway call.
 pub trait McpOAuthScope: Send + Sync {
     fn allows(&self, thread_id: &str, server: &str) -> bool;
+
+    /// Returns the owning bot's connector bindings for `thread_id`, if any.
+    fn bot_bindings(&self, _thread_id: &str) -> Option<goat2_contracts::BotConnectorBindings> {
+        None
+    }
 }
 
 /// Current time in Unix milliseconds.
@@ -170,6 +175,17 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|s| s.allows(thread_id, server))
+    }
+
+    pub(crate) fn bot_bindings_for(
+        &self,
+        thread_id: &str,
+    ) -> Option<goat2_contracts::BotConnectorBindings> {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.bot_bindings(thread_id))
     }
 
     /// The configured URL of HTTP server `name`.
