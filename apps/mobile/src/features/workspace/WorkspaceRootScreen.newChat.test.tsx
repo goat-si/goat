@@ -47,7 +47,7 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
 }));
 vi.mock("../../native/v5-workspace-context", async () => {
   const React = await import("react");
-  return { NativePrimaryColumnContext: React.createContext(null) };
+  return { NativeWorkspaceTabActivityContext: React.createContext(null), NativePrimaryColumnContext: React.createContext(null) };
 });
 vi.mock("../../native/native-layout-metrics", () => ({
   useDeviceType: () => "phone",
@@ -77,6 +77,10 @@ vi.mock("../showcase/mobilePreviewDemo", () => ({
 }));
 vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
     mocks.dock = props;

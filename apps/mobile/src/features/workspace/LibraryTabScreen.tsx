@@ -150,8 +150,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const fleetMachines = useFleetMachines();
   const sharedId = fleetUi.selectedEnvironmentId;
   // A new shared selection takes precedence over an earlier Library-only choice.
-  // oxlint-disable-next-line goat/react-effect-budget -- Clear an override when its shared-filter context changes.
-  useEffect(() => setOverride(null), [sharedId]);
+  if (override !== null && override.shared !== sharedId) setOverride(null);
   const latestActivity = new Map<string, number>();
   for (const machine of hotShell?.machines ?? []) {
     latestActivity.set(machine.id, machine.lastActivityMs);

@@ -1,3 +1,5 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
+import { WorkspaceTabBody } from "./WorkspaceTabBody";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
@@ -7,7 +9,7 @@ import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
 import { requireOptionalNativeModule } from "expo";
 import * as Linking from "expo-linking";
 import { useNavigation } from "@react-navigation/native";
-import { use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Activity, use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -15,7 +17,7 @@ import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area
 import { CompactBrandTitle } from "../../components/CompactBrandTitle";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
+import { NativePrimaryColumnContext, NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { isDuoDevice } from "../../lib/device-type";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { useWorkspaceSurface } from "./useWorkspaceSurface";
@@ -102,10 +104,20 @@ function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
   // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
   const usesMuseDock =
     !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
-  return usesMuseDock ? (
-    <WorkspaceRootBody linkedTab={props.linkedTab} usesMuseDock keyboardHeight={0} />
-  ) : (
-    <WorkspaceRootKeyboardAwareBody linkedTab={props.linkedTab} />
+  if (!usesMuseDock) return <WorkspaceRootKeyboardAwareBody linkedTab={props.linkedTab} />;
+  const activity = use(NativeWorkspaceTabActivityContext);
+  const active = activity?.active ?? true;
+  // Keep a real root mounted in every UIKit stack. Only the RN content below
+  // this view disconnects, including the dock, deep links and connection publisher.
+  return (
+    <View collapsable={false} className="flex-1 bg-screen">
+      {!active ? <TransitionRows /> : null}
+      {activity?.prewarming ? null : (
+        <Activity mode={active ? "visible" : "hidden"}>
+          <WorkspaceRootBody linkedTab={props.linkedTab} usesMuseDock keyboardHeight={0} />
+        </Activity>
+      )}
+    </View>
   );
 }
 
@@ -382,11 +394,15 @@ function WorkspaceRootBody(props: {
           }
         >
           {settingsOpen ? (
-            <SettingsRouteScreen />
+            <WorkspaceTabBody tab="settings" onOpenAccountMenu={openAccountMenu}>
+              <SettingsRouteScreen />
+            </WorkspaceTabBody>
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
           ) : state.selectedTab === "bots" ? (
-            <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+            <WorkspaceTabBody tab="bots" onOpenAccountMenu={openAccountMenu}>
+              <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+            </WorkspaceTabBody>
           ) : state.selectedTab === "threads" ? (
             demoEnabled ? (
               <ThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
@@ -396,11 +412,17 @@ function WorkspaceRootBody(props: {
                 {/* The header above already takes the top safe area. */}
                 <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                   <WorkspaceTabHeaderAboveContext value>
-                    {threadsFilter === "terminals" ? (
-                      <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
-                    ) : (
-                      <HomeRouteScreen />
-                    )}
+                    <WorkspaceTabBody
+                      key={threadsFilter === "terminals" ? "terminals" : "threads"}
+                      tab="threads"
+                      onOpenAccountMenu={openAccountMenu}
+                    >
+                      {threadsFilter === "terminals" ? (
+                        <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
+                      ) : (
+                        <HomeRouteScreen />
+                      )}
+                    </WorkspaceTabBody>
                   </WorkspaceTabHeaderAboveContext>
                 </SafeAreaInsetsContext>
               </View>
@@ -408,9 +430,13 @@ function WorkspaceRootBody(props: {
               <HomeRouteScreen />
             )
           ) : state.selectedTab === "inbox" ? (
-            <InboxTabScreen onOpenAccountMenu={openAccountMenu} />
+            <WorkspaceTabBody tab="inbox" onOpenAccountMenu={openAccountMenu}>
+              <InboxTabScreen onOpenAccountMenu={openAccountMenu} />
+            </WorkspaceTabBody>
           ) : (
-            <LibraryTabScreen onOpenAccountMenu={openAccountMenu} />
+            <WorkspaceTabBody tab="library" onOpenAccountMenu={openAccountMenu}>
+              <LibraryTabScreen onOpenAccountMenu={openAccountMenu} />
+            </WorkspaceTabBody>
           )}
         </SafeAreaInsetsContext>
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (

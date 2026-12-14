@@ -87,6 +87,10 @@ vi.mock("../home/HomeRouteScreen", () => ({
   },
 }));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => <header>Threads</header> }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: () => <footer>Dock</footer>,
   museDockBottomClearance: () => 112,

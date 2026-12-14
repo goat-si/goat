@@ -231,6 +231,25 @@ export function WorkspaceNativeTabs(props: {
   }
   const visibleScreenKey = visibleController?.slot ?? selectedScreenKey;
   const request = { selectedScreenKey: visibleScreenKey, baseProvenance: provenance };
+  // Compact slots bypass readySlots. Remember visits as well as idle mounts so a
+  // tap overtaking the queue never schedules a second mount of the same controller.
+  const [warmed, setWarmed] = useState<readonly string[]>([]);
+  const selectedIdentity = selectedController?.identity;
+  if (compactTabs && selectedIdentity && !warmed.includes(selectedIdentity)) {
+    setWarmed([...warmed, selectedIdentity]);
+  }
+  const next = compactTabs && !props.hidden && !workspace.settingsOpen
+    ? slots.find(({ slot, identity }) =>
+        slot !== "settings" && slot !== selectedScreenKey && !warmed.includes(identity))?.identity
+    : undefined;
+  // oxlint-disable-next-line goat/react-effect-budget -- schedule only one passive phone shell per idle turn
+  useEffect(() => {
+    if (!next) return;
+    const idle = requestIdleCallback(() => {
+      setWarmed((current) => current.includes(next) ? current : [...current, next]);
+    });
+    return () => cancelIdleCallback(idle);
+  }, [next, selectedIdentity]);
   const [prewarm, setPrewarm] = useState(false);
   const canPrewarm = layout.usesSplitView && readySlots.size > 0;
   // oxlint-disable-next-line goat/react-effect-budget -- prewarms hidden column pages after the visible tab settles
@@ -298,7 +317,9 @@ export function WorkspaceNativeTabs(props: {
                 identity={identity}
                 active={slot === selectedScreenKey}
                 immediate={compactTabs}
-                prewarm={prewarm && layout.usesSplitView && destination !== "library" && destination !== "inbox"}
+                prewarm={compactTabs
+                  ? !settings && warmed.includes(identity)
+                  : prewarm && layout.usesSplitView && destination !== "library" && destination !== "inbox"}
                 ready={compactTabs || ready}
                 setReady={setReady}
               >

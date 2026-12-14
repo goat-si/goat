@@ -1,3 +1,4 @@
+import { WorkspaceTabBody } from "./WorkspaceTabBody";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
@@ -122,23 +123,33 @@ export function WorkspaceRootScreen(props: {
             prewarm={prewarmTabs}
             renderTab={(currentTab) =>
               currentTab === "bots" ? (
-                <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+                <WorkspaceTabBody tab="bots" onOpenAccountMenu={openAccountMenu}>
+                  <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+                </WorkspaceTabBody>
               ) : currentTab === "threads" ? (
                 <View className="flex-1">
                   <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
                   {/* The header above already takes the top safe area. */}
                   <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                     <WorkspaceTabHeaderAboveContext value>
-                      {threadsFilter === "terminals" ? (
-                        <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
-                      ) : (
-                        <HomeRouteScreen />
-                      )}
+                      <WorkspaceTabBody
+                        key={threadsFilter === "terminals" ? "terminals" : "threads"}
+                        tab="threads"
+                        onOpenAccountMenu={openAccountMenu}
+                      >
+                        {threadsFilter === "terminals" ? (
+                          <ThreadsTerminalsView onNewTerminal={openTerminalLauncher} />
+                        ) : (
+                          <HomeRouteScreen />
+                        )}
+                      </WorkspaceTabBody>
                     </WorkspaceTabHeaderAboveContext>
                   </SafeAreaInsetsContext>
                 </View>
               ) : (
-                <DeferredWorkspaceExtraTab tab={currentTab} onOpenAccountMenu={openAccountMenu} />
+                <WorkspaceTabBody tab={currentTab} onOpenAccountMenu={openAccountMenu}>
+                  <DeferredWorkspaceExtraTab tab={currentTab} onOpenAccountMenu={openAccountMenu} />
+                </WorkspaceTabBody>
               )
             }
           />

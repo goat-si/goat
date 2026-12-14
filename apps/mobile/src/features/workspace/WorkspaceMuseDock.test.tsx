@@ -359,17 +359,17 @@ describe("WorkspaceMuseDock", () => {
     });
   });
 
-  it("keeps the shell, accessibility selection and pill together across interrupted taps", () => {
+  it("keeps the shell, accessibility selection and pill together across interrupted taps", async () => {
     const host = document.createElement("div");
     const { root, tab } = renderDockBesideSlowTab(host);
     try {
       for (const [index, name] of ["bots", "threads", "inbox", "library", "bots"].entries()) {
-        act(() => tab(name as NavigationTab).click());
+        await act(async () => tab(name as NavigationTab).click());
         expect(host.querySelector("header")?.textContent).toBe(name);
         expect(host.querySelector('[aria-selected="true"]')).toBe(tab(name as NavigationTab));
         expect(dockIndicator().target.value).toBe(index % 4);
       }
-      act(() => {
+      await act(async () => {
         tab("threads").click();
         tab("inbox").click();
         tab("library").click();
