@@ -11,13 +11,13 @@ import {
   loadTerminalFontFamily,
   terminalFontSize,
 } from "./surfaceFont";
-import { GhosttyTerminalCore, type GhosttyTheme } from "./core";
-import { measureGhosttyCell, terminalGridSize, type GhosttyCellMetrics } from "./renderer";
+import type { GhosttyTerminalCore, GhosttyTheme } from "./core";
+import type { GhosttyCellMetrics } from "./renderer";
 import { observeResize } from "../../lib/observeResize";
 import { t } from "gt-react";
 import { DEFAULT_LOCALE } from "../../i18n/locales";
 import { getI18nSnapshot, subscribeI18n } from "../../i18n/runtime";
-import { TerminalPredictiveEcho } from "@goat2/client";
+import type { TerminalPredictiveEcho } from "@goat2/client";
 
 import { SurfacePointer, CONTENT_PADDING } from "./surfacePointer";
 export type { TerminalScrollbarGeometry, GhosttySelectionPosition } from "./surfacePointer";
@@ -40,17 +40,6 @@ const SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS = 500;
 export interface GhosttyTerminalFont {
   readonly family?: string;
   readonly size?: number;
-}
-
-/** The predicted-echo layer over the cursor cell (Perf-R6c), styled like the IME preedit but without its underline. */
-function createPredictionOverlay(mount: HTMLElement): HTMLDivElement {
-  const prediction = document.createElement("div");
-  prediction.className = "goat-ghostty-prediction";
-  prediction.setAttribute("aria-hidden", "true");
-  prediction.hidden = true;
-  prediction.style.cssText = "position:absolute;z-index:1;pointer-events:none;white-space:pre;";
-  mount.append(prediction);
-  return prediction;
 }
 
 export interface GhosttyTerminalSurfaceOptions {
@@ -122,6 +111,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   private metricsChanged = false;
   private readonly stopObservingResize: () => void;
   protected readonly scrollbarThumb: HTMLDivElement;
+  protected readonly presentation: typeof import("./presentation");
   private readonly renderer: TerminalRenderer;
   private readonly pacer: OutputPacer;
   private readonly cursor: CursorOverlay;
@@ -180,8 +170,10 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.fontFamily = fontFamily;
     this.requestedFontFamily = options.font?.family;
     this.fontSize = terminalFontSize(options.font?.size);
-    this.predictor = options.predictiveEcho === true ? new TerminalPredictiveEcho() : null;
-    this.prediction = this.predictor ? createPredictionOverlay(mount) : null;
+    this.presentation = presentation;
+    const echo = options.predictiveEcho === true ? presentation.createPredictiveEcho(mount) : null;
+    this.predictor = echo?.predictor ?? null;
+    this.prediction = echo?.prediction ?? null;
     const { TerminalRenderer, OutputPacer, CursorOverlay, ResizeVeil } = presentation;
     this.renderer = new TerminalRenderer(
       mount,
@@ -271,6 +263,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
         loadTerminalFontFamily(options.font?.family, fontSize),
         import("./presentation"),
       ]);
+      const { measureGhosttyCell, terminalGridSize, GhosttyTerminalCore } = presentation;
       const metrics = measureGhosttyCell(context, fontSize, fontFamily);
       const grid = terminalGridSize(
         mount.clientWidth,
@@ -420,7 +413,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   }
 
   private applyFontMetrics(): void {
-    this.metrics = measureGhosttyCell(this.context, this.fontSize, this.fontFamily);
+    this.metrics = this.presentation.measureGhosttyCell(this.context, this.fontSize, this.fontFamily);
     this.metricsChanged = true;
     this.inputLeft = -1;
     this.inputTop = -1;
@@ -445,7 +438,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       this.applyFontMetrics();
       return;
     }
-    const metrics = measureGhosttyCell(this.context, this.fontSize, this.fontFamily);
+    const metrics = this.presentation.measureGhosttyCell(this.context, this.fontSize, this.fontFamily);
     if (
       metrics.width === this.metrics.width &&
       metrics.height === this.metrics.height &&
@@ -463,7 +456,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
 
   /** GOAT 2 adaptation: the grid this surface's fit would measure for a width x height mount. */
   gridFor(width: number, height: number): { cols: number; rows: number } {
-    return terminalGridSize(width, height, this.metrics, CONTENT_PADDING);
+    return this.presentation.terminalGridSize(width, height, this.metrics, CONTENT_PADDING);
   }
 
   fit(): boolean {
@@ -498,7 +491,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       // A resize can return to the painted size before its queued frame runs.
       this.pendingCanvasConfiguration = null;
     }
-    const grid = terminalGridSize(width, height, this.metrics, CONTENT_PADDING);
+    const grid = this.gridFor(width, height);
     this.mountHeight = height;
     // onResize is the only PTY resize channel, so the first successful fit must
     // notify even when the measured grid equals the 1x1 construction sentinel.

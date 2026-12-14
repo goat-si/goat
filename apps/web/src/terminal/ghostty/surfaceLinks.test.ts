@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { GhosttyTerminalCore, type GhosttyCell, type GhosttyRow } from "./core";
-import { terminalLinkAtPositionWithRange } from "./surfaceLinks";
+import { terminalLinkAtCell, terminalLinkAtPositionWithRange } from "./surfaceLinks";
 
 vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
   default: (await import("./vendor/ghostty-vt.wasm?inline")).default,
@@ -21,6 +21,24 @@ const cell = (text: string): GhosttyCell => ({
   overline: false,
   underline: false,
   selected: false,
+});
+
+it("prefers an explicit hyperlink across a soft wrap over the displayed URL", async () => {
+  const { foreground, background } = cell("");
+  const theme = { foreground, background, cursor: foreground };
+  const core = await GhosttyTerminalCore.create(12, 3, 8, 16, theme, () => {});
+  try {
+    core.write("\x1b]8;;https://target.test\x1b\\https://shown.test\x1b]8;;\x1b\\");
+    const rows = core.snapshot().rowData;
+    for (const hit of [{ x: 0, y: 0 }, { x: 5, y: 1 }]) {
+      expect(terminalLinkAtCell(core, rows, 12, 3, hit)).toEqual({
+        text: "https://target.test",
+        range: { start: { x: 0, y: 0 }, end: { x: 5, y: 1 } },
+      });
+    }
+  } finally {
+    core.dispose();
+  }
 });
 
 describe("terminalLinkAtPositionWithRange", () => {
