@@ -1,5 +1,8 @@
 package expo.modules.goatpenrs
 
+import android.util.Base64
+import expo.modules.goatpenrs.core.PenOpenOptions
+import expo.modules.goatpenrs.core.penNewIdentity
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -15,10 +18,23 @@ class GoatPenRsModule : Module() {
    * library (the default EngineConfig argument alone would load it through JNA). Guarded by this module's monitor.
    */
   private var sockets: GoatClientCoreSockets? = null
+  /** Built on the first penOpenSocket: default `"go"` launches run zero Rust transport code. */
+  private var transport: GoatPenTransportBridge? = null
   private var destroyed = false
 
   @Synchronized
   private fun existingSockets(): GoatClientCoreSockets? = sockets
+
+  @Synchronized
+  private fun existingTransport(): GoatPenTransportBridge? = transport
+
+  @Synchronized
+  private fun ensureTransport(): GoatPenTransportBridge {
+    if (destroyed) throw IllegalStateException("module destroyed")
+    return transport ?: GoatPenTransportBridge(
+      emit = { name, body -> sendEvent(name, body) },
+    ).also { transport = it }
+  }
 
   /**
    * Attaches under the module monitor, so an attach either finishes before OnDestroy takes the table (which then detaches
@@ -47,17 +63,28 @@ class GoatPenRsModule : Module() {
   }
 
   @Synchronized
-  private fun takeForDestroy(): GoatClientCoreSockets? {
+  private fun takeForDestroy(): Pair<GoatClientCoreSockets?, GoatPenTransportBridge?> {
     destroyed = true
-    return sockets.also { sockets = null }
+    val s = sockets.also { sockets = null }
+    val t = transport.also { transport = null }
+    return Pair(s, t)
   }
 
   override fun definition() = ModuleDefinition {
     Name("GoatPenRs")
-    Events("onTransportActivity", "onCoreError")
+    Events(
+      "onTransportActivity",
+      "onCoreError",
+      "onPenSocketOpen",
+      "onPenSocketMessage",
+      "onPenSocketBinary",
+      "onPenSocketClose",
+    )
 
     OnDestroy {
-      takeForDestroy()?.detachAll()
+      val (s, t) = takeForDestroy()
+      t?.destroy()
+      s?.detachAll()
     }
 
     // Each call takes one map lookup and one short engine call; none waits on I/O or another thread.
@@ -91,6 +118,105 @@ class GoatPenRsModule : Module() {
         "activityListeners" to stats.activityListeners.toDouble(),
         "listenerFailures" to stats.listenerFailures.toDouble(),
       )
+    }
+
+    // Stage 4 experimental mobile Rust Pen transport (sync-only FFI, default off behind switch).
+    Function("penTransportAvailable") { true }
+
+    Function("penNewIdentity") {
+      val keys = penNewIdentity()
+      mapOf(
+        "nodeId" to keys.nodeId,
+        "noisePub" to keys.noisePubB64,
+        "noiseKey" to keys.noiseKeyB64,
+        "signPub" to keys.signPubB64,
+        "signKey" to keys.signKeyB64,
+      )
+    }
+
+    Function("penOpenSocket") { raw: Map<String, Any?> ->
+      val socketId = raw["socketId"] as? String ?: throw IllegalArgumentException("missing socketId")
+      val nodeId = raw["nodeId"] as? String ?: throw IllegalArgumentException("missing nodeId")
+      val remoteNoisePub = raw["remoteNoisePub"] as? String ?: throw IllegalArgumentException("missing remoteNoisePub")
+      val localNoiseKey = raw["localNoiseKey"] as? String ?: throw IllegalArgumentException("missing localNoiseKey")
+      val localSignKey = (raw["localSignKey"] as? String) ?: ""
+      val service = raw["service"] as? String ?: throw IllegalArgumentException("missing service")
+      val wsPath = raw["wsPath"] as? String ?: throw IllegalArgumentException("missing wsPath")
+      val generation = ((raw["generation"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L).toULong()
+      val timeoutMs = ((raw["timeoutMs"] as? Number)?.toLong() ?: 15_000L).coerceAtLeast(0L).toULong()
+      val relays = (raw["relays"] as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+      val fallbackRelays = (raw["fallbackRelays"] as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+      val direct = (raw["direct"] as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+      val opts = PenOpenOptions(
+        socketId = socketId,
+        generation = generation,
+        nodeId = nodeId,
+        remoteNoisePubB64 = remoteNoisePub,
+        localNoiseKeyB64 = localNoiseKey,
+        localSignKeyB64 = localSignKey,
+        relays = relays,
+        fallbackRelays = fallbackRelays,
+        direct = direct,
+        service = service,
+        wsPath = wsPath,
+        timeoutMs = timeoutMs,
+      )
+      ensureTransport().openSocket(opts)
+      true
+    }
+
+    Function("penCancelOpen") { socketId: String, generation: Double ->
+      existingTransport()?.cancelOpen(socketId, generation.toLong().coerceAtLeast(0L).toULong()) ?: false
+    }
+
+    Function("penSendText") { socketId: String, text: String ->
+      ensureTransport().sendText(socketId, text)
+      true
+    }
+
+    Function("penSendBinary") { socketId: String, dataBase64: String ->
+      val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
+      ensureTransport().sendBinary(socketId, bytes)
+      true
+    }
+
+    Function("penOfferSchemaBinary") { socketId: String, reqId: String ->
+      ensureTransport().offerSchemaBinary(socketId, reqId)
+      true
+    }
+
+    Function("penSendSchemaBinary") { socketId: String, text: String ->
+      ensureTransport().sendSchemaBinary(socketId, text)
+      true
+    }
+
+    Function("penCloseSocket") { socketId: String, code: Int, reason: String ->
+      val safeCode = code.coerceIn(0, 65535).toUShort()
+      existingTransport()?.closeSocket(socketId, safeCode, reason) ?: false
+    }
+
+    Function("penSocketPath") { socketId: String ->
+      existingTransport()?.socketPath(socketId) ?: "unknown"
+    }
+
+    Function("penForgetRelayWinners") {
+      existingTransport()?.forgetRelayWinners()
+    }
+
+    Function("penForgetNodeRelayWinner") { nodeId: String ->
+      existingTransport()?.forgetNodeRelayWinner(nodeId)
+    }
+
+    Function("penForgetDirectAddrs") { nodeId: String ->
+      existingTransport()?.forgetDirectAddrs(nodeId)
+    }
+
+    Function("penClearDirectAddrs") {
+      existingTransport()?.clearDirectAddrs()
+    }
+
+    Function("penTransportStats") {
+      existingTransport()?.stats()
     }
   }
 }

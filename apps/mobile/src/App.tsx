@@ -92,6 +92,7 @@ import { attachRootNavigation, rootNavigationRef as navigationRef } from "./lib/
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/new-task-branch-checkout-store";
 import { installMobilePerfHarness } from "./perf/perfHarness";
+import { penTransportLaunch } from "./connection/penTransportSwitch";
 import "../global.css";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
@@ -105,6 +106,8 @@ void hydrateWorkspaceSelections();
 void recoverPendingComposerCameraPhoto();
 // Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
+// Freeze the experimental mobile Pen transport selection once per launch (default "go").
+penTransportLaunch();
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
 const coldLinks = createColdLinkDeferral({

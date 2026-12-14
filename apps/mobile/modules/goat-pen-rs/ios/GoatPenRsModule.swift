@@ -22,12 +22,36 @@ public final class GoatPenRsModule: Module {
   /// Built on the first attachSocket: a launch that never attaches runs no Rust code.
   /// Guarded by lock.
   private var sockets: GoatClientCoreSockets?
+  /// Built on the first penOpenSocket: default `"go"` launches run zero Rust transport code.
+  /// Guarded by lock.
+  private var transport: GoatPenTransportBridge?
   private var destroyed = false
 
   private func existingSockets() -> GoatClientCoreSockets? {
     lock.lock()
     defer { lock.unlock() }
     return sockets
+  }
+
+  private func existingTransport() -> GoatPenTransportBridge? {
+    lock.lock()
+    defer { lock.unlock() }
+    return transport
+  }
+
+  private func ensureTransport() throws -> GoatPenTransportBridge {
+    lock.lock()
+    defer { lock.unlock() }
+    if destroyed {
+      throw NSError(domain: "GoatPenRs", code: 2, userInfo: [NSLocalizedDescriptionKey: "module destroyed"])
+    }
+    if let transport { return transport }
+    let events = self.events
+    let created = GoatPenTransportBridge(emit: { name, body in
+      events.send(name, body)
+    })
+    transport = created
+    return created
   }
 
   /// Attaches under the module lock, so an attach either finishes before OnDestroy takes the table (which then detaches
@@ -57,7 +81,14 @@ public final class GoatPenRsModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("GoatPenRs")
-    Events("onTransportActivity", "onCoreError")
+    Events(
+      "onTransportActivity",
+      "onCoreError",
+      "onPenSocketOpen",
+      "onPenSocketMessage",
+      "onPenSocketBinary",
+      "onPenSocketClose"
+    )
 
     OnCreate {
       self.events.module = self
@@ -68,7 +99,10 @@ public final class GoatPenRsModule: Module {
       self.destroyed = true
       let sockets = self.sockets
       self.sockets = nil
+      let transport = self.transport
+      self.transport = nil
       self.lock.unlock()
+      transport?.destroy()
       sockets?.detachAll()
     }
 
@@ -105,6 +139,113 @@ public final class GoatPenRsModule: Module {
         "activityListeners": Double(stats.activityListeners),
         "listenerFailures": Double(stats.listenerFailures),
       ]
+    }
+
+    // Stage 4 experimental mobile Rust Pen transport (sync-only FFI, default off behind switch).
+    Function("penTransportAvailable") { () -> Bool in
+      return true
+    }
+
+    Function("penNewIdentity") { () throws -> [String: String] in
+      let keys = try penNewIdentity()
+      return [
+        "nodeId": keys.nodeId,
+        "noisePub": keys.noisePubB64,
+        "noiseKey": keys.noiseKeyB64,
+        "signPub": keys.signPubB64,
+        "signKey": keys.signKeyB64,
+      ]
+    }
+
+    Function("penOpenSocket") { (raw: [String: Any]) throws -> Bool in
+      guard
+        let socketId = raw["socketId"] as? String,
+        let nodeId = raw["nodeId"] as? String,
+        let remoteNoisePub = raw["remoteNoisePub"] as? String,
+        let localNoiseKey = raw["localNoiseKey"] as? String,
+        let service = raw["service"] as? String,
+        let wsPath = raw["wsPath"] as? String
+      else {
+        throw NSError(domain: "GoatPenRs", code: 3, userInfo: [NSLocalizedDescriptionKey: "invalid penOpenSocket options"])
+      }
+      let localSignKey = (raw["localSignKey"] as? String) ?? ""
+      let generation = UInt64((raw["generation"] as? Double) ?? 0)
+      let timeoutMs = UInt64((raw["timeoutMs"] as? Double) ?? 15_000)
+      let relays = (raw["relays"] as? [String]) ?? []
+      let fallbackRelays = (raw["fallbackRelays"] as? [String]) ?? []
+      let direct = (raw["direct"] as? [String]) ?? []
+      let opts = PenOpenOptions(
+        socketId: socketId,
+        generation: generation,
+        nodeId: nodeId,
+        remoteNoisePubB64: remoteNoisePub,
+        localNoiseKeyB64: localNoiseKey,
+        localSignKeyB64: localSignKey,
+        relays: relays,
+        fallbackRelays: fallbackRelays,
+        direct: direct,
+        service: service,
+        wsPath: wsPath,
+        timeoutMs: timeoutMs
+      )
+      try self.ensureTransport().openSocket(options: opts)
+      return true
+    }
+
+    Function("penCancelOpen") { (socketId: String, generation: Double) throws -> Bool in
+      try self.existingTransport()?.cancelOpen(socketId: socketId, generation: UInt64(max(0, generation))) ?? false
+    }
+
+    Function("penSendText") { (socketId: String, text: String) throws -> Bool in
+      try self.ensureTransport().sendText(socketId: socketId, text: text)
+      return true
+    }
+
+    Function("penSendBinary") { (socketId: String, dataBase64: String) throws -> Bool in
+      guard let data = Data(base64Encoded: dataBase64) else {
+        throw NSError(domain: "GoatPenRs", code: 4, userInfo: [NSLocalizedDescriptionKey: "invalid base64 data"])
+      }
+      try self.ensureTransport().sendBinary(socketId: socketId, data: data)
+      return true
+    }
+
+    Function("penOfferSchemaBinary") { (socketId: String, reqId: String) throws -> Bool in
+      try self.ensureTransport().offerSchemaBinary(socketId: socketId, reqId: reqId)
+      return true
+    }
+
+    Function("penSendSchemaBinary") { (socketId: String, text: String) throws -> Bool in
+      try self.ensureTransport().sendSchemaBinary(socketId: socketId, text: text)
+      return true
+    }
+
+    Function("penCloseSocket") { (socketId: String, code: Int, reason: String) throws -> Bool in
+      let safeCode = UInt16(clamping: max(0, code))
+      return try self.existingTransport()?.closeSocket(socketId: socketId, code: safeCode, reason: reason) ?? false
+    }
+
+    Function("penSocketPath") { (socketId: String) -> String in
+      self.existingTransport()?.socketPath(socketId: socketId) ?? "unknown"
+    }
+
+    Function("penForgetRelayWinners") { () in
+      self.existingTransport()?.forgetRelayWinners()
+    }
+
+    Function("penForgetNodeRelayWinner") { (nodeId: String) in
+      self.existingTransport()?.forgetNodeRelayWinner(nodeId: nodeId)
+    }
+
+    Function("penForgetDirectAddrs") { (nodeId: String) in
+      self.existingTransport()?.forgetDirectAddrs(nodeId: nodeId)
+    }
+
+    Function("penClearDirectAddrs") { () in
+      self.existingTransport()?.clearDirectAddrs()
+    }
+
+    Function("penTransportStats") { () -> [String: Any]? in
+      self.existingTransport()?.stats()
     }
   }
 }

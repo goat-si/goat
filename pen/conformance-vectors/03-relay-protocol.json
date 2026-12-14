@@ -1,0 +1,331 @@
+{
+  "schema": "pen-conformance/1",
+  "ackEvery": 65536,
+  "maxAck": 9007199254740991,
+  "timeoutsMs": {
+    "dialRaceTimeoutMs": 15000,
+    "handshakeTimeoutMs": 10000,
+    "inboundSilenceWatchdogMs": 60000,
+    "pingIntervalMs": 30000,
+    "tunnelIdleCloseMs": 30000
+  },
+  "closeCodes": {
+    "abnormal": 1006,
+    "caps": 4429,
+    "crypto": 4400,
+    "epoch": 4509,
+    "meshFull": 4508,
+    "normal": 1000,
+    "notAdmitted": 4401,
+    "notKept": 4507,
+    "offline": 4404,
+    "overCap": 4430,
+    "relayAuth": 4403,
+    "relayProtocol": 4402,
+    "replaced": 4409,
+    "timeout": 4408,
+    "tooBig": 1009,
+    "unsupported": 1003
+  },
+  "uplinkChallenge": {
+    "signSeed": "0101010101010101010101010101010101010101010101010101010101010101",
+    "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+    "relayOrigin": "wss://pen-relay.example.workers.dev",
+    "challenge": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "challengeMessage": "70656e2d72656c61792d76317773733a2f2f70656e2d72656c61792e6578616d706c652e776f726b6572732e64657667723271376766356c6836707a66646e75726e6b76707574686d000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "signature": "2ff843710938292891a1cc64dd2a132bdf165aba739437d95d3cf4930f8cac31adbad56de81185cc5a67c79824d0c280be8de44aefdf09bfe3100d33c3731c0e",
+    "answer": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c2ff843710938292891a1cc64dd2a132bdf165aba739437d95d3cf4930f8cac31adbad56de81185cc5a67c79824d0c280be8de44aefdf09bfe3100d33c3731c0e"
+  },
+  "origins": [
+    {
+      "url": "wss://Pen-Relay.Example.workers.dev:443/v1/node/x",
+      "origin": "wss://pen-relay.example.workers.dev",
+      "valid": true,
+      "wsPath": "/v1/client/gr2q7gf5lh6pzfdnurnkvputhm",
+      "wsUrl": "wss://pen-relay.example.workers.dev/v1/client/gr2q7gf5lh6pzfdnurnkvputhm"
+    },
+    {
+      "url": "wss://pen-relay.example.workers.dev:8443/v1/node/x",
+      "origin": "wss://pen-relay.example.workers.dev:8443",
+      "valid": true,
+      "wsPath": "/v2/tunnel/gr2q7gf5lh6pzfdnurnkvputhm",
+      "wsUrl": "wss://pen-relay.example.workers.dev:8443/v2/tunnel/gr2q7gf5lh6pzfdnurnkvputhm"
+    },
+    {
+      "url": "ws://127.0.0.1:8787/v1/node/x",
+      "origin": "ws://127.0.0.1:8787",
+      "valid": true,
+      "wsPath": "/v1/client/gr2q7gf5lh6pzfdnurnkvputhm",
+      "wsUrl": "ws://127.0.0.1:8787/v1/client/gr2q7gf5lh6pzfdnurnkvputhm"
+    },
+    {
+      "url": "ws://localhost:80/v1/node/x",
+      "origin": "ws://localhost",
+      "valid": true,
+      "wsPath": "/v1/client/gr2q7gf5lh6pzfdnurnkvputhm",
+      "wsUrl": "ws://localhost/v1/client/gr2q7gf5lh6pzfdnurnkvputhm"
+    },
+    {
+      "url": "https://pen-relay.example.workers.dev/v1/node/x",
+      "origin": "wss://pen-relay.example.workers.dev",
+      "valid": true,
+      "wsPath": "/v1/client/gr2q7gf5lh6pzfdnurnkvputhm",
+      "wsUrl": "wss://pen-relay.example.workers.dev/v1/client/gr2q7gf5lh6pzfdnurnkvputhm"
+    },
+    {
+      "url": "https://[fd7a:115c:a1e0::1]:8443/",
+      "origin": "wss://[fd7a:115c:a1e0::1]:8443",
+      "valid": true,
+      "wsPath": "/v1/client/gr2q7gf5lh6pzfdnurnkvputhm",
+      "wsUrl": "wss://[fd7a:115c:a1e0::1]:8443/v1/client/gr2q7gf5lh6pzfdnurnkvputhm"
+    },
+    {
+      "url": "ftp://example.com",
+      "valid": false
+    },
+    {
+      "url": "https://",
+      "valid": false
+    }
+  ],
+  "acks": [
+    {
+      "text": "a:0",
+      "value": 0
+    },
+    {
+      "text": "a:65536",
+      "value": 65536
+    },
+    {
+      "text": "a:9007199254740991",
+      "value": 9007199254740991
+    },
+    {
+      "text": "a:",
+      "value": null
+    },
+    {
+      "text": "a:-1",
+      "value": null
+    },
+    {
+      "text": "a:01",
+      "value": null
+    },
+    {
+      "text": "a:1.5",
+      "value": null
+    },
+    {
+      "text": "a: 1",
+      "value": null
+    },
+    {
+      "text": "b:1",
+      "value": null
+    },
+    {
+      "text": "a:1e3",
+      "value": null
+    },
+    {
+      "text": "a:9007199254740992",
+      "value": null
+    }
+  ],
+  "controlStreams": [
+    {
+      "stream": "service",
+      "name": "goat2",
+      "isControl": true
+    },
+    {
+      "stream": "service",
+      "name": "goat2-raft",
+      "isControl": true
+    },
+    {
+      "stream": "service",
+      "name": "terminal",
+      "isControl": false
+    },
+    {
+      "stream": "tcp",
+      "isControl": false
+    },
+    {
+      "stream": "mesh",
+      "isControl": true
+    },
+    {
+      "stream": "join",
+      "isControl": true
+    },
+    {
+      "stream": "service-pair",
+      "name": "goat2",
+      "isControl": true
+    },
+    {
+      "stream": "addrs",
+      "isControl": true
+    },
+    {
+      "stream": "account",
+      "isControl": true
+    },
+    {
+      "stream": "account-phone",
+      "isControl": true
+    },
+    {
+      "stream": "account-room-key",
+      "isControl": true
+    }
+  ],
+  "relayReasonRemap": {
+    "rawCode": 4401,
+    "reason": "entitlement expired",
+    "effectiveCode": 4403
+  },
+  "compiledRelays": [
+    "wss://158-180-76-7.sslip.io",
+    "wss://goat2-pen-relay.pos090001.workers.dev",
+    "wss://pen-relay.pos090001.workers.dev"
+  ],
+  "pairingQRs": [
+    {
+      "name": "v1_valid_within_skew",
+      "version": 1,
+      "payloadHex": "0134750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab8011d68747470733a2f2f3135382d3138302d37362d372e73736c69702e696f",
+      "nowSeconds": 1794300660,
+      "valid": true,
+      "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "relays": [
+        "wss://158-180-76-7.sslip.io"
+      ],
+      "direct": []
+    },
+    {
+      "name": "v2_valid_relays_zero_direct",
+      "version": 2,
+      "payloadHex": "0234750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab8011d68747470733a2f2f3135382d3138302d37362d372e73736c69702e696f00",
+      "nowSeconds": 1794300600,
+      "valid": true,
+      "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "relays": [
+        "wss://158-180-76-7.sslip.io"
+      ],
+      "direct": []
+    },
+    {
+      "name": "v2_valid_mixed_relays_and_direct",
+      "version": 2,
+      "payloadHex": "0234750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab8011d68747470733a2f2f3135382d3138302d37362d372e73736c69702e696f030464400102b7ad06fd7a115ca1e000000000000000000009b7ad04c0a80132b7ad",
+      "nowSeconds": 1794300600,
+      "valid": true,
+      "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "relays": [
+        "wss://158-180-76-7.sslip.io"
+      ],
+      "direct": [
+        "100.64.1.2:47021",
+        "[fd7a:115c:a1e0::9]:47021",
+        "192.168.1.50:47021"
+      ]
+    },
+    {
+      "name": "v2_valid_relayless",
+      "version": 2,
+      "payloadHex": "0234750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab80001040a000005b7ad",
+      "nowSeconds": 1794300600,
+      "valid": true,
+      "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "relays": [],
+      "direct": [
+        "10.0.0.5:47021"
+      ]
+    },
+    {
+      "name": "reject_expired_past_skew",
+      "version": 1,
+      "payloadHex": "0134750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab8011d68747470733a2f2f3135382d3138302d37362d372e73736c69702e696f",
+      "nowSeconds": 1794300661,
+      "valid": false,
+      "errorCode": "expired",
+      "relays": null,
+      "direct": null
+    },
+    {
+      "name": "reject_zero_server_key",
+      "version": 1,
+      "payloadHex": "0134750f98bd59fcfc946da45aaabe933b000000000000000000000000000000000000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242426af2dab8011d68747470733a2f2f3135382d3138302d37362d372e73736c69702e696f",
+      "nowSeconds": 1794300600,
+      "valid": false,
+      "errorCode": "server-key",
+      "relays": null,
+      "direct": null
+    },
+    {
+      "name": "reject_public_ip",
+      "version": 2,
+      "payloadHex": "0234750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab800010408080808b7ad",
+      "nowSeconds": 1794300600,
+      "valid": false,
+      "errorCode": "direct-address",
+      "relays": null,
+      "direct": null
+    },
+    {
+      "name": "reject_loopback_ip",
+      "version": 2,
+      "payloadHex": "0234750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab80001047f000001b7ad",
+      "nowSeconds": 1794300600,
+      "valid": false,
+      "errorCode": "direct-address",
+      "relays": null,
+      "direct": null
+    },
+    {
+      "name": "reject_duplicate_direct",
+      "version": 2,
+      "payloadHex": "0234750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab80002040a000005b7ad040a000005b7ad",
+      "nowSeconds": 1794300600,
+      "valid": false,
+      "errorCode": "direct-duplicate",
+      "relays": null,
+      "direct": null
+    },
+    {
+      "name": "reject_duplicate_relay_origin",
+      "version": 1,
+      "payloadHex": "0134750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab8021d68747470733a2f2f3135382d3138302d37362d372e73736c69702e696f1f7773733a2f2f3135382d3138302d37362d372e73736c69702e696f3a343433",
+      "nowSeconds": 1794300600,
+      "valid": false,
+      "errorCode": "relay-duplicate",
+      "relays": null,
+      "direct": null
+    },
+    {
+      "name": "reject_trailing_byte",
+      "version": 1,
+      "payloadHex": "0134750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab8011d68747470733a2f2f3135382d3138302d37362d372e73736c69702e696f00",
+      "nowSeconds": 1794300600,
+      "valid": false,
+      "errorCode": "trailing",
+      "relays": null,
+      "direct": null
+    },
+    {
+      "name": "reject_disallowed_relay",
+      "version": 1,
+      "payloadHex": "0134750f98bd59fcfc946da45aaabe933bce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d5942424242424242424242424242424242424242424242424242424242424242426af2dab8011868747470733a2f2f6576696c2e6578616d706c652e636f6d",
+      "nowSeconds": 1794300600,
+      "valid": false,
+      "errorCode": "relay-not-allowed",
+      "relays": null,
+      "direct": null
+    }
+  ]
+}

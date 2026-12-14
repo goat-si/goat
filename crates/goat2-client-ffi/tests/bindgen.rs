@@ -116,6 +116,16 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "func recordCards(cards: [ChildCard]) throws  -> IndexNotifications",
         "func drainNotifications() throws  -> IndexNotifications",
         "public func childListKey(parentThreadId: String) -> String",
+        // Stage 4: mobile Rust Pen transport inside the single FFI library, sync calls only.
+        "open class PenTransportManager: PenTransportManagerProtocol, @unchecked Sendable",
+        "public protocol PenSocketListener: AnyObject, Sendable",
+        "func openSocket(options: PenOpenOptions, listener: PenSocketListener) throws",
+        "func sendText(socketId: String, text: String) throws",
+        "func offerSchemaBinary(socketId: String, reqId: String) throws",
+        "func sendSchemaBinary(socketId: String, text: String) throws",
+        "func closeSocket(socketId: String, code: UInt16, reason: String) throws  -> Bool",
+        "public func penNewIdentity(",
+        "-> PenIdentityKeys",
     ] {
         assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
     }
@@ -146,6 +156,14 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "data class RawIngestDecision",
         "open class CardIndexes: Disposable, AutoCloseable, CardIndexesInterface",
         "fun `recordCards`(`cards`: List<ChildCard>): IndexNotifications",
+        // Stage 4: mobile Rust Pen transport inside the single FFI library, sync calls only.
+        "open class PenTransportManager: Disposable, AutoCloseable, PenTransportManagerInterface",
+        "interface PenSocketListener",
+        "fun `openSocket`(`options`: PenOpenOptions, `listener`: PenSocketListener)",
+        "fun `sendText`(`socketId`: kotlin.String, `text`: kotlin.String)",
+        "fun `offerSchemaBinary`(`socketId`: kotlin.String, `reqId`: kotlin.String)",
+        "fun `sendSchemaBinary`(`socketId`: kotlin.String, `text`: kotlin.String)",
+        "fun `closeSocket`(`socketId`: kotlin.String, `code`: kotlin.UShort, `reason`: kotlin.String): kotlin.Boolean",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }

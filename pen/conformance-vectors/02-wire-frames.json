@@ -1,0 +1,319 @@
+{
+  "schema": "pen-conformance/1",
+  "headerLen": 5,
+  "maxRelayMessage": 1048576,
+  "maxStreamData": 65518,
+  "streamWindow": 524288,
+  "creditEvery": 65536,
+  "muxFrames": [
+    {
+      "name": "open_sid_1",
+      "type": 1,
+      "sid": 1,
+      "payloadHex": "",
+      "hex": "0101000000"
+    },
+    {
+      "name": "data_sid_2",
+      "type": 2,
+      "sid": 2,
+      "payloadHex": "68656c6c6f2070656e",
+      "hex": "020200000068656c6c6f2070656e"
+    },
+    {
+      "name": "close_4404",
+      "type": 3,
+      "sid": 3,
+      "payloadHex": "3411",
+      "hex": "03030000003411",
+      "closeCode": 4404
+    },
+    {
+      "name": "close_1000",
+      "type": 3,
+      "sid": 4,
+      "payloadHex": "e803",
+      "hex": "0304000000e803",
+      "closeCode": 1000
+    },
+    {
+      "name": "data_max_sid",
+      "type": 2,
+      "sid": 4294967295,
+      "payloadHex": "00ff",
+      "hex": "02ffffffff00ff"
+    }
+  ],
+  "muxFrameErrors": [
+    {
+      "name": "empty",
+      "hex": "",
+      "isReserved": false
+    },
+    {
+      "name": "short_4_bytes",
+      "hex": "01010000",
+      "isReserved": false
+    },
+    {
+      "name": "open_with_payload",
+      "hex": "0101000000aa",
+      "isReserved": false
+    },
+    {
+      "name": "close_empty_payload",
+      "hex": "0301000000",
+      "isReserved": false
+    },
+    {
+      "name": "close_1_byte_payload",
+      "hex": "030100000001",
+      "isReserved": false
+    },
+    {
+      "name": "close_3_byte_payload",
+      "hex": "0301000000341100",
+      "isReserved": false
+    },
+    {
+      "name": "reserved_type_4",
+      "hex": "0401000000",
+      "isReserved": true
+    },
+    {
+      "name": "reserved_type_5",
+      "hex": "0501000000",
+      "isReserved": true
+    },
+    {
+      "name": "reserved_type_6",
+      "hex": "0601000000",
+      "isReserved": true
+    },
+    {
+      "name": "reserved_type_7",
+      "hex": "0701000000",
+      "isReserved": true
+    },
+    {
+      "name": "unknown_type_0",
+      "hex": "0001000000",
+      "isReserved": false
+    },
+    {
+      "name": "unknown_type_8",
+      "hex": "0801000000",
+      "isReserved": false
+    },
+    {
+      "name": "unknown_type_255",
+      "hex": "ff01000000",
+      "isReserved": false
+    }
+  ],
+  "streamRecords": [
+    {
+      "meaning": "DATA \"hello\"",
+      "hex": "0068656c6c6f"
+    },
+    {
+      "meaning": "DATA empty",
+      "hex": "00"
+    },
+    {
+      "meaning": "FIN",
+      "hex": "01"
+    },
+    {
+      "meaning": "CREDIT 65536 (u32 LE)",
+      "hex": "0200000100"
+    }
+  ],
+  "streamRejects": [
+    {
+      "why": "empty record",
+      "records": [
+        ""
+      ],
+      "code": 4400
+    },
+    {
+      "why": "unknown type",
+      "records": [
+        "03"
+      ],
+      "code": 4400
+    },
+    {
+      "why": "FIN with payload",
+      "records": [
+        "0100"
+      ],
+      "code": 4400
+    },
+    {
+      "why": "second FIN",
+      "records": [
+        "01",
+        "01"
+      ],
+      "code": 4400
+    },
+    {
+      "why": "DATA after FIN",
+      "records": [
+        "01",
+        "0061"
+      ],
+      "code": 4400
+    },
+    {
+      "why": "CREDIT 3 bytes",
+      "records": [
+        "02000001"
+      ],
+      "code": 4400
+    },
+    {
+      "why": "CREDIT 5 bytes",
+      "records": [
+        "020000010000"
+      ],
+      "code": 4400
+    },
+    {
+      "why": "CREDIT exceeds inflight",
+      "records": [
+        "0201000000"
+      ],
+      "code": 4400
+    },
+    {
+      "why": "DATA exceeds 512 KiB window",
+      "records": [],
+      "fill": 9,
+      "fillSize": 65518,
+      "code": 4408
+    }
+  ],
+  "streamScenarios": [
+    {
+      "name": "credit_cadence_and_final_credit_on_fin",
+      "steps": [
+        {
+          "action": "recv_data",
+          "bytes": 32768,
+          "expectedInflight": 0,
+          "expectedPending": 32768
+        },
+        {
+          "action": "consume",
+          "bytes": 32768,
+          "expectedInflight": 0,
+          "expectedPending": 32768
+        },
+        {
+          "action": "recv_data",
+          "bytes": 32768,
+          "expectedInflight": 0,
+          "expectedPending": 65536
+        },
+        {
+          "action": "consume",
+          "bytes": 32768,
+          "expectedInflight": 0,
+          "expectedPending": 0,
+          "expectedCredit": 65536
+        },
+        {
+          "action": "recv_data",
+          "bytes": 1200,
+          "expectedInflight": 0,
+          "expectedPending": 1200
+        },
+        {
+          "action": "consume",
+          "bytes": 1200,
+          "expectedInflight": 0,
+          "expectedPending": 1200
+        },
+        {
+          "action": "recv_fin",
+          "expectedInflight": 0,
+          "expectedPending": 0,
+          "expectedCredit": 1200
+        }
+      ]
+    },
+    {
+      "name": "half_close_credit_after_local_fin",
+      "steps": [
+        {
+          "action": "send_data",
+          "bytes": 524288,
+          "expectedInflight": 524288,
+          "expectedPending": 0
+        },
+        {
+          "action": "send_fin",
+          "expectedInflight": 524288,
+          "expectedPending": 0
+        },
+        {
+          "action": "recv_credit",
+          "bytes": 65536,
+          "expectedInflight": 458752,
+          "expectedPending": 0
+        },
+        {
+          "action": "recv_credit",
+          "bytes": 458752,
+          "expectedInflight": 0,
+          "expectedPending": 0
+        },
+        {
+          "action": "recv_fin",
+          "expectedInflight": 0,
+          "expectedPending": 0,
+          "expectedCode": 1000
+        }
+      ]
+    },
+    {
+      "name": "simultaneous_fin_clean_close",
+      "steps": [
+        {
+          "action": "send_fin",
+          "expectedInflight": 0,
+          "expectedPending": 0
+        },
+        {
+          "action": "recv_fin",
+          "expectedInflight": 0,
+          "expectedPending": 0,
+          "expectedCode": 1000
+        }
+      ]
+    }
+  ],
+  "channels": {
+    "release": {
+      "proto": "goat2-pen",
+      "prologuePrefix": "goat2-pen/1",
+      "joinInviteLabel": "goat2-pen/1 invite",
+      "joinPskLabel": "goat2-pen/1 join psk",
+      "serviceInviteLabel": "goat2-pen/1 service invite",
+      "servicePskLabel": "goat2-pen/1 service psk",
+      "hybridPqLabel": "goat2-pen/1 pq mlkem768"
+    },
+    "dev": {
+      "proto": "goat2-dev-pen",
+      "prologuePrefix": "goat2-dev-pen/1",
+      "joinInviteLabel": "goat2-dev-pen/1 invite",
+      "joinPskLabel": "goat2-dev-pen/1 join psk",
+      "serviceInviteLabel": "goat2-dev-pen/1 service invite",
+      "servicePskLabel": "goat2-dev-pen/1 service psk",
+      "hybridPqLabel": "goat2-dev-pen/1 pq mlkem768"
+    }
+  }
+}

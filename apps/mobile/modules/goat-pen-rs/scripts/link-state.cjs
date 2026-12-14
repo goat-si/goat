@@ -31,6 +31,7 @@ const FINGERPRINT_CRATES = [
   "crates/goat2-client-core",
   "crates/goat2-client-cache",
   "crates/goat2-client-markdown",
+  "crates/goat2-mobile-transport",
 ];
 const FINGERPRINT_FILES = [
   "Cargo.toml",

@@ -31,6 +31,11 @@ bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 goat2-client-core.workspace = true
 # The conversation cache (src/cache.rs, P12-15): SQLite WAL baselines behind the suspension lifecycle.
 goat2-client-cache.workspace = true
+# Stage 4 mobile Pen client transport (src/pen_transport_ffi.rs): Noise IK + ML-KEM-768 + PathRace + Pen stream.
+goat2-mobile-transport.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
 # Raw host frames (src/raw_ingress.rs): one pass that keeps unread fields as raw spans.
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

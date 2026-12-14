@@ -16,13 +16,28 @@ workspace = true
 layer = 0
 
 [dependencies]
-# All three are already in Cargo.lock: quinn and rustls with the ring provider only (no platform verifier,
-# no aws-lc), zstd as the host's other crates use it.
+# All workspace/existing crates in Cargo.lock plus three pure-Rust crypto crates for Pen 2 (Stage 4):
+# x25519-dalek (static+ephemeral X25519), blake2 (Noise BLAKE2s-256), ml-kem (FIPS 203 ML-KEM-768).
+# See docs/structure/40_deps.md for provenance, audit caveats, and lockfile inventory.
+base64.workspace = true
+blake2 = { version = "0.10.6", default-features = false }
+data-encoding = "2"
+futures-util.workspace = true
+hmac.workspace = true
+ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+ring.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+url.workspace = true
+webpki-roots = "0.26"
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize.workspace = true
 zstd = "0.13"
 
 [dev-dependencies]

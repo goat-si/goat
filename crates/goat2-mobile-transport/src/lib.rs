@@ -19,6 +19,7 @@ pub mod capability;
 pub mod fallback;
 pub mod flow;
 pub mod frame;
+pub mod pen;
 pub mod quic;
 
 pub use capability::{Capabilities, GrantError, OfferError};

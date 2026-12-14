@@ -1,0 +1,46 @@
+# Stage 4 Bilingual Transport Migration — Mobile Pen Client (Go → Rust)
+
+## Goal
+Deliver Phase 4A (shared deterministic Go ↔ Rust Golden Protocol Conformance Vectors in `pen/conformance-vectors/`, verified identically by both `go test` and `cargo test`) and Phase 4B (mobile-only Rust Pen client transport inside `goat2-mobile-transport` + sync-only UniFFI facade in `crates/goat2-client-ffi/src/pen_transport_ffi.rs` with native binary/Z1 WebSocket pass-through, gated behind a dedicated temporary experimental rollout switch `mobile.penTransport: "go" | "rust"` with default `"go"`, 2-crash auto-rollback, and localized Settings toggle across all 9 mobile locale catalogs).
+
+## Baseline & Audit Evidence
+- Baseline commit: `f9f9aaaad904edd0e6a557cadf46bc2fb2727ed6` (`origin/goat2`, 2026-12-14).
+- Observed now:
+  - `scripts/disk-preflight.sh` → `ok, 321 GB free`, `dev-machine-check: ok, kache 2.4.0`.
+  - `cd pen && go test ./internal/ident ./internal/wire ./internal/stream ./internal/session ./internal/login ./internal/pathrace` → all 6 packages PASS (`0.014s`–`1.057s`).
+  - Existing crate layers (`scripts/check-layers.py`): `goat2-mobile-transport` is Layer 0, `goat2-client-ffi` is Layer 1 (Layer 1 → Layer 0 dependency is valid).
+  - `apps/mobile/modules/goat-pen-rs/scripts/link-state.test.ts:103` enforces `FINGERPRINT_CRATES` matches `crates/goat2-client-ffi` workspace path dependencies.
+  - `crates/goat2-client-ffi/tests/bindgen.rs:122-155` enforces zero async UniFFI exports (`!swift.contains(" async ")`, `!kotlin.contains("suspend fun")`).
+  - `apps/mobile/modules/goat-pen/go/socket.go:458-461` (`RecvText`) refuses non-SchemaBinary binary frames; coordinator confirmed Rust mobile Pen transport must natively pass through binary/Z1 frames with a clean hook for Stage 1's `zstd_bridge.rs` (zero edits to `zstd_bridge.rs` in Stage 4).
+  - Commit `55fd0165b8` (`#6015`) graduated and retired Part 12 flags (`goat.mobile.part12.v1`); Stage 4 creates a dedicated, self-contained `goat.mobile.pen_transport.v1` switch without restoring any retired Part 12 flags.
+
+## Decisions
+1. **Docs-first specification:** `docs/design/2026-12-14-stage4-bilingual-pen-transport.md` written before code and audited by Gate D-1 (`codex / gpt-6.3-astra`, `high`/`default`, `role: "review"`).
+2. **Vetted Rust crypto crates (no hand-rolled curve/lattice math):** Add `x25519-dalek` 2.0.1 (`static_secrets`, `zeroize`), `blake2` 0.10.6, and `ml-kem` 0.3.8 (`zeroize`) to `crates/goat2-mobile-transport/Cargo.toml` alongside existing `Cargo.lock` crates (`ring`, `sha2`, `hmac`, `base64`, `data-encoding`, `zeroize`, `tokio-tungstenite`), recorded in `docs/structure/40_deps.md`.
+3. **Single-library sync-only FFI:** `crates/goat2-client-ffi/src/pen_transport_ffi.rs` keeps a 2-line footprint in `lib.rs`, runs `tokio` strictly on an internal worker runtime, catches panics with `catch_unwind`, rejects poisoned mutexes, and invokes `PenSocketListener` callbacks with zero Rust locks held.
+4. **Native binary/Z1 pass-through:** `PenClientSocket` and `PenSocketListener::on_binary_frame` pass binary/Z1 frames through natively with a pluggable `InboundBinaryProcessor` trait seam for Stage 1 post-merge integration.
+5. **Safe rollout switch:** `mobile.penTransport` defaults to `"go"`, persists in SQLite hot-shell KV (`goat.mobile.pen_transport.v1`), freezes once per launch, auto-rolls back after 2 consecutive unconfirmed crashes, and surfaces in `Settings → About GOAT 2 → Experimental` across all 9 mobile locales.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/244a6077` | Stage 4 bilingual transport lane | Phase 4A Golden Vectors + Phase 4B Rust mobile Pen FFI + experimental rollout switch | `f9f9aaaad904edd0e6a557cadf46bc2fb2727ed6` (base, 2026-12-14) |
+
+## Verification Proofs
+- Gate D-1 Design Audit (`thr_308fcc71b6c11117f86c11707ae12e80`, `codex / gpt-6.3-astra` `high`/`default`): Round 3 **PASS** (0 P0, 0 P1) on `docs/design/2026-12-14-stage4-bilingual-pen-transport.md` Rev 3 (SHA-256 `b43f13bcd09d59d75fd0a60a54be6dda2c5e835a4a563a7be306135c36859ac4`).
+- Phase 4A Go Golden Vectors & full `pen/` suite: `(cd pen && go test ./...)` → PASS (all packages including `conformance-vectors`, `internal/session`, `internal/daemon`, `internal/relay`, `internal/relayserver`, `mobile`).
+- Phase 4A + 4B Rust tests & Clippy:
+  - `cargo test --locked -p goat2-mobile-transport -p goat2-client-ffi` → PASS (88/88 tests: 5 Golden Conformance Vector suites `01..05`, 4 live Rust-initiator ↔ Go-responder interop tests, 6 `pen_transport_ffi` tests, deterministic Swift+Kotlin `bindgen` with zero async/suspend exports, 19 `raw_ingress`, 11 `conversation_cache`, 10 `engine_contract`, 5 `snapshot_replay`, 4 `card_indexes`, 4 `quic_loopback`, 15 unit tests).
+  - `cargo clippy --locked -p goat2-mobile-transport -p goat2-client-ffi --all-targets -- -D warnings` → PASS (0 warnings, 0 errors).
+  - `python3 scripts/check-layers.py --manifests` → `ok, 65 crates, 0 without a layer, 0 layer violations`.
+- Phase 4B Mobile tests & Repo gates:
+  - `pnpm --filter @goat/mobile test --maxWorkers=6` on 9 suites (`penTransportSwitch`, `penTransportBridge`, `penSocket.transportSwitch`, `penSocket`, `platform`, `ExperimentalTransportSection`, `catalogs`, `link-state`, `startupModuleGraph`) → PASS (125/125 tests).
+  - `pnpm --filter @goat/mobile typecheck` → PASS (0 errors).
+  - `pnpm lint:oxlint` → PASS (0 warnings, 0 errors across 12,487 files).
+  - `pnpm check:ratchets` → PASS (all ratchets pass; `rust-production-unwrap-expect` lowered to 1942/1943, `os-side-effect-apis` 0/0, `mobile-unsafe-dynamic-imports` 1/1).
+  - `pnpm check:i18n` → PASS (9 locales, 0 missing keys, 0 problems).
+- NOT RUN: Phase C dual independent code audits (launching next), Release Hermes iOS Simulator proof (`thr_9e715430`, requires macOS Xcode), Android NDK `libgoat2_client_ffi.so` cross-compile & emulator run (Linux host without Android NDK/Xcode).
+
+## Open Gaps
+1. **Phase C Dual Independent Code Audits:** Launching fresh Code Auditor #1 (`codex / gpt-6.3-astra`, `high`/`default`) and Code Auditor #2 (`codex / xai/grok-4.7`) on committed HEAD.
+2. **iOS Simulator Proof (`SIM_STACK_OK`):** Hand off exact final `headSha` to `thr_9e715430` (Linux host cannot boot Xcode Simulator).

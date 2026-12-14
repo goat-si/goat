@@ -12,6 +12,12 @@ import {
 } from "./mobile-socket-governor";
 import { dialPenRelays, loadPenRelays } from "./penRelays";
 import { penFailureOf, penPaths } from "./penPaths";
+import { resolveRustPenAdapter } from "./penTransportBridge";
+import {
+  freezePenTransportFallbackToGo,
+  markPenTransportRustActivated,
+  penTransportLaunch,
+} from "./penTransportSwitch";
 import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
 import type { SocketClientCoreSession } from "./client-core";
 import {
@@ -507,7 +513,20 @@ export class PenSocket implements Socket.WebSocketLike {
       }
       const noiseKey = await this.options.loadNoiseKey();
       if (this.readyState !== 0) return;
-      const Pen = await import("@goat/mobile-pen-native");
+      let Pen: typeof PenModule | undefined;
+      if (
+        this.options.purpose !== "pairing" &&
+        penTransportLaunch().effectiveBackend === "rust"
+      ) {
+        const rustAdapter = await resolveRustPenAdapter();
+        if (this.readyState !== 0) return;
+        if (rustAdapter !== null && markPenTransportRustActivated()) {
+          Pen = rustAdapter as unknown as typeof PenModule;
+        } else {
+          freezePenTransportFallbackToGo();
+        }
+      }
+      Pen ??= await import("@goat/mobile-pen-native");
       if (this.readyState !== 0) return;
       this.native = Pen;
       const direct = [...(this.options.direct ?? [])];

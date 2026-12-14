@@ -1,0 +1,586 @@
+import type * as PenModule from "@goat/mobile-pen-native";
+import { loadExpo } from "../native/lazyNativeModules";
+
+/**
+ * Stage 4 TypeScript adapter over the `GoatPenRs` native module's sync-only Rust Pen transport.
+ *
+ * Implements the exact subset of `@goat/mobile-pen-native` (`PenModule`) that `PenSocket` and
+ * `platform.ts` consume, including:
+ * - Strict `(socketId, generation)` event fencing.
+ * - `openSocket` Promise settlement ONLY on `onPenSocketOpen` (or rejection on pre-open close /
+ *   cancel / lost-close open watchdog).
+ * - Exact `penPaths.ts` refusal markers (`ERR_PEN_REFUSED: ERR_PEN_UNLISTED:` /
+ *   `ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED:`) derived ONLY from authenticated `refusalReason`.
+ * - SchemaBinary native adapter (`offerSchemaBinary` / `sendSchemaBinary`).
+ * - Bounded 8 MiB FIFO early-event buffer between `onPenSocketOpen` and listener registration.
+ * - Independent close/open settlement if native ever drops `onPenSocketClose`.
+ */
+
+const NATIVE_MODULE = "GoatPenRs";
+export const MAX_EARLY_BUFFER_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_OPEN_WATCHDOG_GRACE_MS = 5_000;
+export const DEFAULT_CLOSE_SETTLEMENT_GRACE_MS = 1_500;
+
+export interface RustPenOpenEvent {
+  readonly socketId: string;
+  readonly generation: number;
+  readonly path: string;
+}
+
+export interface RustPenMessageEvent {
+  readonly socketId: string;
+  readonly generation: number;
+  readonly data: string;
+}
+
+export interface RustPenBinaryEvent {
+  readonly socketId: string;
+  readonly generation: number;
+  readonly dataBase64: string;
+}
+
+export interface RustPenCloseEvent {
+  readonly socketId: string;
+  readonly generation: number;
+  readonly code: number;
+  readonly reason: string;
+  readonly clean: boolean;
+  readonly refusalReason?: string;
+  readonly error?: string;
+}
+
+export interface RustPenActivityEvent {
+  readonly socketId: string;
+  readonly sequence: number;
+  readonly frames: number;
+  readonly bytes: number;
+}
+
+export interface RustPenNativeModule {
+  readonly penTransportAvailable: () => boolean;
+  readonly penOpenSocket: (options: {
+    readonly socketId: string;
+    readonly generation: number;
+    readonly nodeId: string;
+    readonly remoteNoisePub: string;
+    readonly localNoiseKey: string;
+    readonly localSignKey?: string;
+    readonly relays: readonly string[];
+    readonly fallbackRelays?: readonly string[];
+    readonly direct?: readonly string[];
+    readonly service: string;
+    readonly wsPath: string;
+    readonly timeoutMs: number;
+  }) => boolean;
+  readonly penCancelOpen: (socketId: string, generation: number) => boolean;
+  readonly penSendText: (socketId: string, text: string) => boolean;
+  readonly penSendBinary?: (socketId: string, dataBase64: string) => boolean;
+  readonly penOfferSchemaBinary: (socketId: string, reqId: string) => boolean;
+  readonly penSendSchemaBinary: (socketId: string, text: string) => boolean;
+  readonly penCloseSocket: (socketId: string, code: number, reason: string) => boolean;
+  readonly penSocketPath: (socketId: string) => string;
+  readonly penForgetRelayWinners: () => void;
+  readonly penForgetNodeRelayWinner: (nodeId: string) => void;
+  readonly penForgetDirectAddrs?: (nodeId: string) => void;
+  readonly penClearDirectAddrs?: () => void;
+  readonly addListener: (
+    eventName:
+      | "onPenSocketOpen"
+      | "onPenSocketMessage"
+      | "onPenSocketBinary"
+      | "onPenSocketClose"
+      | "onTransportActivity",
+    listener: (event: unknown) => void,
+  ) => { remove(): void };
+}
+
+export type RustPenSocketAdapter = Pick<
+  typeof PenModule,
+  | "openSocket"
+  | "cancelOpen"
+  | "sendText"
+  | "closeSocket"
+  | "socketPath"
+  | "forgetRelayWinners"
+  | "forgetNodeRelayWinner"
+  | "onSocketMessage"
+  | "onSocketClose"
+  | "onTransportActivity"
+> & {
+  readonly offerSchemaBinary: (socketId: string, reqId: string) => Promise<void>;
+  readonly sendSchemaBinary: (socketId: string, text: string) => Promise<void>;
+  readonly disposeForTests: () => void;
+};
+
+interface SocketSlot {
+  readonly socketId: string;
+  readonly requestId: string;
+  readonly generation: number;
+  opened: boolean;
+  closed: boolean;
+  path: PenModule.SocketPathKind;
+  openResolve?: (socketId: string) => void;
+  openReject?: (error: Error) => void;
+  openWatchdog?: ReturnType<typeof setTimeout>;
+  closeWatchdog?: ReturnType<typeof setTimeout>;
+  messageListener?: (event: { readonly socketId: string; readonly text: string }) => void;
+  closeListener?: (event: {
+    readonly socketId: string;
+    readonly code: number;
+    readonly reason: string;
+    readonly clean: boolean;
+    readonly error?: string;
+  }) => void;
+  earlyMessages: string[];
+  earlyBytes: number;
+  pendingClose?: {
+    readonly code: number;
+    readonly reason: string;
+    readonly clean: boolean;
+    readonly error?: string;
+  };
+}
+
+function isRustPenNative(candidate: unknown): candidate is RustPenNativeModule {
+  if (typeof candidate !== "object" || candidate === null) return false;
+  const mod = candidate as Partial<Record<keyof RustPenNativeModule, unknown>>;
+  if (typeof mod.penTransportAvailable !== "function") return false;
+  try {
+    if ((mod.penTransportAvailable as () => boolean)() !== true) return false;
+  } catch {
+    return false;
+  }
+  return (
+    typeof mod.penOpenSocket === "function" &&
+    typeof mod.penCancelOpen === "function" &&
+    typeof mod.penSendText === "function" &&
+    typeof mod.penOfferSchemaBinary === "function" &&
+    typeof mod.penSendSchemaBinary === "function" &&
+    typeof mod.penCloseSocket === "function" &&
+    typeof mod.penSocketPath === "function" &&
+    typeof mod.penForgetRelayWinners === "function" &&
+    typeof mod.penForgetNodeRelayWinner === "function" &&
+    typeof mod.addListener === "function"
+  );
+}
+
+/**
+ * Formats a pre-open refusal/close into the exact CodedError shape `penPaths.ts:penFailureOf`
+ * expects. NEVER synthesizes `ERR_PEN_UNLISTED:` or `ERR_PEN_UNREGISTERED:` from unauthenticated
+ * WebSocket close reason text — ONLY from `event.refusalReason` (authenticated Noise Message 2).
+ */
+export function buildRustPenOpenError(event: RustPenCloseEvent): Error {
+  const codeVal = event.code;
+  if (event.refusalReason === "unlisted") {
+    return Object.assign(
+      new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: this device is no longer listed"),
+      { code: "ERR_PEN_REFUSED" },
+    );
+  }
+  if (event.refusalReason === "unregistered") {
+    return Object.assign(
+      new Error("ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: machine is not registered"),
+      { code: "ERR_PEN_REFUSED" },
+    );
+  }
+  if (event.refusalReason !== undefined || codeVal === 4401) {
+    const suffix =
+      event.refusalReason !== undefined && event.refusalReason.length > 0
+        ? `machine refused connection (${event.refusalReason})`
+        : "machine refused connection";
+    return Object.assign(new Error(`ERR_PEN_REFUSED: ${suffix}`), { code: "ERR_PEN_REFUSED" });
+  }
+  const detail = event.error ?? (event.reason.length > 0 ? event.reason : `closed ${codeVal}`);
+  return Object.assign(new Error(`ERR_PEN_DIAL: ${detail}`), {
+    code: codeVal === 4408 ? "ERR_PEN_TIMEOUT" : "ERR_PEN_DIAL",
+  });
+}
+
+function normalizePath(raw: string): PenModule.SocketPathKind {
+  return raw === "direct" || raw === "relay" ? raw : "";
+}
+
+function utf8BytesApprox(text: string): number {
+  return text.length * 2;
+}
+
+export interface CreateRustPenAdapterOptions {
+  readonly openWatchdogGraceMs?: number;
+  readonly closeSettlementGraceMs?: number;
+}
+
+/**
+ * Builds a `PenModule`-compatible adapter backed by `RustPenNativeModule`.
+ * Maintains a single set of native event subscriptions demultiplexed by `(socketId, generation)`.
+ */
+export function createRustPenAdapter(
+  native: RustPenNativeModule,
+  adapterOptions: CreateRustPenAdapterOptions = {},
+): RustPenSocketAdapter {
+  const openWatchdogGraceMs = adapterOptions.openWatchdogGraceMs ?? DEFAULT_OPEN_WATCHDOG_GRACE_MS;
+  const closeSettlementGraceMs =
+    adapterOptions.closeSettlementGraceMs ?? DEFAULT_CLOSE_SETTLEMENT_GRACE_MS;
+
+  let nextGeneration = 1;
+  const slotsBySocketId = new Map<string, SocketSlot>();
+  const socketIdByRequestId = new Map<string, string>();
+  const activityListeners = new Map<
+    string,
+    Set<(event: RustPenActivityEvent) => void>
+  >();
+
+  function clearSlotTimers(slot: SocketSlot): void {
+    if (slot.openWatchdog !== undefined) {
+      clearTimeout(slot.openWatchdog);
+      slot.openWatchdog = undefined;
+    }
+    if (slot.closeWatchdog !== undefined) {
+      clearTimeout(slot.closeWatchdog);
+      slot.closeWatchdog = undefined;
+    }
+  }
+
+  function settleSlotClosed(
+    slot: SocketSlot,
+    event: {
+      readonly code: number;
+      readonly reason: string;
+      readonly clean: boolean;
+      readonly refusalReason?: string;
+      readonly error?: string;
+    },
+  ): void {
+    if (slot.closed) return;
+    slot.closed = true;
+    clearSlotTimers(slot);
+    if (slotsBySocketId.get(slot.socketId) === slot) {
+      slotsBySocketId.delete(slot.socketId);
+    }
+    if (socketIdByRequestId.get(slot.requestId) === slot.socketId) {
+      socketIdByRequestId.delete(slot.requestId);
+    }
+
+    if (!slot.opened) {
+      const reject = slot.openReject;
+      slot.openResolve = undefined;
+      slot.openReject = undefined;
+      reject?.(
+        buildRustPenOpenError({
+          socketId: slot.socketId,
+          generation: slot.generation,
+          code: event.code,
+          reason: event.reason,
+          clean: event.clean,
+          ...(event.refusalReason !== undefined ? { refusalReason: event.refusalReason } : {}),
+          ...(event.error !== undefined ? { error: event.error } : {}),
+        }),
+      );
+      return;
+    }
+
+    const closePayload = {
+      socketId: slot.socketId,
+      code: event.code,
+      reason: event.reason,
+      clean: event.clean,
+      ...(event.error !== undefined ? { error: event.error } : {}),
+    };
+    if (slot.closeListener !== undefined) {
+      const listener = slot.closeListener;
+      slot.closeListener = undefined;
+      listener(closePayload);
+    } else {
+      slot.pendingClose = closePayload;
+    }
+  }
+
+  const subOpen = native.addListener("onPenSocketOpen", (raw) => {
+    const ev = raw as RustPenOpenEvent;
+    const slot = slotsBySocketId.get(ev.socketId);
+    if (slot === undefined || slot.closed || slot.opened || slot.generation !== ev.generation) return;
+    slot.opened = true;
+    slot.path = normalizePath(ev.path);
+    if (slot.openWatchdog !== undefined) {
+      clearTimeout(slot.openWatchdog);
+      slot.openWatchdog = undefined;
+    }
+    const resolve = slot.openResolve;
+    slot.openResolve = undefined;
+    slot.openReject = undefined;
+    resolve?.(slot.socketId);
+  });
+
+  const subMessage = native.addListener("onPenSocketMessage", (raw) => {
+    const ev = raw as RustPenMessageEvent;
+    const slot = slotsBySocketId.get(ev.socketId);
+    if (slot === undefined || slot.closed || !slot.opened || slot.generation !== ev.generation) return;
+    if (slot.messageListener !== undefined) {
+      slot.messageListener({ socketId: slot.socketId, text: ev.data });
+      return;
+    }
+    const bytes = utf8BytesApprox(ev.data);
+    if (slot.earlyBytes + bytes > MAX_EARLY_BUFFER_BYTES) {
+      try {
+        native.penCloseSocket(slot.socketId, 1008, "early buffer overflow");
+      } catch {
+        // Best-effort close.
+      }
+      settleSlotClosed(slot, {
+        code: 1008,
+        reason: "early buffer overflow",
+        clean: false,
+        error: "early buffer overflow",
+      });
+      return;
+    }
+    slot.earlyBytes += bytes;
+    slot.earlyMessages.push(ev.data);
+  });
+
+  const subClose = native.addListener("onPenSocketClose", (raw) => {
+    const ev = raw as RustPenCloseEvent;
+    const slot = slotsBySocketId.get(ev.socketId);
+    if (slot === undefined || slot.generation !== ev.generation) return;
+    settleSlotClosed(slot, ev);
+  });
+
+  const subActivity = native.addListener("onTransportActivity", (raw) => {
+    const ev = raw as RustPenActivityEvent;
+    const set = activityListeners.get(ev.socketId);
+    if (set === undefined) return;
+    for (const listener of [...set]) {
+      listener(ev);
+    }
+  });
+
+  const adapter: RustPenSocketAdapter = {
+    openSocket(options): Promise<string> {
+      const generation = nextGeneration++;
+      const requestId = options.requestId ?? `rs-req-${generation}`;
+      const socketId = `rs-${requestId}-${generation}`;
+      const timeoutMs = options.timeoutMs ?? 15_000;
+
+      return new Promise<string>((resolve, reject) => {
+        const slot: SocketSlot = {
+          socketId,
+          requestId,
+          generation,
+          opened: false,
+          closed: false,
+          path: "",
+          openResolve: resolve,
+          openReject: reject,
+          earlyMessages: [],
+          earlyBytes: 0,
+        };
+        slotsBySocketId.set(socketId, slot);
+        socketIdByRequestId.set(requestId, socketId);
+
+        // Safety watchdog: guarantees open settles even if native drops `onPenSocketClose` with
+        // no later `cancelOpen` call!
+        slot.openWatchdog = setTimeout(() => {
+          if (slot.closed || slot.opened) return;
+          try {
+            native.penCancelOpen(socketId, generation);
+          } catch {
+            // Best-effort cancel.
+          }
+          settleSlotClosed(slot, {
+            code: 4408,
+            reason: "pen open timed out (watchdog)",
+            clean: false,
+            error: "pen open timed out (watchdog)",
+          });
+        }, timeoutMs + openWatchdogGraceMs);
+
+        try {
+          native.penOpenSocket({
+            socketId,
+            generation,
+            nodeId: options.nodeId,
+            remoteNoisePub: options.noisePub,
+            localNoiseKey: options.noiseKey,
+            relays: options.relays,
+            ...(options.direct !== undefined ? { direct: options.direct } : {}),
+            service: options.service ?? "goat2",
+            wsPath: options.path ?? "/ws",
+            timeoutMs,
+          });
+        } catch (error) {
+          clearSlotTimers(slot);
+          slotsBySocketId.delete(socketId);
+          socketIdByRequestId.delete(requestId);
+          slot.closed = true;
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    },
+
+    async cancelOpen(requestId: string): Promise<void> {
+      const socketId = socketIdByRequestId.get(requestId);
+      if (socketId === undefined) return;
+      const slot = slotsBySocketId.get(socketId);
+      if (slot === undefined) return;
+      try {
+        native.penCancelOpen(slot.socketId, slot.generation);
+      } catch {
+        // Still settle locally so caller never hangs.
+      }
+      settleSlotClosed(slot, {
+        code: 1000,
+        reason: "canceled",
+        clean: true,
+      });
+    },
+
+    async sendText(socketId: string, text: string): Promise<void> {
+      native.penSendText(socketId, text);
+    },
+
+    async offerSchemaBinary(socketId: string, reqId: string): Promise<void> {
+      native.penOfferSchemaBinary(socketId, reqId);
+    },
+
+    async sendSchemaBinary(socketId: string, text: string): Promise<void> {
+      native.penSendSchemaBinary(socketId, text);
+    },
+
+    async closeSocket(socketId: string, code = 1000, reason = ""): Promise<void> {
+      const slot = slotsBySocketId.get(socketId);
+      try {
+        native.penCloseSocket(socketId, code, reason);
+      } catch {
+        // Fall through to local settlement.
+      }
+      if (slot !== undefined && !slot.closed) {
+        if (slot.closeWatchdog === undefined) {
+          slot.closeWatchdog = setTimeout(() => {
+            settleSlotClosed(slot, {
+              code,
+              reason,
+              clean: code === 1000,
+            });
+          }, closeSettlementGraceMs);
+        }
+      }
+    },
+
+    async socketPath(socketId: string): Promise<PenModule.SocketPathKind> {
+      const slot = slotsBySocketId.get(socketId);
+      if (slot !== undefined && slot.path !== "") return slot.path;
+      try {
+        return normalizePath(native.penSocketPath(socketId));
+      } catch {
+        return "";
+      }
+    },
+
+    async forgetRelayWinners(): Promise<void> {
+      native.penForgetRelayWinners();
+    },
+
+    async forgetNodeRelayWinner(nodeId: string): Promise<void> {
+      native.penForgetNodeRelayWinner(nodeId);
+    },
+
+    onSocketMessage(socketId, listener) {
+      const slot = slotsBySocketId.get(socketId);
+      if (slot !== undefined) {
+        slot.messageListener = listener;
+        const flushed = slot.earlyMessages.splice(0);
+        slot.earlyBytes = 0;
+        for (const text of flushed) {
+          if (slot.closed) break;
+          listener({ socketId, text });
+        }
+      }
+      return {
+        remove() {
+          if (slot !== undefined && slot.messageListener === listener) {
+            slot.messageListener = undefined;
+          }
+        },
+      };
+    },
+
+    onSocketClose(socketId, listener) {
+      const slot = slotsBySocketId.get(socketId);
+      if (slot !== undefined) {
+        if (slot.pendingClose !== undefined) {
+          const pending = slot.pendingClose;
+          slot.pendingClose = undefined;
+          listener({ socketId, ...pending });
+        } else {
+          slot.closeListener = listener;
+        }
+      }
+      return {
+        remove() {
+          if (slot !== undefined && slot.closeListener === listener) {
+            slot.closeListener = undefined;
+          }
+        },
+      };
+    },
+
+    onTransportActivity(socketId, listener) {
+      let set = activityListeners.get(socketId);
+      if (set === undefined) {
+        set = new Set();
+        activityListeners.set(socketId, set);
+      }
+      set.add(listener);
+      return {
+        remove() {
+          const existing = activityListeners.get(socketId);
+          if (existing === undefined) return;
+          existing.delete(listener);
+          if (existing.size === 0) activityListeners.delete(socketId);
+        },
+      };
+    },
+
+    disposeForTests() {
+      subOpen.remove();
+      subMessage.remove();
+      subClose.remove();
+      subActivity.remove();
+      for (const slot of slotsBySocketId.values()) {
+        clearSlotTimers(slot);
+      }
+      slotsBySocketId.clear();
+      socketIdByRequestId.clear();
+      activityListeners.clear();
+    },
+  };
+
+  return adapter;
+}
+
+let cachedAdapter: RustPenSocketAdapter | null | undefined;
+
+/**
+ * Lazily resolves the linked `GoatPenRs` Rust Pen transport adapter.
+ * Returns `null` cleanly when `GoatPenRs` is unlinked or does not expose `penTransportAvailable`.
+ */
+export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | null> {
+  if (cachedAdapter !== undefined) return cachedAdapter;
+  try {
+    const { requireOptionalNativeModule } = await loadExpo();
+    const mod = requireOptionalNativeModule<unknown>(NATIVE_MODULE);
+    if (!isRustPenNative(mod)) {
+      cachedAdapter = null;
+      return null;
+    }
+    cachedAdapter = createRustPenAdapter(mod);
+    return cachedAdapter;
+  } catch {
+    cachedAdapter = null;
+    return null;
+  }
+}
+
+export function resetRustPenAdapterCacheForTests(): void {
+  cachedAdapter?.disposeForTests();
+  cachedAdapter = undefined;
+}
