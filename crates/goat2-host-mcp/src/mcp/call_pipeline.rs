@@ -23,6 +23,37 @@ mod decode;
 mod tests;
 mod validate;
 
+fn key_mismatch(path: &str) -> SurfaceResult {
+    if path == "pull_request.create" {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_request",
+            "This clientRequestId was already used with different pull request arguments.",
+            false,
+        );
+    }
+    idempotency_mismatch()
+}
+
+// Creation asks for approval after reserving the key. Only the read phase returns
+// these transient failures. An ambiguous POST is UnknownOutcome and must stay taken.
+fn create_settlement(result: &SurfaceResult) -> Settle {
+    match result {
+        SurfaceResult::NeedsHuman { .. } => Settle::Release,
+        SurfaceResult::Error { error }
+            if matches!(
+                (error.code, error.reason.as_str()),
+                (ErrorCode::Unavailable, "forge_unavailable")
+                    | (ErrorCode::ResourceExhausted, "forge_rate_limited")
+                    | (ErrorCode::Timeout, "forge_timeout")
+            ) =>
+        {
+            Settle::Release
+        }
+        _ => settlement(result),
+    }
+}
+
 impl Service {
     pub(super) async fn call_inner(
         &self,
@@ -450,12 +481,7 @@ impl Service {
                 let mut map = self.reservations.lock().await;
                 if let Some((old, rx)) = map.get(&key) {
                     if old != &keyed_args {
-                        return SurfaceResult::err(
-                            ErrorCode::Conflict,
-                            "idempotency_mismatch",
-                            "Key already used with different arguments",
-                            false,
-                        );
+                        return key_mismatch(path);
                     }
                     let mut rx = rx.clone();
                     drop(map);
@@ -464,12 +490,7 @@ impl Service {
                             return result;
                         }
                         if rx.changed().await.is_err() {
-                            return SurfaceResult::err(
-                                ErrorCode::UnknownOutcome,
-                                "outcome_unknown",
-                                "The original call did not complete",
-                                false,
-                            );
+                            return outcome_unknown(path);
                         }
                     }
                 }
@@ -482,7 +503,6 @@ impl Service {
                 drop(map);
                 let svc = self.clone();
                 let breaker = breaker.clone();
-                let path = path.to_owned();
                 let active_code_cell = code_run::current_active_code_cell();
                 let run_keyed = async move {
                     // An earlier start may have kept this key's outcome.
@@ -501,8 +521,8 @@ impl Service {
                             {
                                 Ok(Ok(keys::Found::Reserved)) => None,
                                 Ok(Ok(keys::Found::Replay(result))) => Some(*result),
-                                Ok(Ok(keys::Found::Mismatch)) => Some(idempotency_mismatch()),
-                                Ok(Ok(keys::Found::Unknown)) => Some(outcome_unknown()),
+                                Ok(Ok(keys::Found::Mismatch)) => Some(key_mismatch(path)),
+                                Ok(Ok(keys::Found::Unknown)) => Some(outcome_unknown(path)),
                                 // v1 storage_failed: the key could not be recorded, so nothing ran.
                                 Ok(Err(_)) | Err(_) => Some(storage_failed()),
                             }
@@ -522,7 +542,7 @@ impl Service {
                             caller,
                             screen_capable,
                             code_mode_exposed,
-                            &path,
+                            path,
                             args,
                             e,
                             Some(settled.clone()),
@@ -542,6 +562,12 @@ impl Service {
                                 break Settle::Unknown;
                             }
                         }
+                    } else if path == "pull_request.create" {
+                        let settle = create_settlement(&result);
+                        if settle == Settle::Unknown {
+                            result = outcome_unknown(path);
+                        }
+                        settle
                     } else {
                         if path == "worktree.remove"
                             && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found"))
@@ -557,7 +583,7 @@ impl Service {
                     // runs), completed, released or marked it unknown. The router writes nothing and
                     // keeps nothing in memory: a retry reads the store, so a later settlement is never
                     // shadowed by an answer held here (P5-M review).
-                    if let (true, Keys::Durable(store)) = (svc.host.settles_own_key(&path), &keys) {
+                    if let (true, Keys::Durable(store)) = (svc.host.settles_own_key(path), &keys) {
                         // A call refused before the domain took the key (bad arguments, an early
                         // error) leaves this start's row running: the router settles that one as
                         // any other call; a row the domain admitted or settled is left alone
@@ -587,7 +613,7 @@ impl Service {
                             result
                         } else {
                             tracing::warn!(%path, "a keyed MCP outcome could not be confirmed");
-                            outcome_unknown()
+                            outcome_unknown(path)
                         };
                         svc.reservations.lock().await.remove(&key);
                         tx.send_replace(Some(answer));
@@ -622,7 +648,7 @@ impl Service {
                         // Not kept durably (memory-only, or the write failed): later retries in this
                         // start read outcome_unknown as a durable store would answer, while the
                         // callers waiting now hear the outcome (review P2).
-                        let (_, unknown) = watch::channel(Some(outcome_unknown()));
+                        let (_, unknown) = watch::channel(Some(outcome_unknown(path)));
                         svc.reservations
                             .lock()
                             .await
@@ -644,12 +670,7 @@ impl Service {
                         return result;
                     }
                     if rx.changed().await.is_err() {
-                        return SurfaceResult::err(
-                            ErrorCode::UnknownOutcome,
-                            "outcome_unknown",
-                            "The original call did not complete",
-                            false,
-                        );
+                        return outcome_unknown(path);
                     }
                 }
             }

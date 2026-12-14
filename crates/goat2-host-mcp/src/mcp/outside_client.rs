@@ -113,6 +113,7 @@ pub(crate) fn check_outside_client_policy(
             | "pull_request.unwatch"
             | "pull_request.link"
             | "pull_request.action"
+            | "pull_request.create"
             | "worktree.handoff"
             | "worktree.restore"
             | "worktree.status"

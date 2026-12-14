@@ -422,6 +422,12 @@ fn registry_schema_fields_match_structs() {
                     "mergeMethod":"squash","body":"b","labels":["l"],
                     "reviewers":[{"id":"i"}],"clientRequestId":"k"}),
             ),
+            "pull_request.create" => fields_of::<goat2_contracts::PullRequestCreateMcpInput>(
+                e,
+                json!({"title":"Open the change","clientRequestId":"k","threadId":"t",
+                    "body":"Description","head":"topic","base":"main","expectedHeadSha":"a".repeat(40),
+                    "draft":true,"link":false}),
+            ),
             "pull_request.checks" => fields_host::<extra_dispatch::PullRequestChecksArgs>(e),
             "pull_request.activity" => fields_host::<extra_dispatch::PullRequestActivityArgs>(e),
             "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),

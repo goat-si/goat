@@ -3,6 +3,7 @@ use super::*;
 mod code_mode;
 mod host_parity;
 mod operation;
+mod pr_create;
 mod registry_contract;
 mod slack_tiers;
 mod tool_listing;
@@ -16,6 +17,8 @@ struct Fake {
     screen_calls: std::sync::Mutex<Vec<(api::Caller, goat2_contracts::ScreenRunRequest)>>,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
+    create_result: std::sync::Mutex<Option<SurfaceResult>>,
+    deny_create: std::sync::atomic::AtomicBool,
     provider_searches: std::sync::Mutex<Vec<Option<String>>>,
     /// MCP calls the router holds as busy now ([McpHost::call_busy]), and that count as seen
     /// inside each provider.list.

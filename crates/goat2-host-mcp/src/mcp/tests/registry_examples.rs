@@ -292,6 +292,10 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::PullRequestActionMcpInput>(a)
                         .map(|_| ())
                 }
+                "pull_request.create" => {
+                    serde_json::from_value::<goat2_contracts::PullRequestCreateMcpInput>(a)
+                        .map(|_| ())
+                }
                 "review_findings.record" => {
                     serde_json::from_value::<goat2_contracts::ReviewFindingsRecordMcpInput>(a)
                         .map(|_| ())

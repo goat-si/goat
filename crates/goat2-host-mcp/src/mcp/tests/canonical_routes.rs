@@ -221,6 +221,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "pull_request.checks"
                 | "pull_request.activity"
                 | "pull_request.action"
+                | "pull_request.create"
                 | "review_findings.record"
                 | "review_findings.export"
                 | "computer_use.request"

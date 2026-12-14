@@ -2156,6 +2156,10 @@ async fn plan_mode_blocks_mutating_mcp_calls_via_goat_call_and_goat_run_while_al
     // Non-control-plane mutating MCP paths that MUST all be blocked in Plan mode.
     let blocked_calls: Vec<(&str, Value)> = vec![
         (
+            "pull_request.create",
+            json!({"title":"Blocked create","clientRequestId":"plan-pr-create-1"}),
+        ),
+        (
             "memory.remember",
             json!({
                 "scope": "user",

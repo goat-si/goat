@@ -127,6 +127,7 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "pull_request.list",
     // The accepted answer can carry the pull request's summary (contributor-supplied title).
     "pull_request.action",
+    "pull_request.create",
     "terminal.read",
     "workspace.read",
     "workspace.search",
@@ -320,13 +321,13 @@ fn idempotency_mismatch() -> SurfaceResult {
     )
 }
 
-fn outcome_unknown() -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::UnknownOutcome,
-        "outcome_unknown",
-        "The original call did not complete",
-        false,
-    )
+fn outcome_unknown(path: &str) -> SurfaceResult {
+    let message = if path == "pull_request.create" {
+        "Creation may have succeeded. Check pull_request.list with scope search, relation all and the base owner/name in repositories. Inspect the forge if unconfirmed. Do not resend with a new clientRequestId."
+    } else {
+        "The original call did not complete"
+    };
+    SurfaceResult::err(ErrorCode::UnknownOutcome, "outcome_unknown", message, false)
 }
 
 impl Service {
