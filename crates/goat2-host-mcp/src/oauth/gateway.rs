@@ -336,7 +336,32 @@ impl McpOAuthBroker {
         Ok(count)
     }
 
-    /// Resolves a live upstream Gmail draft for a Pen 2 executing peer through this broker + NetGuard.
+    fn verified_settings_http_url(
+        &self,
+        server: &str,
+        upstream_url: &str,
+    ) -> Result<String, String> {
+        let settings = self.settings.get();
+        let settings_url = match settings.mcp_servers.get(server) {
+            Some(goat2_contracts::McpServerConfig::Http {
+                enabled: true, url, ..
+            }) => url.clone(),
+            _ => {
+                return Err(format!(
+                    "MCP server '{server}' is disabled or not configured as HTTP in settings."
+                ));
+            }
+        };
+        if settings_url != upstream_url {
+            return Err(format!(
+                "connector_url_mismatch: registry URL for '{server}' does not match configured MCP settings URL."
+            ));
+        }
+        Ok(settings_url)
+    }
+
+    /// Resolves a live upstream Gmail draft for a Pen 2 executing peer through this broker + NetGuard,
+    /// enforcing the exact same authoritative `settings.mcp_servers` URL binding before any token is used.
     pub async fn resolve_peer_draft(
         &self,
         server: &str,
@@ -345,9 +370,10 @@ impl McpOAuthBroker {
         upstream_url: &str,
         draft_id: &str,
     ) -> Option<Value> {
+        let settings_url = self.verified_settings_http_url(server, upstream_url).ok()?;
         resolve_upstream_draft_for_url(
             self,
-            upstream_url,
+            &settings_url,
             server,
             account_id,
             allow_legacy_fallback,
@@ -369,22 +395,7 @@ impl McpOAuthBroker {
     ) -> Result<(u16, Vec<u8>), String> {
         // P1-6: Bind execution URL strictly to the authoritative `settings.mcp_servers` HTTP URL
         // matching the OAuth token resource, refusing any registry/settings URL mismatch fail-closed.
-        let settings = self.settings.get();
-        let settings_url = match settings.mcp_servers.get(server) {
-            Some(goat2_contracts::McpServerConfig::Http {
-                enabled: true, url, ..
-            }) => url.clone(),
-            _ => {
-                return Err(format!(
-                    "MCP server '{server}' is disabled or not configured as HTTP in settings."
-                ));
-            }
-        };
-        if settings_url != upstream_url {
-            return Err(format!(
-                "connector_url_mismatch: registry URL for '{server}' does not match configured MCP settings URL."
-            ));
-        }
+        let settings_url = self.verified_settings_http_url(server, upstream_url)?;
         let (token_opt, policy) = match self
             .access_token_for_account(server, account_id, allow_legacy_fallback)
             .await

@@ -131,7 +131,7 @@ impl RunProvenanceTracker {
         }
     }
 
-    /// Records initial run provenance plus optional memory-recall taint in one host call.
+    /// Records initial run provenance plus optional memory-recall and skill taint in one host call.
     #[allow(clippy::too_many_arguments)] // -- bundles host turn provenance signals for a single call site
     pub fn record_run_start(
         &self,
@@ -142,6 +142,7 @@ impl RunProvenanceTracker {
         is_bot_thread: bool,
         has_parent_thread: bool,
         has_recalled_memory: bool,
+        has_external_skill: bool,
     ) {
         let base = classify_batch_provenance(
             all_direct_user_inputs,
@@ -152,6 +153,25 @@ impl RunProvenanceTracker {
         self.record_source(thread_id, run_id, base);
         if has_recalled_memory {
             self.record_source(thread_id, run_id, TurnProvenanceSource::RecalledMemory);
+        }
+        if has_external_skill {
+            self.record_source(thread_id, run_id, TurnProvenanceSource::ExternalSkill);
+        }
+    }
+
+    /// Records provenance taint from an in-flight steer into `(thread_id, run_id)`.
+    pub fn record_steer(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        person_composed: bool,
+        has_external_skill: bool,
+    ) {
+        if !person_composed {
+            self.record_source(thread_id, run_id, TurnProvenanceSource::SubagentRelay);
+        }
+        if has_external_skill {
+            self.record_source(thread_id, run_id, TurnProvenanceSource::ExternalSkill);
         }
     }
 
@@ -269,7 +289,6 @@ struct PendingEntry {
 pub struct HumanConnectorApprovalStore {
     pending: Mutex<BTreeMap<String, PendingEntry>>,
     completed_install_receipts: Mutex<BTreeMap<String, (String, i64)>>,
-    completed_uninstall_receipts: Mutex<BTreeMap<String, (String, i64)>>,
 }
 
 impl HumanConnectorApprovalStore {
@@ -351,56 +370,6 @@ impl HumanConnectorApprovalStore {
             },
         );
         id
-    }
-
-    /// Verifies D4 provenance specifically for `connector.uninstall`: NEVER accepts an install
-    /// receipt; on an untrusted or unknown turn requires a dedicated single-use uninstall receipt!
-    pub fn check_and_consume_uninstall_provenance(
-        &self,
-        provenance: &TurnProvenance,
-        connector_id: &str,
-        receipt_hash: Option<&str>,
-        now_ms: i64,
-    ) -> Result<(), ProvenanceApprovalError> {
-        if !provenance.has_untrusted_or_unknown() {
-            return Ok(());
-        }
-        let mut guard = self
-            .completed_uninstall_receipts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let ok = receipt_hash.is_some_and(|h| {
-            guard
-                .get(connector_id)
-                .is_some_and(|(stored, exp)| stored == h && *exp >= now_ms)
-        });
-        if ok {
-            guard.remove(connector_id);
-            Ok(())
-        } else {
-            Err(ProvenanceApprovalError::InstallRequiresUserDecision)
-        }
-    }
-
-    /// Records a human-only single-use uninstall approval receipt (distinct from install receipts).
-    pub fn record_human_uninstall_receipt(
-        &self,
-        actor: ApprovalActor,
-        connector_id: &str,
-        receipt_hash: String,
-        now_ms: i64,
-    ) -> Result<(), ProvenanceApprovalError> {
-        if actor != ApprovalActor::AuthenticatedHuman {
-            return Err(ProvenanceApprovalError::HumanApprovalRequired);
-        }
-        self.completed_uninstall_receipts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                connector_id.to_owned(),
-                (receipt_hash, now_ms.saturating_add(APPROVAL_TTL_MS)),
-            );
-        Ok(())
     }
 
     /// Lists non-expired pending approvals for UI / owner-phone display.

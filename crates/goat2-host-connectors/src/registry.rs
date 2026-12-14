@@ -50,6 +50,10 @@ pub enum RegistryError {
     InstructionsTooLong,
     #[error("connector onboarding state cannot transition to connected without host verifier")]
     VerifierRequired,
+    #[error("connector is not awaiting re-consent: {0}")]
+    NotNeedsReconsent(String),
+    #[error("surface hash mismatch: expected {expected}, actual {actual}")]
+    SurfaceHashMismatch { expected: String, actual: String },
     #[error("io error: {0}")]
     Io(String),
 }
@@ -202,15 +206,27 @@ impl ConnectorRegistry {
         Ok(next)
     }
 
-    /// Records explicit human re-consent for the current `surface_hash` (persisting before commit).
+    /// Records explicit human re-consent strictly when the connector is in `NeedsReconsent` AND
+    /// its observed `surface_hash` matches `expected_surface_hash` (persisting before commit).
     pub fn record_human_reconsent(
         &self,
         id: &str,
+        expected_surface_hash: &str,
     ) -> Result<ConnectorManifestRecord, RegistryError> {
         let mut guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
         let Some(existing) = guard.get(id) else {
             return Err(RegistryError::NotFound(id.to_owned()));
         };
+        if existing.onboarding_state != ConnectorOnboardingState::NeedsReconsent {
+            return Err(RegistryError::NotNeedsReconsent(id.to_owned()));
+        }
+        let expected = expected_surface_hash.trim();
+        if expected.is_empty() || existing.surface_hash != expected {
+            return Err(RegistryError::SurfaceHashMismatch {
+                expected: expected.to_owned(),
+                actual: existing.surface_hash.clone(),
+            });
+        }
         let mut next = existing.clone();
         next.consented_surface_hash = Some(next.surface_hash.clone());
         next.onboarding_state = ConnectorOnboardingState::Connected;

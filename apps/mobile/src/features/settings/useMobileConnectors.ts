@@ -45,6 +45,7 @@ export interface MobileConnectorManifestRecord {
   readonly displayName: string;
   readonly enabled: boolean;
   readonly onboardingState: string;
+  readonly surfaceHash?: string;
   readonly health: string;
   readonly healthDetail?: string;
   readonly spec: {
@@ -193,7 +194,10 @@ export interface MobileConnectorsController {
   readonly actionError: string | null;
   readonly refresh: () => void;
   readonly toggleConnector: (connectorId: string, enabled: boolean) => Promise<void>;
-  readonly reconsentConnector: (connectorId: string) => Promise<void>;
+  readonly reconsentConnector: (
+    connectorId: string,
+    expectedSurfaceHash: string,
+  ) => Promise<void>;
   readonly setBotScope: (
     botId: string,
     connectorId: string,
@@ -352,10 +356,11 @@ export function useMobileConnectors(
     toggleConnector: async (connectorId, enabled) => {
       await runPost(`toggle:${connectorId}`, "/api/connectors/update", { connectorId, enabled });
     },
-    reconsentConnector: async (connectorId) => {
+    reconsentConnector: async (connectorId, expectedSurfaceHash) => {
       await runPost(`reconsent:${connectorId}`, "/api/connectors/update", {
         connectorId,
         reconsent: true,
+        expectedSurfaceHash,
       });
     },
     setBotScope: async (botId, connectorId, access) => {

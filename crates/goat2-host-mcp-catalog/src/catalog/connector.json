@@ -237,11 +237,11 @@
   {
     "path": "connector.uninstall",
     "name": "goat_connector_uninstall",
-    "summary": "Uninstall a connector, evict proxy slots, and revoke OAuth tokens",
-    "description": "Remove an installed connector and evict its pooled proxy slots when explicitly confirmed. Local control plane only.",
+    "summary": "Request owner confirmation to uninstall a connector",
+    "description": "Open a durable owner decision request to review uninstalling a connector in Settings -> Connectors (never silently revokes credentials). Hard-refused during untrusted provenance turns. Local control plane only.",
     "effect": "write",
     "capability": "none",
-    "capabilityReason": "Removes connector configuration and cleans up active slots.",
+    "capabilityReason": "Requests human confirmation via decision.request; destructive removal requires Settings -> Connectors.",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "connector.list",
@@ -253,13 +253,12 @@
       "properties": {
         "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
         "confirmedByUser": { "type": "boolean" },
-        "decisionReceiptHash": { "type": "string", "minLength": 1, "maxLength": 128 },
         "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
       },
-      "required": ["connectorId", "confirmedByUser", "clientRequestId"]
+      "required": ["connectorId", "clientRequestId"]
     },
     "examples": [
-      { "title": "Uninstall Notion connector", "args": { "connectorId": "notion", "confirmedByUser": true, "clientRequestId": "uninst-1" } }
+      { "title": "Request Notion connector uninstall", "args": { "connectorId": "notion", "clientRequestId": "uninst-1" } }
     ]
   }
 ]

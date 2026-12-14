@@ -121,25 +121,63 @@ async fn handle_peer_mcp_proxy(
     };
 
     // Executing-peer authoritative policy check (A1-P1-5): resolve the executing host's OWN bot
-    // bindings for `envelope.bot_id` (fail closed to `Off` if `bot_id` is absent or unknown on
-    // this host!) and intersect with any STRICTER caller-supplied `bot_bindings`. A remote peer
-    // can NEVER widen access, accounts, tools, or `policy_version` beyond the executing host's policy!
-    let authoritative_bindings = envelope
-        .bot_id
-        .as_deref()
-        .and_then(|bid| {
-            state
-                .host
-                .bots()
-                .into_iter()
-                .find(|b| b.bot_id.as_str() == bid)
-        })
-        .and_then(|bot| bot.connectors)
-        .unwrap_or(BotConnectorBindings {
-            default_access: ConnectorAccessLevel::Off,
-            policy_version: 0,
-            connectors: std::collections::BTreeMap::new(),
-        });
+    // record for `envelope.bot_id` (fail closed if `bot_id` is absent, unknown, archived, lacks
+    // `personal_vaults`, or is blocked by `BotTools.mcp_servers`) and intersect with any STRICTER
+    // caller-supplied `bot_bindings`. A remote peer can NEVER widen access, accounts, tools, or
+    // `policy_version` beyond the executing host's policy!
+    let Some(bot) = envelope.bot_id.as_deref().and_then(|bid| {
+        state
+            .host
+            .bots()
+            .into_iter()
+            .find(|b| b.bot_id.as_str() == bid)
+    }) else {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "connector_scope_off",
+                "message": "Unknown or missing botId on executing peer."
+            }),
+        );
+    };
+    if bot.archived_at.is_some() {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "bot_archived",
+                "message": "Archived bots cannot execute remote connector calls."
+            }),
+        );
+    }
+    if !goat2_host_ports::core::cross_thread::effective_bot_capabilities(&bot).personal_vaults {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "personal_vaults_denied",
+                "message": "Bot lacks personal_vaults capability on executing peer."
+            }),
+        );
+    }
+    let provider_name = goat2_host_core::mcp_servers::goat_mcp_provider_name(&connector_id);
+    if !BotScopeEvaluator::allows_mount(
+        &connector_id,
+        &provider_name,
+        bot.tools.as_ref(),
+        bot.connectors.as_ref(),
+    ) {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "connector_scope_off",
+                "message": format!("Bot '{}' is not allowed to mount connector '{connector_id}'.", bot.bot_id)
+            }),
+        );
+    }
+    let authoritative_bindings = bot.connectors.unwrap_or(BotConnectorBindings {
+        default_access: ConnectorAccessLevel::Off,
+        policy_version: 0,
+        connectors: std::collections::BTreeMap::new(),
+    });
     let effective_bindings = BotScopeEvaluator::intersect_peer_bindings(
         &authoritative_bindings,
         envelope.bot_bindings.as_ref(),

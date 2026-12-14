@@ -60,10 +60,10 @@ impl WsHost for Host {
         self.inner.mcp.connectors().cloned()
     }
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {
-        let (s, d, t) = self
+        let f = self
             .bot_channels()
             .map_or((false, false, false), |m| m.enabled_channel_flags());
-        goat2_host_ports::connectors::catalog::default_channel_summaries(s, d, t)
+        goat2_host_ports::connectors::catalog::default_channel_summaries(f.0, f.1, f.2)
     }
     async fn thread_media_context(&self, id: &ThreadId) -> Option<crate::api::MediaCallerContext> {
         let card = self.inner.store.card(id)?;

@@ -258,7 +258,9 @@ function ConnectorItemCard(props: {
             label={gt("Approve")}
             disabled={busy}
             testID={`mobile-connector-reconsent-${connector.id}`}
-            onPress={() => void controller.reconsentConnector(connector.id)}
+            onPress={() =>
+              void controller.reconsentConnector(connector.id, connector.surfaceHash ?? "")
+            }
           />
         ) : null}
         {oauthSupported ? (

@@ -4,8 +4,7 @@ use std::sync::{Arc, Weak};
 
 use goat2_contracts::{ApprovalOrigin, BotConnectorBindings, ThreadCard, ThreadId};
 use goat2_host_mcp::oauth::McpOAuthScope;
-use goat2_host_ports::connectors::provenance::build_approval_origin;
-use goat2_host_ports::connectors::scope::BotScopeEvaluator;
+use goat2_host_ports::connectors::{provenance::build_approval_origin, scope::BotScopeEvaluator};
 
 use super::actor::{OwningBotResolution, resolve_owning_bot_status};
 use super::{Host, Inner};
@@ -13,11 +12,11 @@ use super::{Host, Inner};
 struct HostOAuthScope(Weak<Inner>);
 
 impl HostOAuthScope {
-    fn resolve(&self, thread_id: &str) -> Option<(Host, ThreadCard, OwningBotResolution)> {
+    fn resolve(&self, id: &str) -> Option<(Host, ThreadCard, OwningBotResolution)> {
         let host = Host {
             inner: self.0.upgrade()?,
         };
-        let card = host.inner.store.card(&ThreadId::from(thread_id))?;
+        let card = host.inner.store.card(&ThreadId::from(id))?;
         let owning = resolve_owning_bot_status(&host, &card);
         Some((host, card, owning))
     }
@@ -25,24 +24,19 @@ impl HostOAuthScope {
 
 impl McpOAuthScope for HostOAuthScope {
     fn allows(&self, thread_id: &str, server: &str) -> bool {
-        let Some((host, card, owning)) = self.resolve(thread_id) else {
+        let Some((h, c, own)) = self.resolve(thread_id) else {
             return false;
         };
-        if !crate::bot::capabilities::effective_thread_capabilities(&host, &card.id).personal_vaults
-        {
+        let cap = crate::bot::capabilities::effective_thread_capabilities(&h, &c.id);
+        if !cap.personal_vaults {
             return false;
         }
-        match owning {
+        match own {
             OwningBotResolution::NotABot => true,
             OwningBotResolution::OrphanedBot => false,
-            OwningBotResolution::Found(bot) => {
+            OwningBotResolution::Found(b) => {
                 let p = crate::mcp_servers::goat_mcp_provider_name(server);
-                BotScopeEvaluator::allows_mount(
-                    server,
-                    &p,
-                    bot.tools.as_ref(),
-                    bot.connectors.as_ref(),
-                )
+                BotScopeEvaluator::allows_mount(server, &p, b.tools.as_ref(), b.connectors.as_ref())
             }
         }
     }
@@ -55,13 +49,13 @@ impl McpOAuthScope for HostOAuthScope {
     }
 
     fn approval_origin(&self, thread_id: &str) -> Option<ApprovalOrigin> {
-        let (_, card, owning) = self.resolve(thread_id)?;
-        let bot = match owning {
+        let (_, c, own) = self.resolve(thread_id)?;
+        let bot = match own {
             OwningBotResolution::Found(b) => Some(b.name),
             _ => None,
         };
-        let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
-        Some(build_approval_origin(card.id, parent, bot))
+        let parent = c.parent.as_ref().map(|p| p.thread_id.clone());
+        Some(build_approval_origin(c.id, parent, bot))
     }
 }
 
@@ -80,21 +74,23 @@ impl Host {
     pub(crate) async fn resolve_session_mcp_servers(
         &self,
         store: &crate::mcp_servers::McpServerStore,
-        driver_kind: &str,
+        driver: &str,
         settings: &goat2_contracts::HostSettings,
         spec: &crate::engine::SessionSpec,
     ) -> crate::mcp_servers::ResolvedExternalMcpBundle {
+        let (m, s) = (&self.inner.mcp, &self.inner.secrets);
+        let gs = m.gateway_session(&spec.thread_id, &spec.mcp.url);
+        let (oauth, conn) = (m.oauth().map(Arc::as_ref), m.connectors().map(Arc::as_ref));
+        let sr = Some(s.secret_reader().as_ref());
         goat2_host_mcp::oauth::resolve_session(
-            self.inner.mcp.oauth().map(|b| b.as_ref()),
-            self.inner.mcp.connectors().map(|c| c.as_ref()),
+            oauth,
+            conn,
             store,
-            driver_kind,
+            driver,
             settings,
-            Some(self.inner.secrets.secret_reader().as_ref()),
-            self.inner.secrets.approval_values(),
-            self.inner
-                .mcp
-                .gateway_session(&spec.thread_id, &spec.mcp.url),
+            sr,
+            s.approval_values(),
+            gs,
         )
         .await
     }

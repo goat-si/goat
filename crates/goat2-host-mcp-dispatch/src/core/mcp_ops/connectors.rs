@@ -5,7 +5,6 @@ use goat2_contracts::{
     ApprovalOrigin, ConnectorOnboardingState, ConnectorPlacement, DecisionOption,
     is_valid_connector_account_id,
 };
-use goat2_host_core::api::WsHost as _;
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::catalog::starter_catalog;
 use serde_json::{Value, json};
@@ -394,78 +393,56 @@ impl McpSurface {
                 let provenance = svc
                     .provenance
                     .provenance(caller.thread_id.as_str(), caller.run_id.as_str());
-                let receipt_hash = str_arg("decisionReceiptHash");
                 let now = ConnectorService::now_ms();
-                // A1-P1-2: Uninstall uses its OWN dedicated uninstall receipt store (NEVER reusing
-                // completed install receipts!).
-                if let Err(err_val) = svc.approvals.check_and_consume_uninstall_provenance(
-                    &provenance,
-                    &id,
-                    receipt_hash.as_deref(),
-                    now,
-                ) {
+                // D4 hard-refuse during any untrusted or unknown turn provenance.
+                if let Err(err_val) =
+                    svc.approvals
+                        .check_install_provenance(&provenance, &id, None, now)
+                {
                     return err(
                         ErrorCode::PermissionDenied,
                         "install_requires_user_decision",
                         err_val.to_string(),
                     );
                 }
-                if !provenance.has_untrusted_or_unknown() {
-                    let confirmed = args
-                        .get("confirmedByUser")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if !confirmed {
-                        return err(
-                            ErrorCode::PermissionDenied,
-                            "uninstall_confirmation_required",
-                            "Explicit owner confirmation (confirmedByUser=true) is required to uninstall a connector.",
-                        );
-                    }
-                }
-                // P1-2: Propagate OAuth revoke errors fail-closed BEFORE removing settings/registry!
-                if let Some(oauth) = self.mcp_state().oauth()
-                    && let Err(e) = oauth.revoke(&id).await
-                {
+                if svc.registry.get(&id).is_none() {
                     return err(
-                        ErrorCode::Conflict,
-                        "oauth_revoke_failed",
-                        format!(
-                            "Could not revoke OAuth credentials for '{id}': {}",
-                            e.message()
-                        ),
+                        ErrorCode::NotFound,
+                        "not_found",
+                        format!("Connector '{id}' is not installed."),
                     );
                 }
-                // Also remove the server from host `settings.mcp_servers` so uninstalled connectors
-                // never linger in MCP settings (A1-P1-2).
-                let rid = new_id("mcp-uninst");
-                if let Err(e) = self
-                    .command(goat2_contracts::ClientFrame::RemoveMcpServer {
-                        req_id: rid.clone(),
-                        client_request_id: rid,
-                        name: id.clone(),
-                        machine: None,
-                    })
-                    .await
-                    && e.code != ErrorCode::NotFound
-                {
-                    return err(
-                        ErrorCode::Conflict,
-                        "mcp_remove_failed",
-                        format!(
-                            "Could not remove MCP server '{id}' from settings: {}",
-                            e.message
-                        ),
-                    );
-                }
-                svc.proxy_pool.evict_connector(&id);
-                svc.health.reset(&id);
-                match svc.registry.remove(&id) {
-                    Ok(removed) => {
-                        SurfaceResult::ok(json!({ "connectorId": id, "removed": removed }))
-                    }
-                    Err(e) => err(ErrorCode::InvalidRequest, "uninstall_failed", e.to_string()),
-                }
+                // Never allow an agent tool call to directly revoke OAuth credentials or delete
+                // connector settings based on self-asserted `confirmedByUser`. Open a durable
+                // owner decision instead; destructive removal executes only from authenticated
+                // human Settings -> Connectors (`POST /api/connectors/uninstall`).
+                let origin = self.build_approval_origin(caller);
+                let dec_args = DecisionRequestArgs {
+                    title: format!("Uninstall connector '{id}'?"),
+                    context: format!(
+                        "Connector: {id}\nOrigin thread: {}\nUninstalling revokes OAuth credentials and removes this connector's MCP configuration. Confirm in Settings -> Connectors to execute.",
+                        origin.thread_id
+                    ),
+                    options: vec![
+                        DecisionOption {
+                            id: "uninstall_in_settings".to_owned(),
+                            label: "Review in Settings -> Connectors".to_owned(),
+                            consequence: format!(
+                                "Keep '{id}' intact until you remove it in Settings -> Connectors."
+                            ),
+                        },
+                        DecisionOption {
+                            id: "cancel".to_owned(),
+                            label: "Cancel".to_owned(),
+                            consequence: format!("Keep connector '{id}' installed."),
+                        },
+                    ],
+                    recommended: Some("cancel".to_owned()),
+                    required_profile: Some("owner".to_owned()),
+                    expires_at: None,
+                    client_request_id: str_arg("clientRequestId"),
+                };
+                self.mcp_decision_request(caller, dec_args).await
             }
             _ => err(
                 ErrorCode::NotFound,
@@ -606,7 +583,29 @@ mod tests {
             Some("human_approval_required")
         );
 
-        // 4. Adding an untrusted source (e.g. RecalledMemory) to the same turn blocks further installs
+        // 4. DirectUser `connector.uninstall` NEVER silently deletes/revokes on agent-supplied
+        // `confirmedByUser: true`: it requests owner decision (and leaves the connector intact).
+        let uninst = mcp
+            .connector_tool(
+                &caller,
+                "connector.uninstall",
+                json!({
+                    "connectorId": "my-api",
+                    "confirmedByUser": true,
+                    "clientRequestId": "u2"
+                }),
+            )
+            .await;
+        // Because `thr-conn-1` has no active run in this synthetic harness, `mcp_decision_request`
+        // may return an error or Ok depending on thread setup — in EVERY case the connector MUST
+        // remain intact in the registry (never deleted by the agent tool!).
+        let _ = uninst;
+        assert!(
+            svc.registry.get("my-api").is_some(),
+            "agent connector.uninstall must never delete the connector directly"
+        );
+
+        // 5. Adding an untrusted source (e.g. RecalledMemory) to the same turn blocks further installs
         svc.provenance.record_source(
             caller.thread_id.as_str(),
             caller.run_id.as_str(),

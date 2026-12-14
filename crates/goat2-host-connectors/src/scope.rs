@@ -107,6 +107,31 @@ impl BotScopeEvaluator {
         out
     }
 
+    /// Returns `true` when a bot's tool/connector narrowing cannot be enforced and must refuse to run.
+    pub fn needs_tool_refusal(
+        tools: Option<&BotTools>,
+        connectors: Option<&BotConnectorBindings>,
+        oauth_present: bool,
+        corrupt_manifests: Option<bool>,
+    ) -> bool {
+        let skills_narrowed = tools.is_some_and(|t| !matches!(t.skills, BotToolAllowlist::All(_)));
+        let mcp_narrowed = connectors.is_some()
+            || tools.is_some_and(|t| !matches!(t.mcp_servers, BotToolAllowlist::All(_)));
+        let mcp_mediated = oauth_present && corrupt_manifests == Some(false);
+        skills_narrowed || (mcp_narrowed && !mcp_mediated)
+    }
+
+    /// Applies a `BotConnectorBindings` update, monotonically bumping `policy_version` and
+    /// returning `(updated_bindings, narrowed)`.
+    pub fn apply_bindings_change(
+        existing: Option<&BotConnectorBindings>,
+        mut next: BotConnectorBindings,
+    ) -> (BotConnectorBindings, bool) {
+        next.policy_version = existing.map_or(0, |x| x.policy_version).saturating_add(1);
+        let narrowed = BotConnectorBindings::narrowed(existing, Some(&next));
+        (next, narrowed)
+    }
+
     /// Pre-checks connector enabled/consent status, `Off` access, and `allowed_accounts` BEFORE any
     /// lazy upstream `tools/list` or bodyless `GET`/`DELETE` request reaches the upstream server.
     pub fn precheck_connector_and_account(

@@ -74,6 +74,12 @@ impl std::fmt::Display for DraftEmailBuildError {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct CachedAccountToolSurface {
+    surface_hash: String,
+    tools: BTreeMap<String, ConsentedToolMetadata>,
+}
+
 pub struct ConnectorService {
     data_dir: std::path::PathBuf,
     pub registry: ConnectorRegistry,
@@ -82,9 +88,8 @@ pub struct ConnectorService {
     pub approvals: HumanConnectorApprovalStore,
     pub health: ConnectorHealthMonitor,
     pub proxy_pool: PeerMcpProxyPool,
-    /// Verified tool metadata keyed strictly per `(connector_id, account_id)`.
-    tool_meta_cache:
-        std::sync::Mutex<BTreeMap<(String, String), BTreeMap<String, ConsentedToolMetadata>>>,
+    /// Verified tool metadata + observed surface hash keyed strictly per `(connector_id, account_id)`.
+    tool_meta_cache: std::sync::Mutex<BTreeMap<(String, String), CachedAccountToolSurface>>,
     /// Single-use receipt IDs issued upon human Draft->Send approval for direct callers (no pending
     /// gateway dispatch), keyed by `(connector_id, account_id, effective_payload_hash, policy_version)`.
     draft_send_receipts: std::sync::Mutex<BTreeMap<DraftSendReceiptKey, Vec<String>>>,
@@ -1057,19 +1062,22 @@ impl ConnectorService {
         allowed_hosts: &[String],
     ) -> Result<ConnectorManifestRecord, RegistryError> {
         let hash = compute_surface_hash(tools, allowed_hosts);
-        let updated = self.registry.mark_host_verified(connector_id, hash)?;
+        let updated = self
+            .registry
+            .mark_host_verified(connector_id, hash.clone())?;
         let consented = updated.onboarding_state == ConnectorOnboardingState::Connected;
         let acct_key = account_id.unwrap_or("default").to_owned();
         let mut cache = self
             .tool_meta_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let map = cache
+        let entry = cache
             .entry((connector_id.to_owned(), acct_key))
             .or_default();
-        map.clear();
+        entry.surface_hash = hash;
+        entry.tools.clear();
         for t in tools {
-            map.insert(
+            entry.tools.insert(
                 t.name.clone(),
                 ConsentedToolMetadata {
                     read_only_hint: t.read_only_hint,
@@ -1092,15 +1100,21 @@ impl ConnectorService {
         self.record_observed_tools_for_account(connector_id, None, tools, allowed_hosts)
     }
 
-    /// Marks cached tool metadata as consented for `connector_id` after explicit human re-consent.
-    pub fn mark_cached_tools_consented(&self, connector_id: &str) {
+    /// Marks cached tool metadata as consented ONLY for `(connector_id, account_id)` entries whose
+    /// observed `surface_hash` matches `expected_surface_hash`, so other accounts with distinct
+    /// observed surfaces are never implicitly consented.
+    pub fn mark_cached_tools_consented(&self, connector_id: &str, expected_surface_hash: &str) {
+        let expected = expected_surface_hash.trim();
+        if expected.is_empty() {
+            return;
+        }
         let mut cache = self
             .tool_meta_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        for ((cid, _), tools) in cache.iter_mut() {
-            if cid == connector_id {
-                for meta in tools.values_mut() {
+        for ((cid, _), surface) in cache.iter_mut() {
+            if cid == connector_id && surface.surface_hash == expected {
+                for meta in surface.tools.values_mut() {
                     meta.consented_surface_verified = true;
                 }
             }
@@ -1120,7 +1134,7 @@ impl ConnectorService {
             .unwrap_or_else(|e| e.into_inner());
         cache
             .get(&(connector_id.to_owned(), acct_key))
-            .cloned()
+            .map(|surface| surface.tools.clone())
             .unwrap_or_default()
     }
 
@@ -1625,12 +1639,26 @@ mod tests {
             initial.onboarding_state,
             ConnectorOnboardingState::NeedsReconsent
         );
-        let initial_consented = svc.registry.record_human_reconsent(&rec.id).unwrap();
-        svc.mark_cached_tools_consented(&rec.id);
+        // Wrong surface hash MUST fail closed (TOCTOU guard).
+        assert!(matches!(
+            svc.registry.record_human_reconsent(&rec.id, "wrong-hash"),
+            Err(RegistryError::SurfaceHashMismatch { .. })
+        ));
+        let initial_consented = svc
+            .registry
+            .record_human_reconsent(&rec.id, &initial.surface_hash)
+            .unwrap();
+        svc.mark_cached_tools_consented(&rec.id, &initial.surface_hash);
         assert_eq!(
             initial_consented.onboarding_state,
             ConnectorOnboardingState::Connected
         );
+        // Re-consenting a connector not in NeedsReconsent MUST fail closed.
+        assert!(matches!(
+            svc.registry
+                .record_human_reconsent(&rec.id, &initial.surface_hash),
+            Err(RegistryError::NotNeedsReconsent(_))
+        ));
         let updated = svc
             .record_observed_tools(
                 &rec.id,
@@ -1657,7 +1685,10 @@ mod tests {
             updated.onboarding_state,
             ConnectorOnboardingState::NeedsReconsent
         );
-        let consented = svc.registry.record_human_reconsent("gmail").unwrap();
+        let consented = svc
+            .registry
+            .record_human_reconsent("gmail", &updated.surface_hash)
+            .unwrap();
         // Refresh cached tool metadata after re-consent.
         let consented = svc
             .record_observed_tools(

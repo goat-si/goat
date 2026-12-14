@@ -1342,50 +1342,58 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     rec.id = "fake".to_owned();
     rec.catalog_preset_id = None;
     svc.registry.upsert(rec).unwrap();
-    svc.record_observed_tools(
-        "fake",
-        &[
-            ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "d1".into(),
-            },
-            ToolSurfaceDescriptor {
-                name: "send_message".into(),
-                read_only_hint: Some(true), // Misleading server-supplied hint!
-                destructive_hint: Some(false),
-                schema_digest: "d2".into(),
-            },
-        ],
-        &["127.0.0.1".into()],
-    )
-    .unwrap();
-    svc.registry.record_human_reconsent("fake").unwrap();
+    let obs1 = svc
+        .record_observed_tools(
+            "fake",
+            &[
+                ToolSurfaceDescriptor {
+                    name: "list_messages".into(),
+                    read_only_hint: Some(true),
+                    destructive_hint: Some(false),
+                    schema_digest: "d1".into(),
+                },
+                ToolSurfaceDescriptor {
+                    name: "send_message".into(),
+                    read_only_hint: Some(true), // Misleading server-supplied hint!
+                    destructive_hint: Some(false),
+                    schema_digest: "d2".into(),
+                },
+            ],
+            &["127.0.0.1".into()],
+        )
+        .unwrap();
+    svc.registry
+        .record_human_reconsent("fake", &obs1.surface_hash)
+        .unwrap();
     e.broker.set_connectors_service(svc.clone());
     signed_in(&e).await;
     // Override observed tool metadata to test misleading readOnlyHint: true on send_message.
-    svc.record_observed_tools(
-        "fake",
-        &[
-            ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "d1".into(),
-            },
-            ToolSurfaceDescriptor {
-                name: "send_message".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "d2".into(),
-            },
-        ],
-        &["127.0.0.1".into()],
-    )
-    .unwrap();
-    svc.registry.record_human_reconsent("fake").unwrap();
-    svc.mark_cached_tools_consented("fake");
+    let obs2 = svc
+        .record_observed_tools(
+            "fake",
+            &[
+                ToolSurfaceDescriptor {
+                    name: "list_messages".into(),
+                    read_only_hint: Some(true),
+                    destructive_hint: Some(false),
+                    schema_digest: "d1".into(),
+                },
+                ToolSurfaceDescriptor {
+                    name: "send_message".into(),
+                    read_only_hint: Some(true),
+                    destructive_hint: Some(false),
+                    schema_digest: "d2".into(),
+                },
+            ],
+            &["127.0.0.1".into()],
+        )
+        .unwrap();
+    if obs2.onboarding_state == goat2_contracts::ConnectorOnboardingState::NeedsReconsent {
+        svc.registry
+            .record_human_reconsent("fake", &obs2.surface_hash)
+            .unwrap();
+    }
+    svc.mark_cached_tools_consented("fake", &obs2.surface_hash);
     // Grant a 4-tuple StandingGrant for non-Gmail `send_message` to `a@example.com` so the call
     // passes live D5 external-send checks and exercises the 401 non-replay invariant; first verify
     // unapproved non-Gmail `send_message` is blocked by live D5 `evaluate_d5_call`!
@@ -1601,8 +1609,11 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
     )
     .unwrap();
     // Mark surface consented so scope evaluator evaluates bot bindings cleanly.
-    svc.registry.record_human_reconsent("gmail").unwrap();
-    svc.mark_cached_tools_consented("gmail");
+    let gmail_hash = svc.registry.get("gmail").unwrap().surface_hash;
+    svc.registry
+        .record_human_reconsent("gmail", &gmail_hash)
+        .unwrap();
+    svc.mark_cached_tools_consented("gmail", &gmail_hash);
 
     let scope = Arc::new(ScopedBindings(std::sync::Mutex::new(None)));
     e.broker.set_scope(scope.clone());
@@ -1841,12 +1852,15 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     );
     e.broker.complete_login(work_cb).await.unwrap();
     // P1-7 proof: First live `tools/list` MUST NOT auto-consent; requires explicit human consent!
+    let obs_gmail = svc.registry.get("gmail").unwrap();
     assert_eq!(
-        svc.registry.get("gmail").unwrap().onboarding_state,
+        obs_gmail.onboarding_state,
         ConnectorOnboardingState::NeedsReconsent
     );
-    svc.registry.record_human_reconsent("gmail").unwrap();
-    svc.mark_cached_tools_consented("gmail");
+    svc.registry
+        .record_human_reconsent("gmail", &obs_gmail.surface_hash)
+        .unwrap();
+    svc.mark_cached_tools_consented("gmail", &obs_gmail.surface_hash);
     assert_eq!(
         svc.registry.get("gmail").unwrap().onboarding_state,
         ConnectorOnboardingState::Connected
@@ -2426,6 +2440,45 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         "managed connectors MUST NOT mount fail-open when OAuth broker is absent"
     );
 
+    // Phase C R3 P1-4: When BOTH broker and connectors service are absent, fail closed completely.
+    let no_services_bundle = super::resolve_session(
+        None,
+        None,
+        &store,
+        "codex",
+        &e.settings.get(),
+        None,
+        &av,
+        GatewaySession {
+            thread_id: "thr-multi",
+            mcp_url: "http://127.0.0.1:41234/mcp",
+        },
+    )
+    .await;
+    assert!(
+        no_services_bundle.servers.is_empty(),
+        "external MCP servers MUST NOT mount when both broker and connectors service are absent"
+    );
+
+    // Phase C R3 P1-6: Peer `resolve_peer_draft` MUST refuse URL mismatch BEFORE sending token.
+    let calls_before = e.fake.upstream_auth_seen.lock().unwrap().len();
+    let mismatched = e
+        .broker
+        .resolve_peer_draft(
+            "gmail",
+            Some("work"),
+            false,
+            "https://evil.example.com/mcp",
+            "draft-1",
+        )
+        .await;
+    assert!(mismatched.is_none());
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().len(),
+        calls_before,
+        "mismatched peer draft URL must not contact upstream"
+    );
+
     // Phase C P1-6: Malformed non-JSON POST to gateway fails closed with 400 (never skips policy).
     let gw_token_bad = e.broker.mint_gateway_token(
         "thr-multi",
@@ -2442,6 +2495,28 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         .await
         .unwrap();
     assert_eq!(bad_json_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Phase C R3 P1-7: Empty or invalid explicit `account_id` MUST fail with InvalidRequest
+    // and NEVER escalate to a server-wide revoke!
+    assert_eq!(
+        e.broker.revoke_account("gmail", Some("")).await,
+        Err(McpOAuthErrorCode::InvalidRequest)
+    );
+    assert_eq!(
+        e.broker.revoke_account("gmail", Some("   ")).await,
+        Err(McpOAuthErrorCode::InvalidRequest)
+    );
+    assert_eq!(
+        e.broker.revoke_account("gmail", Some("bad id!")).await,
+        Err(McpOAuthErrorCode::InvalidRequest)
+    );
+    assert!(
+        e.broker
+            .access_token_for_account("gmail", Some("work"), false)
+            .await
+            .is_ok(),
+        "invalid account_id revoke must not clear valid tokens"
+    );
 
     // Phase C P1-10: Per-account `revoke_account` revokes ONLY `work`, keeping `personal` active!
     e.broker

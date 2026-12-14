@@ -206,7 +206,7 @@ pub async fn resolve_session(
                             && !svc.registry.has_corrupt_manifests()
                             && svc.registry.get(&server.name).is_none()
                     }
-                    None => !is_catalog,
+                    None => false,
                 }
             });
             bundle

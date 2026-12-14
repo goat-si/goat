@@ -890,8 +890,14 @@ impl McpOAuthBroker {
         server: &str,
         account_id: Option<&str>,
     ) -> Result<(), McpOAuthErrorCode> {
-        let Some(acct) = account_id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.revoke(server).await;
+        let acct = match account_id {
+            None => return self.revoke(server).await,
+            Some(raw) => {
+                if !goat2_contracts::is_valid_connector_account_id(raw) {
+                    return Err(McpOAuthErrorCode::InvalidRequest);
+                }
+                raw
+            }
         };
         let storage_key = goat2_contracts::oauth_storage_key(server, Some(acct));
         let server_lock = self.refresh_lock(server);

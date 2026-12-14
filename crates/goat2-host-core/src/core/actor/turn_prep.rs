@@ -25,6 +25,15 @@ fn is_person_composed(
         && creation_source != Some(&CreationSource::Mcp)
 }
 
+pub(super) fn is_person_queued(q: &QueuedInput) -> bool {
+    is_person_composed(
+        &q.source,
+        q.created_by.as_ref(),
+        q.sender_thread_id.as_ref(),
+        q.creation_source.as_ref(),
+    )
+}
+
 /// Which inputs' composer context records (`contextRecords`) a thread admits and delivers,
 /// decided once per check from the live capability walk.
 ///
@@ -66,14 +75,7 @@ impl ContextRecordGate {
 
     /// Delivery: do this queued input's records go into the prompt, steer and screen hints.
     pub(super) fn delivers(self, q: &QueuedInput) -> bool {
-        (self.thread && is_trusted_context_input(q))
-            || (self.person_only
-                && is_person_composed(
-                    &q.source,
-                    q.created_by.as_ref(),
-                    q.sender_thread_id.as_ref(),
-                    q.creation_source.as_ref(),
-                ))
+        (self.thread && is_trusted_context_input(q)) || (self.person_only && is_person_queued(q))
     }
 }
 

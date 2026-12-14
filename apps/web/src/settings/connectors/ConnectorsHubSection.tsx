@@ -258,7 +258,11 @@ function InstalledConnectorCard({
               disabled={locked}
               data-connector-reconsent={connector.id}
               onClick={() =>
-                void updateConnector(remoteMachineId, { connectorId: connector.id, reconsent: true })
+                void updateConnector(remoteMachineId, {
+                  connectorId: connector.id,
+                  reconsent: true,
+                  expectedSurfaceHash: connector.surfaceHash,
+                })
               }
             >
               {t("settings.connectors.approval.approveInstall")}

@@ -249,6 +249,7 @@ export function updateConnector(
     readonly connectorId: string;
     readonly enabled?: boolean;
     readonly reconsent?: boolean;
+    readonly expectedSurfaceHash?: string;
     readonly customInstructions?: string;
     readonly accountAction?:
       | { readonly action: "add_or_rename"; readonly accountId: string; readonly label: string }

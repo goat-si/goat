@@ -594,6 +594,8 @@ struct UpdateRequest {
     #[serde(default)]
     reconsent: bool,
     #[serde(default)]
+    expected_surface_hash: Option<String>,
+    #[serde(default)]
     custom_instructions: Option<String>,
     #[serde(default)]
     account_action: Option<AccountAction>,
@@ -651,15 +653,46 @@ async fn post_update(
                 ),
             );
         }
-        return match svc.registry.record_human_reconsent(&req.connector_id) {
+        let Some(expected_hash) = req
+            .expected_surface_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        else {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "code": "missing_surface_hash", "message": "expectedSurfaceHash is required for re-consent." }),
+                ),
+            );
+        };
+        return match svc
+            .registry
+            .record_human_reconsent(&req.connector_id, expected_hash)
+        {
             Ok(updated) => {
-                svc.mark_cached_tools_consented(&req.connector_id);
+                svc.mark_cached_tools_consented(&req.connector_id, expected_hash);
                 finish(
                     &s,
                     &headers,
                     json_response(StatusCode::OK, json!({ "connector": updated })),
                 )
             }
+            Err(
+                err @ (goat2_host_ports::connectors::registry::RegistryError::NotNeedsReconsent(_)
+                | goat2_host_ports::connectors::registry::RegistryError::SurfaceHashMismatch {
+                    ..
+                }),
+            ) => finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::CONFLICT,
+                    json!({ "code": "reconsent_conflict", "message": err.to_string() }),
+                ),
+            ),
             Err(err) => finish(
                 &s,
                 &headers,
@@ -740,6 +773,13 @@ async fn post_update(
                             }),
                         ),
                     );
+                }
+                // Reload onboarding/health state written by `revoke_account` so removing the last
+                // signed-in account never attempts to re-upsert stale `Connected` state.
+                if let Some(latest) = svc.registry.get(&rec.id) {
+                    rec.onboarding_state = latest.onboarding_state;
+                    rec.health = latest.health;
+                    rec.health_detail = latest.health_detail;
                 }
                 rec.accounts.retain(|a| a.id != account_id);
                 svc.proxy_pool.evict_account(&rec.id, &account_id);
@@ -1919,7 +1959,8 @@ mod tests {
         assert_eq!(peer_json["code"], "connector_scope_off");
 
         // 3. Production human re-consent via `POST /api/connectors/update { reconsent: true }`
-        //    transitions `NeedsReconsent -> Connected` AND marks tool metadata consented.
+        //    requires matching `expectedSurfaceHash` (rejects missing/stale), transitions
+        //    `NeedsReconsent -> Connected`, and marks tool metadata consented.
         let observed = svc
             .record_observed_tools(
                 "custom-api",
@@ -1938,10 +1979,34 @@ mod tests {
             observed.onboarding_state,
             ConnectorOnboardingState::NeedsReconsent
         );
-        let reconsent_resp = client
+        let missing_hash_resp = client
             .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
             .bearer_auth("tok-secret")
             .json(&json!({ "connectorId": "custom-api", "reconsent": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_hash_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let wrong_hash_resp = client
+            .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "connectorId": "custom-api",
+                "reconsent": true,
+                "expectedSurfaceHash": "stale-hash"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_hash_resp.status(), reqwest::StatusCode::CONFLICT);
+        let reconsent_resp = client
+            .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "connectorId": "custom-api",
+                "reconsent": true,
+                "expectedSurfaceHash": observed.surface_hash
+            }))
             .send()
             .await
             .unwrap();

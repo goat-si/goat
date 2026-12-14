@@ -256,7 +256,8 @@ impl Actor {
         )
         .await;
         classify_engine_inputs(&driver, &batch, &mut inputs);
-        self.apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
+        let skills_injected = self
+            .apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
             .await;
         if let Ok(Some(input)) = &portable {
             inputs.insert(0, input.clone());
@@ -404,10 +405,7 @@ impl Actor {
             )
             .await;
         if let Some(svc) = self.host.inner.mcp.connectors() {
-            let direct = !batch.is_empty()
-                && batch
-                    .iter()
-                    .all(|q| matches!(q.source, goat2_contracts::InputSource::User));
+            let direct = !batch.is_empty() && batch.iter().all(is_person_queued);
             svc.provenance.record_run_start(
                 self.id.as_str(),
                 run_id.as_str(),
@@ -416,6 +414,7 @@ impl Actor {
                 card.kind == ThreadKind::Bot,
                 card.parent.is_some(),
                 pending_recall_receipt.is_some(),
+                skills_injected,
             );
         }
         #[cfg(any(test, feature = "test-support"))]

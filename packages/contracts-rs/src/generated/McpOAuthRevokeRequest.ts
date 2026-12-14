@@ -5,6 +5,6 @@
  */
 export type McpOAuthRevokeRequest = { server: string,
 /**
- * Optional multi-account identifier (`None` revokes the default account).
+ * Optional multi-account identifier (`Some(id)` revokes that account; `None` revokes all accounts for the server).
  */
 accountId?: string, };

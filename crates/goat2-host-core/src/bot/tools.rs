@@ -57,35 +57,28 @@ pub(crate) fn owner(host: &Host, card: &ThreadCard) -> Option<BotProfile> {
 }
 
 pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
-    let bot = owner(host, card)?;
-    let skills_narrowed = bot
-        .tools
-        .as_ref()
-        .is_some_and(|t| !matches!(t.skills, BotToolAllowlist::All(_)));
-    let mcp_narrowed = bot.connectors.is_some()
-        || bot
-            .tools
-            .as_ref()
-            .is_some_and(|t| !matches!(t.mcp_servers, BotToolAllowlist::All(_)));
-    let mcp_mediated = host.inner.mcp.oauth().is_some()
-        && host
-            .inner
-            .mcp
-            .connectors()
-            .is_some_and(|s| !s.registry.has_corrupt_manifests());
-    if !skills_narrowed && (!mcp_narrowed || mcp_mediated) {
+    use goat2_host_ports::connectors::scope::BotScopeEvaluator;
+    let b = owner(host, card)?;
+    let mcp = &host.inner.mcp;
+    let bad = mcp.connectors().map(|s| s.registry.has_corrupt_manifests());
+    if !BotScopeEvaluator::needs_tool_refusal(
+        b.tools.as_ref(),
+        b.connectors.as_ref(),
+        mcp.oauth().is_some(),
+        bad,
+    ) {
         return None;
     }
     let id = card.engine.provider_instance_id.as_str();
-    let destination = host
+    let dst = host
         .inner
         .providers
         .instance(id)
         .and_then(|i| i.display_name.clone())
         .unwrap_or_else(|| id.to_owned());
     Some(format!(
-        "{}'s tool limits can't be applied on {destination}.",
-        bot.name
+        "{}'s tool limits can't be applied on {dst}.",
+        b.name
     ))
 }
 
