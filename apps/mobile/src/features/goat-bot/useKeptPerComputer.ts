@@ -230,11 +230,11 @@ export function useKeptPerComputer<A>(
       if (
         botComputer !== null &&
         readAt !== undefined &&
-        (stamp === null || stamp.expires !== expiry || stamp.scope !== pairing)
+        (stamp === null || stamp.expires !== expiry || (stamp.scope === null && pairing !== null))
       )
         registry.set(keptBotStampAtom(botComputer), {
           expires: readAt + KEPT_SUMMARY_TTL,
-          scope: pairing,
+          scope: pairing ?? stamp?.scope ?? null,
         });
       if (settled !== stored) store(settled);
     }

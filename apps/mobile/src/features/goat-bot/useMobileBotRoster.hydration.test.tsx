@@ -345,3 +345,17 @@ it.each(["account", "pairing", "expiry"])(
     expect(app.names()).toEqual(["Renamed", "New"]);
   },
 );
+
+it("retains the original pairing of a settled answer across a transient missing route", async () => {
+  await using app = await phone(false);
+  await act(async () => {
+    app.link("connected", true);
+    app.registry.set(query, AsyncResult.success(prior));
+  });
+  expect(app.names()).toEqual(["One", "Two"]);
+  await act(async () => app.registry.set(app.pairing, null));
+  const before = app.commits.length;
+  await act(async () => app.registry.set(app.pairing, "b"));
+  expect(app.names()).toEqual([]);
+  for (const names of app.commits.slice(before)) expect(names).toEqual([]);
+});

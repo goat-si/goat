@@ -8,7 +8,11 @@ import { environmentCatalog } from "../../connection/catalog";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
 import { environmentPresentations } from "../../state/presentation";
-import { getKeptSummaryPersistence, keptSummaryChangeAtom, staleAtom } from "./keptPerComputerStore";
+import {
+  getKeptSummaryPersistence,
+  keptSummaryChangeAtom,
+  staleAtom,
+} from "./keptPerComputerStore";
 import { KEPT_SUMMARY_TTL, type KeptSummary } from "./keptSummaryStore";
 import { isComputerReadable, useComputerReadable } from "./useKeptPerComputer";
 
@@ -48,7 +52,9 @@ export function useKeptBotSummary(
   const accountAtom = persistence?.accountAtom ?? NO_ACCOUNT;
   const account = useAtomValue(accountAtom);
   const connected = useAtomValue(connectedComputersAtom);
-  const restart = useAtomValue(environmentId === null ? NO_RESTART : staleAtom("bots", environmentId));
+  const restart = useAtomValue(
+    environmentId === null ? NO_RESTART : staleAtom("bots", environmentId),
+  );
   const readableNow = useComputerReadable(environmentId) && restart === null;
   const selected = throughReconnect && environmentId !== null;
   const live = selected && connected.has(environmentId);
@@ -66,14 +72,13 @@ export function useKeptBotSummary(
     readonly summary: OfflineBotSummary;
   } | null>();
 
+  const scope = held?.summary.bots?.scope ?? held?.summary.asks?.scope;
   const allowed =
     visible &&
     held != null &&
     held.valid() &&
     (selected ? readableNow : !connected.has(held.summary.environmentId)) &&
-    (routeAtom === undefined ||
-      (!live && route === null) ||
-      route === (held.summary.bots?.scope ?? held.summary.asks?.scope)) &&
+    (routeAtom === undefined || (!live && route === null) || route === scope?.split(".", 1)[0]) &&
     held.selected === environmentId &&
     (selected || held.revision === revision) &&
     (selected

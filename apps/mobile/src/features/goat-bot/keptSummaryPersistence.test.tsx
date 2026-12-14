@@ -274,6 +274,8 @@ vi.mock("../../native/native-layout-metrics", () => ({
 
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentSession } from "../../state/session";
+import { penMachineRecords, penMachineTarget } from "../../connection/penMachines";
+import { secureStore } from "../../persistence/namespaced-secure-store";
 import {
   botSummaryCloudAccountKey,
   botSummaryGlobalPurgeKey,
@@ -297,6 +299,7 @@ import * as RpcSession from "@goat2/client-runtime/rpc/session";
 import * as HttpClient from "effect/http/HttpClient";
 import { PenSocket } from "../../connection/penSocket";
 import { environmentPresentations } from "../../state/presentation";
+import { useKeptBotSummary } from "./useOfflineBotSummary";
 import { createMobileKeptSummaryPersistence } from "./keptSummaryPersistence";
 
 const env = EnvironmentId.make("studio");
@@ -594,6 +597,64 @@ it("keeps independently authorized pairings and refuses a different or missing c
   expect(JSON.stringify(device.inspect())).not.toMatch(
     /token-[abc]|Private instructions|private-thread/,
   );
+});
+
+it("persists a Pen roster without HTTP auth and fences key rotation, refusal and removal", async () => {
+  using device = phone();
+  const records = penMachineRecords(secureStore);
+  const machine = {
+    nodeId: "a".repeat(26), noisePub: "fixture-public", phoneKeyRef: "goat.pen.key.fixture",
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  const target = penMachineTarget(machine, env, machine.label);
+  const catalog = { isReady: true, entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]) };
+  await records.set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  {
+    await using app = device.open();
+    app.registry.set(environmentCatalog.catalogValueAtom as never, catalog as never);
+    app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+      Option.some({ target, httpAuthorization: null }) as never);
+    await app.save("Pen Scout");
+    await app.saveAsk();
+    expect(keptRows(device)).toHaveLength(2);
+    expect(JSON.stringify(keptRows(device))).not.toMatch(/fixture|Private|private-thread/);
+  }
+  await using app = device.open();
+  app.registry.set(environmentCatalog.catalogValueAtom as never, catalog as never);
+  expect((await app.restore())?.data[0]?.name).toBe("Pen Scout");
+  // The cold reader and the live route use the same verified Pen scope through serverConfig.
+  const screen = document.createElement("div");
+  const root = createRoot(screen);
+  function Roster() {
+    const summary = useKeptBotSummary(env, true, true);
+    return <span>{summary?.bots?.data[0]?.name} {summary?.asks?.data.total}</span>;
+  }
+  try {
+    await act(async () => root.render(
+      <RegistryContext value={app.registry}><Roster /></RegistryContext>,
+    ));
+    await vi.waitFor(() => expect(screen.textContent).toBe("Pen Scout 1"));
+    await act(async () => {
+      app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+        Option.some({ target, httpAuthorization: null }) as never);
+      app.registry.set(environmentPresentations.presentationsAtom as never,
+        new Map([[env, { connection: { phase: "connected" }, serverConfig: null }]]) as never);
+    });
+    expect(screen.textContent).toBe("Pen Scout 1");
+    expect(await app.liveScopes()).toEqual([(await app.restore())?.scope]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+  fixture.secureItems.delete(machine.phoneKeyRef);
+  expect(await app.restore()).toBeNull();
+  fixture.secureItems.set(machine.phoneKeyRef, "rotated");
+  expect(await app.restore()).toBeNull();
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  await records.set(machine.nodeId, JSON.stringify({ ...machine, refusedAt: now }));
+  expect(await app.restore()).toBeNull();
+  await records.remove(machine.nodeId);
+  expect(await app.restore()).toBeNull();
 });
 
 it("rejects an in-flight live scope when the same computer changes its prepared pairing", async () => {
