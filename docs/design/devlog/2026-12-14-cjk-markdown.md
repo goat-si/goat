@@ -25,3 +25,9 @@ Reproduce IMG_3393 with bold Korean prose surrounding an inline code span and a 
 The first review of `f90aabb815` found that the Notes preview passes through raw Markdown. Its task matcher could strip delimiters still visible beside a link. The linked task reproduced a refused tap. Two more regressions reproduced on nested strike around strong inline code and on a literal backslash before the closing code marker. The second review provider returned HTTP 429 without a verdict on that revision.
 
 `af3b61930e` gives the preview and tap matcher the same display copy, uses the original checkbox slot for writes and tests the resulting outbox body. Propagating boundary eligibility into adjacent nested runs keeps the inner code bold. Both native token indexes now include backticks after backslashes. Observed 200 focused tests passing via `pnpm -C apps/mobile test NoteRouteScreen.test.tsx note-markdown.test.ts markdownDocument.test.ts`, Swift 25 and Kotlin 1,566 core checks, and four successful Hermes module compilations.
+
+## Code before dollar pairing
+
+At `5e37ddc125`, Astra confirmed the checkbox repair with zero P0/P1. Grok identified an earlier dollar pairing with the dollar in a later code span. Reproduced in a Swift probe and red tests in all three native parsers. A price followed by inline code also suppressed the next MD4C CJK repair.
+
+`6512bdf32e` indexes equal-width backticks before pairing dollars and skips code contents. A formula with an actual closing dollar outside the code remains opaque. The enriched display copy also coalesces tightly nested mixed underscore and asterisk emphasis. Observed 29 Swift core checks, 1,570 Kotlin core checks, Android compilation, 12 Rust inline tests, 171 mobile focused tests, 73 shared tests and shared typecheck passing, including the price, real formula and mixed-run regressions. The simulator requirement is unchanged.
