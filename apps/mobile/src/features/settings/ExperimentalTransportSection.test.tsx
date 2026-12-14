@@ -70,6 +70,7 @@ describe("ExperimentalTransportSection", () => {
   let root: Root;
 
   beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     container = document.createElement("div");
     root = createRoot(container);
     lastSwitch.props = null;
@@ -77,6 +78,7 @@ describe("ExperimentalTransportSection", () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    vi.unstubAllGlobals();
     resetHotShellStoreForTests();
     resetPenTransportSwitchForTests();
   });

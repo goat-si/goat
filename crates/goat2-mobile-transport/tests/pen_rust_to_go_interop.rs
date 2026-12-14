@@ -1,14 +1,14 @@
 //! Live cross-language interoperability tests: Rust Pen initiator (`goat2-mobile-transport`)
-//! talking to the authoritative Go Pen responder (`pen/internal/interopharness`) over loopback.
+//! talking to the authoritative Go Pen responder (`pen/internal/interoptest`) over loopback.
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_mobile_transport::pen::client::{
     PenClientError, PenDialOptions, WinningPathKind, dial_pen_session, splice_pen_stream,
     upgrade_inner_websocket,
 };
-use goat2_mobile_transport::pen::pathrace::RelayWinnerCache;
 use goat2_mobile_transport::pen::identity::{PenIdentity, decode_b64url};
 use goat2_mobile_transport::pen::noise::{NEGOTIATED_REKEY_INTERVAL, PqMode};
+use goat2_mobile_transport::pen::pathrace::RelayWinnerCache;
 use goat2_mobile_transport::pen::wire::ChannelTag;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,10 @@ fn build_go_harness_once() -> PathBuf {
         let pen_dir = repo_root().join("pen");
         let out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
         std::fs::create_dir_all(&out_dir).expect("create CARGO_TARGET_TMPDIR");
-        let bin_path = out_dir.join(format!("pen-interopharness-{}", std::process::id()));
+        let bin_path = out_dir.join(format!(
+            "pen-interopharness{}",
+            std::env::consts::EXE_SUFFIX
+        ));
         let status = Command::new("go")
             .current_dir(&pen_dir)
             .args([
@@ -235,7 +238,7 @@ async fn rust_initiator_receives_go_explained_refusals() {
             ask_refusal: true,
             timeout: Duration::from_secs(10),
             allow_loopback_direct: false,
-        enforce_relay_allowlist: false,
+            enforce_relay_allowlist: false,
         };
         let err = dial_pen_session(&opts, &client_id, &winners, None, &cancel, &canceled)
             .await
@@ -356,9 +359,7 @@ async fn rust_dev_channel_isolation_against_go_dev_responder() {
 #[test]
 fn compiled_relay_allowlist_and_atomic_binary_grant_invariants() {
     use goat2_mobile_transport::pen::client::{SocketNegotiationState, ZstdGrantMode};
-    use goat2_mobile_transport::pen::wire::{
-        allowed_relays, compiled_relays, fallback_relays_for,
-    };
+    use goat2_mobile_transport::pen::wire::{allowed_relays, compiled_relays, fallback_relays_for};
 
     let release_list = compiled_relays(ChannelTag::Release);
     let dev_list = compiled_relays(ChannelTag::Dev);
@@ -462,8 +463,11 @@ async fn magicdns_quad100_udp_resolver_enforces_tailnet_only_answers() {
     assert_eq!(res, Some(vec![IpAddr::V4(Ipv4Addr::new(100, 64, 12, 34))]));
 
     // 2. Mixed answer containing Tailscale + RFC 1918 LAN IP -> entire answer rejected!
-    let poisoned_dns =
-        run_mock_dns(vec![Ipv4Addr::new(100, 64, 12, 34), Ipv4Addr::new(192, 168, 1, 9)]).await;
+    let poisoned_dns = run_mock_dns(vec![
+        Ipv4Addr::new(100, 64, 12, 34),
+        Ipv4Addr::new(192, 168, 1, 9),
+    ])
+    .await;
     let res2 =
         resolve_magicdns_quad100("mac.tail.ts.net", poisoned_dns, Duration::from_secs(2)).await;
     assert_eq!(res2, None);

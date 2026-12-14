@@ -19,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/goat-si/goat/apps/pen/internal/directaddrs"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -190,10 +191,12 @@ func main() {
 			defer ws.CloseNow()
 
 			outer := &wsRelayConn{ws: ws}
+			var wantsAddresses bool
 			sec, err := session.Respond(r.Context(), outer, id, nodeID, func(kind byte, _ []byte, p session.Payload) ([]byte, error) {
 				if kind != session.KindSession {
 					return nil, errors.New("unexpected kind")
 				}
+				wantsAddresses = p.Stream == directaddrs.Stream
 				switch p.Name {
 				case "echo":
 					return nil, nil
@@ -213,6 +216,13 @@ func main() {
 				return
 			}
 			defer sec.Close(1000)
+			if wantsAddresses {
+				record, err := directaddrs.Encode([]string{ln.Addr().String()})
+				if err == nil {
+					_ = sec.Send(record)
+				}
+				return
+			}
 
 			innerClient, innerServer := net.Pipe()
 			innerCtx, cancelInner := context.WithCancel(r.Context())

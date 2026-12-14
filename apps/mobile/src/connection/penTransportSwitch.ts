@@ -73,6 +73,7 @@ interface FrozenLaunchRuntime {
   rolledBack: boolean;
   rolledBackAtMs: number | null;
   fellBackToGo: boolean;
+  awaitingForeground?: boolean;
   activated: boolean;
   healthyCleared: boolean;
   healthTimer: ReturnType<typeof setTimeout> | null;
@@ -284,10 +285,15 @@ export function penTransportLaunch(
  * and arms the 10-second health window timer. Returns `false` if storage failed and froze fallback
  * to `"go"`.
  */
-export function markPenTransportRustActivated(): boolean {
+export function markPenTransportRustActivated(foreground = true): boolean {
   const rt = globalSlot().__GOAT_PEN_TRANSPORT_LAUNCH__;
   if (rt === undefined || rt.effectiveBackend !== "rust") return false;
   if (rt.activated) return true;
+  if (!foreground) {
+    rt.awaitingForeground = true;
+    return true;
+  }
+  rt.awaitingForeground = false;
 
   const read = readPersisted(rt.kv);
   if (!read.ok) {
@@ -328,6 +334,13 @@ export function markPenTransportRustHealthy(): void {
     pendingActivation: false,
     crashes: 0,
   });
+}
+
+/** A background-only wake must not spend a crash attempt on ordinary OS termination. */
+export function notifyPenTransportAppForegrounded(): void {
+  if (globalSlot().__GOAT_PEN_TRANSPORT_LAUNCH__?.awaitingForeground) {
+    markPenTransportRustActivated();
+  }
 }
 
 /**

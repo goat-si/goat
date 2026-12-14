@@ -21,8 +21,8 @@ use goat2_mobile_transport::pen::noise::{
     parse_rekey_interval, prologue, service_invite_id, service_psk,
 };
 use goat2_mobile_transport::pen::pathrace::{
-    CandidateKind, RaceEvent, RaceOutcome, compute_schedule, evaluate_race_events,
-    is_tailscale_ip, plan_candidates, validate_magicdns_answer,
+    CandidateKind, RaceEvent, RaceOutcome, compute_schedule, evaluate_race_events, is_tailscale_ip,
+    plan_candidates, validate_magicdns_answer,
 };
 use goat2_mobile_transport::pen::stream::{PenStreamState, StreamRecord};
 use goat2_mobile_transport::pen::wire::{
@@ -331,7 +331,9 @@ fn verify_transcript(
     }
 
     let rec_slices: Vec<&[u8]> = confirm_records.iter().map(Vec::as_slice).collect();
-    let mut resp_sec = resp_pending.confirm(&rec_slices).expect("responder confirm");
+    let mut resp_sec = resp_pending
+        .confirm(&rec_slices)
+        .expect("responder confirm");
     assert_eq!(resp_sec.hybrid, tr.hybrid);
 
     let init_ct = init_sec
@@ -368,7 +370,10 @@ fn verify_transcript(
     assert!(!tr.payload1.is_empty());
     assert!(!tr.payload2.is_empty());
     if tr.hybrid {
-        assert_eq!(unhex(tr.mlkem_encapsulation_key.as_deref().unwrap()).len(), 1184);
+        assert_eq!(
+            unhex(tr.mlkem_encapsulation_key.as_deref().unwrap()).len(),
+            1184
+        );
         assert_eq!(unhex(tr.mlkem_ciphertext.as_deref().unwrap()).len(), 1088);
         assert_eq!(unhex(tr.mlkem_shared_secret.as_deref().unwrap()).len(), 32);
     }
@@ -379,12 +384,16 @@ fn conformance_01_noise_handshake() {
     let f: NoiseConformanceFile = read_vector_json("01-noise-handshake.json");
     assert_eq!(f.schema, "pen-conformance/1");
 
-    let resp =
-        PenIdentity::from_seeds(unhex_32(&f.responder.sign_seed), unhex_32(&f.responder.noise_priv))
-            .unwrap();
-    let init =
-        PenIdentity::from_seeds(unhex_32(&f.initiator.sign_seed), unhex_32(&f.initiator.noise_priv))
-            .unwrap();
+    let resp = PenIdentity::from_seeds(
+        unhex_32(&f.responder.sign_seed),
+        unhex_32(&f.responder.noise_priv),
+    )
+    .unwrap();
+    let init = PenIdentity::from_seeds(
+        unhex_32(&f.initiator.sign_seed),
+        unhex_32(&f.initiator.noise_priv),
+    )
+    .unwrap();
     assert_eq!(resp.sign_pub_b64(), f.responder.sign_pub);
     assert_eq!(resp.noise_pub_b64(), f.responder.noise_pub);
     assert_eq!(resp.node_id(), f.responder.node_id);
@@ -395,7 +404,15 @@ fn conformance_01_noise_handshake() {
     let secret = unhex(&f.invite_secret);
     assert_eq!(invite_id(ChannelTag::Release, &secret), f.invite_id);
     assert_eq!(
-        to_hex(join_psk(ChannelTag::Release, &secret, &resp.node_id(), resp.noise_pub()).as_ref()),
+        to_hex(
+            join_psk(
+                ChannelTag::Release,
+                &secret,
+                &resp.node_id(),
+                resp.noise_pub()
+            )
+            .as_ref()
+        ),
         f.join_psk
     );
 
@@ -463,7 +480,10 @@ fn conformance_01_noise_handshake() {
     // Service pair + SAS + 6-digit boundary codes
     let sp = &f.ikpsk2_service_pair;
     let svc_secret = unhex(&sp.secret);
-    assert_eq!(service_invite_id(ChannelTag::Release, &svc_secret), sp.invite_id);
+    assert_eq!(
+        service_invite_id(ChannelTag::Release, &svc_secret),
+        sp.invite_id
+    );
     assert_eq!(
         to_hex(
             service_psk(
@@ -552,7 +572,10 @@ fn conformance_01_noise_handshake() {
         true,
     )
     .unwrap_err();
-    assert_eq!(matches!(req_err, NoiseError::PqRequired), ov.require_mode_fails);
+    assert_eq!(
+        matches!(req_err, NoiseError::PqRequired),
+        ov.require_mode_fails
+    );
 
     // Explained refusals (unlisted and unregistered)
     for er in &f.explained_refusals {
@@ -598,7 +621,12 @@ fn conformance_01_noise_handshake() {
         match nc.kind.as_str() {
             "x25519_pubkey" => {
                 let raw = unhex(nc.input_hex.as_deref().unwrap());
-                assert_eq!(!valid_x25519_public(&raw), nc.expected_rejected, "{}", nc.name);
+                assert_eq!(
+                    !valid_x25519_public(&raw),
+                    nc.expected_rejected,
+                    "{}",
+                    nc.name
+                );
             }
             "rekey_payload" => {
                 let res = parse_rekey_interval(nc.payload.as_deref().unwrap().as_bytes());
@@ -675,11 +703,17 @@ fn conformance_01_noise_handshake() {
 
     // Nonce boundary: ordinary encrypt rejects u64::MAX, allows u64::MAX - 1
     let mut cs_edge = CipherState::new([0x11u8; 32], u64::MAX, LEGACY_REKEY_INTERVAL);
-    assert_eq!(cs_edge.encrypt_record(b"hi").unwrap_err(), NoiseError::NonceExhausted);
+    assert_eq!(
+        cs_edge.encrypt_record(b"hi").unwrap_err(),
+        NoiseError::NonceExhausted
+    );
     let mut cs_max_valid = CipherState::new([0x11u8; 32], u64::MAX - 1, LEGACY_REKEY_INTERVAL);
     assert!(cs_max_valid.encrypt_record(b"hi").is_ok());
     assert_eq!(cs_max_valid.nonce(), u64::MAX);
-    assert_eq!(cs_max_valid.encrypt_record(b"hi").unwrap_err(), NoiseError::NonceExhausted);
+    assert_eq!(
+        cs_max_valid.encrypt_record(b"hi").unwrap_err(),
+        NoiseError::NonceExhausted
+    );
 
     // Unused KIND_JOIN sanity check
     assert_eq!(KIND_JOIN, 0x03);
@@ -786,9 +820,18 @@ fn conformance_02_wire_frames() {
     assert_eq!(f.schema, "pen-conformance/1");
     assert_eq!(f.header_len, HEADER_LEN);
     assert_eq!(f.max_relay_message, MAX_RELAY_MESSAGE);
-    assert_eq!(f.max_stream_data, goat2_mobile_transport::pen::stream::MAX_STREAM_DATA);
-    assert_eq!(f.stream_window, goat2_mobile_transport::pen::stream::STREAM_WINDOW);
-    assert_eq!(f.credit_every, goat2_mobile_transport::pen::stream::CREDIT_EVERY);
+    assert_eq!(
+        f.max_stream_data,
+        goat2_mobile_transport::pen::stream::MAX_STREAM_DATA
+    );
+    assert_eq!(
+        f.stream_window,
+        goat2_mobile_transport::pen::stream::STREAM_WINDOW
+    );
+    assert_eq!(
+        f.credit_every,
+        goat2_mobile_transport::pen::stream::CREDIT_EVERY
+    );
 
     for mf in &f.mux_frames {
         let frame = MuxFrame {
@@ -1078,9 +1121,24 @@ fn conformance_03_relay_protocol() {
         if qr.valid {
             let parsed = res.unwrap_or_else(|e| panic!("QR {} failed: {e}", qr.name));
             assert_eq!(parsed.version, qr.version, "{}", qr.name);
-            assert_eq!(parsed.node_id, qr.node_id.as_deref().unwrap(), "{}", qr.name);
-            assert_eq!(parsed.relays, qr.relays.clone().unwrap_or_default(), "{}", qr.name);
-            assert_eq!(parsed.direct, qr.direct.clone().unwrap_or_default(), "{}", qr.name);
+            assert_eq!(
+                parsed.node_id,
+                qr.node_id.as_deref().unwrap(),
+                "{}",
+                qr.name
+            );
+            assert_eq!(
+                parsed.relays,
+                qr.relays.clone().unwrap_or_default(),
+                "{}",
+                qr.name
+            );
+            assert_eq!(
+                parsed.direct,
+                qr.direct.clone().unwrap_or_default(),
+                "{}",
+                qr.name
+            );
         } else {
             let err = res.expect_err(&format!("QR {} should fail", qr.name));
             let goat2_mobile_transport::pen::wire::PairingQrError::Rejected { code, .. } = err;
@@ -1161,10 +1219,22 @@ struct TransitionEventVec {
 fn conformance_04_pathrace_selection() {
     let f: PathraceFile = read_vector_json("04-pathrace-selection.json");
     assert_eq!(f.schema, "pen-conformance/1");
-    assert_eq!(f.direct_head_start_ms, goat2_mobile_transport::pen::pathrace::DEFAULT_DIRECT_HEAD_START_MS);
-    assert_eq!(f.primary_head_start_ms, goat2_mobile_transport::pen::pathrace::DEFAULT_PRIMARY_HEAD_START_MS);
-    assert_eq!(f.fallback_head_start_ms, goat2_mobile_transport::pen::pathrace::DEFAULT_FALLBACK_HEAD_START_MS);
-    assert_eq!(f.max_relay_winners, goat2_mobile_transport::pen::pathrace::MAX_RELAY_WINNERS);
+    assert_eq!(
+        f.direct_head_start_ms,
+        goat2_mobile_transport::pen::pathrace::DEFAULT_DIRECT_HEAD_START_MS
+    );
+    assert_eq!(
+        f.primary_head_start_ms,
+        goat2_mobile_transport::pen::pathrace::DEFAULT_PRIMARY_HEAD_START_MS
+    );
+    assert_eq!(
+        f.fallback_head_start_ms,
+        goat2_mobile_transport::pen::pathrace::DEFAULT_FALLBACK_HEAD_START_MS
+    );
+    assert_eq!(
+        f.max_relay_winners,
+        goat2_mobile_transport::pen::pathrace::MAX_RELAY_WINNERS
+    );
 
     for dc in &f.dedup_cases {
         let got = plan_candidates(&dc.direct_in, &dc.relays_in, &dc.fallback_in);
@@ -1182,10 +1252,23 @@ fn conformance_04_pathrace_selection() {
     }
 
     for sc in &f.schedule_cases {
-        let got = compute_schedule(sc.relay_won_last, sc.has_direct, sc.relay_count, sc.has_fallback);
+        let got = compute_schedule(
+            sc.relay_won_last,
+            sc.has_direct,
+            sc.relay_count,
+            sc.has_fallback,
+        );
         assert_eq!(got.direct_start_ms, sc.direct_start_ms, "{}", sc.name);
-        assert_eq!(got.primary_relay_start_ms, sc.primary_relay_start_ms, "{}", sc.name);
-        assert_eq!(got.secondary_relay_start_ms, sc.secondary_relay_start_ms, "{}", sc.name);
+        assert_eq!(
+            got.primary_relay_start_ms, sc.primary_relay_start_ms,
+            "{}",
+            sc.name
+        );
+        assert_eq!(
+            got.secondary_relay_start_ms, sc.secondary_relay_start_ms,
+            "{}",
+            sc.name
+        );
         assert_eq!(got.fallback_start_ms, sc.fallback_start_ms, "{}", sc.name);
     }
 
@@ -1211,7 +1294,8 @@ fn conformance_04_pathrace_selection() {
                 other => panic!("unknown event {other}"),
             })
             .collect();
-        let (outcome, relay_won, aborted) = evaluate_race_events(tc.initial_relay_won_last, &events);
+        let (outcome, relay_won, aborted) =
+            evaluate_race_events(tc.initial_relay_won_last, &events);
         let out_str = match outcome {
             RaceOutcome::Continue => "continue",
             RaceOutcome::Direct => "direct",
@@ -1332,7 +1416,10 @@ fn conformance_05_identity_login() {
 
     let phone = PenIdentity::from_phone_noise_key(unhex_32(&f.phone_from_noise_key.noise_priv_hex))
         .unwrap();
-    assert_eq!(to_hex(phone.sign_seed()), f.phone_from_noise_key.sign_seed_hex);
+    assert_eq!(
+        to_hex(phone.sign_seed()),
+        f.phone_from_noise_key.sign_seed_hex
+    );
     assert_eq!(phone.sign_pub_b64(), f.phone_from_noise_key.sign_pub_b64);
     assert_eq!(phone.noise_pub_b64(), f.phone_from_noise_key.noise_pub_b64);
     assert_eq!(phone.node_id(), f.phone_from_noise_key.node_id);
@@ -1353,9 +1440,11 @@ fn conformance_05_identity_login() {
     }
 
     // Reconstruct every login proof message and verify Ed25519 signature identically to Go.
-    let first_assertion =
-        Assertion::parse_b64(&f.assertion_checks[0].body_b64, &f.assertion_checks[0].sig_b64)
-            .unwrap();
+    let first_assertion = Assertion::parse_b64(
+        &f.assertion_checks[0].body_b64,
+        &f.assertion_checks[0].sig_b64,
+    )
+    .unwrap();
     assert_eq!(first_assertion.hash(), f.assertion_hash);
 
     let device_code_raw: Vec<u8> = (0..32u8).map(|i| 0xa0 + i).collect();
@@ -1372,8 +1461,12 @@ fn conformance_05_identity_login() {
             "register" => register_message(&first_assertion.body, MESH_ID),
             "entitlement_refresh" => entitlement_refresh_message(ACCT_ID, TS_MS),
             "delete_account" => delete_account_message(ACCT_ID, TS_MS),
-            "early_access_redeem" => redeem_early_access_message(ACCT_ID, " goat-ab12-cd34 ", TS_MS),
-            "mesh_vouch" => vouch_message(ACCT_ID, MESH_ID, node.sign_pub(), node.noise_pub(), TS_MS),
+            "early_access_redeem" => {
+                redeem_early_access_message(ACCT_ID, " goat-ab12-cd34 ", TS_MS)
+            }
+            "mesh_vouch" => {
+                vouch_message(ACCT_ID, MESH_ID, node.sign_pub(), node.noise_pub(), TS_MS)
+            }
             "link_identity" => {
                 link_identity_message(&first_assertion.body, "google", "id-token-sample")
             }
@@ -1411,6 +1504,12 @@ fn conformance_05_identity_login() {
             assert!(a.for_keys(&sp, &np));
             Ok(())
         });
-        assert_eq!(res.is_ok(), ac.expected_ok, "assertion check {}: {:?}", ac.name, res);
+        assert_eq!(
+            res.is_ok(),
+            ac.expected_ok,
+            "assertion check {}: {:?}",
+            ac.name,
+            res
+        );
     }
 }

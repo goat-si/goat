@@ -143,7 +143,10 @@ impl PenStreamState {
     /// Record outbound DATA payload sent (caller must wait when `len > available_send_window()`).
     pub fn on_send_data(&mut self, len: usize) -> Result<(), StreamError> {
         if self.sent_fin {
-            return Err(StreamError::Protocol(close_code::CRYPTO, "DATA after local FIN"));
+            return Err(StreamError::Protocol(
+                close_code::CRYPTO,
+                "DATA after local FIN",
+            ));
         }
         if self.inflight.saturating_add(len) > STREAM_WINDOW {
             return Err(StreamError::Protocol(

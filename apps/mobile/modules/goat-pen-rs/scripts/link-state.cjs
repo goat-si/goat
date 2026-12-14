@@ -36,6 +36,8 @@ const FINGERPRINT_CRATES = [
 const FINGERPRINT_FILES = [
   "Cargo.toml",
   "Cargo.lock",
+  "pen/internal/relays/dev.txt",
+  "pen/internal/relays/release.txt",
   "rust-toolchain.toml",
   "apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh",
   "apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh",

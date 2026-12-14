@@ -7,6 +7,7 @@ import {
   markPenTransportRustActivated,
   markPenTransportRustHealthy,
   notifyPenTransportAppBackgrounded,
+  notifyPenTransportAppForegrounded,
   penTransportLaunch,
   resetPenTransportSwitchForTests,
   setPenTransportPreference,
@@ -153,6 +154,28 @@ describe("penTransportSwitch", () => {
     const finalLaunch = penTransportLaunch(deps);
     expect(finalLaunch.active).toBe("rust");
     expect(finalLaunch.rolledBack).toBe(false);
+  });
+
+  it("charges background activations only when promoted to foreground, once", () => {
+    vi.useFakeTimers();
+    const kv = createMemoryKvBackend();
+    const deps = { kv, isDurable: () => true };
+    penTransportLaunch(deps);
+    setPenTransportPreference("rust");
+    for (let i = 0; i < 3; i++) {
+      resetPenTransportSwitchForTests();
+      expect(penTransportLaunch(deps).active).toBe("rust");
+      expect(markPenTransportRustActivated(false)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    notifyPenTransportAppForegrounded();
+    notifyPenTransportAppForegrounded();
+    expect(vi.getTimerCount()).toBe(1);
+    resetPenTransportSwitchForTests();
+    expect(penTransportLaunch(deps).active).toBe("rust");
+    expect(markPenTransportRustActivated()).toBe(true);
+    resetPenTransportSwitchForTests();
+    expect(penTransportLaunch(deps).rolledBack).toBe(true);
   });
 
   it("promotes health cleanly on background transition after activation", () => {

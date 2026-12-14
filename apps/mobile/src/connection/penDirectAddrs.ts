@@ -2,6 +2,7 @@ import { loadPenNative } from "../native/lazyNativeModules";
 import { secureStore } from "../persistence/namespaced-secure-store";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, type PenMachine } from "./penMachines";
 import { nodeItems, type SecureItems } from "./penSecureItems";
+import { activeRustPenAdapter } from "./penTransportBridge";
 import { forgetPenSocketNodeState } from "./penSocket";
 
 /** The part of the Pen native module that holds the direct addresses each paired node told this phone. */
@@ -27,16 +28,22 @@ export async function forgetPenDirectAddrsForEnvironment(
     if (raw !== null && (JSON.parse(raw) as PenMachine).environmentId === environmentId) nodeIds.push(nodeId);
   }
   if (nodeIds.length === 0) return;
-  const native = await loadNative();
-  for (const nodeId of nodeIds) {
+  const native = loadNative();
+  await Promise.all(nodeIds.map(async (nodeId) => {
     forgetPenSocketNodeState(nodeId);
-    await native.forgetDirectAddrs(nodeId);
-  }
+    await Promise.all([
+      activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
+      native.then((pen) => pen.forgetDirectAddrs(nodeId)),
+    ]);
+  }));
 }
 
 /** Drops every node's direct addresses (clearing all of the phone's caches). */
 export async function clearPenDirectAddrs(
   loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
 ): Promise<void> {
-  await (await loadNative()).clearDirectAddrs();
+  await Promise.all([
+    activeRustPenAdapter()?.clearDirectAddrs(),
+    loadNative().then((pen) => pen.clearDirectAddrs()),
+  ]);
 }

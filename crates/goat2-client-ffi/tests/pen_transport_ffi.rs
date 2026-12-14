@@ -2,7 +2,7 @@
 //!
 //! Covers:
 //! - Lazy Tokio runtime creation + sync-only FFI identity helpers.
-//! - Live Rust FFI <-> Go responder (`pen/internal/interopharness`) open/send/close + explained refusals.
+//! - Live Rust FFI <-> Go responder (`pen/internal/interoptest`) open/send/close + explained refusals.
 //! - Listener error and panic containment -> `1011` single terminal `on_close` + zero lock poisoning.
 //! - Lock-free reentrant callbacks (including calling `shutdown()` from inside a Tokio worker callback!).
 //! - Ungranted binary fail-closed (`1003`) vs granted `InboundBinaryProcessor` Z1 decoding.
@@ -38,7 +38,10 @@ fn build_go_harness_once() -> PathBuf {
         let pen_dir = repo_root().join("pen");
         let out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
         std::fs::create_dir_all(&out_dir).expect("create CARGO_TARGET_TMPDIR");
-        let bin_path = out_dir.join(format!("pen-ffi-interopharness-{}", std::process::id()));
+        let bin_path = out_dir.join(format!(
+            "pen-ffi-interopharness{}",
+            std::env::consts::EXE_SUFFIX
+        ));
         let status = Command::new("go")
             .current_dir(&pen_dir)
             .args([
@@ -230,7 +233,12 @@ impl PenSocketListener for RecordingListener {
     }
 }
 
-fn make_open_opts(go: &GoResponder, socket_id: &str, generation: u64, service: &str) -> PenOpenOptions {
+fn make_open_opts(
+    go: &GoResponder,
+    socket_id: &str,
+    generation: u64,
+    service: &str,
+) -> PenOpenOptions {
     let keys = pen_new_identity().expect("new identity");
     PenOpenOptions {
         socket_id: socket_id.into(),
@@ -255,7 +263,10 @@ where
     let deadline = Instant::now() + timeout;
     loop {
         let rem = deadline.saturating_duration_since(Instant::now());
-        assert!(!rem.is_zero(), "timed out waiting for expected listener event");
+        assert!(
+            !rem.is_zero(),
+            "timed out waiting for expected listener event"
+        );
         let ev = rx.recv_timeout(rem).expect("listener event before timeout");
         if pred(&ev) {
             return ev;
@@ -281,7 +292,10 @@ fn identity_helpers_and_lazy_runtime_startup() {
 
     let mgr = PenTransportManager::new(default_pen_transport_config()).expect("create manager");
     let st = mgr.stats();
-    assert!(!st.runtime_started, "runtime must be lazy until first open_socket");
+    assert!(
+        !st.runtime_started,
+        "runtime must be lazy until first open_socket"
+    );
     assert!(!st.shutdown);
     assert_eq!(st.active_sockets, 0);
     assert_eq!(st.pending_opens, 0);
@@ -338,7 +352,10 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
         _ => unreachable!(),
     }
 
-    assert!(mgr.close_socket("sock-1".into(), 1000, "done".into()).unwrap());
+    assert!(
+        mgr.close_socket("sock-1".into(), 1000, "done".into())
+            .unwrap()
+    );
     match wait_for(&rx, Duration::from_secs(5), |e| {
         matches!(e, RecordedEvent::Close(_))
     }) {
@@ -364,8 +381,11 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
     {
         let sid = format!("refuse-{i}");
         let (l, r) = RecordingListener::new();
-        mgr.open_socket(make_open_opts(&go, &sid, (i + 2) as u64, service), l.clone())
-            .expect("open refusal socket");
+        mgr.open_socket(
+            make_open_opts(&go, &sid, (i + 2) as u64, service),
+            l.clone(),
+        )
+        .expect("open refusal socket");
         match wait_for(&r, Duration::from_secs(10), |e| {
             matches!(e, RecordedEvent::Close(_))
         }) {
@@ -411,8 +431,11 @@ fn listener_error_and_panic_terminate_with_1011_without_poisoning() {
     // Case B: listener panics on text frame -> caught, 1011 close, zero lock poisoning!
     let (l_panic, rx_panic) = RecordingListener::new();
     l_panic.panic_on_text.store(true, Ordering::Release);
-    mgr.open_socket(make_open_opts(&go, "panic-sock", 2, "echo"), l_panic.clone())
-        .expect("open panic-sock");
+    mgr.open_socket(
+        make_open_opts(&go, "panic-sock", 2, "echo"),
+        l_panic.clone(),
+    )
+    .expect("open panic-sock");
     wait_for(&rx_panic, Duration::from_secs(10), |e| {
         matches!(e, RecordedEvent::Open { .. })
     });
@@ -556,16 +579,20 @@ fn ungranted_binary_fails_closed_1003_and_granted_z1_processor_decodes_to_text()
                 .into(),
         )
         .expect("send grant");
-    wait_for(&rx2, Duration::from_secs(5), |e| {
-        matches!(e, RecordedEvent::Text { text, .. } if text.contains("transport_negotiated"))
-    });
+    wait_for(
+        &rx2,
+        Duration::from_secs(5),
+        |e| matches!(e, RecordedEvent::Text { text, .. } if text.contains("transport_negotiated")),
+    );
     // Now trigger a binary Z1 frame from the Go server!
     mgr_z1
         .send_text("z1-sock".into(), "SEND_Z1:hello-stage1".into())
         .expect("trigger z1");
-    match wait_for(&rx2, Duration::from_secs(5), |e| {
-        matches!(e, RecordedEvent::Text { text, .. } if text.starts_with("decoded-z1:"))
-    }) {
+    match wait_for(
+        &rx2,
+        Duration::from_secs(5),
+        |e| matches!(e, RecordedEvent::Text { text, .. } if text.starts_with("decoded-z1:")),
+    ) {
         RecordedEvent::Text { text, .. } => assert_eq!(text, "decoded-z1:hello-stage1"),
         _ => unreachable!(),
     }
@@ -623,7 +650,7 @@ fn socket_caps_duplicate_ids_and_cancel_open_work() {
 }
 
 #[test]
-fn record_direct_addrs_populates_cache_and_phone_noise_key_only_dials_go() {
+fn learns_direct_from_authenticated_go_and_reconnects_without_a_relay() {
     let go = GoResponder::spawn();
     let mgr = PenTransportManager::new(PenTransportConfig {
         channel: PenChannel::Release,
@@ -636,41 +663,42 @@ fn record_direct_addrs_populates_cache_and_phone_noise_key_only_dials_go() {
     })
     .expect("manager");
 
-    // Populate DirectAddrCache via FFI and dial using ONLY local_noise_key_b64 (empty sign key)
-    // plus learned direct address!
-    mgr.record_direct_addrs(
-        go.node_id.clone(),
-        go.noise_pub_b64.clone(),
-        vec![go.addr.clone()],
-    )
-    .expect("record_direct_addrs");
-
-    let keys = pen_new_identity().expect("keys");
+    let mut opts = make_open_opts(&go, "learn-relay", 1, "echo");
+    opts.local_sign_key_b64.clear();
     let (l, rx) = RecordingListener::new();
-    mgr.open_socket(
-        PenOpenOptions {
-            socket_id: "learned-direct".into(),
-            generation: 1,
-            node_id: go.node_id.clone(),
-            remote_noise_pub_b64: go.noise_pub_b64.clone(),
-            local_noise_key_b64: keys.noise_key_b64,
-            local_sign_key_b64: String::new(),
-            relays: vec![],
-            fallback_relays: vec![],
-            direct: vec![],
-            service: "echo".into(),
-            ws_path: "/ws".into(),
-            timeout_ms: 10_000,
-        },
-        l,
-    )
-    .expect("open learned direct");
-
-    match wait_for(&rx, Duration::from_secs(10), |e| {
-        matches!(e, RecordedEvent::Open { .. })
-    }) {
-        RecordedEvent::Open { path, .. } => assert_eq!(path, PenPathKind::Direct),
-        _ => unreachable!(),
+    mgr.open_socket(opts.clone(), l).expect("open relay");
+    wait_for(&rx, Duration::from_secs(10), |e| {
+        matches!(
+            e,
+            RecordedEvent::Open {
+                path: PenPathKind::Relay,
+                ..
+            }
+        )
+    });
+    opts.socket_id = "learned-direct".into();
+    opts.relays.clear();
+    let (l, rx) = RecordingListener::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while let Err(e) = mgr.open_socket(opts.clone(), l.clone()) {
+        assert!(
+            Instant::now() < deadline,
+            "no learned address after relay open: {e:?}"
+        );
+        // discipline-allow: test-fixed-sleep Poll the real cache-only open after READY and the relay callback until the bounded refresh completes.
+        std::thread::sleep(Duration::from_millis(10));
     }
+    wait_for(&rx, Duration::from_secs(10), |e| {
+        matches!(
+            e,
+            RecordedEvent::Open {
+                path: PenPathKind::Direct,
+                ..
+            }
+        )
+    });
+    opts.socket_id = "after-forget".into();
+    mgr.forget_direct_addrs(go.node_id.clone());
+    assert!(mgr.open_socket(opts, l).is_err());
     mgr.shutdown();
 }

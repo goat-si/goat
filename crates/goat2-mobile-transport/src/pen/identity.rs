@@ -91,9 +91,7 @@ pub fn decode_key_32(s: &str) -> Result<[u8; 32], IdentityError> {
         return Err(IdentityError::BadKeyLength);
     }
     let bytes = decode_b64url(s)?;
-    let arr: [u8; 32] = bytes
-        .try_into()
-        .map_err(|_| IdentityError::BadKeyLength)?;
+    let arr: [u8; 32] = bytes.try_into().map_err(|_| IdentityError::BadKeyLength)?;
     Ok(arr)
 }
 

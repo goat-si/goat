@@ -1,5 +1,5 @@
 import type * as PenModule from "@goat/mobile-pen-native";
-import { loadExpo } from "../native/lazyNativeModules";
+import { loadExpo, loadPenNative } from "../native/lazyNativeModules";
 
 /**
  * Stage 4 TypeScript adapter over the `GoatPenRs` native module's sync-only Rust Pen transport.
@@ -82,13 +82,8 @@ export interface RustPenNativeModule {
   readonly penSocketPath: (socketId: string) => string;
   readonly penForgetRelayWinners: () => void;
   readonly penForgetNodeRelayWinner: (nodeId: string) => void;
-  readonly penRecordDirectAddrs?: (
-    nodeId: string,
-    remoteNoisePub: string,
-    addrs: readonly string[],
-  ) => boolean;
-  readonly penForgetDirectAddrs?: (nodeId: string) => void;
-  readonly penClearDirectAddrs?: () => void;
+  readonly penForgetDirectAddrs: (nodeId: string) => void;
+  readonly penClearDirectAddrs: () => void;
   readonly addListener: (
     eventName:
       | "onPenSocketOpen"
@@ -107,6 +102,8 @@ export type RustPenSocketAdapter = Pick<
   | "sendText"
   | "closeSocket"
   | "socketPath"
+  | "forgetDirectAddrs"
+  | "clearDirectAddrs"
   | "forgetRelayWinners"
   | "forgetNodeRelayWinner"
   | "onSocketMessage"
@@ -165,6 +162,8 @@ function isRustPenNative(candidate: unknown): candidate is RustPenNativeModule {
     typeof mod.penSendSchemaBinary === "function" &&
     typeof mod.penCloseSocket === "function" &&
     typeof mod.penSocketPath === "function" &&
+    typeof mod.penForgetDirectAddrs === "function" &&
+    typeof mod.penClearDirectAddrs === "function" &&
     typeof mod.penForgetRelayWinners === "function" &&
     typeof mod.penForgetNodeRelayWinner === "function" &&
     typeof mod.addListener === "function"
@@ -233,6 +232,7 @@ function utf8BytesApprox(text: string): number {
 }
 
 export interface CreateRustPenAdapterOptions {
+  readonly machineSocketLimit?: () => number | null;
   readonly openWatchdogGraceMs?: number;
   readonly closeSettlementGraceMs?: number;
 }
@@ -404,6 +404,16 @@ export function createRustPenAdapter(
     openSocket(options): Promise<string> {
       const generation = nextGeneration++;
       const requestId = options.requestId ?? `rs-req-${generation}`;
+      if (!requestId.trim() || socketIdByRequestId.has(requestId)) {
+        return Promise.reject(new TypeError("requestId must be non-empty and unique while in flight"));
+      }
+      const cap = adapterOptions.machineSocketLimit?.();
+      if (cap != null) {
+        const limit = options.racer ? cap + 1 : cap;
+        if (socketIdByRequestId.size >= limit) {
+          return Promise.reject(new RangeError(`active Pen socket limit reached (max ${limit})`));
+        }
+      }
       const socketId = `rs-${requestId}-${generation}`;
       const timeoutMs = options.timeoutMs ?? 15_000;
 
@@ -522,6 +532,16 @@ export function createRustPenAdapter(
       }
     },
 
+    async forgetDirectAddrs(nodeId: string) {
+      native.penForgetDirectAddrs(nodeId);
+      native.penForgetNodeRelayWinner(nodeId);
+    },
+
+    async clearDirectAddrs() {
+      native.penClearDirectAddrs();
+      native.penForgetRelayWinners();
+    },
+
     async forgetRelayWinners(): Promise<void> {
       native.penForgetRelayWinners();
     },
@@ -619,12 +639,23 @@ export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | nu
       cachedAdapter = null;
       return null;
     }
-    cachedAdapter = createRustPenAdapter(mod);
+    const pen = await loadPenNative();
+    // Two opens can finish loading Expo together. Only one adapter owns the event subscriptions.
+    if (cachedAdapter !== undefined) return cachedAdapter;
+    cachedAdapter = createRustPenAdapter(mod, {
+      machineSocketLimit: () => pen.isMachineSocketCapEnforced() ? pen.MAX_ACTIVE_SOCKETS : null,
+    });
     return cachedAdapter;
   } catch {
     cachedAdapter = null;
     return null;
   }
+}
+
+// Only a previously initialized adapter can own learned addresses. Cleanup
+// must not initialize a second runtime on a Go-only launch.
+export function activeRustPenAdapter(): RustPenSocketAdapter | null {
+  return cachedAdapter ?? null;
 }
 
 export function resetRustPenAdapterCacheForTests(): void {

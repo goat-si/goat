@@ -22,6 +22,8 @@ function createFakeNative() {
     penSendSchemaBinary: vi.fn(() => true),
     penCloseSocket: vi.fn(() => true),
     penSocketPath: vi.fn(() => "relay"),
+    penForgetDirectAddrs: vi.fn(),
+    penClearDirectAddrs: vi.fn(),
     penForgetRelayWinners: vi.fn(),
     penForgetNodeRelayWinner: vi.fn(),
     addListener: vi.fn((eventName, cb) => {
@@ -41,6 +43,36 @@ function createFakeNative() {
 describe("penTransportBridge", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("invalidates native addresses and path winners together", async () => {
+    const { native } = createFakeNative();
+    const adapter = createRustPenAdapter(native);
+    await adapter.forgetDirectAddrs("node");
+    expect(native.penForgetDirectAddrs).toHaveBeenCalledWith("node");
+    expect(native.penForgetNodeRelayWinner).toHaveBeenCalledWith("node");
+    await adapter.clearDirectAddrs();
+    expect(native.penClearDirectAddrs).toHaveBeenCalledOnce();
+    expect(native.penForgetRelayWinners).toHaveBeenCalledOnce();
+    adapter.disposeForTests();
+  });
+
+  it("counts pending opens and allows just one extra racer when the machine cap is enabled", async () => {
+    const { native } = createFakeNative();
+    const adapter = createRustPenAdapter(native, { machineSocketLimit: () => 2 });
+    const open = (requestId: string, racer = false) => adapter.openSocket({
+      nodeId: "n", noisePub: "pub", noiseKey: "priv", relays: [], service: "goat2",
+      path: "/ws", timeoutMs: 1000, requestId, racer,
+    });
+    const pending = [open("a"), open("b")];
+    await expect(open("c")).rejects.toThrow("limit");
+    pending.push(open("race", true));
+    await expect(open("d", true)).rejects.toThrow("limit");
+    expect(native.penOpenSocket).toHaveBeenCalledTimes(3);
+    const settled = Promise.allSettled(pending);
+    for (const id of ["a", "b", "race"]) await adapter.cancelOpen(id);
+    expect((await settled).every((entry) => entry.status === "rejected")).toBe(true);
+    adapter.disposeForTests();
   });
 
   it("maps authenticated refusalReason to exact penPaths.penFailureOf classifications without trusting unauthenticated close reasons", () => {

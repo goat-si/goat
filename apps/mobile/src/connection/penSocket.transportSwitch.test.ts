@@ -8,6 +8,9 @@ import {
 } from "./penTransportSwitch";
 
 const goNative = vi.hoisted(() => ({
+  lanCandidates: vi.fn((_node: string): string[] => []),
+  isMachineSocketCapEnforced: vi.fn(() => false),
+  MAX_ACTIVE_SOCKETS: 2,
   openSocket: vi.fn(async () => "go-sock-1"),
   cancelOpen: vi.fn(async () => undefined),
   sendText: vi.fn(async () => undefined),
@@ -25,9 +28,9 @@ const rustAdapterMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@goat/mobile-pen-native", () => goNative);
-vi.mock("./penRelays", () => ({
+vi.mock("./penRelays", async (load) => ({
+  ...await load<typeof import("./penRelays")>(),
   loadPenRelays: vi.fn(async () => ["wss://relay.example"]),
-  dialPenRelays: vi.fn((_cfg: string[], relays: string[]) => relays),
 }));
 vi.mock("./penTransportBridge", () => ({
   resolveRustPenAdapter: vi.fn(async () => rustAdapterMock.current),
@@ -116,6 +119,28 @@ describe("PenSocket experimental Go/Rust transport dispatch", () => {
 
     machineSock.close();
     pairingSock.close();
+  });
+
+  it("reads current LAN hints on every Rust probe and admits cache-only reconnects", async () => {
+    const kv = createMemoryKvBackend();
+    penTransportLaunch({ kv, isDurable: () => true });
+    setPenTransportPreference("rust");
+    resetPenTransportSwitchForTests();
+    penTransportLaunch({ kv, isDurable: () => true });
+    const openSocket = vi.fn(async () => "rs-probe");
+    rustAdapterMock.current = { ...goNative, openSocket };
+    goNative.lanCandidates.mockReturnValueOnce(["10.2.3.4:4321"]);
+    const options = { nodeId: "probe", noisePub: "pub", relays: [], loadNoiseKey: async () => "priv" };
+    const probe = new PenSocket(options);
+    await vi.waitFor(() => expect(openSocket).toHaveBeenCalledWith(expect.objectContaining({
+      relays: [], direct: ["10.2.3.4:4321"],
+    })));
+    probe.close();
+    const reconnect = new PenSocket(options);
+    await vi.waitFor(() => expect(openSocket).toHaveBeenCalledTimes(2));
+    expect(goNative.lanCandidates.mock.calls).toEqual([["probe"], ["probe"]]);
+    expect(goNative.openSocket).not.toHaveBeenCalled();
+    reconnect.close();
   });
 
   it("falls back to Go cleanly without burning crash budget when GoatPenRs is unlinked", async () => {

@@ -105,6 +105,8 @@ describe("goat-pen-rs link state", () => {
     expect(inputs).toContain("crates/goat2-client-ffi/src/lib.rs");
     expect(inputs).toContain("crates/goat2-client-ffi/uniffi.toml");
     expect(inputs).toContain("Cargo.lock");
+    expect(inputs).toContain("pen/internal/relays/dev.txt");
+    expect(inputs).toContain("pen/internal/relays/release.txt");
     expect(inputs.some((file) => file.includes("/tests/"))).toBe(false);
   });
 

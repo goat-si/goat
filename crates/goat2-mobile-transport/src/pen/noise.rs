@@ -493,7 +493,12 @@ fn chacha_seal(key: &[u8; 32], n: u64, ad: &[u8], plaintext: &[u8]) -> Result<Ve
     Ok(buf)
 }
 
-fn chacha_open(key: &[u8; 32], n: u64, ad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, NoiseError> {
+fn chacha_open(
+    key: &[u8; 32],
+    n: u64,
+    ad: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, NoiseError> {
     if ciphertext.len() < 16 {
         return Err(NoiseError::Crypto);
     }
@@ -798,7 +803,11 @@ impl InitiatorHandshake {
         let (line, offered_pq) = encode_payload_with_offer(payload, pq_mode, offer_rekey)?;
         let offered_rekey = parse_rekey_interval(&line)? == NEGOTIATED_REKEY_INTERVAL;
 
-        let proto = if has_psk { PROTOCOL_IKPSK2 } else { PROTOCOL_IK };
+        let proto = if has_psk {
+            PROTOCOL_IKPSK2
+        } else {
+            PROTOCOL_IK
+        };
         let mut sym = SymmetricState::new(proto);
         sym.mix_hash(&prologue(channel, responder_node_id, kind));
         sym.mix_hash(&remote_noise_pub);
@@ -930,8 +939,7 @@ impl InitiatorHandshake {
             let mut ss = Zeroizing::new([0u8; 32]);
             ss.copy_from_slice(ss_arr.as_slice());
             ss_arr.as_mut_slice().zeroize();
-            let (h_i2r, h_r2i) =
-                derive_hybrid_keys(self.channel, &mut ss, &k_i2r, &k_r2i, &h, &ct);
+            let (h_i2r, h_r2i) = derive_hybrid_keys(self.channel, &mut ss, &k_i2r, &k_r2i, &h, &ct);
             let hybrid_send = CipherState::new(*h_i2r, 0, interval);
             let hybrid_recv = CipherState::new(*h_r2i, 0, interval);
             return Ok(PendingInitiatorSession {
@@ -1020,7 +1028,11 @@ impl ResponderHandshake {
         let mut remote_eph = [0u8; 32];
         remote_eph.copy_from_slice(re_slice);
         let has_psk = kind == KIND_JOIN;
-        let proto = if has_psk { PROTOCOL_IKPSK2 } else { PROTOCOL_IK };
+        let proto = if has_psk {
+            PROTOCOL_IKPSK2
+        } else {
+            PROTOCOL_IK
+        };
         let mut sym = SymmetricState::new(proto);
         sym.mix_hash(&prologue(channel, responder_node_id, kind));
         sym.mix_hash(local.noise_pub());
@@ -1182,8 +1194,10 @@ impl PendingResponderSession {
             if ct.len() != MLKEM768_CT_LEN {
                 return Err(NoiseError::InvalidMlKem);
             }
-            let ct_arr: [u8; MLKEM768_CT_LEN] =
-                ct.as_slice().try_into().map_err(|_| NoiseError::InvalidMlKem)?;
+            let ct_arr: [u8; MLKEM768_CT_LEN] = ct
+                .as_slice()
+                .try_into()
+                .map_err(|_| NoiseError::InvalidMlKem)?;
             let mut ss_arr = dk.decapsulate(&Array::from(ct_arr));
             let mut ss = Zeroizing::new([0u8; 32]);
             ss.copy_from_slice(ss_arr.as_slice());

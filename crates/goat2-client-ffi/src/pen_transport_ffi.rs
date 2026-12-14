@@ -23,7 +23,8 @@ use goat2_mobile_transport::pen::client::{
     BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, InboundBinaryOutcome, InboundBinaryProcessor,
     MAX_WS_FRAME_BYTES, OutboundWsFrame, PassThroughBinaryProcessor, PenClientError,
     PenDialOptions, SocketNegotiationState, WinningPathKind, dial_pen_session,
-    send_inner_ws_message, splice_pen_stream, upgrade_inner_websocket_with_cancel,
+    refresh_direct_addrs, send_inner_ws_message, splice_pen_stream,
+    upgrade_inner_websocket_with_cancel,
 };
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, decode_b64url, encode_b64url, node_id as derive_node_id,
@@ -43,8 +44,8 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
-pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 20;
-pub const DEFAULT_MAX_PENDING_OPENS: u32 = 32;
+pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 16;
+pub const DEFAULT_MAX_PENDING_OPENS: u32 = 16;
 pub const MAX_CONFIG_SOCKETS: u32 = 256;
 pub const DEFAULT_OPEN_TIMEOUT_MS: u64 = 15_000;
 const MIN_OPEN_TIMEOUT_MS: u64 = 100;
@@ -106,7 +107,7 @@ impl From<WinningPathKind> for PenPathKind {
 pub struct PenTransportConfig {
     pub channel: PenChannel,
     pub pq_mode: PenPqMode,
-    /// Enforces `max_active_sockets` (iOS keeps true at 20; Android may disable or tune).
+    /// An optional tighter application limit. Pending and active sockets share a hard ceiling of 16.
     pub enforce_socket_cap: bool,
     pub max_active_sockets: u32,
     pub max_pending_opens: u32,
@@ -213,6 +214,8 @@ pub enum PenTransportError {
     QueueFull { reason: String },
     #[error("binary capability not negotiated: {reason}")]
     NotNegotiated { reason: String },
+    #[error("transport manager state poisoned")]
+    Poisoned,
     #[error("transport manager has shut down")]
     ShutDown,
     #[error("internal transport error: {reason}")]
@@ -292,9 +295,10 @@ pub fn pen_new_identity() -> Result<PenIdentityKeys, PenTransportError> {
 #[uniffi::export]
 pub fn pen_noise_pub_from_key(noise_key_b64: String) -> Result<String, PenTransportError> {
     guard_ffi(None, || {
-        let raw = decode_b64url(&noise_key_b64).map_err(|e| PenTransportError::InvalidArgument {
-            reason: format!("invalid noise_key_b64: {e}"),
-        })?;
+        let raw =
+            decode_b64url(&noise_key_b64).map_err(|e| PenTransportError::InvalidArgument {
+                reason: format!("invalid noise_key_b64: {e}"),
+            })?;
         let key: [u8; 32] = raw
             .try_into()
             .map_err(|_| PenTransportError::InvalidArgument {
@@ -331,11 +335,11 @@ pub fn pen_node_id_from_sign_pub(sign_pub_b64: String) -> Result<String, PenTran
         let raw = decode_b64url(&sign_pub_b64).map_err(|e| PenTransportError::InvalidArgument {
             reason: format!("invalid sign_pub_b64: {e}"),
         })?;
-        let pub_key: [u8; 32] =
-            raw.try_into()
-                .map_err(|_| PenTransportError::InvalidArgument {
-                    reason: "sign_pub_b64 must decode to 32 bytes".into(),
-                })?;
+        let pub_key: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| PenTransportError::InvalidArgument {
+                reason: "sign_pub_b64 must decode to 32 bytes".into(),
+            })?;
         Ok(derive_node_id(&pub_key))
     })
 }
@@ -384,7 +388,7 @@ struct ManagerInner {
     config: PenTransportConfig,
     state: Mutex<ManagerState>,
     winners: RelayWinnerCache,
-    direct_cache: DirectAddrCache,
+    direct_cache: Arc<DirectAddrCache>,
     binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
     total_text_frames_in: AtomicU64,
     total_binary_frames_in: AtomicU64,
@@ -394,8 +398,13 @@ struct ManagerInner {
 }
 
 impl ManagerInner {
+    // Only terminal cleanup may recover the guard to drain listeners and the runtime.
+    fn checked_state(&self) -> Result<std::sync::MutexGuard<'_, ManagerState>, PenTransportError> {
+        self.state.lock().map_err(|_| PenTransportError::Poisoned)
+    }
+
     fn ensure_runtime_handle(&self) -> Result<Handle, PenTransportError> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.checked_state()?;
         if guard.shutdown {
             return Err(PenTransportError::ShutDown);
         }
@@ -450,7 +459,7 @@ impl PenTransportManager {
                     runtime: None,
                 }),
                 winners: RelayWinnerCache::new(),
-                direct_cache: DirectAddrCache::new(),
+                direct_cache: Arc::new(DirectAddrCache::new()),
                 binary_processor: Some(processor),
                 total_text_frames_in: AtomicU64::new(0),
                 total_binary_frames_in: AtomicU64::new(0),
@@ -497,17 +506,15 @@ impl PenTransportManager {
     }
 
     fn lookup_active_slot(&self, socket_id: &str) -> Result<Arc<SocketSlot>, PenTransportError> {
-        let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.inner.checked_state()?;
         if guard.shutdown {
             return Err(PenTransportError::ShutDown);
         }
-        let slot = guard
-            .slots
-            .get(socket_id)
-            .cloned()
-            .ok_or_else(|| PenTransportError::SocketNotFound {
+        let slot = guard.slots.get(socket_id).cloned().ok_or_else(|| {
+            PenTransportError::SocketNotFound {
                 socket_id: socket_id.to_owned(),
-            })?;
+            }
+        })?;
         drop(guard);
         let phase = *slot.phase.lock().unwrap_or_else(|e| e.into_inner());
         if phase != SlotPhase::Active {
@@ -538,7 +545,7 @@ impl PenTransportManager {
                         runtime: None,
                     }),
                     winners: RelayWinnerCache::new(),
-                    direct_cache: DirectAddrCache::new(),
+                    direct_cache: Arc::new(DirectAddrCache::new()),
                     binary_processor: None,
                     total_text_frames_in: AtomicU64::new(0),
                     total_binary_frames_in: AtomicU64::new(0),
@@ -558,6 +565,7 @@ impl PenTransportManager {
         listener: Arc<dyn PenSocketListener>,
     ) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
+            let epoch = self.inner.direct_cache.current_epoch(&options.node_id);
             let (dial_opts, identity) =
                 parse_open_options(&options, &self.inner.config, &self.inner.direct_cache)?;
             let handle = self.inner.ensure_runtime_handle()?;
@@ -580,13 +588,18 @@ impl PenTransportManager {
             });
 
             {
-                let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = self.inner.checked_state()?;
                 if guard.shutdown {
                     return Err(PenTransportError::ShutDown);
                 }
                 if guard.slots.contains_key(&options.socket_id) {
                     return Err(PenTransportError::SocketAlreadyExists {
                         socket_id: options.socket_id,
+                    });
+                }
+                if guard.slots.len() >= 16 {
+                    return Err(PenTransportError::CapExceeded {
+                        reason: "total socket limit reached".into(),
                     });
                 }
                 if guard.pending_opens >= self.inner.config.max_pending_opens as u64 {
@@ -608,7 +621,9 @@ impl PenTransportManager {
                         ),
                     });
                 }
-                guard.slots.insert(options.socket_id.clone(), Arc::clone(&slot));
+                guard
+                    .slots
+                    .insert(options.socket_id.clone(), Arc::clone(&slot));
                 guard.pending_opens += 1;
             }
 
@@ -618,7 +633,7 @@ impl PenTransportManager {
             let slot_for_sup = Arc::clone(&slot);
 
             let worker_handle = handle.spawn(async move {
-                run_socket_lifecycle(inner, slot_for_worker, dial_opts, identity).await;
+                run_socket_lifecycle(inner, slot_for_worker, dial_opts, identity, epoch).await;
             });
 
             // Supervise the worker task so any unexpected panic still settles `on_close(1011)` and
@@ -646,10 +661,14 @@ impl PenTransportManager {
 
     /// Cancels an in-flight `open_socket` (or active socket) matching `(socket_id, generation)`.
     /// When `generation == 0`, matches whichever slot currently occupies `socket_id`.
-    pub fn cancel_open(&self, socket_id: String, generation: u64) -> Result<bool, PenTransportError> {
+    pub fn cancel_open(
+        &self,
+        socket_id: String,
+        generation: u64,
+    ) -> Result<bool, PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
             let slot = {
-                let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let guard = self.inner.checked_state()?;
                 guard.slots.get(&socket_id).cloned()
             };
             let Some(slot) = slot else {
@@ -720,10 +739,11 @@ impl PenTransportManager {
             let slot = self.lookup_active_slot(&socket_id)?;
             let frame = {
                 let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
-                neg.record_schema_binary_offer(req_id)
-                    .map_err(|e| PenTransportError::InvalidArgument {
+                neg.record_schema_binary_offer(req_id).map_err(|e| {
+                    PenTransportError::InvalidArgument {
                         reason: e.to_string(),
-                    })?
+                    }
+                })?
             };
             slot.outbound
                 .try_push(OutboundWsFrame::Text(frame))
@@ -771,7 +791,7 @@ impl PenTransportManager {
     ) -> Result<bool, PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
             let slot = {
-                let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let guard = self.inner.checked_state()?;
                 guard.slots.get(&socket_id).cloned()
             };
             let Some(slot) = slot else {
@@ -815,7 +835,7 @@ impl PenTransportManager {
     pub fn socket_path(&self, socket_id: String) -> PenPathKind {
         guard_ffi(Some(&self.inner.panics_caught), || {
             let slot = {
-                let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let guard = self.inner.checked_state()?;
                 guard.slots.get(&socket_id).cloned()
             };
             Ok(slot
@@ -839,37 +859,6 @@ impl PenTransportManager {
         });
     }
 
-    /// Records learned direct addresses (LAN / mDNS / MagicDNS hints) for `node_id` bound to
-    /// `remote_noise_pub_b64`, populating `DirectAddrCache` for subsequent dials.
-    pub fn record_direct_addrs(
-        &self,
-        node_id: String,
-        remote_noise_pub_b64: String,
-        addrs: Vec<String>,
-    ) -> Result<(), PenTransportError> {
-        guard_ffi(Some(&self.inner.panics_caught), || {
-            let raw = decode_b64url(&remote_noise_pub_b64).map_err(|e| {
-                PenTransportError::InvalidArgument {
-                    reason: format!("invalid remote_noise_pub_b64: {e}"),
-                }
-            })?;
-            let noise_pub: [u8; 32] =
-                raw.try_into()
-                    .map_err(|_| PenTransportError::InvalidArgument {
-                        reason: "remote_noise_pub_b64 must decode to 32 bytes".into(),
-                    })?;
-            let epochs = self.inner.direct_cache.current_epoch(&node_id);
-            self.inner.direct_cache.store_if_current(
-                &node_id,
-                noise_pub,
-                epochs,
-                addrs,
-                self.inner.config.allow_loopback_direct,
-            );
-            Ok(())
-        })
-    }
-
     pub fn forget_direct_addrs(&self, node_id: String) {
         let _ = guard_ffi(Some(&self.inner.panics_caught), || {
             self.inner.direct_cache.forget_node(&node_id);
@@ -886,7 +875,7 @@ impl PenTransportManager {
 
     pub fn stats(&self) -> PenTransportStats {
         guard_ffi(Some(&self.inner.panics_caught), || {
-            let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self.inner.checked_state()?;
             Ok(PenTransportStats {
                 active_sockets: guard.active_sockets,
                 pending_opens: guard.pending_opens,
@@ -1005,12 +994,11 @@ fn parse_open_options(
             reason: "ws_path must start with single '/'".into(),
         });
     }
-    let remote_pub_vec =
-        decode_b64url(&options.remote_noise_pub_b64).map_err(|e| {
-            PenTransportError::InvalidArgument {
-                reason: format!("invalid remote_noise_pub_b64: {e}"),
-            }
-        })?;
+    let remote_pub_vec = decode_b64url(&options.remote_noise_pub_b64).map_err(|e| {
+        PenTransportError::InvalidArgument {
+            reason: format!("invalid remote_noise_pub_b64: {e}"),
+        }
+    })?;
     let remote_noise_pub: [u8; 32] =
         remote_pub_vec
             .try_into()
@@ -1020,7 +1008,8 @@ fn parse_open_options(
     if options.relays.is_empty()
         && options.direct.is_empty()
         && direct_cache
-            .get(&options.node_id, remote_noise_pub)
+            .hints(&options.node_id, remote_noise_pub)
+            .0
             .is_empty()
     {
         return Err(PenTransportError::InvalidArgument {
@@ -1028,12 +1017,11 @@ fn parse_open_options(
         });
     }
 
-    let local_noise_vec =
-        decode_b64url(&options.local_noise_key_b64).map_err(|e| {
-            PenTransportError::InvalidArgument {
-                reason: format!("invalid local_noise_key_b64: {e}"),
-            }
-        })?;
+    let local_noise_vec = decode_b64url(&options.local_noise_key_b64).map_err(|e| {
+        PenTransportError::InvalidArgument {
+            reason: format!("invalid local_noise_key_b64: {e}"),
+        }
+    })?;
     let local_noise_priv: [u8; 32] =
         local_noise_vec
             .try_into()
@@ -1048,12 +1036,11 @@ fn parse_open_options(
             }
         })?
     } else {
-        let local_sign_vec =
-            decode_b64url(&options.local_sign_key_b64).map_err(|e| {
-                PenTransportError::InvalidArgument {
-                    reason: format!("invalid local_sign_key_b64: {e}"),
-                }
-            })?;
+        let local_sign_vec = decode_b64url(&options.local_sign_key_b64).map_err(|e| {
+            PenTransportError::InvalidArgument {
+                reason: format!("invalid local_sign_key_b64: {e}"),
+            }
+        })?;
         let local_sign_seed: [u8; 32] =
             local_sign_vec
                 .try_into()
@@ -1172,10 +1159,7 @@ fn finish_socket_once(
     // Serialize terminal `on_close` strictly after any in-progress `on_open` without ever holding
     // a lock across a foreign callback.
     {
-        let mut gate = slot
-            .callback_gate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
         if gate.open_in_progress {
             gate.deferred_close = Some(event);
             return;
@@ -1189,6 +1173,7 @@ async fn run_socket_lifecycle(
     slot: Arc<SocketSlot>,
     dial_opts: PenDialOptions,
     identity: PenIdentity,
+    epoch: (u64, u64),
 ) {
     let deadline_start = std::time::Instant::now();
     let dial_res = dial_pen_session(
@@ -1205,6 +1190,10 @@ async fn run_socket_lifecycle(
         Ok(ok) => ok,
         Err(err) => {
             let (code, refusal_reason, reason) = map_client_error(&err);
+            if code == close_code::NOT_ADMITTED && refusal_reason.as_deref() != Some("unregistered")
+            {
+                inner.direct_cache.forget_node(&dial_opts.node_id);
+            }
             finish_socket_once(
                 &inner,
                 &slot,
@@ -1257,13 +1246,28 @@ async fn run_socket_lifecycle(
         return;
     }
 
+    let cache = Arc::clone(&inner.direct_cache);
+    tokio::spawn(async move {
+        refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path).await;
+    });
     let path_kind: PenPathKind = winning_path.into();
     *slot.path_kind.lock().unwrap_or_else(|e| e.into_inner()) = path_kind;
 
     // Transition Pending -> Active and arm `open_in_progress` BEFORE releasing locks so a
     // concurrent `cancel_open`/`shutdown` can NEVER deliver `on_close` before `on_open`.
     {
-        let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut guard) = inner.checked_state() else {
+            finish_socket_once(
+                &inner,
+                &slot,
+                1011,
+                "transport state poisoned".into(),
+                false,
+                None,
+                None,
+            );
+            return;
+        };
         if guard.shutdown || slot.closed.load(Ordering::Acquire) {
             drop(guard);
             finish_socket_once(
@@ -1281,10 +1285,7 @@ async fn run_socket_lifecycle(
         if *phase_guard != SlotPhase::Pending {
             return;
         }
-        let mut gate = slot
-            .callback_gate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
         if slot.closed.load(Ordering::Acquire) {
             return;
         }
@@ -1303,10 +1304,7 @@ async fn run_socket_lifecycle(
 
     // Clear `open_in_progress` and check if a concurrent `finish_socket_once` deferred `on_close`.
     let deferred_close = {
-        let mut gate = slot
-            .callback_gate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
         gate.open_in_progress = false;
         gate.deferred_close.take()
     };
@@ -1465,10 +1463,8 @@ async fn run_socket_lifecycle(
                         .total_binary_frames_in
                         .fetch_add(1, Ordering::Relaxed);
                     let default_proc = PassThroughBinaryProcessor;
-                    let proc_ref: &dyn InboundBinaryProcessor = inner_r
-                        .binary_processor
-                        .as_deref()
-                        .unwrap_or(&default_proc);
+                    let proc_ref: &dyn InboundBinaryProcessor =
+                        inner_r.binary_processor.as_deref().unwrap_or(&default_proc);
                     let (outcome, ack_frame) = {
                         let mut neg = slot_r.negotiation.lock().unwrap_or_else(|e| e.into_inner());
                         neg.decode_inbound_binary(
@@ -1614,5 +1610,29 @@ fn map_client_error(err: &PenClientError) -> (u16, Option<String>, String) {
             None,
             other.to_string(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_transport_rejects_new_work_but_can_shutdown() {
+        let manager = PenTransportManager::new(PenTransportConfig::default()).expect("manager");
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = manager.inner.state.lock().expect("manager lock");
+            panic!("poison the manager");
+        }));
+        assert!(matches!(
+            manager.inner.ensure_runtime_handle(),
+            Err(PenTransportError::Poisoned)
+        ));
+        assert!(matches!(
+            manager.send_text("missing".into(), "test".into()),
+            Err(PenTransportError::Poisoned)
+        ));
+        manager.shutdown();
+        assert!(manager.stats().shutdown);
     }
 }

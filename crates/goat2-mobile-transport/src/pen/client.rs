@@ -47,13 +47,16 @@ use rustls::RootCertStore;
 use rustls::crypto::ring::default_provider as ring_crypto_provider;
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Mutex, Notify, mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
@@ -97,12 +100,8 @@ pub trait InboundBinaryProcessor: Send + Sync {
         false
     }
 
-    fn process(
-        &self,
-        socket_id: &str,
-        mode: ZstdGrantMode,
-        payload: &[u8],
-    ) -> InboundBinaryOutcome;
+    fn process(&self, socket_id: &str, mode: ZstdGrantMode, payload: &[u8])
+    -> InboundBinaryOutcome;
 }
 
 /// Default processor when no Z1 decoder is installed: refuses Z1 (never advertised) and passes
@@ -216,6 +215,8 @@ pub fn build_rustls_client_config() -> Result<Arc<rustls::ClientConfig>, PenClie
 // ---- Outer relay/direct WebSocket link ----
 
 pub struct OuterLink {
+    // A link is the sole owner of both halves, including during handshake and race cancellation.
+    _workers: JoinSet<()>,
     rx: mpsc::Receiver<Result<Vec<u8>, PenClientError>>,
     tx: mpsc::Sender<OuterWrite>,
     queue_cap: Arc<AtomicUsize>,
@@ -287,7 +288,11 @@ impl OuterLink {
     }
 
     async fn close(&self, code: u16) {
-        let _ = self.tx.send(OuterWrite::Close(code)).await;
+        let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
+            let _ = self.tx.send(OuterWrite::Close(code)).await;
+            self.tx.closed().await;
+        })
+        .await;
     }
 }
 
@@ -319,13 +324,15 @@ async fn dial_outer_ws(
         // Direct or plain loopback ws:// — direct TCP connect, no redirects, no proxy env vars, no credentials.
         let parsed = url::Url::parse(url)
             .map_err(|e| PenClientError::Transport(format!("url parse: {e}")))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| PenClientError::Transport("missing host".into()))?;
         let port = parsed.port().unwrap_or(80);
-        let tcp = TcpStream::connect((host, port))
-            .await
-            .map_err(|e| PenClientError::Transport(format!("tcp connect failed: {e}")))?;
+        // A direct candidate is already validated. Never send it through name resolution.
+        let tcp = match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
+            Some(url::Host::Ipv6(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
+            Some(url::Host::Domain(host)) if !is_direct => TcpStream::connect((host, port)).await,
+            _ => return Err(PenClientError::Transport("missing literal address".into())),
+        }
+        .map_err(|e| PenClientError::Transport(format!("tcp connect failed: {e}")))?;
         let _ = tcp.set_nodelay(true);
         let (stream, _resp) =
             client_async_with_config(req, MaybeTlsStream::Plain(tcp), Some(ws_cfg))
@@ -344,9 +351,10 @@ async fn dial_outer_ws(
     let queue_cap_r = Arc::clone(&queue_cap);
     let queued_bytes_r = Arc::clone(&queued_bytes);
     let out_tx_r = out_tx.clone();
+    let mut workers = JoinSet::new();
 
     // Writer task: serializes binary frames, text control (`ping` / `a:<bytes>`), and close frames.
-    tokio::spawn(async move {
+    workers.spawn(async move {
         let mut ping_tick = tokio::time::interval(PING_INTERVAL);
         ping_tick.tick().await;
         loop {
@@ -403,7 +411,7 @@ async fn dial_outer_ws(
 
     // Reader task: enforces 60s inbound silence watchdog, handles `ping`/`pong`, emits cumulative
     // `a:<bytes>` every 64 KiB, enforces 1 MiB -> 16 MiB receive queue cap (`4408` overflow).
-    tokio::spawn(async move {
+    workers.spawn(async move {
         let mut acks = RelayAckTracker::default();
         loop {
             let next_msg = tokio::time::timeout(INBOUND_SILENCE_WATCHDOG, stream.next()).await;
@@ -507,7 +515,9 @@ async fn dial_outer_ws(
                 Ok(WsMessage::Frame(_)) => {}
                 Err(e) => {
                     let _ = in_tx
-                        .send(Err(PenClientError::Transport(format!("ws read error: {e}"))))
+                        .send(Err(PenClientError::Transport(format!(
+                            "ws read error: {e}"
+                        ))))
                         .await;
                     break;
                 }
@@ -516,6 +526,7 @@ async fn dial_outer_ws(
     });
 
     Ok(OuterLink {
+        _workers: workers,
         rx: in_rx,
         tx: out_tx,
         queue_cap,
@@ -528,9 +539,11 @@ async fn run_initiator_handshake(
     mut link: OuterLink,
     opts: &PenDialOptions,
     identity: &PenIdentity,
-) -> Result<(OuterLink, crate::pen::noise::PendingInitiatorSession), (OuterLink, PenClientError, bool)>
-{
-    let payload = SessionPayload::service(&opts.service, opts.ask_refusal);
+    payload: &SessionPayload,
+) -> Result<
+    (OuterLink, crate::pen::noise::PendingInitiatorSession),
+    (OuterLink, PenClientError, bool),
+> {
     let (hs, msg1) = match InitiatorHandshake::start(
         opts.channel,
         KIND_SESSION,
@@ -538,7 +551,7 @@ async fn run_initiator_handshake(
         opts.remote_noise_pub,
         identity,
         None,
-        &payload,
+        payload,
         opts.pq_mode,
         opts.offer_rekey,
     ) {
@@ -608,6 +621,50 @@ pub async fn dial_pen_session(
     cancel: &Notify,
     canceled_flag: &AtomicBool,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
+    bounded_dial(
+        opts.timeout.min(DIAL_RACE_TIMEOUT),
+        cancel,
+        canceled_flag,
+        dial_session_inner(
+            opts,
+            identity,
+            winners,
+            direct_cache,
+            canceled_flag,
+            SessionPayload::service(&opts.service, opts.ask_refusal),
+        ),
+    )
+    .await
+}
+
+// One deadline covers discovery, both races and the actual confirmation write.
+// Register before reading the flag so notify_waiters cannot fall between them.
+async fn bounded_dial<T>(
+    timeout: Duration,
+    cancel: &Notify,
+    flag: &AtomicBool,
+    work: impl Future<Output = Result<T, PenClientError>>,
+) -> Result<T, PenClientError> {
+    let canceled = cancel.notified();
+    if flag.load(Ordering::Acquire) {
+        return Err(PenClientError::Canceled);
+    }
+    tokio::select! {
+        biased;
+        _ = canceled => Err(PenClientError::Canceled),
+        _ = tokio::time::sleep(timeout) => Err(PenClientError::Timeout),
+        result = work => result,
+    }
+}
+
+async fn dial_session_inner(
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    direct_cache: Option<&DirectAddrCache>,
+    canceled_flag: &AtomicBool,
+    payload: SessionPayload,
+) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
     const MAX_DIRECT_CANDIDATES: usize = 16;
     let mut direct_urls = Vec::new();
     let mut magic_names: Vec<(String, u16)> = Vec::new();
@@ -616,39 +673,40 @@ pub async fn dial_pen_session(
             urls.push(url);
         }
     };
-    for raw in &opts.direct {
+    let (cached_direct, cached_relays) = direct_cache
+        .map(|c| c.hints(&opts.node_id, opts.remote_noise_pub))
+        .unwrap_or_default();
+    for raw in opts.direct.iter().chain(&cached_direct) {
         if let Some(addr) = validate_direct_socket_addr(raw, opts.allow_loopback_direct) {
             push_direct(&mut direct_urls, direct_ws_url(addr, &opts.node_id));
-        } else if let Some((host, port)) = parse_magicdns_hint(raw) {
-            magic_names.push((host, port));
+        } else if magic_names.len() < MAX_DIRECT_CANDIDATES
+            && let Some(hint) = parse_magicdns_hint(raw)
+            && !magic_names.contains(&hint)
+        {
+            magic_names.push(hint);
         }
     }
-    if let Some(cache) = direct_cache {
-        for raw in cache.get(&opts.node_id, opts.remote_noise_pub) {
-            if let Some(addr) = validate_direct_socket_addr(&raw, opts.allow_loopback_direct) {
-                push_direct(&mut direct_urls, direct_ws_url(addr, &opts.node_id));
-            } else if let Some((host, port)) = parse_magicdns_hint(&raw) {
-                magic_names.push((host, port));
+    // Bound discovery as a group so multiple silent names cannot starve relay fallback.
+    if direct_urls.len() < MAX_DIRECT_CANDIDATES {
+        let queries = magic_names.into_iter().map(|(host, port)| async move {
+            let ips = resolve_magicdns_quad100(
+                &host,
+                crate::pen::pathrace::MAGICDNS_QUAD100_ADDR,
+                MAGICDNS_LOOKUP_TIMEOUT,
+            )
+            .await;
+            (ips, port)
+        });
+        for (ips, port) in futures_util::future::join_all(queries).await {
+            for ip in ips.into_iter().flatten() {
+                push_direct(
+                    &mut direct_urls,
+                    direct_ws_url(SocketAddr::new(ip, port), &opts.node_id),
+                );
             }
         }
     }
-    // Resolve MagicDNS `<name>.ts.net:<port>` hints exclusively via Quad100 (`100.100.100.100:53`)
-    // and validate every returned IP against Tailscale CGNAT/ULA prefixes (`validate_magicdns_answer`).
-    for (host, port) in magic_names {
-        if direct_urls.len() >= MAX_DIRECT_CANDIDATES {
-            break;
-        }
-        let quad100 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 100, 100, 100)), 53);
-        if let Some(ips) = resolve_magicdns_quad100(&host, quad100, MAGICDNS_LOOKUP_TIMEOUT).await {
-            for ip in ips {
-                let sock = SocketAddr::new(ip, port);
-                if validate_direct_socket_addr(&sock.to_string(), false).is_some() {
-                    push_direct(&mut direct_urls, direct_ws_url(sock, &opts.node_id));
-                }
-            }
-        }
-    }
-    let is_ctrl = is_control_stream("service", &opts.service);
+    let is_ctrl = is_control_stream(&payload.stream, &opts.service);
     let build_relay_ws = |base: &str| -> Option<String> {
         let mut ws = websocket_url(base, &format!("/v1/client/{}", opts.node_id)).ok()?;
         if is_ctrl {
@@ -657,7 +715,12 @@ pub async fn dial_pen_session(
         Some(ws)
     };
     let effective_relays: Vec<String> = if opts.enforce_relay_allowlist {
-        allowed_relays(opts.channel, &opts.relays)
+        let mut saved = allowed_relays(opts.channel, &opts.relays);
+        if !saved.is_empty() && !cached_relays.is_empty() {
+            saved.splice(..0, cached_relays);
+            saved = allowed_relays(opts.channel, &saved);
+        }
+        saved
     } else {
         opts.relays.clone()
     };
@@ -680,27 +743,110 @@ pub async fn dial_pen_session(
         return Err(PenClientError::Transport("relay: no relays".into()));
     }
 
-    let first_attempt = run_race_once(
-        candidates.clone(),
-        opts,
-        identity,
-        winners,
-        cancel,
-        canceled_flag,
-    )
-    .await;
+    let first_attempt =
+        run_race_once(candidates, opts, identity, winners, &payload, canceled_flag).await;
 
     match first_attempt {
         Ok(res) => Ok(res),
         Err(RaceInternalError::DirectConfirmFailed) if !relay_urls.is_empty() => {
             // Direct winner failed during Confirm(): retry relay-only.
             let relay_only = plan_candidates(&[], &relay_urls, &fallback_urls);
-            run_race_once(relay_only, opts, identity, winners, cancel, canceled_flag)
+            run_race_once(relay_only, opts, identity, winners, &payload, canceled_flag)
                 .await
                 .map_err(RaceInternalError::into_client_error)
         }
         Err(other) => Err(other.into_client_error()),
     }
+}
+
+/// Ask the paired node over a separate authenticated kind-1 control session.
+/// Only the caller holding the pre-dial epoch can publish its result.
+pub async fn refresh_direct_addrs(
+    cache: &DirectAddrCache,
+    epoch: (u64, u64),
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    path: WinningPathKind,
+) {
+    let node = &opts.node_id;
+    let key = opts.remote_noise_pub;
+    if !cache.begin_refresh(node, key, epoch, path == WinningPathKind::Direct) {
+        return;
+    }
+    let fetch = async {
+        let payload = SessionPayload {
+            stream: "addrs".into(),
+            name: None,
+            ..SessionPayload::service("", false)
+        };
+        let (mut link, mut session, _) = dial_session_inner(
+            opts,
+            identity,
+            &RelayWinnerCache::new(),
+            Some(cache),
+            &AtomicBool::new(false),
+            payload,
+        )
+        .await
+        .ok()?;
+        let ct = link.recv_binary().await.ok()?;
+        let record = session.recv.decrypt_record(&ct).ok()?;
+        link.close(close_code::NORMAL).await;
+        decode_address_answer(&record, opts.allow_loopback_direct)
+    };
+    if let Ok(Some((direct, offered))) = tokio::time::timeout(Duration::from_secs(10), fetch).await
+    {
+        cache.store_if_current(
+            node,
+            key,
+            epoch,
+            direct,
+            allowed_relays(opts.channel, &offered),
+        );
+    }
+}
+
+// pen/internal/directaddrs.DecodeWithRelays. A malformed optional relay
+// member must not discard a valid address list.
+fn decode_address_answer(
+    record: &[u8],
+    allow_loopback: bool,
+) -> Option<(Vec<String>, Vec<String>)> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        v: u8,
+        addrs: Vec<String>,
+        #[serde(default)]
+        relays: serde_json::Value,
+    }
+    let line = record.strip_suffix(b"\n")?;
+    if record.len() > 1024 || line.contains(&b'\n') {
+        return None;
+    }
+    let answer: Answer = serde_json::from_slice(line).ok()?;
+    if answer.v != 1 || answer.addrs.len() > 16 {
+        return None;
+    }
+    let mut direct = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in answer.addrs {
+        let addr = raw.parse::<SocketAddr>().ok()?;
+        if addr.port() == 0
+            || addr.to_string() != raw
+            || raw.contains('%')
+            || matches!(addr.ip(), IpAddr::V6(v) if v.to_ipv4_mapped().is_some())
+            || !seen.insert(addr)
+        {
+            return None;
+        }
+        if validate_direct_socket_addr(&raw, allow_loopback).is_some() {
+            direct.push(raw);
+        }
+    }
+    Some((
+        direct,
+        serde_json::from_value(answer.relays).unwrap_or_default(),
+    ))
 }
 
 enum RaceInternalError {
@@ -722,7 +868,7 @@ async fn run_race_once(
     opts: &PenDialOptions,
     identity: &PenIdentity,
     winners: &RelayWinnerCache,
-    cancel: &Notify,
+    payload: &SessionPayload,
     canceled_flag: &AtomicBool,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind), RaceInternalError> {
     let tls_config = build_rustls_client_config().map_err(RaceInternalError::Client)?;
@@ -733,7 +879,12 @@ async fn run_race_once(
         .count();
     let relay_count = candidates
         .iter()
-        .filter(|c| matches!(c.kind, CandidateKind::PrimaryRelay | CandidateKind::SecondaryRelay))
+        .filter(|c| {
+            matches!(
+                c.kind,
+                CandidateKind::PrimaryRelay | CandidateKind::SecondaryRelay
+            )
+        })
         .count();
     let head_start = if has_direct && !winners.relay_won_last(&opts.node_id) {
         direct_head_start()
@@ -765,10 +916,13 @@ async fn run_race_once(
     let (res_tx, mut res_rx) = mpsc::channel::<RaceMsg>(candidates.len().max(1));
     let total = candidates.len();
 
+    // Dropping the race cancels stagger timers, connects and partially completed handshakes.
+    let mut candidates_in_flight = JoinSet::new();
     for cand in candidates {
         let tx = res_tx.clone();
         let tls = Arc::clone(&tls_config);
         let opts_c = opts.clone();
+        let payload = payload.clone();
         let id_bytes = (*identity.sign_seed(), *identity.noise_priv());
         let decided_c = Arc::clone(&decided);
         let decided_n = Arc::clone(&decided_notify);
@@ -778,7 +932,7 @@ async fn run_race_once(
         let rf_cnt = Arc::clone(&relays_failed_count);
         let rf_n = Arc::clone(&relays_all_failed);
 
-        tokio::spawn(async move {
+        candidates_in_flight.spawn(async move {
             let is_direct = cand.kind == CandidateKind::Direct;
             // Stagger start according to PathRace head starts.
             match cand.kind {
@@ -828,26 +982,24 @@ async fn run_race_once(
                 return;
             }
 
-            let mark_failed = |kind: CandidateKind| {
-                match kind {
-                    CandidateKind::Direct => {
-                        if df_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= direct_count {
-                            df_n.notify_waiters();
-                        }
+            let mark_failed = |kind: CandidateKind| match kind {
+                CandidateKind::Direct => {
+                    if df_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= direct_count {
+                        df_n.notify_waiters();
                     }
-                    CandidateKind::PrimaryRelay => {
-                        pf_n.notify_waiters();
-                        if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
-                            rf_n.notify_waiters();
-                        }
-                    }
-                    CandidateKind::SecondaryRelay => {
-                        if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
-                            rf_n.notify_waiters();
-                        }
-                    }
-                    CandidateKind::Fallback => {}
                 }
+                CandidateKind::PrimaryRelay => {
+                    pf_n.notify_waiters();
+                    if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
+                        rf_n.notify_waiters();
+                    }
+                }
+                CandidateKind::SecondaryRelay => {
+                    if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
+                        rf_n.notify_waiters();
+                    }
+                }
+                CandidateKind::Fallback => {}
             };
 
             let link = match tokio::time::timeout(
@@ -899,7 +1051,7 @@ async fn run_race_once(
                 }
             };
 
-            match run_initiator_handshake(link, &opts_c, &local_id).await {
+            match run_initiator_handshake(link, &opts_c, &local_id, &payload).await {
                 Ok((link, pending)) => {
                     if !decided_c.swap(true, Ordering::AcqRel) {
                         decided_n.notify_waiters();
@@ -956,9 +1108,6 @@ async fn run_race_once(
     }
     drop(res_tx);
 
-    let deadline = tokio::time::sleep(opts.timeout.min(DIAL_RACE_TIMEOUT));
-    tokio::pin!(deadline);
-
     let mut offline_err: Option<PenClientError> = None;
     let mut last_relay_err: Option<PenClientError> = None;
     let mut seen = 0usize;
@@ -969,21 +1118,8 @@ async fn run_race_once(
             decided_notify.notify_waiters();
             return Err(RaceInternalError::Client(PenClientError::Canceled));
         }
-        let msg = tokio::select! {
-            _ = cancel.notified() => {
-                decided.store(true, Ordering::Release);
-                decided_notify.notify_waiters();
-                return Err(RaceInternalError::Client(PenClientError::Canceled));
-            }
-            _ = &mut deadline => {
-                decided.store(true, Ordering::Release);
-                decided_notify.notify_waiters();
-                return Err(RaceInternalError::Client(PenClientError::Timeout));
-            }
-            m = res_rx.recv() => match m {
-                Some(m) => m,
-                None => break,
-            }
+        let Some(msg) = res_rx.recv().await else {
+            break;
         };
         seen += 1;
         match msg {
@@ -1056,12 +1192,45 @@ async fn run_race_once(
 
 // ---- Bridge encrypted NoiseSession + Pen Stream -> AsyncRead/AsyncWrite DuplexStream ----
 
+/// The consumer owns the splice lifetime even when the sender is stuck waiting
+/// for flow credit and cannot detect EOF by reading the duplex stream.
+pub struct PenIo {
+    io: DuplexStream,
+    _owner: oneshot::Sender<()>,
+}
+
+impl AsyncRead for PenIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for PenIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
 /// Splice a confirmed `NoiseSession` over `OuterLink` into a bidirectional `DuplexStream` speaking
 /// Pen's `DATA`/`FIN`/`CREDIT` inner stream protocol.
 pub fn splice_pen_stream(
     mut link: OuterLink,
     session: NoiseSession,
-) -> (DuplexStream, oneshot::Receiver<Option<u16>>) {
+) -> (PenIo, oneshot::Receiver<Option<u16>>) {
+    let (owner, abandoned) = oneshot::channel();
     let (client_io, mut bridge_io) = tokio::io::duplex(256 * 1024);
     let (close_code_tx, close_code_rx) = oneshot::channel::<Option<u16>>();
 
@@ -1075,7 +1244,7 @@ pub fn splice_pen_stream(
 
         // Task 1: encrypt & write outbound stream records onto OuterLink.
         let link_tx = link.tx.clone();
-        let encrypt_task = tokio::spawn(async move {
+        let encrypt_task = async move {
             while let Some(pt) = send_rec_rx.recv().await {
                 let ct = match send_cipher.encrypt_record(&pt) {
                     Ok(ct) => ct,
@@ -1093,7 +1262,7 @@ pub fn splice_pen_stream(
                 }
             }
             None
-        });
+        };
 
         // Task 2: read from inner WebSocket (`bridge_rd`), chunk into <= 65518B DATA respecting 512 KiB window.
         let st_send = Arc::clone(&state);
@@ -1143,16 +1312,16 @@ pub fn splice_pen_stream(
         let st_recv = Arc::clone(&state);
         let wn_recv = Arc::clone(&window_notify);
         let rec_tx_recv = send_rec_tx.clone();
+        let link_reader = &mut link;
         let reader_task = async move {
             loop {
-                let ct = match link.recv_binary().await {
+                let ct = match link_reader.recv_binary().await {
                     Ok(ct) => ct,
                     Err(e) => return e.close_code(),
                 };
                 let pt = match recv_cipher.decrypt_record(&ct) {
                     Ok(pt) => pt,
                     Err(_) => {
-                        link.close(close_code::CRYPTO).await;
                         return Some(close_code::CRYPTO);
                     }
                 };
@@ -1160,11 +1329,11 @@ pub fn splice_pen_stream(
                     Ok(o) => o,
                     Err(e) => {
                         let c = e.close_code();
-                        link.close(c).await;
+
                         return Some(c);
                     }
                 };
-                wn_recv.notify_waiters();
+                wn_recv.notify_one();
                 if let Some(data) = outcome.data {
                     let len = data.len();
                     if bridge_wr.write_all(&data).await.is_err() {
@@ -1184,23 +1353,53 @@ pub fn splice_pen_stream(
                 if outcome.peer_fin {
                     let _ = bridge_wr.shutdown().await;
                     if outcome.clean_close {
-                        link.close(close_code::NORMAL).await;
                         return Some(close_code::NORMAL);
                     }
                 }
             }
         };
 
-        let code = tokio::select! {
-            c = reader_task => c,
-            c = sender_task => c,
+        let code = {
+            let pump = async move {
+                let code = tokio::select! {
+                    c = reader_task => c,
+                    c = sender_task => c,
+                };
+                drop(send_rec_tx);
+                code
+            };
+            tokio::pin!(pump, encrypt_task);
+            // Drain FIN and any already accepted inner close before closing the outer
+            // writer. Never wait indefinitely for the peer to return stream credit.
+            let run = async {
+                tokio::select! {
+                    c = &mut pump => {
+                        if c.is_none() || c == Some(close_code::NORMAL) {
+                            let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, &mut encrypt_task).await;
+                        }
+                        c
+                    },
+                    c = &mut encrypt_task => c,
+                }
+            };
+            tokio::pin!(run);
+            tokio::select! {
+                c = &mut run => c,
+                _ = abandoned => tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, &mut run)
+                    .await.unwrap_or(Some(close_code::NORMAL)),
+            }
         };
-        drop(send_rec_tx);
-        let _ = encrypt_task.await;
+        link.close(code.unwrap_or(close_code::NORMAL)).await;
         let _ = close_code_tx.send(code);
     });
 
-    (client_io, close_code_rx)
+    (
+        PenIo {
+            io: client_io,
+            _owner: owner,
+        },
+        close_code_rx,
+    )
 }
 
 // ---- Per-socket binary negotiation state (SchemaBinary GSB1 + Stage 1 Z1) ----
@@ -1444,9 +1643,10 @@ impl SocketNegotiationState {
                             if frame.stream == StreamId::VtDelta {
                                 match self.s2_acks.on_frame(frame.seq, text.len()) {
                                     Ok(Some(through)) => {
-                                        if let Ok(encoded) =
-                                            encode_sb(&SbFrame::ack(StreamId::VtDelta, through), false)
-                                        {
+                                        if let Ok(encoded) = encode_sb(
+                                            &SbFrame::ack(StreamId::VtDelta, through),
+                                            false,
+                                        ) {
                                             ack = Some(encoded);
                                         }
                                     }
@@ -1585,10 +1785,14 @@ impl BoundedOutboundQueue {
             // Keep Close in a dedicated terminal slot so data frames strictly obey 64 frames / 8 MiB
             // while close always delivers cleanly.
             let bounded_reason = if reason.len() > 123 {
-                reason.chars().take(123).collect()
+                reason[..reason.floor_char_boundary(123)].to_owned()
             } else {
                 reason
             };
+            if code != close_code::NORMAL {
+                guard.frames.clear();
+                guard.queued_bytes = 0;
+            }
             guard.pending_close = Some((code, bounded_reason));
             guard.closed = true;
             drop(guard);
@@ -1651,10 +1855,10 @@ impl BoundedOutboundQueue {
 
 /// Open an inner HTTP/1.1 WebSocket over a Pen `DuplexStream` (`ws://<nodeId><path>`).
 pub async fn upgrade_inner_websocket(
-    io: DuplexStream,
+    io: PenIo,
     node_id: &str,
     ws_path: &str,
-) -> Result<WebSocketStream<DuplexStream>, PenClientError> {
+) -> Result<WebSocketStream<PenIo>, PenClientError> {
     if !ws_path.starts_with('/') || ws_path.starts_with("//") {
         return Err(PenClientError::Transport("invalid websocket path".into()));
     }
@@ -1673,23 +1877,20 @@ pub async fn upgrade_inner_websocket(
 
 /// Bounded and cancellable inner HTTP/1.1 WebSocket upgrade (`apps/mobile/modules/goat-pen/go/socket.go:309-314`).
 pub async fn upgrade_inner_websocket_with_cancel(
-    io: DuplexStream,
+    io: PenIo,
     node_id: &str,
     ws_path: &str,
     timeout: Duration,
     cancel: &Notify,
     canceled_flag: &AtomicBool,
-) -> Result<WebSocketStream<DuplexStream>, PenClientError> {
-    if canceled_flag.load(Ordering::Acquire) {
-        return Err(PenClientError::Canceled);
-    }
-    let fut = upgrade_inner_websocket(io, node_id, ws_path);
-    tokio::pin!(fut);
-    tokio::select! {
-        res = &mut fut => res,
-        _ = tokio::time::sleep(timeout) => Err(PenClientError::Timeout),
-        _ = cancel.notified() => Err(PenClientError::Canceled),
-    }
+) -> Result<WebSocketStream<PenIo>, PenClientError> {
+    bounded_dial(
+        timeout,
+        cancel,
+        canceled_flag,
+        upgrade_inner_websocket(io, node_id, ws_path),
+    )
+    .await
 }
 
 // ---- Quad100 MagicDNS resolver (pen/mobile/magicnames.go) ----
@@ -1701,15 +1902,20 @@ pub fn parse_magicdns_hint(raw: &str) -> Option<(String, u16)> {
     let trimmed = raw.trim();
     let (host, port_str) = trimmed.rsplit_once(':')?;
     let port: u16 = port_str.parse().ok()?;
-    if port == 0 {
+    if port == 0 || port.to_string() != port_str {
         return None;
     }
-    let host_clean = host.trim_end_matches('.').to_ascii_lowercase();
-    if !host_clean.ends_with(".ts.net") || host_clean.len() > 253 {
+    let host_clean = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if !host_clean.ends_with(".ts.net")
+        || host_clean.len() > 253
+        || host_clean.split('.').count() < 4
+    {
         return None;
     }
     if host_clean.split('.').any(|label| {
         label.is_empty()
+            || label.starts_with('-')
+            || label.ends_with('-')
             || label.len() > 63
             || !label
                 .bytes()
@@ -1741,99 +1947,106 @@ fn build_dns_query(tx_id: u16, host: &str, qtype: u16) -> Option<Vec<u8>> {
     Some(pkt)
 }
 
-fn skip_dns_name(pkt: &[u8], mut off: usize) -> Option<usize> {
-    let mut jumps = 0usize;
-    loop {
-        let len = *pkt.get(off)?;
-        if len == 0 {
-            return Some(off + 1);
-        }
-        if (len & 0xC0) == 0xC0 {
-            if off + 1 >= pkt.len() {
+// Return the expanded wire name and advance past the encoded name only. Restrict
+// compression pointers to earlier data and bound both traversal and expanded size.
+fn dns_name(pkt: &[u8], off: &mut usize) -> Option<Vec<u8>> {
+    let mut pos = *off;
+    let mut end = None;
+    let mut name = Vec::new();
+    for _ in 0..=255 {
+        let len = usize::from(*pkt.get(pos)?);
+        if len & 0xc0 == 0xc0 {
+            let target = ((len & 63) << 8) | usize::from(*pkt.get(pos + 1)?);
+            if !(12..pos).contains(&target) {
                 return None;
             }
-            return Some(off + 2);
+            end.get_or_insert(pos + 2);
+            pos = target;
+            continue;
         }
-        if (len & 0xC0) != 0 {
+        if len > 63 || name.len() + len + 1 > 255 {
             return None;
         }
-        off = off.checked_add(1 + usize::from(len))?;
-        if off > pkt.len() || jumps > 64 {
-            return None;
+        name.extend_from_slice(pkt.get(pos..pos + 1 + len)?);
+        pos += 1 + len;
+        if len == 0 {
+            *off = end.unwrap_or(pos);
+            return Some(name);
         }
-        jumps += 1;
     }
+    None
 }
 
-/// Parses A (1) and AAAA (28) answer records from an RFC 1035 DNS UDP response packet.
-pub fn parse_dns_response_ips(pkt: &[u8], expected_tx_id: u16) -> Option<Vec<IpAddr>> {
-    if pkt.len() < 12 {
+fn dns_question_end(pkt: &[u8], query: &[u8]) -> Option<usize> {
+    if pkt.len() < 12 || pkt[..2] != query[..2] || pkt[2] & 0xf8 != 0x80 || pkt[4..6] != [0, 1] {
         return None;
     }
-    let tx_id = u16::from_be_bytes([pkt[0], pkt[1]]);
-    let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
-    if tx_id != expected_tx_id || (flags & 0x8000) == 0 || (flags & 0x000F) != 0 {
+    let mut off = 12;
+    let name = dns_name(pkt, &mut off)?;
+    let split = query.len() - 4;
+    if !name.eq_ignore_ascii_case(&query[12..split]) || pkt.get(off..off + 4)? != &query[split..] {
         return None;
     }
-    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]);
-    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]);
-    let mut off = 12usize;
-    for _ in 0..qdcount {
-        off = skip_dns_name(pkt, off)?;
-        off = off.checked_add(4)?; // QTYPE + QCLASS
-        if off > pkt.len() {
-            return None;
-        }
+    Some(off + 4)
+}
+
+fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<Vec<IpAddr>> {
+    let mut off = dns_question_end(pkt, query)?;
+    if pkt[2] & 2 != 0 || pkt[3] & 15 != 0 {
+        return None;
     }
     let mut ips = Vec::new();
-    for _ in 0..ancount {
-        off = skip_dns_name(pkt, off)?;
-        if off + 10 > pkt.len() {
-            return None;
-        }
-        let rtype = u16::from_be_bytes([pkt[off], pkt[off + 1]]);
-        let rclass = u16::from_be_bytes([pkt[off + 2], pkt[off + 3]]);
-        let rdlen = usize::from(u16::from_be_bytes([pkt[off + 8], pkt[off + 9]]));
+    let split = query.len() - 4;
+    for _ in 0..u16::from_be_bytes([pkt[6], pkt[7]]) {
+        let owner = dns_name(pkt, &mut off)?;
+        let hdr = pkt.get(off..off + 10)?;
         off += 10;
-        if off + rdlen > pkt.len() {
+        let len = usize::from(u16::from_be_bytes([hdr[8], hdr[9]]));
+        let data = pkt.get(off..off + len)?;
+        off += len;
+        let ip = match u16::from_be_bytes([hdr[0], hdr[1]]) {
+            1 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(data).ok()?)),
+            28 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(data).ok()?)),
+            _ => continue,
+        };
+        // Even an unrelated address poisons the whole result if outside the tailnet.
+        if !crate::pen::pathrace::is_tailscale_ip(ip) || hdr[2..4] != [0, 1] {
             return None;
         }
-        let rdata = &pkt[off..off + rdlen];
-        off += rdlen;
-        if rclass == 1 && rtype == 1 && rdlen == 4 {
-            ips.push(IpAddr::V4(Ipv4Addr::new(
-                rdata[0], rdata[1], rdata[2], rdata[3],
-            )));
-        } else if rclass == 1 && rtype == 28 && rdlen == 16 {
-            let octets: [u8; 16] = rdata.try_into().ok()?;
-            ips.push(IpAddr::V6(Ipv6Addr::from(octets)));
+        if owner.eq_ignore_ascii_case(&query[12..split]) && hdr[..2] == query[split..split + 2] {
+            ips.push(ip);
         }
     }
     Some(ips)
 }
 
-async fn query_dns_once(
-    dns_server: SocketAddr,
-    host: &str,
-    qtype: u16,
-    tx_id: u16,
-    timeout: Duration,
-) -> Option<Vec<IpAddr>> {
-    let query = build_dns_query(tx_id, host, qtype)?;
-    let bind_addr = if dns_server.is_ipv6() {
+async fn query_dns_once(server: SocketAddr, host: &str, qtype: u16) -> Option<Vec<IpAddr>> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut id = [0; 2];
+    SystemRandom::new().fill(&mut id).ok()?;
+    let query = build_dns_query(u16::from_be_bytes(id), host, qtype)?;
+    let bind_addr = if server.is_ipv6() {
         "[::]:0"
     } else {
         "0.0.0.0:0"
     };
     let sock = UdpSocket::bind(bind_addr).await.ok()?;
-    sock.connect(dns_server).await.ok()?;
+    sock.connect(server).await.ok()?;
     sock.send(&query).await.ok()?;
-    let mut buf = [0u8; 1500];
-    let n = tokio::time::timeout(timeout, sock.recv(&mut buf))
-        .await
-        .ok()?
-        .ok()?;
-    parse_dns_response_ips(&buf[..n], tx_id)
+    let mut buf = vec![0u8; 65535];
+    let n = sock.recv(&mut buf).await.ok()?;
+    buf.truncate(n);
+    dns_question_end(&buf, &query)?;
+    if buf[2] & 2 != 0 {
+        // Retry only a matching truncated response, over TCP to the same Quad100 endpoint.
+        let mut tcp = TcpStream::connect(server).await.ok()?;
+        tcp.write_u16(u16::try_from(query.len()).ok()?).await.ok()?;
+        tcp.write_all(&query).await.ok()?;
+        let len = tcp.read_u16().await.ok()?;
+        buf.resize(usize::from(len), 0);
+        tcp.read_exact(&mut buf).await.ok()?;
+    }
+    parse_dns_response_ips(&buf, &query)
 }
 
 /// Resolves a MagicDNS hostname exclusively against `dns_server` (`100.100.100.100:53` in
@@ -1844,18 +2057,17 @@ pub async fn resolve_magicdns_quad100(
     dns_server: SocketAddr,
     timeout: Duration,
 ) -> Option<Vec<IpAddr>> {
-    let mut all_ips = Vec::new();
-    let (v4, v6) = tokio::join!(
-        query_dns_once(dns_server, host, 1, 0x4750, timeout),
-        query_dns_once(dns_server, host, 28, 0x4751, timeout),
-    );
-    if let Some(ips) = v4 {
-        all_ips.extend(ips);
-    }
-    if let Some(ips) = v6 {
-        all_ips.extend(ips);
-    }
-    validate_magicdns_answer(&all_ips)
+    let (v4, v6) = tokio::time::timeout(timeout, async {
+        tokio::join!(
+            query_dns_once(dns_server, host, 1),
+            query_dns_once(dns_server, host, 28)
+        )
+    })
+    .await
+    .ok()?;
+    let mut ips = v4?;
+    ips.extend(v6?);
+    validate_magicdns_answer(&ips)
 }
 
 /// Write one WebSocket message with `DEFAULT_WRITE_TIMEOUT` deadline (15s).
@@ -1875,5 +2087,259 @@ where
             "ws write timed out after {}ms",
             started.elapsed().as_millis()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn loopback_pair(bind: &str) -> (OuterLink, WebSocketStream<TcpStream>) {
+        let listener = TcpListener::bind(bind).await.expect("loopback");
+        let url = direct_ws_url(listener.local_addr().expect("listen address"), "node");
+        let (link, peer) = tokio::join!(
+            async {
+                dial_outer_ws(&url, true, build_rustls_client_config().expect("tls"))
+                    .await
+                    .expect("direct ws")
+            },
+            async {
+                tokio_tungstenite::accept_async(listener.accept().await.expect("accept").0)
+                    .await
+                    .expect("server ws")
+            }
+        );
+        (link, peer)
+    }
+
+    #[tokio::test]
+    async fn ipv6_direct_uses_a_literal_socket_address() {
+        let (link, _) = loopback_pair("[::1]:0").await;
+        assert!(link.is_direct());
+    }
+
+    #[tokio::test]
+    async fn dropping_outer_link_stops_both_halves_even_when_peer_stays_alive() {
+        let (link, mut peer) = loopback_pair("127.0.0.1:0").await;
+        peer.send(WsMessage::Text("ping".into()))
+            .await
+            .expect("ping");
+        assert_eq!(
+            peer.next().await.expect("reply").expect("pong"),
+            WsMessage::Text("pong".into())
+        );
+        drop(link);
+        let next = tokio::time::timeout(Duration::from_secs(1), peer.next())
+            .await
+            .expect("orphan outer socket");
+        assert!(matches!(
+            next,
+            None | Some(Err(_)) | Some(Ok(WsMessage::Close(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn terminal_error_preempts_queued_data() {
+        let q = BoundedOutboundQueue::new();
+        q.try_push(OutboundWsFrame::Text("stale".into()))
+            .expect("queue");
+        q.try_push(OutboundWsFrame::Close {
+            code: 1003,
+            reason: "protocol".into(),
+        })
+        .expect("close");
+        assert!(matches!(
+            q.pop().await,
+            Some(OutboundWsFrame::Close { code: 1003, .. })
+        ));
+        assert_eq!(q.queued_bytes(), 0);
+        assert!(q.pop().await.is_none());
+    }
+
+    async fn dns_case(fault: &str) -> Option<Vec<IpAddr>> {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.expect("udp");
+        let addr = sock.local_addr().expect("dns");
+        let serve = async {
+            let mut packet = [0; 512];
+            for _ in 0..2 {
+                let (n, peer) = sock.recv_from(&mut packet).await.expect("query");
+                let mut answer = packet[..n].to_vec();
+                answer[2] = 0x81;
+                if packet[n - 3] == 1 {
+                    answer[7] = 1;
+                    match fault {
+                        "question" => answer[13] = b'x',
+                        "type" => answer[n - 3] = 28,
+                        "class" => answer[n - 1] = 2,
+                        "truncated" => answer[2] |= 2,
+                        _ => {}
+                    }
+                    if fault == "owner" {
+                        answer.extend_from_slice(b"\x05other\xc0\x0c");
+                    } else {
+                        answer.extend_from_slice(&[0xc0, 12]);
+                    }
+                    answer.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 100, 64, 1, 9]);
+                } else if fault == "family" {
+                    answer[3] = 2;
+                }
+                sock.send_to(&answer, peer).await.expect("answer");
+            }
+        };
+        let (_, ips) = tokio::join!(
+            serve,
+            resolve_magicdns_quad100("mac.tail.ts.net", addr, Duration::from_secs(1))
+        );
+        ips
+    }
+
+    #[tokio::test]
+    async fn dns_binds_question_owner_and_both_families() {
+        assert!(dns_case("valid").await.is_some());
+        let mut accepted = Vec::new();
+        for case in ["question", "type", "class", "owner", "truncated", "family"] {
+            if dns_case(case).await.is_some() {
+                accepted.push(case);
+            }
+        }
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
+    }
+
+    #[tokio::test]
+    async fn truncated_udp_retries_the_same_question_over_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("tcp");
+        let server = listener.local_addr().expect("local");
+        let udp = UdpSocket::bind(server).await.expect("udp");
+        let serve = async {
+            let mut query = [0; 512];
+            let (n, peer) = udp.recv_from(&mut query).await.expect("udp query");
+            let mut truncated = query[..n].to_vec();
+            truncated[2] = 0x83;
+            udp.send_to(&truncated, peer)
+                .await
+                .expect("truncated response");
+            let (mut conn, _) = listener.accept().await.expect("tcp fallback");
+            assert_eq!(usize::from(conn.read_u16().await.expect("length")), n);
+            let mut answer = vec![0; n];
+            conn.read_exact(&mut answer).await.expect("tcp query");
+            assert_eq!(answer, query[..n]);
+            answer[2] = 0x81;
+            answer[7] = 1;
+            answer.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+            let ip = "fd7a:115c:a1e0::1".parse::<Ipv6Addr>().expect("v6");
+            answer.extend_from_slice(&ip.octets());
+            conn.write_u16(answer.len() as u16).await.expect("length");
+            conn.write_all(&answer).await.expect("tcp answer");
+            ip
+        };
+        let (ip, res) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(serve, query_dns_once(server, "node.tail.ts.net", 28))
+        })
+        .await
+        .expect("TCP retry");
+        assert_eq!(res, Some(vec![IpAddr::V6(ip)]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_confirmation_is_bounded_and_cancelable() {
+        for cancel_now in [false, true] {
+            let (tx, mut writes) = mpsc::channel(1);
+            let link = OuterLink {
+                _workers: JoinSet::new(),
+                rx: mpsc::channel(1).1,
+                tx,
+                queue_cap: Arc::new(AtomicUsize::new(0)),
+                queued_bytes: Arc::new(AtomicUsize::new(0)),
+                is_direct: true,
+            };
+            let cancel = Notify::new();
+            let flag = AtomicBool::new(false);
+            let mut write = None;
+            let (result, ()) = tokio::join!(
+                bounded_dial(Duration::from_secs(5), &cancel, &flag, async move {
+                    link.send_binary_flushed(vec![1]).await
+                }),
+                async {
+                    write = writes.recv().await;
+                    if cancel_now {
+                        flag.store(true, Ordering::Release);
+                        cancel.notify_waiters();
+                    }
+                }
+            );
+            assert!(matches!(
+                write,
+                Some(OuterWrite::Binary { ack: Some(_), .. })
+            ));
+            assert!(matches!(
+                (cancel_now, result),
+                (true, Err(PenClientError::Canceled)) | (false, Err(PenClientError::Timeout))
+            ));
+            assert!(writes.is_closed());
+        }
+    }
+
+    #[test]
+    fn address_record_is_atomic_and_bounded() {
+        let good = b"{\"v\":1,\"addrs\":[\"10.0.0.1:98\"]}\n";
+        assert_eq!(
+            decode_address_answer(good, false).expect("answer").0,
+            ["10.0.0.1:98"]
+        );
+        assert!(decode_address_answer(&good[..good.len() - 1], false).is_none());
+        assert!(decode_address_answer(&[b'x'; 1025], false).is_none());
+        for bad in [
+            "10.0.0.1:98",
+            "10.0.0.2:0",
+            "[::ffff:10.0.0.2]:80",
+            "not an address",
+        ] {
+            let s = format!("{{\"v\":1,\"addrs\":[\"10.0.0.1:98\",\"{bad}\"]}}\n");
+            assert!(decode_address_answer(s.as_bytes(), false).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn abandoned_upgrade_closes_a_peer_that_ignores_fin() {
+        use crate::pen::noise::CipherState;
+        let (link, mut peer) = loopback_pair("127.0.0.1:0").await;
+        let session = NoiseSession {
+            send: CipherState::new([1; 32], 0, 65536),
+            recv: CipherState::new([2; 32], 0, 65536),
+            handshake_hash: [0; 32],
+            remote_static: [0; 32],
+            kind: KIND_SESSION,
+            hybrid: false,
+            rekey_interval: 65536,
+        };
+        let (io, _closed) = splice_pen_stream(link, session);
+        let cancel = Notify::new();
+        let flag = AtomicBool::new(false);
+        let (res, ()) = tokio::join!(
+            upgrade_inner_websocket_with_cancel(
+                io,
+                "node",
+                "/ws",
+                Duration::from_millis(100),
+                &cancel,
+                &flag
+            ),
+            async {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while let Some(Ok(frame)) = peer.next().await {
+                        if frame.is_close() {
+                            return;
+                        }
+                        if frame.is_binary() {
+                            let _ = peer.send(WsMessage::Text("ping".into())).await;
+                        }
+                    }
+                })
+                .await
+                .expect("splice leaked after upgrade timeout");
+            }
+        );
+        assert!(matches!(res, Err(PenClientError::Timeout)));
     }
 }

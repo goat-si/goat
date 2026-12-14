@@ -41,13 +41,7 @@ pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
-pub use pen_transport_ffi::{
-    DEFAULT_MAX_ACTIVE_SOCKETS, DEFAULT_MAX_PENDING_OPENS, DEFAULT_OPEN_TIMEOUT_MS,
-    MAX_CONFIG_SOCKETS, PenChannel, PenCloseEvent, PenIdentityKeys, PenListenerError,
-    PenOpenOptions, PenPathKind, PenPqMode, PenSocketListener, PenTransportConfig,
-    PenTransportError, PenTransportManager, PenTransportStats, default_pen_transport_config,
-    pen_new_identity, pen_node_id_from_sign_pub, pen_noise_pub_from_key, pen_sign_pub_from_key,
-};
+pub use pen_transport_ffi::*;
 pub use raw_ingress::{MAX_JS_ITEMS, NEVER_TAKEN_TYPES, TAKEN_TYPES, never_taken};
 pub use records::{
     ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ACTIVITY_INTERVAL_MS,

@@ -218,11 +218,6 @@ class GoatPenRsModule : Module() {
       existingTransport()?.forgetNodeRelayWinner(nodeId)
     }
 
-    Function("penRecordDirectAddrs") { nodeId: String, remoteNoisePub: String, addrs: List<String> ->
-      ensureTransport().recordDirectAddrs(nodeId, remoteNoisePub, addrs)
-      true
-    }
-
     Function("penForgetDirectAddrs") { nodeId: String ->
       existingTransport()?.forgetDirectAddrs(nodeId)
     }

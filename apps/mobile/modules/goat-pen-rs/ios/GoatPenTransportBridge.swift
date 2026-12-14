@@ -138,14 +138,6 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     existingManager()?.forgetNodeRelayWinner(nodeId: nodeId)
   }
 
-  public func recordDirectAddrs(nodeId: String, remoteNoisePub: String, addrs: [String]) throws {
-    try ensureManager().recordDirectAddrs(
-      nodeId: nodeId,
-      remoteNoisePubB64: remoteNoisePub,
-      addrs: addrs
-    )
-  }
-
   public func forgetDirectAddrs(nodeId: String) {
     existingManager()?.forgetDirectAddrs(nodeId: nodeId)
   }

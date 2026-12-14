@@ -4,10 +4,10 @@
 //! `pen/internal/magicdns/resolve.go`, `pen/mobile/direct_addrs.go`).
 
 use crate::pen::wire::{close_code, is_allowed_qr_direct_ip, relay_key};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_DIRECT_HEAD_START_MS: u64 = 100;
 pub const DEFAULT_PRIMARY_HEAD_START_MS: u64 = 150;
@@ -249,7 +249,30 @@ pub struct DirectAddrCache {
 struct DirectAddrCacheInner {
     global_epoch: u64,
     node_epochs: HashMap<String, u64>,
-    entries: HashMap<(String, [u8; 32]), BTreeSet<String>>,
+    entries: HashMap<String, AddressEntry>,
+    last_ask: HashMap<String, Instant>,
+}
+
+#[derive(Debug)]
+struct AddressEntry {
+    key: [u8; 32],
+    at: Instant,
+    direct: Vec<String>,
+    relays: Vec<String>,
+}
+
+const CACHE_NODES: usize = 32;
+const ASK_GAP: Duration = Duration::from_secs(30);
+const REFRESH_AGE: Duration = Duration::from_secs(86400);
+const CACHE_TTL: Duration = Duration::from_secs(7 * 86400);
+
+impl DirectAddrCacheInner {
+    fn epoch(&self, node: &str) -> (u64, u64) {
+        (
+            self.global_epoch,
+            self.node_epochs.get(node).copied().unwrap_or(0),
+        )
+    }
 }
 
 impl DirectAddrCache {
@@ -257,53 +280,137 @@ impl DirectAddrCache {
         Self::default()
     }
 
-    pub fn current_epoch(&self, node_id: &str) -> (u64, u64) {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (g.global_epoch, g.node_epochs.get(node_id).copied().unwrap_or(0))
+    pub fn current_epoch(&self, node: &str) -> (u64, u64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .epoch(node)
     }
 
-    pub fn store_if_current(
+    // Each ask has a 10s deadline, shorter than the per-node minimum gap.
+    pub(crate) fn begin_refresh(
         &self,
-        node_id: &str,
-        noise_pub: [u8; 32],
-        expected_epochs: (u64, u64),
-        addrs: Vec<String>,
-        allow_loopback: bool,
+        node: &str,
+        key: [u8; 32],
+        epoch: (u64, u64),
+        direct: bool,
     ) -> bool {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let cur_node_epoch = g.node_epochs.get(node_id).copied().unwrap_or(0);
-        if g.global_epoch != expected_epochs.0 || cur_node_epoch != expected_epochs.1 {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        if g.epoch(node) != epoch {
             return false;
         }
-        let validated: BTreeSet<String> = addrs
-            .into_iter()
-            .filter_map(|a| validate_direct_socket_addr(&a, allow_loopback).map(|s| s.to_string()))
-            .take(16)
-            .collect();
-        g.entries.insert((node_id.to_owned(), noise_pub), validated);
+        if let Some(entry) = g.entries.get_mut(node)
+            && entry.key == key
+        {
+            if direct && entry.at.elapsed() < REFRESH_AGE {
+                return false;
+            }
+            if !direct {
+                entry.direct.clear();
+            }
+        }
+        g.last_ask.retain(|_, t| t.elapsed() < ASK_GAP);
+        if g.last_ask.len() >= 4 * CACHE_NODES || g.last_ask.contains_key(node) {
+            return false;
+        }
+        g.last_ask.insert(node.to_owned(), Instant::now());
         true
     }
 
-    pub fn get(&self, node_id: &str, noise_pub: [u8; 32]) -> Vec<String> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn store_if_current(
+        &self,
+        node: &str,
+        key: [u8; 32],
+        epoch: (u64, u64),
+        direct: Vec<String>,
+        relays: Vec<String>,
+    ) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        if g.epoch(node) != epoch {
+            return false;
+        }
+        g.entries.remove(node);
+        if direct.is_empty() && relays.is_empty() {
+            return true;
+        }
+        if g.entries.len() >= CACHE_NODES
+            && let Some(oldest) = g
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.at)
+                .map(|(k, _)| k.clone())
+        {
+            g.entries.remove(&oldest);
+        }
+        g.entries.insert(
+            node.to_owned(),
+            AddressEntry {
+                key,
+                at: Instant::now(),
+                direct,
+                relays,
+            },
+        );
+        true
+    }
+
+    pub fn hints(&self, node: &str, key: [u8; 32]) -> (Vec<String>, Vec<String>) {
+        let Ok(g) = self.inner.lock() else {
+            return Default::default();
+        };
         g.entries
-            .get(&(node_id.to_owned(), noise_pub))
-            .map(|s| s.iter().cloned().collect())
+            .get(node)
+            .filter(|e| e.key == key && e.at.elapsed() < CACHE_TTL)
+            .map(|e| (e.direct.clone(), e.relays.clone()))
             .unwrap_or_default()
     }
 
-    pub fn forget_node(&self, node_id: &str) {
+    pub fn forget_node(&self, node: &str) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let e = g.node_epochs.entry(node_id.to_owned()).or_insert(0);
-        *e = e.saturating_add(1);
-        g.entries.retain(|(id, _), _| id != node_id);
+        if g.node_epochs.len() >= 4 * CACHE_NODES {
+            g.global_epoch = g.global_epoch.wrapping_add(1);
+            g.node_epochs.clear();
+        }
+        let e = g.node_epochs.entry(node.to_owned()).or_insert(0);
+        *e = e.wrapping_add(1);
+        g.entries.remove(node);
+        g.last_ask.remove(node);
     }
 
     pub fn clear_all(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.global_epoch = g.global_epoch.saturating_add(1);
+        g.global_epoch = g.global_epoch.wrapping_add(1);
         g.node_epochs.clear();
         g.entries.clear();
+        g.last_ask.clear();
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    #[test]
+    fn unpair_and_reset_fence_delayed_answers() {
+        let cache = DirectAddrCache::new();
+        let key = [7; 32];
+        let put =
+            |epoch| cache.store_if_current("n", key, epoch, vec!["10.0.0.1:42".into()], vec![]);
+        let first = cache.current_epoch("n");
+        assert!(cache.begin_refresh("n", key, first, false));
+        assert!(!cache.begin_refresh("n", key, first, false));
+        cache.forget_node("n");
+        assert!(!put(first));
+        let second = cache.current_epoch("n");
+        assert!(put(second));
+        assert!(cache.hints("n", [8; 32]).0.is_empty());
+        assert_eq!(cache.hints("n", key).0.len(), 1);
+        cache.clear_all();
+        assert!(!put(second));
+        assert!(cache.hints("n", key).0.is_empty());
     }
 }
 

@@ -6,7 +6,7 @@ import { ClientCapabilities, PlatformConnectionSource } from "@goat2/client-runt
 import { attachMobileClientCore } from "./client-core";
 import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import { resolveRustPenAdapter } from "./penTransportBridge";
-import { notifyPenTransportAppBackgrounded, penTransportLaunch } from "./penTransportSwitch";
+import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -110,9 +110,8 @@ export function createMobilePenSocket(
     ...(target.direct !== undefined && target.direct.length > 0 ? { direct: [...target.direct] } : {}),
     ...(governor !== undefined ? { governor } : {}),
     ...(options.racing === true ? { racing: true } : {}),
-    ...(options.preferDirect === true
-      ? { preferDirect: true, isForeground: () => AppState.currentState === "active" }
-      : {}),
+    isForeground: () => AppState.currentState === "active",
+    ...(options.preferDirect === true ? { preferDirect: true } : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
     environmentId: target.environmentId ?? target.nodeId,
     attachClientCore: attachMobileClientCore,
@@ -469,11 +468,11 @@ const wakeupChanges = Stream.mergeAll(
                 mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
               }
               if (state !== "active") {
+                notifyPenTransportAppBackgrounded();
                 stopWakeWatch();
                 flushGoat2CursorPersistenceSync();
               }
               if (state === "background") {
-                notifyPenTransportAppBackgrounded();
                 backgroundedAtMs = Date.now();
                 inactiveAtMs = null;
                 foregroundHandoff = isForegroundHandoffActive();
@@ -487,6 +486,7 @@ const wakeupChanges = Stream.mergeAll(
                 return;
               }
               if (state === "active") {
+                notifyPenTransportAppForegrounded();
                 const nowMs = Date.now();
                 notifyResumeListeners(nowMs);
                 syncActiveAccountRoomsNetworkState("foreground");

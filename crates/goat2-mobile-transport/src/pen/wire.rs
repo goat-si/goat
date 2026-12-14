@@ -227,8 +227,9 @@ impl MuxFrame {
 /// Build the uplink authentication challenge message:
 /// `"pen-relay-v1" || relayOrigin || nodeId || challenge`.
 pub fn challenge_message(relay_origin: &str, node_id: &str, challenge: &[u8]) -> Vec<u8> {
-    let mut out =
-        Vec::with_capacity(CHALLENGE_PREFIX.len() + relay_origin.len() + node_id.len() + challenge.len());
+    let mut out = Vec::with_capacity(
+        CHALLENGE_PREFIX.len() + relay_origin.len() + node_id.len() + challenge.len(),
+    );
     out.extend_from_slice(CHALLENGE_PREFIX);
     out.extend_from_slice(relay_origin.as_bytes());
     out.extend_from_slice(node_id.as_bytes());
@@ -340,8 +341,9 @@ impl RelayAckTracker {
     /// Validate a peer's cumulative `a:<total>` against bytes sent (relay-server rule: decreasing or
     /// exceeding `sent_total` closes with `4402`).
     pub fn validate_peer_ack(&mut self, text: &str) -> Result<u64, WireError> {
-        let val = parse_ack(text)
-            .ok_or_else(|| WireError::Protocol(close_code::RELAY_PROTOCOL, "bad ack syntax".into()))?;
+        let val = parse_ack(text).ok_or_else(|| {
+            WireError::Protocol(close_code::RELAY_PROTOCOL, "bad ack syntax".into())
+        })?;
         if val < self.peer_acked || val > self.sent_total {
             return Err(WireError::Protocol(
                 close_code::RELAY_PROTOCOL,
@@ -446,7 +448,10 @@ pub struct PairingQr {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PairingQrError {
     #[error("{code}: {message}")]
-    Rejected { code: &'static str, message: &'static str },
+    Rejected {
+        code: &'static str,
+        message: &'static str,
+    },
 }
 
 fn qr_err(code: &'static str, message: &'static str) -> PairingQrError {
@@ -522,7 +527,10 @@ pub fn decode_pairing_qr(
         return Err(qr_err("version", "unknown pairing QR version"));
     }
     if version == PAIR_QR_VERSION_V1 && bytes.len() > PAIR_QR_V1_MAX_BYTES {
-        return Err(qr_err("length", "a version 1 pairing QR is 88 to 216 bytes"));
+        return Err(qr_err(
+            "length",
+            "a version 1 pairing QR is 88 to 216 bytes",
+        ));
     }
     let node_id = BASE32_NOPAD.encode(&bytes[1..17]).to_ascii_lowercase();
     let mut server_noise_pub = [0u8; 32];
@@ -547,7 +555,9 @@ pub fn decode_pairing_qr(
     let mut relays = Vec::with_capacity(relay_count);
     let mut at = 86usize;
     for _ in 0..relay_count {
-        let len = *bytes.get(at).ok_or_else(|| qr_err("length", "truncated relay"))? as usize;
+        let len = *bytes
+            .get(at)
+            .ok_or_else(|| qr_err("length", "truncated relay"))? as usize;
         if !(1..=64).contains(&len) {
             return Err(qr_err("relay-length", "a relay URL is 1 to 64 bytes"));
         }
@@ -566,7 +576,10 @@ pub fn decode_pairing_qr(
             return Err(qr_err("relay-duplicate", "a relay is named twice"));
         }
         if !allowed.contains(&origin) {
-            return Err(qr_err("relay-not-allowed", "a relay is not on the allowlist"));
+            return Err(qr_err(
+                "relay-not-allowed",
+                "a relay is not on the allowlist",
+            ));
         }
         relays.push(origin);
     }
@@ -612,14 +625,20 @@ pub fn decode_pairing_qr(
             let port = u16::from_be_bytes([bytes[at + 1 + size], bytes[at + 2 + size]]);
             at += 1 + size + 2;
             if !is_allowed_qr_direct_ip(ip) {
-                return Err(qr_err("direct-address", "direct address must be private or Tailscale"));
+                return Err(qr_err(
+                    "direct-address",
+                    "direct address must be private or Tailscale",
+                ));
             }
             if port == 0 {
                 return Err(qr_err("direct-port", "direct port must be 1..=65535"));
             }
             let text = SocketAddr::new(ip, port).to_string();
             if direct.contains(&text) {
-                return Err(qr_err("direct-duplicate", "a direct address is named twice"));
+                return Err(qr_err(
+                    "direct-duplicate",
+                    "a direct address is named twice",
+                ));
             }
             direct.push(text);
         }
@@ -715,7 +734,6 @@ pub fn fallback_relays_for(
         .filter(|u| already.insert(relay_key(u)))
         .collect()
 }
-
 
 /// Encode a pairing QR payload into a `<scheme>://pair?pen=<b64>` link.
 pub fn format_pairing_link(scheme: &str, payload: &[u8]) -> String {

@@ -240,15 +240,6 @@ public final class GoatPenRsModule: Module {
       self.existingTransport()?.forgetNodeRelayWinner(nodeId: nodeId)
     }
 
-    Function("penRecordDirectAddrs") { (nodeId: String, remoteNoisePub: String, addrs: [String]) throws -> Bool in
-      try self.ensureTransport().recordDirectAddrs(
-        nodeId: nodeId,
-        remoteNoisePub: remoteNoisePub,
-        addrs: addrs
-      )
-      return true
-    }
-
     Function("penForgetDirectAddrs") { (nodeId: String) in
       self.existingTransport()?.forgetDirectAddrs(nodeId: nodeId)
     }

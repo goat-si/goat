@@ -135,7 +135,8 @@ pub fn normalize_early_access_code(code: &str) -> String {
 
 pub fn redeem_early_access_message(account_id: &str, code: &str, ts_ms: u64) -> Vec<u8> {
     let sum = Sha256::digest(normalize_early_access_code(code).as_bytes());
-    let mut out = Vec::with_capacity(REDEEM_EARLY_ACCESS_PREFIX.len() + account_id.len() + 1 + 32 + 8);
+    let mut out =
+        Vec::with_capacity(REDEEM_EARLY_ACCESS_PREFIX.len() + account_id.len() + 1 + 32 + 8);
     out.extend_from_slice(REDEEM_EARLY_ACCESS_PREFIX);
     out.extend_from_slice(account_id.as_bytes());
     out.push(0);
@@ -151,8 +152,9 @@ pub fn vouch_message(
     noise_pub: &[u8; 32],
     ts_ms: u64,
 ) -> Vec<u8> {
-    let mut out =
-        Vec::with_capacity(MESH_VOUCH_PREFIX.len() + account_id.len() + 1 + mesh_id.len() + 1 + 64 + 8);
+    let mut out = Vec::with_capacity(
+        MESH_VOUCH_PREFIX.len() + account_id.len() + 1 + mesh_id.len() + 1 + 64 + 8,
+    );
     out.extend_from_slice(MESH_VOUCH_PREFIX);
     out.extend_from_slice(account_id.as_bytes());
     out.push(0);
@@ -164,7 +166,11 @@ pub fn vouch_message(
     out
 }
 
-pub fn link_identity_message(assertion_body: &[u8], provider: &str, identity_token: &str) -> Vec<u8> {
+pub fn link_identity_message(
+    assertion_body: &[u8],
+    provider: &str,
+    identity_token: &str,
+) -> Vec<u8> {
     let a_sum = Sha256::digest(assertion_body);
     let t_sum = Sha256::digest(identity_token.as_bytes());
     let mut out = Vec::with_capacity(LINK_IDENTITY_PREFIX.len() + 32 + provider.len() + 1 + 32);
@@ -324,7 +330,9 @@ impl Assertion {
         let body = decode_b64url(body_b64)?;
         let sig_vec = decode_b64url(sig_b64)?;
         if sig_vec.len() != 64 || body.len() > MAX_ASSERTION_BYTES {
-            return Err(LoginError::Malformed("bad assertion encoding or size".into()));
+            return Err(LoginError::Malformed(
+                "bad assertion encoding or size".into(),
+            ));
         }
         check_strict_json_no_duplicate_keys(&body)?;
         let claims: AssertionBody =
