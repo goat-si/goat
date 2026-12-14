@@ -33,7 +33,7 @@ export function useThreadPersistence(props: PersistenceProps) {
   const descriptors = provider?.probe.models.find((model) => model.slug === selection?.model)?.capabilities?.optionDescriptors;
   const supported = Boolean(provider && supportsPersistence(descriptors) && provider.probe.status === "ready" &&
     isProviderReadyForSelection(provider) && resolveCatalogFreshness(provider) === "live");
-  const visible = card?.kind !== "bot" && selection !== null && (enabled || supported);
+  const visible = card?.kind !== "bot" && selection !== null && supported;
   const goal = goalPending || (card?.goal != null &&
     !["paused", "blocked", "usage_limited", "budget_limited", "complete"].includes(card.goal.status));
   const paused = !running && card?.persistencePausedRunId;
@@ -55,7 +55,7 @@ export function useThreadPersistence(props: PersistenceProps) {
   } : undefined;
   if (!visible || !enabled || !card || !persistenceEnabled(card.engine.modelSelection) || card.fenced) return { choice, status: null };
 
-  const canControl = supported && !locked && !goal && !pending && !stopping && !card.startHold &&
+  const canControl = !locked && !goal && !pending && !stopping && !card.startHold &&
     !card.archivedAt && !card.handoffPending && Boolean(card.engineRef?.id);
   const canPause = canControl && running && activeRunId === card.activeRunId;
   const canResume = canControl && card.status === "idle" && !card.activeRunId && !hasQueue && !card.needsYou &&
@@ -79,7 +79,6 @@ export function useThreadPersistence(props: PersistenceProps) {
 
   const state = stopping ? t("composer.actions.stoppingTooltip")
     : pending ? (pending.action === "pause" ? t("thread.persistence.pausing") : t("thread.persistence.resuming"))
-    : !supported ? t("thread.persistence.unsupported")
     : goal ? t("thread.persistence.goal")
     : card.needsYou ? t("thread.persistence.waiting")
     : running ? t("thread.persistence.running")
@@ -92,11 +91,11 @@ export function useThreadPersistence(props: PersistenceProps) {
       <PersistenceIcon paused={Boolean(paused)} />
       <span role="status">{t("thread.persistence.mode")} · {state}</span>
       {expired && <span role="alert">{t("thread.persistence.unconfirmed")}</span>}
-      {running && supported && !goal && activeRunId && (
+      {running && !goal && activeRunId && (
         <button type="button" disabled={!canPause} onClick={() => void submit("pause", activeRunId)}>{t("thread.persistence.pause")}</button>
       )}
       {running && <button type="button" disabled={stopping || locked} onClick={stop}>{t("thread.persistence.stop")}</button>}
-      {paused && supported && !goal && !hasQueue && (
+      {paused && !goal && !hasQueue && (
         <button type="button" disabled={!canResume} onClick={() => void submit("resume", paused)}>{t("thread.persistence.resume")}</button>
       )}
     </div>

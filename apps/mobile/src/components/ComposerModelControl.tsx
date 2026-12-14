@@ -24,7 +24,7 @@ export function ComposerModelControl(props: {
   const descriptors = resolveProviderOptionDescriptors({
     capabilities: props.modelOption?.capabilities,
     selections: props.selection?.options,
-  });
+  }).filter((descriptor) => descriptor.id !== "persistenceMode");
   const promptTraits = getPromptControlledTraits(descriptors, props.prompt);
   const summary = props.provider
     ? buildTraitsTriggerDisplay({

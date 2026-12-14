@@ -7,9 +7,9 @@ import { persistenceTarget } from "../ui-state/persistenceTarget.ts";
 export function persistencePaletteItems(): CommandPaletteActionItem[] {
   if (typeof document === "undefined") return [];
   const opener = getCommandPaletteOpener() ?? document.activeElement;
-  const button = persistenceTarget(opener);
-  if (!button) return [];
-  const checked = button.getAttribute("aria-pressed") === "true";
+  const target = persistenceTarget(opener);
+  if (!target) return [];
+  const checked = target.choice.enabled;
   const title = webT("thread.persistence.mode");
   return [{
     kind: "action",
@@ -19,7 +19,10 @@ export function persistencePaletteItems(): CommandPaletteActionItem[] {
     searchTerms: [title, "persistence"],
     icon: <PersistenceIcon />,
     run: async () => {
-      if (persistenceTarget(opener) === button && (button.getAttribute("aria-pressed") === "true") === checked) button.click();
+      const current = persistenceTarget(opener);
+      if (current?.pane === target.pane && current.scope === target.scope && current.choice.enabled === checked) {
+        current.choice.toggle();
+      }
     },
   }];
 }

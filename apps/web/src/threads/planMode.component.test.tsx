@@ -601,7 +601,7 @@ it("updates a displayed command failure when the language changes", async () => 
 });
 
 describe("thread persistence", () => {
-  const toggle = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button[aria-label="Persistence mode"]');
+  const toggle = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button[data-persistence-toggle="composer"]');
   const catchUp = (transport: ScriptedTransport, card: ThreadCard) => {
     const sub = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_thread" }> => frame.type === "subscribe_thread")!;
     act(() => transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, cursor: { epoch: card.epoch, seq: card.appliedSeq } }));
@@ -614,11 +614,18 @@ describe("thread persistence", () => {
   };
   it("toggles a draft both ways and starts only the opted-in draft with persistence", async () => {
     const { host, transport } = mountThreadColumn({ card: null, persistence: true });
-    expect(toggle(host)?.getAttribute("aria-pressed")).toBe("false");
-    for (const pressed of ["true", "false", "true"]) {
-      act(() => toggle(host)!.click());
-      expect(toggle(host)?.getAttribute("aria-pressed")).toBe(pressed);
-    }
+    expect(toggle(host)).toBeNull();
+    const effort = host.querySelector<HTMLButtonElement>("[data-model-effort]")!;
+    const optIn = async () => {
+      await act(async () => effort.click());
+      await act(async () => document.querySelector<HTMLButtonElement>("[data-effort-layer] [data-persistence-toggle]")!.click());
+      await act(async () => effort.click());
+      expect(toggle(host)?.getAttribute("aria-pressed")).toBe("true");
+    };
+    await optIn();
+    act(() => toggle(host)!.click());
+    expect(toggle(host)).toBeNull();
+    await optIn();
     write("Continue the task");
     await enter(host);
     expect(transport.sent.find((frame) => frame.type === "start_thread")).toMatchObject({
@@ -626,21 +633,26 @@ describe("thread persistence", () => {
     });
   });
 
-  it("hides unsupported opt-in and permits turning off a saved mode after catalog downgrade", async () => {
+  it("hides unsupported persistence even when the saved selection predates a catalog downgrade", async () => {
     const { host, transport, renderCard, changeCommands } = mountThreadColumn({});
     expect(toggle(host)).toBeNull();
     renderCard(persistentCard());
     catchUp(transport, startedCard());
-    expect(toggle(host)?.getAttribute("aria-pressed")).toBe("true");
-    await act(async () => toggle(host)!.click());
-    expect(changeCommands()).toMatchObject([{ modelSelection: { options: expect.arrayContaining([{ id: "persistenceMode", value: false }]) } }]);
-    await act(async () => transport.emit({ type: "command_result", reqId: changeCommands()[0]!.reqId, ok: true }));
+    expect(toggle(host)).toBeNull();
+    expect(host.querySelector("[data-persistence-status]")).toBeNull();
+    for (const trigger of ["[data-model-effort]", "[data-model-chip-trigger]"]) {
+      await act(async () => host.querySelector<HTMLButtonElement>(trigger)!.click());
+      expect(document.querySelector("[data-persistence-toggle]")).toBeNull();
+    }
+    expect(changeCommands()).toEqual([]);
   });
 
   it("unlocks after a live model update without waiting for another replay cursor", async () => {
     const card = startedCard();
     const { host, transport, renderCard, changeCommands } = mountThreadColumn({ card, persistence: true });
-    expect(toggle(host)?.disabled).toBe(true);
+    expect(toggle(host)).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    expect(document.querySelector<HTMLButtonElement>("[data-effort-layer] [data-persistence-toggle]")?.disabled).toBe(true);
     const sub = catchUp(transport, card);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!.click());
     const panel = document.querySelector<HTMLButtonElement>('[data-persistence-toggle="panel"]')!;

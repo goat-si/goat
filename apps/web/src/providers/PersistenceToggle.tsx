@@ -20,8 +20,9 @@ export function PersistenceIcon({ paused = false }: { paused?: boolean }) {
 
 export function PersistenceToggle({ choice, panel = false }: { choice: PersistenceChoice; panel?: boolean }) {
   const t = useWebT();
+  if (!choice.supported) return null;
   const label = t("thread.persistence.mode");
-  const description = choice.supported ? t("thread.persistence.hint") : t("thread.persistence.unsupported");
+  const description = t("thread.persistence.hint");
   const mac = typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
   const shortcut = mac ? "⌘⌥P" : "Ctrl+Alt+P";
   return (

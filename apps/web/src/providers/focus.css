@@ -74,6 +74,12 @@
   justify-content: flex-start;
   font-size: .9375rem;
 }
+[data-effort-layer] [data-persistence-toggle="panel"] {
+  margin: 0;
+  padding-block: .375rem;
+  font-size: .875rem;
+  text-align: start;
+}
 [data-persistence-toggle="panel"] span:last-child {
   margin-inline-start: auto;
 }

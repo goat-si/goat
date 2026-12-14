@@ -163,7 +163,7 @@ export function useThreadPersistence(
   const save = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
 
   const apply = useStableComposerEvent((owner: string, next: typeof selection) => {
-    if (owner !== key || !editable || pending || (!enabled && !supported)) return;
+    if (owner !== key || !editable || pending || !supported) return;
     if (draft) props.onUpdateThreadModelSelection(next);
     else
       void send("save", () =>
@@ -201,7 +201,6 @@ export function useThreadPersistence(
       return gt("Syncing…");
     }
     if (needsInput) return gt("Needs input");
-    if (!supported) return gt("Unavailable for this model. Turn it off or change models.");
     if (goal) return gt("Use the goal controls");
     if (paused) return gt("Paused");
     if (running) return gt("Running");
@@ -213,7 +212,7 @@ export function useThreadPersistence(
     return outcome === "completed" ? gt("Completed") : gt("On");
   };
   const banner =
-    (enabled || pending) && !thread.source.botSession ? (
+    enabled && supported && !thread.source.botSession ? (
       <View className="mx-4 mb-1 flex-row flex-wrap items-center gap-x-2 rounded-2xl bg-card-alt px-3 py-1">
         <Text
           accessibilityLiveRegion="polite"

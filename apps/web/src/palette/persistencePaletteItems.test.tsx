@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { bindPersistenceTarget } from "../ui-state/persistenceTarget.ts";
 import { OpenCommandPaletteDialog } from "../components/CommandPalette";
 import { clearPalettePortStateForTests } from "./palettePort.ts";
 import { V1CommandPalette } from "./V1CommandPalette.tsx";
@@ -57,10 +58,8 @@ it("keeps persistence bound to the thread that opened the palette", async () => 
   const pane = document.createElement("div");
   pane.dataset.threadMain = "";
   const trigger = document.createElement("button");
-  trigger.dataset.persistenceToggle = "composer";
-  trigger.setAttribute("aria-pressed", "false");
   const click = vi.fn();
-  trigger.onclick = click;
+  bindPersistenceTarget("thread", { enabled: false, supported: true, disabled: false, toggle: click })(pane);
   pane.append(trigger);
   container.append(pane);
   trigger.focus();

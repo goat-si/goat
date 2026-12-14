@@ -23,7 +23,6 @@ export function persistenceCatalogReady(provider: ServerProvider | null | undefi
   );
 }
 
-/** A missing descriptor can only turn an existing selection off. */
 export function persistenceToggle(
   selection: ModelSelection | null,
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
@@ -31,7 +30,7 @@ export function persistenceToggle(
   apply: (selection: ModelSelection) => void,
 ): PersistenceToggle | undefined {
   const enabled = persistenceEnabled(selection);
-  if (!selection || (!enabled && !supportsPersistence(descriptors))) return undefined;
+  if (!selection || !supportsPersistence(descriptors)) return undefined;
   return {
     enabled,
     disabled,

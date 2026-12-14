@@ -542,8 +542,9 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
     }
   });
 
-  it("waits for shell confirmation, allows disabling a stale model and never writes the live draft", async () => {
-    const root = createRoot(document.createElement("div"));
+  it("only shows confirmed supported persistence in the composer and keeps settings reversible", async () => {
+    const view = document.createElement("div");
+    const root = createRoot(view);
     const onUpdateThreadModelSelection = vi.fn();
     const show = (props: ThreadDetailScreenProps) => act(async () =>
       root.render(<ThreadDetailScreen {...props} onUpdateThreadModelSelection={onUpdateThreadModelSelection} />));
@@ -552,6 +553,7 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       await show({ ...idle, serverConfig: null });
       expect(mocks.persistence).toBeNull();
       await show(idle);
+      expect(view.textContent).not.toContain("Persistence mode");
       expect(mocks.persistence?.enabled).toBe(false);
       await act(async () => { mocks.persistence?.toggle(); mocks.persistence?.toggle(); });
       expect(mocks.updateMetadata).toHaveBeenCalledExactlyOnceWith({
@@ -559,13 +561,20 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       });
       expect(mocks.persistence?.enabled).toBe(false);
       expect(mocks.persistence?.disabled).toBe(true);
+      expect(view.textContent).not.toContain("Persistence mode");
       await show({ ...persistent(null, null), serverConfig: null });
+      expect(mocks.persistence).toBeNull();
+      expect(view.textContent).not.toContain("Persistence mode");
+      await show(persistent(null, null));
+      expect(view.textContent).toContain("Persistence mode");
       expect(mocks.persistence?.enabled).toBe(true);
       expect(mocks.persistence?.disabled).toBe(false);
       await act(async () => mocks.persistence?.toggle());
       expect(mocks.updateMetadata).toHaveBeenLastCalledWith({
         environmentId: ENV_ID, input: { threadId: THREAD_ID, modelSelection: idle.selectedThread.modelSelection },
       });
+      await show(idle);
+      expect(view.textContent).not.toContain("Persistence mode");
       expect(onUpdateThreadModelSelection).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());

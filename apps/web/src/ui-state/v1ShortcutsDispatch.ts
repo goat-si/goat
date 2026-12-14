@@ -334,10 +334,10 @@ export function dispatchDailyShortcut(
       return true;
 
     case "toggle_persistence": {
-      const button = persistenceTarget(doc?.activeElement);
-      if (!button || button !== persistenceTarget(focus)) return false;
+      const target = persistenceTarget(doc?.activeElement);
+      if (!target || target !== persistenceTarget(focus)) return false;
       event.preventDefault();
-      button.click();
+      target.choice.toggle();
       return true;
     }
 

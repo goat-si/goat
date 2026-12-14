@@ -87,13 +87,7 @@ vi.mock("./use-thread-settings-sheet-presentation", async () => {
     },
   };
 });
-vi.mock("../../components/ComposerModelControl", async () => {
-  const { createElement } = await import("react");
-  return {
-    ComposerModelControl: ({ onPress }: { onPress: () => void }) =>
-      createElement("button", { onClick: onPress }, "Model settings"),
-  };
-});
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null, ProviderInstanceIcon: () => null }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const View = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
@@ -204,13 +198,15 @@ vi.mock("../voice-input/ComposerDictationControl", async () => {
 });
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: () => {} }));
-vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
+vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children: ReactNode }) => createElement("span", null, children) }));
 vi.mock("../../components/ui/GlassSurface", () => ({ GlassSurface: () => null }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: () => null }));
 vi.mock("../../components/ComposerEditor", () => ({ ComposerEditor: () => null }));
 vi.mock("../../components/ComposerToolbar", () => ({
   ComposerActionButton: (props: { accessibilityLabel: string }) =>
     createElement("button", { "aria-label": props.accessibilityLabel }),
+  ComposerInlineControl: (props: { accessibilityLabel: string; onPress: () => void; suffix?: ReactNode }) =>
+    createElement("button", { "aria-label": props.accessibilityLabel, onClick: props.onPress }, props.suffix),
   ComposerToolbarRow: () => null,
 }));
 vi.mock("../../components/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
@@ -299,7 +295,12 @@ describe("thread settings sheet state", () => {
     route.screens = [];
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const environmentId = EnvironmentId.make("settings-environment");
-    const selection = modelOption("gpt-next").selection;
+    const selection = modelOption("gpt-next", [{ id: "persistenceMode", value: false }]).selection;
+    const capabilities = { optionDescriptors: [
+      ...(modelOption("gpt-next").capabilities?.optionDescriptors ?? []),
+      { type: "boolean", id: "persistenceMode", label: "Persistence mode", currentValue: false },
+    ] };
+    const persistence = { enabled: false, disabled: false, toggle: vi.fn() };
     const noop = () => {};
     const props: ThreadComposerProps = {
       environmentId,
@@ -311,11 +312,12 @@ describe("thread settings sheet state", () => {
         modelSelection: selection,
         runtimeMode: "full-access",
       } as ThreadComposerProps["selectedThread"],
+      persistence,
       placeholder: "Message",
       environmentLabel: null,
       projectCwd: null,
       serverConfig: {
-        providers: [{ instanceId: "codex", driver: "codex", showInteractionModeToggle: true, models: [] }],
+        providers: [{ instanceId: "codex", driver: "codex", showInteractionModeToggle: true, models: [{ slug: "gpt-next", name: "Test model", capabilities }] }],
         environment: { capabilities: { pullRequests: false } },
       } as unknown as ThreadComposerProps["serverConfig"],
       connectionState: "offline",
@@ -348,11 +350,14 @@ describe("thread settings sheet state", () => {
     try {
       await act(async () => root.render(createElement(ThreadComposer, props)));
       expect(container.querySelector('[aria-label="Start live voice"]')).not.toBeNull();
-      const button = container.querySelector("button");
+      const button = container.querySelector<HTMLButtonElement>('button[aria-label^="Model and reasoning settings"]');
       if (!button) throw new Error("Model settings control was not rendered");
+      expect(button.textContent).toContain("Medium");
+      expect(button.textContent).not.toContain("Persistence");
+      expect(button.getAttribute("aria-label")).not.toContain("Persistence");
       await act(async () => button.click());
       expect(route.screens).toEqual(["ThreadSettingsSheet"]);
-      expect(route.session).toMatchObject({ ownerId: "settings-environment:settings-thread" });
+      expect(route.session).toMatchObject({ ownerId: "settings-environment:settings-thread", persistence });
       expect((route.session as { onUpdateInteractionMode?: unknown } | null)?.onUpdateInteractionMode).toBe(noop);
       expect(route.menuMode).toBe(noop);
       await act(async () => route.focus());

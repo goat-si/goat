@@ -97,3 +97,20 @@ and the persistence test module in the engine suite. Focused runs passed 22 engi
 16 host and 5 policy tests, 237 web tests and 2,297 mobile tests.
 
 NOT RUN: packaged desktop, paid provider session and Release simulator on this revision.
+
+## Composer visibility follow-up
+
+At `aa81ac96fc89` the web composer showed an inactive button and the mobile
+model control included the off value in its generic trait summary. Both were
+reproduced in tests. Only supported models now offer the switch, including
+inside the effort popover. The composer shows persistence only while enabled.
+The mobile model label and accessibility summary leave status to the separate
+banner. Thread settings and the attachment menu still offer opt-in.
+
+The shortcut and palette now use the focused pane's registered action even
+when the button is absent. The palette checks the original pane, thread,
+model and toggle state again before applying the change. Tests cover a locked
+or replaced pane, both toggle directions and restoring the original effort.
+The two theme runs show the effort picker, active thread and confirmed pause.
+
+NOT RUN: Release simulator verification is scheduled separately for the new head.

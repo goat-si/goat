@@ -408,11 +408,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             </button>
           </HintTooltip>
           {effortOpen && onChange ? <AnchoredPopup anchor={effortRef} popupRef={effortPopupRef} placement={{ side: "top", align: "end", gap: 8 }} zIndex={30} data-effort-popup="">
-            <ComposerEffortLayer selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusSlider={focusEffortSlider} onPick={handlePick} />
+            <ComposerEffortLayer persistence={deferredSelection ? undefined : persistence} selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusSlider={focusEffortSlider} onPick={handlePick} />
           </AnchoredPopup> : null}
         </>
       ) : null}
-      {persistence && <PersistenceToggle choice={persistence} />}
+      {persistence?.enabled && <PersistenceToggle choice={persistence} />}
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>{t("providers.modelChip.applying")}</span> : null}
       {!applying && !error && deferredSelection && deferredShort ? (
         <span
@@ -515,8 +515,8 @@ function translateTrait(label: string, t: ReturnType<typeof useWebT>): string {
   return key ? t(key) : label;
 }
 
-function ComposerEffortLayer({ selection: given, model, reasoning, disabled, focusSlider, onPick }: {
-  selection: Selection; model: ServerProviderModel | undefined; reasoning: SelectDescriptor; disabled: boolean; focusSlider: (input: HTMLInputElement | null) => void; onPick: (s: Selection) => void;
+function ComposerEffortLayer({ persistence, selection: given, model, reasoning, disabled, focusSlider, onPick }: {
+  persistence?: PersistenceChoice | undefined; selection: Selection; model: ServerProviderModel | undefined; reasoning: SelectDescriptor; disabled: boolean; focusSlider: (input: HTMLInputElement | null) => void; onPick: (s: Selection) => void;
 }) {
   const t = useWebT();
   const selection = persisted(given, model);
@@ -541,6 +541,7 @@ function ComposerEffortLayer({ selection: given, model, reasoning, disabled, foc
         </SliderPrimitive.Track>
       </SliderPrimitive.Control>
     </SliderPrimitive.Root>
+    {persistence && <PersistenceToggle choice={persistence} panel />}
     {tier && selectableProviderOptionChoices(tier).length > 1 ? <div><div style={text(12, MUTED, 500)}>{t("modelChip.effort.serviceTier")}</div><div role="group" aria-label={t("modelChip.effort.serviceTier")} style={{ backgroundColor: "var(--goat2-surface-muted, #ECECEC66)", borderRadius: 8, display: "flex", gap: 2, padding: 2 }}>
       {selectableProviderOptionChoices(tier).map((choice) => <button key={choice.id} type="button" disabled={disabled} aria-pressed={optionValue(selection, tier) === choice.id} onClick={() => onPick(withOption(selection, tier.id, choice.id))} style={{ all: "unset", ...text(12, INK, 500), cursor: disabled ? "default" : "pointer", flex: 1, textAlign: "center", padding: 5, borderRadius: 6, ...(optionValue(selection, tier) === choice.id ? { backgroundColor: "var(--goat2-popover, #FFFFFF)", boxShadow: "var(--goat2-shadow-effort-thumb)" } : {}) }}>{translateTrait(choice.label, t)}</button>)}
     </div></div> : null}

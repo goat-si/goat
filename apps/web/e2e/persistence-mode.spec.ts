@@ -34,7 +34,10 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Toggle thread details panel", expanded: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const composer = page.locator("[data-goat2-composer]");
-    const toggle = composer.getByRole("button", { name: "Persistence mode", exact: true });
+    const toggle = composer.locator('[data-persistence-toggle="composer"]');
+    const effort = composer.locator("[data-model-effort]");
+    const layer = page.locator("[data-effort-layer]");
+    const picker = layer.getByRole("button", { name: "Persistence mode", exact: true });
     const status = page.locator("[data-persistence-status]");
     const pause = status.getByRole("button", { name: "Pause", exact: true });
     const resume = status.getByRole("button", { name: "Resume", exact: true });
@@ -46,13 +49,25 @@ for (const theme of ["light", "dark"] as const) {
     };
 
     // The same thread on an older catalog must not offer opt-in.
-    await expect(composer.locator("[data-model-effort]")).toBeVisible();
+    await expect(effort).toBeVisible();
+    await effort.click();
+    await expect(layer).toBeVisible();
+    await expect(picker).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(toggle).toHaveCount(0);
     await capture("unsupported");
     await page.evaluate((id) => (window as DemoWindow).__goat2Fake.enablePersistenceScene(id), threadId);
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(composer.locator("[data-model-chip-label]")).toHaveText("Demo");
+    await expect(toggle).toHaveCount(0);
+    await expect(status).toHaveCount(0);
+    await effort.click();
+    await expect(picker).toHaveAttribute("aria-pressed", "false");
+    await expect(picker).toBeEnabled();
+    await expect(layer.getByRole("slider")).toBeVisible();
     await capture("supported");
-    await toggle.click();
+    await picker.click();
+    await expect(picker).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(toggle).toBeEnabled();
     const message = composer.getByRole("textbox", { name: "Message", exact: true });
@@ -109,8 +124,8 @@ for (const theme of ["light", "dark"] as const) {
     expect(stopped.active).toBeUndefined();
     expect(stopped.paused).toBeUndefined();
     await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
-    await expect(toggle).toBeEnabled();
+    await expect(toggle).toHaveCount(0);
+    await expect(effort).toBeEnabled();
     await expect(status).toHaveCount(0);
     await expect(row).toBeVisible();
     await expect(indicator).toHaveCount(0);
@@ -120,6 +135,22 @@ for (const theme of ["light", "dark"] as const) {
       { id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value: false },
     ]) } });
     await capture("off");
+    await effort.click();
+    await expect(picker).toHaveAttribute("aria-pressed", "false");
+    await picker.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(picker).toHaveAttribute("aria-pressed", "true");
+    await picker.click();
+    await expect(picker).toHaveAttribute("aria-pressed", "false");
+    await expect(toggle).toHaveCount(0);
+    await expect(status).toHaveCount(0);
+    await expect(effort).toContainText("High");
+    await expect(picker).toBeEnabled();
+    expect((await snapshot(page)).changes.slice(2)).toMatchObject([true, false].map((value) => ({
+      threadId, modelSelection: { options: expect.arrayContaining([
+        { id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value },
+      ]) },
+    })));
   });
 }
 
@@ -132,24 +163,36 @@ test("keyboard and palette update the focused thread without sending a message",
   await page.setViewportSize({ width: 768, height: 860 });
   await page.evaluate((id) => (window as DemoWindow).__goat2Fake.enablePersistenceScene(id), threadId);
   const toggle = page.locator('[data-persistence-toggle="composer"]');
-  await expect(toggle).toBeEnabled();
+  const effort = page.locator("[data-goat2-composer] [data-model-effort]");
+  await expect(page.locator("[data-goat2-composer] [data-model-chip-label]")).toHaveText("Demo");
+  await expect(toggle).toHaveCount(0);
   const before = await snapshot(page);
   const modifier = await page.evaluate(() => navigator.platform.includes("Mac") ? "Meta" : "Control");
-  await toggle.focus();
+  await effort.focus();
   await page.keyboard.press(`${modifier}+Alt+KeyP`);
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(toggle).toBeEnabled();
-  await toggle.focus();
+  await effort.focus();
   await page.keyboard.press(`${modifier}+k`);
   const palette = page.getByTestId("command-palette");
   await palette.getByRole("combobox").fill(">Persistence mode");
   await palette.getByRole("option", { name: /Persistence mode/i }).click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveCount(0);
+  await expect(effort).toBeEnabled();
   const after = await snapshot(page);
   expect(after.changes).toMatchObject([
     { threadId, modelSelection: { options: expect.arrayContaining([{ id: "persistenceMode", value: true }]) } },
     { threadId, modelSelection: { options: expect.arrayContaining([{ id: "persistenceMode", value: false }]) } },
   ]);
   expect(after.inputs).toEqual(before.inputs);
+  await effort.focus();
+  await page.keyboard.press(`${modifier}+k`);
+  await palette.getByRole("combobox").fill(">Persistence mode");
+  await palette.getByRole("option", { name: /Persistence mode/i }).click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toBeEnabled();
+  await effort.focus();
+  await page.keyboard.press(`${modifier}+Alt+KeyP`);
+  await expect(toggle).toHaveCount(0);
+  expect((await snapshot(page)).inputs).toEqual(before.inputs);
 });

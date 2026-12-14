@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { captureCommandPaletteOpener } from "../commandPaletteBus.ts";
 import { persistencePaletteItems } from "../palette/persistencePaletteItems.tsx";
 import { resolveDailyShortcut, type DailyShortcutContext } from "./shortcuts.ts";
+import { bindPersistenceTarget } from "./persistenceTarget.ts";
 import { DEFAULT_UI } from "./uiState.ts";
 import { dispatchDailyShortcut, liveDailyShortcutLookup } from "./v1ShortcutsDispatch.ts";
 
@@ -23,14 +24,15 @@ const macCtx = (patch: Partial<DailyShortcutContext> = {}): DailyShortcutContext
 
 it("routes persistence only to the opener in split views and respects IME, overlays, rebinds and a newly locked pane", async () => {
   document.body.innerHTML = `
-    <div data-thread-main><button data-persistence-toggle="composer"></button></div>
-    <div data-thread-main><button id="focus"></button><button aria-pressed="true" data-persistence-toggle="composer"></button></div>
+    <div data-thread-main></div>
+    <div data-thread-main><button id="focus"></button></div>
     <div data-command-palette="true"><input></div>`;
-  const toggles = document.querySelectorAll<HTMLButtonElement>("[data-persistence-toggle]");
+  const panes = document.querySelectorAll<HTMLElement>("[data-thread-main]");
   const first = vi.fn();
   const second = vi.fn();
-  toggles[0]!.onclick = first;
-  toggles[1]!.onclick = second;
+  const off = { enabled: false, supported: true, disabled: false, toggle: second };
+  bindPersistenceTarget("left", { ...off, toggle: first })(panes[0]!);
+  const clear = bindPersistenceTarget("right", off)(panes[1]!);
   const opener = document.getElementById("focus")!;
   opener.focus();
   const chord = { code: "KeyP", target: opener, metaKey: true, altKey: true };
@@ -47,10 +49,20 @@ it("routes persistence only to the opener in split views and respects IME, overl
   captureCommandPaletteOpener();
   document.querySelector("input")!.focus();
   const action = persistencePaletteItems()[0]!;
-  expect(action.checked).toBe(true);
+  expect(action.checked).toBe(false);
   await action.run();
   expect(second).toHaveBeenCalledTimes(2);
-  toggles[1]!.disabled = true;
+  clear?.();
+  const other = bindPersistenceTarget("replacement", off)(panes[1]!);
+  await action.run();
+  expect(second).toHaveBeenCalledTimes(2);
+  other?.();
+  const enabled = bindPersistenceTarget("right", { ...off, enabled: true })(panes[1]!);
+  expect(persistencePaletteItems()[0]?.checked).toBe(true);
+  await action.run();
+  expect(second).toHaveBeenCalledTimes(2);
+  enabled?.();
+  bindPersistenceTarget("right", { ...off, disabled: true })(panes[1]!);
   await action.run();
   expect(second).toHaveBeenCalledTimes(2);
   expect(first).not.toHaveBeenCalled();

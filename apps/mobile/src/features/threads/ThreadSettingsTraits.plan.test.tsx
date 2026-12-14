@@ -44,6 +44,7 @@ import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
 
 afterEach(() => {
   persistence.visible = false;
+  persistence.toggle.mockReset();
   state.planOn = false;
   state.runtimeWritable = true;
   state.select.mockReset();
@@ -120,6 +121,21 @@ it("shows one accessible thread switch with its usage hint and honors the lock",
     expect(persistence.toggle).not.toHaveBeenCalled();
     persistence.disabled = false;
     await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
+    await act(() => toggle()?.click());
+    expect(persistence.toggle).toHaveBeenCalledOnce();
+  } finally {
+    await act(() => root.unmount());
+  }
+});
+
+it("keeps the opt-in switch in settings while off and omits it without support", async () => {
+  const { container, root } = await render();
+  const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Persistence mode"]');
+  try {
+    expect(toggle()).toBeNull();
+    Object.assign(persistence, { visible: true, disabled: false, enabled: false });
+    await act(() => root.render(<ThreadSettingsTraits onOpenModelPicker={() => {}} />));
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
     await act(() => toggle()?.click());
     expect(persistence.toggle).toHaveBeenCalledOnce();
   } finally {

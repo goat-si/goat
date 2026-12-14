@@ -1,7 +1,20 @@
+import type { PersistenceChoice } from "../providers/PersistenceToggle.tsx";
+
+// The pane owns the action even when its composer has no visible toggle.
+type Target = { pane: HTMLElement; scope: string; choice: PersistenceChoice };
+const targets = new WeakMap<Element, Target>();
+
+export function bindPersistenceTarget(scope: string, choice: PersistenceChoice | undefined) {
+  return (pane: HTMLElement | null) => {
+    if (!pane || !choice?.supported || choice.disabled) return;
+    targets.set(pane, { pane, scope, choice });
+    return () => { targets.delete(pane); };
+  };
+}
+
 /** Never fall back to a different pane if the focused thread cannot change modes. */
-export function persistenceTarget(opener: Element | null | undefined): HTMLButtonElement | null {
+export function persistenceTarget(opener: Element | null | undefined): Target | null {
   const pane = opener?.closest("[data-thread-main]");
-  const button = pane?.querySelector<HTMLButtonElement>('button[data-persistence-toggle="composer"]');
-  if (!button?.isConnected || button.disabled || button.closest("[hidden]")) return null;
-  return button;
+  if (!pane?.isConnected || pane.closest("[hidden]")) return null;
+  return targets.get(pane) ?? null;
 }
