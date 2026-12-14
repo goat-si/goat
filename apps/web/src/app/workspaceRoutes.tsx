@@ -4,6 +4,7 @@
 // others right after the first frame; a switch before that shows the route's placeholder for the moment its chunk
 // takes. A chunk that does not load throws to the workspace's LazyRouteBoundary, as the other lazy modes' chunks do; the
 // boundary reloads the page once, and only the route rendering clears that guard (deferredSurface.ts reloadGuard).
+import type { ReactNode } from "react";
 import { BotPanelSkeleton, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import type { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import type { WorkerPanel } from "../bot-home/WorkerPanel.tsx";
@@ -11,6 +12,7 @@ import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface, type DeferredSurface } from "../deferredSurface.ts";
 import * as P from "../paper/parts.tsx";
+import type { TerminalsMode } from "../terminals/TerminalsMode.tsx";
 import type { ThreadMode } from "../threads/ThreadMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { BotChat } from "./BotChat.tsx";
@@ -20,9 +22,18 @@ export const BotChatRoute = deferredSurface<Parameters<typeof BotChat>[0]>(
   { pending: () => <BotTranscriptSkeleton />, reloadGuard: "bot-chat" },
 );
 
+/** A mode route's placeholder while its chunk loads: the rail with an empty well. */
+const railFramePending = ({ rail }: { readonly rail: ReactNode }) => <P.Frame top={null} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />;
+
 export const ThreadModeRoute = deferredSurface<Parameters<typeof ThreadMode>[0]>(
   () => import("../threads/ThreadMode.tsx").then((m) => m.ThreadMode),
-  { pending: ({ rail }) => <P.Frame top={null} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />, reloadGuard: "thread-mode" },
+  { pending: railFramePending, reloadGuard: "thread-mode" },
+);
+
+// Lane T2: the Terminals workspace, its own chunk; its rail frame holds the screen while the chunk loads.
+export const TerminalsRoute = deferredSurface<Parameters<typeof TerminalsMode>[0]>(
+  () => import("../terminals/TerminalsMode.tsx").then((m) => m.TerminalsMode),
+  { pending: railFramePending, reloadGuard: "terminals-mode" },
 );
 
 // A bot's split thread pane and worker panel sit in the bot panel slot, so they hold it with the panel's skeleton, and a

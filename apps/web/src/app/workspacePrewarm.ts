@@ -5,7 +5,7 @@ import { OpenCommandPaletteDialog } from "../components/CommandPalette.tsx";
 import { featureSlotHost } from "../feature-slots/FeatureSlot.tsx";
 import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
 import type { Goat2RailDestinationId } from "../surfaces.types.ts";
-import { BotChatRoute, ThreadModeRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, TerminalsRoute, ThreadModeRoute } from "./workspaceRoutes.tsx";
 
 const loadSettings = () => import("../settings/SettingsRouteContent.tsx");
 const loadFleet = () => import("../fleet/FleetMode.tsx");
@@ -15,7 +15,6 @@ const loadUsage = () => import("../usage/UsageMode.tsx");
 const loadNewBot = () => import("../bot-home/NewBot.tsx");
 const loadRoutines = () => import("../settings/routines/RoutinesMode.tsx");
 const loadArtifacts = () => import("../artifacts/ArtifactsMode.tsx");
-const loadTerminals = () => import("../terminals/TerminalsMode.tsx");
 
 export const SettingsRouteContent = lazy(() => loadSettings().then((m) => ({ default: m.SettingsRouteContent })));
 export const FleetMode = lazy(() => loadFleet().then((m) => ({ default: m.FleetMode })));
@@ -25,7 +24,6 @@ export const UsageMode = lazy(() => loadUsage().then((m) => ({ default: m.UsageM
 export const NewBotDialog = lazy(() => loadNewBot().then((m) => ({ default: m.NewBotDialog })));
 export const RoutinesMode = lazy(() => loadRoutines().then((m) => ({ default: m.RoutinesMode })));
 export const ArtifactsMode = lazy(() => loadArtifacts().then((m) => ({ default: m.ArtifactsMode })));
-export const TerminalsMode = lazy(() => loadTerminals().then((m) => ({ default: m.TerminalsMode })));
 
 export type WorkspaceRailPrewarmId = Goat2RailDestinationId | "threads" | "bots" | "settings";
 
@@ -39,7 +37,7 @@ const RAIL_PRELOADERS: Readonly<Record<WorkspaceRailPrewarmId, () => Promise<unk
   fleet: () => Promise.all([loadSettings(), loadFleet()]),
   artifacts: loadArtifacts,
   media: () => featureSlotHost.preload(),
-  terminals: loadTerminals,
+  terminals: TerminalsRoute.preload,
   threads: ThreadModeRoute.preload,
   bots: BotChatRoute.preload,
 };

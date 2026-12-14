@@ -13,11 +13,9 @@ import { MuxTerminalPane } from "../surfaces.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
-import { CloseGlyph } from "../mux/muxIcons.tsx";
-import { muxShortcutLabel } from "../mux/muxShortcuts.ts";
-import { PaneTitle } from "../mux/PaneTitle.tsx";
+import { CloseGlyph, PencilGlyph } from "../mux/muxIcons.tsx";
 import { TerminalHeaderExtras, TerminalPaneChrome } from "../mux/TerminalPaneChrome.tsx";
-import { zoomPill } from "../mux/zoom.ts";
+import { terminalsChordLabel, zoomSlot, type TerminalsChord } from "./terminalsKeys.ts";
 import { FitPill } from "./FitPill.tsx";
 import type { TerminalItem } from "./terminalItems.ts";
 import { StatusDot } from "./StatusDot.tsx";
@@ -60,6 +58,36 @@ export function tabTitle(tab: TerminalsTab, itemOf: StageProps["itemOf"], untitl
   const focused = paneOf(tab.layout, tab.layout.focusedPaneId);
   const ref = focused ? refOfContent(focused.content) : null;
   return (ref ? itemOf(ref)?.title : null) ?? untitled;
+}
+
+/** A pane's title with its pencil rename (sticky title; empty resets), as the Threads multiplexer's pane header. */
+function PaneTitle({ title, onRename }: { readonly title: string; readonly onRename: (value: string | null) => void }) {
+  const t = useWebT();
+  const [renaming, setRenaming] = useState(false);
+  const done = (value: string | null | undefined) => { if (value !== undefined) onRename(value); setRenaming(false); };
+  if (renaming) {
+    return (
+      <input
+        className="goat-mux-term-rename"
+        aria-label={t("mux.terminal.renameInput")}
+        defaultValue={title}
+        autoFocus
+        data-terminal-rename=""
+        onKeyDown={(event) => {
+          if (isImeComposingEvent(event)) return;
+          if (event.key === "Enter") done(event.currentTarget.value.trim() || null);
+          else if (event.key === "Escape") { consumeEscape(event); done(undefined); }
+        }}
+        onBlur={(event) => done(event.currentTarget.value.trim() || null)}
+      />
+    );
+  }
+  return (
+    <>
+      <span className="goat-mux-pane-title">{title}</span>
+      <button type="button" className="goat-mux-icon-button" aria-label={t("mux.terminal.rename")} data-terminal-rename-button="" onClick={() => setRenaming(true)}><PencilGlyph /></button>
+    </>
+  );
 }
 
 function TabButton({ tab, active, title, actions, closeLabel }: { readonly tab: TerminalsTab; readonly active: boolean; readonly title: string; readonly actions: StageActions; readonly closeLabel: string }) {
@@ -171,10 +199,10 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
   const ref = refOfContent(pane.content);
   const item = ref ? stage.itemOf(ref) : null;
   const zoomed = tab.layout.maximizedPaneId === pane.id;
-  const pill = zoomed ? zoomPill(tab.layout) : null;
+  const pill = zoomed ? zoomSlot(panesOf(tab.layout.root).map((p) => p.id), tab.layout.maximizedPaneId) : null;
   const multi = panesOf(tab.layout.root).length > 1;
   const roomy = canSplit(tab);
-  const label = (key: WebTranslationKey, shortcut: Parameters<typeof muxShortcutLabel>[0]) => t(key, { shortcut: muxShortcutLabel(shortcut, platform) });
+  const label = (key: WebTranslationKey, chord: TerminalsChord) => t(key, { shortcut: terminalsChordLabel(chord, platform) });
   const iconButton = (name: string, labelText: string, onClick: () => void, glyph: ReactNode, disabled = false) => (
     <HintTooltip label={labelText} side="bottom">
       <button type="button" className="goat-mux-icon-button" aria-label={labelText} data-terminals-pane-action={name} aria-disabled={disabled ? "true" : undefined} onClick={() => { if (!disabled) onClick(); }}>{glyph}</button>
@@ -206,11 +234,11 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
         ) : null}
         {ref && ref.machineId !== "local" ? <span className="goat-terminals-machine-chip" data-terminals-machine-chip="">{machine}</span> : null}
         {ref ? <TerminalHeaderExtras threadId={ref.threadKey} terminalId={ref.terminalId} /> : null}
-        {pill ? <span className="goat-mux-zoom-pill" data-terminals-zoom-pill="">{t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: muxShortcutLabel("zoom", platform) })}</span> : null}
+        {pill ? <span className="goat-mux-zoom-pill" data-terminals-zoom-pill="">{t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: terminalsChordLabel("zoom", platform) })}</span> : null}
         <span className="goat-terminals-pane-actions">
           {ref ? iconButton("chat", t("chat.openChat"), () => actions.openChat(ref), <ChatGlyph />) : null}
-          {ref ? iconButton("split-right", label("terminals.pane.splitRight", "splitTerminal"), () => actions.split(tab.id, pane.id, "right"), <SplitRightGlyph />, !roomy) : null}
-          {ref ? iconButton("split-down", label("terminals.pane.splitDown", "splitTerminalDown"), () => actions.split(tab.id, pane.id, "down"), <SplitDownGlyph />, !roomy) : null}
+          {ref ? iconButton("split-right", label("terminals.pane.splitRight", "splitRight"), () => actions.split(tab.id, pane.id, "right"), <SplitRightGlyph />, !roomy) : null}
+          {ref ? iconButton("split-down", label("terminals.pane.splitDown", "splitDown"), () => actions.split(tab.id, pane.id, "down"), <SplitDownGlyph />, !roomy) : null}
           {multi ? iconButton("zoom", label(zoomed ? "terminals.pane.unzoom" : "terminals.pane.zoom", "zoom"), () => actions.toggleZoom(tab.id, pane.id), <ZoomGlyph zoomed={zoomed} />) : null}
           {iconButton("close", label("mux.terminal.close", "closePane"), () => actions.closePane(tab.id, pane.id), <CloseGlyph />)}
         </span>
@@ -223,7 +251,7 @@ function PaneView({ pane, tab, stage, hidden }: { readonly pane: MuxPaneNode; re
               terminalId={ref.terminalId}
               reach={stage.reachOf(ref)}
               machineName={machine}
-              closeShortcut={muxShortcutLabel("closePane", platform)}
+              closeShortcut={terminalsChordLabel("closePane", platform)}
               notice={null}
               actions={{
                 onCancel: () => actions.closePane(tab.id, pane.id),

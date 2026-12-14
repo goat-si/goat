@@ -22,6 +22,7 @@ import {
 } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import type { HostClient } from "../host/client.ts";
+import type { UiState } from "../ui-state/uiState.ts";
 import { installTerminalHost } from "../state/terminal.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
@@ -29,9 +30,7 @@ import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
-import { UNKNOWN_FLEET, type FleetMachines } from "../mux/fleetGuard.ts";
-import { matchMuxShortcut, muxShortcutLabel } from "../mux/muxShortcuts.ts";
-import { terminalHostReach } from "../mux/terminalHostReach.ts";
+import { matchTerminalsChord, terminalsChordLabel } from "./terminalsKeys.ts";
 import { TerminalGlyph } from "../mux/muxIcons.tsx";
 import { buildTerminalItem, terminalItemKey, type TerminalItem, type TerminalMachine } from "./terminalItems.ts";
 import type { TerminalLocation } from "./terminalLocations.ts";
@@ -71,8 +70,8 @@ export interface TerminalsModeProps {
   readonly rail: ReactNode;
   /** The workspace's sidebar frame (resizable, or an overlay on narrow windows); null while the sidebar is closed. */
   readonly wrapSidebar: ((content: ReactNode) => ReactNode) | null;
-  /** Opens a terminal's owner thread in Threads. */
-  readonly onOpenThread: (threadKey: string) => void;
+  /** The workspace's ui-state setter: a pane's Open chat goes to its owner thread in Threads. */
+  readonly setUi: (patch: Partial<UiState>) => void;
 }
 
 function sortedUnique(keys: ReadonlyArray<string>): string[] {
@@ -83,12 +82,29 @@ function platformOf(): string {
   return typeof navigator === "undefined" ? "" : navigator.platform;
 }
 
+interface FleetMachines {
+  readonly known: boolean;
+  readonly online: ReadonlySet<string>;
+  readonly offline: ReadonlySet<string>;
+}
+
+const UNKNOWN_FLEET: FleetMachines = { known: false, online: new Set(), offline: new Set() };
+
+/** How reachable a terminal's machine is: this window's host connection, then for another machine the fleet's word
+ * (the Threads multiplexer's rule, mux/terminalHostReach.ts): an offline machine refuses, nothing falls back here. */
+function hostReach(connection: "connecting" | "open" | "closed", nodeId: string | null, fleet: FleetMachines): TerminalHostReach {
+  if (connection !== "open") return "reconnecting";
+  if (nodeId === null) return "online";
+  if (!fleet.known) return "waking";
+  return fleet.online.has(nodeId) ? "online" : "offline";
+}
+
 const isRemoteConfinementError = (error: string | null | undefined) => /does not belong|outside|not allowed/i.test(error ?? "");
 
 /** The workspace chords: Cmd/Ctrl+D and +Shift+D split, +Shift+Enter zooms, +W closes, +Option+T opens a tab. */
 function handleWorkspaceKey(event: KeyboardEvent, platform: string, state: TerminalsWorkspaceState, run: StageActions): void {
   if (event.defaultPrevented) return;
-  const shortcut = matchMuxShortcut(event, platform);
+  const shortcut = matchTerminalsChord(event, platform);
   if (shortcut === null) return;
   const target = event.target instanceof Element ? event.target : null;
   const inWorkspace = target?.closest("[data-terminals-workspace]") != null || target === document.body;
@@ -96,12 +112,12 @@ function handleWorkspaceKey(event: KeyboardEvent, platform: string, state: Termi
   const current = activeTab(state);
   const inStage = target?.closest("[data-terminals-stage]") != null;
   let handled = false;
-  if (shortcut === "quickTerminal") { run.newTab(); handled = true; }
+  if (shortcut === "newTerminal") { run.newTab(); handled = true; }
   else if (current && inStage) {
     const paneId = target?.closest<HTMLElement>("[data-terminals-pane]")?.dataset.terminalsPane ?? current.layout.focusedPaneId;
-    if (shortcut === "splitTerminal" || shortcut === "splitTerminalDown") {
+    if (shortcut === "splitRight" || shortcut === "splitDown") {
       const pane = paneOf(current.layout, paneId);
-      if (pane && refOfContent(pane.content)) { run.split(current.id, paneId, shortcut === "splitTerminal" ? "right" : "down"); handled = true; }
+      if (pane && refOfContent(pane.content)) { run.split(current.id, paneId, shortcut === "splitRight" ? "right" : "down"); handled = true; }
     } else if (shortcut === "zoom") { run.toggleZoom(current.id, paneId); handled = true; }
     else if (shortcut === "closePane") { run.closePane(current.id, paneId); handled = true; }
   }
@@ -142,7 +158,7 @@ export function TerminalsMode(props: TerminalsModeProps) {
     if (nodeId === null) return { id: "local", name: localName, offline: false };
     return { id: nodeId, name: cardOf(threadKey)?.machine?.name || nodeId, offline: fleet.offline.has(nodeId) };
   };
-  const reachOf = (threadKey: string): TerminalHostReach => terminalHostReach({ connection, nodeId: threadKeyParts(threadKey)?.nodeId ?? null, fleet });
+  const reachOf = (threadKey: string): TerminalHostReach => hostReach(connection, threadKeyParts(threadKey)?.nodeId ?? null, fleet);
 
   // Restart reconcile: a pane whose terminal its thread's host list no longer has goes (a remote one only once its
   // machine is known online), and owner threads with no terminal left stop being watched. The pruned layout is what
@@ -288,7 +304,7 @@ export function TerminalsMode(props: TerminalsModeProps) {
     },
     retry: (ref) => refreshTerminalWatch(ref.threadKey, ref.terminalId),
     renameTerminal: (ref, title) => setTerminalManualTitle(ref.threadKey, ref.terminalId, title),
-    openChat: (ref) => props.onOpenThread(ref.threadKey),
+    openChat: (ref) => props.setUi({ mode: "threads", threadId: ref.threadKey }),
   };
   const actionsRef = useLatestRef(actions);
 
@@ -308,7 +324,7 @@ export function TerminalsMode(props: TerminalsModeProps) {
     };
   });
 
-  const newShortcut = muxShortcutLabel("quickTerminal", platform);
+  const newShortcut = terminalsChordLabel("newTerminal", platform);
   const running = items.filter((item) => item.live && !shownKeys.has(item.key));
   const launcher = (titled = true) => (
     <TerminalLauncher variant="pane" titled={titled} running={running} localName={localName} onOpenTerminal={(item) => show(item.ref)} onOpenLocation={(location) => { void openLocation(location); }} />

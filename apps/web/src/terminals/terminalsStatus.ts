@@ -2,8 +2,17 @@
 // Needs you, Working, Idle) and machine groups. Needs you is the terminal asking for the person (a Needs-you event or
 // OSC 7501 "blocked") or a failed program; Working is a running command or OSC 7501 "working"; a quiet live shell is
 // Idle; an exited one is Exited; a terminal on an offline machine is Offline. Pure.
-import { terminalRowState, type TerminalRowFacts } from "../mux/terminalRows.ts";
 import type { TerminalProgramState } from "./terminalProtocol.ts";
+
+/** One terminal's facts as this window knows them (the TERMINALS dock's, mux/terminalRows.ts). */
+export interface TerminalRowFacts {
+  readonly live: boolean;
+  readonly status: "starting" | "running" | "exited" | "error";
+  readonly exitCode: number | null;
+  readonly signal: number | null;
+  readonly commandRunning: boolean;
+  readonly lastActivityAt: number | null;
+}
 
 export type TerminalStatus = "needs_you" | "error" | "working" | "idle" | "exited" | "offline";
 export type TerminalFilter = "all" | "needs_you" | "working" | "idle";
@@ -18,9 +27,9 @@ export interface TerminalStatusFacts extends TerminalRowFacts {
 
 export function terminalStatus(facts: TerminalStatusFacts): TerminalStatus {
   if (facts.machineOffline) return "offline";
-  const state = terminalRowState(facts, false);
-  if (state === "exited_error") return "error";
-  if (state === "exited_ok") return "exited";
+  const failed = (facts.exitCode !== null && facts.exitCode !== 0) || facts.signal !== null;
+  if (!facts.live || facts.status === "exited") return failed ? "error" : "exited";
+  if (facts.status === "error") return "error";
   const program = facts.programState?.state;
   if (facts.needsYou || program === "blocked") return "needs_you";
   if (program === "error") return "error";
