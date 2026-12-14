@@ -138,7 +138,7 @@ import {
   ThreadFeedLoadEarlierControl,
 } from "../threads/ThreadFeedLoadEarlierControl";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
-import { goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
+import { createBotMessageSelector, goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
 import { useDuoBottomBarInset } from "../../native/native-layout-metrics";
 import { useSidebarWorkspaceTabs } from "../workspace/useSystemWorkspaceTabBar";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
@@ -406,12 +406,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // from, so there the cards stay as the only way to that work. A task's own view has its card above.
   const homeListsTasks = session.supportsTaskThreads && session.homeListsWork;
   const hidesTaskCards = taskId !== undefined || homeListsTasks;
-  const visibleRows = useMemo(
-    () =>
-      hidesTaskCards ? goatBotChatRows(session.rows, (row) => row.kind === "task") : session.rows,
-    [hidesTaskCards, session.rows],
-  );
   const sweepStatusKey = `${session.historyEnvironmentId ?? ""}:${session.threadId ?? ""}:${taskId ?? ""}`;
+  const selectMessages = useMemo(() => createBotMessageSelector(), [sweepStatusKey]);
+  const visibleRows = useMemo(
+    () => selectMessages(hidesTaskCards
+      ? goatBotChatRows(session.rows, (row) => row.kind === "task")
+      : session.rows),
+    [hidesTaskCards, selectMessages, session.rows],
+  );
   const wantsConnectingSweep =
     visibleRows.length > 0 &&
     !hasBanner &&
@@ -835,7 +837,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           resolveProposal={session.resolveProposal}
           released={nativeFeedReleasedFor === sweepStatusKey}
           onShownChange={setNativeFeedShown}
-          onPinnedChange={onNewBelowScroll}
+          onPinnedChange={(pinned) => {
+            earlierHistory.onNativePinnedChange(pinned);
+            onNewBelowScroll(pinned);
+          }}
           canPage={canPage}
           renderEarlier={renderEarlier}
           history={historyControls && { ...historyControls, onLoadEarlier: earlierHistory.loadEarlier }}

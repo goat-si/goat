@@ -42,3 +42,7 @@ Regression commit `240f4e53b97b3a0a7d64439015e9dda436056ca8`, implementation `16
 At `0c34b9e8720d8b8564ebc0b639a202262443f81a` the extended run reported one compiler failure in 2,495 tests. Passing the ref-reading handler through the render callback triggered a bailout. The shared stable event wrapper keeps ref access in the event. The specific compiler case and the 70 focused tests passed after that change.
 
 NOT RUN: Release Hermes simulator and screenshot. The coordinator owns that check on the pushed head, including short chats, mixed history and the changed populated screen. The counters measure React and projection work, not device FPS or pixel alignment.
+
+## Follow-up verification
+
+The full mobile run at `9427fadfdae9aef321fe7b1d497e855fc3ff241b` passed 10,276 tests with the existing opt-in Fleet benchmark skipped. Two stronger probes then failed at that head. Recreating history objects on every Bot update rendered 1,665 rows instead of 15. A native load followed by returning to the bottom and receiving a table left RN end-follow disabled. The screen now compares all fields of projected messages within the same chat and clears the above-end flag when native pins. The tests also change delivery, grouping and question choices to prove those updates still reach the list.

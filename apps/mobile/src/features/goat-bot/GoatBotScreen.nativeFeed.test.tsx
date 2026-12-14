@@ -2,7 +2,7 @@
 import "./goatBotScreenTestHarness";
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { HeaderHeightContext } from "@react-navigation/elements";
-import { act } from "react";
+import { act, useImperativeHandle } from "react";
 import { Platform } from "react-native";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -16,6 +16,8 @@ vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: tru
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [] }) }));
 const nativeFeed = vi.hoisted(() => ({ mounted: 0, top: undefined as number | undefined }));
 const historyState = vi.hoisted(() => ({
+  edge: null as null | ((event: unknown) => void),
+  scroll: null as null | ((event: unknown) => void),
   revision: 0,
   controls: undefined as
     | undefined
@@ -32,7 +34,16 @@ vi.mock("./useGoatBotHistoryControls", () => ({
   useGoatBotHistoryControls: () => historyState.controls,
 }));
 vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", () => ({
-  GoatThreadFeedView: (props: { contentInsetTop?: number }) => {
+  GoatThreadFeedView: (props: {
+    contentInsetTop?: number; ref: React.Ref<unknown>;
+    onHistoryEdge: typeof historyState.edge; onScrollPositionChange: typeof historyState.scroll;
+  }) => {
+    historyState.edge = props.onHistoryEdge;
+    historyState.scroll = props.onScrollPositionChange;
+    useImperativeHandle(props.ref, () => ({
+      prepareForHistory: async () => ({ rowId: "one", top: 22 }),
+      applyRowBatch: async () => ({ accepted: true }),
+    }), []);
     nativeFeed.mounted += 1;
     nativeFeed.top = props.contentInsetTop;
     return <div data-testid="native-feed" />;
@@ -236,7 +247,8 @@ it("keeps RN history stable while Bot Home filters work and the tail advances", 
     firstInGroup: true, groupPosition: "single",
   }));
   const chat = (i: number) => {
-    screenSession.rows = [...history, reply("tail", { text: "Streaming " + i })];
+    // buildGoatBotTimeline projects fresh objects when a tool completes.
+    screenSession.rows = [...history.map((row) => ({ ...row })), reply("tail", { text: "Streaming " + i })];
     return <GoatBotScreen visible />;
   };
   list.headerRender.mockClear();
@@ -259,5 +271,33 @@ it("keeps RN history stable while Bot Home filters work and the tail advances", 
   } finally {
     await view.unmount();
     screenSession.supportsTaskThreads = false;
+  }
+});
+
+it("resumes RN end-follow after native paging, returning to the bottom and receiving a table", async () => {
+  linkedView();
+  setupComposer();
+  historyState.revision = 1;
+  vi.spyOn(mapper, "goatBotNativeFeedTheme").mockReturnValue(mapper.goatBotNativeFeedTheme(defaultThemeVariables.light, 16));
+  screenSession.rows = [reply("one"), reply("two")];
+  const load = vi.fn();
+  historyState.controls = {
+    cursor: "p", hasMoreHistory: true, loading: false, error: null,
+    onLoadEarlier: load, onLoadThrough: async () => true,
+  };
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    await settle();
+    await act(async () => historyState.edge!({ nativeEvent: { action: "earlier", rowId: "one", top: 22, atStart: true } }));
+    expect(load).toHaveBeenCalledOnce();
+    screenSession.rows = [reply("earlier"), ...screenSession.rows];
+    historyState.controls = undefined;
+    await view.rerender(<GoatBotScreen visible />);
+    await act(async () => historyState.scroll!({ nativeEvent: { pinned: true } }));
+    screenSession.rows = [...screenSession.rows, reply("rich", { text: "| A | B |\n| --- | --- |\n| 1 | 2 |" })];
+    await view.rerender(<GoatBotScreen visible />);
+    expect(list.props).toMatchObject({ initialScrollAtEnd: true, maintainScrollAtEnd: true });
+  } finally {
+    await view.unmount();
   }
 });

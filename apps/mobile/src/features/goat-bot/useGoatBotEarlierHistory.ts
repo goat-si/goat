@@ -223,6 +223,11 @@ export function useGoatBotEarlierHistory(input: {
   };
   return {
     onScroll,
+    // Native paging also sets readingAboveEnd. RN will not see the
+    // return-to-bottom scroll if a rich reply then takes over the feed.
+    onNativePinnedChange: (pinned: boolean) => {
+      if (pinned) setReadingAboveEnd(false);
+    },
     onScrollBeginDrag,
     onScrollEndDrag,
     onMomentumScrollBegin,

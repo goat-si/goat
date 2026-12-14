@@ -1,3 +1,4 @@
+import { equals } from "effect/Equal";
 import type { GoatBotGroupPosition, GoatBotRow } from "@goat2/client-runtime/goatBot";
 
 export function goatBotRenderKey(row: { readonly kind: string; readonly id: string; readonly renderKey?: string }): string {
@@ -54,4 +55,33 @@ export function goatBotChatRows(
   }
   flush();
   return out;
+}
+
+// A timeline rebuild (for example a completed task) recreates message
+// objects. Check all fields, including delivery, grouping and choices.
+// Compare fields separately to avoid hashing entire Markdown documents.
+function sameMessage(left: GoatBotRow, right: GoatBotRow): boolean {
+  if (left === right) return true;
+  if (left.kind !== right.kind || left.id !== right.id ||
+      (left.kind !== "bot" && left.kind !== "user")) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) =>
+    Object.hasOwn(right, key) && equals(Reflect.get(left, key), Reflect.get(right, key)));
+}
+
+/** One previous visible window per chat. Structural edits still update the list. */
+export function createBotMessageSelector() {
+  let previous: ReadonlyArray<GoatBotRow> = [];
+  return (rows: ReadonlyArray<GoatBotRow>): ReadonlyArray<GoatBotRow> => {
+    if (rows === previous) return rows;
+    let changed = previous.length !== rows.length;
+    const next = rows.map((row, i) => {
+      const old = previous[i];
+      if (old && sameMessage(old, row)) return old;
+      changed = true;
+      return row;
+    });
+    if (changed) previous = next;
+    return previous;
+  };
 }

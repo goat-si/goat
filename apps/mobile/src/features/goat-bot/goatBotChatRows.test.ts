@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 
-import { goatBotChatRows, goatBotRenderKey, goatBotVisualScope } from "./goatBotChatRows";
+import { createBotMessageSelector, goatBotChatRows, goatBotRenderKey, goatBotVisualScope } from "./goatBotChatRows";
 
 it("keeps the list key and visual scope through reply completion", () => {
   const streaming = { kind: "bot", id: "stream", renderKey: "run-reply:1" };
@@ -62,4 +62,20 @@ describe("goatBotChatRows", () => {
     const rows = [day("d1"), bot("a", true, "first"), bot("b", false, "last")];
     expect(goatBotChatRows(rows, () => false)).toEqual(rows);
   });
+});
+
+it("reuses rebuilt messages without hiding a new choice, delivery change or grouping", () => {
+  const select = createBotMessageSelector();
+  const ask = { ...bot("a", true, "single"), options: ["Yes"] } as GoatBotRow;
+  const sent = {
+    kind: "user", id: "u", text: "Hello", createdAt: at, firstInGroup: true, groupPosition: "single",
+    sendKey: null, requestKey: null, delivery: { state: "sent" }, showReceipt: true,
+  } as const;
+  const initial = select([ask, sent]);
+  const projected = select([{ ...ask, options: ["Yes"] } as GoatBotRow, { ...sent, delivery: { state: "sent" } }]);
+  expect(projected).toBe(initial);
+  const changed = select([{ ...ask, options: ["No"] } as GoatBotRow, { ...sent, delivery: { state: "read", readAt: at } }]);
+  expect(changed[0]).toMatchObject({ options: ["No"] });
+  expect(changed[1]).toMatchObject({ delivery: { state: "read" } });
+  expect(select([{ ...changed[0]!, groupPosition: "first" } as GoatBotRow])[0]).toMatchObject({ groupPosition: "first" });
 });
