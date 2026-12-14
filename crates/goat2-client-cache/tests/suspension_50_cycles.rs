@@ -568,7 +568,13 @@ fn fifty_suspension_cycles_hold_no_lock_and_lose_no_acknowledged_write() {
         let mut blocker = None;
         let mut stuck_batch: Option<JoinHandle<Result<_, CacheError>>> = None;
         if mode != Background::Clean {
+            // COMMIT releases SQLite's lock before write_finished retires the admission.
+            // Drain that window so every pending write below started behind the blocker.
+            h.gate().hold = true;
+            h.wait_until("workers idle before blocker", |gate| gate.in_op == 0);
             blocker = Some(Blocker::lock(&db));
+            h.gate().hold = false;
+            h.cv.notify_all();
             let cache_h = Arc::clone(&h);
             let batch = CacheWrite::Batch(vec![
                 baseline("coord", base + 500, "coord-torn"),
