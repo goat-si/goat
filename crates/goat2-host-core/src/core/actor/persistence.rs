@@ -48,7 +48,8 @@ impl Actor {
                     || card.handoff_pending.is_some()
                     || card.engine.provider_instance_id != card.engine.model_selection.instance_id
                     || run.run_id != expected
-                    || run.persistent.as_deref() != Some(&card.engine.model_selection)
+                    || !run.persistent
+                    || run.settings.model_selection != card.engine.model_selection
                     || run.stopping
                     || run.turn_id.is_empty()
                     || card.active_run_id.as_ref() != Some(&expected)

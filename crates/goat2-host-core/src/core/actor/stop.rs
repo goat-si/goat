@@ -72,7 +72,7 @@ impl Actor {
     /// The runtime mode of the turn running now, if any.
     pub(super) fn turn_runtime_mode(&self) -> Option<&goat2_contracts::RuntimeMode> {
         match &self.phase {
-            Phase::Running(run) => Some(&run.runtime_mode),
+            Phase::Running(run) => Some(&run.settings.runtime_mode),
             _ => None,
         }
     }

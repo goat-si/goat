@@ -487,13 +487,13 @@ impl Actor {
                                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                                 let wait = self.new_wait(&run_id);
                                 self.phase = Phase::Running(ActiveRun {
-                                    persistent: None,
+                                    persistent: false,
                                     pause_requested: false,
                                     wait,
                                     run_id,
                                     turn_id,
                                     permit,
-                                    runtime_mode: Box::new(card.engine.runtime_mode.clone()),
+                                    settings: Box::new(settings),
                                     engine_requests: Vec::new(),
                                     signins: Vec::new(),
                                     usage: None,

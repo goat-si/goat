@@ -414,8 +414,7 @@ impl Actor {
             events.extend(self.withdraw_usage_limit_events("the run ended"));
         }
         let pause_selection = (stopped_by == Some(goat2_contracts::StoppedBy::PersistencePause))
-            .then_some(run.persistent.as_deref())
-            .flatten();
+            .then_some(&run.settings.model_selection);
         events.push(LogEvent::RunFinished(RunFinished {
             stopped_by,
             run_id: run.run_id.clone(),
