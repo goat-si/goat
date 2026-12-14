@@ -663,6 +663,7 @@ use account::{
 };
 #[cfg(test)]
 use account::{custom_endpoint, hostname, origin, parse_url};
+pub(crate) use models::supports_persistence;
 use models::{
     chatgpt_models, configured_cyber_access, configured_service_tier, deadline_models,
     preferred_default,

@@ -175,6 +175,12 @@ enum Internal {
         generation: u64,
         answers: Vec<(String, terminal_watch::Terminals)>,
     },
+    PersistenceInterrupt {
+        ticket: u64,
+        turn_id: String,
+        accepted: bool,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
     GoalRead {
         revision: u64,
         result: Result<Value, CallError>,
@@ -204,6 +210,7 @@ enum Internal {
     /// config/read before a start (v1 CodexAdapterV2.ts:6597-6606); None when unread.
     ConfigRead {
         attempt: u64,
+        supported: bool,
         summary: Option<String>,
         native_code_mode: Option<bool>,
     },
@@ -263,6 +270,8 @@ struct Owned {
     hold: Option<(TurnOutcome, Instant)>,
     started: bool,
     interrupting: bool,
+    persistent: bool,
+    pause_requested: bool,
     ordinal: u32,
     /// Credentials ticket taken just before turn/start was written (auth::Rejections).
     ticket: u64,

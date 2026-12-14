@@ -84,6 +84,7 @@ impl Actor {
                     Some(owned) if owned.hold.is_some() => {
                         owned.hold = None;
                         owned.turn_id = turn.clone();
+                        owned.persistent = false;
                         owned.started = true;
                         owned.saw_user_message = false;
                         owned.hook_block_reason = None;
@@ -139,7 +140,9 @@ impl Actor {
                     let owned = self.owned.take().expect("owned turn");
                     let host_turn = owned.host_turn.clone();
                     let outcome = match n.turn.status {
-                        Some(TurnStatusWire::Completed) if owned.interrupting => {
+                        Some(TurnStatusWire::Completed)
+                            if owned.interrupting && !owned.pause_requested =>
+                        {
                             TurnOutcome::Interrupted
                         }
                         Some(TurnStatusWire::Completed) => {

@@ -138,23 +138,69 @@ pub(super) async fn all_models(
     conn: &Connection,
     redact: &Redactor,
 ) -> Result<Vec<ServerProviderModel>, String> {
+    read_catalog(conn, redact, None).await
+}
+
+/// Use the live session's own catalog for each opt-in. A missing, incomplete or
+/// ambiguous listing must never silently downgrade a requested turn.
+pub(crate) async fn supports_persistence(
+    conn: &Connection,
+    redact: &Redactor,
+    slug: &str,
+    deadline: Instant,
+) -> bool {
+    let Ok(models) = read_catalog(conn, redact, Some(deadline)).await else {
+        return false;
+    };
+    let mut matching = models.iter().filter(|m| m.slug == slug);
+    let Some(model) = matching.next() else {
+        return false;
+    };
+    let descriptors = model
+        .capabilities
+        .as_ref()
+        .and_then(|caps| caps.option_descriptors.as_deref())
+        .unwrap_or_default();
+    matching.next().is_none()
+        && descriptors.iter().any(|descriptor| {
+            matches!(descriptor, ProviderOptionDescriptor::Boolean { id, .. }
+            if id == goat2_contracts::PERSISTENCE_MODE_OPTION)
+        })
+}
+
+async fn read_catalog(
+    conn: &Connection,
+    redact: &Redactor,
+    deadline: Option<Instant>,
+) -> Result<Vec<ServerProviderModel>, String> {
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
+    const MAX_SESSION_PAGES: usize = 32;
+    let mut seen = std::collections::HashSet::new();
     loop {
         let params = match &cursor {
             Some(c) => json!({ "cursor": c }),
             None => json!({}),
         };
-        let page = conn
-            .request_value("model/list", &params)
-            .await
-            .map_err(|e| format!("model/list: {e}"))?;
+        let page = if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || seen.len() >= MAX_SESSION_PAGES || !seen.insert(cursor.clone()) {
+                return Err("model/list did not finish within its limits".into());
+            }
+            conn.optional_read("model/list", &params, left).await
+        } else {
+            conn.request_value("model/list", &params).await
+        }
+        .map_err(|e| format!("model/list: {e}"))?;
         let data = page
             .get("data")
             .and_then(Value::as_array)
             .ok_or_else(|| "model/list answered without data".to_string())?;
         // Every entry must match the pinned schema: a partial catalog is not a catalog.
         for entry in data {
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                return Err("model/list exceeded its deadline".into());
+            }
             decodes_as::<ModelShape>(entry)
                 .map_err(|e| format!("model/list answered an unreadable model: {e}"))?;
             let entry = redact.value(entry.clone());
@@ -308,7 +354,7 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
     } else {
         model.get("defaultReasoningEffort").and_then(Value::as_str)
     };
-    let efforts: Vec<&str> = model
+    let mut efforts: Vec<&str> = model
         .get("supportedReasoningEfforts")
         .and_then(Value::as_array)
         .map(|a| {
@@ -317,6 +363,8 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
                 .collect()
         })
         .unwrap_or_default();
+    let persistent = efforts.contains(&"persistent");
+    efforts.retain(|effort| *effort != "persistent");
     if !efforts.is_empty() {
         let current = efforts
             .iter()
@@ -334,6 +382,14 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
             })
             .collect();
         descriptors.push(select("reasoningEffort", "Reasoning", options, current));
+    }
+    if persistent {
+        descriptors.push(ProviderOptionDescriptor::Boolean {
+            id: goat2_contracts::PERSISTENCE_MODE_OPTION.into(),
+            label: "Persistence mode".into(),
+            description: None,
+            current_value: None,
+        });
     }
     let tiers: Vec<(String, String, String)> =
         match model.get("serviceTiers").and_then(Value::as_array) {

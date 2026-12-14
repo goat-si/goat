@@ -9435,3 +9435,6 @@ async fn a_usage_limit_without_a_snapshot_takes_its_reset_from_the_error_text() 
     });
     assert_eq!(retry_reset, Some(Some(resets[0].clone())));
 }
+
+#[path = "engine/persistence.rs"]
+mod persistence;

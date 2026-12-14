@@ -3,6 +3,62 @@
 use super::*;
 
 impl Actor {
+    pub(super) fn persistence_goal_busy(&self) -> bool {
+        self.goal_active
+            || self.goal_activating
+            || self.goal_pausing > 0
+            || self.held_goal.is_some()
+            || !self.direct_goals.is_empty()
+    }
+
+    pub(super) fn pause_persistence(
+        &mut self,
+        turn_id: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    ) {
+        let goal_busy = self.persistence_goal_busy();
+        let Some(owned) = self.owned.as_mut().filter(|owned| {
+            owned.turn_id == turn_id
+                && owned.host_turn == turn_id
+                && owned.persistent
+                && owned.started
+                && !owned.interrupting
+                && owned.pending_finish.is_none()
+                && owned.hold.is_none()
+                && !goal_busy
+        }) else {
+            let _ = reply.send(Err(EngineError::NotAllowed(
+                "Only a running persistent turn without an active goal can be paused.".into(),
+            )));
+            return;
+        };
+        // Keep processing events while the interrupt is outstanding. Completion
+        // may arrive before the acknowledgement, and must retain its real status.
+        owned.pause_requested = true;
+        owned.interrupting = true;
+        let ticket = owned.ticket;
+        let conn = self.conn.clone();
+        let internal = self.internal.clone();
+        let thread_id = self.codex_thread.clone();
+        let limit = self.options.guard_list_timeout;
+        tokio::spawn(async move {
+            let params = TurnInterruptParams {
+                thread_id,
+                turn_id: turn_id.clone(),
+            };
+            let accepted = conn
+                .request_without_probe(methods::TURN_INTERRUPT, &params, limit)
+                .await
+                .is_ok_and(|v| v.is_object());
+            let _ = internal.send(Internal::PersistenceInterrupt {
+                ticket,
+                turn_id,
+                accepted,
+                reply,
+            });
+        });
+    }
+
     pub(super) fn interrupt(&mut self, turn_id: &str) -> Result<(), EngineError> {
         // A run held for its goal's next turn has no Codex turn running: it ends interrupted now,
         // and the goal is paused so Codex does not continue it (v1 resolveGoalStopTarget,
@@ -31,6 +87,7 @@ impl Actor {
                 self.stopped_goal_activations
                     .insert(self.goal_activation_generation);
             }
+            owned.pause_requested = false;
             owned.interrupting = true;
             let turn = owned.turn_id.clone();
             self.stopped_turns.insert(turn.clone());
@@ -168,6 +225,8 @@ impl Actor {
                     hold: Some((TurnOutcome::Done, far_future())),
                     started: false,
                     interrupting: false,
+                    persistent: false,
+                    pause_requested: false,
                     ordinal: 0,
                     ticket: self.rejected.ticket(),
                     run_id,

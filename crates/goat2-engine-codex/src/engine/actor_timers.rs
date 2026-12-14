@@ -15,6 +15,13 @@ impl Actor {
         let early = std::mem::take(&mut self.early);
         match result {
             Ok(value) => match value.pointer("/turn/id").and_then(Value::as_str) {
+                Some(turn) if self.foreign_start_reply(turn, &value, &early) => {
+                    // The message was written. It is unsafe both to adopt this turn
+                    // and to assume the message can be sent again.
+                    self.finish_dispatch(TurnStartResult::Unknown {
+                        reason: "The running turn does not match the requested mode change.".into(),
+                    });
+                }
                 Some(turn) => {
                     let started = value.pointer("/turn/status").and_then(Value::as_str)
                         == Some("inProgress")
@@ -37,6 +44,11 @@ impl Actor {
                         retry_attempt: None,
                         started,
                         interrupting: interrupt,
+                        persistent: self.dispatch.as_ref().is_some_and(|d| {
+                            !d.compact
+                                && d.settings.model_selection.persistence_mode() == Some(true)
+                        }),
+                        pause_requested: false,
                         ordinal: 0,
                         ticket,
                         run_id,
@@ -111,6 +123,37 @@ impl Actor {
         for inbound in early {
             Box::pin(self.handle_inbound(inbound)).await;
         }
+    }
+
+    fn foreign_start_reply(&self, turn: &str, value: &Value, early: &[Inbound]) -> bool {
+        let Some(dispatch) = self
+            .dispatch
+            .as_ref()
+            .filter(|d| !d.compact && d.settings.model_selection.persistence_mode().is_some())
+        else {
+            return false;
+        };
+        let expected = dispatch
+            .settings
+            .run_id
+            .as_ref()
+            .map(|id| id.as_str().trim());
+        let mismatched = |echo: &str| expected.is_some_and(|id| id != echo);
+        self.late_deferred.contains(turn)
+            || self.stopped_turns.contains(turn)
+            || self.settled.iter().any(|id| id == turn)
+            || self.native_running.as_deref() == Some(turn)
+            || value
+                .pointer("/turn/clientTurnId")
+                .and_then(Value::as_str)
+                .is_some_and(mismatched)
+            || early.iter().any(|event| {
+                matches!(event,
+                    Inbound::Notification(Notification::TurnStarted(n))
+                        if n.thread_id == self.codex_thread && n.turn.id == turn
+                        && n.turn.client_turn_id.as_deref().is_some_and(mismatched)
+                )
+            })
     }
 
     pub(super) async fn decode_failure(&mut self, what: &str) {

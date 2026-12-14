@@ -15,6 +15,10 @@ pub(super) enum Command {
         inputs: Vec<EngineInput>,
         reply: oneshot::Sender<SteerResult>,
     },
+    PausePersistence {
+        turn_id: String,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+    },
     Interrupt {
         turn_id: String,
         reply: oneshot::Sender<Result<(), EngineError>>,
@@ -243,6 +247,19 @@ impl EngineSession for CodexSession {
             .await
             .unwrap_or(Ok(()))
             .map_err(|e| redact_error(&self.redact, e))
+    }
+
+    async fn pause_persistence(&self, turn_id: &str) -> Result<(), EngineError> {
+        let (reply, answer) = oneshot::channel();
+        let closed =
+            || EngineError::Transport("The session ended before confirming the pause.".into());
+        self.commands
+            .send(Command::PausePersistence {
+                turn_id: turn_id.to_owned(),
+                reply,
+            })
+            .map_err(|_| closed())?;
+        answer.await.map_err(|_| closed())?
     }
 
     async fn stop_held_turn(

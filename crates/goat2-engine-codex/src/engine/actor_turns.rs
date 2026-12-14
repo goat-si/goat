@@ -201,6 +201,8 @@ impl Actor {
                         retry_attempt: None,
                         started: true,
                         interrupting: interrupt,
+                        persistent: false,
+                        pause_requested: false,
                         ordinal: 0,
                         ticket,
                         run_id,
