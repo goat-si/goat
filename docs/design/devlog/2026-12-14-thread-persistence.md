@@ -114,3 +114,10 @@ or replaced pane, both toggle directions and restoring the original effort.
 The two theme runs show the effort picker, active thread and confirmed pause.
 
 NOT RUN: Release simulator verification is scheduled separately for the new head.
+
+The focused suites passed 197 web and 2,283 mobile tests after the visibility
+change. At `2350204e2fc4` the separate action exports changed generated chunk
+imports and the media feature measured 18,538 bytes gzip. Sharing one registry
+export for registration and lookup restored it to 18,433 bytes. The existing
+CI bundle script passed without budget changes. The split thread measured
+2,912,102 bytes gzip and the terminal drawer measured 2,955,532 bytes.

@@ -33,7 +33,7 @@ import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
 import { runWithThreadConfirmation, type ConfirmDialogFn, type ThreadConfirmationSettings } from "../threads/threadConfirmations.ts";
 import { remoteActionDetail } from "../host/remoteAction.ts";
 import { canGoBackInUiHistory, canGoForwardInUiHistory } from "./history.ts";
-import { persistenceTarget } from "./persistenceTarget.ts";
+import { persistenceActions } from "./persistenceTarget.ts";
 import { composerStopActions } from "./escapeStack.ts";
 import {
   deriveSidebarThreadIds,
@@ -334,8 +334,8 @@ export function dispatchDailyShortcut(
       return true;
 
     case "toggle_persistence": {
-      const target = persistenceTarget(doc?.activeElement);
-      if (!target || target !== persistenceTarget(focus)) return false;
+      const target = persistenceActions.get(doc?.activeElement);
+      if (!target || target !== persistenceActions.get(focus)) return false;
       event.preventDefault();
       target.choice.toggle();
       return true;

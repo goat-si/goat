@@ -56,7 +56,7 @@ import { forkOperation } from "../../surfaces.ts";
 import { waitForRemoteThread } from "../newThreadRemote.ts";
 import { EMPTY_CARDS, NO_RUNNING, NO_STREAMING, REMOTE_FORWARDED_WRITES } from "./constants.ts";
 import { useLocalCheckoutBranch } from "./useLocalCheckoutBranch.ts";
-import { bindPersistenceTarget } from "../../ui-state/persistenceTarget.ts";
+import { persistenceActions } from "../../ui-state/persistenceTarget.ts";
 import { useThreadPersistence } from "./ThreadPersistence.tsx";
 import { useThreadModelSelection, useThreadModes } from "./useThreadSelectionModes.ts";
 import { useThreadComputerUse } from "./useThreadComputerUse.ts";
@@ -765,7 +765,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{primaryActionButton}</div>
     : primaryActionButton;
   return (
-    <div data-thread-main="" ref={bindPersistenceTarget(
+    <div data-thread-main="" ref={persistenceActions.bind(
       JSON.stringify([draftKey, card?.epoch, displayedSelection?.instanceId, displayedSelection?.model]),
       persistence.choice,
     )} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
