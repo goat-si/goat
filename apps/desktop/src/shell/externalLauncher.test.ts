@@ -217,6 +217,30 @@ describe("externalLauncher helpers", () => {
 });
 
 describe("externalLauncher discovery & launch", () => {
+  it("shares macOS bundle listings within a scan and sees new installs on refresh", async () => {
+    const fs = makeFakeFs({ files: ["/Applications/IntelliJ IDEA 2025.1.app/Contents/MacOS/idea"] });
+    const list = fs.readdir;
+    const reads: string[] = [];
+    let installed = false;
+    fs.readdir = async (dir) => {
+      reads.push(dir);
+      if (!installed) throw new Error("directory unavailable");
+      return list(dir);
+    };
+    const launcher = createExternalLauncher({
+      platform: "darwin", homeDirectory: "/home/test", getEnv: () => ({ PATH: "/bin" }), fs,
+    });
+    const first = await launcher.getAvailableEditors();
+    assert.ok(!first.editors.includes("idea"));
+    installed = true;
+    reads.length = 0;
+    const refreshed = await launcher.getAvailableEditors({ forceRefresh: true });
+    assert.ok(refreshed.editors.includes("idea"));
+    assert.equal(reads.filter((dir) => dir === "/Applications").length, 1);
+    assert.equal(reads.filter((dir) => dir === "/home/test/Applications").length, 1);
+    assert.equal(reads.length, new Set(reads).size);
+  });
+
   it("detects macOS editors from PATH, app bundles, and guards OpenZFS zed", async () => {
     const fs = makeFakeFs({
       files: [
