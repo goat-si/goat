@@ -241,8 +241,8 @@ function InstalledConnectorCard({
               presetId={connector.catalogPresetId}
               size="md"
             />
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-              <span className="max-w-[200px] shrink-0 truncate text-sm font-medium text-foreground">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              <span className="max-w-[200px] truncate text-sm font-medium text-foreground">
                 {connector.displayName}
               </span>
               <Badge

@@ -103,18 +103,22 @@ export function ConnectorApprovalCard({
           <dt className="font-medium text-muted-foreground">
             {t("settings.connectors.approval.fieldSubject")}
           </dt>
-          <dd className="font-medium text-foreground">{preview.subject}</dd>
+          <dd className="min-w-0 break-words font-medium text-foreground [overflow-wrap:anywhere]">
+            {preview.subject}
+          </dd>
           {preview.attachmentNames.length > 0 ? (
             <>
               <dt className="font-medium text-muted-foreground">
                 {t("settings.connectors.approval.fieldAttachments")}
               </dt>
-              <dd className="text-foreground">{preview.attachmentNames.join(", ")}</dd>
+              <dd className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">
+                {preview.attachmentNames.join(", ")}
+              </dd>
             </>
           ) : null}
         </dl>
 
-        <div className="rounded-lg border border-border/60 bg-background p-3 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+        <div className="rounded-lg border border-border/60 bg-background p-3 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
           {preview.bodyPreview}
         </div>
 

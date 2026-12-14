@@ -142,18 +142,8 @@ function ApprovalCard(props: {
             {gt("Attachments")}: {preview.attachmentNames.join(", ")}
           </Text>
         ) : null}
-        <Text
-          numberOfLines={1}
-          ellipsizeMode="tail"
-          className="text-sm font-medium text-foreground"
-        >
-          {preview.subject}
-        </Text>
-        <Text
-          numberOfLines={6}
-          ellipsizeMode="tail"
-          className="rounded-xl border border-border bg-screen p-3 text-xs text-foreground"
-        >
+        <Text className="text-sm font-medium text-foreground">{preview.subject}</Text>
+        <Text className="rounded-xl border border-border bg-screen p-3 text-xs text-foreground">
           {preview.bodyPreview}
         </Text>
         <View className="flex-row justify-end gap-2 pt-1">

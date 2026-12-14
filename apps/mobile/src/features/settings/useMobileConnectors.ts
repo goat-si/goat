@@ -231,6 +231,33 @@ async function hostConnectorRequest(
   );
 }
 
+async function postConnectorMutation(
+  environmentId: EnvironmentId,
+  path: string,
+  body: Record<string, unknown>,
+  formatStatusError: (status: string) => string,
+  fallbackError: string,
+): Promise<{ readonly ok: boolean; readonly data: unknown; readonly error: string | null }> {
+  try {
+    const resp = await hostConnectorRequest(environmentId, path, "POST", body);
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      const msg =
+        data && typeof data === "object" && "message" in data && typeof data.message === "string"
+          ? data.message
+          : formatStatusError(String(resp.status));
+      return { ok: false, data, error: msg };
+    }
+    return { ok: true, data, error: null };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      data: null,
+      error: err instanceof Error ? err.message : fallbackError,
+    };
+  }
+}
+
 export function useMobileConnectors(
   environmentId: EnvironmentId | null,
 ): MobileConnectorsController {
@@ -328,25 +355,20 @@ export function useMobileConnectors(
     if (!environmentId) return { ok: false, data: null };
     setBusyKey(key);
     setActionError(null);
-    try {
-      const resp = await hostConnectorRequest(environmentId, path, "POST", body);
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok) {
-        const msg =
-          data && typeof data === "object" && "message" in data && typeof data.message === "string"
-            ? data.message
-            : gt("Request failed ({status}).", { status: String(resp.status) });
-        setActionError(msg);
-        return { ok: false, data };
-      }
-      setRefreshNonce((n) => n + 1);
-      return { ok: true, data };
-    } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : gt("Request failed."));
-      return { ok: false, data: null };
-    } finally {
-      setBusyKey(null);
+    const result = await postConnectorMutation(
+      environmentId,
+      path,
+      body,
+      (status) => gt("Request failed ({status}).", { status }),
+      gt("Request failed."),
+    );
+    setBusyKey(null);
+    if (!result.ok) {
+      setActionError(result.error);
+      return { ok: false, data: result.data };
     }
+    setRefreshNonce((n) => n + 1);
+    return { ok: true, data: result.data };
   };
 
   return {
