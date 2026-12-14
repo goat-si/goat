@@ -142,8 +142,6 @@ pub(crate) async fn local(
     launch: Option<&goat2_engine_api::LaunchSpec>,
     cwd: Option<&std::path::Path>,
 ) -> Result<Probed, &'static str> {
-    const FAILED: &str = "Unable to determine OpenCode version from `opencode --version` output.";
-    use tokio::io::AsyncReadExt as _;
     let program = launch
         .and_then(|spec| spec.binary.clone())
         .filter(|binary| !binary.as_os_str().is_empty())
@@ -157,7 +155,30 @@ pub(crate) async fn local(
     }
     command.args.push("--version".into());
     command.cwd = cwd.map(std::path::Path::to_path_buf);
-    let mut child = goat2_engine_sdk::process::ChildProcess::spawn(&command).map_err(|_| FAILED)?;
+    use goat2_engine_api::version_cache::VersionCache;
+    static VERSIONS: VersionCache<Probed> = VersionCache::empty();
+    let resolve = || {
+        if command.args.len() == 1 {
+            command.direct_executable()
+        } else {
+            None
+        }
+    };
+    VERSIONS
+        .probe(
+            resolve,
+            (&command.program, &command.env_set, &command.cwd),
+            FAILED,
+            probe_local(&command),
+        )
+        .await
+}
+
+const FAILED: &str = "Unable to determine OpenCode version from `opencode --version` output.";
+
+async fn probe_local(command: &goat2_engine_sdk::process::Launch) -> Result<Probed, &'static str> {
+    use tokio::io::AsyncReadExt as _;
+    let mut child = goat2_engine_sdk::process::ChildProcess::spawn(command).map_err(|_| FAILED)?;
     let Some(stdout) = child.take_stdout() else {
         child.kill_group();
         return Err(FAILED);
@@ -169,7 +190,9 @@ pub(crate) async fn local(
             .read_to_end(&mut bytes)
             .await
             .map_err(|_| FAILED)?;
-        let _ = child.wait().await;
+        if !child.wait().await.is_ok_and(|status| status.success()) {
+            return Err(FAILED);
+        }
         Ok::<_, &'static str>(String::from_utf8_lossy(&bytes).into_owned())
     };
     let stdout = tokio::time::timeout(Duration::from_secs(10), read).await;

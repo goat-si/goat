@@ -167,3 +167,31 @@ async fn external_preserves_insecure_credentials_error_for_remote_http() {
     );
     assert!(!err.contains("secret-password"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_version_retries_failures_and_reuses_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("opencode");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\necho call >> calls\n[ -e ready ] || exit 1\necho 2.0.3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = goat2_engine_api::LaunchSpec {
+        binary: Some(program),
+        ..Default::default()
+    };
+    let probe = || local(Some(&spec), Some(dir.path()));
+    assert!(probe().await.is_err());
+    std::fs::write(dir.path().join("ready"), "").unwrap();
+    for _ in 0..2 {
+        assert_eq!(probe().await.unwrap().version, "2.0.3");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("calls")).unwrap(),
+        "call\ncall\n"
+    );
+}

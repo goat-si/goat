@@ -23,7 +23,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 /// How to start a child.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -113,6 +113,14 @@ impl Launch {
         };
         format!(
             "not found on {searched}; set the provider's binary path to the program's full path ({error})"
+        )
+    }
+
+    pub(crate) fn resolved_program(&self) -> io::Result<PathBuf> {
+        resolve_program(
+            &self.program,
+            self.child_path().as_deref(),
+            self.cwd.as_deref(),
         )
     }
 
@@ -325,11 +333,7 @@ impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
-        let program = resolve_program(
-            &launch.program,
-            launch.child_path().as_deref(),
-            launch.cwd.as_deref(),
-        )?;
+        let program = launch.resolved_program()?;
         // No Node inspector in a child (goat2_engine_api::node_inspector).
         let (args, _) = goat2_engine_api::node_inspector::strip_inspector_args(
             launch.program.as_os_str(),
@@ -436,6 +440,10 @@ impl ChildProcess {
             reaped: None,
             group_gone: false,
         })
+    }
+
+    pub(crate) fn still_running(&mut self) -> bool {
+        self.reaped.is_none() && matches!(self.child.try_wait(), Ok(None))
     }
 
     pub fn pid(&self) -> u32 {

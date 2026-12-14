@@ -2659,3 +2659,41 @@ async fn goat_mcp_read_only_auto_allows_while_write_and_screen_require_approval(
     assert_eq!(args[allowed_at + 1], "mcp__goat__goat_describe");
     assert!(!args.iter().any(|a| a == "mcp__goat__*"));
 }
+
+#[tokio::test]
+async fn capped_session_reuses_version_until_binary_mtime_changes() {
+    use goat2_engine_api::EngineFactory;
+    let run = Run::new("wire/result_before_start_ack.ndjson");
+    let mut factory = run.factory();
+    let binary = run
+        .dir
+        .join(if cfg!(windows) { "probe.exe" } else { "probe" });
+    std::fs::copy(&factory.options.launch.binary, &binary).unwrap();
+    factory.options.launch.binary = binary.clone();
+    let count = run.dir.join("version-calls");
+    factory.options.launch.env.push((
+        "GOAT2_FAKE_VERSION_COUNT".into(),
+        count.display().to_string(),
+    ));
+    let original = binary.metadata().unwrap().modified().unwrap();
+    for (i, expected) in [1, 1, 2].into_iter().enumerate() {
+        if i == 2 {
+            std::fs::File::options()
+                .write(true)
+                .open(&binary)
+                .unwrap()
+                .set_modified(original - std::time::Duration::from_secs(120))
+                .unwrap();
+        }
+        let mut spec = run.spec(MODEL, RuntimeMode::FullAccess, None);
+        spec.thread_id = goat2_contracts::ThreadId::new(format!("thread-{i}"));
+        spec.native_subagent_limit = Some(3);
+        let handle = factory.start(spec).await.unwrap();
+        handle.session.shutdown().await;
+        assert_eq!(
+            std::fs::read(&count).unwrap().len(),
+            expected,
+            "session {i}"
+        );
+    }
+}
