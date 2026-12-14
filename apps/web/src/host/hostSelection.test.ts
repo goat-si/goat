@@ -285,3 +285,28 @@ it("uses the first authoritative account answer and fences a signed-out renderer
     account.__resetCloudAccountStoreForTests();
   }
 });
+
+it("does not expose queued messages or prompt recall to another owner during a switch", async () => {
+  const { recordSentPrompt, getRecordedPrompts } = await import("../composer/composerPromptHistory.ts");
+  const config = { baseUrl: "http://localhost:1", token: "recall-fixture" };
+  confirmHostAccount(config, "a");
+  const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=recall-fixture"))!;
+  const session = host.localSession!;
+  const stop = session.subscribe(() => {});
+  try {
+    const a = session.getSnapshot().client;
+    a.sendMessage({ threadId: "shared" }, "held privately", "followup");
+    recordSentPrompt("shared", "recall only by A", a);
+    expect(getRecordedPrompts(null, a)).toContain("recall only by A");
+    confirmHostAccount(config, "b");
+    const b = session.getSnapshot().client;
+    expect.soft(getRecordedPrompts(null, b)).toEqual([]);
+    expect.soft(getRecordedPrompts("shared", b)).toEqual([]);
+    expect.soft(JSON.stringify(localStorage)).not.toContain("held privately");
+    expect.soft(JSON.stringify(localStorage)).not.toContain("recall only by A");
+  } finally {
+    stop();
+    session.getSnapshot().client.close();
+    localStorage.clear();
+  }
+});
