@@ -28,7 +28,7 @@ import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
 import { useSafeGT } from "../../i18n/safeGT";
 import { checkForAppUpdateOnLaunch, startAppUpdateForegroundRecheck } from "../updates/app-updates";
-import { isAndroidSelfUpdateBuildEnabled } from "../updates/androidUpdaterNative";
+import { isAndroidSelfUpdateBuildEnabled } from "../../lib/androidSelfUpdate";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
 import { HomeHeader } from "./HomeHeader";
@@ -54,7 +54,7 @@ import { useSelectWorkspaceTab } from "../workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 
 const AndroidApkUpdateBanner = lazy(async () => ({
-  default: (await import("../updates/AndroidApkUpdateCard")).AndroidApkUpdateBanner,
+  default: (await import("../updates")).AndroidApkUpdateBanner,
 }));
 
 export function HomeRouteScreen() {

@@ -40,3 +40,17 @@ Suspense boundaries keep the card and native progress view out of initial import
 The focused route, existing About and startup checks passed 66/66. The broader run
 exposed a missing Expo Constants double in the bot persistence harness. Supplying the
 flag-off config there preserved every assertion and the two focused files passed 20/20.
+
+## Layer check
+
+At `22f52965af` the wider mobile run passed 2,971 tests across 120 files, but
+`python3 scripts/check-frontend-layers.py` reported two increased deep-import counts.
+Moved the unmodified Android build predicate to `apps/mobile/src/lib/androidSelfUpdate.ts`
+and kept the native module's export. Both routes now lazy-load the controls through
+`apps/mobile/src/features/updates/index.ts`. The layer check reported zero new or
+increased violations and no allowlist changes. The focused Home, About, updates and
+startup run passed 102 tests, including exclusion of the native bridge on both platforms.
+
+NOT RUN: Android emulator installation from Beta .1 to .2. The published .1 lacks the fix.
+NOT RUN: Release Hermes iOS simulator verification and screenshot upload are assigned
+to the coordinator on the pushed head.

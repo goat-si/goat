@@ -336,6 +336,7 @@ const LAZY_NATIVE_FILES = [
   // Only sideload builds need the card, and the launch check loads the updater after mount.
   "apps/mobile/src/features/updates/AndroidApkUpdateCard.tsx",
   "apps/mobile/src/features/updates/androidApkUpdater.ts",
+  "apps/mobile/src/features/updates/androidUpdaterNative.ts",
   "apps/mobile/src/features/updates/androidReleaseChecker.ts",
   // @goat/mobile-pen-native: requireNativeModule("GoatPen") runs when this module loads.
   "apps/mobile/modules/goat-pen/index.ts",

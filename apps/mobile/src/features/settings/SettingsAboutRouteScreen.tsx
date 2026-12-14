@@ -20,14 +20,14 @@ import {
   isAppUpdatePending,
   runAppUpdateCheck,
 } from "../updates/app-updates";
-import { isAndroidSelfUpdateBuildEnabled } from "../updates/androidUpdaterNative";
+import { isAndroidSelfUpdateBuildEnabled } from "../../lib/androidSelfUpdate";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsStatusPill } from "./components/SettingsStatusPill";
 
 const AndroidApkUpdateRow = lazy(async () => ({
-  default: (await import("../updates/AndroidApkUpdateCard")).AndroidApkUpdateRow,
+  default: (await import("../updates")).AndroidApkUpdateRow,
 }));
 
 export function SettingsAboutRouteScreen() {
