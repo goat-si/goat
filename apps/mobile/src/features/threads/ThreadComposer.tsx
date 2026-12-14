@@ -584,6 +584,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   });
   const settingsRouteSession = {
     ownerId: composerOwnerKey,
+    persistence: props.persistence,
+    persistencePending: props.persistencePending,
     environmentId: props.environmentId,
     projectId: props.selectedThread.projectId,
     cwd: props.projectCwd,
@@ -818,6 +820,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               hidden={showsCompactDictation}
             >
               {layoutTokens.hideAttach ? null : <ComposerAttachmentButton
+                persistence={props.persistence}
                 size={hasSidebarTabBar ? "large" : "regular"}
                 disabled={isSubmissionLocked}
                 supportsFiles={Boolean(
@@ -1108,6 +1111,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 ) : (
                   <View className="min-w-0 flex-1 flex-row items-center justify-between">
                     <ComposerAttachmentButton
+                      persistence={props.persistence}
                       size={hasSidebarTabBar ? "large" : "regular"}
                       disabled={isSubmissionLocked}
                       supportsFiles={Boolean(

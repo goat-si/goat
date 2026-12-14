@@ -1,3 +1,4 @@
+import { withoutPersistence } from "@goat2/client/persistence";
 import { resolveModelShortName } from "@goat2/client-runtime/model-short-name";
 import {
   normalizeProviderAccentColor,
@@ -253,14 +254,13 @@ export function resolveNewTaskModelSelection(input: {
   readonly stickySelection: ModelSelection | null;
   readonly modelOptions: ReadonlyArray<ModelOption>;
 }): ModelSelection | null {
-  return (
-    input.draftSelection ??
+  if (input.draftSelection) return input.draftSelection;
+  const inherited =
     input.projectDefaultSelection ??
     input.stickySelection ??
     input.modelOptions.find((option) => option.isDefault && !option.isUnavailable)?.selection ??
-    input.modelOptions.find((option) => !option.isUnavailable)?.selection ??
-    null
-  );
+    input.modelOptions.find((option) => !option.isUnavailable)?.selection;
+  return inherited ? withoutPersistence(inherited) : null;
 }
 
 export function buildModelOptions(

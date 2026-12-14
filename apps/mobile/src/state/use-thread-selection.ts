@@ -121,6 +121,7 @@ function useResolvedThreadSelection(params: ThreadSelectionRouteParams | undefin
 
   return {
     selectedThreadRef,
+    hasThreadShell: selectedThreadShell !== null,
     selectedThread,
     selectedThreadCreation,
     selectedThreadDetailRef,

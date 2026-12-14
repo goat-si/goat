@@ -16,7 +16,7 @@ import {
   ThreadSnapshotLoader,
   type ThreadHistoryLoadEarlierResult,
 } from "@goat2/client-runtime/state/threads";
-import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -61,6 +61,7 @@ const threadId = ThreadId.make("thread-pagination-1");
 const setup = Effect.fn("MobileGoat2PaginationTest.setup")(function* (options: {
   readonly target: ConnectionTarget;
   readonly connected?: boolean;
+  readonly control?: (input: unknown) => Effect.Effect<void, Error>;
   readonly goat2LoadEarlier?: (
     input: unknown,
   ) => Effect.Effect<ThreadHistoryLoadEarlierResult, unknown>;
@@ -81,6 +82,7 @@ const setup = Effect.fn("MobileGoat2PaginationTest.setup")(function* (options: {
   }> = [];
 
   const client = {
+    "goat2.persistenceControl": options.control,
     ...(options.goat2LoadEarlier
       ? {
           "goat2.loadEarlierThreadHistory": (input: unknown) => {
@@ -208,6 +210,40 @@ const primaryTarget = new PrimaryConnectionTarget({
   label: "V1 Environment",
   httpBaseUrl: "https://environment.example.test",
   wsBaseUrl: "wss://environment.example.test",
+});
+
+describe("threadEnvironment.persistenceControl", () => {
+  const input = { threadId, action: "resume" as const, expectedRunId: RunId.make("observed") };
+
+  it.effect("routes exactly the observed run to the connected environment", () =>
+    Effect.gen(function* () {
+      const control = vi.fn(() => Effect.void);
+      const h = yield* setup({ target: goat2Target, control });
+      const result = yield* Effect.promise(() =>
+        h.threads.threadEnvironment.persistenceControl.run(h.registry, { environmentId, input }),
+      );
+      expect(result._tag).toBe("Success");
+      expect(control).toHaveBeenCalledExactlyOnceWith(input);
+    }),
+  );
+
+  for (const reason of ["offline", "unsupported", "refused"] as const) {
+    it.effect(`fails closed when ${reason}`, () =>
+      Effect.gen(function* () {
+        const control = vi.fn(() => Effect.fail(new Error("stale run")));
+        const h = yield* setup({
+          target: goat2Target,
+          connected: reason !== "offline",
+          ...(reason === "unsupported" ? {} : { control }),
+        });
+        const result = yield* Effect.promise(() =>
+          h.threads.threadEnvironment.persistenceControl.run(h.registry, { environmentId, input }),
+        );
+        expect(result._tag).toBe("Failure");
+        expect(control).toHaveBeenCalledTimes(reason === "refused" ? 1 : 0);
+      }),
+    );
+  }
 });
 
 describe("threadEnvironment.loadEarlierHistory GOAT 2 pagination", () => {

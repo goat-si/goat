@@ -186,6 +186,7 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import { useOfflineSnapshotAge } from "../connection/useOfflineSnapshotAge";
 import { threadVisitTracker } from "./threadVisitTracker";
+import { useThreadPersistence } from "./useThreadPersistence";
 import { threadWorkspaceCwd } from "./threadWorkspaceCwd";
 export type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { redirectDecline } from "./redirectDecline";
@@ -457,9 +458,11 @@ function ThreadDetailBody(
     reportFailure: false,
   });
   const goalCommandInFlightRef = useRef(false);
+  const [goalPending, setGoalPending] = useState(false);
   const handleGoalControl = (action: "resume" | "pause" | "clear", failureMessage: string) => {
-    if (!props.canOperateThread || goalCommandInFlightRef.current) return;
+    if (!props.canOperateThread || goalCommandInFlightRef.current || persistence.pending) return;
     goalCommandInFlightRef.current = true;
+    setGoalPending(true);
     void controlThreadGoal({
       environmentId: props.environmentId,
       input: {
@@ -478,6 +481,7 @@ function ThreadDetailBody(
       })
       .finally(() => {
         goalCommandInFlightRef.current = false;
+        setGoalPending(false);
       });
   };
   const unsnoozeThread = useAtomCommand(threadEnvironment.unsnooze, { reportFailure: false });
@@ -1234,11 +1238,18 @@ function ThreadDetailBody(
       : (appAtomRegistry.get(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
+  const persistence = useThreadPersistence(props, {
+    goalPending,
+    locked: isProviderSubagent || contentPresentationKind !== "ready" || !!startHold,
+    stopping: !!runStop,
+    queued: queuedCount > 0,
+    stop: handleStopThread,
+  });
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
   ) => {
-    if (props.cloudState.composerBlockReason !== null) return null;
+    if (persistence.pending || props.cloudState.composerBlockReason !== null) return null;
     const scope = ensureThreadScope().signal;
     const targetThreadKey = selectedThreadKey;
     const hasUserMessage = selectedThreadFeed.some(
@@ -1666,9 +1677,10 @@ function ThreadDetailBody(
                       backgroundStopPending={statusPending}
                       onOpenBackgroundWork={openBackgroundWork}
                       onStopBackgroundWork={() => void runStatusAction("stop")}
-                      onGoalControl={handleGoalControl}
+                      onGoalControl={persistence.pending ? undefined : handleGoalControl}
                     />
                   ) : null}
+                  {contentPresentationKind === "ready" && !isProviderSubagent ? persistence.banner : null}
                   {props.queuedRunEdit !== null ? (
                     <Animated.View
                       className="shrink-0"
@@ -1890,6 +1902,8 @@ function ThreadDetailBody(
                       ) : null}
                       <MemoizedThreadComposer
                         isDraft={Boolean(props.draftMode)}
+                        persistence={persistence.toggle}
+                        persistencePending={!!persistence.pending}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
@@ -1911,7 +1925,7 @@ function ThreadDetailBody(
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
-                        canStopThread={props.canStopThread}
+                        canStopThread={props.canStopThread && persistence.pending !== "pause"}
                         environmentId={props.environmentId}
                         projectCwd={threadWorkspaceCwd({
                           threadCwd: props.threadCwd,
@@ -1920,6 +1934,7 @@ function ThreadDetailBody(
                         })}
                         // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
                         sendBlockedReason={
+                          (persistence.pending ? gt("Syncing…") : null) ??
                           props.cloudState.composerBlockReason ??
                           (props.draftMode
                             ? props.draftMode.sendBlockedReason
@@ -1956,7 +1971,9 @@ function ThreadDetailBody(
                         onNativePasteText={props.onNativePasteText}
                         onRemoveDraftImage={props.onRemoveDraftImage}
                         onStopThread={stableStopThread}
-                        onResumeQueue={props.onResumeQueue}
+                        onResumeQueue={
+                          persistence.pending || (persistence.paused && !queuedCount) ? null : props.onResumeQueue
+                        }
                         onSendMessage={stableSendMessage}
                         onShowUsageLimits={stableShowUsageLimits}
                         canSwitchProvider={props.canSwitchThreadProvider}

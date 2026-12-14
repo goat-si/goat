@@ -4591,5 +4591,12 @@
   "f09eef7d73da2dca": "Lendo a resposta",
   "f433bbf4425b5f10": "Silenciar respostas",
   "f8a31591a7f50ead": "Você está falando",
-  "23a273ce9ed33e2c": "A voz acompanha a conversa aberta neste computador. O serviço de voz recebe as mensagens recentes. Sua fala pode ser enviada como mensagem."
+  "23a273ce9ed33e2c": "A voz acompanha a conversa aberta neste computador. O serviço de voz recebe as mensagens recentes. Sua fala pode ser enviada como mensagem.",
+  "17a79c96c63bcfd7": "Indisponível para este modelo. Desative o modo ou mude de modelo.",
+  "46e7d42c830417d9": "Ainda sem confirmação. Confira a conversa antes de tentar novamente.",
+  "588f38ab224b90d0": "Modo persistente",
+  "9db27eb84c8f526f": "Pausando…",
+  "a91619f11d412da0": "Retomando…",
+  "af3f9791c9b0fc08": "Use os controles da meta",
+  "ed111aee56c2f91c": "Continua as tarefas longas nesta conversa. Pode consumir mais tempo e tokens."
 }

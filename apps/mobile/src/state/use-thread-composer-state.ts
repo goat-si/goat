@@ -1094,6 +1094,7 @@ export function useThreadComposerState() {
     cancelQueuedRunEdit,
     onRemoveQueuedEditAttachment,
     modelSelection,
+    hasDraftModelSelection: selectedDraft.modelSelection !== undefined,
     pendingHandoff,
     canSwitchThreadProvider,
     runtimeMode,

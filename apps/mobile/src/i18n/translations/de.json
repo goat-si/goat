@@ -4591,5 +4591,12 @@
   "f09eef7d73da2dca": "Antwort wird vorgelesen",
   "f433bbf4425b5f10": "Vorlesen ausschalten",
   "f8a31591a7f50ead": "Du sprichst",
-  "23a273ce9ed33e2c": "Der Sprachchat folgt dem geöffneten Thread auf diesem Computer. Der Sprachdienst erhält die letzten Nachrichten. Gesprochenes kann als Nachricht gesendet werden."
+  "23a273ce9ed33e2c": "Der Sprachchat folgt dem geöffneten Thread auf diesem Computer. Der Sprachdienst erhält die letzten Nachrichten. Gesprochenes kann als Nachricht gesendet werden.",
+  "17a79c96c63bcfd7": "Für dieses Modell nicht verfügbar. Modus deaktivieren oder Modell wechseln.",
+  "46e7d42c830417d9": "Noch keine Bestätigung. Prüfe den Thread vor einem erneuten Versuch.",
+  "588f38ab224b90d0": "Persistenzmodus",
+  "9db27eb84c8f526f": "Wird pausiert…",
+  "a91619f11d412da0": "Wird fortgesetzt…",
+  "af3f9791c9b0fc08": "Nutze die Steuerung für das Ziel",
+  "ed111aee56c2f91c": "Bearbeitet längere Aufgaben in diesem Thread weiter. Kann mehr Zeit und Tokens benötigen."
 }

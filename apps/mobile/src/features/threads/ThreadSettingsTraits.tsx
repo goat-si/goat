@@ -15,6 +15,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { PLAN_MODE_ENABLED, providerOffersPlan } from "../../state/legacy-plan-mode";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -100,6 +101,7 @@ function SwitchOptionRow(props: {
  */
 export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => void }) {
   const session = useThreadSettingsSession();
+  const gt = useSafeGT();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const selectedProvider = session.environmentId
@@ -245,6 +247,27 @@ export function ThreadSettingsTraits(props: { readonly onOpenModelPicker: () => 
             />
           ) : null,
         )}
+        {session.persistence ? (
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: session.persistence.enabled, disabled: session.persistence.disabled }}
+            accessibilityLabel={gt("Persistence mode")}
+            accessibilityHint={gt("Keeps working on longer tasks in this thread. May use more time and tokens.")}
+            onPress={session.persistence.toggle}
+            disabled={session.persistence.disabled}
+            className="min-h-12 flex-row items-center gap-3 border-b border-border-subtle bg-grouped-card px-4 py-2 active:bg-subtle"
+          >
+            <View className="flex-1 gap-1">
+              <Text className="text-sm font-goat-medium text-foreground">{gt("Persistence mode")}</Text>
+              <Text className="text-xs text-foreground-muted">
+                {gt("Keeps working on longer tasks in this thread. May use more time and tokens.")}
+              </Text>
+            </View>
+            <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              <ThemedSwitch disabled={session.persistence.disabled} value={session.persistence.enabled} />
+            </View>
+          </Pressable>
+        ) : null}
         {showInteractionMode ? (
           <OptionRow
             isLast={false}

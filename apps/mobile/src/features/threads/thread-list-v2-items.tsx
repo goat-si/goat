@@ -1,3 +1,4 @@
+import { persistenceEnabled } from "@goat2/client/persistence";
 import { useAtomValue } from "@effect/atom-react";
 import { useQueuedMessageWaitReason } from "../../state/threadOutboxWaitReasons";
 import {
@@ -494,7 +495,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const timeLabel = pendingSync ? "Waiting to sync" : props.timeLabel;
-  const rowAccessibilityLabel = threadListV2RowAccessibilityLabel({
+  const persistent = persistenceEnabled(thread.modelSelection);
+  const paused = persistent && !!thread.persistencePausedRunId && !thread.runtime?.activeRunId;
+  const persistenceIcon = persistent ? (
+    <SymbolView
+      name={paused ? "pause" : "repeat"}
+      size={14}
+      tintColorClassName={rowAppearance.mutedIconTintClassName}
+      type="monochrome"
+    />
+  ) : null;
+  const baseLabel = threadListV2RowAccessibilityLabel({
     thread,
     hasQueuedMessages: props.hasQueuedMessages,
     isRegeneratingTitle,
@@ -506,6 +517,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     timeLabel: !pendingSync && snoozedRow ? (props.snoozeWakeLabelText ?? timeLabel) : timeLabel,
   });
 
+  const rowAccessibilityLabel = persistent
+    ? [baseLabel, gt("Persistence mode"), paused ? gt("Paused") : gt("On")].join(", ")
+    : baseLabel;
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markRemoteRead = useAtomCommand(threadEnvironment.visit, "Mark thread as read");
   const stopRemoteThread = useAtomCommand(threadEnvironment.interruptTurn, "Stop thread");
@@ -952,6 +966,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           {thread.title}
         </Text>
         <View className="flex-row items-center gap-1.5" style={{ marginTop: 3 }}>
+          {persistenceIcon}
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
           {pinnedRow ? (
             <SymbolView
@@ -1274,6 +1289,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             </View>
           ) : null}
+          {persistenceIcon}
           <View className="min-w-0 flex-1">
             <Text
               className={cn(

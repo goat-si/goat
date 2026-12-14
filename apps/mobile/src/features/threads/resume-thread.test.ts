@@ -43,6 +43,17 @@ function setup(options: { readonly startTurnFails?: boolean } = {}) {
 }
 
 describe("resumeThread", () => {
+  it("releases a paused thread’s queue without injecting a manual continuation", async () => {
+    const { calls, base } = setup();
+    await resumeThread({
+      ...base,
+      thread: { ...base.thread, persistencePausedRunId: runId },
+      resumableRunId: runId,
+      queueHeld: true,
+    });
+    expect(calls.map((call) => call.command)).toEqual(["resumeQueue"]);
+  });
+
   it("continues the limited run before resuming its held queue", async () => {
     const { calls, base } = setup();
     const result = await resumeThread({ ...base, resumableRunId: runId, queueHeld: true });

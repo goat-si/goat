@@ -1028,3 +1028,20 @@ describe("GOAT 2 host config: settings without providerInstances", () => {
     expect([...instances]).toEqual(["codex"]);
   });
 });
+
+it("keeps persistence only for an explicit draft, never inherited model picks", () => {
+  const selection = {
+    instanceId: ProviderInstanceId.make("local"),
+    model: "example",
+    options: [
+      { id: "persistenceMode", value: true },
+      { id: "reasoningEffort", value: "persistent" },
+      { id: "serviceTier", value: "default" },
+    ],
+  };
+  const input = { draftSelection: null, projectDefaultSelection: null, stickySelection: selection, modelOptions: [] };
+  expect(resolveNewTaskModelSelection(input)?.options).toEqual([selection.options[2]]);
+  expect(resolveNewTaskModelSelection({ ...input, projectDefaultSelection: selection })?.options)
+    .toEqual([selection.options[2]]);
+  expect(resolveNewTaskModelSelection({ ...input, draftSelection: selection })).toBe(selection);
+});

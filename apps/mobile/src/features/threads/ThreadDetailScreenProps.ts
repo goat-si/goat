@@ -110,6 +110,7 @@ export interface ThreadDetailScreenProps {
   readonly connectionStateLabel: EnvironmentConnectionPhase;
   /** The thread's messages are still catching up with the host (opening it, or a resync on return). */
   readonly threadCatchingUp?: boolean;
+  readonly persistenceLocked?: boolean;
   readonly historyControls?: ThreadFeedHistoryControls;
   readonly pullRefresh?: PullRefreshBinding | null;
   readonly activeThreadBusy: boolean;

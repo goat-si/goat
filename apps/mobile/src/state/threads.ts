@@ -26,6 +26,7 @@ import type {
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
+  RunId,
   ThreadId,
 } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
@@ -202,10 +203,32 @@ const goalControl = createEnvironmentCommand(connectionAtomRuntime, {
     );
   }),
 });
+interface MobilePersistenceControlInput {
+  readonly threadId: ThreadId;
+  readonly action: "resume" | "pause";
+  readonly expectedRunId: RunId;
+}
+const persistenceControl = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "thread.persistenceControl",
+  execute: Effect.fn("MobileThreads.persistenceControl")(function* (input: MobilePersistenceControlInput) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const session = yield* SubscriptionRef.get(supervisor.session);
+    if (Option.isNone(session)) {
+      return yield* Effect.fail(new Error("Environment is not connected."));
+    }
+    const client = session.value.client as {
+      readonly "goat2.persistenceControl"?: (payload: MobilePersistenceControlInput) => Effect.Effect<void, Error>;
+    };
+    const control = client["goat2.persistenceControl"];
+    if (!control) return yield* Effect.fail(new Error("Persistence control is unavailable."));
+    return yield* control(input);
+  }),
+});
 export const threadEnvironment = {
   ...baseThreadEnvironment,
   loadEarlierHistory,
   goalControl,
+  persistenceControl,
 };
 export const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,

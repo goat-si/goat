@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@goat2/contracts";
+import { EnvironmentId, ProjectId, ProviderThreadId, RunId, ThreadId } from "@goat2/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { act, createElement, type ReactNode } from "react";
@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   stripLayout: undefined as NativeViewProps["onLayout"],
   startTurnCalls: [] as Array<unknown>,
   goalControlCalls: [] as Array<unknown>,
+  alert: vi.fn(),
+  persistenceControl: vi.fn(),
+  updateMetadata: vi.fn(),
+  persistence: null as { enabled: boolean; disabled: boolean; toggle: () => void } | null,
   floatingStatus: null as { readonly kind: string; readonly label?: string } | null,
   onBannerGoalControl: null as
     | ((action: "resume" | "pause" | "clear", failureMessage: string) => void)
@@ -33,6 +37,9 @@ type NativeViewProps = {
 };
 
 vi.mock("react-native", () => ({
+  Pressable: (props: NativeViewProps & { onPress: () => void; disabled?: boolean }) =>
+    createElement("button", { onClick: props.onPress, disabled: props.disabled,
+      "aria-label": props.accessibilityLabel }, props.children),
   AppState: { addEventListener: () => ({ remove: () => {} }) },
   Keyboard: { dismiss: vi.fn() },
   Platform: { OS: "ios", isPad: false },
@@ -145,6 +152,7 @@ vi.mock("../../state/threads", () => ({
     interruptTurn: { tag: "interruptTurn" },
     startTurn: { tag: "startTurn" },
     goalControl: { tag: "goalControl" },
+    persistenceControl: { tag: "persistenceControl" },
     unsnooze: { tag: "unsnooze" },
     unsettle: { tag: "unsettle" },
     updateMetadata: { tag: "updateMetadata" },
@@ -154,6 +162,8 @@ vi.mock("../../state/threads", () => ({
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly tag?: string }) =>
     vi.fn(async (arg: unknown) => {
+      if (cmd.tag === "persistenceControl") return mocks.persistenceControl(arg);
+      if (cmd.tag === "updateMetadata") return mocks.updateMetadata(arg);
       if (cmd.tag === "startTurn") {
         mocks.startTurnCalls.push(arg);
       } else if (cmd.tag === "goalControl") {
@@ -181,7 +191,7 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { readonly children?: ReactNode }) =>
     createElement("span", null, props.children),
 }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert, confirm: vi.fn() }));
 vi.mock("../../components/RenderErrorBoundary", () => ({
   RenderErrorBoundary: (props: { readonly children?: ReactNode }) =>
     createElement("div", null, props.children),
@@ -315,9 +325,11 @@ vi.mock("./ThreadComposer", () => ({
   THREAD_COMPOSER_BOTTOM_GUTTER: 8,
   ThreadComposer: (props: {
     readonly onStopThread: () => void;
+    readonly persistence?: typeof mocks.persistence;
     readonly contentMaxWidth?: number;
   }) => {
     mocks.composerMaxWidth = props.contentMaxWidth;
+    mocks.persistence = props.persistence ?? null;
     return createElement(
       "button",
       {
@@ -447,6 +459,9 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     mocks.startTurnCalls = [];
     mocks.goalControlCalls = [];
+    mocks.alert.mockClear();
+    mocks.persistenceControl.mockReset().mockResolvedValue({ _tag: "Success" });
+    mocks.updateMetadata.mockReset().mockResolvedValue({ _tag: "Success" });
     mocks.floatingStatus = null;
     mocks.onBannerGoalControl = null;
     mocks.offlineSnapshotAge = null;
@@ -455,6 +470,198 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  function persistent(run: string | null, paused: string | null, enabled = true) {
+    const props = makeProps(run);
+    const modelSelection = {
+      ...props.selectedThread.modelSelection,
+      options: [{ id: "persistenceMode", value: enabled }],
+    };
+    const status = run ? "running" as const : "idle" as const;
+    return {
+      ...props,
+      selectedThread: {
+        ...props.selectedThread, goal: null, modelSelection,
+        activeProviderThreadId: ProviderThreadId.make("session"),
+        source: { ...props.selectedThread.source, status, modelSelection, activeRunId: run ? RunId.make(run) : null },
+        persistencePausedRunId: paused ? RunId.make(paused) : null,
+      },
+      serverConfig: {
+        environment: { capabilities: {} },
+        providers: [{ instanceId: modelSelection.instanceId, driver: modelSelection.instanceId, status: "ready", enabled: true, installed: true,
+          auth: { status: "authenticated" }, models: [{ slug: modelSelection.model, capabilities: {
+            optionDescriptors: [{ type: "boolean", id: "persistenceMode", label: "Persistence" }],
+          } }] }],
+      } as unknown as ThreadDetailScreenProps["serverConfig"],
+    };
+  }
+
+  it("binds Pause and Resume to confirmed runs, with no chat, goal or queue fallback", async () => {
+    const view = document.createElement("div");
+    const root = createRoot(view);
+    const show = (props: ThreadDetailScreenProps) => act(async () => root.render(<ThreadDetailScreen {...props} />));
+    const button = (name: string) => view.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`);
+    try {
+      const running = persistent("running-1", null);
+      await show(running);
+      expect(button("Pause")).not.toBeNull();
+      expect(mocks.persistence?.disabled).toBe(true);
+      await act(async () => { button("Pause")?.click(); button("Pause")?.click(); });
+      expect(mocks.persistenceControl).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID, input: { threadId: THREAD_ID, action: "pause", expectedRunId: "running-1" },
+      });
+      expect(button("Resume")).toBeNull();
+      await show(persistent(null, null));
+      expect(button("Resume")).toBeNull();
+      const paused = persistent(null, "running-1");
+      await show({ ...paused, selectedThreadQueueCount: 1 });
+      expect(button("Resume")).toBeNull();
+      await show({ ...paused, threadCatchingUp: true });
+      expect(button("Resume")).toBeNull();
+      await show({ ...paused, selectedThread: { ...paused.selectedThread, goal: makeProps(null).selectedThread.goal } });
+      expect(button("Resume")).toBeNull();
+      await show(paused);
+      expect(button("Resume")).not.toBeNull();
+      await act(async () => button("Resume")?.click());
+      expect(mocks.persistenceControl).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID, input: { threadId: THREAD_ID, action: "resume", expectedRunId: "running-1" },
+      });
+      const onStopThread = vi.fn();
+      await show({ ...persistent("running-2", null), onStopThread });
+      await act(async () => button("Stop")?.click());
+      expect(onStopThread).toHaveBeenCalledOnce();
+      expect(button("Pause")).toBeNull();
+      expect(mocks.startTurnCalls).toEqual([]);
+      expect(mocks.goalControlCalls).toEqual([]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("waits for shell confirmation, allows disabling a stale model and never writes the live draft", async () => {
+    const root = createRoot(document.createElement("div"));
+    const onUpdateThreadModelSelection = vi.fn();
+    const show = (props: ThreadDetailScreenProps) => act(async () =>
+      root.render(<ThreadDetailScreen {...props} onUpdateThreadModelSelection={onUpdateThreadModelSelection} />));
+    try {
+      const idle = persistent(null, null, false);
+      await show({ ...idle, serverConfig: null });
+      expect(mocks.persistence).toBeNull();
+      await show(idle);
+      expect(mocks.persistence?.enabled).toBe(false);
+      await act(async () => { mocks.persistence?.toggle(); mocks.persistence?.toggle(); });
+      expect(mocks.updateMetadata).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID, input: { threadId: THREAD_ID, modelSelection: persistent(null, null).selectedThread.modelSelection },
+      });
+      expect(mocks.persistence?.enabled).toBe(false);
+      expect(mocks.persistence?.disabled).toBe(true);
+      await show({ ...persistent(null, null), serverConfig: null });
+      expect(mocks.persistence?.enabled).toBe(true);
+      expect(mocks.persistence?.disabled).toBe(false);
+      await act(async () => mocks.persistence?.toggle());
+      expect(mocks.updateMetadata).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID, input: { threadId: THREAD_ID, modelSelection: idle.selectedThread.modelSelection },
+      });
+      expect(onUpdateThreadModelSelection).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("uses the machine-scoped id for an observed peer run", async () => {
+    const view = document.createElement("div");
+    const root = createRoot(view);
+    const running = persistent("peer-run", null);
+    const id = ThreadId.make("goat2-remote:peer:task");
+    const selectedThread = {
+      ...running.selectedThread, id,
+      source: { ...running.selectedThread.source, id, remoteMachine: { nodeId: "peer", name: "Remote" } },
+    };
+    try {
+      await act(async () => root.render(<ThreadDetailScreen {...running} selectedThread={selectedThread} />));
+      await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="Pause"]')?.click());
+      expect(mocks.persistenceControl).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID, input: { threadId: id, action: "pause", expectedRunId: "peer-run" },
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("unlocks on a refusal or missing echo and ignores delayed replies after replacement", async () => {
+    vi.useFakeTimers();
+    const view = document.createElement("div");
+    const root = createRoot(view);
+    const render = (props: ThreadDetailScreenProps) =>
+      act(async () => root.render(<ThreadDetailScreen {...props} />));
+    const pause = () => view.querySelector<HTMLButtonElement>('[aria-label="Pause"]');
+    try {
+      await render(persistent("a", null));
+      mocks.persistenceControl.mockResolvedValueOnce({ _tag: "Failure" });
+      await act(async () => pause()?.click());
+      expect(pause()).not.toBeNull();
+      expect(mocks.alert).toHaveBeenCalledOnce();
+      await act(async () => pause()?.click());
+      expect(pause()).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(15_001));
+      expect(mocks.alert).toHaveBeenCalledTimes(2);
+      expect(pause()).not.toBeNull();
+      const late = Promise.withResolvers<{ _tag: string }>();
+      mocks.persistenceControl.mockReturnValueOnce(late.promise);
+      await act(async () => pause()?.click());
+      await render(persistent("b", null));
+      expect(pause()).not.toBeNull();
+      await act(async () => late.resolve({ _tag: "Failure" }));
+      expect(mocks.alert).toHaveBeenCalledTimes(2);
+      expect(mocks.persistenceControl).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects stale menu callbacks, a fenced shell, pending requests, and a changed session", async () => {
+    const view = document.createElement("div");
+    const root = createRoot(view);
+    const render = (props: ThreadDetailScreenProps) =>
+      act(async () => root.render(<ThreadDetailScreen {...props} />));
+    try {
+      const idle = persistent(null, null, false);
+      await render(idle);
+      const staleToggle = mocks.persistence?.toggle;
+      expect(staleToggle).toBeDefined();
+      await render({ ...idle, canOperateThread: false });
+      await act(async () => staleToggle?.());
+      expect(mocks.updateMetadata).not.toHaveBeenCalled();
+      await render({ ...idle, selectedThread: { ...idle.selectedThread,
+        source: { ...idle.selectedThread.source, status: "interrupted" },
+      } });
+      expect(mocks.persistence?.disabled).toBe(true);
+      await render({ ...idle, selectedThread: { ...idle.selectedThread,
+        source: { ...idle.selectedThread.source, remoteMachine: { nodeId: "peer", name: "Remote" } },
+      } });
+      expect(mocks.persistence?.disabled).toBe(true);
+      const paused = persistent(null, "run");
+      for (const patch of [
+        { activeProviderThreadId: null },
+        { hasPendingApprovals: true },
+        { hasPendingUserInput: true },
+      ]) {
+        await render({ ...paused, selectedThread: { ...paused.selectedThread, ...patch } });
+        expect(view.querySelector('[aria-label="Resume"]')).toBeNull();
+      }
+      const running = persistent("a", null);
+      await render({ ...running, activityRun: makeProps("b").activityRun });
+      expect(view.querySelector('[aria-label="Pause"]')).toBeNull();
+      await render({ ...running, selectedThread: { ...running.selectedThread,
+        goal: makeProps("a").selectedThread.goal,
+      } });
+      expect(view.querySelector('[aria-label="Pause"]')).toBeNull();
+      expect(view.textContent).toContain("Use the goal controls");
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("reserves the measured glass header exactly once as the automation strip appears and leaves", async () => {
