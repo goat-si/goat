@@ -138,6 +138,9 @@ impl ClientFrame {
             | Self::StopHeldTurn {
                 client_request_id, ..
             }
+            | Self::PersistenceControl {
+                client_request_id, ..
+            }
             | Self::GoalControl {
                 client_request_id, ..
             }

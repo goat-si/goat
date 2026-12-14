@@ -257,6 +257,7 @@ impl World {
                     latest_run_completed_at: None,
                     latest_run_outcome: None,
                     latest_run_reason: None,
+                    persistence_paused_run_id: None,
                     last_snooze_wake_at: None,
                     updated_at: now.to_owned(),
                     epoch: epoch.clone(),

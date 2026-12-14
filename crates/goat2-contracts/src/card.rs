@@ -804,6 +804,15 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "RunId")]
     pub active_run_id: Option<RunId>,
+    /// The confirmed pause that can still be continued in this session.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "RunId")]
+    pub persistence_paused_run_id: Option<RunId>,
     /// When the run in `activeRunId` started (C5-25, lane F: the live "Working 3m" on lists): the
     /// `run.started` line's `at`, copied from `Fold.activeRunStartedAt` like `activeRunId`, and
     /// cleared with it. Absent-only; null is invalid. Absent while a run is active means unknown:

@@ -51,6 +51,7 @@ export type {
 export * from "./threadGroups.ts";
 export * from "./queueRpc.ts";
 export * from "./goalControl.ts";
+export * from "./persistence.ts";
 export * from "./sideChatRpc.ts";
 export * from "./preCompaction.ts";
 export * from "./codexHooks.ts";

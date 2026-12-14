@@ -3854,6 +3854,13 @@
         }
       ]
     },
+    "PersistenceControlAction": {
+      "enum": [
+        "pause",
+        "resume"
+      ],
+      "type": "string"
+    },
     "PhoneRelayButton": {
       "description": "A hardware button a remote Device tab can press.",
       "oneOf": [
@@ -15918,6 +15925,51 @@
         "clientRequestId",
         "threadId",
         "nativeTurnId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Pause the named live run or continue the named confirmed pause once.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PersistenceControlAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedRunId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "persistence_control",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "action",
+        "expectedRunId"
       ],
       "type": "object"
     },
