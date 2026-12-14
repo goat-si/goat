@@ -53,6 +53,7 @@ const state = vi.hoisted(() => ({
   },
   appState: "active",
   rosterError: null as string | null,
+  cached: false,
   mainUnreadable: false,
   view: { preview: undefined as string | undefined, mainEnvironmentId: null as string | null },
   // The platform, and the rows the view stand-in draws (each with a long press).
@@ -159,7 +160,11 @@ vi.mock("./useMobileBotRoster", () => ({
     refreshBots: state.roster.refreshBots,
     retryBots: state.roster.refreshBots,
     error: state.rosterError,
+    summary: state.cached ? { bots: { data: [] } } : null,
   }),
+}));
+vi.mock("./OfflineBotRoster", () => ({
+  default: ({ header }: { header?: React.ReactNode }) => <>{header}<span>Stored member</span></>,
 }));
 // The list itself is the view's; this stand-in keeps what the panel gives it, draws its New bot row,
 // and draws each row a test names with a long press, through the panel's menu helper when it has one.
@@ -893,3 +898,19 @@ it.each([
     }
   },
 );
+
+it("retains manual retry in the read-only roster when the connected list fails", async () => {
+  const view = await newBotRoster();
+  try {
+    state.cached = true;
+    state.rosterError = "Connection reset";
+    await view.draw();
+    expect(view.container.textContent).toContain("Stored member");
+    expect(view.container.textContent).toContain("Connection reset");
+    await view.press("Retry");
+    expect(state.roster.refreshBots).toHaveBeenCalledOnce();
+  } finally {
+    state.cached = false;
+    await view.unmount();
+  }
+});

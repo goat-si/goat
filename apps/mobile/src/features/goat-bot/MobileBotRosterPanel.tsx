@@ -313,12 +313,29 @@ export function MobileBotRoster(props: {
           );
         }
       : undefined;
+  const header = (
+    <>
+      {props.header}
+      {roster.error && roster.canRetryBots !== false ? (
+        <View className="flex-row items-center gap-2 px-4">
+          <Text className="flex-1 text-danger-foreground">{roster.error}</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={roster.retryBots}
+            className="min-h-11 min-w-11 justify-center px-2"
+          >
+            <Text className="font-goat-medium text-primary-text">{gt("Retry")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </>
+  );
   if (roster.restoring) return <>{props.header}</>;
   if (offline || roster.summary) {
     return (
-      <Suspense fallback={props.header}>
+      <Suspense fallback={header}>
         <OfflineBotRoster
-          header={props.header}
+          header={header}
           environmentId={environmentId}
           visible={visible}
           computer={roster.computerLabel}
@@ -366,23 +383,7 @@ export function MobileBotRoster(props: {
         />
       )}
       <MobileBotRosterView
-        header={
-          <>
-            {props.header}
-            {roster.error ? (
-              <View className="flex-row items-center gap-2 px-4">
-                <Text className="flex-1 text-danger-foreground">{roster.error}</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={roster.retryBots}
-                  className="min-h-[44px] min-w-[44px] justify-center px-2"
-                >
-                  <Text className="font-goat-medium text-primary-text">{gt("Retry")}</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </>
-        }
+        header={header}
         selectedKey={props.selectedKey}
         bots={roster.bots}
         members={

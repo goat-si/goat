@@ -86,7 +86,7 @@ const decoders: { [K in KeptKind]: (raw: unknown) => Option.Option<KeptSummary<K
   asks: decodeAsks,
 };
 
-const summarize: { [K in KeptKind]: (answer: Answers[K]) => Contents[K] } = {
+export const summarize: { [K in KeptKind]: (answer: Answers[K]) => Contents[K] } = {
   bots: ({ bots }: Answers["bots"]) =>
     bots
       .filter((bot) => bot.hidden !== true && bot.state !== "deleted")

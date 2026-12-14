@@ -56,6 +56,7 @@ const mocks = vi.hoisted(() => ({
     groups: { main: null },
     listedBots: [] as Array<{ readonly name: string }>,
     connected: true,
+    canRetryBots: true,
     error: null as string | null,
     retryBots: vi.fn(),
     bots: [{ kind: "main" as const, profile: null }] as Array<
@@ -477,6 +478,18 @@ describe("BotsTabScreen live production data", () => {
       act(() => strip?.querySelector("button")?.click());
       if (connected) expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
       else expect(mocks.openSettings).toHaveBeenCalledOnce();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("reports Home sync before capabilities arrive without claiming the network is offline", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.membersUnknown = true;
+    const screen = renderBots();
+    try {
+      expect(screen.host.textContent).toContain("Syncing your bots and recent activity.");
+      expect(screen.host.textContent).not.toContain("offline");
     } finally {
       screen.unmount();
     }

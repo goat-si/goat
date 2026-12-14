@@ -507,6 +507,10 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const onlineMachines = demoEnabled
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
+  const homeOffline = roster.environmentId !== null && roster.connected === false;
+  const listFailed = roster.connected && roster.canRetryBots && !!roster.error;
+  const loadingHome = roster.connected && roster.membersUnknown;
+  const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   const fleetNeedsYouCount = fleetMachines.reduce((sum, machine) => sum + machine.waitingCount, 0);
   const activeMachineLabel =
     selectedEnvId !== null
@@ -707,8 +711,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
           </View>
         ) : null}
 
-        {/* Honest syncing / offline recovery strip when paired machines exist but none are online yet */}
-        {!demoEnabled && hasAnyMachine && onlineMachines === 0 ? (
+        {/* The fleet can be online while the selected Bot Home is unreachable. */}
+        {!demoEnabled && hasAnyMachine && (onlineMachines === 0 || homeOffline || loadingHome || listFailed) ? (
           <View
             testID="bots-connection-status-strip"
             accessibilityLiveRegion="polite"
@@ -723,14 +727,16 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
               />
               <View className="min-w-0 flex-1 gap-0.5">
                 <Text className="font-goat-semibold text-[15px] text-foreground">
-                  {workspace.state?.hasConnectingEnvironment
+                  {listFailed || loadingHome ? roster.computerLabel ?? gt("GOAT Bot") : syncing
                     ? gt("Connecting to your machine…")
                     : workspace.state?.networkStatus === "offline"
                       ? gt("You are offline")
-                      : gt("Paired machine is offline")}
+                      : homeOffline && roster.computerLabel
+                        ? gt("Unavailable while {computer} is offline", { computer: roster.computerLabel })
+                        : gt("Paired machine is offline")}
                 </Text>
                 <Text className="text-[13px] leading-5 text-foreground-muted">
-                  {workspace.state?.hasConnectingEnvironment
+                  {listFailed ? roster.error : syncing || loadingHome
                     ? gt("Syncing your bots and recent activity.")
                     : gt("Check that GOAT Desktop is awake and reachable, or open Machines to inspect connection status.")}
                 </Text>
@@ -738,12 +744,12 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt("Manage machines")}
-              onPress={() => openSettings(navigation, "SettingsEnvironments")}
+              accessibilityLabel={listFailed ? gt("Try again") : gt("Manage machines")}
+              onPress={listFailed ? roster.retryBots : () => openSettings(navigation, "SettingsEnvironments")}
               className="min-h-11 self-start items-center justify-center rounded-full bg-subtle-strong px-4 py-2 active:opacity-70"
             >
               <Text className="text-sm font-goat-medium text-foreground">
-                {gt("Manage machines")}
+                {listFailed ? gt("Try again") : gt("Manage machines")}
               </Text>
             </Pressable>
           </View>

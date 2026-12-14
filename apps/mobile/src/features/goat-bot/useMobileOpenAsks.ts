@@ -17,7 +17,7 @@ import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
 
 const noAccount = Atom.make<string | null>(null);
 const noEpoch = Atom.make(0);
-const noRestart = Atom.make<number | null>(null);
+const noRestart = Atom.make(null);
 type Count = { readonly total: number; readonly truncated: boolean; readonly readAt: number };
 
 /** Only a count crosses a disabled query. Question text and task links require a live answer. */
