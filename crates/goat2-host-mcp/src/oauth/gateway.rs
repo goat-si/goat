@@ -389,6 +389,9 @@ impl McpOAuthBroker {
                 );
             }
         }
+        let Some(expected_id) = parsed_body.get("id").filter(|v| !v.is_null()) else {
+            return Err("Draft-to-Send request missing non-null JSON-RPC id.".to_owned());
+        };
         let checked = self
             .guard
             .check(&upstream_url, policy)
@@ -425,9 +428,6 @@ impl McpOAuthBroker {
         if parsed.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Err("Upstream MCP server response missing jsonrpc='2.0'.".to_owned());
         }
-        let Some(expected_id) = parsed_body.get("id").filter(|v| !v.is_null()) else {
-            return Err("Draft-to-Send request missing non-null JSON-RPC id.".to_owned());
-        };
         if parsed.get("id") != Some(expected_id) {
             return Err("Upstream MCP server response id did not match Draft-to-Send request id.".to_owned());
         }
