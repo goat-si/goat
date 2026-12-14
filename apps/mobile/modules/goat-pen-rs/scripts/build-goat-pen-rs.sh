@@ -242,6 +242,7 @@ PLIST
 
 build_ios() {
   preflight_ios
+  bash "$scripts/check-apple-deps.sh"
   start_build
   bindings
   local target out
@@ -317,6 +318,7 @@ check_host() {
   local sqlite_dir="$module_dir/../../node_modules/expo-sqlite/vendor/sqlite3" out="$work/check-host" sdk minos duplicates
   [ -f "$sqlite_dir/sqlite3.c" ] || die "expo-sqlite is not installed (pnpm install): $sqlite_dir/sqlite3.c"
   bindings
+  bash "$scripts/check-apple-deps.sh"
   cargo_args=()
   mobile_cargo
   rm -rf "$out"
@@ -351,7 +353,7 @@ int main(void) {
   return 0;
 }
 PROBE
-  xcrun clang -target "arm64-apple-macos$minos" -F "$out/frameworks" -framework GoatClientCoreFFI \
+  xcrun clang -target "arm64-apple-macos$minos" -F "$out/frameworks" -framework GoatClientCoreFFI -framework Security -framework CoreFoundation \
     "$out/prelinked/panic_probe.c" -o "$out/prelinked/panic_probe"
   "$out/prelinked/panic_probe" 2>"$out/prelinked/panic_probe.log" ||
     die "panic probe failed: $(tail -3 "$out/prelinked/panic_probe.log" | tr '\n' ' ')"
@@ -387,7 +389,7 @@ CALLER
   )
   # Control: the staticlib as cargo builds it, next to expo-sqlite. It must fail, or this check proves nothing.
   if swiftc -swift-version 6 -parse-as-library -Xcc -fmodule-map-file="$generated/GoatClientCoreFFI.modulemap" -I "$generated" \
-    -L "$out/raw" -L "$out/expo" -lgoat2_client_ffi -lexposqlite "$out/expo/expo_caller.o" "${sources[@]}" \
+    -L "$out/raw" -L "$out/expo" -lgoat2_client_ffi -framework Security -framework CoreFoundation -lexposqlite "$out/expo/expo_caller.o" "${sources[@]}" \
     -o "$out/smoke-raw" >"$out/raw.log" 2>&1; then
     die "control: the raw staticlib linked next to expo-sqlite, so this check no longer reproduces the clash it guards"
   fi
@@ -396,7 +398,7 @@ CALLER
   echo "control: the raw staticlib fails next to expo-sqlite: $duplicates"
   # The prelinked framework, imported as GoatClientCoreFFI, with every archive member forced in (the strictest link
   # CocoaPods can produce).
-  swiftc -swift-version 6 -parse-as-library -F "$out/frameworks" -framework GoatClientCoreFFI -L "$out/expo" -lexposqlite \
+  swiftc -swift-version 6 -parse-as-library -F "$out/frameworks" -framework GoatClientCoreFFI -framework Security -framework CoreFoundation -L "$out/expo" -lexposqlite \
     -Xlinker -all_load "$out/expo/expo_caller.o" "${sources[@]}" -o "$out/smoke-prelinked" >"$out/prelinked.log" 2>&1 ||
     die "the prelinked framework does not link next to expo-sqlite: $(grep -E 'error|duplicate' "$out/prelinked.log" | head -5 | tr '\n' ' ')"
   if grep -q 'duplicate symbol' "$out/prelinked.log"; then die "duplicate symbols with the prelinked framework"; fi

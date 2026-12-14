@@ -4,8 +4,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use data_encoding::BASE32_NOPAD;
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
@@ -67,10 +66,9 @@ pub enum IdentityError {
     RngFailed,
 }
 
-/// Fill `buf` from `ring::rand::SystemRandom`, failing closed on OS RNG failure.
+/// Fill `buf` from the OS CSPRNG, failing closed on OS RNG failure.
 pub fn fill_random(buf: &mut [u8]) -> Result<(), IdentityError> {
-    let rng = SystemRandom::new();
-    rng.fill(buf).map_err(|_| IdentityError::RngFailed)
+    getrandom::fill(buf).map_err(|_| IdentityError::RngFailed)
 }
 
 /// Canonical unpadded base64url encoding.
@@ -260,7 +258,7 @@ impl std::fmt::Debug for PenIdentity {
 }
 
 impl PenIdentity {
-    /// Generate a fresh random identity using `ring::rand::SystemRandom`.
+    /// Generate a fresh random identity using the OS CSPRNG.
     pub fn generate() -> Result<Self, IdentityError> {
         let mut sign_seed = Zeroizing::new([0u8; 32]);
         let mut noise_priv = Zeroizing::new([0u8; 32]);
@@ -271,13 +269,9 @@ impl PenIdentity {
 
     /// Reconstruct an identity from its raw 32-byte Ed25519 seed and 32-byte X25519 private key.
     pub fn from_seeds(sign_seed: [u8; 32], noise_priv: [u8; 32]) -> Result<Self, IdentityError> {
-        let kp = Ed25519KeyPair::from_seed_unchecked(&sign_seed)
-            .map_err(|_| IdentityError::Ed25519Key)?;
-        let sign_pub: [u8; 32] = kp
-            .public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| IdentityError::Ed25519Key)?;
+        let sign_pub = SigningKey::from_bytes(&sign_seed)
+            .verifying_key()
+            .to_bytes();
         let noise_pub = x25519_public_from_private(&noise_priv);
         Ok(Self {
             sign_seed: Zeroizing::new(sign_seed),
@@ -353,21 +347,14 @@ impl PenIdentity {
 
     /// Sign `msg` with this identity's Ed25519 private key.
     pub fn sign_ed25519(&self, msg: &[u8]) -> Result<[u8; 64], IdentityError> {
-        let kp = Ed25519KeyPair::from_seed_unchecked(self.sign_seed.as_ref())
-            .map_err(|_| IdentityError::Ed25519Key)?;
-        let sig = kp.sign(msg);
-        sig.as_ref()
-            .try_into()
-            .map_err(|_| IdentityError::Ed25519Key)
+        Ok(SigningKey::from_bytes(&self.sign_seed).sign(msg).to_bytes())
     }
 }
 
 /// Verify an Ed25519 signature over `msg` under `sign_pub`.
 pub fn verify_ed25519(sign_pub: &[u8; 32], msg: &[u8], sig: &[u8]) -> Result<(), IdentityError> {
-    if sig.len() != 64 {
-        return Err(IdentityError::InvalidSignature);
-    }
-    UnparsedPublicKey::new(&ED25519, sign_pub)
-        .verify(msg, sig)
+    let key = VerifyingKey::from_bytes(sign_pub).map_err(|_| IdentityError::Ed25519Key)?;
+    let signature = Signature::from_slice(sig).map_err(|_| IdentityError::InvalidSignature)?;
+    key.verify_strict(msg, &signature)
         .map_err(|_| IdentityError::InvalidSignature)
 }

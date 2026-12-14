@@ -43,18 +43,18 @@ Directory: `pen/conformance-vectors/` (schema `pen-conformance/1`), generated an
 
 ### 2.2 Rust Crypto Dependencies & Entropy Policy (Layer 0: `crates/goat2-mobile-transport`)
 
-- **Existing workspace/`Cargo.lock` primitives:**
-  - `ring` 0.17: Ed25519 sign/verify, ChaCha20-Poly1305 AEAD (including `nonce = u64::MAX` for Noise `REKEY()`), HKDF-SHA256, `SystemRandom` CSPRNG (fail-closed `PenError::RngFailed` on any OS RNG error).
-  - `sha2` 0.10, `hmac` 0.12, `base64` 0.22 (canonical unpadded URL-safe), `data-encoding` 2.11 (RFC 4648 unpadded base32), `zeroize` 1.9, `url` 2, `serde`, `serde_json`, `futures-util`, `tokio-tungstenite` 0.28 (`rustls-tls-webpki-roots`), `rustls` 0.23 (`ring` provider).
-- **3 new pure-Rust crates (added to `crates/goat2-mobile-transport/Cargo.toml` and documented in `docs/structure/40_deps.md`):**
+- Pen uses the same record and identity implementation on all platforms so the Go vectors exercise the phone's crypto. `ed25519-dalek` 2.2 derives signing keys and verifies signatures strictly. `chacha20poly1305` 0.11 authenticates the Noise record and associated data, including the reserved rekey nonce. Both enable zeroization. `getrandom` 0.4 supplies OS entropy and an error aborts the operation.
+- `sha2`, `hmac`, `base64`, `data-encoding`, `zeroize`, `url`, `serde`, `serde_json` and `futures-util` remain shared.
+- **Key agreement and hashing dependencies**
   1. `x25519-dalek` `2.0.1` (`default-features = false`, features `["static_secrets", "zeroize"]`, BSD-3-Clause) — constant-time RFC 7748 X25519 supporting both static and ephemeral 32-byte keys (`ring::agreement` only supports random ephemeral keys). Note: raw private key bytes are preserved for phone signing-seed derivation; `x25519-dalek` applies RFC 7748 scalar clamping internally.
   2. `blake2` `0.10.6` (`default-features = false`, MIT OR Apache-2.0) — RFC 7693 BLAKE2s-256 for Noise hash and **HMAC-BLAKE2s-256** inside Noise's internal HKDF (`MixKey` / `MixKeyAndHash` / `Split`). (Pen's separate `JoinPSK`, `ServicePSK`, and `hybridKeys` derivations use **HKDF-SHA256**.)
   3. `ml-kem` `0.3.8` (`default-features = false`, features `["zeroize"]`, Apache-2.0 OR MIT, MSRV 1.89) — FIPS 203 ML-KEM-768 for Pen v1.14 hybrid key exchange (`PQMode::Prefer` on phones).
      - **Audit caveat explicitly recorded:** Per the `ml-kem` 0.3.8 README, `ml-kem` has **not** undergone an independent third-party security audit. Pen combines the ML-KEM-768 shared secret `ss` with Noise's X25519 split keys via `HKDF-SHA256(ss || k_i2r || k_r2i, salt = h, info = P + "/1 pq mlkem768" || ct, L = 64)` (`pen/internal/session/pq.go:147-180`), and we explicitly wipe `k_i2r`, `k_r2i`, `ss`, the HKDF `ikm` and `okm` buffers, and temporary key copies via `Zeroizing<...>` immediately after key derivation.
      - **Lockfile delta explicitly recorded:** Adds `ml-kem 0.3.8`, `keccak 0.2.3`, `module-lattice 0.2.7` (beside `ml-dsa`'s `0.2.4`), `kem`, `sha3`, `x25519-dalek 2.0.1`, `curve25519-dalek`, `blake2 0.10.6`.
-     - **Encapsulation tuple order & zeroization:** Verify `ml-kem 0.3.8` `(ciphertext, shared_key)` ordering directly against Go's `ikHybrid` golden vector, wrap returned shared secrets immediately in `Zeroizing<[u8; 32]>`, and restrict deterministic keygen/encapsulation (`from_seed` / `encapsulate_deterministic`) strictly to `#[cfg(test)]` / test-only helpers so production handshakes exclusively draw entropy from `ring::rand::SystemRandom`.
-- **TLS / `rustls` configuration (matching `crates/goat2-mobile-transport/src/quic.rs:42,93`):**
-  - Construct `rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))` explicitly with `webpki_roots::TLS_SERVER_ROOTS` and standard WebPKI server hostname verification (never relying on an implicit global default crypto provider).
+     - **Encapsulation tuple order & zeroization:** Verify `ml-kem 0.3.8` `(ciphertext, shared_key)` ordering directly against Go's `ikHybrid` golden vector, wrap returned shared secrets immediately in `Zeroizing<[u8; 32]>`, and restrict deterministic keygen/encapsulation (`from_seed` / `encapsulate_deterministic`) strictly to `#[cfg(test)]` / test-only helpers so production handshakes exclusively draw entropy from the OS using `getrandom::fill`.
+- **Relay TLS and Apple prelink**
+  - On Apple platforms the Pen WebSocket client uses `native-tls` through Apple's Security framework, system trust anchors, hostname validation and SNI with a TLS 1.2 minimum. Other platforms retain the explicit rustls ring provider and WebPKI roots. A failed TLS connection never retries the relay in plaintext.
+  - The standalone transport keeps its default Quinn feature and pinned QUIC behavior. The FFI opts out of that feature. The iOS device, simulator and Apple silicon host FFI graphs exclude both Quinn and ring. The release gate still requires `MH_SUBSECTIONS_VIA_SYMBOLS` on the actual prelinked object.
 
 ### 2.3 Cryptographic, Framing & Direct-Path Invariants
 

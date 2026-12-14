@@ -8,10 +8,10 @@ use crate::pen::identity::{
 };
 use crate::pen::wire::{ChannelTag, close_code};
 use blake2::Blake2s256;
+use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit, Nonce};
 use hmac::{Hmac, Mac, SimpleHmac};
 use ml_kem::array::Array;
 use ml_kem::{B32, Decapsulate, EncapsulationKey, KeyExport, MlKem768, Seed};
-use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -479,17 +479,15 @@ fn noise_hkdf3(ck: &[u8; 32], ikm: &[u8]) -> Hkdf3Output {
 fn noise_nonce(n: u64) -> Nonce {
     let mut raw = [0u8; 12];
     raw[4..12].copy_from_slice(&n.to_le_bytes());
-    Nonce::assume_unique_for_key(raw)
+    Nonce::from(raw)
 }
 
 fn chacha_seal(key: &[u8; 32], n: u64, ad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, NoiseError> {
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| NoiseError::Crypto)?;
-    let aead = LessSafeKey::new(unbound);
-    let mut buf = plaintext.to_vec();
-    let tag = aead
-        .seal_in_place_separate_tag(noise_nonce(n), Aad::from(ad), &mut buf)
+    let mut buf = Vec::with_capacity(plaintext.len() + 16);
+    buf.extend_from_slice(plaintext);
+    ChaCha20Poly1305::new(key.into())
+        .encrypt_in_place(&noise_nonce(n), ad, &mut buf)
         .map_err(|_| NoiseError::Crypto)?;
-    buf.extend_from_slice(tag.as_ref());
     Ok(buf)
 }
 
@@ -502,14 +500,10 @@ fn chacha_open(
     if ciphertext.len() < 16 {
         return Err(NoiseError::Crypto);
     }
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| NoiseError::Crypto)?;
-    let aead = LessSafeKey::new(unbound);
     let mut buf = ciphertext.to_vec();
-    let plain = aead
-        .open_in_place(noise_nonce(n), Aad::from(ad), &mut buf)
+    ChaCha20Poly1305::new(key.into())
+        .decrypt_in_place(&noise_nonce(n), ad, &mut buf)
         .map_err(|_| NoiseError::Crypto)?;
-    let len = plain.len();
-    buf.truncate(len);
     Ok(buf)
 }
 
@@ -743,7 +737,7 @@ pub struct InitiatorHandshake {
 }
 
 impl InitiatorHandshake {
-    /// Start an initiator handshake using OS CSPRNG (`ring::rand::SystemRandom`) for the ephemeral key.
+    /// Start an initiator handshake using the OS CSPRNG for the ephemeral key.
     // discipline-allow: suppression-reason mirrors Go session.Initiate handshake parameter set 1:1
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -850,7 +844,7 @@ impl InitiatorHandshake {
         Ok((state, msg1))
     }
 
-    /// Process responder's message 2 using OS CSPRNG (`SystemRandom`) for ML-KEM-768 encapsulation.
+    /// Process responder's message 2 using the OS CSPRNG for ML-KEM-768 encapsulation.
     pub fn read_message2(self, msg2: &[u8]) -> Result<PendingInitiatorSession, NoiseError> {
         let mut kem_rand = Zeroizing::new([0u8; 32]);
         fill_random(kem_rand.as_mut())?;

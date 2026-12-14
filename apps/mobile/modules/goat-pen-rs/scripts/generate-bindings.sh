@@ -66,6 +66,7 @@ done
 echo "bindings: $out"
 
 [ "$check" -eq 1 ] || exit 0
+bash "$module_dir/scripts/check-apple-deps.sh"
 
 scratch="$HOME/.cache/goat2/scratch/goat-pen-rs"
 rm -rf "$scratch"

@@ -7,7 +7,7 @@
 //! - [stream]: Inner encrypted `DATA`/`FIN`/`CREDIT` byte-stream framing and 512 KiB flow control.
 //! - [pathrace]: Candidate deduplication, staggered head starts, `RelayWinnerCache`, MagicDNS Quad100 validation.
 //! - [login]: Ed25519 login proofs and strict-JSON assertion verification.
-//! - [client]: Async WebSocket-over-Pen client with explicit `ring`-backed `rustls` and binary/Z1 hook.
+//! - [client]: Async WebSocket-over-Pen client with platform-selected TLS and binary/Z1 hook.
 
 pub mod client;
 pub mod identity;

@@ -34,7 +34,8 @@ zstd = "0.13"
 # The conversation cache (src/cache.rs, P12-15): SQLite WAL baselines behind the suspension lifecycle.
 goat2-client-cache.workspace = true
 # Stage 4 mobile Pen client transport (src/pen_transport_ffi.rs): Noise IK + ML-KEM-768 + PathRace + Pen stream.
-goat2-mobile-transport.workspace = true
+# The phone ships WebSocket Pen only. Keep the standalone QUIC stack out of the Apple prelink.
+goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features = false }
 futures-util.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true

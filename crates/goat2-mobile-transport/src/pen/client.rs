@@ -1,8 +1,8 @@
 //! Async mobile Pen 2 WebSocket client (`PenClientSocket`):
 //!
 //! Layers (matching Go `pen/mobile` + `apps/mobile/modules/goat-pen/go/socket.go`):
-//! 1. Outer WebSocket transport to relay (`wss://.../v1/client/<nodeId>?channel=control`, using an
-//!    explicit `ring`-backed `rustls::ClientConfig` with WebPKI roots) or direct listener
+//! 1. Outer WebSocket transport to relay (`wss://.../v1/client/<nodeId>?channel=control`, using
+//!    Apple system trust or rustls with WebPKI roots) or direct listener
 //!    (`ws://<validated_ip:port>/v1/client/<nodeId>`, no proxies/redirects/credentials), with
 //!    30s `ping`/`pong` keepalive, 60s inbound silence watchdog, 64 KiB cumulative `a:<bytes>`
 //!    acknowledgements, and 1 MiB -> 16 MiB receive-queue caps (`4408` overflow).
@@ -43,8 +43,6 @@ use crate::pen::wire::{
     websocket_url,
 };
 use futures_util::{SinkExt, StreamExt};
-use rustls::RootCertStore;
-use rustls::crypto::ring::default_provider as ring_crypto_provider;
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -199,17 +197,40 @@ impl PenClientError {
     }
 }
 
-/// Build an explicit `ring`-backed `rustls::ClientConfig` with WebPKI root certificates
-/// (never relying on an implicit process-global default provider).
-pub fn build_rustls_client_config() -> Result<Arc<rustls::ClientConfig>, PenClientError> {
-    let mut roots = RootCertStore::empty();
+// Use the platform trust store and hostname validation on Apple. This keeps
+// ring assembly out of the dead-strippable static library linked by the app.
+#[cfg(target_vendor = "apple")]
+fn apple_tls_builder() -> native_tls::TlsConnectorBuilder {
+    let mut builder = native_tls::TlsConnector::builder();
+    builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
+    builder
+}
+
+#[cfg(target_vendor = "apple")]
+fn relay_connector() -> Result<Connector, PenClientError> {
+    apple_tls_builder()
+        .build()
+        .map(Connector::NativeTls)
+        .map_err(|e| PenClientError::Transport(format!("Apple TLS: {e}")))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn relay_connector() -> Result<Connector, PenClientError> {
+    let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(ring_crypto_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| PenClientError::Transport(format!("rustls versions: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
+    rustls_connector(roots)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn rustls_connector(roots: rustls::RootCertStore) -> Result<Connector, PenClientError> {
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| PenClientError::Transport(format!("rustls versions: {e}")))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
 }
 
 // ---- Outer relay/direct WebSocket link ----
@@ -299,7 +320,7 @@ impl OuterLink {
 async fn dial_outer_ws(
     url: &str,
     is_direct: bool,
-    tls_config: Arc<rustls::ClientConfig>,
+    connector: Connector,
 ) -> Result<OuterLink, PenClientError> {
     let req = url
         .into_client_request()
@@ -310,7 +331,6 @@ async fn dial_outer_ws(
     ws_cfg.max_frame_size = Some(MAX_RELAY_MESSAGE);
 
     let ws: WebSocketStream<MaybeTlsStream<TcpStream>> = if url.starts_with("wss://") {
-        let connector = Connector::Rustls(tls_config);
         let (stream, _resp) = tokio_tungstenite::connect_async_tls_with_config(
             req,
             Some(ws_cfg),
@@ -878,7 +898,7 @@ async fn run_race_once(
     payload: &SessionPayload,
     canceled_flag: &AtomicBool,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind), RaceInternalError> {
-    let tls_config = build_rustls_client_config().map_err(RaceInternalError::Client)?;
+    let tls_config = relay_connector().map_err(RaceInternalError::Client)?;
     let has_direct = candidates.iter().any(|c| c.kind == CandidateKind::Direct);
     let direct_count = candidates
         .iter()
@@ -927,7 +947,7 @@ async fn run_race_once(
     let mut candidates_in_flight = JoinSet::new();
     for cand in candidates {
         let tx = res_tx.clone();
-        let tls = Arc::clone(&tls_config);
+        let tls = tls_config.clone();
         let opts_c = opts.clone();
         let payload = payload.clone();
         let id_bytes = (*identity.sign_seed(), *identity.noise_priv());
@@ -2028,9 +2048,8 @@ fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<Vec<IpAddr>> {
 }
 
 async fn query_dns_once(server: SocketAddr, host: &str, qtype: u16) -> Option<Vec<IpAddr>> {
-    use ring::rand::{SecureRandom, SystemRandom};
     let mut id = [0; 2];
-    SystemRandom::new().fill(&mut id).ok()?;
+    crate::pen::identity::fill_random(&mut id).ok()?;
     let query = build_dns_query(u16::from_be_bytes(id), host, qtype)?;
     let bind_addr = if server.is_ipv6() {
         "[::]:0"
@@ -2102,12 +2121,80 @@ mod recovery_tests {
     use super::*;
     use tokio::net::TcpListener;
 
+    // Exercise the production WSS dial with a one-use test certificate. The
+    // positive case ensures the rejection cases are not just a broken server.
+    #[tokio::test]
+    async fn relay_tls_requires_trust_and_a_matching_host() {
+        use tokio_rustls::{TlsAcceptor, rustls};
+        for (name, trust, accept) in [
+            ("127.0.0.1", true, true),
+            ("127.0.0.1", false, false),
+            ("wrong.invalid", true, false),
+        ] {
+            let keys =
+                rcgen::generate_simple_self_signed(vec![name.to_owned()]).expect("certificate");
+            let cert = keys.cert.der().clone();
+            let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(keys.signing_key.serialize_der())
+                    .into(),
+            )
+            .expect("server config");
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+            let url = format!(
+                "wss://{}/v1/client/test",
+                listener.local_addr().expect("addr")
+            );
+            let serve = async {
+                let (socket, _) = listener.accept().await.expect("accept");
+                if let Ok(tls) = TlsAcceptor::from(Arc::new(server)).accept(socket).await {
+                    let _ = tokio_tungstenite::accept_async(tls).await;
+                }
+            };
+            let connector = if !trust {
+                relay_connector().expect("production TLS")
+            } else {
+                #[cfg(target_vendor = "apple")]
+                {
+                    let mut builder = apple_tls_builder();
+                    builder.add_root_certificate(
+                        native_tls::Certificate::from_der(cert.as_ref()).expect("test root"),
+                    );
+                    Connector::NativeTls(builder.build().expect("test TLS"))
+                }
+                #[cfg(not(target_vendor = "apple"))]
+                {
+                    let mut roots = rustls::RootCertStore::empty();
+                    roots.add(cert).expect("test root");
+                    rustls_connector(roots).expect("test TLS")
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(dial_outer_ws(&url, false, connector), serve)
+            })
+            .await
+            .expect("bounded loopback TLS");
+            assert_eq!(
+                result.is_ok(),
+                accept,
+                "name={name}, trusted={trust}, error={:?}",
+                result.err()
+            );
+        }
+    }
+
     async fn loopback_pair(bind: &str) -> (OuterLink, WebSocketStream<TcpStream>) {
         let listener = TcpListener::bind(bind).await.expect("loopback");
         let url = direct_ws_url(listener.local_addr().expect("listen address"), "node");
         let (link, peer) = tokio::join!(
             async {
-                dial_outer_ws(&url, true, build_rustls_client_config().expect("tls"))
+                dial_outer_ws(&url, true, relay_connector().expect("tls"))
                     .await
                     .expect("direct ws")
             },
