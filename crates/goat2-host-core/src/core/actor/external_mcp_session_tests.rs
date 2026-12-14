@@ -711,7 +711,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
     .unwrap();
     host.start(&[]).await.unwrap();
 
-    // Configure one stored-secret stdio server and one reference-backed HTTP server.
+    // Configure one stored-secret stdio server and two reference-backed HTTP servers.
     let mcp_store = host.inner.mcp.mcp_servers().as_ref().unwrap();
     mcp_store
         .upsert(
@@ -730,25 +730,28 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
             },
         )
         .unwrap();
-    mcp_store
-        .upsert(
-            &host.inner.settings,
-            "linear",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::from([(
-                    "Authorization".into(),
-                    McpSecretInput::Reference {
-                        reference: SecretReference {
-                            provider: "1password".into(),
-                            reference: "op://Vault/Mcp/actor-token".into(),
+    // Without a host gateway URL, the catalog ID must fail closed even without a manifest.
+    for name in ["linear", "private-api"] {
+        mcp_store
+            .upsert(
+                &host.inner.settings,
+                name,
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: BTreeMap::from([(
+                        "Authorization".into(),
+                        McpSecretInput::Reference {
+                            reference: SecretReference {
+                                provider: "1password".into(),
+                                reference: "op://Vault/Mcp/actor-token".into(),
+                            },
                         },
-                    },
-                )]),
-            },
-        )
-        .unwrap();
+                    )]),
+                },
+            )
+            .unwrap();
+    }
 
     // Before session start, neither secret is registered in ApprovalValues.
     assert_eq!(
@@ -785,7 +788,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
     .await
     .expect("engine session should start and accept turn");
 
-    // FakeEngine received both resolved external MCP servers in SessionSpec.
+    // Only the two noncatalog servers may reach the engine directly.
     let starts = fake.start_external_mcp_servers();
     assert_eq!(starts.len(), 1);
     assert_eq!(
@@ -801,8 +804,8 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
                 },
             },
             ResolvedExternalMcpServer {
-                name: "linear".into(),
-                provider_name: "linear_goat".into(),
+                name: "private-api".into(),
+                provider_name: "private-api_goat".into(),
                 transport: ExternalMcpTransport::Http {
                     url: "https://mcp.linear.app/sse".into(),
                     headers: BTreeMap::from([("Authorization".into(), ref_secret.into())]),

@@ -6277,10 +6277,39 @@ async fn set_tools(t: &T, b: &goat2_contracts::BotProfile, key: &str, mcp: serde
     .unwrap();
 }
 
+#[tokio::test]
+async fn mcp_allowlist_mounts_only_the_permitted_gateway_server() {
+    let t = setup_opts(tools_on).await;
+    let (b, id) = bot(&t);
+    for name in ["linear", "private-api"] {
+        command(
+            &t,
+            serde_json::json!({
+                "type": "upsert_mcp_server", "reqId": name, "clientRequestId": name,
+                "name": name, "server": {"transport": "http", "url": "https://mcp.linear.app/sse"},
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    set_tools(&t, &b, "limit-mcp", serde_json::json!(["linear"])).await;
+    say(&t, &id, "limited", "hello").await;
+    eventually("scoped run", || running(&t, &id)).await;
+    let mounts = t.fake.start_external_mcp_servers();
+    let servers = mounts.last().unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "linear");
+    assert!(matches!(
+        &servers[0].transport,
+        goat2_host::engine::ExternalMcpTransport::Http { url, .. }
+            if url == "http://127.0.0.1:1/mcp/gateway/linear"
+    ));
+}
+
 /// GOAT 1 channelBotToolRevocation.ts:7-48 and channelSessionProfileFence.ts:37-48 @ 916b5ccc1b2:
 /// narrowing a bot's tools ends its running work (its own thread and its worker) with a typed
-/// tools_changed stop and v1's reason, later starts are refused, and once its tools are all again
-/// its next message starts a fresh session.
+/// tools_changed stop and v1's reason. Narrowing skills blocks new runs. Restoring all tools
+/// lets the resent message start a fresh session.
 #[tokio::test]
 async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its_session() {
     let t = setup_opts(tools_on).await;
@@ -6333,7 +6362,16 @@ async fn narrowing_a_bots_tools_stops_its_work_refuses_new_runs_and_replaces_its
         );
     }
 
-    // A bot whose tools are narrower than all does not run (v1 botToolsRefusal).
+    // The gateway can enforce the MCP allowlist. Narrowing skills still requires refusal.
+    command(
+        &t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "tc-skills", "botId": b.bot_id,
+            "tools": { "mcpServers": ["github"], "skills": [] },
+        }),
+    )
+    .await
+    .unwrap();
     let turns = t.fake.turn_texts(&id).len();
     say(&t, &id, "tc-2", "and now?").await;
     eventually("refused", || finished(&t, &id).len() == 2).await;
