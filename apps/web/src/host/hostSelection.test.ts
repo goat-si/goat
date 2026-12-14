@@ -298,6 +298,13 @@ it("does not expose queued messages or prompt recall to another owner during a s
     a.sendMessage({ threadId: "shared" }, "held privately", "followup");
     recordSentPrompt("shared", "recall only by A", a);
     expect(getRecordedPrompts(null, a)).toContain("recall only by A");
+    const restored = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=recall-fixture"))!;
+    try {
+      expect(getRecordedPrompts(null, restored.client)).toContain("recall only by A");
+      expect(restored.client.getSnapshot().outbox.map((entry) => entry.text)).toContain("held privately");
+    } finally {
+      restored.client.close();
+    }
     confirmHostAccount(config, "b");
     const b = session.getSnapshot().client;
     expect.soft(getRecordedPrompts(null, b)).toEqual([]);

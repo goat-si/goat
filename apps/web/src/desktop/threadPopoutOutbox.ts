@@ -4,6 +4,7 @@
 // over what it still had: queued, unconfirmed or failed messages show here with their own ids (the host dedupes).
 import type { DesktopThreadPopoutRef, DesktopThreadPopoutsBridge } from "../env.d.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
+import { ownerStores } from "../host/secureSnapshot.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
 export const THREAD_POPOUT_OUTBOX_PREFIX = "goat2.outbox.v1:popout:";
@@ -31,11 +32,11 @@ type AdoptingClient = { readonly storageScope?: string | null; adoptOutboxEntrie
 export function adoptThreadPopoutOutbox(client: AdoptingClient, storageKey: string, storage: Storage = localStorage): number {
   let parsed: unknown;
   try {
-    const raw = storage.getItem(storageKey);
+    const raw = (ownerStores.get(client) ?? storage).getItem(storageKey);
     if (raw === null) return 0;
     parsed = JSON.parse(raw);
   } catch {
-    parsed = null;
+    return 0;
   }
   // Queued messages go out at once, as the main window's own would (HostClient.adoptOutboxEntries flushes).
   const joined = Array.isArray(parsed) ? client.adoptOutboxEntries(parsed.filter(isEntry)) : 0;

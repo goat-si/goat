@@ -3,7 +3,7 @@
 // and gracefully no-ops in fake/demo/unit-test environments unless a preview fixture or test override is active.
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
-import { confirmHostAccount, invalidateAccount } from "../host/hostIdentity.ts";
+import { confirmHostAccount, syncHostAccount } from "../host/hostIdentity.ts";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { refreshActiveMachineIdentity } from "../identity/machineIdentity.ts";
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
@@ -129,11 +129,7 @@ function configKey(config: FleetHostHttpConfig): string {
 function emit(next: CloudAccountStoreSnapshot): void {
   const previous = state;
   state = next;
-  if (!previous.fakeMode && !next.fakeMode && previous.data !== next.data) {
-    const config = activeConfig();
-    if (next.data && config) confirmHostAccount(config, next.data.authenticated ? next.data.account?.accountId ?? null : null);
-    else if (previous.data) invalidateAccount();
-  }
+  syncHostAccount(previous, next, activeConfig);
   for (const listener of listeners) listener();
 }
 

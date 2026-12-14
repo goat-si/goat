@@ -9,7 +9,7 @@ import { HostClient, localStorageCache, newId, type HostSnapshot } from "./clien
 import type { HostClientActions, MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
-import { snapshotStorage } from "./secureSnapshot.ts";
+import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
 import { hostStorageScope, onAccountBoundary } from "./hostIdentity.ts";
 import { memoryStorage, localStorageOutbox } from "./outbox.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
@@ -82,14 +82,15 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
       }, injected),
     });
     if (!pending && endpoint.wsUrl && socket instanceof WebSocketTransport) socket.setEndpoint(endpoint.wsUrl, endpoint.token, "pending");
+    const storage = scope && endpoint.token ? snapshotStorage(scope, endpoint.token) : null;
     const transport = new SwitchableTransport(socket);
     const client = new HostClient(transport, {
-      outbox: scope ? localStorageOutbox(popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`) : memoryStorage(),
-      cache: popout || !scope || !endpoint.token ? null
-        : localStorageCache(`goat2.cards.v2.${scope}`, undefined, snapshotStorage(scope, endpoint.token)),
+      outbox: storage ? localStorageOutbox(popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`, () => storage) : memoryStorage(),
+      cache: popout || !storage ? null : localStorageCache(`goat2.cards.v2.${scope}`, undefined, storage),
       storageScope: scope ?? `volatile:${newId()}`,
       demo: null,
     });
+    if (storage) ownerStores.set(client, storage);
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop, build: injected?.build ?? null };
   };
   const endpoint = () => desktopHostEndpoint(injected) ?? { wsUrl: url, token };

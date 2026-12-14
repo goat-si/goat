@@ -1,3 +1,4 @@
+import type { CloudAccountStoreSnapshot } from "../auth/cloudAccountCodec.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
@@ -51,4 +52,16 @@ export function invalidateAccount() {
   verified = null;
   rotate();
   notify();
+}
+
+
+export function syncHostAccount(
+  previous: CloudAccountStoreSnapshot,
+  next: CloudAccountStoreSnapshot,
+  resolve: () => { baseUrl: string; token: string } | null,
+) {
+  if (previous.fakeMode || next.fakeMode || previous.data === next.data) return;
+  const config = resolve();
+  if (next.data && config) confirmHostAccount(config, next.data.authenticated ? next.data.account?.accountId ?? null : null);
+  else if (previous.data) invalidateAccount();
 }
