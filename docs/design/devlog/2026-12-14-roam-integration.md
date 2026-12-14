@@ -132,3 +132,11 @@ The broader mobile selection at `5251f90023` passed 1,111 tests across 116 files
 The coordinator reported testing `3cf94598073` separately on the iPhone 17e Simulator and Android 15 emulator. Only the isolated Replay host was paused for 135 seconds in each run. Thread on iOS retained its reply and one-character draft. Bot on Android retained the Korean draft and previous reply. After each resume, one new fixture reply appeared exactly once. The test exercised a host interruption. It did not switch radios. Android Phone Use returned `target_covered` and `unimplemented` on the pairing button, so the coordinator used one adb tap to pair the scratch device.
 
 This evidence predates the catalog, compiler and Bot draft recovery fixes. The later candidate needs its own device verification.
+
+## Final candidate and CI
+
+The early identity regression was reproduced on `dadf8fc12d1` with the original test filenames. Six mounted tests lost the local attachment lease on refusal. The installed resolver test also failed. All seven passed on `da5de698747`, along with 104 focused tests. The initial draft proof now starts against the admitted route. Re-admission still requires a separate live check. Permanent removal, logout and identity changes invalidate pending recovery. This fix followed the second review round.
+
+At `dee61ec8ac7`, the integration run reported 10,637 mobile and 4,848 client-runtime tests passing with no skips. The coordinator repeated 287 mobile and 42 runtime tests. The iPhone 17e Release Hermes Dev build retained a draft and the prior answer through a 135-second pause of the isolated host. The next Replay answer arrived once after resume. This exercised host loss, not cellular handover.
+
+PR #6049 run 49324227538 failed the first mobile roaming test before any frame was sent. A temporary 150 ms delay in the initial mock open reproduced the same connecting state with zero writes. The previous 2,000 fiber yields could expire before asynchronous setup finished. Waiting for the predicate against a real deadline passed the delayed probe without advancing fake time. Removed the injected delay. `pnpm --filter @goat/mobile test --maxWorkers=2 roaming.integration.test.ts platform.test.ts directReRace.test.ts` passed 52 tests. Mobile typecheck and focused Oxlint passed. No production timing changed.

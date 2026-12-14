@@ -191,6 +191,9 @@ const history = buildLongThreadLog({
 }).lines;
 const cuts = history.filter((line) => line.type === "run.finished").map((line) => line.seq);
 
+// Capture before run() installs fake timers. Only readiness polling uses wall time.
+const scheduleRealTimer = globalThis.setTimeout;
+
 function transport() {
   const hosts = new Map<string, ReturnType<typeof makeHostDouble>>();
   const writes: ClientFrame[] = [];
@@ -353,7 +356,14 @@ const setup = Effect.gen(function* () {
   );
   const waitFor = (ready: () => boolean) =>
     Effect.gen(function* () {
-      for (let i = 0; i < 2_000 && !ready(); i++) yield* Effect.yieldNow;
+      // PenSocket loads the native adapter asynchronously. A fixed number of fiber
+      // yields can expire before the import finishes on a busy worker. Let real
+      // I/O progress without advancing either virtual clock under test.
+      const deadline = vi.getRealSystemTime() + 10_000;
+      while (!ready() && vi.getRealSystemTime() < deadline) {
+        yield* settle;
+        if (!ready()) yield* Effect.promise(() => new Promise<void>((done) => scheduleRealTimer(done, 1)));
+      }
       const { phase, generation, lastFailure } = yield* state;
       expect(
         ready(),
