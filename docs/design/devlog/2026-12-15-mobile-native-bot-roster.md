@@ -218,13 +218,18 @@ any aspect ratio; a failure uses the fallback descriptor.
 
 - Plan review round 1 on `c43dbe7173`: REQUEST_CHANGES, 5 P1, 3 P2, 1 P3. Round 2 on `55ed06dfc0`: APPROVE, 3 P2
   folded into B. Code review round 1 on `642ed68ae6`: REQUEST_CHANGES, 2 P1 and 3 P2, all fixed (decision 6).
+  Round 2 on `ab67051dc0`: APPROVE; its P2 (a delayed tap surviving a structure change that returns, A -> B -> A)
+  fixed in `2e6e11a2ed`: the epoch is a generation that advances on every structure change, with a test.
+- Reported by the coordinator (2026-12-15): Android at `642ed68ae6` compiles on lidge; two Robolectric failures on
+  the photo and error paths, which the Android owner fixes on top of `ab67051dc0`.
 - Observed on this Mac (Command Line Tools only, no Xcode or JDK):
   - `apps/mobile/modules/goat-bot-roster/tests/run-ios.sh`: the shipped Swift (model, path parser, image loader,
     avatar, controls, view) compiled for Mac Catalyst and run: 205/205 checks (layout at 320/390/430/744 pt and
     font scales 1.0/1.4/2.0, wrap and justify-around, height requests once per height and frame, accessibility
     elements, labels, ids, disabled state and reading order after a reorder, taps with epoch, reuse by id,
     refusal, photo limits, panorama bound and fallback, populated stamp).
-  - `pnpm exec tsc --noEmit -p .` in apps/mobile: exit 0.
+  - `pnpm exec tsc --noEmit -p .` in apps/mobile: exit 0 (on `ab67051dc0`).
+  - On `2e6e11a2ed`: `src/features/workspace` and `reactCompilerCoverage`: 39 files, 2,314 tests pass.
   - Full mobile suite on `642ed68ae6` (`vp test run --project unit --project react --maxWorkers=6`): 1,137 files,
     10,843 tests pass, 1 skipped (the suite's own). On the first targeted run `GoatBotRouteScreen.pool.test.tsx`
     loaded react-native-svg through the barrel; the lazy wrapper fixed it.
@@ -239,4 +244,4 @@ any aspect ratio; a failure uses the fallback descriptor.
 2. iOS: simulator SDK compile and a Release Hermes run on a Mac with Xcode.
 3. Device proof: parity screenshots (light, dark, large text, compact and split) and first-populated numbers
    with the same-build baseline patch (frame marker 1x1, not 0x0, on Android).
-4. Code review round 2 (terra xhigh).
+4. Reconcile the Android owner's fixes with `2e6e11a2ed` (merge, no rebase).
