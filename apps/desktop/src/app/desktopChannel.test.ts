@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -36,7 +37,7 @@ test("Dev keeps its existing identity and has no update feed", () => {
   assert.equal(dev.hostPort, 3873);
   assert.equal(dev.computerUseHelperBundleId, "si.goat.goat2.dev.computer-use");
   assert.equal(dev.updateFeedBaseUrl, null);
-  assert.equal(resolveDesktopDataDir(dev, {}, "/Users/u"), "/Users/u/.goat2-dev");
+  assert.equal(resolveDesktopDataDir(dev, {}, "/Users/u"), resolve("/Users/u/.goat2-dev"));
   assert.equal(resolveDesktopHostPort(dev, {}), 3873);
   assert.equal(penChannelForDataDir(resolveDesktopDataDir(dev, {}, "/Users/u")), "dev");
 });
@@ -52,7 +53,7 @@ test("Nightly has its own name, ids, scheme, data folder, port, feed URL, and th
   assert.equal(nightly.computerUseHelperBundleId, "si.goat.goat2.nightly.computer-use");
   assert.equal(nightly.updateFeedBaseUrl, EXPECTED_FEED_BASE_URL);
   const dataDir = resolveDesktopDataDir(nightly, {}, "/Users/u");
-  assert.equal(dataDir, "/Users/u/.goat2");
+  assert.equal(dataDir, resolve("/Users/u/.goat2"));
   assert.equal(penChannelForDataDir(dataDir), "release");
 });
 
@@ -68,7 +69,7 @@ test("Stable has its own name, ids, scheme, data folder, port, feed URL, and the
   assert.equal(stable.computerUseHelperBundleId, "si.goat.goat2.computer-use");
   assert.equal(stable.updateFeedBaseUrl, EXPECTED_FEED_BASE_URL);
   const dataDir = resolveDesktopDataDir(stable, {}, "/Users/u");
-  assert.equal(dataDir, "/Users/u/.goat2-release");
+  assert.equal(dataDir, resolve("/Users/u/.goat2-release"));
   assert.equal(penChannelForDataDir(dataDir), "release");
 });
 
@@ -97,7 +98,7 @@ test("GOAT2_DATA_DIR and GOAT2_HOST_PORT still override all channels", () => {
   for (const channel of DESKTOP_BUILD_CHANNELS) {
     const identity = desktopChannelIdentity(channel);
     const env = { GOAT2_DATA_DIR: "/tmp/scratch/n", GOAT2_HOST_PORT: "4999" };
-    assert.equal(resolveDesktopDataDir(identity, env, "/Users/u"), "/tmp/scratch/n");
+    assert.equal(resolveDesktopDataDir(identity, env, "/Users/u"), resolve("/tmp/scratch/n"));
     assert.equal(resolveDesktopHostPort(identity, env), 4999);
   }
 });
@@ -109,4 +110,18 @@ test("the Pen channel follows the host rule: only a folder named .goat2-dev is D
   assert.equal(penChannelForDataDir("/Users/u/.goat2-release"), "release");
   assert.equal(penChannelForDataDir("/scratch/x-dev"), "release");
   assert.equal(penChannelForDataDir("/scratch/nightly-data"), "release");
+});
+
+test("GOAT2_HOME selects the data root below GOAT2_DATA_DIR", () => {
+  const identity = desktopChannelIdentity("stable");
+  const env = { GOAT2_HOME: "alias" };
+  assert.equal(resolveDesktopDataDir(identity, env, "/h"), resolve("alias"));
+  assert.equal(resolveDesktopDataDir(identity, { ...env, GOAT2_DATA_DIR: "data" }, "/h"), resolve("data"));
+});
+
+test("Windows profile wins over another tool's HOME", { skip: process.platform !== "win32" }, () => {
+  const identity = desktopChannelIdentity("stable");
+  const env = { HOME: "C:\\other-tool", HOMEDRIVE: "D:", HOMEPATH: "\\Users\\bob" };
+  assert.equal(resolveDesktopDataDir(identity, { ...env, USERPROFILE: "C:\\Users\\alice" }, env.HOME), "C:\\Users\\alice\\" + identity.dataDirName);
+  assert.equal(resolveDesktopDataDir(identity, env, env.HOME), "D:\\Users\\bob\\" + identity.dataDirName);
 });
