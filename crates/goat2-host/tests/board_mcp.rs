@@ -20,7 +20,7 @@ use goat2_contracts::{
 use goat2_host::api::{Caller, ErrorCode, McpGrant, McpHost, SurfaceResult, WsHost};
 use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::core::Host;
-use goat2_host::engine::EngineEvent;
+
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
@@ -831,36 +831,25 @@ async fn board_paths_ride_the_meta_tools_without_growing_tools_list() {
     })
     .await
     .expect("the engine received the owner's MCP token and turn");
-    assert!(engine.emit(
-        &owner,
-        EngineEvent::NativeCodeModeDetected {
-            has_native_code_mode: false,
-            source: "codex_config_read".into(),
-        }
-    ));
+    // The engine's Layer 1 probe (codex without native Code Mode), recorded before the first
+    // tools/list so the frozen listing includes goat_run.
+    let grant = running.host.mcp().grant(&token).expect("owner grant");
+    running
+        .host
+        .mcp_state()
+        .code_mode_probes()
+        .record_engine_probe(&owner, grant.process_generation, false, "board-test".into());
     let client = reqwest::Client::new();
     let url = running.ready.mcp_url.clone();
 
-    // tools/list: the fixed meta tools only; no board tool, name or signature anywhere in it. The
-    // probe event above exposes goat_run once the actor took it in: poll for that, bounded.
-    let mut poll = tokio::time::interval(Duration::from_millis(15));
-    let listed = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            poll.tick().await;
-            let listed = mcp_post(
-                &client,
-                &url,
-                &token,
-                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-            )
-            .await;
-            if listed.to_string().contains("\"goat_run\"") {
-                break listed;
-            }
-        }
-    })
-    .await
-    .expect("goat_run listed after the code-mode probe");
+    // tools/list: the fixed meta tools only; no board tool, name or signature anywhere in it.
+    let listed = mcp_post(
+        &client,
+        &url,
+        &token,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
     let names: Vec<&str> = listed["result"]["tools"]
         .as_array()
         .unwrap()
