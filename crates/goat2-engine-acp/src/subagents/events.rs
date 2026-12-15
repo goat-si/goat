@@ -101,7 +101,12 @@ impl SubagentTracker {
         }
     }
 
-    fn emit_live(&mut self, index: usize, turn: &Option<TurnRef<'_>>, out: &mut Vec<EngineEvent>) {
+    pub(super) fn emit_live(
+        &mut self,
+        index: usize,
+        turn: &Option<TurnRef<'_>>,
+        out: &mut Vec<EngineEvent>,
+    ) {
         let Some(active) = turn.as_ref() else {
             return;
         };
@@ -614,194 +619,6 @@ impl SubagentTracker {
             .any(|s| s.owner_turn_id == turn_id && blocks_settlement(s.status.clone()))
     }
 
-    /// A message to a child (agy `send_message` from the parent or a peer) wakes it. Its quiet
-    /// window starts again, its earlier report no longer stands for what it does next, and an idle
-    /// answer counts only from a record line written after the message (review round 2: agy may
-    /// take longer than the quiet window to start the new work, and the record's old `DONE` must
-    /// not complete a child that is working again).
-    ///
-    /// A child the idle watch already completed in its still-running turn reopens, as a Codex
-    /// child turn reopens its subagent (v1 `reopen`): running again with its old result cleared,
-    /// so its card does not say Completed while it works (final review P1).
-    pub(super) fn note_woken(
-        &mut self,
-        flavor: &dyn AcpFlavor,
-        recipients: &[String],
-        turn: &Option<TurnRef<'_>>,
-        out: &mut Vec<EngineEvent>,
-    ) {
-        if recipients.is_empty() {
-            return;
-        }
-        let now = now_ms();
-        let active = turn.as_ref().map(|t| t.turn_id);
-        let mut reopened = Vec::new();
-        for (index, subagent) in self.subagents.iter_mut().enumerate() {
-            let Some(child) = subagent.child_session_id.as_deref() else {
-                continue;
-            };
-            if !recipients.iter().any(|r| r.eq_ignore_ascii_case(child)) {
-                continue;
-            }
-            subagent.last_ms = subagent.last_ms.max(now);
-            subagent.activity += 1;
-            subagent.report = None;
-            subagent.idle_floor = Some(flavor.subagent_child_record_len(child).unwrap_or(u64::MAX));
-            if subagent.status == TurnItemStatus::Completed
-                && !subagent.quiet
-                && active == Some(subagent.owner_turn_id.as_str())
-            {
-                subagent.status = TurnItemStatus::Running;
-                subagent.written = None;
-                subagent.result = None;
-                subagent.messages.clear();
-                subagent.assistant_text.clear();
-                subagent.live_progress = None;
-                subagent.last_live = None;
-                reopened.push(index);
-            }
-        }
-        for index in reopened {
-            self.publish(index, turn, out);
-        }
-    }
-
-    /// The child sessions an idle watch ([crate::flavor::SubagentIdleWatch]) checks now: running
-    /// subagents of `turn_id` with a known child session whose own wire activity was quiet for
-    /// `quiet_ms`, each with its activity count for [Self::child_idle]. None when the turn has
-    /// no running subagent with a known child (the watch ends).
-    pub fn idle_watch_due(
-        &self,
-        turn_id: &str,
-        now_ms: i64,
-        quiet_ms: i64,
-    ) -> Option<Vec<(String, u64)>> {
-        let mut watched = false;
-        let due = self
-            .subagents
-            .iter()
-            .filter(|s| {
-                s.owner_turn_id == turn_id && !s.quiet && blocks_settlement(s.status.clone())
-            })
-            .filter_map(|s| {
-                let child = s.child_session_id.as_ref()?;
-                watched = true;
-                (now_ms.saturating_sub(s.last_ms) >= quiet_ms).then(|| (child.clone(), s.activity))
-            })
-            .collect();
-        watched.then_some(due)
-    }
-
-    /// The child's own record shows it idle (agy 1.5 leaves a finished subagent alive and idle and
-    /// never says so on the wire): its running subagent completes, with the child's report to its
-    /// caller as the result, else the record's last answer. `scrub` takes the session's own
-    /// secrets out of the report (the record's answer comes scrubbed).
-    ///
-    /// The record was read off the lock ([IdleRead]); a read taken before the child's latest
-    /// activity, or for another turn, no longer counts (review P1).
-    ///
-    /// A child whose record says its parent stopped it ends as stopped (`Cancelled`), with its
-    /// report to its caller if it sent one: it never wakes again, so a read taken before its
-    /// latest activity still holds, and its own transcript (which may end in a line cut off by
-    /// the stop) gives no answer and no error.
-    pub fn child_idle(
-        &mut self,
-        flavor: &dyn AcpFlavor,
-        read: IdleRead<'_>,
-        scrub: &dyn Fn(&str) -> String,
-        turn: &mut Option<TurnRef<'_>>,
-        out: &mut Vec<EngineEvent>,
-    ) {
-        let IdleRead {
-            turn_id,
-            child,
-            seen_activity,
-            final_response,
-            step_offset,
-            stopped,
-        } = read;
-        let Some(index) = self.by_child(child) else {
-            return;
-        };
-        let subagent = &self.subagents[index];
-        if subagent.quiet
-            || !blocks_settlement(subagent.status.clone())
-            || subagent.owner_turn_id != turn_id
-            || (!stopped
-                && (subagent.activity != seen_activity
-                    || subagent.idle_floor.is_some_and(|floor| step_offset < floor)))
-        {
-            return;
-        }
-        // Redacted whole, then cut: a secret across the cut would keep its prefix (final review P1).
-        let result = subagent
-            .report
-            .as_deref()
-            .map(|report| {
-                cut_text(
-                    &scrub(&goat2_secret_redaction::redact_text(report)),
-                    REPORT_MAX_UTF16,
-                )
-                .0
-            })
-            .or(final_response);
-        let update = SubagentUpdate {
-            native_task_id: subagent.native_task_id.clone(),
-            child_session_id: Some(child.to_owned()),
-            prompt: subagent.prompt.clone(),
-            title: subagent.title.clone(),
-            model: subagent.model.clone(),
-            status: if stopped {
-                TurnItemStatus::Cancelled
-            } else {
-                TurnItemStatus::Completed
-            },
-            result,
-        };
-        self.apply(flavor, update, turn, out);
-    }
-
-    /// The child sessions of `turn_id`'s running subagents, whose records a look measures
-    /// ([Self::note_child_record_lengths]).
-    pub fn running_children(&self, turn_id: &str) -> Vec<String> {
-        self.subagents
-            .iter()
-            .filter(|s| {
-                s.owner_turn_id == turn_id && !s.quiet && blocks_settlement(s.status.clone())
-            })
-            .filter_map(|s| s.child_session_id.clone())
-            .collect()
-    }
-
-    /// Record lengths measured off the lock ([AcpFlavor::subagent_child_record_len]) for
-    /// `turn_id`'s children: true when the record of a child still running in that turn grew
-    /// since its previous measure, so it works even where the wire shows nothing. The first
-    /// measure of a child only sets its baseline; a length that could not be told, or one for a
-    /// child that finished or belongs to another turn by now, is ignored.
-    pub fn note_child_record_lengths(
-        &mut self,
-        turn_id: &str,
-        lengths: &[(String, Option<u64>)],
-    ) -> bool {
-        let mut grew = false;
-        for (child, len) in lengths {
-            let Some(len) = *len else {
-                continue;
-            };
-            let Some(subagent) = self.subagents.iter_mut().find(|s| {
-                s.child_session_id.as_deref() == Some(child.as_str())
-                    && s.owner_turn_id == turn_id
-                    && !s.quiet
-                    && blocks_settlement(s.status.clone())
-            }) else {
-                continue;
-            };
-            grew |= subagent.record_len_seen.is_some_and(|seen| len > seen);
-            subagent.record_len_seen = Some(len);
-        }
-        grew
-    }
-
     /// True while any tracked subagent (including carried-over background subagents after their
     /// parent turn settled) is still non-terminal.
     pub fn has_running(&self) -> bool {
@@ -854,6 +671,7 @@ impl SubagentTracker {
             self.prune();
             if self.subagents.is_empty() || flavor.subagents_complete_on_turn_completion() {
                 self.pending_child.clear();
+                self.pending_wakes.clear();
             }
             return;
         }
@@ -876,6 +694,7 @@ impl SubagentTracker {
             self.prune();
             if self.subagents.is_empty() {
                 self.pending_child.clear();
+                self.pending_wakes.clear();
             }
             return;
         }
@@ -883,6 +702,7 @@ impl SubagentTracker {
         self.prune();
         if self.subagents.is_empty() {
             self.pending_child.clear();
+            self.pending_wakes.clear();
         }
     }
 
@@ -897,6 +717,7 @@ impl SubagentTracker {
         self.interrupt_where(|_| true, out);
         self.prune();
         self.pending_child.clear();
+        self.pending_wakes.clear();
         self.child_states.clear();
         self.delegations.clear();
         self.held_tools.clear();

@@ -558,8 +558,8 @@ fn the_due(tracker: &SubagentTracker) -> (String, u64) {
     let due = tracker
         .idle_watch_due("turn-1", i64::MAX, 0)
         .expect("a running child is watched");
-    assert_eq!(due.len(), 1, "{due:?}");
-    due[0].clone()
+    assert_eq!(due.bound.len(), 1, "{due:?}");
+    due.bound[0].clone()
 }
 
 /// Review P1 (2026-12-11): the idle watch reads a child's record off the lock; a read taken
@@ -599,6 +599,7 @@ fn a_stale_idle_read_never_completes_an_antigravity_child() {
         child,
         seen_activity,
         final_response: Some("last answer".into()),
+        model: None,
         step_offset: 0,
         stopped: false,
     };
@@ -667,6 +668,7 @@ fn a_stopped_antigravity_child_ends_as_stopped_with_its_report() {
         child,
         seen_activity: seen,
         final_response: None,
+        model: None,
         step_offset: u64::MAX,
         stopped: true,
     };
@@ -769,6 +771,7 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
                 child,
                 seen_activity,
                 final_response: idle.final_response,
+                model: idle.model,
                 step_offset: idle.step_offset,
                 stopped: false,
             },
@@ -809,6 +812,7 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
             child: other,
             seen_activity,
             final_response: None,
+            model: None,
             step_offset: u64::MAX - 1,
             stopped: false,
         },
@@ -865,6 +869,7 @@ fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens(
         child,
         seen_activity,
         final_response: None,
+        model: None,
         step_offset: 0,
         stopped: false,
     };
@@ -901,4 +906,182 @@ fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens(
     assert_eq!(ended.len(), 1, "{out:?}");
     assert_eq!(ended[0].1.id, item_id);
     assert_eq!(ended[0].1.status, TurnItemStatus::Completed);
+}
+
+#[cfg(unix)]
+#[test]
+fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisting_exclusion() {
+    use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+    use crate::agents::antigravity_auth::AntigravityProfile;
+    let dir = tempfile::tempdir().unwrap();
+    let flavor = Antigravity {
+        launch: Some(AntigravityLaunch {
+            installation: AntigravityInstallation {
+                executable_path: "agy".into(),
+                harness_path: None,
+                version: Some("1.5.28".into()),
+                managed: false,
+            },
+            profile: AntigravityProfile::new(dir.path(), "true".into()),
+            runtime_temp_directory: None,
+            base_env: Some(HashMap::new()),
+        }),
+        ..Default::default()
+    };
+    let stale = "00000001-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    let child = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    let logs = dir.path().join(format!(
+        "antigravity-acp/brain/{child}/.system_generated/logs"
+    ));
+    std::fs::create_dir_all(&logs).unwrap();
+    let record = logs.join("transcript.jsonl");
+    let first_line = format!(
+        "{}\n",
+        json!({"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Round 1.", "tool_calls": []})
+    );
+    std::fs::write(&record, &first_line).unwrap();
+    let floor = first_line.len() as u64;
+
+    let mut tracker = agy_tracker();
+    tracker.record_preexisting_children(HashSet::from([stale.to_owned()]));
+    let mut projector = TurnProjector::new(
+        ThreadId::new("thread-1"),
+        "antigravity",
+        "root",
+        "turn-1",
+        0,
+    );
+    let keep = |text: &str| text.to_owned();
+    let mut out = Vec::new();
+    let mut turn = Some(TurnRef {
+        turn_id: "turn-1",
+        projector: &mut projector,
+    });
+    // Launch invoke_subagent with NO rawOutput/conversationId (real agy wire shape).
+    let launch = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_inv_unbound",
+        "title": "Run invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": {"Role": "Auditor", "Prompt": "Audit diff"}
+    });
+    assert_eq!(
+        tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out),
+        ToolRoute::Handled
+    );
+    let dispatched = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_inv_unbound",
+        "status": "completed"
+    });
+    assert_eq!(
+        tracker.root_tool(&flavor, false, &dispatched, &mut turn, &mut out),
+        ToolRoute::Handled
+    );
+
+    let due = tracker
+        .idle_watch_due("turn-1", i64::MAX, 0)
+        .expect("unbound subagent must still arm the idle watch");
+    assert!(due.bound.is_empty());
+    assert_eq!(due.unbound.len(), 1);
+    assert_eq!(due.unbound[0].native_task_id, "call_inv_unbound");
+    assert_eq!(due.unbound[0].role, "Auditor");
+    assert!(due.excluded_children.contains(stale));
+    let seen_before_wake = due.unbound[0].seen_activity;
+
+    // Preexisting stale child id is refused even if handed to bind_discovered_child.
+    assert!(!tracker.bind_discovered_child(
+        &flavor,
+        "turn-1",
+        "call_inv_unbound",
+        stale,
+        &mut turn,
+        &mut out,
+    ));
+
+    // Parent wakes `child` with `send_message` BEFORE disk discovery finishes binding it.
+    tracker.root_tool(&flavor, false, &agy_wake(child), &mut turn, &mut out);
+
+    // Now disk discovery binds `child`, then tries to apply the stale pre-wake DONE read.
+    assert!(tracker.bind_discovered_child(
+        &flavor,
+        "turn-1",
+        "call_inv_unbound",
+        child,
+        &mut turn,
+        &mut out,
+    ));
+    out.clear();
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child,
+            seen_activity: seen_before_wake,
+            final_response: Some("Round 1.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: 0,
+            stopped: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    assert!(
+        subagent_items(&out).is_empty(),
+        "stale pre-wake DONE must not complete a child woken before discovery: {out:?}"
+    );
+
+    // Even a fresh activity count with an old step_offset (< floor) is rejected.
+    let (_, seen_after_wake) = the_due(&tracker);
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child,
+            seen_activity: seen_after_wake,
+            final_response: Some("Round 1.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: floor.saturating_sub(1),
+            stopped: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    assert!(subagent_items(&out).is_empty(), "{out:?}");
+
+    // A new DONE line written at or after `floor` completes with model and result.
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child,
+            seen_activity: seen_after_wake,
+            final_response: Some("Round 2 complete.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: floor,
+            stopped: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    let finished = subagent_items(&out);
+    assert_eq!(finished.len(), 1, "{out:?}");
+    assert_eq!(finished[0].1.status, TurnItemStatus::Completed);
+    match &finished[0].1.body {
+        TurnItemBody::Subagent {
+            child_session_id,
+            model,
+            result,
+            ..
+        } => {
+            assert_eq!(child_session_id.as_deref(), Some(child));
+            assert_eq!(model.as_deref(), Some("gemini-4-neon-high"));
+            assert_eq!(result.as_deref(), Some("Round 2 complete."));
+        }
+        other => panic!("expected Subagent body, got {other:?}"),
+    }
 }

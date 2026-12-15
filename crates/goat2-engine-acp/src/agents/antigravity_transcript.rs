@@ -694,17 +694,35 @@ pub fn parse_child_idle(
     let Ok(Value::Object(step)) = serde_json::from_slice::<Value>(&trimmed[line_start..]) else {
         return None;
     };
-    let done = step.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
-        && step.get("status").and_then(Value::as_str) == Some("DONE")
+    let is_planner_without_tools = step.get("type").and_then(Value::as_str)
+        == Some("PLANNER_RESPONSE")
         && match step.get("tool_calls") {
             None | Some(Value::Null) => true,
             Some(Value::Array(calls)) => calls.is_empty(),
             Some(_) => false,
         };
-    done.then(|| crate::flavor::ChildIdle {
-        final_response: kept_text(step.get("content"), scrub, false),
+    if !is_planner_without_tools {
+        return None;
+    }
+    let status = step.get("status").and_then(Value::as_str);
+    let stopped = match status {
+        Some("DONE") => {
+            if child_discovery::has_open_background_task(&trimmed[..line_start]) {
+                return None;
+            }
+            false
+        }
+        Some("CANCELED") => true,
+        _ => return None,
+    };
+    let model = one_line(step.get("model")).filter(|name| scrub(name) == *name);
+    Some(crate::flavor::ChildIdle {
+        final_response: (!stopped)
+            .then(|| kept_text(step.get("content"), scrub, false))
+            .flatten(),
+        model,
         step_offset: start + line_start as u64,
-        stopped: false,
+        stopped,
     })
 }
 
@@ -875,6 +893,9 @@ fn parse_session_turn_with_meta(
         },
     }
 }
+
+mod child_discovery;
+pub use child_discovery::{list_subagent_sessions, resolve_subagent_children};
 
 #[cfg(test)]
 mod tests;

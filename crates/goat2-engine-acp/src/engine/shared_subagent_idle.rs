@@ -62,26 +62,41 @@ impl Shared {
                     }
                 }
             };
-            if due.is_empty() {
+            if due.bound.is_empty() && due.unbound.is_empty() {
                 continue;
             }
             let flavor = Arc::clone(&self.flavor);
             let redaction = Arc::clone(&self.tool_redaction);
             let parent = self.session_id();
-            let idle = tokio::task::spawn_blocking(move || {
-                due.into_iter()
-                    .filter_map(|(child, seen_activity)| {
-                        flavor
-                            .subagent_child_idle(&parent, &child, &|text| {
-                                redaction.replace_all(text)
-                            })
-                            .map(|idle| (child, seen_activity, idle))
-                    })
-                    .collect::<Vec<_>>()
+            let (discovered, idle) = tokio::task::spawn_blocking(move || {
+                let scrub = |text: &str| redaction.replace_all(text);
+                let mut idle = Vec::new();
+                let discovered = if due.unbound.is_empty() {
+                    Vec::new()
+                } else {
+                    flavor.resolve_subagent_children(&parent, &due.unbound, &due.excluded_children)
+                };
+                for (native_task_id, child) in &discovered {
+                    if let Some(req) = due
+                        .unbound
+                        .iter()
+                        .find(|u| u.native_task_id == *native_task_id)
+                        && req.quiet_ready
+                        && let Some(read) = flavor.subagent_child_idle(&parent, child, &scrub)
+                    {
+                        idle.push((child.clone(), req.seen_activity, read));
+                    }
+                }
+                for (child, seen_activity) in due.bound {
+                    if let Some(read) = flavor.subagent_child_idle(&parent, &child, &scrub) {
+                        idle.push((child, seen_activity, read));
+                    }
+                }
+                (discovered, idle)
             })
             .await
             .unwrap_or_default();
-            if idle.is_empty() {
+            if discovered.is_empty() && idle.is_empty() {
                 continue;
             }
             let mut out = Vec::new();
@@ -93,6 +108,16 @@ impl Shared {
                     projector: &mut t.projector,
                 });
                 let redaction = Arc::clone(&self.tool_redaction);
+                for (native_task_id, child) in discovered {
+                    state.subagents.bind_discovered_child(
+                        self.flavor.as_ref(),
+                        &turn_id,
+                        &native_task_id,
+                        &child,
+                        &mut turn,
+                        &mut out,
+                    );
+                }
                 // Applied only when the child is still the one read: same turn, no activity or
                 // wake since it was picked (the read ran off the lock).
                 for (child, seen_activity, idle) in idle {
@@ -103,6 +128,7 @@ impl Shared {
                             child: &child,
                             seen_activity,
                             final_response: idle.final_response,
+                            model: idle.model,
                             step_offset: idle.step_offset,
                             stopped: idle.stopped,
                         },

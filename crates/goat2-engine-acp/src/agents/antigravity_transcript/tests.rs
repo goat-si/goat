@@ -742,3 +742,187 @@ fn a_fifo_in_place_of_a_childs_record_never_blocks_the_reader() {
     }
     assert_eq!(answer, Ok(false), "a FIFO record blocked the reader");
 }
+
+#[test]
+fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report() {
+    let keep = |text: &str| text.to_owned();
+    let waiting = lines(&[
+        json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Run tests"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "run_command", "args": {}}]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "RUNNING", "content": "Created At: 2026-12-15T06:00:00Z\nTool is running as a background task with task id: c1/task-7\nTask Description: cargo test"}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Waiting for cargo test to finish.", "tool_calls": []}),
+    ]);
+    assert_eq!(
+        parse_child_idle(&waiting, 0, &keep),
+        None,
+        "a child waiting on its own background task must stay running"
+    );
+
+    let finished_after_task = lines(&[
+        json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Run tests"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "run_command", "args": {}}]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-7"}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Waiting for cargo test to finish.", "tool_calls": []}),
+        json!({"step_index": 4, "type": "SYSTEM_MESSAGE", "status": "DONE", "content": "Task id \"c1/task-7\" finished with result:\nCommand exited with code 0."}),
+        json!({"step_index": 5, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "All tests passed.", "tool_calls": []}),
+    ]);
+    let idle = parse_child_idle(&finished_after_task, 0, &keep).expect("idle after task end");
+    assert_eq!(idle.final_response.as_deref(), Some("All tests passed."));
+    assert_eq!(idle.model.as_deref(), Some("gemini-4-neon-high"));
+    assert!(!idle.stopped);
+
+    // Killing the background task via `manage_task` also unblocks idle detection.
+    let killed_task = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-8"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "manage_task", "args": {"Action": "\"kill\"", "TaskId": "\"c1/task-8\""}}]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Task killed."}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Stopped the stuck task.", "tool_calls": []}),
+    ]);
+    let after_kill = parse_child_idle(&killed_task, 0, &keep).expect("idle after manage_task kill");
+    assert_eq!(
+        after_kill.final_response.as_deref(),
+        Some("Stopped the stuck task.")
+    );
+
+    // An abandoned background task before `send_message` does not block completion once the child
+    // reports and ends with a DONE planner response.
+    let finished_after_report = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-9"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {}}]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Message sent"}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Completed and sent report.", "tool_calls": []}),
+    ]);
+    let reported = parse_child_idle(&finished_after_report, 0, &keep).expect("idle after report");
+    assert_eq!(
+        reported.final_response.as_deref(),
+        Some("Completed and sent report.")
+    );
+
+    // A terminal CANCELED planner response marks the child stopped without carrying output text.
+    let canceled = lines(&[
+        json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "CANCELED", "model": "gemini-4-neon-high", "content": "ignored", "tool_calls": []}),
+    ]);
+    let stopped = parse_child_idle(&canceled, 0, &keep).expect("canceled child is stopped");
+    assert!(stopped.stopped);
+    assert_eq!(stopped.final_response, None);
+    assert_eq!(stopped.model.as_deref(), Some("gemini-4-neon-high"));
+
+    // A model name that scrub modifies is dropped.
+    let secret_model = lines(&[
+        json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "secret-token", "content": "Done.", "tool_calls": []}),
+    ]);
+    let scrubbed = parse_child_idle(&secret_model, 0, &|t| {
+        t.replace("secret-token", "[REDACTED]")
+    })
+    .expect("idle with scrubbed model");
+    assert_eq!(scrubbed.model, None);
+}
+
+#[test]
+fn resolve_subagent_children_excludes_stale_disambiguates_duplicate_roles_and_rejects_symlinks() {
+    use std::collections::HashSet;
+    const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    const STALE: &str = "00000001-8454-440f-8cd8-e7a90e0bc654";
+    const FIRST: &str = "00000002-8454-440f-8cd8-e7a90e0bc654";
+    const SECOND: &str = "00000003-8454-440f-8cd8-e7a90e0bc654";
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let subagents_dir = profile.join(format!(
+        "antigravity-acp/brain/{PARENT}/.system_generated/subagents"
+    ));
+    std::fs::create_dir_all(&subagents_dir).unwrap();
+    let write_desc = |cid: &str, role: &str, step: u64| {
+        std::fs::write(
+            subagents_dir.join(format!("{cid}.json")),
+            serde_json::to_string(&json!({
+                "conversationId": cid,
+                "subagentDescriptor": {"typeName": "self", "role": role},
+                "state": "SUBAGENT_STATE_ALIVE",
+                "spawnStepIndex": step
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    let write_prompt = |cid: &str, prompt: &str| {
+        let logs = profile.join(format!(
+            "antigravity-acp/brain/{cid}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("transcript.jsonl"),
+            lines(&[json!({
+                "step_index": 0,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": format!("<SYSTEM_MESSAGE>\n[Message] sender={PARENT} content={prompt}\n</SYSTEM_MESSAGE>")
+            })]),
+        )
+        .unwrap();
+    };
+
+    write_desc(STALE, "Auditor", 5);
+    write_desc(FIRST, "Auditor", 20);
+    write_desc(SECOND, "Auditor", 20);
+    write_prompt(FIRST, "Audit module Beta");
+    write_prompt(SECOND, "Audit module Alpha");
+
+    let listed = list_subagent_sessions(&profile, PARENT);
+    assert_eq!(listed.len(), 3);
+
+    let excluded = HashSet::from([STALE.to_owned()]);
+    let unbound = vec![
+        crate::flavor::UnboundSubagent {
+            native_task_id: "call_alpha".into(),
+            role: "Auditor".into(),
+            prompt: "Audit module Alpha".into(),
+            seen_activity: 0,
+            quiet_ready: true,
+        },
+        crate::flavor::UnboundSubagent {
+            native_task_id: "call_beta".into(),
+            role: "Auditor".into(),
+            prompt: "Audit module Beta".into(),
+            seen_activity: 0,
+            quiet_ready: true,
+        },
+    ];
+    let resolved = resolve_subagent_children(&profile, PARENT, &unbound, &excluded);
+    assert_eq!(
+        resolved,
+        vec![
+            ("call_alpha".to_owned(), SECOND.to_owned()),
+            ("call_beta".to_owned(), FIRST.to_owned()),
+        ],
+        "duplicate roles must bind 1-to-1 by prompt and ignore excluded stale descriptors"
+    );
+
+    #[cfg(unix)]
+    {
+        const LINKED: &str = "00000004-8454-440f-8cd8-e7a90e0bc654";
+        let target = dir.path().join("outside.json");
+        std::fs::write(
+            &target,
+            serde_json::to_string(&json!({
+                "conversationId": LINKED,
+                "subagentDescriptor": {"typeName": "self", "role": "SymlinkRole"},
+                "state": "SUBAGENT_STATE_ALIVE",
+                "spawnStepIndex": 30
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&target, subagents_dir.join(format!("{LINKED}.json"))).unwrap();
+        let sym_req = vec![crate::flavor::UnboundSubagent {
+            native_task_id: "call_sym".into(),
+            role: "SymlinkRole".into(),
+            prompt: "test".into(),
+            seen_activity: 0,
+            quiet_ready: true,
+        }];
+        assert!(
+            resolve_subagent_children(&profile, PARENT, &sym_req, &HashSet::new()).is_empty(),
+            "symlinked descriptor must be refused"
+        );
+    }
+}

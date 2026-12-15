@@ -13,7 +13,7 @@
 //! ends carry over (Copilot background agents finish later); they are written as interrupted when
 //! the turn is interrupted or failed, or when the agent process ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
     ItemId, NativeItemRef, NativeRefStrength, SubagentActivity, SubagentOrigin, SubagentStep,
@@ -317,12 +317,29 @@ pub struct SubagentTracker {
     child_states: HashMap<String, (TurnItemStatus, Option<String>)>,
     /// Delegations seen before their Agent/Task tool: tool id -> child session.
     delegations: HashMap<String, String>,
+    /// Child session ids already present on disk before a turn started (snapshotted at turn start
+    /// so an unbound subagent in a new or resumed turn never binds a stale prior-turn descriptor).
+    preexisting_children: HashSet<String>,
+    /// Wake signals (`send_message`) naming a child session before its disk descriptor was bound
+    /// (`child_id_lower -> (wake_ms, record_len_floor)`), bounded to [MAX_PENDING_CHILDREN].
+    pending_wakes: HashMap<String, (i64, u64)>,
     /// Finished subagents' item ids and child sessions, newest last (G25 2C): the child's
     /// transcript stays readable after the subagent itself is dropped. At most
     /// [MAX_FINISHED_CHILDREN].
     finished_children: std::collections::VecDeque<(String, String)>,
     /// Finished subagents' bounded live step snapshots for drivers without a disk transcript.
     finished_details: std::collections::VecDeque<(String, FinishedSubagentDetail)>,
+}
+
+/// What [SubagentTracker::idle_watch_due] hands to the off-lock idle watch loop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdleWatchDue {
+    /// Already-bound children of the active turn quiet long enough to probe for idleness.
+    pub bound: Vec<(String, u64)>,
+    /// Unbound running subagents of the active turn whose child session can be resolved from disk.
+    pub unbound: Vec<crate::flavor::UnboundSubagent>,
+    /// Child session ids already owned by prior turns or other subagents in this session.
+    pub excluded_children: HashSet<String>,
 }
 
 /// A child's record read off the lock as idle ([SubagentTracker::child_idle]).
@@ -334,6 +351,8 @@ pub struct IdleRead<'a> {
     pub seen_activity: u64,
     /// The record's last answer, scrubbed, and where its line starts in the record.
     pub final_response: Option<String>,
+    /// The model reported on the child's final step, if valid and secret-free.
+    pub model: Option<String>,
     pub step_offset: u64,
     /// The child's record says its parent stopped it ([crate::flavor::ChildIdle::stopped]).
     pub stopped: bool,
@@ -808,5 +827,6 @@ impl SubagentTracker {
 }
 
 mod events;
+mod idle;
 #[cfg(test)]
 mod tests;
