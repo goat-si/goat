@@ -1,0 +1,631 @@
+//! Scenario D: Pen 2 push wakes and the #6039 Fleet Hub move of a busy bot board, under live load.
+//!
+//! Two desktops (A and B) on the production Fleet Hub RPC and Raft services over the isolated Pen
+//! fixture of fleet_auto_hub.rs (only the Pen daemon is simulated). B is the Hub; its main bot owns a
+//! board whose member T lives on A (B's dispatch ledger names T as launched on A by the bot's thread;
+//! A's launch binding names B), so mentions of T are pushed to A over board/1 by B's durable outbox.
+//!
+//! Load: a writer posts an instruction addressed to T every POST_EVERY, always as a Hub write (it takes
+//! the Hub's write admission on whichever desktop grants one, as a member machine's board call does,
+//! and posts there as the bot's current session thread). A sampler takes both desktops' Hub write
+//! admission every SAMPLE_EVERY: two at once would be two Hub owners. Halfway through, A asks for the
+//! online Hub move; the load keeps running through it and after it.
+//!
+//! Measured: duplicate wakes (inputs T accepted per board event, push or local, more than one), lost
+//! events (acknowledged posts missing from the final Hub's board), dual Hub owners (samples where both
+//! desktops admitted a Hub write) and post-transfer convergence (from the move's return to: every
+//! acknowledged post on the new Hub's board and every mention of T woken on T).
+
+#![cfg(unix)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{
+    BotProfile, BotRole, ClientFrame, InputMode, LogEvent, MachineRef, ModelSelection, PoolOwner,
+    PoolOwnerPhase, RuntimeMode, ThreadId, ThreadKind,
+};
+use goat2_host::api::{ReportDeliveryMode, WsHost};
+use goat2_host::bot::{HostBots as _, registry, runtime::BotService};
+use goat2_host::control_plane::{
+    ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode, SetHubRequest,
+};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::FakeEngine;
+use goat2_host::mcp::remote_dispatch::{DispatchedThread, RemoteWorkKind};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use goat2_host_peer::framing::RemoteOriginBinding;
+use goat2_host_ports::board::{
+    BoardCaller, BoardEffectiveWakePolicy, BoardService as _, BoardStore as _,
+};
+use serde_json::{Value, json};
+use tokio::time::{interval, timeout};
+
+use super::common::*;
+
+#[path = "../fleet_auto_hub/pen.rs"]
+mod pen;
+
+const A: &str = "desktop-a";
+const B: &str = "desktop-b";
+const PERSONAL: goat2_contracts::BoardTrustPartition =
+    goat2_contracts::BoardTrustPartition::Personal;
+
+async fn wait(what: &str, mut ready: impl FnMut() -> bool) {
+    let mut poll = interval(Duration::from_millis(50));
+    timeout(Duration::from_secs(60), async {
+        loop {
+            poll.tick().await;
+            if ready() {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+pub struct Desktop {
+    host: Host,
+    cp: Arc<ControlPlaneHandle>,
+    main: BotProfile,
+    dir: tempfile::TempDir,
+}
+
+async fn talk(host: &Host, bot: &BotProfile, text: &str) {
+    let thread = &bot.session_thread_id;
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        req_id: "talk".into(),
+        client_request_id: format!("talk-{}", bot.bot_id),
+        context_records: None,
+        thread_id: thread.clone(),
+        text: text.into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        expected_pool_owner: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    wait("the seeded bot turn to finish", || {
+        host.store()
+            .read_after(thread, 0)
+            .unwrap()
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::RunFinished(_)))
+    })
+    .await;
+}
+
+fn owner(host: &Host) -> Option<PoolOwner> {
+    host.host_status()?
+        .pool_owner
+        .filter(|o| o.phase == PoolOwnerPhase::Ready)
+}
+
+impl Desktop {
+    async fn upgrade(device: &str, root: &std::path::Path) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix(device)
+            .tempdir_in(root)
+            .unwrap();
+        let path = dir.path();
+        let id = goat2_fleet::identity::device_id(path, || device.into()).unwrap();
+        let (store, _) = LaneAStore::open(path).unwrap();
+        let mut opts = HostOptions::new(path.into(), 1, "test".into(), path.display().to_string())
+            .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
+            .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+            .with_control_runtime(Arc::new(goat2_host_control_runtime::ControlRuntimeDispatch));
+        opts.bot_runtime = Some(BotService::FACTORY);
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(Default::default())),
+            StallRecorder::open(path).unwrap(),
+        )
+        .unwrap();
+        host.set_machine_for_test(MachineRef {
+            node_id: id.clone(),
+            name: device.into(),
+        });
+        host.bot_services().pool_switch.set(true).unwrap();
+        host.bot_services().pool_role.set(None).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        talk(
+            &host,
+            &main,
+            if device == A {
+                "Old plan"
+            } else {
+                "Current plan"
+            },
+        )
+        .await;
+        if device == B {
+            let member = registry::create_bot(
+                &host,
+                "Planner".into(),
+                "Plan".into(),
+                main.face.clone(),
+                main.default_model_selection.clone(),
+                BotRole::Member,
+            )
+            .unwrap();
+            talk(&host, &member, "Latest plan").await;
+        }
+        let config = ControlPlaneConfig {
+            mode: ControlPlaneMode::Auto,
+            ..ControlPlaneConfig::standalone(path.into(), id)
+        };
+        let cp =
+            ControlPlaneHandle::start_for_host(config, host.pen_links_slot(), host.memory()).await;
+        assert!(cp.is_active() && cp.is_auto());
+        assert!(host.set_control_plane(cp.clone()).is_ok());
+        wait("solo Home and Pool owner", || {
+            owner(&host).is_some_and(|o| o.node_id == device)
+        })
+        .await;
+        Self {
+            host,
+            cp,
+            main,
+            dir,
+        }
+    }
+}
+
+async fn hub_on(a: &Desktop, b: &Desktop, expected: &str) -> PoolOwner {
+    wait(&format!("both Pool owners ready on {expected}"), || {
+        owner(&a.host).is_some_and(|o| o.node_id == expected && Some(o) == owner(&b.host))
+    })
+    .await;
+    owner(&a.host).unwrap()
+}
+
+/// A plain thread on `host` (the member on the other machine).
+async fn member_thread(host: &Host) -> ThreadId {
+    host.command(ClientFrame::StartThread {
+        context_records: None,
+        interaction_mode: None,
+        attachments: None,
+        machine: None,
+        req_id: "member".into(),
+        client_request_id: "c08d-member".into(),
+        kind: ThreadKind::User,
+        title: Some("Board member".into()),
+        bot_id: None,
+        parent: None,
+        side_chat_of: None,
+        model_selection: Some(ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-6.1-terra".into(),
+            options: None,
+        }),
+        runtime_mode: Some(RuntimeMode::FullAccess),
+        cwd: Some("/tmp".into()),
+        text: Some("boot".into()),
+        mode: None,
+        workspace_strategy: None,
+        project_id: None,
+    })
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
+
+/// The bot's current session thread on `host` (a Hub move gives it a new id there).
+fn bot_thread(host: &Host, bot: &BotProfile) -> Option<ThreadId> {
+    host.bots_snapshot()
+        .into_iter()
+        .find(|b| b.bot_id == bot.bot_id)
+        .map(|b| b.session_thread_id)
+}
+
+/// One post as a Hub write: on whichever desktop admits a Hub write now. The acknowledged key, or
+/// None when no desktop admitted one (the move's cutover); the caller tries again.
+async fn hub_post(
+    desktops: [&Desktop; 2],
+    bot: &BotProfile,
+    member: &str,
+    key: &str,
+) -> Option<String> {
+    for desk in desktops {
+        let Ok(_write) = desk.host.bot_runtime().begin_bot_write(&desk.host).await else {
+            continue;
+        };
+        let Some(thread) = bot_thread(&desk.host, bot) else {
+            continue;
+        };
+        let input = serde_json::from_value(json!({
+            "boardId": goat2_contracts::BoardId::for_owner(&thread), "kind": "instruction",
+            "text": format!("step {key}"), "to": [member], "clientRequestId": key
+        }))
+        .unwrap();
+        let me = BoardCaller::thread(thread, PERSONAL);
+        if desk.host.board().service().post(&me, input).await.is_ok() {
+            return Some(key.to_owned());
+        }
+    }
+    None
+}
+
+fn event_of(request: &str) -> Option<String> {
+    let at = request.find("bev_")?;
+    Some(
+        request[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect(),
+    )
+}
+
+/// Inputs the member accepted per board event it was woken for.
+fn wakes_per_event(host: &Host, member: &ThreadId) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for line in host.store().read_after(member, 0).unwrap() {
+        if let LogEvent::InputAccepted(input) = line.event
+            && let Some(event) = event_of(&input.client_request_id)
+        {
+            *out.entry(event).or_default() += 1;
+        }
+    }
+    out
+}
+
+async fn board_keys(host: &Host, owner: &ThreadId) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let board = goat2_contracts::BoardId::for_owner(owner);
+    let Ok(Some(summary)) = host
+        .board()
+        .service()
+        .summary(&BoardCaller::Person, &board)
+        .await
+    else {
+        return out;
+    };
+    let mut after = 0;
+    loop {
+        let input = goat2_contracts::BoardReadInput {
+            board_id: board.clone(),
+            after_seq: Some(after),
+            epoch: Some(summary.epoch.clone()),
+            limit: Some(500),
+            query: None,
+        };
+        let Ok(page) = host
+            .board()
+            .service()
+            .read(&BoardCaller::Person, input)
+            .await
+        else {
+            return out;
+        };
+        for e in &page.events {
+            if let Some(key) = e
+                .client_request_id
+                .clone()
+                .filter(|k| k.starts_with("c08d-"))
+            {
+                out.insert(key, e.event_id.as_str().to_owned());
+            }
+        }
+        if !page.more {
+            return out;
+        }
+        after = page.next_after_seq;
+    }
+}
+
+/// Scenario D, full: the move under load (C08_D_LOAD_SECS of load on each side of the move, default 10).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Cycle 08 D: push wakes across a live Fleet Hub move"]
+async fn c08_d_full() {
+    let scratch = Scratch::open("d");
+    let side = Duration::from_secs(env_u64("C08_D_LOAD_SECS", 10));
+    const POST_EVERY: Duration = Duration::from_millis(100);
+    const SAMPLE_EVERY: Duration = Duration::from_millis(50);
+    let a = Arc::new(Desktop::upgrade(A, scratch.path()).await);
+    let b = Arc::new(Desktop::upgrade(B, scratch.path()).await);
+    let bot = b.main.clone();
+    let owner_thread = bot.session_thread_id.clone();
+    let board = b
+        .host
+        .board()
+        .create_board(
+            owner_thread.clone(),
+            PERSONAL,
+            BoardEffectiveWakePolicy::Always,
+        )
+        .await
+        .unwrap();
+    let member = member_thread(&a.host).await;
+    let (id, kid) = (board.board_id.clone(), member.clone());
+    let membership = b
+        .host
+        .board()
+        .with_store(move |s| s.add_child(&id, &kid, PERSONAL))
+        .await
+        .unwrap();
+    let member_id = membership.member_id.as_str().to_owned();
+
+    let (mut first, mut second) = pen::pair(&a, &b).await;
+    let joined = hub_on(&a, &b, B).await;
+    // B launched the member on A (its ledger), and A knows B launched it (its binding).
+    let correlation = "c08d-launch".to_owned();
+    b.host
+        .remote_dispatch()
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .dispatched
+        .insert(
+            correlation.clone(),
+            DispatchedThread {
+                correlation_id: correlation.clone(),
+                origin_thread_id: owner_thread.clone(),
+                remote_peer_node_id: first.access.self_id().to_owned(),
+                remote_peer_name: A.into(),
+                remote_thread_id: Some(member.clone()),
+                remote_device_id: None,
+                work_kind: RemoteWorkKind::Launch,
+                notify_on_completion: false,
+                report_delivery: ReportDeliveryMode::Wake,
+                created_at: "2026-12-15T00:00:00Z".into(),
+            },
+        );
+    a.host
+        .remote_dispatch()
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .origin_bindings
+        .insert(
+            correlation.clone(),
+            RemoteOriginBinding {
+                thread_id: member.clone(),
+                origin_peer_node_id: second.access.self_id().to_owned(),
+                origin_peer_name: B.into(),
+                origin_thread_id: owner_thread.clone(),
+                origin_thread_title: None,
+                correlation_id: correlation,
+                notify_on_completion: false,
+                report_delivery: ReportDeliveryMode::Wake,
+                work_kind: RemoteWorkKind::Launch,
+                runtime_mode_ceiling: RuntimeMode::FullAccess,
+                next_report_seq: 0,
+                report_receipts: Default::default(),
+                created_at: "2026-12-15T00:00:00Z".into(),
+                completion_seq: None,
+                personal_origin: true,
+            },
+        );
+    // A push wake reaches the member before any load starts.
+    let warm = hub_post([&b, &a], &bot, &member_id, "c08d-warm").await;
+    assert!(warm.is_some());
+    wait("the first push wake over board/1", || {
+        !wakes_per_event(&a.host, &member).is_empty()
+    })
+    .await;
+
+    // Load and the ownership sampler, through the move.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (dual, samples) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let sampler = {
+        let (a, b, stop, dual, samples) = (
+            a.clone(),
+            b.clone(),
+            stop.clone(),
+            dual.clone(),
+            samples.clone(),
+        );
+        tokio::spawn(async move {
+            let mut tick = interval(SAMPLE_EVERY);
+            while !stop.load(Ordering::SeqCst) {
+                tick.tick().await;
+                let (wa, wb) = tokio::join!(
+                    a.host.bot_runtime().begin_bot_write(&a.host),
+                    b.host.bot_runtime().begin_bot_write(&b.host)
+                );
+                samples.fetch_add(1, Ordering::SeqCst);
+                if wa.is_ok() && wb.is_ok() {
+                    dual.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        })
+    };
+    let writer = {
+        let (a, b, stop, bot, member_id) = (
+            a.clone(),
+            b.clone(),
+            stop.clone(),
+            bot.clone(),
+            member_id.clone(),
+        );
+        tokio::spawn(async move {
+            let (mut acked, mut retries, mut n) = (Vec::new(), 0usize, 0usize);
+            let mut tick = interval(POST_EVERY);
+            while !stop.load(Ordering::SeqCst) {
+                tick.tick().await;
+                let key = format!("c08d-{n}");
+                match hub_post([&b, &a], &bot, &member_id, &key).await {
+                    Some(key) => {
+                        acked.push(key);
+                        n += 1;
+                    }
+                    None => retries += 1,
+                }
+            }
+            (acked, retries)
+        })
+    };
+    // discipline-allow: test-fixed-sleep the load's planned duration before the move, not a wait for a result
+    tokio::time::sleep(side).await;
+    wait("verified copy eligible for online switch", || {
+        b.host
+            .fleet()
+            .and_then(|result| result.expect("read Fleet").control_plane)
+            .and_then(|cp| cp.switchable_node_ids)
+            .is_some_and(|ids| ids.iter().any(|id| id == A))
+    })
+    .await;
+    let move_started = Instant::now();
+    a.host
+        .bot_runtime()
+        .switch_hub(
+            &a.host,
+            SetHubRequest {
+                node_id: A.into(),
+                confirm_switch: true,
+                confirm_takeover: false,
+            },
+        )
+        .await
+        .expect("online switch");
+    let moved = hub_on(&a, &b, A).await;
+    let transfer_done = Instant::now();
+    assert!(moved.generation > joined.generation);
+    // discipline-allow: test-fixed-sleep the load's planned duration after the move, not a wait for a result
+    tokio::time::sleep(side).await;
+    stop.store(true, Ordering::SeqCst);
+    let (acked, retries) = writer.await.unwrap();
+    sampler.await.unwrap();
+    let load_end = Instant::now();
+
+    // Convergence: every acknowledged post on the new Hub's board, every mention woken on the member.
+    let renamed = bot_thread(&a.host, &bot).expect("the bot on the new Hub");
+    let mut acked_all = acked.clone();
+    acked_all.push("c08d-warm".into());
+    let converged = timeout(Duration::from_secs(60), async {
+        loop {
+            let keys = board_keys(&a.host, &renamed).await;
+            let woken = wakes_per_event(&a.host, &member);
+            let all_on_board = acked_all.iter().all(|k| keys.contains_key(k));
+            let all_woken = acked_all
+                .iter()
+                .filter_map(|k| keys.get(k))
+                .all(|event| woken.contains_key(event));
+            if all_on_board && all_woken {
+                return Instant::now();
+            }
+            // discipline-allow: test-fixed-sleep bounded poll (60 s) of both boards and the member's log
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let keys = board_keys(&a.host, &renamed).await;
+    let woken = wakes_per_event(&a.host, &member);
+    let lost = acked_all.iter().filter(|k| !keys.contains_key(*k)).count();
+    let unwoken = acked_all
+        .iter()
+        .filter_map(|k| keys.get(k))
+        .filter(|event| !woken.contains_key(*event))
+        .count();
+    let duplicate_wakes = woken.values().filter(|n| **n > 1).count();
+    // Convergence counts from the move's return; when the load outlives it, from the load's end.
+    let convergence_s = converged
+        .map(|at| {
+            at.saturating_duration_since(transfer_done.max(load_end - side))
+                .as_secs_f64()
+        })
+        .unwrap_or(f64::INFINITY);
+    let dual = dual.load(Ordering::SeqCst);
+    let samples = samples.load(Ordering::SeqCst);
+    let distinct_boards: BTreeSet<_> = [owner_thread.clone(), renamed.clone()]
+        .into_iter()
+        .collect();
+    let rows = [
+        (
+            "posts_acknowledged",
+            acked_all.len() as f64,
+            "count",
+            "info",
+            true,
+        ),
+        (
+            "posts_retried_during_cutover",
+            retries as f64,
+            "count",
+            "info",
+            true,
+        ),
+        (
+            "move_duration",
+            (transfer_done - move_started).as_secs_f64(),
+            "s",
+            "info",
+            true,
+        ),
+        (
+            "member_wakes",
+            woken.values().sum::<usize>() as f64,
+            "count",
+            "info",
+            true,
+        ),
+        (
+            "duplicate_wakes",
+            duplicate_wakes as f64,
+            "count",
+            "=0",
+            duplicate_wakes == 0,
+        ),
+        ("lost_events", lost as f64, "count", "=0", lost == 0),
+        (
+            "unwoken_mentions",
+            unwoken as f64,
+            "count",
+            "=0",
+            unwoken == 0,
+        ),
+        ("ownership_samples", samples as f64, "count", "info", true),
+        (
+            "dual_hub_owner_samples",
+            dual as f64,
+            "count",
+            "=0",
+            dual == 0,
+        ),
+        (
+            "post_transfer_convergence",
+            convergence_s,
+            "s",
+            "<=10",
+            convergence_s <= 10.0,
+        ),
+        (
+            "board_renamed",
+            (distinct_boards.len() == 2) as u8 as f64,
+            "bool",
+            "info",
+            true,
+        ),
+    ];
+    for (metric, value, unit, slo, pass) in rows {
+        result("D", metric, value, unit, slo, pass);
+    }
+    first.assert_running();
+    second.assert_running();
+    drop((first, second));
+    let failed: Vec<_> = rows.iter().filter(|r| !r.4).map(|r| r.0).collect();
+    let (a, b) = (
+        Arc::try_unwrap(a).ok().unwrap(),
+        Arc::try_unwrap(b).ok().unwrap(),
+    );
+    tokio::join!(a.host.shutdown(), b.host.shutdown());
+    drop((a.cp, b.cp, a.dir, b.dir));
+    assert!(failed.is_empty(), "Scenario D SLOs missed: {failed:?}");
+}
