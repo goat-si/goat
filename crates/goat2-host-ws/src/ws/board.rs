@@ -754,41 +754,45 @@ async fn act(
     let person = BoardCaller::Person;
     Ok(match action {
         BoardWsAction::Post { input } => BoardWsActionResult::Post {
-            result: service.post(&person, input).await?,
+            result: Box::new(service.post(&person, input).await?),
         },
         BoardWsAction::Ack { input } => BoardWsActionResult::Ack {
-            result: service.ack(&person, input).await?,
+            result: Box::new(service.ack(&person, input).await?),
         },
         BoardWsAction::Join { input } => BoardWsActionResult::Join {
-            result: service.join(&person, input).await?,
+            result: Box::new(service.join(&person, input).await?),
         },
         BoardWsAction::Leave { input } => {
             let board_id = input.board_id.clone();
             let result = service.leave(&person, input).await?;
             hub.nudge(&board_id);
-            BoardWsActionResult::Leave { result }
+            BoardWsActionResult::Leave {
+                result: Box::new(result),
+            }
         }
         BoardWsAction::PlanUpdate { input } => {
             let board_id = input.board_id.clone();
             let result = service.plan_update(&person, input).await?;
             hub.nudge(&board_id);
-            BoardWsActionResult::PlanUpdate { result }
+            BoardWsActionResult::PlanUpdate {
+                result: Box::new(result),
+            }
         }
         BoardWsAction::Read { input } => BoardWsActionResult::Read {
-            result: service.read(&person, input).await?,
+            result: Box::new(service.read(&person, input).await?),
         },
         BoardWsAction::Members { input } => BoardWsActionResult::Members {
-            result: service.members(&person, input).await?,
+            result: Box::new(service.members(&person, input).await?),
         },
         BoardWsAction::PlanRead { input } => BoardWsActionResult::PlanRead {
-            result: service.plan_read(&person, input).await?,
+            result: Box::new(service.plan_read(&person, input).await?),
         },
         BoardWsAction::Summary { board_id } => BoardWsActionResult::Summary {
-            summary: service.summary(&person, &board_id).await?,
+            summary: service.summary(&person, &board_id).await?.map(Box::new),
             board_id,
         },
         BoardWsAction::ListForThread { thread_id } => BoardWsActionResult::ListForThread {
-            result: list_for_thread(hub.runtime(), thread_id).await?,
+            result: Box::new(list_for_thread(hub.runtime(), thread_id).await?),
         },
         BoardWsAction::JoinThread {
             board_id,
@@ -796,7 +800,9 @@ async fn act(
         } => {
             let result = join_thread(hub.runtime(), threads, &board_id, thread_id).await?;
             hub.nudge(&board_id);
-            BoardWsActionResult::JoinThread { result }
+            BoardWsActionResult::JoinThread {
+                result: Box::new(result),
+            }
         }
     })
 }

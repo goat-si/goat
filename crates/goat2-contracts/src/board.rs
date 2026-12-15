@@ -870,41 +870,41 @@ pub struct BoardThreadBoards {
 )]
 pub enum BoardWsActionResult {
     Post {
-        result: BoardPostResult,
+        result: Box<BoardPostResult>,
     },
     Ack {
-        result: BoardAckResult,
+        result: Box<BoardAckResult>,
     },
     Join {
-        result: BoardJoinResult,
+        result: Box<BoardJoinResult>,
     },
     Leave {
-        result: BoardLeaveResult,
+        result: Box<BoardLeaveResult>,
     },
     PlanUpdate {
-        result: BoardPlanUpdateResult,
+        result: Box<BoardPlanUpdateResult>,
     },
     Read {
-        result: BoardReadResult,
+        result: Box<BoardReadResult>,
     },
     Members {
-        result: BoardMembersResult,
+        result: Box<BoardMembersResult>,
     },
     PlanRead {
-        result: BoardPlanReadResult,
+        result: Box<BoardPlanReadResult>,
     },
     Summary {
         board_id: BoardId,
         /// Absent when the owner never created a board.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        summary: Option<BoardSummary>,
+        summary: Option<Box<BoardSummary>>,
     },
     ListForThread {
-        result: BoardThreadBoards,
+        result: Box<BoardThreadBoards>,
     },
     JoinThread {
-        result: BoardJoinResult,
+        result: Box<BoardJoinResult>,
     },
 }
 

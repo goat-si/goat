@@ -622,6 +622,8 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "orchestration_change":
         return this.changeOrchestration(frame.request, now);
+      case "board_action":
+        return this.fail("not_available", "Thread boards are not available in this demo.");
     }
     return this.runThreadCommands(frame, now);
   }
