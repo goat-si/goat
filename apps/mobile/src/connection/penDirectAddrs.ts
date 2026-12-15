@@ -38,9 +38,10 @@ export async function forgetPenDirectAddrsForEnvironment(
 }
 
 /**
- * Drops the direct addresses of these nodes that were stored up to storedBeforeMs (the machines an account signing out
- * stored with its key): penMachines runs it inside its write queue, before the records change, with the time its
- * queued step began, so a forget that completes after the queue moved on leaves what a new pairing learned since.
+ * Drops the direct addresses of these nodes learned up to storedBeforeMs, or later by a dial begun by then (the machines
+ * an account signing out stored with its key): penMachines runs it inside its write queue, before the records change,
+ * with a cutoff taken right before this call, so a forget that completes after the queue moved on leaves what a new
+ * pairing's dials learned since. A native build without the fenced forget rejects (nothing is forgotten).
  * Every node is attempted; the first failure is reported after all settled.
  */
 export async function forgetPenDirectAddrsForNodes(

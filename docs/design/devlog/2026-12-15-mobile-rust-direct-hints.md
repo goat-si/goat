@@ -441,3 +441,15 @@ RUST_TEST_THREADS=4 and 4 busy loops: pass=50 fail=0.
 
 NOT RUN: iOS compile (parent owns), simulator/device, the other three Android ABIs, full pen ./... Go suite.
 
+
+## Check confirmation and push (2026-12-15)
+
+Independent confirmation (codex gpt-6.3-astra xhigh, fresh task thr_eb8c9cc2edbc29c4211436a024b9e527): CONFIRMED on
+25f0378c1c..b605145eca, no new P0/P1; reproduced the old failures in memory (Go overlays, Node) and saw them pass at
+head, overlapping sign-outs included. P2 follow-up for the media-route owner: a retired account-key media route
+(media_proxy.go) can still dial, and its relay win drops raced direct candidates (dropRaced, unchanged from
+b64506f7a3); retire the old route at sign-out. P3 stale comments fixed in the next commit.
+
+Full mobile suite on the round-2 code (vp test run --project unit --project react --maxWorkers=4): 10833 passed,
+2 skipped (existing skips).
+

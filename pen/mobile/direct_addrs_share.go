@@ -171,10 +171,10 @@ func (c *DirectAddrCache) SharedHints(token, nodeID, noisePub string) string {
 // Noise key the dial used; winner is SharedWinnerDirect, SharedWinnerRelay or "" (no session); raced the direct
 // candidates the race tried (bare ip:port or ws://, newline-separated); refused that the node itself refused this phone
 // (4401 other than "unregistered"). With a stale token it changes nothing. A refusal forgets the node only when its
-// entry is for noisePub and was learned through phone (or does not say), or there is none. A relay win drops the
-// entry's candidates that lost the race (only an entry stored no later than the token was issued) and asks again; a
-// direct win asks only when the entry is missing, for another key or older than directRefreshAge. The caller asks the
-// node itself under the reservation and must call CompleteShared with it.
+// entry is for noisePub and was learned through phone (or does not say); with no entry it changes nothing. A relay
+// win drops the entry's candidates that lost the race (only an entry stored no later than the token was issued) and
+// asks again; a direct win asks only when the entry is missing, for another key or older than directRefreshAge. The
+// caller asks the node itself under the reservation and must call CompleteShared with it.
 func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, raced string, refused bool) string {
 	key, ok := canonicalKey(noisePub)
 	if !ok || !ident.ValidNodeID(nodeID) {
