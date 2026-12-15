@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import { openThreadBoard, toggleThreadBoard, withBoardSurface } from "../board/boardPanel.ts";
+import { rightPanelThreadRef } from "./rightPanelControls.ts";
 import {
   OFFERED_SURFACES,
   OFFERED_SURFACES_WITH_FORGE,
@@ -53,5 +56,27 @@ describe("rightPanel launcher offered surfaces", () => {
       "pullRequests",
       "device",
     ]);
+  });
+
+  it("offers Board only for a thread whose board this host serves", () => {
+    expect(offeredRightPanelSurfaces({ forgeEnabled: false, hasLinkedPr: false }).has("board")).toBe(false);
+    expect(withBoardSurface(offeredRightPanelSurfaces({ forgeEnabled: true, hasLinkedPr: true }), false).has("board")).toBe(false);
+    expect([...withBoardSurface(offeredRightPanelSurfaces({ forgeEnabled: false, hasLinkedPr: false }), true)]).toEqual([
+      "browser", "terminal", "files", "diff", "device", "board",
+    ]);
+  });
+
+  it("/board shows the Board tab, a second /board closes the panel, and Open board reopens it", () => {
+    const threadId = "t-board-launcher";
+    const state = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef(threadId));
+    useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "files");
+    toggleThreadBoard(threadId);
+    expect(state().isOpen).toBe(true); expect(state().activeSurfaceId).toBe("board");
+    expect(state().surfaces.map((surface) => surface.id)).toEqual(["files", "board"]);
+    toggleThreadBoard(threadId);
+    expect(state().isOpen).toBe(false);
+    openThreadBoard(threadId);
+    expect(state().isOpen).toBe(true); expect(state().activeSurfaceId).toBe("board");
+    expect(state().surfaces.filter((surface) => surface.kind === "board")).toHaveLength(1);
   });
 });

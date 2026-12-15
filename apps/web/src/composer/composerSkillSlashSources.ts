@@ -1,3 +1,4 @@
+import "../i18n/groups/boardSlash.ts";
 import { webT } from "../i18n/index.ts";
 // Pure skill and slash-command suggestion builders for GOAT 2 composer triggers ($ and /, Web-S2/S3).
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts and
@@ -39,7 +40,7 @@ import {
   slashCommandItemsForPromptPosition,
 } from "./composerTriggerSearch.ts";
 
-export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default";
+export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board";
 
 export type ComposerSkillCategory =
   | "Skills"
@@ -498,6 +499,7 @@ export function buildSlashCommandItems(input: {
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
   readonly canClear?: boolean | undefined;
+  readonly boardAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
 }): ReadonlyArray<ComposerSlashCommandTriggerItem> {
   const all: ComposerSlashCommandTriggerItem[] = [];
@@ -541,6 +543,16 @@ export function buildSlashCommandItems(input: {
       command: "clear",
       label: "/clear",
       description: webT("composer.slashClear"),
+    });
+  }
+  if (input.boardAvailable) {
+    all.push({
+      id: "slash:board",
+      kind: "slash-command",
+      category: "Commands",
+      command: "board",
+      label: "/board",
+      description: webT("boardSlash.description"),
     });
   }
   all.push({
@@ -674,6 +686,7 @@ export function buildSlashMenuItems(input: {
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
   readonly canClear?: boolean | undefined;
+  readonly boardAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
   readonly showSkillsInSlashMenu: boolean;
   readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
@@ -698,6 +711,7 @@ export function buildSlashMenuItems(input: {
     sideChatAvailable: input.sideChatAvailable,
     canFork: input.canFork,
     canClear: input.canClear,
+    boardAvailable: input.boardAvailable,
     interactionModeEnabled: input.interactionModeEnabled,
   });
 
@@ -719,6 +733,7 @@ export function buildSlashMenuItems(input: {
   const filteredProviderSlashCommands = input.providerSlashCommands?.filter((command) => {
     if (input.compactSlashCommandAvailable === false && command.name === "compact") return false;
     if (input.canClear && command.name.trim().toLowerCase() === "clear") return false;
+    if (input.boardAvailable && command.name.trim().toLowerCase() === "board") return false;
     return true;
   });
 
