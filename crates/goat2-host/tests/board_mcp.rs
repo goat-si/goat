@@ -26,6 +26,7 @@ use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::*;
 use goat2_host_ports::board::BoardStore as _;
+use goat2_host_ports::board::{BoardEffects, PostOutcome, TombstoneOutcome};
 use serde_json::{Value, json};
 
 const BOARD_PATHS: [&str; 9] = [
@@ -75,6 +76,21 @@ fn grant_for(thread: &ThreadId, caller: &Caller) -> McpGrant {
 
 fn board_of(owner: &Agent) -> String {
     BoardId::for_owner(&owner.id).as_str().to_owned()
+}
+
+/// Stands in for the actor-wake lane's listener: records the threads a committed post wakes.
+#[derive(Default)]
+struct Wakes(std::sync::Mutex<Vec<ThreadId>>);
+
+impl BoardEffects for Wakes {
+    fn post_committed(&self, _: &BoardId, outcome: &PostOutcome) {
+        self.0
+            .lock()
+            .unwrap()
+            .extend(outcome.woken.iter().map(|(_, thread)| thread.clone()));
+    }
+
+    fn tombstoned(&self, _: &BoardId, _: &TombstoneOutcome) {}
 }
 
 impl Rig {
@@ -443,6 +459,8 @@ async fn tree_board_lazy_creation_lineage_and_forged_fields() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sidebar_reparent_grants_nothing_until_join_and_leave_revokes_waits_and_replays() {
     let rig = Rig::new().await;
+    let wakes = Arc::new(Wakes::default());
+    rig.host.board().effects().register(wakes.clone());
     let owner = rig.start("owner", None).await;
     let moved = rig.start("moved", None).await;
     let board = board_of(&owner);
@@ -547,6 +565,10 @@ async fn sidebar_reparent_grants_nothing_until_join_and_leave_revokes_waits_and_
     assert_eq!(left["cancelledWaiters"], 1, "{left}");
     rig.post(&owner, &board, "nobody waits for this", "after-leave")
         .await;
+    assert!(
+        !wakes.0.lock().unwrap().contains(&moved.id),
+        "a left member was woken"
+    );
     let owed = rig
         .host
         .board()
@@ -1007,4 +1029,72 @@ return out;",
     );
 
     running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_parks_only_when_board_wakes_are_delivered() {
+    let rig = Rig::new().await;
+    let owner = rig.start("owner", None).await;
+    let child = rig.start("child", Some(&owner)).await;
+    let board = board_of(&owner);
+    rig.post(&owner, &board, "start", "start").await;
+    let (high, epoch) = rig.high_water(&child, &board).await;
+
+    // Nothing delivers board wakes yet: a wait with nothing ready parks nothing and says so.
+    assert_eq!(rig.host.board().effects().listener_count(), 0);
+    let (why, _) = rig
+        .refused(
+            &child,
+            "board.wait",
+            json!({"boardId": board, "epoch": epoch, "afterSeq": high}),
+        )
+        .await;
+    assert_eq!(why, "board_wake_unavailable");
+    rig.post(&owner, &board, "no waiter is owed this", "owed-check")
+        .await;
+    let owed = rig
+        .host
+        .board()
+        .store()
+        .pending_wakes(&BoardId::new(&board))
+        .unwrap();
+    assert!(owed.is_empty(), "{owed:?}");
+    // A wait with events ready still answers.
+    let ready = rig
+        .ok(
+            &child,
+            "board.wait",
+            json!({"boardId": board, "epoch": epoch, "afterSeq": high}),
+        )
+        .await;
+    assert_eq!(ready["status"], "ready", "{ready}");
+
+    // With wake delivery registered the wait parks, and a matching post wakes the child.
+    let wakes = Arc::new(Wakes::default());
+    rig.host.board().effects().register(wakes.clone());
+    let (high, _) = rig.high_water(&child, &board).await;
+    let parked = rig
+        .ok(
+            &child,
+            "board.wait",
+            json!({"boardId": board, "epoch": epoch, "afterSeq": high}),
+        )
+        .await;
+    assert_eq!(parked["status"], "parked", "{parked}");
+    rig.post(&owner, &board, "your turn", "wake-1").await;
+    assert_eq!(
+        wakes.0.lock().unwrap().as_slice(),
+        std::slice::from_ref(&child.id)
+    );
+    let owed = rig
+        .host
+        .board()
+        .store()
+        .pending_wakes(&BoardId::new(&board))
+        .unwrap();
+    assert_eq!(
+        owed.len(),
+        1,
+        "the wake stays owed until the host confirms it: {owed:?}"
+    );
 }

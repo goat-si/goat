@@ -326,7 +326,9 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             // Board membership, receipts and the plan are idempotent by state (a repeat join returns
             // the membership, receipts only move forward, the plan is a compare-and-swap on its
             // revision); their contract inputs deny unknown fields, so they carry no key.
-            "board.ack" | "board.join" | "board.leave" | "board.plan.update" if mode.is_none() => {}
+            // board.wait replaces the member's one parked waiter.
+            "board.ack" | "board.join" | "board.leave" | "board.plan.update" | "board.wait"
+                if mode.is_none() => {}
             // Universal Code Mode cells replay inner steps via lineageId journal (D-2026-12-01-R).
             "code.run" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),

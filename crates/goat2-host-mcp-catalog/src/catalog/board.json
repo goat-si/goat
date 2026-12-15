@@ -175,8 +175,11 @@
     "name": "goat_board_wait",
     "summary": "Wait for board events",
     "description": "Return board events after a cursor, or park a waiter that wakes this thread when a matching event arrives. untilAnswerTo waits for the answer to one ask.",
-    "effect": "read",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Parks or replaces only the calling member's own waiter on a board it belongs to.",
     "requires": "thread",
+    "idempotencyReason": "A member has one parked waiter: a repeated wait replaces it, and events already there are returned without parking.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -255,10 +258,9 @@
         }
       }
     ],
-    "guide": "Answers at once: status ready with the events, or parked with the waiter (this thread is woken when a matching event arrives; end the turn, do not poll). One parked waiter per member; a new wait replaces it. board.leave cancels it. Not available inside a goat_run cell.",
+    "guide": "Answers at once: status ready with the events, or parked with the waiter (this thread is woken when a matching event arrives; end the turn, do not poll). When this host cannot wake threads on board events, a wait with nothing ready is refused with board_wake_unavailable and parks nothing: continue and board.read later. One parked waiter per member; a new wait replaces it. board.leave cancels it. Not available inside a goat_run cell.",
     "annotations": {
       "title": "Wait on a thread board",
-      "readOnlyHint": true,
       "idempotentHint": true,
       "openWorldHint": false
     }

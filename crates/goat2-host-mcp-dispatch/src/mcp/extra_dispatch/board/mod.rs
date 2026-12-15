@@ -8,15 +8,20 @@
 //! `brd_<owner>` without joining: the first use creates it and enrols the child once. A thread placed
 //! under the owner only in the sidebar (`organizedParentThreadId`) is never enrolled; it calls
 //! `board.join` and sees only events posted after that.
+//!
+//! A parked `board.wait` is only kept while something delivers board wakes (a listener on
+//! `host.board().effects()`, which the actor-wake lane registers). Without one, a wait with nothing
+//! ready is closed again and refused with `board_wake_unavailable`, so no thread ends its turn on a
+//! wake that never comes; a wait with events ready answers as usual.
 
 mod access;
 mod errors;
 
-use goat2_contracts::{BoardId, BoardPostResult};
+use goat2_contracts::{BoardId, BoardPostResult, BoardWaitResult};
 use goat2_host_ports::board::{BoardError, BoardServiceError, BoardTool, dispatch_tool};
 use serde_json::Value;
 
-use crate::api::{Caller, SurfaceResult};
+use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
 use crate::core::Host;
 
 use access::{Access, MEMBERSHIP};
@@ -49,12 +54,47 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
         Err(error) => return errors::surface(error, None),
     };
     match run(host, &access, tool, args).await {
+        Ok(value) if tool == BoardTool::Wait => {
+            refuse_unwakeable_park(host, &board_id, value).await
+        }
         Ok(value) => SurfaceResult::ok(value),
         Err(error) => {
             let error = access.screen_error(host, tool, error).await;
             errors::surface(error, (tool == BoardTool::Post).then_some(&access))
         }
     }
+}
+
+/// A parked waiter nobody can wake is closed again and refused; any other wait answer passes.
+async fn refuse_unwakeable_park(host: &Host, board: &BoardId, value: Value) -> SurfaceResult {
+    let Ok(BoardWaitResult::Parked { waiter }) = serde_json::from_value(value.clone()) else {
+        return SurfaceResult::ok(value);
+    };
+    if host.board().effects().listener_count() > 0 {
+        return SurfaceResult::ok(value);
+    }
+    let board = board.clone();
+    let closed = host
+        .board()
+        .with_store(move |store| {
+            goat2_host_ports::board::BoardStore::close_waiter(
+                store,
+                &board,
+                &waiter.waiter_id,
+                "no_wake_delivery",
+            )
+        })
+        .await;
+    if let Err(error) = closed {
+        tracing::warn!(code = ?error.code(), "board wait refused; its waiter could not be closed");
+    }
+    SurfaceError::new(
+        ErrorCode::Unavailable,
+        "board_wake_unavailable",
+        "Nothing matched yet, and this host cannot wake a thread on board events yet, so no waiter was parked. Continue your work and board.read again later.",
+        false,
+    )
+    .into()
 }
 
 async fn run(
