@@ -19,6 +19,7 @@ pub mod artifact;
 pub mod attachment_upload;
 pub mod attention;
 pub mod blocked_browser_hosts;
+pub mod board;
 pub mod bot;
 pub mod bot_channels;
 pub mod browse;
@@ -149,6 +150,7 @@ pub use attachment_upload::{
     AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl,
 };
 pub use attention::*;
+pub use board::*;
 pub use bot::*;
 pub use bot_channels::*;
 pub use browse::*;

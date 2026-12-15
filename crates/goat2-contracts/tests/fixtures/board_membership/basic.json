@@ -1,0 +1,10 @@
+{
+  "active": true,
+  "joinedAtSeq": 13,
+  "lastReadSeq": 14,
+  "memberId": "bmb_worker_1",
+  "membershipGeneration": 2,
+  "origin": "explicit_join",
+  "threadKey": "thr_worker_1",
+  "trustPartition": "personal"
+}
