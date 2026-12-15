@@ -34,6 +34,9 @@ const GOAT_PEN_RS_STATS =
   "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); before the first attachSocket there is no engine and it returns null without touching Rust";
 const CONVERSATION_CACHE =
   "goat-pen-rs conversation cache (P12-15): runs on the module's own serial queue, never the JS thread, main or Expo's shared queue";
+const BOARD_BRIDGE =
+  "goat-pen-rs board projector (C07b): one bridge lock and one Rust BoardProjectorHandle call on one open board, no I/O and no wait on another thread; Rust caps the JSON (8 MiB snapshot, 1 MiB update) and decodes it before its own lock";
+const BOARD_FULL_PATCH = `${BOARD_BRIDGE}; answers the board's full projected patch, sized by the board's retained window (incremental drains are the follow-up for large boards)`;
 
 // Both OS bridges mirror the same synchronous UniFFI surface. Keep the reviewed
 // names explicit so an added export or a move to another queue fails the guard.
@@ -136,6 +139,11 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-pen-rs/android sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync unrouteSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync stats": `${GOAT_PEN_RS_STATS}; per socket: the socket's engine is looked up in a locked map first`,
+  "goat-pen-rs/android sync attachBoard": `${BOARD_FULL_PATCH}; the first call builds the handle`,
+  "goat-pen-rs/android sync applyBoard": BOARD_BRIDGE,
+  "goat-pen-rs/android sync drainBoard": BOARD_FULL_PATCH,
+  "goat-pen-rs/android sync markBoardRead": BOARD_BRIDGE,
+  "goat-pen-rs/android sync detachBoard": BOARD_BRIDGE,
   "goat-pen-rs/ios sync offerClientWsZstd": Z1_OFFER,
   "goat-pen-rs/ios sync decodeClientWsZstd": Z1_DECODE,
   "goat-pen-rs/ios sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the first Rust call happens here, never at launch); builds the socket's engine and subscribes its bridge`,
@@ -143,6 +151,11 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-pen-rs/ios sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/ios sync unrouteSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/ios sync stats": `${GOAT_PEN_RS_STATS}; per socket: the socket's engine is looked up in a locked map first`,
+  "goat-pen-rs/ios sync attachBoard": `${BOARD_FULL_PATCH}; the first call builds the handle`,
+  "goat-pen-rs/ios sync applyBoard": BOARD_BRIDGE,
+  "goat-pen-rs/ios sync drainBoard": BOARD_FULL_PATCH,
+  "goat-pen-rs/ios sync markBoardRead": BOARD_BRIDGE,
+  "goat-pen-rs/ios sync detachBoard": BOARD_BRIDGE,
   "goat-pen-rs/android async-own-queue start": `${CONVERSATION_CACHE}: builds the host (directory and its protection class; no SQLite file is opened) and registers it with NativeSuspension`,
   "goat-pen-rs/android async-own-queue loadBaseline": `${CONVERSATION_CACHE}: one read transaction of one scope`,
   "goat-pen-rs/android async-own-queue saveBaseline": `${CONVERSATION_CACHE}: one bounded write transaction (8 MiB, p99 <= 20 ms; another process's lock waits at most the 2 s retry budget, and a background drain cancels it)`,

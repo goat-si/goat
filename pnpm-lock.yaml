@@ -549,6 +549,9 @@ importers:
       '@goat2/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@goat2/contracts-rs':
+        specifier: workspace:*
+        version: link:../../packages/contracts-rs
       '@goat2/provider-icons':
         specifier: workspace:*
         version: link:../../packages/provider-icons

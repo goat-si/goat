@@ -1,5 +1,7 @@
 import { isGoatBotConversationThreadId } from "@goat2/contracts";
 
+import type { BoardCoreNative } from "./board-core";
+
 import { loadExpo } from "../native/lazyNativeModules";
 
 /**
@@ -39,7 +41,7 @@ export interface ClientCoreErrorEvent {
 }
 
 /** `GoatPenRsModule` (iOS and Android); present only in builds that link `goat-pen-rs`. */
-export interface ClientCoreNative {
+export interface ClientCoreNative extends Partial<BoardCoreNative> {
   /** Direct WebSockets only. Both functions must exist on the linked Rust build. */
   readonly offerClientWsZstd?: (reqId: string) => string;
   readonly decodeClientWsZstd?: (bytes: Uint8Array, mode: "raw" | "dict") => string;
