@@ -459,3 +459,9 @@ pub(in crate::bot) fn hold_seal(host: &Host) -> impl Send + use<> {
     let seal = g.writes.clone().try_write_owned().unwrap();
     (g, seal)
 }
+
+/// The members this host's view counts as online (tests).
+#[cfg(test)]
+pub(crate) async fn online(host: &Host) -> BTreeSet<String> {
+    View::read(host).await.map(|v| v.online).unwrap_or_default()
+}

@@ -362,6 +362,104 @@ pub(crate) async fn mixed_learners(hosts: &BTreeMap<String, Host>) {
     assert_eq!(hub.clean.unwrap().receipts, [receipt]);
 }
 
+/// Review round 1: a leader that is not the owner cannot read the roster journals, so it must
+/// not treat a peer without board/1 as a receiver. One idle tick on it keeps the board copy.
+pub(crate) async fn remote_leader_keeps_board_receipt(hosts: &BTreeMap<String, Host>) {
+    let (_locks, voters) = join_learners(hosts).await;
+    let peers = Arc::new(hosts.clone());
+    for (name, host) in hosts {
+        host.bot_services()
+            .auto_hub
+            .test_mesh
+            .set(TestMesh {
+                me: name.clone(),
+                peers: Arc::downgrade(&peers),
+            })
+            .unwrap();
+    }
+    let owner = &hosts["first"];
+    let n = node(owner).unwrap();
+    let challenges = n.auto_begin_voters(voters).await.unwrap().unwrap();
+    let mut receipts = BTreeMap::new();
+    for (name, challenge) in challenges {
+        let voter = node(&hosts[&name]).unwrap();
+        let receipt = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(r) = voter.auto_ack_voters("first", &challenge).await {
+                    return r;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        receipts.insert(name, receipt);
+    }
+    n.auto_finish_voters(receipts).await.unwrap();
+    assert_eq!(n.metrics_view().voters.len(), 3);
+    // Every voter reaches every other one, so the second can lead and hear the third.
+    let cluster = n.lineage().id.clone();
+    for (name, host) in hosts {
+        for other in hosts.keys().filter(|o| *o != name && o.as_str() != "first") {
+            host.control_plane()
+                .peers()
+                .upsert_peer(crate::control_plane::PeerEndpoint {
+                    node_id: ControlPlaneHandle::auto_node_id(&cluster, other),
+                    machine_id: other.clone(),
+                    pen_node_id: other.clone(),
+                    noise_pub: None,
+                });
+        }
+    }
+    hosts["third"]
+        .bot_services()
+        .auto_hub
+        .legacy_archive
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let write = transfer::begin(owner).await.unwrap();
+    archive::boards::tests::busy_board(owner).await;
+    drop(write);
+    let receipt = clean(owner).await;
+    assert_eq!(receipt.replica, "second");
+    let second = node(&hosts["second"]).unwrap();
+    n.raft()
+        .trigger()
+        .transfer_leader(second.id())
+        .await
+        .unwrap();
+    n.raft()
+        .wait(Some(Duration::from_secs(12)))
+        .metrics(
+            |m| m.current_leader == Some(second.id()),
+            "the second desktop leads Raft",
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !(second.metrics_view().leading && second.metrics_view().quorum_fresh) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second desktop confirms its quorum");
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !transfer::online(&hosts["second"]).await.contains("third") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second desktop hears the third");
+    let before = state(&hosts["second"]).await.unwrap();
+    assert_eq!(before.revision, receipt.revision);
+    let tick = transfer::tick(&hosts["second"]).await;
+    let after = state(&hosts["second"]).await.unwrap();
+    assert_eq!(
+        (after.revision, after.clean.map(|c| c.receipts)),
+        (receipt.revision, Some(vec![receipt])),
+        "an idle tick on a leader that is not the owner keeps the board copy (tick: {tick:?})"
+    );
+}
+
 /// Keep Raft delivery up while the application protocol is unavailable.
 pub(crate) async fn with_unavailable_replicas(
     hosts: &BTreeMap<String, Host>,
