@@ -628,3 +628,117 @@ fn an_escalation_is_a_durable_delivery_to_the_owner() {
     let quiet = f.post(&worker, "halfway", "p1").unwrap();
     assert!(!quiet.wake_owner && quiet.deliveries.is_empty());
 }
+
+#[test]
+fn f09_compaction_keeps_events_that_unconfirmed_work_still_needs() {
+    let f = fixture();
+    let (_worker, member) = f.child("thr_worker");
+    let mut input = f.input(BoardEventKind::Instruction, "keep me", "k1");
+    input.to = vec![member.member_id.clone()];
+    let queued = f
+        .post_input(&AuthenticatedPrincipal::Person, input)
+        .unwrap()
+        .result
+        .event;
+    for i in 0..20 {
+        f.post(&AuthenticatedPrincipal::Person, "filler", &format!("f{i}"))
+            .unwrap();
+    }
+    let retained = f.store.compact(&f.board, 3).unwrap();
+    assert!(
+        retained <= queued.seq,
+        "retained {retained} dropped queued seq {}",
+        queued.seq
+    );
+    let pending = f.store.pending_deliveries(&f.board).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        f.read_after(&AuthenticatedPrincipal::Person, queued.seq - 1)
+            .unwrap()
+            .events[0],
+        queued
+    );
+    f.store
+        .mark_accepted(&f.board, &queued.event_id, &member.member_id)
+        .unwrap();
+    assert_eq!(
+        f.store.compact(&f.board, 3).unwrap(),
+        f.read_all(&AuthenticatedPrincipal::Person).high_water - 2
+    );
+}
+
+#[test]
+fn f27_tombstone_cancellations_stay_owed_until_the_host_closes_them() {
+    let mut f = fixture();
+    let (reader, _) = f.child("thr_reader");
+    let cursor = f.read_all(&reader).high_water;
+    let BoardWaitResult::Parked { waiter } =
+        f.store.wait(&reader, &wait_input(&f, cursor)).unwrap()
+    else {
+        panic!("expected parked");
+    };
+    f.store
+        .tombstone(&f.board, &AuthenticatedPrincipal::Person)
+        .unwrap();
+    f.reopen();
+    let owed = f.store.pending_wakes(&f.board).unwrap();
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].0.waiter_id, waiter.waiter_id);
+    f.store
+        .close_waiter(&f.board, &waiter.waiter_id, "cancelled")
+        .unwrap();
+    assert!(f.store.pending_wakes(&f.board).unwrap().is_empty());
+    assert_eq!(
+        f.post(&AuthenticatedPrincipal::Person, "x", "x")
+            .unwrap_err(),
+        BoardError::Tombstoned
+    );
+}
+
+#[test]
+fn f08_a_satisfied_synchronous_wait_blocks_crossed_waits_until_confirmed() {
+    let f = fixture();
+    let (a, member_a) = f.child("thr_a");
+    let (b, member_b) = f.child("thr_b");
+    let mut ask = f.input(BoardEventKind::Ask, "which branch?", "ask-a");
+    ask.to = vec![member_b.member_id.clone()];
+    let ask = f.post_input(&a, ask).unwrap().result.event;
+    let mut input = wait_input(&f, ask.seq);
+    input.until_answer_to = Some(ask.event_id.clone());
+    let BoardWaitResult::Parked { waiter } = f.store.wait(&a, &input).unwrap() else {
+        panic!("expected parked");
+    };
+    assert_eq!(f.store.wait_edge_count(), 1);
+    // B asks A back and tries to block on it: crossed while A still waits.
+    let mut back = f.input(BoardEventKind::Ask, "which test?", "ask-b");
+    back.to = vec![member_a.member_id.clone()];
+    let back = f.post_input(&b, back).unwrap().result.event;
+    let mut crossed = wait_input(&f, back.seq);
+    crossed.until_answer_to = Some(back.event_id.clone());
+    assert_eq!(
+        f.store.wait(&b, &crossed).unwrap_err(),
+        BoardError::CrossedDeadlock {
+            existing_request_id: ask.event_id.clone()
+        }
+    );
+    // B answers: A's wait is satisfied, but A stays blocked until the host confirms the wake.
+    let mut answer = f.input(BoardEventKind::Answer, "main", "ans-b");
+    answer.reply_to = Some(ask.event_id.clone());
+    let outcome = f.post_input(&b, answer).unwrap();
+    assert_eq!(outcome.woken.len(), 1);
+    assert_eq!(f.store.wait_edge_count(), 1);
+    let mut crossed = wait_input(&f, outcome.result.event.seq);
+    crossed.until_answer_to = Some(back.event_id.clone());
+    assert!(matches!(
+        f.store.wait(&b, &crossed).unwrap_err(),
+        BoardError::CrossedDeadlock { .. }
+    ));
+    f.store
+        .close_waiter(&f.board, &waiter.waiter_id, "delivered")
+        .unwrap();
+    assert_eq!(f.store.wait_edge_count(), 0);
+    assert!(matches!(
+        f.store.wait(&b, &crossed).unwrap(),
+        BoardWaitResult::Parked { .. }
+    ));
+}

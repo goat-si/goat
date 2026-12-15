@@ -187,21 +187,10 @@ impl BoardStore for FileBoardStore {
         admission: &dyn AttachmentAdmission,
     ) -> BoardResult<PostOutcome> {
         let (now, at) = self.now();
+        // A satisfied synchronous wait keeps its wait-for edge until the host confirms the wake
+        // (close_waiter), so a crossed wait is still refused while the thread is blocked.
         self.with_board(&input.board_id, |board| {
-            let outcome = board.post(caller, input, admission, now, at, &self.stats)?;
-            let sync_threads: Vec<&ThreadId> = outcome
-                .woken
-                .iter()
-                .filter(|(waiter, _)| waiter.until_answer_to.is_some())
-                .map(|(_, thread)| thread)
-                .collect();
-            if !sync_threads.is_empty() {
-                let mut graph = self.graph()?;
-                for thread in sync_threads {
-                    graph.remove_waiter(thread);
-                }
-            }
-            Ok(outcome)
+            board.post(caller, input, admission, now, at, &self.stats)
         })
     }
 
@@ -371,10 +360,13 @@ impl BoardStore for FileBoardStore {
                 return Err(BoardError::ReadOnly(reason.clone()));
             }
             let high_water = handle.state.high_water;
-            let target = high_water
+            let mut target = high_water
                 .saturating_sub(retain_last)
                 .saturating_add(1)
                 .max(handle.header.retained_from_seq);
+            if let Some(needed) = handle.oldest_needed_seq() {
+                target = target.min(needed.max(handle.header.retained_from_seq));
+            }
             if target > handle.header.retained_from_seq {
                 handle.compact(target, &self.stats)?;
             }

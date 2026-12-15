@@ -126,18 +126,18 @@ impl LoopGuard {
                     root.at = c.now_ms;
                 }
                 if !c.author_is_owner {
-                    if !self.roots.iter().any(|r| &r.id == c.root_event_id) {
-                        self.roots.push(Root {
-                            id: c.root_event_id.clone(),
-                            authors: vec![],
-                            at: c.now_ms,
-                        });
-                    }
-                    let root = self
-                        .roots
-                        .iter_mut()
-                        .find(|r| &r.id == c.root_event_id)
-                        .expect("root inserted");
+                    let index = match self.roots.iter().position(|r| &r.id == c.root_event_id) {
+                        Some(index) => index,
+                        None => {
+                            self.roots.push(Root {
+                                id: c.root_event_id.clone(),
+                                authors: vec![],
+                                at: c.now_ms,
+                            });
+                            self.roots.len() - 1
+                        }
+                    };
+                    let root = &mut self.roots[index];
                     root.authors.push(member_id.clone());
                     if root.authors.len() > 64 {
                         root.authors.remove(0);
@@ -157,19 +157,14 @@ impl LoopGuard {
                         at: c.now_ms,
                     });
                 }
-                if !self.rates.iter().any(|r| &r.author == member_id) {
-                    self.rates.push(Rate {
+                match self.rates.iter_mut().find(|r| &r.author == member_id) {
+                    Some(rate) => rate.posts.push(c.now_ms),
+                    None => self.rates.push(Rate {
                         author: member_id.clone(),
-                        posts: vec![],
+                        posts: vec![c.now_ms],
                         blocked_until: 0,
-                    });
+                    }),
                 }
-                self.rates
-                    .iter_mut()
-                    .find(|r| &r.author == member_id)
-                    .expect("rate inserted")
-                    .posts
-                    .push(c.now_ms);
             }
         }
     }

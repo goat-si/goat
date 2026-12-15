@@ -63,6 +63,17 @@ lanes; nothing is behind a switch because nothing calls it yet.
   `periodic_snapshot_failure_never_fails_a_committed_post`, `wakes_stay_pending_across_a_restart_until_the_host_confirms_them`,
   `an_escalation_is_a_durable_delivery_to_the_owner`, `committed_posts_and_tombstones_reach_the_host_effects`.
 
+- Pre-PR review round 2 (final) on `ead54a4e2f`: 4 P1. Fixed without a third round (two-round cap): after a
+  compaction snapshot error the store reads `state.json` back and commits, rolls back or goes read-only from what is
+  on disk; compaction never drops events that queued deliveries or open waiters still need; a tombstone leaves
+  waiters parked and listed by `pending_wakes` as owed cancellations until the host closes them; a satisfied
+  synchronous wait keeps its wait-for edge until `close_waiter`. Regression tests:
+  `f09_compaction_keeps_events_that_unconfirmed_work_still_needs`,
+  `f27_tombstone_cancellations_stay_owed_until_the_host_closes_them`,
+  `f08_a_satisfied_synchronous_wait_blocks_crossed_waits_until_confirmed`.
+- NOT RUN: a fault-injection test for a directory-sync failure after the snapshot rename inside compaction
+  (no injection point without a test-only file-system seam); the read-back path is covered by reading only.
+
 ## F-matrix (tests)
 
 | F | Test |

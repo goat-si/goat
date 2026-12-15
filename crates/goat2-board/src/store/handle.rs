@@ -443,8 +443,8 @@ impl BoardHandle {
             });
         }
         if tombstone {
-            self.state.waiters.clear();
-            self.state.waiters_by_member.clear();
+            // Queued deliveries are cancelled. Parked waiters stay listed (as owed cancellations) until
+            // the host tells their threads and closes them.
             self.state.pending_by_member.clear();
             self.sync_waiters.clear();
         }
@@ -767,9 +767,23 @@ impl BoardHandle {
             std::mem::replace(&mut self.next_pos, next_pos),
         );
         if let Err(error) = self.write_snapshot() {
-            (self.header, self.offsets, self.end_offset, self.next_pos) = previous;
-            let _ = fs::remove_file(&next_path);
-            return Err(error);
+            // The snapshot may have become visible before the error (a failed directory sync after its
+            // rename). Decide from what is on disk, as open() would.
+            let visible =
+                snapshot::read::<Snapshot>(&self.layout.snapshot).map(|snap| snap.journal_id);
+            match visible {
+                Ok(id) if id == self.header.journal_id => {}
+                Ok(id) if id == previous.0.journal_id => {
+                    (self.header, self.offsets, self.end_offset, self.next_pos) = previous;
+                    let _ = fs::remove_file(&next_path);
+                    return Err(error);
+                }
+                _ => {
+                    self.journal = None;
+                    self.read_only = Some(ReadOnlyReason::InterruptedSwap);
+                    return Err(error);
+                }
+            }
         }
         self.journal = None;
         if let Err(error) = fs::rename(&next_path, &self.layout.journal) {

@@ -365,7 +365,8 @@ impl BoardHandle {
             .collect()
     }
 
-    /// Every parked waiter that already has a matching event: wakes the host still owes.
+    /// Every parked waiter that already has a matching event: wakes the host still owes. On a tombstoned
+    /// board every parked waiter is owed (its wait was cancelled).
     pub(super) fn pending_wakes(
         &self,
         stats: &StatsCounters,
@@ -375,6 +376,10 @@ impl BoardHandle {
             let Some(member) = self.state.members.get(&waiter.member_id) else {
                 continue;
             };
+            if self.state.tombstoned {
+                out.push((waiter.clone(), member.thread_key.clone()));
+                continue;
+            }
             if !member.active || member.membership_generation != waiter.membership_generation {
                 continue;
             }
@@ -417,6 +422,33 @@ impl BoardHandle {
         }
         out.sort_by(|a, b| (&a.member_id, &a.event_id).cmp(&(&b.member_id, &b.event_id)));
         out
+    }
+
+    /// The lowest seq that unconfirmed work still needs: queued deliveries and open waiters. Compaction
+    /// keeps everything from here on.
+    pub(super) fn oldest_needed_seq(&self) -> Option<u64> {
+        let deliveries = self
+            .state
+            .pending_by_member
+            .iter()
+            .flat_map(|(member_id, ids)| {
+                ids.iter().filter_map(move |id| {
+                    let index = self.state.events.get(id)?;
+                    index
+                        .receipts
+                        .get(member_id)
+                        .filter(|receipt| {
+                            receipt.state == goat2_contracts::BoardDeliveryState::Queued
+                        })
+                        .map(|_| index.seq)
+                })
+            });
+        let waiters = self
+            .state
+            .waiters
+            .values()
+            .map(|waiter| waiter.after_seq + 1);
+        deliveries.chain(waiters).min()
     }
 
     /// End a parked waiter (the host delivered its wake, or it is no longer wanted).
