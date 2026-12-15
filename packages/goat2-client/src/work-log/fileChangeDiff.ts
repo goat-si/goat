@@ -41,9 +41,12 @@ function normalizeDiffPath(path: string): string {
   return path
     .replaceAll("\\", "/")
     .replace(/^\.\/+/, "")
-    // The drive letter can differ between the provider and Git. Keep Git's filename case.
-    .replace(/^[a-z]:\//, (drive) => drive.toUpperCase())
     .replace(/\/+$/, "");
+}
+
+// Only compare drives this way. A Git path can literally start with a directory named "c:".
+function workspacePrefixKey(path: string): string {
+  return path.replace(/^[a-z]:(?:\/|$)/, (drive) => drive.toUpperCase());
 }
 
 function isAbsoluteDiffPath(path: string): boolean {
@@ -65,7 +68,7 @@ export function findPatchFile<T extends WorkLogDiffFile>(
   const target = normalizeDiffPath(targetPath);
   const root = workspaceRoot ? normalizeDiffPath(workspaceRoot) : null;
   const relative =
-    root !== null && target.startsWith(`${root}/`)
+    root !== null && workspacePrefixKey(target).startsWith(`${workspacePrefixKey(root)}/`)
       ? target.slice(root.length + 1)
       : isAbsoluteDiffPath(target)
         ? null

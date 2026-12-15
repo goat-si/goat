@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { fileChangeTargetPaths, findPatchFile, inlineDiffLineCount, resolveFileDiffPreviousPath } from "./fileChangeDiff.ts";
 
 describe("file change diff helpers", () => {
+  it("keeps Git filename case for a drive-like directory in a POSIX workspace", () => {
+    const files = [{ name: "c:/foo.ts", hunks: [] }];
+    expect(findPatchFile(files, "/repo/c:/foo.ts", "/repo")).toBe(files[0]);
+    expect(findPatchFile(files, "/repo/C:/foo.ts", "/repo")).toBeNull();
+  });
   it("does not show a root file's diff for a reverted Windows file when the drive case differs", () => {
     const files = [{ name: "index.ts", hunks: [] }];
     expect(findPatchFile(files, "c:/repo/src/index.ts", "C:\\repo")).toBeNull();

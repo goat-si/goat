@@ -57,5 +57,11 @@ with 91,477 host-core lines and 15,124 prompt bytes on the client change.
 covered 644 targets and `cargo fmt -p goat2-host-worktree -- --check`
 passed after the Rust change.
 
+Review of `e3871d0ef7` found a POSIX regression in the initial client
+change. A Git directory literally named `c:` lost its spelling. A new
+test failed there and all six focused tests passed after restricting
+drive folding to the workspace prefix comparison. The worktree suite
+and all-target Clippy with warnings denied passed on that reviewed SHA.
+
 NOT RUN: Git 2.31–2.35 binaries, packaged Electron and CI. The native
 test exercises the fallback parser directly using current Git line output.
