@@ -143,7 +143,7 @@ it("pages a thousand project threads independently and retains the selected and 
   }
 });
 
-it("requests one terminal window from the live client per click, even when a deep selection is missing", async () => {
+it.each(["selection", "saved section"])("requests one terminal window per click with an off-page %s", async (source) => {
   const sent: ClientFrame[] = [];
   let receive: (frame: HostFrame) => void = noop;
   const client = new HostClient({
@@ -165,9 +165,14 @@ it("requests one terminal window from the live client per click, even when a dee
   const restore = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarThreadPreviewCount: 10 });
   function Live() {
     const { state } = useSyncExternalStore(client.subscribe, client.getSnapshot);
-    return <ProjectList client={client} items={state.cards} activeThreadId="Atlas-999" projects={projects} />;
+    return <ProjectList client={client} items={state.cards} activeThreadId={source === "selection" ? "Atlas-999" : null} projects={projects} />;
   }
   try {
+    if (source === "saved section") {
+      localStorage.setItem("goat2:sidebar:top-sections:v1", JSON.stringify({
+        sections: [{ id: "s", title: "Saved", collapsed: false, members: ["Atlas-999"] }], hideInProjects: false,
+      }));
+    }
     const first = reads()[0]!;
     expect(first.projectPage?.kind).toBe("initial");
     const start = performance.now();
@@ -177,13 +182,20 @@ it("requests one terminal window from the live client per click, even when a dee
     const rows = () => host.querySelectorAll("[data-project-group] [data-sidebar-row]").length;
     const mountMs = performance.now() - start;
     expect(rows()).toBe(10);
-    expect(reads()).toHaveLength(1);
-    const lookup = client.lookupProjectCards(["Atlas-999"]);
+    if (source === "selection") expect(reads()).toHaveLength(1);
+    const lookup = source === "selection" ? client.lookupProjectCards(["Atlas-999"]) : null;
+    await expect.poll(() => reads().length).toBe(2);
     const request = reads()[1]!;
     expect(request.projectPage).toMatchObject({ kind: "lookup", threadIds: ["Atlas-999"] });
     receive({ type: "card_changed", subId: request.subId, card: cards[999]! });
     receive({ type: "card_page", subId: request.subId, pages: [] });
-    expect(await lookup).toBe(true);
+    if (lookup) expect(await lookup).toBe(true);
+    else {
+      await expect.poll(() => host.querySelector("[data-top-member]")?.textContent).toContain("#3211");
+      expect(rows()).toBe(10);
+      expect(reads()).toHaveLength(2);
+      return;
+    }
     await expect.element(page.getByText("Review pull request #3211")).toBeVisible();
     expect(rows()).toBe(11);
     const button = () => host.querySelector<HTMLButtonElement>("[data-project-show-more]")!;
@@ -203,6 +215,7 @@ it("requests one terminal window from the live client per click, even when a dee
     expect(reads()).toHaveLength(4);
     console.info("bounded host bootstrap", JSON.stringify({ mountMs, initial: 10, selected: 1, requestCount: reads().length }));
   } finally {
+    localStorage.removeItem("goat2:sidebar:top-sections:v1");
     root.unmount();
     client.close();
     restore[Symbol.dispose]();

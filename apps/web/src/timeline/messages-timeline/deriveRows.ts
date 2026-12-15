@@ -128,6 +128,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
           hostFoldedTurns: input.hostFoldedTurns,
+          openRequestIds: input.openRequestIds,
         });
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
   const collapsedEntryIds = new Set<string>();

@@ -10,7 +10,8 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import type { ThreadGroup } from "@goat2/contracts-rs";
-import { DeferredThreadGroupSections } from "../orchestration/lazy.ts";
+import { makeCard, makeProjectGroup } from "./testing/projectViewFixtures.ts";
+import { DeferredTopSectionList, DeferredThreadGroupSections } from "../orchestration/lazy.ts";
 
 const mocks = vi.hoisted(() => ({
   showContextMenuFallback: vi.fn<
@@ -39,52 +40,6 @@ vi.mock("../hooks/useSettings.ts", async (importOriginal) => {
 });
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-
-function makeCard(id: string, patch: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard {
-  return {
-    id,
-    kind: "user",
-    title: `Thread ${id}`,
-    projectId: "proj-alpha",
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd: "/work/alpha",
-    },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    archivedAt: null,
-    updatedAt: "2026-12-01T10:00:00.000Z",
-    ...patch,
-  };
-}
-
-function makeProjectGroup(id: string, displayName: string, workspaceRoot: string): SidebarProjectSnapshot {
-  return {
-    id: ProjectId.make(id),
-    environmentId: GOAT2_ENVIRONMENT_ID,
-    title: displayName,
-    workspaceRoot,
-    defaultModelSelection: null,
-    scripts: [],
-    createdAt: "2026-12-01T00:00:00.000Z",
-    updatedAt: "2026-12-01T00:00:00.000Z",
-    projectKey: `repo:${id}`,
-    displayName,
-    groupedProjectCount: 1,
-    environmentPresence: "local-only",
-    allRemoteMembersAreDesktopLocal: true,
-    allRemoteMembersAreWsl: false,
-    memberProjects: [],
-    memberProjectRefs: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(id) }],
-    remoteEnvironmentLabels: [],
-    pinned: false,
-    archived: false,
-  } as unknown as SidebarProjectSnapshot;
-}
 
 const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
   `${thread.environmentId}::${thread.id}`;
@@ -990,4 +945,44 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
     expect(host.querySelector("[data-thread-sections]")).toBeNull();
     expect(host.querySelectorAll("[data-row-id]")).toHaveLength(2);
   });
+});
+
+it("projects local, remote and project-less shortcuts independently of host sections and card metadata", async () => {
+  const cards = [
+    makeCard("a"), makeCard("b", { projectId: "beta" }), makeCard("scratch", { projectId: null }),
+    makeCard("remote", { machine: { nodeId: "peer", name: "Studio" } }),
+  ];
+  await DeferredTopSectionList.preload();
+  const before = structuredClone(cards);
+  const { shells, cardByKey } = buildShells(cards);
+  const { threadKey } = await import("../host/threadIdentity.ts");
+  const members = cards.map(card => threadKey(card.id, card.machine));
+  localStorage.setItem("goat2:sidebar:top-sections:v1", JSON.stringify({
+    sections: [{ id: "one", title: "Review", collapsed: false, members }], hideInProjects: false,
+  }));
+  await DeferredThreadGroupSections.preload();
+  const changeOrchestration = vi.fn(async () => ({ ok: true }));
+  const { host } = mount(createElement(ThreadSidebarProjectsView, {
+    roots: shells, pinnedRows: [], scopedKeys: null, cardByKey, activeRootKey: null,
+    projectGroups: [makeProjectGroup("proj-alpha", "Alpha", "/work/alpha"), makeProjectGroup("beta", "Beta", "/work/beta")],
+    sidebarThreadSortOrder: "updated_at", keyOf, sectionOf: () => "settled" as const,
+    renderRow: t => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+    threadGroups: [{
+      groupId: "writing", title: "Writing", ownerMachine: "local", createdBy: "person", rollbackOnEmpty: false,
+      position: 0, revision: 1, createdAt: cards[0]!.updatedAt, updatedAt: cards[0]!.updatedAt, projectId: "proj-alpha",
+      members: [{ machineId: "local", threadId: "a", role: "member" }],
+    }],
+    orchestration: { changeOrchestration },
+  }));
+  await vi.waitFor(() => expect(host.querySelectorAll("[data-top-member]")).toHaveLength(4));
+  const held = () => host.querySelector("[data-thread-section='writing'] [data-row-id='a']");
+  expect(held()).not.toBeNull();
+  const toggle = () => act(() => host.querySelector<HTMLButtonElement>("[data-top-visibility]")!.click());
+  toggle();
+  expect(host.querySelectorAll("[data-row-id]")).toHaveLength(0);
+  expect(host.querySelectorAll("[data-top-member]")).toHaveLength(4);
+  toggle();
+  expect(held()).not.toBeNull();
+  expect(cards).toEqual(before);
+  expect(changeOrchestration).not.toHaveBeenCalled();
 });

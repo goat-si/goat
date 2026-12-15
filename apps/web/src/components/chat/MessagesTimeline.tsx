@@ -164,6 +164,7 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END = {
   },
 } as const satisfies MaintainScrollAtEndOptions;
 const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
+const EMPTY_OPEN_REQUEST_IDS: ReadonlySet<string> = new Set();
 const EMPTY_TIMELINE_ENTRIES: ReadonlyArray<TimelineEntry> = [];
 const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
   ...TIMELINE_MAINTAIN_SCROLL_AT_END,
@@ -283,6 +284,8 @@ interface MessagesTimelineProps {
   hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
   /** Loads one host-folded turn's work (HostClient.expandFoldedTurn). */
   onExpandHostFoldedTurn?: ((runId: RunId) => void) | undefined;
+  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message only while its id is here. */
+  openRequestIds?: ReadonlySet<string> | undefined;
   findExpanded?: boolean;
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
@@ -383,6 +386,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   historyControls,
   hostFoldedTurns,
   onExpandHostFoldedTurn,
+  openRequestIds = EMPTY_OPEN_REQUEST_IDS,
 }: MessagesTimelineProps) {
   const webLocale = useWebLocale();
   const canvas = useChatCanvas();
@@ -609,6 +613,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
   const findFoldRunIds = findActive
     ? timelineTurnFoldRunIdsByEntryId({
+        openRequestIds,
         timelineEntries,
         latestRun,
         runningRunId,
@@ -651,6 +656,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const citedRunId = (
       findFoldRunIds ??
       timelineTurnFoldRunIdsByEntryId({
+        openRequestIds,
         timelineEntries,
         latestRun,
         runningRunId,
@@ -699,6 +705,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     runningRunId,
     expandedRunIds: visibleExpandedRunIds,
     hostFoldedTurns,
+    openRequestIds,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds,
     isWorking,
@@ -804,6 +811,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       (
         findFoldRunIds ??
         timelineTurnFoldRunIdsByEntryId({
+          openRequestIds,
           timelineEntries,
           latestRun,
           runningRunId,
@@ -1356,6 +1364,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility: display.toolCallVisibility,
     rows,
     contentInsetEndAdjustment,
+    openRequestIds,
   });
   useThreadFindNavigation({
     // Find reveals its match only after the opening restore settles; both

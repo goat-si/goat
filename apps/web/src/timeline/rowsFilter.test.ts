@@ -264,6 +264,15 @@ function withoutAdaptation(source: string): string {
   s = cut(s, 'import { armTimelineRowSkipping } from "../../timeline/rowVisibility";\n', "");
   s = cut(s, '            // A11 row skipping (timeline/rowVisibility.ts), off while find reads rows or a citation is placed.\n            data-timeline-row-skip={findActive || citationPositioning ? undefined : ""}\n', "");
   s = cut(s, '        ref={armTimelineRowSkipping}\n        // Live rows keep rendering when off screen (timeline/rowVisibility.ts).\n        data-row-live={\n          (item.kind === "message" && item.message.streaming) ||\n          item.kind === "work-live" ||\n          item.kind === "working" ||\n          item.kind === "thinking" ||\n          item.id === fullscreenAppRowId\n            ? ""\n            : undefined\n        }\n', "");
+  // #6048: an open user-input request keeps the preceding explanation outside the work fold.
+  s = cut(s, "const EMPTY_OPEN_REQUEST_IDS: ReadonlySet<string> = new Set();\n", "");
+  s = cut(s, "  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message only while its id is here. */\n  openRequestIds?: ReadonlySet<string> | undefined;\n", "");
+  s = cut(s, "  openRequestIds = EMPTY_OPEN_REQUEST_IDS,\n", "");
+  s = cut(s, "    ? timelineTurnFoldRunIdsByEntryId({\n        openRequestIds,\n", "    ? timelineTurnFoldRunIdsByEntryId({\n");
+  s = cut(s, "      timelineTurnFoldRunIdsByEntryId({\n        openRequestIds,\n", "      timelineTurnFoldRunIdsByEntryId({\n");
+  s = cut(s, "        timelineTurnFoldRunIdsByEntryId({\n          openRequestIds,\n", "        timelineTurnFoldRunIdsByEntryId({\n");
+  s = cut(s, "    expandedRunIds: visibleExpandedRunIds,\n    openRequestIds,\n", "    expandedRunIds: visibleExpandedRunIds,\n");
+  s = cut(s, "    contentInsetEndAdjustment,\n    openRequestIds,\n", "    contentInsetEndAdjustment,\n");
   return undoPackageRename(s);
 }
 

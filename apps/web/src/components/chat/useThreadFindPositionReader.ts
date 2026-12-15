@@ -25,6 +25,7 @@ export function useThreadFindPositionReader({
   toolCallVisibility,
   rows,
   contentInsetEndAdjustment,
+  openRequestIds,
 }: {
   readonly threadKey: string;
   readonly navigate: () => void;
@@ -38,6 +39,7 @@ export function useThreadFindPositionReader({
   readonly toolCallVisibility: ToolCallVisibility;
   readonly rows: MessagesTimelineRow[];
   readonly contentInsetEndAdjustment: number;
+  readonly openRequestIds?: ReadonlySet<string> | undefined;
 }) {
   // Layout effect so a find opened right after a thread switch reads this viewport.
   useLayoutEffect(() => {
@@ -52,6 +54,7 @@ export function useThreadFindPositionReader({
           isWorking,
           runlessWorkActive,
           toolCallVisibility,
+          openRequestIds,
         });
       const entryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
       return readThreadFindPosition(
@@ -103,5 +106,6 @@ export function useThreadFindPositionReader({
     timelineEntries,
     timelineViewportElement,
     toolCallVisibility,
+    openRequestIds,
   ]);
 }
