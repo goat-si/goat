@@ -3,9 +3,8 @@ import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Nodes } from "mdast";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
+
+import { parseThreadLinkMarkdown } from "./threadLinkMarkdownParser.ts";
 
 /**
  * Agents mention another thread in Markdown as `[title](goat-thread://v1/<threadId>)`. The id is
@@ -228,9 +227,6 @@ export function threadLinkIdsCacheCharacters(): number {
   return threadLinkIdsCachedCharacters;
 }
 
-// GFM like the chat renderer, so footnotes and other GFM containers hold prose, not code.
-const markdownParser = unified().use(remarkParse).use(remarkGfm);
-const plainMarkdownParser = unified().use(remarkParse);
 const FENCE_LIKE_LINE = /^[ \t>*+\-\d.)]*(?:`{3}|~{3})/m;
 
 function parsedCodeRanges(markdown: string) {
@@ -241,8 +237,9 @@ function parsedCodeRanges(markdown: string) {
   if (!candidate) return undefined;
 
   const ranges: Array<{ start: number; end: number }> = [];
-  const parser = /\[\^[^\]\r\n]+\]/.test(markdown) ? markdownParser : plainMarkdownParser;
-  const pending: Nodes[] = [parser.parse(markdown)];
+  const pending: Nodes[] = [
+    parseThreadLinkMarkdown(markdown, /\[\^[^\]\r\n]+\]/.test(markdown)),
+  ];
   while (pending.length > 0) {
     const node = pending.pop();
     if (node === undefined) break;
