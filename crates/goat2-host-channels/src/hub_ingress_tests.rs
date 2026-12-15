@@ -137,3 +137,52 @@ async fn telegram_hub_photo_retries_transient_failure_then_advances_to_text() {
     .unwrap();
     mgr.shutdown().await;
 }
+
+struct RefusingDiscord(mpsc::UnboundedSender<String>);
+
+#[async_trait]
+impl HubConnector for RefusingDiscord {
+    async fn inbound(&self, msg: &UnifiedInboundMessage) -> Result<Option<ThreadId>, String> {
+        self.0.send(msg.client_request_id.clone()).unwrap();
+        Err("Hub channel connector unavailable".into())
+    }
+}
+
+#[tokio::test]
+async fn discord_gateway_hub_refusal_replies_to_original_without_committing_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mgr, mut sent) = discord_gateway_manager(dir.path()).await;
+    let (attempts, mut attempted) = mpsc::unbounded_channel();
+    mgr.supervisor()
+        .set_hub_connector(Arc::new(RefusingDiscord(attempts)));
+    let (sink, mut local) = MockSink::new(None);
+    mgr.start(sink);
+    let key = tokio::time::timeout(TEST_TIMEOUT, attempted.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(key, "discord:disc-byob:msg-42");
+    let reply = tokio::time::timeout(TEST_TIMEOUT, sent.recv())
+        .await
+        .expect("missing Discord failure notice after Hub refusal")
+        .unwrap();
+    assert_eq!(reply.channel_id, "CH200");
+    assert_eq!(reply.reply_to_message_id.as_deref(), Some("msg-42"));
+    assert_eq!(
+        reply.content,
+        "GOAT couldn't confirm delivery. If you don't get a reply, please try again."
+    );
+    assert!(
+        !mgr.discord()
+            .store()
+            .is_duplicate_key(
+                "disc-byob",
+                crate::discord::DiscordDedupKeyKind::MessageId,
+                "msg-42",
+                now_ms(),
+            )
+            .unwrap()
+    );
+    assert!(local.try_recv().is_err());
+    mgr.shutdown().await;
+}

@@ -860,10 +860,12 @@ fn spawn_discord_byob_worker(
                         has_attachments,
                         requested_runtime_mode: None,
                     };
-                    let _ = process_discord_inbound(
-                        &d_in, &sink, lease_seq, inbound, atts, None, false,
-                    )
-                    .await;
+                    if process_discord_inbound(&d_in, &sink, lease_seq, inbound, atts, None, false)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("Discord gateway message delivery was not confirmed");
+                    }
                 }
                 GatewayLoopEvent::InboundInteraction(i) => {
                     if i.kind == 4 {
@@ -1129,7 +1131,7 @@ async fn process_discord_inbound(
                 existing_thread_id: acc.existing_thread_id.clone(),
                 suggested_thread_id: acc.suggested_thread_id.clone(),
                 input_source: acc.input_source.clone(),
-                sender_id,
+                sender_id: sender_id.clone(),
                 linked: acc.linked,
                 text: crate::channel_tools::with_identity(&acc.text, identity),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
@@ -1163,6 +1165,32 @@ async fn process_discord_inbound(
                             "GOAT couldn't process that request right now. Please try again.",
                         )
                         .await;
+                    } else if !managed
+                        && !is_interaction
+                        && let Some(message_id) = acc.dedup_keys.message_id
+                    {
+                        // Gateway resume already passed this message. A lost Hub reply can
+                        // also mean admission succeeded, so avoid promising it was dropped.
+                        let notice = DiscordOutboxEnqueueRequest {
+                            connection_id: cid,
+                            idempotency_key: format!("delivery-unconfirmed:{message_id}"),
+                            lease_seq,
+                            channel_id,
+                            discord_thread_id: d_tid,
+                            reply_to_message_id: Some(message_id),
+                            target_external_user_id: Some(sender_id),
+                            text: "GOAT couldn't confirm delivery. If you don't get a reply, please try again.".into(),
+                            max_attempts: None,
+                        };
+                        if deps
+                            .discord
+                            .enqueue_outbox_reply(notice, &deps.holder_id, now_ms())
+                            .is_ok()
+                        {
+                            deps.outbox_notify.notify_waiters();
+                        } else {
+                            tracing::warn!("Could not queue Discord delivery failure notice");
+                        }
                     }
                     return Err(err);
                 }

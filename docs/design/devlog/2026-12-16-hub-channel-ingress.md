@@ -33,3 +33,37 @@ resolution result. A missing route or an offline Hub still returns an error.
   0 failed). The test checks the unchanged retry key and body, a photo without a caption,
   the next text and durable offset 505.
 - NOT RUN: live Telegram, Discord or multi-machine Hub traffic.
+
+## Discord verification
+
+Telegram commit `aae26a126fc`. At base `de5ec10b87c`,
+`crates/goat2-host-channels/src/discord/gateway.rs:593-603,674-701` resumes from
+the last dispatch regardless of admission. In the same crate,
+`src/unified_runtime.rs:863-866,1141-1168` ignored ordinary delivery failures and
+only notified interactions. A missing leader or quorum at
+`crates/goat2-host-bot/src/bot/auto_hub/connectors.rs:46-58` can trigger this.
+A search of GOAT 1 `apps/server/src/channels` at `bd37d35b333` found no Telegram
+or Discord implementation to compare.
+
+For accepted ordinary BYOB gateway messages, enqueue a generic reply to the
+original message using its ID in the outbox key. A lost acknowledgment can
+follow successful admission, so the notice describes uncertainty. The gateway
+does not replay inputs. Delivery of the notice depends on the lease, outbox and
+Discord API. Interaction and managed paths are unchanged.
+
+- RED with the new gateway test against `aae26a126fc`. The connector observed the
+  expected input, then the recording API timed out with
+  `missing Discord failure notice after Hub refusal` (3 passed, 1 failed).
+- GREEN with `cargo test -q -p goat2-host-channels --lib hub_ingress -- --show-output`.
+  Both regressions passed (2 passed, 0 failed). The Discord test checks the reply
+  channel, original message reference, fixed text, absent admission receipt and
+  absence of local fallback.
+
+## Combined local checks
+
+- `scripts/disk-preflight.sh` passed before Cargo.
+- `cargo test -q -p goat2-host-channels` passed 329 unit and 4 integration
+  tests, 0 failed and 0 ignored.
+- `cargo clippy -p goat2-host-channels --all-targets -- -D warnings` exited 0.
+- `cargo fmt --check` and `git diff --check de5ec10b87c` exited 0.
+- NOT RUN: workspace-wide tests, remote CI or release checks. Local commits only.
