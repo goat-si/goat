@@ -343,6 +343,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   }, []);
   const providers = useProviderEntries();
   const hostProjects = useHostProjects();
+  const peerProjects = useHostProjects(selected?.machine, { enabled: Boolean(selected?.machine && selected.projectId) });
   const sidebarProjects = hostProjects.projects.length ? hostProjects.projects : client.sidebarProjects ?? hostProjects.projects;
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
@@ -693,7 +694,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               : null;
         return (
           <ThreadHeaderBreadcrumb
-            project={threadProjectLabel(selected, hostProjects.projects)}
+            project={threadProjectLabel(selected, selected.machine ? peerProjects.projects : hostProjects.projects)}
             title={nativePlace ? (nativeAgent ? agentTitleName(nativeAgent, 0) : webT("agents.fallbackName", undefined, modeLocale)) : selected.title}
             parent={breadcrumbParent}
             onOpenThread={openThreadKey}

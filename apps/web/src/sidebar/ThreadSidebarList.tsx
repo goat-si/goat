@@ -1,5 +1,6 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
+import { cardProjectLabel } from "@goat2/contracts-rs";
 import { useProjectLaunchFold } from "./useProjectLaunchFold.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
@@ -154,14 +155,14 @@ const ACK_WOKE = (threadRef: ScopedThreadRef, visitedAt: string) => {
 };
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new Map<string, EnvironmentProject>();
-function projectOf(card: Goat2SidebarCard): EnvironmentProject {
+function projectOf(card: Goat2SidebarCard, title: string): EnvironmentProject {
   const envId = cardEnvironmentId(card);
   const folder = projectFolderOf(card) || "goat2";
-  const cacheKey = envId + "\n" + folder + "\n" + card.engine.cwd;
+  const cacheKey = envId + "\n" + folder + "\n" + title + "\n" + card.engine.cwd;
   const hit = projectCache.get(cacheKey);
   if (hit) return hit;
   const project = {
-    ...decodeProject({ id: folder, title: folder, workspaceRoot: card.engine.cwd || "/", defaultModelSelection: null, scripts: [], createdAt: card.updatedAt, updatedAt: card.updatedAt }),
+    ...decodeProject({ id: folder, title, workspaceRoot: card.engine.cwd || "/", defaultModelSelection: null, scripts: [], createdAt: card.updatedAt, updatedAt: card.updatedAt }),
     environmentId: envId,
   };
   projectCache.set(cacheKey, project);
@@ -235,9 +236,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // A thread on another machine names the project here it shows under.
   const rowProject = (thread: EnvironmentThreadShell, card: Goat2SidebarCard) => {
     const remoteRef = card.machine ? remoteCardGroupOf(card, projectGroups)?.memberProjectRefs[0] : undefined;
+    const projectDisplayName = cardProjectLabel(card);
     return rowProjectOf(projectLookup, remoteRef?.environmentId ?? thread.environmentId, remoteRef ? remoteRef.projectId : card.machine ? null : card.projectId ?? null, {
-      project: projectOf(card),
-      projectDisplayName: projectFolderOf(card) || null,
+      project: projectOf(card, projectDisplayName || tl("sidebar.projects.noProject")),
+      projectDisplayName,
     });
   };
   // History, links and the inbox can open a thread the scope hides: a route change widens the scope so the open

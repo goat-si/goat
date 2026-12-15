@@ -24,6 +24,9 @@ const route = vi.hoisted(() => ({
   refusedBy: null as string | null,
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
+  Keyboard: { isVisible: () => false, dismiss: () => {} },
   Text: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
@@ -39,7 +42,10 @@ vi.mock("react-native-reanimated", () => ({
   withTiming: (v: unknown) => v,
   cancelAnimation: () => {},
 }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => route.focused }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => route.focused,
+  useNavigation: () => ({ canGoBack: () => false, goBack: () => {}, dispatch: () => {} }),
+}));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => route.active && route.foreground,
   useAppForeground: () => route.foreground,

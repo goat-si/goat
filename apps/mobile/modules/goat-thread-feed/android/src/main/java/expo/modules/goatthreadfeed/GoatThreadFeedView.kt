@@ -191,7 +191,17 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       }
     })
     // Items measure themselves after binding; a pinned feed follows every layout that grows the list.
-    list.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> followTailIfPinned() }
+    list.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+      followTailIfPinned()
+      if (pendingVisibleRange || left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+        if (!list.isComputingLayout && !list.hasPendingAdapterUpdates()) {
+          pendingVisibleRange = false
+          emitVisibleRange()
+        } else {
+          scheduleFramePost(visibleRange = true)
+        }
+      }
+    }
     // A tap on no row (empty space) is reported, e.g. to dismiss the keyboard; rows keep their own touches.
     val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
       override fun onSingleTapUp(event: MotionEvent): Boolean {
@@ -424,6 +434,9 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private fun update(beforeCount: Int, delta: FeedAppliedDelta) {
     val diff = delta.diff
     val commands = delta.commands
+    if (commands.reset || diff.reset || diff.inserted.isNotEmpty() || diff.removed.isNotEmpty()) {
+      lastVisibleRange = null
+    }
     if (commands.reset) {
       for (id in commands.resetForgottenIds) forget(id)
       val clearedOverrides = if (commands.resetKeptSameKindCount > 0 && collapsedOverrides.isNotEmpty()) {
@@ -627,13 +640,21 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** First and last rows at least partly visible; sent only when they change. */
   private fun emitVisibleRange() {
+    if (list.isComputingLayout || list.hasPendingAdapterUpdates() || list.height <= 0 || list.width <= 0) {
+      pendingVisibleRange = true
+      return
+    }
     reportHistory()
     val first = layout.findFirstVisibleItemPosition()
     val last = layout.findLastVisibleItemPosition()
     val range = Pair(model.rows.getOrNull(first)?.id, model.rows.getOrNull(last)?.id)
     if (range == lastVisibleRange) return
     lastVisibleRange = range
-    onVisibleRangeChange(listOfNotNull(range.first?.let { "firstRowId" to it }, range.second?.let { "lastRowId" to it }).toMap())
+    val payload = HashMap<String, Any>(3)
+    range.first?.let { payload["firstRowId"] = it }
+    range.second?.let { payload["lastRowId"] = it }
+    payload["revision"] = model.revision
+    onVisibleRangeChange(payload)
   }
 
   private fun hideKeyboard() {

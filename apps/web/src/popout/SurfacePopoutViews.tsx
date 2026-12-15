@@ -97,7 +97,7 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
   const remoteMachine = card?.machine ?? keyMachine(cards, cardKey);
   useMachineInterest(remoteMachine, "focus", { open: true });
 
-  const { projects } = useHostProjects();
+  const { projects } = useHostProjects(card?.machine);
   const [timelineReadyFor, setTimelineReadyFor] = useState<HostClient | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(popout.targetPath ?? null);
   const [terminalLabelOverride, setTerminalLabelOverride] = useState<string | null>(null);

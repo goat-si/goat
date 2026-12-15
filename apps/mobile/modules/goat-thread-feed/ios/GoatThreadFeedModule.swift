@@ -3,7 +3,7 @@ import ExpoModulesCore
 public class GoatThreadFeedModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GoatThreadFeed")
-    Constants(["historyRevision": 1, "structuredBatch": true])
+    Constants(["historyRevision": 1, "visibleRangeRevision": 1, "structuredBatch": true])
 
     Function("isBackendAvailable") { () -> Bool in
       FeedReducerRegistry.shared.isAvailable

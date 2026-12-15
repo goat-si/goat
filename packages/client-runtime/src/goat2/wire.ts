@@ -4,6 +4,7 @@ import {
   remoteThreadOp,
   remoteThreadOpRefusal,
   type BotProfile,
+  type CardCursor,
   type LiveViewInputAck,
   type LiveViewInputEvent,
   type MachineRef,
@@ -100,6 +101,14 @@ const uuid = () => {
 /** Bot provenance for one cards subscription. Concurrent answers can interleave on
  * the socket. Keep only references to that stream's active rows until it closes. */
 export class CardsBotAnswer {
+  retired?: () => boolean;
+  onReplace?: () => void;
+  resume?: () => { after: CardCursor; includeRemote: boolean } | undefined;
+  binding?: {
+    id: string;
+    transferred: boolean;
+    replace: (next: CardsBotAnswer, frames: readonly HostFrame[]) => boolean;
+  };
   readonly rows = new Map<string, BotProfile>();
   early = new WeakSet<BotProfile>();
   private queued = new WeakSet<BotProfile>();
@@ -148,6 +157,11 @@ export class CardsBotAnswer {
     this.changed?.(this);
   };
 
+  beginReplacement() {
+    this.reset();
+    this.onReplace?.();
+  }
+
   applied(bot: BotProfile) {
     if (!this.queued.delete(bot)) return;
     this.pending--;
@@ -175,6 +189,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   let self: object | null = null;
   const newId = options.newId ?? uuid;
   const requests = new Map<string, Request>();
+  // An interrupted caller cannot unsend a profile edit. Fence refresh until its
+  // terminal reply, even after the command waiter has been removed.
+  const activeBotWrites = new Set<string>();
+  let botWriteRevision = 0;
   const subscriptions = new Map<string, Subscriber>();
   const computerUseStateWatchers = new Set<ComputerUseStateWatcher>();
   const appearanceWatchers = new Set<AppearanceWatcher>();
@@ -258,6 +276,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     for (const w of notificationDismissedWatchers) w.close(error);
     for (const w of phoneAlertWatchers) w.close(error);
     phoneAlertWatchers.clear(); earlyPhoneAlerts.length = 0;
+    activeBotWrites.clear();
     requests.clear(); subscriptions.clear(); pendingSubscriptions.clear(); computerUseStateWatchers.clear(); liveViewControlWatchers.clear(); notificationDismissedWatchers.clear(); earlyNotificationDismissals.length = 0; helloWaiters.clear(); closeWaiters.clear();
   };
   const fail = (message: string, kind: "protocol" | "server_too_old" | "server_too_new" = "protocol") => {
@@ -338,7 +357,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       }
       return;
     }
-    if ("reqId" in frame && typeof frame.reqId === "string") requests.get(frame.reqId)?.receive(frame);
+    if ("reqId" in frame && typeof frame.reqId === "string") {
+      if (frame.type === "command_result" || frame.type === "error") activeBotWrites.delete(frame.reqId);
+      requests.get(frame.reqId)?.receive(frame);
+    }
     if ("subId" in frame && typeof frame.subId === "string") {
       pendingSubscriptions.delete(frame.subId);
       subscriptions.get(frame.subId)?.receive(frame);
@@ -384,8 +406,13 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       else if (frame.error) resume(Effect.fail(new Goat2CommandError(frame.error)));
       else resume(Effect.fail(new Goat2WireError({ message: "Command failure has no error" })));
     }, close: e => resume(Effect.fail(new Goat2ResultUnknownError({ code: e.code, reason: e.reason }))) });
+    switch (body.type) {
+      case "create_bot": case "update_bot": case "archive_bot": case "restore_bot": case "bot_chat_tab":
+        activeBotWrites.add(reqId);
+        botWriteRevision++;
+    }
     const error = sendNow({ ...body, reqId, clientRequestId: options?.clientRequestId ?? newId() } as ClientFrame);
-    if (error) { requests.delete(reqId); resume(Effect.fail(error)); }
+    if (error) { activeBotWrites.delete(reqId); requests.delete(reqId); resume(Effect.fail(error)); }
     return Effect.sync(() => { requests.delete(reqId); });
   }));
   const read = (body: ReadBody) => Effect.flatMap(hello, () => Effect.callback<HostFrame, Failure | Goat2ReadError>(resume => {
@@ -511,18 +538,51 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       }),
     );
   // Optional synchronous observer for ordering across independent subscription queues.
-  const subscribe = (body: SubscribeBody, observe?: (frame: HostFrame | null) => void) => Stream.callback<HostFrame, Failure | Goat2SubscriptionError>(queue => Effect.gen(function*() {
+  const subscribe = (
+    body: SubscribeBody, observe?: (frame: HostFrame | null) => void, cards?: CardsBotAnswer,
+  ) => Stream.callback<HostFrame, Failure | Goat2SubscriptionError>(queue => Effect.gen(function*() {
     yield* hello;
     const scoped = scopeRemoteThreadCommand(body, self ?? undefined);
     if (scoped instanceof Goat2CommandError) return yield* Effect.fail(new Goat2SubscriptionError({ code: scoped.reason, message: scoped.message }));
-    const subId = newId();
+    let subId = newId();
     yield* Effect.acquireRelease(Effect.sync(() => {
-      subscriptions.set(subId, { receive: frame => {
+      const subscriber: Subscriber = { receive: frame => {
         observe?.(frame);
+        if (cards?.closed && !cards.resume && frame.type !== "error") {
+          // Stop ingress immediately even if a rejected burst outruns the consumer.
+          subscriptions.delete(subId);
+          Queue.endUnsafe(queue);
+          return;
+        }
         if (frame.type === "error" && !(body.type === "subscribe_thread" && frame.code === "owner_stream_lagged")) { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
         else Queue.offerUnsafe(queue, frame);
-      }, close: e => { observe?.(null); Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
+      }, close: e => { observe?.(null); Queue.failCauseUnsafe(queue, Cause.fail(e)); } };
+      subscriptions.set(subId, subscriber);
+      if (cards && body.type === "subscribe_cards") {
+        // A validated successor takes over the existing shell's queue and scope.
+        // The old id stops routing before any frame from the successor is applied.
+        cards.binding = {
+          id: subId, transferred: false,
+          replace(next, frames) {
+            const binding = next.binding;
+            if (closedError || !binding || binding.transferred || !subscriptions.has(binding.id) ||
+              subscriptions.get(subId) !== subscriber || binding.id === subId) return false;
+            const previous = subId;
+            subscriptions.delete(previous);
+            binding.transferred = true;
+            subId = binding.id;
+            this.id = subId;
+            subscriptions.set(subId, subscriber);
+            cards.beginReplacement();
+            for (const frame of frames) subscriber.receive(frame);
+            sendNow({ type: "unsubscribe", subId: previous });
+            return true;
+          },
+        };
+      }
     }), () => Effect.sync(() => {
+      if (cards?.binding?.transferred) return;
+      if (cards) delete cards.binding;
       observe?.(null);
       pendingSubscriptions.delete(subId);
       subscriptions.delete(subId);
@@ -688,7 +748,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError);
     activitySocket.removeEventListener("activity", onActivity); socket.close(1000);
-  } };
+  }, get botWriteRevision() { return activeBotWrites.size ? null : botWriteRevision; } };
   self = wireObject;
   return wireObject;
 }), wire => Effect.sync(wire.dispose));

@@ -3,7 +3,6 @@ import { goatBotName, type GoatBotFaceState } from "@goat2/client-runtime/goatBo
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
-import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
 import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
@@ -15,11 +14,18 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type ComponentType,
 } from "react";
 import { Alert, AppState, Platform, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import {
+  MAX_PINNED_BOTS,
+  goatBotRosterLinked,
+  rosterSections,
+  type RosterActionEvent,
+} from "../../../modules/goat-bot-roster/index.ts";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -36,7 +42,7 @@ import { useWorkspaceState } from "../../state/workspace";
 import { selectFleetMachine, togglePinFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
-import { MobileBotProfileAvatar, useMobileBotRoster } from "../goat-bot";
+import { MobileBotProfileAvatar, MobileBotRosterNative, useMobileBotRoster } from "../goat-bot";
 import { goatBotPlainLine } from "../goat-bot/goatBotPlainLine";
 import {
   MobileBotActionChip,
@@ -47,7 +53,7 @@ import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
 import { setMobileBotPinnedIds, useMobileBotPinnedIds } from "../goat-bot/mobileBotPinned";
 import { isComputerReadable } from "../goat-bot/useKeptPerComputer";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
-import { mainBotChat } from "../goat-bot/mobilePoolOwner";
+import { mainBotChat, routeStillLive } from "../goat-bot/mobilePoolOwner";
 import { whereNow } from "../goat-bot/whereNow";
 import { openSettings } from "../settings/settings-navigation";
 import {
@@ -56,6 +62,7 @@ import {
   type DemoBotItem,
 } from "../showcase/mobilePreviewDemo";
 import { BotsTabNewBotSheet } from "./deferredBotHomeParts";
+import { botStatusLine, rosterEpochToken, rosterSessionKey, useRosterShells } from "./BotsTabScreen.rosterStatus";
 import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
@@ -89,73 +96,9 @@ function loadFleetSwitcherSheet(): ComponentType<FleetSwitcherSheetProps> {
 
 type BotRosterEntry = ReturnType<typeof useMobileBotRoster>["bots"][number];
 
-/** Bounded A3 pinned grid cap: 2 rows x 3 bots max. */
-const MAX_PINNED_BOTS = 6;
-/** Default pinned count before a user explicitly pins/unpins member bots. */
-const DEFAULT_PINNED_BOTS = 3;
-/** Unpinned bot rows shown before Show more. */
-const COLLAPSED_UNPINNED_BOTS = 6;
-
-function sessionKey(ref: ScopedThreadRef): string {
-  return `${String(ref.environmentId)}:${String(ref.threadId)}`;
-}
-
-function isThreadWaitingForUser(thread: EnvironmentThreadShell): boolean {
-  return (
-    thread.hasPendingApprovals ||
-    thread.hasPendingUserInput ||
-    thread.runtime?.status === "waiting" ||
-    thread.source?.status === "waiting" ||
-    (thread.source?.pendingRuntimeRequest ?? null) !== null
-  );
-}
-
-function resolveWorkingStartedAtMs(thread: EnvironmentThreadShell): number | null {
-  const fromRuntime = thread.runtime?.activityStartedAt;
-  if (typeof fromRuntime === "string") {
-    const parsed = Date.parse(fromRuntime);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  const fromSource = thread.source?.activityRunStartedAt;
-  if (fromSource != null) {
-    if (typeof fromSource === "string") {
-      const parsed = Date.parse(fromSource);
-      if (Number.isFinite(parsed)) return parsed;
-    } else if (typeof fromSource === "object" && "epochMillis" in fromSource) {
-      const ms = Number((fromSource as { readonly epochMillis: number }).epochMillis);
-      if (Number.isFinite(ms)) return ms;
-    }
-  }
-  if (thread.latestRun && thread.latestRun.completedAt === null) {
-    const fromRun = thread.latestRun.startedAt ?? thread.latestRun.requestedAt;
-    if (typeof fromRun === "string") {
-      const parsed = Date.parse(fromRun);
-      if (Number.isFinite(parsed)) return parsed;
-    }
-  }
-  return null;
-}
-
-function formatWorkingSubtitle(
-  thread: EnvironmentThreadShell,
-  machineLabel: string,
-  nowMs: number,
-): string {
-  const startedMs = resolveWorkingStartedAtMs(thread);
-  if (startedMs !== null) {
-    const elapsedMinutes = Math.floor((nowMs - startedMs) / 60_000);
-    if (elapsedMinutes >= 60) {
-      const hours = Math.floor(elapsedMinutes / 60);
-      const mins = elapsedMinutes % 60;
-      const duration = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-      return `Working ${duration} · ${machineLabel}`;
-    }
-    if (elapsedMinutes >= 1) {
-      return `Working ${elapsedMinutes}m · ${machineLabel}`;
-    }
-  }
-  return `Working · ${machineLabel}`;
-}
+const sessionKey = rosterSessionKey;
+/** Keeps epoch tokens from one app session apart from another's. */
+const rosterEpochSession = Math.random().toString(36).slice(2);
 
 /** A roster entry's own conversation: its profile's, or the bot home's for a main bot without a profile. */
 function rosterSessionRef(
@@ -208,27 +151,15 @@ function useBotStatus(input: {
 }): { readonly needsYou: boolean; readonly working: boolean; readonly subtitle: string } {
   const gt = useSafeGT();
   const shell = useBotRowShell(input.sessionRef, input.visible);
-  const session =
-    shell !== null && shell.archivedAt === null && shell.deletedAt === null ? shell : null;
-  const sessionWaiting = session !== null && isThreadWaitingForUser(session);
-  const needsYou = sessionWaiting || input.ownedAsks > 0;
-  const working = !needsYou && session !== null && isThreadWorking(session);
-  const subtitle = (() => {
-    if (session !== null && sessionWaiting) return `Needs you · ${input.machineLabelFor(session)}`;
-    if (input.ownedAsks > 0)
-      return `${input.ownedAsks} ${input.ownedAsks === 1 ? "item needs" : "items need"} you`;
-    if (session !== null) {
-      if (isThreadWorking(session))
-        return formatWorkingSubtitle(session, input.machineLabelFor(session), input.nowMs);
-      // One plain line: the answer's markdown marks (**bold**, `code`, links, list marks) go.
-      const excerpt = goatBotPlainLine(session.source?.latestAnswerExcerpt ?? "");
-      if (excerpt) return excerpt;
-    }
-    if (input.entry.kind === "main") return gt("Main assistant");
-    const profile = input.entry.profile;
-    return ("purpose" in profile && profile.purpose.trim()) || gt("Member bot");
-  })();
-  return { needsYou, working, subtitle };
+  return botStatusLine({ ...input, shell, ...statusIdentity(input.entry), gt, plainLine: goatBotPlainLine });
+}
+
+/** Main or member, and the member's purpose, for its default status line. */
+function statusIdentity(entry: BotRosterEntry) {
+  return {
+    isMain: entry.kind === "main",
+    purpose: entry.kind === "member" && "purpose" in entry.profile ? entry.profile.purpose : null,
+  };
 }
 
 function botLabel(entry: BotRosterEntry): string {
@@ -408,6 +339,70 @@ function BotRow(
   );
 }
 
+type NativeRosterRow = ComponentProps<typeof MobileBotRosterNative>["rows"][number];
+
+/**
+ * The pinned grid and rows as one native view: the same rows, order, status lines and labels as the React
+ * Native list, read in one commit (one atom over every conversation's shell) and handed over as a model.
+ */
+function NativeBotRoster(
+  props: Omit<ComponentProps<typeof MobileBotRosterNative>, "rows"> & {
+    readonly items: ReadonlyArray<{
+      readonly entry: BotRosterEntry;
+      readonly idx: number;
+      readonly id: string;
+      readonly section: "pinned" | "list";
+    }>;
+    readonly sessionRefs: ReadonlyArray<ScopedThreadRef | null>;
+    readonly ownedAsksAt: (index: number) => number;
+    readonly machineLabelFor: (thread: EnvironmentThreadShell) => string;
+    readonly nowMs: number;
+    readonly visible: boolean;
+    readonly mainChat: ScopedThreadRef | null;
+    readonly onlyBot: boolean;
+    readonly canPinMore: boolean;
+  },
+) {
+  const gt = useSafeGT();
+  const { items, sessionRefs, ownedAsksAt, machineLabelFor, nowMs, visible, mainChat, onlyBot, canPinMore, ...rest } = props;
+  const face = useMobileGoatBotFace(null, mainChat);
+  const shells = useRosterShells(items.map((item) => sessionRefs[item.idx] ?? null), visible);
+  const rows = items.map((item, position): NativeRosterRow => {
+    const { needsYou, working, subtitle } = botStatusLine({
+      shell: shells[position] ?? null,
+      ownedAsks: ownedAsksAt(item.idx),
+      ...statusIdentity(item.entry),
+      machineLabelFor,
+      nowMs,
+      gt,
+      plainLine: goatBotPlainLine,
+    });
+    const name = botLabel(item.entry);
+    const pinned = item.section === "pinned";
+    const member = item.entry.kind === "member";
+    const showSubtitle = pinned && onlyBot;
+    return {
+      id: item.id,
+      section: item.section,
+      name,
+      subtitle,
+      showSubtitle,
+      status: pinned ? "plain" : needsYou ? "needsYou" : working ? "working" : "plain",
+      label: !pinned || showSubtitle
+        ? gt("Open {name}. {subtitle}", { name, subtitle })
+        : needsYou
+          ? gt("Open {name}, needs you", { name })
+          : gt("Open {name}", { name }),
+      needsYouDot: needsYou,
+      profile: item.entry.profile,
+      faceState: pinned && !member ? face.state : "idle",
+      pin: !pinned && member ? { label: gt("Pin {name}", { name }), enabled: canPinMore } : null,
+      unpin: pinned && member ? { label: gt("Unpin {name}", { name }), text: gt("Unpin") } : null,
+    };
+  });
+  return <MobileBotRosterNative {...rest} rows={rows} />;
+}
+
 /**
  * GOAT 2 Bots tab: bots only.
  * - Top bar: Account (left), Machine Pill (center), `+` New bot (right)
@@ -446,20 +441,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   // pin kept in component state came back after the next visit or restart.
   const pinComputer = roster.environmentId === null ? "" : String(roster.environmentId);
   const customPinnedIds = useMobileBotPinnedIds(pinComputer);
-  // This screen as it is now: mounted and the computer its roster shows. A create's answer reads it.
-  const mount = useRef({ mounted: true, environmentId: roster.environmentId });
-  // oxlint-disable-next-line goat/react-effect-budget -- A create answers later; it must read this screen's committed state.
-  useLayoutEffect(() => {
-    mount.current = { mounted: true, environmentId: roster.environmentId };
-  }, [mount, roster.environmentId]);
-  // oxlint-disable-next-line goat/react-effect-budget -- A screen that left (another tab) opens nothing when its create answers.
-  useLayoutEffect(() => {
-    const owner = mount;
-    return () => {
-      owner.current = { ...owner.current, mounted: false };
-    };
-  }, [mount]);
-
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
   const bottomClearance =
     Platform.OS === "android"
@@ -524,19 +505,13 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const rosterEntries = roster.bots.map((entry, idx) => ({
     entry,
     idx,
+    kind: entry.kind,
     id: entry.kind === "main" ? "main" : String(entry.profile.botId),
   }));
-  const defaultPinnedIds = rosterEntries
-    .slice(0, Math.min(DEFAULT_PINNED_BOTS, rosterEntries.length))
-    .map((item) => item.id);
-  const activePinnedSet = new Set(customPinnedIds ?? defaultPinnedIds);
   // Main bot always leads the bounded 2-row pinned grid (max 6 total).
-  const pinnedEntries = rosterEntries
-    .filter((item) => item.entry.kind === "main" || activePinnedSet.has(item.id))
-    .slice(0, MAX_PINNED_BOTS);
-  const pinnedIdSet = new Set(pinnedEntries.map((item) => item.id));
-  const unpinnedEntries = rosterEntries.filter((item) => !pinnedIdSet.has(item.id));
-  const canPinMore = pinnedEntries.length < MAX_PINNED_BOTS;
+  const sections = rosterSections(rosterEntries, customPinnedIds, showAllBots);
+  const { defaultPinnedIds, unpinned: unpinnedEntries, canPinMore } = sections;
+  const pinnedEntries = sections.pinned;
   const liveRosterIds = new Set(rosterEntries.map((item) => item.id));
   const pinMember = (botId: string) => {
     const base = (customPinnedIds ?? defaultPinnedIds).filter((id) => liveRosterIds.has(id));
@@ -551,10 +526,62 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
       base.filter((id) => id !== botId),
     );
   };
-  const visibleUnpinned = showAllBots
-    ? unpinnedEntries
-    : unpinnedEntries.slice(0, COLLAPSED_UNPINNED_BOTS);
-  const hiddenUnpinnedCount = Math.max(0, unpinnedEntries.length - visibleUnpinned.length);
+  const visibleUnpinned = sections.visibleUnpinned;
+  const hiddenUnpinnedCount = sections.hiddenCount;
+  const moreLabel = showAllBots ? gt("Show less") : gt("Show more ({count})", { count: hiddenUnpinnedCount });
+  // Native list unless this binary lacks it; the demo keeps its React Native showcase.
+  const nativeRoster = !demoEnabled && goatBotRosterLinked();
+  // What a native tap may act on: a generation that advances on every change of the roster's structure (never
+  // with a status line or face), so a delayed tap from an earlier structure is dropped even if the structure
+  // returns to it. Native gets only the opaque token.
+  const structureKey = JSON.stringify([
+    roster.environmentId,
+    roster.poolRoute?.owner?.nodeId ?? null,
+    roster.poolRoute?.owner?.clusterId ?? null,
+    roster.poolRoute?.owner?.generation ?? null,
+    roster.poolRoute?.owner?.rosterRevision ?? null,
+    sessionRefs.map((ref) => ref ? sessionKey(ref) : null),
+    pinnedEntries.map((item) => item.id),
+    visibleUnpinned.map((item) => item.id),
+    showAllBots,
+    canPinMore,
+    roster.error ?? null,
+  ]);
+  const [structure, setStructure] = useState({ key: structureKey, generation: 0 });
+  const generation = structure.key === structureKey ? structure.generation : structure.generation + 1;
+  if (structure.key !== structureKey) setStructure({ key: structureKey, generation });
+  const rosterEpoch = rosterEpochToken(`${rosterEpochSession}:${generation}`);
+  // Native events can be queued across commits. A captured handler must check
+  // the currently displayed conversation and the live read gate at dispatch.
+  const mount = useRef({ mounted: false, environmentId: roster.environmentId, rosterEpoch, onScreen });
+  // oxlint-disable-next-line goat/react-effect-budget -- Late create responses and native actions target the committed screen only.
+  useLayoutEffect(() => {
+    const committed = { mounted: true, environmentId: roster.environmentId, rosterEpoch, onScreen };
+    mount.current = committed;
+    return () => { committed.mounted = false; };
+  }, [roster.environmentId, rosterEpoch, onScreen]);
+  const onRosterAction = (action: RosterActionEvent) => {
+    const drop = (reason: string) => console.warn(`[bot-roster] dropped ${action.kind}: ${reason}`);
+    const current = mount.current;
+    if (!current.mounted || !current.onScreen || AppState.currentState !== "active") return;
+    if (action.epoch !== rosterEpoch || current.rosterEpoch !== rosterEpoch) return drop("the roster changed");
+    const id = current.environmentId;
+    if (id && (!isComputerReadable(registry, id, false, roster.poolRoute?.owner) ||
+      roster.poolRoute === null || !routeStillLive(roster.poolRoute, id))) return drop("access changed");
+    const pinned = pinnedEntries.find((item) => item.id === action.botId);
+    const listed = visibleUnpinned.find((item) => item.id === action.botId);
+    if (action.kind === "open") {
+      const item = pinned ?? listed;
+      return item ? openBotEntry(item.entry) : drop("not listed");
+    }
+    if (action.kind === "pin") {
+      return listed?.kind === "member" && canPinMore ? pinMember(listed.id) : drop("cannot pin");
+    }
+    if (action.kind === "unpin") {
+      return pinned?.kind === "member" ? unpinMember(pinned.id) : drop("not pinned");
+    }
+    return sections.collapsible ? setShowAllBots((current) => !current) : drop("nothing to show");
+  };
   const demoPinned = demoEnabled ? demo.bots.filter((bot) => bot.pinned) : [];
   // Bots that need you first; the dot says why, the rows stay bots.
   const demoRows = demoEnabled
@@ -650,6 +677,63 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     </Pressable>
   );
 
+  const rnRoster = (
+    <>
+      <View
+        testID="bots-pinned-grid"
+        className="mb-5 flex-row flex-wrap items-start justify-around gap-y-4 px-4 pt-3"
+      >
+        {pinnedEntries.map(({ entry, idx, id }) => (
+          <PinnedBotFace
+            key={id}
+            entry={entry}
+            environmentId={roster.environmentId}
+            sessionRef={sessionRefs[idx] ?? null}
+            ownedAsks={ownedAsksAt(idx)}
+            machineLabelFor={machineLabelFor}
+            nowMs={nowMs}
+            visible={onScreen}
+            mainChat={homeRef}
+            showStatus={onlyBot}
+            onPress={() => openBotEntry(entry)}
+            onUnpin={entry.kind === "member" ? () => unpinMember(id) : undefined}
+          />
+        ))}
+      </View>
+      {unpinnedEntries.length > 0 ? (
+        <View className="mb-4">
+          <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
+            {gt("Bots")}
+          </Text>
+          {visibleUnpinned.map(({ entry, idx, id }) => (
+            <BotRow
+              key={entry.kind === "main" ? "main-row" : id}
+              entry={entry}
+              environmentId={roster.environmentId}
+              sessionRef={sessionRefs[idx] ?? null}
+              ownedAsks={ownedAsksAt(idx)}
+              machineLabelFor={machineLabelFor}
+              nowMs={nowMs}
+              visible={onScreen}
+              onPress={() => openBotEntry(entry)}
+              canPin={canPinMore}
+              onPin={entry.kind === "member" ? () => pinMember(id) : undefined}
+            />
+          ))}
+          {sections.collapsible ? (
+            <View className="px-5 pt-2">
+              <MobileBotActionChip
+                testID="bots-show-more"
+                label={moreLabel}
+                onPress={() => setShowAllBots((current) => !current)}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </>
+  );
+
   return (
     <View className="flex-1 bg-screen">
       <WorkspaceTabHeader
@@ -686,6 +770,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
       >
         {/* Pinned Bots Faces Row */}
         {demoEnabled ? (
+          <>
           <View className="mb-6 flex-row items-start justify-around px-4 pt-2">
             {demoPinned.map((bot) => (
               <Pressable
@@ -707,74 +792,41 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
               </Pressable>
             ))}
           </View>
-        ) : (
-          <View
-            testID="bots-pinned-grid"
-            className="mb-5 flex-row flex-wrap items-start justify-around gap-y-4 px-4 pt-3"
-          >
-            {pinnedEntries.map(({ entry, idx, id }) => (
-              <PinnedBotFace
-                key={id}
-                entry={entry}
-                environmentId={roster.environmentId}
-                sessionRef={sessionRefs[idx] ?? null}
-                ownedAsks={ownedAsksAt(idx)}
-                machineLabelFor={machineLabelFor}
-                nowMs={nowMs}
-                visible={onScreen}
-                mainChat={homeRef}
-                showStatus={onlyBot}
-                onPress={() => openBotEntry(entry)}
-                onUnpin={entry.kind === "member" ? () => unpinMember(id) : undefined}
-              />
-            ))}
-          </View>
-        )}
-
-        {demoEnabled ? (
-          demoRows.length > 0 ? (
+          {demoRows.length > 0 ? (
             <View className="mb-4">
               <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
                 {gt("Bots")}
               </Text>
               {demoRows.map(renderDemoBotRow)}
             </View>
-          ) : null
-        ) : unpinnedEntries.length > 0 ? (
-          <View className="mb-4">
-            <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
-              {gt("Bots")}
-            </Text>
-            {visibleUnpinned.map(({ entry, idx, id }) => (
-              <BotRow
-                key={entry.kind === "main" ? "main-row" : id}
-                entry={entry}
-                environmentId={roster.environmentId}
-                sessionRef={sessionRefs[idx] ?? null}
-                ownedAsks={ownedAsksAt(idx)}
-                machineLabelFor={machineLabelFor}
-                nowMs={nowMs}
-                visible={onScreen}
-                onPress={() => openBotEntry(entry)}
-                canPin={canPinMore}
-                onPin={entry.kind === "member" ? () => pinMember(id) : undefined}
-              />
-            ))}
-            {unpinnedEntries.length > COLLAPSED_UNPINNED_BOTS ? (
-              <View className="px-5 pt-2">
-                <MobileBotActionChip
-                  testID="bots-show-more"
-                  label={
-                    showAllBots
-                      ? gt("Show less")
-                      : gt("Show more ({count})", { count: hiddenUnpinnedCount })
-                  }
-                  onPress={() => setShowAllBots((current) => !current)}
-                />
-              </View>
-            ) : null}
-          </View>
-        ) : null}
+          ) : null}
+          </>
+        ) : nativeRoster ? (
+          <NativeBotRoster
+            items={[
+              ...pinnedEntries.map((item) => ({ ...item, section: "pinned" as const })),
+              ...visibleUnpinned.map((item) => ({ ...item, section: "list" as const })),
+            ]}
+            sessionRefs={sessionRefs}
+            ownedAsksAt={ownedAsksAt}
+            machineLabelFor={machineLabelFor}
+            nowMs={nowMs}
+            visible={onScreen}
+            mainChat={homeRef}
+            onlyBot={onlyBot}
+            canPinMore={canPinMore}
+            environmentId={roster.environmentId}
+            epoch={rosterEpoch}
+            populated={roster.bots.some((entry) => entry.profile !== null)}
+            source={roster.summary ? "kept" : roster.bots.length > 0 ? "live" : "none"}
+            listHeader={unpinnedEntries.length > 0 ? gt("Bots") : null}
+            more={sections.collapsible ? { label: moreLabel } : null}
+            onAction={onRosterAction}
+            fallback={rnRoster}
+          />
+        ) : (
+          rnRoster
+        )}
 
         {/* The fleet can be online while the selected Bot Home is unreachable. */}
         {!demoEnabled && hasAnyMachine && (onlineMachines === 0 || homeOffline || loadingHome || listFailed) ? (

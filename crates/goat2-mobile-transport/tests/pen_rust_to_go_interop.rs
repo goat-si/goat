@@ -3,8 +3,8 @@
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_mobile_transport::pen::client::{
-    PenClientError, PenDialOptions, WinningPathKind, dial_pen_session, splice_pen_stream,
-    upgrade_inner_websocket,
+    CachedHints, PenClientError, PenDialOptions, WinningPathKind, dial_pen_session,
+    dial_pen_session_with_hints, splice_pen_stream, upgrade_inner_websocket,
 };
 use goat2_mobile_transport::pen::identity::{PenIdentity, decode_b64url};
 use goat2_mobile_transport::pen::noise::{NEGOTIATED_REKEY_INTERVAL, PqMode};
@@ -471,4 +471,51 @@ async fn magicdns_quad100_udp_resolver_enforces_tailnet_only_answers() {
     let res2 =
         resolve_magicdns_quad100("mac.tail.ts.net", poisoned_dns, Duration::from_secs(2)).await;
     assert_eq!(res2, None);
+}
+
+// A machine whose pairing saved no relays (or none on the allowlist) still reaches the node over
+// the relays the node itself told this phone, as Go's DirectAddrCache.DialRelays races them first
+// even with nothing saved; the race reports the direct endpoints it tried in Go's bare form.
+#[tokio::test]
+async fn cached_relays_alone_reach_the_node_and_raced_endpoints_are_bare() {
+    let go = GoResponderGuard::spawn("release", "prefer");
+    let client_id = PenIdentity::generate().expect("generate client identity");
+    let opts = PenDialOptions {
+        channel: ChannelTag::Release,
+        pq_mode: PqMode::Prefer,
+        node_id: go.node_id.clone(),
+        remote_noise_pub: go.noise_pub,
+        relays: vec![],
+        fallback_relays: vec![],
+        direct: vec!["10.255.255.1:9".into()],
+        service: "echo".into(),
+        ws_path: "/ws".into(),
+        offer_rekey: true,
+        ask_refusal: true,
+        timeout: Duration::from_secs(10),
+        allow_loopback_direct: false,
+        enforce_relay_allowlist: false,
+    };
+    let cached = CachedHints {
+        direct: vec!["[fd7a:115c:a1e0::1]:9".into()],
+        relays: vec![go.relay_url()],
+    };
+    let (_link, _session, path, raced) = dial_pen_session_with_hints(
+        &opts,
+        &client_id,
+        &RelayWinnerCache::new(),
+        &cached,
+        &Notify::new(),
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("the node's own relay alone must reach it");
+    assert_eq!(path, WinningPathKind::Relay);
+    assert_eq!(
+        raced,
+        vec![
+            "10.255.255.1:9".to_string(),
+            "[fd7a:115c:a1e0::1]:9".to_string()
+        ]
+    );
 }

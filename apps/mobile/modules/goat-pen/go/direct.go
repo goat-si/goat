@@ -49,15 +49,17 @@ func ClearDirectAddrs() { directCache().Clear() }
 
 // observedDial reports the result to the cache: a session a relay won asks the node for its candidates in the
 // background (or drops cached ones that lost the race), and the node's 4401 forgets it, except its "unregistered"
-// answer (GOAT there restarting, Pen contract v1.15), which keeps what the node told this phone.
+// answer (GOAT there restarting, Pen contract v1.15), which keeps what the node told this phone, and except a refusal
+// to a dial that began before the phone unpaired and paired the node again (the token is no longer current).
 func observedDial(id *mobile.Identity, node *mobile.Node, open func() (*mobile.Stream, error)) (*mobile.Stream, error) {
 	cache := directCache()
 	epoch := cache.Epoch() // a dial under way while the phone unpairs must not fill the cache again
+	token := cache.DialToken(node.NodeID())
 	s, err := open()
 	path := ""
 	if err == nil {
 		path = s.Path()
 	}
-	cache.ObserveDialResult(epoch, id, node, path, err)
+	cache.ObserveDialResultFenced(epoch, token, id, node, path, err)
 	return s, err
 }

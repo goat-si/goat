@@ -9,6 +9,8 @@ import { forgetPenSocketNodeState } from "./penSocket";
 export interface PenDirectAddrsNative {
   forgetDirectAddrs(nodeId: string): Promise<void>;
   clearDirectAddrs(): Promise<void>;
+  /** The fenced sign-out forget (goat-pen forgetDirectAddrsStoredBefore); absent in older test doubles. */
+  forgetDirectAddrsStoredBefore?(nodeId: string, atMs: number): Promise<void>;
 }
 
 /**
@@ -29,21 +31,74 @@ export async function forgetPenDirectAddrsForEnvironment(
   }
   if (nodeIds.length === 0) return;
   const native = loadNative();
-  await Promise.all(nodeIds.map(async (nodeId) => {
+  await settleAll(nodeIds.map(async (nodeId) => {
     forgetPenSocketNodeState(nodeId);
-    await Promise.all([
-      activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
-      native.then((pen) => pen.forgetDirectAddrs(nodeId)),
-    ]);
+    await forgetNode(nodeId, native);
   }));
 }
 
-/** Drops every node's direct addresses (clearing all of the phone's caches). */
+/**
+ * Drops the direct addresses of these nodes learned up to storedBeforeMs, or later by a dial begun by then (the machines
+ * an account signing out stored with its key): penMachines runs it inside its write queue, before the records change,
+ * with a cutoff taken right before this call, so a forget that completes after the queue moved on leaves what a new
+ * pairing's dials learned since. A native build without the fenced forget rejects (nothing is forgotten).
+ * Every node is attempted; the first failure is reported after all settled.
+ */
+export async function forgetPenDirectAddrsForNodes(
+  nodeIds: readonly string[],
+  storedBeforeMs: number,
+  loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
+): Promise<void> {
+  if (nodeIds.length === 0) return;
+  const native = loadNative();
+  await settleAll(nodeIds.map((nodeId) => forgetNode(nodeId, native, storedBeforeMs)));
+}
+
+/**
+ * Rust's admission generation moves before Go forgets: a Rust dial that takes Go's token after Go's forget has then
+ * already lost its admission, so it can neither use nor report what Go held before (the Rust transport holds no hints).
+ * Go's forget runs even when Rust's fails; the first failure is reported afterwards.
+ */
+async function forgetNode(nodeId: string, native: Promise<PenDirectAddrsNative>, storedBeforeMs?: number): Promise<void> {
+  await inOrder(
+    () => activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
+    async () => {
+      const pen = await native;
+      if (storedBeforeMs === undefined) {
+        await pen.forgetDirectAddrs(nodeId);
+      } else if (typeof pen.forgetDirectAddrsStoredBefore === "function") {
+        await pen.forgetDirectAddrsStoredBefore(nodeId, storedBeforeMs);
+      } else {
+        // Never an unfenced forget for the sign-out: run late, it could erase what a new pairing learned.
+        throw new Error("this native build has no fenced direct-address forget");
+      }
+    },
+  );
+}
+
+/** Drops every node's direct addresses (clearing all of the phone's caches); Rust's generations move first. */
 export async function clearPenDirectAddrs(
   loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
 ): Promise<void> {
-  await Promise.all([
-    activeRustPenAdapter()?.clearDirectAddrs(),
-    loadNative().then((pen) => pen.clearDirectAddrs()),
-  ]);
+  const native = loadNative();
+  await inOrder(
+    () => activeRustPenAdapter()?.clearDirectAddrs(),
+    async () => (await native).clearDirectAddrs(),
+  );
+}
+
+/** Runs first, then second whatever first did; rejects with the first failure once both ran. */
+async function inOrder(first: () => Promise<unknown> | undefined, second: () => Promise<unknown>): Promise<void> {
+  const firstResult = await Promise.allSettled([Promise.resolve().then(first)]);
+  const secondResult = await Promise.allSettled([Promise.resolve().then(second)]);
+  for (const result of [...firstResult, ...secondResult]) {
+    if (result.status === "rejected") throw result.reason;
+  }
+}
+
+/** Waits for every one; rejects with the first failure only after all settled. */
+async function settleAll(work: readonly Promise<unknown>[]): Promise<void> {
+  for (const result of await Promise.allSettled(work)) {
+    if (result.status === "rejected") throw result.reason;
+  }
 }

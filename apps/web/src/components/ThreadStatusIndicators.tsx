@@ -43,7 +43,7 @@ import {
 } from "./Sidebar.logic";
 
 import type { SidebarThreadSummary } from "../types";
-import { formatWorktreePathForDisplay } from "../worktreeCleanup";
+import { projectFolderLabel } from "@goat2/contracts-rs";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import {
   PULL_REQUEST_STATE_PRESENTATION,
@@ -592,7 +592,9 @@ export function ThreadTerminalStatusButton({
 
 export function ThreadWorktreeIndicator({
   thread,
+  projectName,
 }: {
+  projectName?: string | null;
   thread: Pick<SidebarThreadSummary, "id" | "branch" | "worktreePath">;
 }) {
   const worktreePath = thread.worktreePath?.trim();
@@ -600,10 +602,8 @@ export function ThreadWorktreeIndicator({
     return null;
   }
 
-  const displayPath = formatWorktreePathForDisplay(worktreePath);
-  const tooltip = thread.branch
-    ? `Worktree: ${displayPath} (${thread.branch})`
-    : `Worktree: ${displayPath}`;
+  const name = projectFolderLabel(worktreePath, projectName);
+  const tooltip = `Worktree${name ? ": " + name : ""}${thread.branch ? " (" + thread.branch + ")" : ""}`;
 
   return (
     <Tooltip>

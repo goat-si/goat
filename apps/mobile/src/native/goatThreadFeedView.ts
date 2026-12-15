@@ -6,6 +6,7 @@ interface ExpoGlobalWithViewConfig {
     modules?: {
       GoatThreadFeed?: {
         historyRevision?: number;
+        visibleRangeRevision?: number;
         structuredBatch?: boolean;
         isBackendAvailable?: () => boolean;
       };
@@ -33,4 +34,13 @@ export function goatThreadFeedBackendAvailable(): boolean {
 // binaries and builds without the JSI module keep the RN paging path.
 export function goatThreadFeedHistoryAvailable(): boolean {
   return (globalThis as ExpoGlobalWithViewConfig).expo?.modules?.GoatThreadFeed?.historyRevision === 1;
+}
+
+/**
+ * Whether the native feed emits revision-tagged post-layout visible ranges (used for unread
+ * divider tracking without stale pre-insertion settlement). Older OTA binaries stay on RN for unread.
+ */
+export function goatThreadFeedVisibleRangeAvailable(): boolean {
+  const revision = (globalThis as ExpoGlobalWithViewConfig).expo?.modules?.GoatThreadFeed?.visibleRangeRevision;
+  return typeof revision === "number" && revision >= 1;
 }

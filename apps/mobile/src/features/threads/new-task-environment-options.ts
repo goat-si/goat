@@ -3,7 +3,7 @@ import { repositoryGroupingKeyOf, type EnvironmentId } from "@goat2/contracts";
 
 import type { NewTaskFleetMachine } from "./new-task-fleet-machines";
 import type { NewTaskEnvironmentOption } from "./new-task-flow-types";
-import { workspaceFolderName } from "./new-task-project-selection";
+import { projectMatchTitle, workspaceFolderName } from "./new-task-project-selection";
 
 /**
  * The machines New Thread's "on <machine>" picker offers. A draft without a project: the machines with a folder for
@@ -38,7 +38,7 @@ export function newTaskEnvironmentOptions(input: {
   const selectedWorkspaceBasename = selectedProject
     ? workspaceFolderName(selectedProject.workspaceRoot)
     : null;
-  const selectedProjectTitle = selectedProject?.title ?? null;
+  const selectedProjectTitle = selectedProject ? projectMatchTitle(selectedProject) : null;
   const seen = new Set<EnvironmentId>();
   const result: Array<NewTaskEnvironmentOption> = [];
   const hostsSelectedRepository = (project: EnvironmentProject) => {
@@ -57,7 +57,7 @@ export function newTaskEnvironmentOptions(input: {
     return (
       (selectedWorkspaceBasename !== null &&
         workspaceFolderName(project.workspaceRoot) === selectedWorkspaceBasename) ||
-      (selectedProjectTitle !== null && project.title === selectedProjectTitle)
+      (selectedProjectTitle !== null && projectMatchTitle(project) === selectedProjectTitle)
     );
   };
   for (const project of input.projects) {

@@ -692,6 +692,9 @@ fn start_host(
         .env("GOAT2_DATA_DIR", base.join("data"))
         .env("GOAT2_HOST_PORT", "0")
         .env("GOAT2_HOST_TOKEN", &token)
+        // A standalone replay has no Hub. Automatic Pool enrollment can create the
+        // main bot after cards_caught_up, making it look like a stray scenario thread.
+        .env("GOAT2_CONTROL_PLANE", "off")
         .env("GOAT2_ENGINE", "codex")
         .env("GOAT2_CODEX_BIN", &fake)
         .env("GOAT2_PARITY_FAKE_DIR", base.join("fake"))

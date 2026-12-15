@@ -697,7 +697,8 @@ pub fn allowed_relays(channel: ChannelTag, offered: &[String]) -> Vec<String> {
             continue;
         };
         let https = format!("https://{}", origin.trim_start_matches("wss://"));
-        let trimmed = s.trim_end_matches('/');
+        // At most one trailing slash, as Go's relays.Allowed (strings.TrimSuffix).
+        let trimmed = s.strip_suffix('/').unwrap_or(s);
         if trimmed != origin && trimmed != https {
             continue;
         }

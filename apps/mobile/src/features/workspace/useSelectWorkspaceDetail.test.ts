@@ -5,10 +5,31 @@ const mocks = vi.hoisted(() => ({
   prepareGoatBotConversation: vi.fn(),
   startOpeningEnvironmentThread: vi.fn(),
   preloadConversationRouteScreen: vi.fn(),
+  homeEnvId: "env-a" as string | null,
+  poolRoute: undefined as unknown,
+  poolRouteLive: true,
+  catalogReady: true,
+  catalogEntries: new Set(["env-a", "env-b", "env-c"]),
+  refusedEnvs: new Set<string>(),
+  resolvedTarget: { kind: "unresolved" } as
+    | { readonly kind: "resolved"; readonly environmentId: string; readonly threadId: string | null }
+    | { readonly kind: "unresolved" }
+    | { readonly kind: "blocked" },
 }));
 
 vi.mock("../../state/threads", () => ({
+  isEnvironmentConnectionRefused: (envId: string) => mocks.refusedEnvs.has(envId),
   prepareGoatBotConversation: mocks.prepareGoatBotConversation,
+  readPassiveGoatBotTargetContext: () => ({
+    homeEnvironmentId: mocks.homeEnvId,
+    poolRoute: mocks.poolRoute,
+    poolRouteLive: mocks.poolRouteLive,
+    catalog: {
+      isReady: mocks.catalogReady,
+      entries: new Map([...mocks.catalogEntries].map((id) => [id, true])),
+    },
+  }),
+  resolvePassiveBotTarget: () => mocks.resolvedTarget,
   startOpeningEnvironmentThread: mocks.startOpeningEnvironmentThread,
 }));
 vi.mock("../../deferred-route-screens", () => ({
@@ -19,6 +40,8 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ dispatch: v
 vi.mock("../layout/adaptive-workspace-context", () => ({ useAdaptiveWorkspaceLayout: () => ({}) }));
 
 import {
+  captureWorkspaceDetailTapSnapshot,
+  isWorkspaceDetailTapStillValid,
   resetConversationRoutePreloadsForTests,
   scheduleConversationRoutePreloads,
   startOpeningDetail,
@@ -26,7 +49,99 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.homeEnvId = "env-a";
+  mocks.poolRoute = undefined;
+  mocks.poolRouteLive = true;
+  mocks.catalogReady = true;
+  mocks.catalogEntries = new Set(["env-a", "env-b", "env-c"]);
+  mocks.refusedEnvs = new Set();
+  mocks.resolvedTarget = { kind: "unresolved" };
   resetConversationRoutePreloadsForTests();
+});
+
+describe("delayed tap revalidation", () => {
+  it("rejects a new owner revision even when the computer and member id still match", () => {
+    const tap = { name: "GoatBot", params: { botId: "scout" } } as const;
+    const route = {
+      sourceId: "env-a",
+      environmentId: "env-a",
+      owner: { clusterId: "cluster", nodeId: "node", generation: 1, rosterRevision: 1 },
+    };
+    mocks.poolRoute = route;
+    const snapshot = captureWorkspaceDetailTapSnapshot(tap);
+    expect(isWorkspaceDetailTapStillValid(tap, snapshot)).toBe(true);
+    mocks.poolRoute = { ...route, owner: { ...route.owner, rosterRevision: 2 } };
+    expect(isWorkspaceDetailTapStillValid(tap, snapshot)).toBe(false);
+  });
+
+  it("does not replay a blocked tap when the same bot id becomes available", () => {
+    const tap = { name: "GoatBot", params: { botId: "scout" } } as const;
+    mocks.resolvedTarget = { kind: "blocked" };
+    const snapshot = captureWorkspaceDetailTapSnapshot(tap);
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-a", threadId: "new-scout" };
+    expect(isWorkspaceDetailTapStillValid(tap, snapshot)).toBe(false);
+  });
+
+  it("invalidates normal, explicit-roster, and multi-chat taps on home/owner drift, B->C remap, thread remap, or destination refusal", () => {
+    const tap = { name: "GoatBot", params: { botId: "scout" } } as never;
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };
+    const snap = captureWorkspaceDetailTapSnapshot(tap);
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(true);
+
+    // Cross-computer destination member B becomes refused before execution.
+    mocks.refusedEnvs.add("env-b");
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    mocks.refusedEnvs.delete("env-b");
+
+    // B -> C remap against the now-current roster projection aborts stale navigation.
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-c", threadId: "scout-thread-1" };
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+
+    // Same computer B, sessionThreadId remap aborts stale navigation.
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-2" };
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+
+    // Bot removed/blocked before execution aborts stale navigation.
+    mocks.resolvedTarget = { kind: "blocked" };
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };
+
+    // Multi-chat / task route on B captures B independently of lease eligibility and rejects B refusal.
+    const multiChatTap = { name: "GoatBot", params: { botId: "scout", taskId: "task-1" } } as never;
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: null };
+    const multiSnap = captureWorkspaceDetailTapSnapshot(multiChatTap);
+    expect(isWorkspaceDetailTapStillValid(multiChatTap, multiSnap)).toBe(true);
+    mocks.refusedEnvs.add("env-b");
+    expect(isWorkspaceDetailTapStillValid(multiChatTap, multiSnap)).toBe(false);
+    mocks.refusedEnvs.delete("env-b");
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };
+
+    // Pool owner becomes non-live via host_status before delayed execution.
+    mocks.poolRouteLive = false;
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    mocks.poolRouteLive = true;
+
+    // Home environment drifts while deferred (affects both normal and explicit-roster taps).
+    const explicitTap = { name: "GoatBot", params: { botId: "scout", rosterEnvironmentId: "env-a" } } as never;
+    const explicitSnap = captureWorkspaceDetailTapSnapshot(explicitTap);
+    mocks.homeEnvId = "env-b";
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    expect(isWorkspaceDetailTapStillValid(explicitTap, explicitSnap)).toBe(false);
+
+    // Restored home but refused before delayed execution.
+    mocks.homeEnvId = "env-a";
+    mocks.refusedEnvs.add("env-a");
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+  });
+
+  it("invalidates Thread taps when environment is removed or refused before execution", () => {
+    const tap = { name: "Thread", params: { environmentId: "env-a", threadId: "t-1" } } as never;
+    const snap = captureWorkspaceDetailTapSnapshot(tap);
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(true);
+
+    mocks.catalogEntries.delete("env-a");
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+  });
 });
 
 describe("startOpeningDetail", () => {

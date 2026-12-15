@@ -13,7 +13,8 @@
 //! ends carry over (Copilot background agents finish later); they are written as interrupted when
 //! the turn is interrupted or failed, or when the agent process ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use goat2_contracts::{
     ItemId, NativeItemRef, NativeRefStrength, SubagentActivity, SubagentOrigin, SubagentStep,
@@ -122,6 +123,11 @@ fn sanitize_live_name(raw: &str, max_utf16: usize) -> Option<String> {
     contract_name(&trimmed, max_utf16).then_some(trimmed)
 }
 
+fn clean_live_name(raw: &str, max_utf16: usize, scrub: &dyn Fn(&str) -> String) -> Option<String> {
+    let redacted = scrub(&goat2_secret_redaction::redact_text(raw));
+    sanitize_live_name(&redacted, max_utf16)
+}
+
 fn build_live_detail(
     started_ms: i64,
     last_ms: i64,
@@ -147,7 +153,7 @@ fn build_live_detail(
             .tools
             .iter()
             .take(16)
-            .filter_map(|t| sanitize_live_name(&scrub(t), 200))
+            .filter_map(|t| clean_live_name(t, 200, scrub))
             .collect();
         let at = serde_json::from_value(Value::String(rfc3339_ms(step.at_ms))).ok();
         let kept = SubagentStep {
@@ -156,7 +162,7 @@ fn build_live_detail(
             model: step
                 .model
                 .as_deref()
-                .and_then(|m| sanitize_live_name(m, 200)),
+                .and_then(|m| clean_live_name(m, 200, scrub)),
             text,
             tools: (!tools.is_empty()).then_some(tools),
             error: step.error.then_some(true),
@@ -180,7 +186,7 @@ fn build_live_detail(
     goat2_engine_api::SubagentDetail {
         activity: SubagentActivity { steps, truncated },
         result: result.map(scrub),
-        model: model.and_then(|m| sanitize_live_name(m, 200)),
+        model: model.and_then(|m| clean_live_name(m, 200, scrub)),
         duration_ms,
     }
 }
@@ -306,6 +312,7 @@ pub struct SubagentTracker {
     driver: String,
     provider_instance_id: String,
     session_id: String,
+    redaction: Option<Arc<crate::tool_redaction::ToolRedaction>>,
     subagents: Vec<Subagent>,
     /// Root tool calls the projector must not see (subagent launches, provisional tools).
     held_tools: HashMap<String, ToolState>,
@@ -317,12 +324,29 @@ pub struct SubagentTracker {
     child_states: HashMap<String, (TurnItemStatus, Option<String>)>,
     /// Delegations seen before their Agent/Task tool: tool id -> child session.
     delegations: HashMap<String, String>,
+    /// Child session ids already present on disk before a turn started (snapshotted at turn start
+    /// so an unbound subagent in a new or resumed turn never binds a stale prior-turn descriptor).
+    preexisting_children: HashSet<String>,
+    /// Wake signals (`send_message`) naming a child session before its disk descriptor was bound
+    /// (`child_id_lower -> (wake_ms, record_len_floor)`), bounded to [MAX_PENDING_CHILDREN].
+    pending_wakes: HashMap<String, (i64, u64)>,
     /// Finished subagents' item ids and child sessions, newest last (G25 2C): the child's
     /// transcript stays readable after the subagent itself is dropped. At most
     /// [MAX_FINISHED_CHILDREN].
     finished_children: std::collections::VecDeque<(String, String)>,
     /// Finished subagents' bounded live step snapshots for drivers without a disk transcript.
     finished_details: std::collections::VecDeque<(String, FinishedSubagentDetail)>,
+}
+
+/// What [SubagentTracker::idle_watch_due] hands to the off-lock idle watch loop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdleWatchDue {
+    /// Already-bound children of the active turn quiet long enough to probe for idleness.
+    pub bound: Vec<(String, u64)>,
+    /// Unbound running subagents of the active turn whose child session can be resolved from disk.
+    pub unbound: Vec<crate::flavor::UnboundSubagent>,
+    /// Child session ids already owned by prior turns or other subagents in this session.
+    pub excluded_children: HashSet<String>,
 }
 
 /// A child's record read off the lock as idle ([SubagentTracker::child_idle]).
@@ -334,9 +358,13 @@ pub struct IdleRead<'a> {
     pub seen_activity: u64,
     /// The record's last answer, scrubbed, and where its line starts in the record.
     pub final_response: Option<String>,
+    /// The model reported on the child's final step, if valid and secret-free.
+    pub model: Option<String>,
     pub step_offset: u64,
     /// The child's record says its parent stopped it ([crate::flavor::ChildIdle::stopped]).
     pub stopped: bool,
+    /// Permanent kill (`SUBAGENT_STATE_KILLED`): supersedes concurrent activity and wake floors.
+    pub permanent_stop: bool,
 }
 
 /// Finished subagents whose child session a session keeps for transcript reads.
@@ -420,6 +448,19 @@ impl SubagentTracker {
 
     pub fn set_session(&mut self, session_id: &str) {
         self.session_id = session_id.to_owned();
+    }
+
+    pub fn set_redaction(&mut self, redaction: Arc<crate::tool_redaction::ToolRedaction>) {
+        self.redaction = Some(redaction);
+    }
+
+    fn clean_model(&self, raw: &str) -> Option<String> {
+        let shared = goat2_secret_redaction::redact_text(raw);
+        let scrubbed = match self.redaction.as_deref() {
+            Some(redaction) => redaction.replace_all(&shared),
+            None => shared,
+        };
+        sanitize_live_name(&scrubbed, 200)
     }
 
     fn by_native_or_child(&self, native: &str, child: Option<&str>) -> Option<usize> {
@@ -631,6 +672,7 @@ impl SubagentTracker {
                 self.subagents.len() - 1
             }
         };
+        let cleaned_model = update.model.as_deref().and_then(|m| self.clean_model(m));
         let subagent = &mut self.subagents[index];
         if let Some(title) = update
             .title
@@ -643,13 +685,8 @@ impl SubagentTracker {
         if !update.prompt.trim().is_empty() {
             subagent.prompt = update.prompt.clone();
         }
-        if let Some(model) = update
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
-            subagent.model = Some(model.to_owned());
+        if let Some(model) = cleaned_model {
+            subagent.model = Some(model);
         }
         subagent.status = update.status.clone();
         // v1 :1999-2008: a finished child's reported result stands in for a reply it never streamed.
@@ -674,8 +711,8 @@ impl SubagentTracker {
         if let Some(child) = &child
             && self.subagents[index].child_session_id.is_none()
         {
-            let (state, _) = self.bind(index, child, flavor);
-            stashed = state.map(|state| (child.clone(), state));
+            let outcome = self.bind(index, child, flavor);
+            stashed = outcome.stashed_state.map(|state| (child.clone(), state));
         }
         self.publish(index, turn, out);
         if let Some((child, (status, result))) = stashed {
@@ -751,6 +788,41 @@ impl SubagentTracker {
             })
     }
 
+    /// Exact lookup context for an unbound active subagent item (for `read_subagent_detail`).
+    ///
+    /// Returns `(target_native_task_id, all_unbound_siblings_in_turn, excluded_children)` so the
+    /// resolver sees sibling ambiguity (for instance, two same-role launches where only one
+    /// descriptor has flushed so far) and refuses to attribute sibling B's transcript to A.
+    pub fn unbound_lookup_for_item(
+        &self,
+        item_id: &str,
+    ) -> Option<(String, Vec<crate::flavor::UnboundSubagent>, HashSet<String>)> {
+        let target = self
+            .subagents
+            .iter()
+            .find(|s| Self::item_id_of(s) == item_id && s.child_session_id.is_none())?;
+        let target_native_id = target.native_task_id.clone();
+        let owner_turn = target.owner_turn_id.as_str();
+        let mut siblings = Vec::new();
+        for s in self.subagents.iter() {
+            let is_target = s.native_task_id == target_native_id;
+            let active_sibling = s.owner_turn_id == owner_turn
+                && s.child_session_id.is_none()
+                && !s.quiet
+                && blocks_settlement(s.status.clone());
+            if is_target || active_sibling {
+                siblings.push(crate::flavor::UnboundSubagent {
+                    native_task_id: s.native_task_id.clone(),
+                    role: s.title.clone().unwrap_or_default(),
+                    prompt: s.prompt.clone(),
+                    seen_activity: s.activity,
+                    quiet_ready: false,
+                });
+            }
+        }
+        Some((target_native_id, siblings, self.excluded_children()))
+    }
+
     /// The subagent's display title/role for `item_id` (running or finished), used as a fallback
     /// lookup key when disk subagent metadata exists before `child_session_id` was bound on wire.
     pub fn title_of_item(&self, item_id: &str) -> Option<String> {
@@ -808,5 +880,6 @@ impl SubagentTracker {
 }
 
 mod events;
+mod idle;
 #[cfg(test)]
 mod tests;

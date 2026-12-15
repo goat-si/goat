@@ -5,9 +5,9 @@ import * as DateTime from "effect/DateTime";
 import { EnvironmentId, OrchestrationV2ShellSnapshot, OrchestrationV2ShellStreamItem } from "@goat2/contracts";
 import type { DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
 import { hasUnseenCompletion, isThreadWoke } from "../state/threadListPriority.ts";
-import { presentThreadShell } from "../state/models.ts";
+import { presentThreadShell, scopeProject } from "../state/models.ts";
 import { threadWokeAt } from "../state/threadSettled.ts";
-import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, STAND_IN_FIELDS } from "./shellProjection.ts";
+import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, realProjectShells, STAND_IN_FIELDS } from "./shellProjection.ts";
 
 const planSwitch = vi.hoisted(() => ({ on: false }));
 vi.mock("@goat2/client/plan-mode-switch", () => ({
@@ -66,6 +66,26 @@ describe("GOAT 2 shell projection", () => {
       // A card from a host that does not report its checkout: a home folder is still No project.
       card("old-host-home", { engine: { ...card("x").engine, cwd: "/Users/jun" } }),
     ];
+
+    it("uses the managed repository name without rewriting folder identity or workspaceRoot", () => {
+      const cwd = "C:\\Users\\dev\\.goat2\\worktrees\\goat2\\goat-1234567890abcdef";
+      const snap = projectShellSnapshot([card("old", { engine: { ...card("old").engine, cwd } })], [], "host");
+      valid(snap);
+      const raw = snap.projects[0]!;
+      expect(raw).toMatchObject({ id: "goat2-folder:" + cwd, title: "goat-1234567890abcdef", workspaceRoot: cwd });
+      expect(scopeProject(EnvironmentId.make("host"), raw).title).toBe("goat2");
+    });
+
+    it("presents the same registered name in snapshots and live updates without changing the stored title", () => {
+      const title = "38ad751d-d84f-a82d-eac1-d8c789da2d91";
+      const workspaceRoot = "/home/dev/.goat2/worktrees/goat2/" + title;
+      const project = { id: "registered", title, workspaceRoot, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null } as Project;
+      const snapshot = projectShellSnapshot([], [project], "host");
+      for (const raw of [snapshot.projects[0]!, realProjectShells([project])[0]!]) {
+        expect(raw.title).toBe(title);
+        expect(scopeProject(EnvironmentId.make("host"), raw)).toMatchObject({ title: "goat2", workspaceRoot });
+      }
+    });
 
     it("files linked worktrees under their main checkout and folders outside any repository under No project", () => {
       const snap = projectShellSnapshot(fleet, [], "host");
