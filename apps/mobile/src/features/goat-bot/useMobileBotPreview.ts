@@ -81,7 +81,7 @@ type Items = ReturnType<typeof useThreadVisibleTurnItems>;
 // For plain conversations, only the newest visible message sets the excerpt and only
 // the newest reply can make it unread. The normal builder still handles quotes and files.
 // Tasks, artifacts and channel questions need the full ordering and revision history.
-export function previewItems(items: Items): Items {
+function previewItems(items: Items): Items {
   if (items.length <= 2) return items;
   let newest = -1;
   let reply = -1;

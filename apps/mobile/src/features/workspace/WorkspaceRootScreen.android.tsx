@@ -20,7 +20,7 @@ import { useKeyboardState } from "react-native-keyboard-controller";
 import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { HomeRouteScreen } from "./deferredBotHomeParts";
+import { HomeRouteScreen } from "../home/deferredHomeRouteScreen";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { AccountMenuPopover } from "./AccountMenuPopover";
 import { androidFallbackBackTab } from "./android-workspace-tabs";

@@ -207,15 +207,15 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
     const [rawPenScopes, rawCredentials] = yield* Effect.all(
       [
         Effect.forEach(penTargets, (target) => Effect.promise(() => penScope(target)), {
-          concurrency: "unbounded",
+          concurrency: 2,
         }),
         Effect.forEach(
           bearerSourceIds,
           (sourceId) => credentials.get(credentialConnectionId(sourceId)),
-          { concurrency: "unbounded" },
+          { concurrency: 2 },
         ),
       ],
-      { concurrency: "unbounded" },
+      { concurrency: 2 },
     );
     const penScopes = rawPenScopes.filter((scope): scope is string => scope !== null);
     const secrets = new Set<string>();

@@ -1,5 +1,8 @@
-import { deferredScreen } from "../layout/deferredRouteScreen";
+import { createElement, type ComponentProps } from "react";
 
-export const NativeChatFeed = deferredScreen(
-  () => (require("./GoatBotNativeFeed") as typeof import("./GoatBotNativeFeed")).GoatBotNativeFeed,
-);
+type Props = ComponentProps<typeof import("./GoatBotNativeFeed").GoatBotNativeFeed>;
+
+export function NativeChatFeed(props: Props) {
+  const Screen = (require("./GoatBotNativeFeed") as typeof import("./GoatBotNativeFeed")).GoatBotNativeFeed;
+  return createElement(Screen, props);
+}

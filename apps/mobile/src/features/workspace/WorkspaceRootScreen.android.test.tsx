@@ -101,7 +101,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     systemColorsActive: false,
   }),
 }));
-vi.mock("./deferredBotHomeParts", () => ({
+vi.mock("../home/deferredHomeRouteScreen", () => ({
   HomeRouteScreen: ({ onNewTerminal }: { onNewTerminal?: () => void }) => (
     <div data-testid={onNewTerminal ? "phone-home" : "native-home"} />
   ),

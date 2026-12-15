@@ -98,34 +98,6 @@ function getInFlightMap(registry: AtomRegistry.AtomRegistry) {
   return map;
 }
 
-async function restoreEnvironmentPair(
-  persistence: NonNullable<ReturnType<typeof getKeptSummaryPersistence>>,
-  lease: ReturnType<NonNullable<ReturnType<typeof getKeptSummaryPersistence>>["store"]["lease"]>,
-  scopes: ReadonlyArray<string>,
-  now: number,
-  onBots?: (bots: KeptSummary<"bots">) => void,
-): Promise<{
-  readonly bots: KeptSummary<"bots"> | null;
-  readonly asks: KeptSummary<"asks"> | null;
-}> {
-  if ("restorePair" in persistence.store && typeof persistence.store.restorePair === "function") {
-    return persistence.store.restorePair(lease, scopes, now, onBots ? { onBots } : undefined);
-  }
-  const botsPromise = persistence.store.restore(lease, "bots", scopes, now).then((bots) => {
-    if (bots !== null && persistence.store.isCurrent(lease)) onBots?.(bots);
-    return bots;
-  });
-  const asksPromise = persistence.store.restore(lease, "asks", scopes, now);
-  let [bots, asks] = await Promise.all([botsPromise, asksPromise]);
-  if (!persistence.store.isCurrent(lease)) return { bots: null, asks: null };
-  if (bots !== null && asks !== null && bots.scope !== asks.scope) {
-    if (bots.readAt >= asks.readAt)
-      asks = await persistence.store.restore(lease, "asks", [bots.scope], now);
-    else bots = await persistence.store.restore(lease, "bots", [asks.scope], now);
-  }
-  return persistence.store.isCurrent(lease) ? { bots, asks } : { bots: null, asks: null };
-}
-
 export function useOfflineBotSummary(
   environmentId: EnvironmentId | null,
   visible: boolean,
@@ -306,12 +278,11 @@ export function useKeptBotSummary(
               : verified.filter((scope) => scope.split(".", 1)[0] === route);
           const now = Math.max(Date.now(), expiredAt);
           const valid = () => persistence.store.isCurrent(lease);
-          const { bots: restoredBots, asks: restoredAsks } = await restoreEnvironmentPair(
-            persistence,
+          const { bots: restoredBots, asks: restoredAsks } = await persistence.store.restorePair(
             lease,
             scopes,
             now,
-            (early) => {
+            { onBots: (early) => {
               if (!readable(environmentId)) return;
               const update = {
                 summary: { environmentId, bots: early, asks: null },
@@ -319,7 +290,7 @@ export function useKeptBotSummary(
               };
               flight.earlyBots = update;
               for (const listener of botsListeners) listener(update);
-            },
+            } },
           );
           if (!persistence.store.isCurrent(lease) || !readable(environmentId)) {
             return { summary: null, valid: () => false };
@@ -385,8 +356,7 @@ export function useKeptBotSummary(
           route === null ? verified : verified.filter((scope) => scope.split(".", 1)[0] === route);
         if (!current) return;
         const now = Math.max(Date.now(), expiredAt);
-        const { bots: restoredBots, asks: restoredAsks } = await restoreEnvironmentPair(
-          persistence,
+        const { bots: restoredBots, asks: restoredAsks } = await persistence.store.restorePair(
           lease,
           scopes,
           now,

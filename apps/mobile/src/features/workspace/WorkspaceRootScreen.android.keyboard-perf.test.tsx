@@ -85,7 +85,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     systemColorsActive: false,
   }),
 }));
-vi.mock("./deferredBotHomeParts", () => ({ HomeRouteScreen: () => null }));
+vi.mock("../home/deferredHomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
 
 import { WorkspaceRootScreen } from "./WorkspaceRootScreen.android";
 

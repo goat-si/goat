@@ -1,9 +1,8 @@
-// These screens share workspace chrome, but neither is needed to display the Bots list.
-import { deferredScreen } from "../layout/deferredRouteScreen";
+import { createElement, type ComponentProps } from "react";
 
-export const HomeRouteScreen = deferredScreen(
-  () => (require("../home/HomeRouteScreen") as typeof import("../home/HomeRouteScreen")).HomeRouteScreen,
-);
-export const BotsTabNewBotSheet = deferredScreen(
-  () => (require("./BotsTabNewBotSheet") as typeof import("./BotsTabNewBotSheet")).BotsTabNewBotSheet,
-);
+type Props = ComponentProps<typeof import("./BotsTabNewBotSheet").BotsTabNewBotSheet>;
+
+export function BotsTabNewBotSheet(props: Props) {
+  const Screen = (require("./BotsTabNewBotSheet") as typeof import("./BotsTabNewBotSheet")).BotsTabNewBotSheet;
+  return createElement(Screen, props);
+}

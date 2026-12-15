@@ -266,7 +266,8 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         await recoverInvalidations(lease.id);
         if (!isCurrent(lease)) return { bots: null, asks: null };
         const botsPromise = readKind(lease, "bots", scopes, now).then((bots) => {
-          if (bots !== null && isCurrent(lease)) options?.onBots?.(bots);
+          // Multiple credentials may disagree on the newest scope. Resolve that conflict first.
+          if (bots !== null && scopes.length === 1 && isCurrent(lease)) options?.onBots?.(bots);
           return bots;
         });
         const asksPromise = readKind(lease, "asks", scopes, now);
