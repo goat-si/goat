@@ -10631,7 +10631,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             engine_ref: None,
         }),
     ];
-    for i in 0..560 {
+    for i in 0..610 {
         events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
             run_id: RunId::new("rB"),
             engine_locator: None,
@@ -10684,9 +10684,9 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             }))],
         )
         .unwrap();
-    let _ = host
-        .lines
-        .send(ThreadLive::Line(Arc::new(b_batch.lines[0].clone())));
+    for line in &b_batch.lines {
+        let _ = host.lines.send(ThreadLive::Line(Arc::new(line.clone())));
+    }
     let _ = host
         .lines
         .send(ThreadLive::Line(Arc::new(switch_back.lines[0].clone())));
@@ -10724,5 +10724,76 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
     assert!(
         saw_reset && saw_in_a && saw_reply_a && replay_line_count <= 500,
         "trimmed compact subscriber must reset on live switch past 500 seqs and deliver <=500 lines with Branch A: reset={saw_reset} inA={saw_in_a} replyA={saw_reply_a} lines={replay_line_count}"
+    );
+
+    // Also verify desktop (`compactWindow: false`) caps branched replays below web's 1500-line
+    // `MAX_LIVE_THREAD_LINES` ceiling (<= 1200 lines) while keeping Branch A intact.
+    let mut extra_b = Vec::new();
+    for i in 610..1550 {
+        extra_b.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: RunId::new("rB"),
+            engine_locator: None,
+            blob: None,
+            item: TurnItem {
+                id: ItemId::new(format!("mB_{i}")),
+                thread_id: id.clone(),
+                run_id: Some(RunId::new("rB")),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: (i + 1) as u32,
+                status: TurnItemStatus::Completed,
+                title: None,
+                started_at: Some(ts.clone()),
+                completed_at: Some(ts.clone()),
+                updated_at: ts.clone(),
+                body: TurnItemBody::AssistantMessage {
+                    message_id: format!("mB_{i}").into(),
+                    text: format!("step {i}"),
+                    streaming: false,
+                    phase: None,
+                    delivery: None,
+                    attachments: None,
+                },
+            },
+        })));
+    }
+    host.store.append(&id, extra_b).unwrap();
+    let mut desktop_ws = connect(&url).await;
+    write(
+        &mut desktop_ws,
+        json!({"type":"subscribe_thread","subId":"sub_desktop_1500","threadId":id,"compactWindow":false}),
+    )
+    .await;
+    let (mut desktop_in_a, mut desktop_reply_a, mut desktop_lines) = (false, false, 0usize);
+    loop {
+        let f = read(&mut desktop_ws).await;
+        if f["type"] == "thread_event" {
+            desktop_lines += 1;
+            let line = &f["line"];
+            if line["type"] == "input.accepted" && line["inputId"] == "inA" {
+                desktop_in_a = true;
+            }
+            if line["type"] == "item.completed" && line["runId"] == "rA" {
+                desktop_reply_a = true;
+            }
+        } else if f["type"] == "thread_event_batch" {
+            for line in f["lines"].as_array().into_iter().flatten() {
+                desktop_lines += 1;
+                if line["type"] == "input.accepted" && line["inputId"] == "inA" {
+                    desktop_in_a = true;
+                }
+                if line["type"] == "item.completed" && line["runId"] == "rA" {
+                    desktop_reply_a = true;
+                }
+            }
+        } else if f["type"] == "thread_caught_up" {
+            break;
+        }
+    }
+    assert!(
+        desktop_in_a && desktop_reply_a && desktop_lines <= 1_200,
+        "desktop branched replay must stay <= 1200 lines (below web MAX_LIVE_THREAD_LINES=1500) and keep Branch A: inA={desktop_in_a} replyA={desktop_reply_a} lines={desktop_lines}"
     );
 }

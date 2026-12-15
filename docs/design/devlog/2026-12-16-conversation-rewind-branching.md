@@ -110,10 +110,10 @@ All 10 C-Gate R1 P1 blockers (8 Rust/Host/Store/WS from `gpt-6.3-astra` + 2 Clie
   - **Paired mobile / `client-runtime` read parity (`packages/client-runtime/src/goat2/{threadProjection.ts,threadMethod.ts}`):** `projectGoat2Thread` and `hasVisibleTimelineContent` filter inactive branches via `@goat2/client`'s `projectThreadBranches`; `hasEarlierThreadHistory` / `earlierHistoryBeforeSeq` / `applyThreadCaughtUp` / `applyThreadPage` / `threadMethod.ts` support sparse branched pagination past `seq 1`.
   - **Monotonic gap pagination past skipped event tags (`threadSync.ts`, `hostStore.ts`, `threadProjection.ts`):** `clearedGapBefores` + `recordResolvedGapBefore` prevent looping on the same `before` cursor when unknown/skipped event tags sit inside a gap.
 
-- **R4 Rust/WS/Client-Runtime P1 + P2 (resolved in final commit on `goat/5c2b04e8`):**
-  - **Trimmed live-subscriber recovery (`ws/replay_branch.rs`, `ws/thread_feed.rs`):** Capped compact/desktop branched replays to `500` / `1,800` lines (strictly under mobile's `600` and web's `2,000` live eviction caps) and triggered `Again::Reset(ResetReason::TooFarBehind)` on live `BranchSwitched` when `sparse_branch || line.seq > 500`, so initially-small subscribers that crossed 600 lines live always recover the active branch cleanly.
+- **R4/R5 Rust/WS/Client-Runtime P1 + P2 (resolved in final commits on `goat/5c2b04e8`):**
+  - **Trimmed live-subscriber recovery (`ws/replay_branch.rs`, `ws/thread_feed.rs`):** Capped compact/desktop branched replays to `500` / `1,200` lines (strictly under mobile's `600` and web's `1,500` `MAX_LIVE_THREAD_LINES` eviction caps) and triggered `Again::Reset(ResetReason::TooFarBehind)` on live `BranchSwitched` when `sparse_branch || line.seq > 500`, so initially-small subscribers that crossed eviction limits live always recover the active branch cleanly.
   - **Visibility-independent queue reconciliation (`packages/client-runtime/src/goat2/threadProjection.ts`):** Reconciles `currentRunId` and `applyQueueTrackerLine` across all lines (including dormant branch runs) so fold-seeded inputs after 600-line eviction bind to their dormant `runId` and are filtered out of `timeline` when inactive.
-  - **All-skipped page + `hasMore=true` guard (`threadMethod.ts`, `threadCommands.ts`, `hostStore.ts`):** Internal branch gaps record `clearedGapBefores` even on empty `hasMore: true` pages; `planReadOlder` returns `null` when all local gaps are cleared rather than looping on a cleared first `seq` or `1`.
+  - **All-skipped page + `hasMore=true` & pending inherited ancestry (`threadMethod.ts`, `threadCommands.ts`, `hostStore.ts`):** Internal branch gaps record `clearedGapBefores` even on empty `hasMore: true` pages; `planReadOlder` returns `null` when all local gaps are cleared and no inherited ancestry is pending (while allowing `before: 1, includeInherited: true` when `inherited.status === "pending"`).
 
 Fresh runs on current tree:
 - `scripts/disk-preflight.sh` -> `disk-preflight: ok`, `dev-machine-check: ok, kache 2.4.0`.
@@ -134,7 +134,7 @@ Fresh runs on current tree:
 - `pnpm lint:oxlint` -> `0 warnings and 0 errors`.
 - `pnpm check:i18n` -> `9 languages, 11412 keys, 0 missing keys, 0 problems`, `0 new` hard-coded UI text.
 - `node scripts/check-ratchets.ts` -> all ratchets PASS (7 improved, 0 regressions; `host-core-src-lines: 91489 / 91495`).
-- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,977 B gzip`).
+- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,968 B gzip`).
 - `pnpm --filter @goat2/web exec vitest run --project browser src/timeline/BranchSwitcher.browser.test.tsx` -> **6/6 passed** in real Chromium.
 - `pnpm --filter @goat2/web exec playwright test e2e/conversation-branching.spec.ts` -> 1/1 passed in real Chromium (6.6s).
 - `git diff --check` -> exit 0.

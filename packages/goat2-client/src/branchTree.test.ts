@@ -249,5 +249,30 @@ describe("projectThreadBranches", () => {
         limit: 100,
       }),
     ).toBeNull();
+
+    // Forked thread with all local lines loaded (no local gap) and inherited.status === "pending"
+    // must still plan `before: 1, includeInherited: true` to load the first inherited page.
+    expect(
+      planReadOlder({
+        thread: {
+          hasOlder: true,
+          childHasOlder: true,
+          pageReqId: null,
+          lines: [
+            { seq: 1, type: "thread.created" },
+            { seq: 2, type: "branch.switched" },
+          ],
+          inherited: { status: "pending" },
+        },
+        threadId: "t1",
+        machine: undefined,
+        reqId: "p-inh",
+        limit: 100,
+      }),
+    ).toEqual({
+      kind: "send",
+      cursor: undefined,
+      frame: { type: "read_page", reqId: "p-inh", threadId: "t1", before: 1, limit: 100, includeInherited: true },
+    });
   });
 });

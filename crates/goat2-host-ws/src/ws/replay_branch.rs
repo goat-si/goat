@@ -17,10 +17,10 @@ use super::replay::{TURN_SCAN_MAX_LINES, TailBudget};
 /// Upper bound on log lines scanned when reconstructing branch topology past a byte-capped tail.
 const BRANCH_REPLAY_SCAN_MAX_LINES: u64 = 65_536;
 /// Keep compact (mobile) branched replays under mobile's 600-line in-memory eviction cap, and
-/// desktop branched replays under web's 2000-line live eviction cap so clients never trim away the
-/// active branch right after a fresh/reset replay.
+/// desktop branched replays under web's 1500-line `MAX_LIVE_THREAD_LINES` eviction cap so clients
+/// never trim away the active branch right after a fresh/reset replay.
 const COMPACT_BRANCH_MAX_LINES: usize = 500;
-const DESKTOP_BRANCH_MAX_LINES: usize = 1_800;
+const DESKTOP_BRANCH_MAX_LINES: usize = 1_200;
 
 pub(super) fn scan_branched_fresh_tail(
     store: &dyn ThreadStore,

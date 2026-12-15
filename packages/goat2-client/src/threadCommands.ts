@@ -186,7 +186,10 @@ export interface OlderPageThread {
   readonly foldedTurns?: ReadonlyArray<{ readonly fromSeq: number; readonly toSeq: number }> | undefined;
   readonly clearedGapBefores?: ReadonlyArray<number> | undefined;
   readonly childHasOlder?: boolean | undefined;
-  readonly inherited?: { readonly nextCursor?: InheritedCursor | null | undefined } | null | undefined;
+  readonly inherited?: {
+    readonly status?: string | undefined;
+    readonly nextCursor?: InheritedCursor | null | undefined;
+  } | null | undefined;
 }
 
 export type ReadOlderPlan =
@@ -206,9 +209,12 @@ export function planReadOlder(input: {
   const parts = threadKeyParts(threadId);
   if (parts && !machine) return { kind: "unavailable", error: REMOTE_MACHINE_UNAVAILABLE };
   const cursor = !thread.childHasOlder ? thread.inherited?.nextCursor ?? undefined : undefined;
+  const pendingInherited = thread.inherited?.status === "pending";
   const gapBefore = newestSeqGapBefore(thread.lines, thread.foldedTurns, thread.clearedGapBefores);
-  if (cursor === undefined && thread.lines.length > 0 && gapBefore === null) return null;
-  const before = gapBefore ?? (thread.lines[0]?.seq ?? 1);
+  if (cursor === undefined && !pendingInherited && thread.lines.length > 0 && gapBefore === null) {
+    return null;
+  }
+  const before = gapBefore ?? (pendingInherited ? 1 : (thread.lines[0]?.seq ?? 1));
   const frame: ReadPageFrame = {
     type: "read_page", reqId, threadId: parts?.threadId ?? threadId, before, limit, includeInherited: true,
     ...(cursor ? { inheritedCursor: cursor } : {}),
