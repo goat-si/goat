@@ -296,6 +296,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     await act(async () => {
       editButtons[2]!.click();
     });
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-edit-from-here-menu]")).not.toBeNull();
+    });
     const editMenu = document.querySelector("[data-edit-from-here-menu]");
     expect(editMenu).not.toBeNull();
     expect(editMenu?.textContent).toContain("Fork & edit from here");
@@ -324,6 +327,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     await act(async () => {
       document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
     });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-checkpoint-rollback-dialog]')).not.toBeNull();
+    });
 
     const dialog = document.querySelector('[data-checkpoint-rollback-dialog]');
     expect(dialog).not.toBeNull();
@@ -331,6 +337,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(dialog?.textContent).toContain("safety snapshot");
 
     // Expandable external-edits warning shows collapsed summary -> expands paths + truncated count
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLButtonElement>("[data-checkpoint-external-edits-toggle]")).not.toBeNull();
+    });
     const safetyToggle = document.querySelector<HTMLButtonElement>("[data-checkpoint-external-edits-toggle]");
     expect(safetyToggle).not.toBeNull();
     expect(safetyToggle?.getAttribute("aria-expanded")).toBe("false");
@@ -363,6 +372,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     await act(async () => {
       document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
     });
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLButtonElement>('[data-checkpoint-copy-only]')).not.toBeNull();
+    });
     const copyOnlyBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-copy-only]');
     expect(copyOnlyBtn).not.toBeNull();
     await act(async () => {
@@ -377,6 +389,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     });
     await act(async () => {
       document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLButtonElement>('[data-checkpoint-confirm-restore]')).not.toBeNull();
     });
     const confirmBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-confirm-restore]');
     expect(confirmBtn).not.toBeNull();
@@ -638,15 +653,20 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
     expect(editButtons.length).toBe(3);
 
-    // 1. Click Edit from here on FIRST user message (Turn 0) -> Fork & edit is aria-disabled, focus moves to Restore
+    // 1. Click Edit from here on FIRST user message (Turn 0) -> Fork & edit is aria-disabled,
+    // focus moves to the first enabled item (Edit & rewind when branching is supported, else Restore)
     await act(async () => {
       editButtons[0]!.click();
     });
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]')).not.toBeNull();
+    });
+    const rewindTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="rewind"]');
     const forkTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]');
     const restoreTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]');
     expect(forkTurn0?.getAttribute("aria-disabled")).toBe("true");
     expect(forkTurn0?.textContent).toContain("Not available on the first message");
-    expect(document.activeElement).toBe(restoreTurn0);
+    expect(document.activeElement).toBe(rewindTurn0 ?? restoreTurn0);
 
     // Clicking disabled Fork & edit on Turn 0 MUST NOT invoke fork_thread!
     await act(async () => {

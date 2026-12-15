@@ -76,11 +76,11 @@ import { useTimelineFollow } from "./useTimelineFollow.ts";
 import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
 import { useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { V1Boundary } from "../V1Boundary.tsx";
-import { TurnForkMenu, type TurnForkMenuState } from "./TurnForkMenu.tsx";
-import { EditFromHereMenu, type EditFromHereMenuState } from "./EditFromHereMenu.tsx";
+import type { TurnForkMenuState } from "./TurnForkMenu.tsx";
+import type { EditFromHereMenuState } from "./EditFromHereMenu.tsx";
 import type { CheckpointRollbackDialogRequest } from "./CheckpointRollbackDialog.tsx";
 import { RewoundBranchBanner } from "./BranchSwitcher.tsx";
-import { DeferredCheckpointRollbackDialog, DeferredRewindBranchDialog } from "./deferredRewindBranchDialog.ts";
+import { DeferredCheckpointRollbackDialog, DeferredEditFromHereMenu, DeferredRewindBranchDialog, DeferredTurnForkMenu } from "./deferredRewindBranchDialog.ts";
 import { resolveLocalBranchRunId, useTimelineBranchController } from "./branchActions.ts";
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
 import { applyCheckpointPlan, redoCheckpointRestore } from "../state/checkpointPlanRestore.ts";
@@ -946,7 +946,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
           ) : null}
           {forkMenu ? (
-            <TurnForkMenu
+            <DeferredTurnForkMenu
               state={forkMenu}
               busy={forking}
               onForkCurrent={() => void executeFork(forkMenu.sourceThreadId, forkMenu.runId)}
@@ -957,7 +957,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             />
           ) : null}
           {editFromHereMenu?.request.threadId === threadId ? (
-            <EditFromHereMenu
+            <DeferredEditFromHereMenu
               state={editFromHereMenu}
               busy={forking || isWorking || isRevertingCheckpoint}
               onRewindAndEdit={branchCtrl.enabled && editFromHereMenu.rewindRunId ? () => { const runId = editFromHereMenu.rewindRunId; const messageText = editFromHereMenu.request.messageText ?? ""; setEditFromHereMenu(null); if (runId) branchCtrl.openRewind({ runId, messageText }); } : undefined}

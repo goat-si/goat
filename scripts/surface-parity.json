@@ -431,6 +431,9 @@
       "client:retry_machine": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
+      "client:rewind_branch": {
+        "mobile": "tracked:#5882"
+      },
       "client:screen_tab_event": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
         "hosted": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
@@ -470,6 +473,9 @@
         "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
         "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
         "hosted": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot"
+      },
+      "client:switch_branch": {
+        "mobile": "tracked:#5882"
       },
       "client:tailnet_peers_list": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"

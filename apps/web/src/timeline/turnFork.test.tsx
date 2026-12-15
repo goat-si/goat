@@ -338,6 +338,9 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     await act(async () => {
       forkButtons[0]!.click();
     });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[role="menu"][data-turn-fork-menu]')).not.toBeNull();
+    });
 
     const menu = container.querySelector('[role="menu"][data-turn-fork-menu]');
     expect(menu).not.toBeNull();
