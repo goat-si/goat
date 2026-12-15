@@ -13,3 +13,11 @@ C4 (local preference migration), one Web/Desktop change on `e3f1ed6b1628980d5aa6
 ## Design review
 
 The initial design at `02d05dbad4` passed D-1 (0 P0, 0 P1). The revised brief requires legacy users to receive the new default too. Re-review the migration before production edits. Chromium must exercise both readers with all reported expressions, visible Korean glyphs, loaded local fonts, no KaTeX errors or strict warnings, and literal non-math examples.
+
+## Implementation and proof
+
+- D-1 re-review of `dd9919076d` passed with 0 P0 and 0 P1. It identified a stale-window case. An unrelated save now takes the latest stored math choice, covered by `apps/web/src/hooks/mathRenderingSettings.test.ts`.
+- RED at `c2707c4c17` on the unchanged production baseline. `pnpm --filter @goat2/web test:browser MarkdownMath.browser` found 0 of 10 formulas in each reader in both themes. The settings tests had six failures and both partial-stream cases failed on missing math. `pnpm --filter @goat2/shared test markdownMath` passed 62 tests, isolating the default as the cause.
+- At `34774ed6f7` the same Chromium command passed both themes with real `V1ThreadTimeline` and `ArtifactPanelSurface`, exact TeX annotations, Korean text, fraction layout, font checks, negative cases and live off/on transitions. The browser suite writes one screenshot per reader and theme. The implementation uses the existing parser and lazy KaTeX styles unchanged. General resets to the same default as hydration. The version marker is local to storage and does not enter the settings model.
+- Existing users who intentionally disabled math before this update must switch it off again under General. A later opt-out survives reloads. The development branch carries no image files. The PR records exact-head gates and before/after evidence.
+- NOT RUN: Native mobile builds and simulator checks. No mobile production files or shared runtime behavior changed.
