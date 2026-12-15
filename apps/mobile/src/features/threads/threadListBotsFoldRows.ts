@@ -75,8 +75,8 @@ export function dispatchingBot(
   thread: EnvironmentThreadShell,
   threads: ReadonlyArray<EnvironmentThreadShell>,
   bots: ReadonlyArray<import("@goat2/contracts").BotProfile>,
+  fallback: "main" | "none" = "main",
 ): import("@goat2/contracts").BotProfile | null {
-  const main = bots.find((bot) => bot.role === "main" || bot.botId === "main") ?? null;
   const byKey = new Map(threads.map((entry) => [rowKey(entry), entry]));
   const seen = new Set<string>();
   const pending: Array<{ environment: string; id: string }> = [
@@ -97,5 +97,5 @@ export function dispatchingBot(
     if (current.lineage.relationshipToParent === "subagent" && current.lineage.parentThreadId)
       pending.push({ environment: current.environmentId, id: current.lineage.parentThreadId });
   }
-  return main;
+  return fallback === "main" ? bots.find((bot) => bot.role === "main" || bot.botId === "main") ?? null : null;
 }

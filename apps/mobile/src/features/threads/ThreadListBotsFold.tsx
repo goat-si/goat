@@ -70,12 +70,14 @@ function BotsFoldRows(props: {
   const threads = useAtomValueWhileVisible(environmentThreadShells.quietThreadShellsAtom, props.visible);
   const roster = useMobileBotRoster();
   const bots = roster.listedBots ?? [];
+  const main = bots.find((bot) => bot.role === "main" || bot.botId === "main");
   return <>{props.running.map((thread) => {
-        const bot = dispatchingBot(thread, threads, bots);
+        const bot = dispatchingBot(thread, threads, bots, "none");
+        const label = bot?.name ?? main?.name ?? "GOAT";
         const { title, machine } = botsFoldRowLabel(thread);
         return (
           <Pressable key={rowKey(thread)} accessibilityRole="button"
-            accessibilityLabel={`${title}, ${bot?.name ?? "GOAT"}${machine ? `, on ${machine}` : ""}, running`}
+            accessibilityLabel={`${title}, ${label}${machine ? `, on ${machine}` : ""}, running`}
             accessibilityHint="Opens the thread."
             className={cn("min-h-[44px] android:min-h-[48px] flex-row items-center gap-2.5 py-2 active:opacity-70", props.sidebar ? "px-3" : "px-5")}
             onPress={() => props.onSelectThread(thread)}>
@@ -84,7 +86,7 @@ function BotsFoldRows(props: {
               : <GoatBotFace state="working" size={20} />}
             <View className="min-w-0 flex-1">
               <Text className={cn("text-sm", props.sidebar ? "text-drawer-foreground" : "text-foreground")} numberOfLines={1}>{title}</Text>
-              <Text className={cn("text-xs", props.sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary")} numberOfLines={1}>{bot?.name ?? "GOAT"}{machine ? ` · ${machine}` : ""}</Text>
+              <Text className={cn("text-xs", props.sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary")} numberOfLines={1}>{label}{machine ? ` · ${machine}` : ""}</Text>
             </View>
           </Pressable>
         );

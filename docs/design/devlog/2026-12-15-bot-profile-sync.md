@@ -71,3 +71,13 @@ NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430)
   The PR records the final head checks. Browser captures use deterministic host frames and a repository PNG.
 - NOT RUN: Rust tests, Clippy and formatting. No Rust file changed.
 - NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430)
+
+## Exact-head review follow-up
+
+Review of `7580022223d` found a P1 during the secondary timer's pending interval and a P2 in the Threads fold.
+Both new regressions failed on that head. The member input disappeared mid-refresh and an unmatched
+thread showed the main profile's image. The roster now accepts the pending value only while the exact
+previously settled answer, paired environment, owner, generation, roster revision and read gate still match.
+The fold uses the generic face when the dispatcher is unknown. The existing fallback label stays the same.
+The four focused mobile files passed 80 tests, including a retained input with unsent text, a same-node
+generation change, a denied read and a matched versus unmatched dispatcher. Mobile typecheck passed.

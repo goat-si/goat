@@ -571,3 +571,55 @@ it("rereads photo-only changes through a secondary and cancels a previous owner 
     vi.useRealTimers();
   }
 });
+
+it("keeps the member composer mounted while polling the same Hub, then drops it on cutover or denial", async () => {
+  vi.useFakeTimers();
+  try {
+    state.refresh.mockReset();
+    state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+    const route = (generation: string) => ({
+      environmentId: "env", sourceId: "env", mainId: "main",
+      owner: { clusterId: "c", nodeId: "hub", generation, rosterRevision: "1",
+        roster: { root: "main", reviewer: "member" } },
+    });
+    state.poolRoute = route("1");
+    state.bots = ["main", "member"].map((role) => ({
+      botId: role, role, name: role, state: "active", environmentId: "env",
+      sessionThreadId: "goat2-remote:hub:" + role,
+    }));
+    function Chat() {
+      const { member } = useMobileGoatBotMember("member", "env");
+      return member ? <input aria-label={member.name} /> : null;
+    }
+    const host = document.createElement("div");
+    root = createRoot(host);
+    const draw = () => act(async () => root?.render(<Chat />));
+    state.refresh.mockImplementation(() => {
+      state.refreshed = true;
+      root?.render(<Chat />);
+    });
+    await draw();
+    const composer = host.querySelector("input")!;
+    composer.value = "unsent draft";
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+    expect(host.querySelector("input")).toBe(composer);
+    expect(composer.value).toBe("unsent draft");
+    state.refreshed = false;
+    state.bots = state.bots.map((profile) => ({ ...profile, name: "Updated" }));
+    await draw();
+    expect(host.querySelector('[aria-label="Updated"]')).toBe(composer);
+    state.refreshed = true;
+    state.poolRoute = route("2");
+    await draw();
+    expect(host.querySelector("input")).toBeNull();
+    state.refreshed = false;
+    await draw();
+    expect(host.querySelector("input")).not.toBeNull();
+    state.cause = { code: "permission_denied" };
+    await draw();
+    expect(host.querySelector("input")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

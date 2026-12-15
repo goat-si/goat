@@ -54,7 +54,7 @@ vi.mock("../../state/threads", async () => {
 
 vi.mock("../goat-bot/GoatBotFace", () => ({
   GoatBotFace: () => <span data-face="main" />,
-  GoatBotFaceAvatar: (props: { emoji?: string }) => <span data-face="member">{props.emoji}</span>,
+  GoatBotFaceAvatar: (props: { emoji?: string; avatarImageUrl?: string }) => <span data-face="member" data-photo={props.avatarImageUrl}>{props.emoji}</span>,
 }));
 const roster = vi.hoisted(() => ({ bots: [] as Array<Record<string, unknown>> }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: roster.bots }) }));
@@ -155,6 +155,19 @@ describe("ThreadListBotsFold", () => {
     expect(container.textContent).toContain("Mina · Mini");
     expect(container.textContent).toContain("Chief");
     expect(rowLabels()).toEqual(["Title a, Mina, on Mini, running", "Title b, Chief, running"]);
+  });
+
+  it("shows a main photo only for work matched to that bot", () => {
+    const photo = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+    roster.bots = [
+      { botId: "main", role: "main", name: "Chief", environmentId, sessionThreadId: "thr_main", avatarImageUrl: photo },
+    ];
+    const work = thread("a", "coding");
+    render([{ ...work, source: { ...work.source, botId: "main" } }, thread("b", "coding")]);
+    act(() => header()?.click());
+    expect(rows()[0]?.querySelector("[data-photo]")?.getAttribute("data-photo")).toBe(photo);
+    expect(rows()[1]?.querySelector("[data-photo]")).toBeNull();
+    expect(rows()[1]?.querySelector('[data-face="main"]')).not.toBeNull();
   });
 
   it("removes archived work immediately during its hold", () => {
