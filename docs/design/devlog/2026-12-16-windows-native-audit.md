@@ -21,7 +21,11 @@ and preserve Unix behavior, credentials, persisted formats and the release freez
   names through open, not sidecars created later by SQLite.
 - **Scheduler.** `crates/goat2-host-scheduler/src/gate_script.rs:222,244-248,461`
   treated a missing command as an intentional skip. A trailing cmd exit preserves
-  error 9009. All six gate tests passed, including deliberate exit 1 and timeout.
+  error 9009 for simple invocations. Review of `a7b5b9a2c402a7302210b59c34909d212893695c`
+  found that applying this to all scripts let a failed input redirection proceed.
+  The added regression reproduced that result. Keep compound commands, quoting
+  and redirection unchanged. All seven native gate tests then passed, including
+  deliberate exit 1, timeout, missing input and successful fallback.
   The exit-code preflight ranked `cmd-command-not-found-exit-9009` first at
   `b12beba70cd0cfca0aae5de7409f48b8644ab4f7`.
 - **Windows test parity.** `crates/goat2-control/tests/failover.rs:187,325`
@@ -32,6 +36,8 @@ and preserve Unix behavior, credentials, persisted formats and the release freez
   They expected the host to stop an external node even though
   `crates/goat2-host/src/pen_supervisor/external.rs:68-75` explicitly leaves that
   to the Windows owner. Check the report, zero replacements and manual stop.
+  The Chromium fixture at `crates/goat2-host-kit/src/chromium.rs:308-330` expected
+  a root without a drive. Using a full path passed all five native Chromium tests.
 
 ## Onboarding and storage
 
@@ -50,6 +56,18 @@ and preserve Unix behavior, credentials, persisted formats and the release freez
 - `crates/goat2-host-kit/src/durable_fs.rs:143` preserved the old target under
   a deny-delete lock and replaced it after release. Board, worktree and thread
   store tests ran on NTFS, including pinned WAL readers and restart.
+
+## Verification
+
+The nine-crate `cargo test --locked --no-fail-fast` run covered Board, control,
+host bot, kit, scheduler, terminal, worktree, worktree runtime and thread store.
+It passed 1,441 tests and exposed the Chromium fixture above as its only failure.
+Two existing thread-store timing benchmarks were ignored. The separate native
+Chromium rerun passed 5/5. `cargo test --locked -p goat2-host --lib` passed
+62/62 after consolidating the external-node cases. `pnpm check:ratchets` passed
+with 14,314 host facade lines against the 14,339 limit.
+The workspace-wide rustfmt invocation hit Windows error 206. Per-package
+`cargo fmt --check` covered all 67 packages. Layer checks found zero violations.
 
 NOT RUN: persistent service registration, user PATH changes, interactive sign-in,
 full Desktop UI verification, or a packaged release build of this commit.
