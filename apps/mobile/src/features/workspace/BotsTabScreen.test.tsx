@@ -1658,6 +1658,19 @@ describe("BotsTabScreen live production data", () => {
       screen.unmount();
     });
 
+    it("sends native props without computer, owner or error details", () => {
+      mocks.nativeLinked = true;
+      setRoster(3);
+      mocks.roster.error = "refused at /Users/someone/.goat2 by node-secret-7";
+      const screen = renderBots();
+      const serialized = JSON.stringify(latest().model);
+      expect(serialized).not.toContain("env-uuid-mac");
+      expect(serialized).not.toContain("t-bot-1");
+      expect(serialized).not.toContain("refused at");
+      expect(latest().model.epoch).toMatch(/^[0-9a-f]{16}$/u);
+      screen.unmount();
+    });
+
     it("keeps the roster error alert for a member the roster cannot open", () => {
       mocks.nativeLinked = true;
       mocks.workspace.environments = [

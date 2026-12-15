@@ -130,6 +130,16 @@ private func testAccessibility() {
   check(approx(disabledPin.alpha, 0.4), "disabled pin at 0.4")
   check(elements.contains { $0 === view.header && $0.accessibilityLabel == "Bots" }, "Bots header is read")
   check(view.tiles["b1"]!.unpinText.text == "Unpin", "visible Unpin text")
+  let order = (view.accessibilityElements ?? []).compactMap { ($0 as? UIView)?.accessibilityIdentifier ?? ($0 as? UILabel)?.text }
+  check(order == ["bots-pinned-main", "bots-pinned-b1", "bots-unpin-b1", "Bots", "bots-row-b2", "bots-pin-b2", "bots-row-b3", "bots-pin-b3", "bots-show-more"], "reading order \(order)")
+  // Reused views keep the model's reading order after a reorder.
+  var reordered = RosterFixtures.model(more: "Show more (2)")
+  var rows = reordered["rows"] as! [[String: Any]]
+  rows.swapAt(2, 3)
+  reordered["rows"] = rows
+  view.setModelJson(RosterFixtures.json(reordered))
+  let after = (view.accessibilityElements ?? []).compactMap { ($0 as? UIView)?.accessibilityIdentifier }
+  check(after.firstIndex(of: "bots-row-b3")! < after.firstIndex(of: "bots-row-b2")!, "reorder changes the reading order")
 }
 
 private func testTaps() {

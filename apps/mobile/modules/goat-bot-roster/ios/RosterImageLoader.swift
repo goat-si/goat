@@ -2,11 +2,15 @@ import ImageIO
 import UIKit
 
 /// Loads a bot photo for the roster: only a file in this app's own caches, tmp, documents or application
-/// support folders, or a raster `data:image/` URI under 2 MB; decoded and downsampled to the avatar's pixel
-/// size off the main thread. Anything else fails, and the row draws its face instead.
+/// support folders (any size, as React Native's Image took it), or a raster `data:image/` URI under 2 MB.
+/// Checking, base64 decoding and image decoding all run off the main thread, and the decoded image is
+/// downsampled to the avatar's pixels (bounded for any aspect ratio). Anything else fails, and the row draws
+/// its face instead.
 final class RosterImageLoader {
   static let shared = RosterImageLoader()
   static let maxBytes = 2 * 1024 * 1024
+  /// The longest decoded side, whatever the photo's aspect ratio.
+  static let maxDecodedSide = 2048
   private static let rasterTypes: Set<String> = ["png", "jpeg", "jpg", "webp", "gif", "heic"]
 
   private let queue = DispatchQueue(label: "si.goat.bot-roster.images", qos: .userInitiated)
@@ -68,12 +72,8 @@ final class RosterImageLoader {
       completion(hit)
       return
     }
-    guard let source = source(for: uri) else {
-      completion(nil)
-      return
-    }
-    queue.async { [cache] in
-      let image = Self.decode(source, pixelSize: pixelSize)
+    queue.async { [cache, self] in
+      let image = self.source(for: uri).flatMap { Self.decode($0, pixelSize: pixelSize) }
       if let image { cache.setObject(image, forKey: key) }
       DispatchQueue.main.async { completion(image) }
     }
@@ -83,18 +83,26 @@ final class RosterImageLoader {
     let imageSource: CGImageSource?
     switch source {
     case let .file(url):
-      guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber,
-            size.intValue <= maxBytes else { return nil }
       imageSource = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
     case let .data(data):
       imageSource = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
     guard let imageSource, CGImageSourceGetCount(imageSource) > 0 else { return nil }
+    // The avatar fills its square (cover), so its shorter side needs pixelSize; the longer side follows the
+    // aspect ratio, capped so an extreme panorama cannot decode into a huge bitmap.
+    var longest = max(1, pixelSize)
+    if let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+       let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+       let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+       width > 0, height > 0 {
+      let ratio = max(width, height) / min(width, height)
+      longest = min(maxDecodedSide, Int(ceil(Double(max(1, pixelSize)) * ratio)))
+    }
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: max(1, pixelSize),
+      kCGImageSourceThumbnailMaxPixelSize: longest,
     ]
     guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options as CFDictionary) else {
       return nil

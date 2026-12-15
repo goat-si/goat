@@ -137,6 +137,23 @@ final class GoatBotRosterView: ExpoView {
     moreText.textColor = palette.foreground
     more.backgroundColor = palette.groupedCard
     more.layer.borderColor = palette.border.cgColor
+    // VoiceOver reads the roster in the model's order, whatever order the reused views were created in.
+    var ordered: [Any] = []
+    for row in pinned {
+      if let tile = tiles[row.id] {
+        ordered.append(tile.button)
+        if row.unpin != nil { ordered.append(tile.unpin) }
+      }
+    }
+    if !header.isHidden { ordered.append(header) }
+    for row in listed {
+      if let view = rows[row.id] {
+        ordered.append(view.button)
+        if row.pin != nil { ordered.append(view.pin) }
+      }
+    }
+    if !more.isHidden { ordered.append(more) }
+    accessibilityElements = ordered
   }
 
   private func makeTile(_ id: String) -> RosterTileView {

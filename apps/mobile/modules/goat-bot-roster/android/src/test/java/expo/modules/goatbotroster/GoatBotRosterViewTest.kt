@@ -262,6 +262,18 @@ class GoatBotRosterViewTest {
   }
 
   @Test
+  fun boundsDecodedPhotosForAnyAspectRatio() {
+    // A square photo samples down while its side still covers the avatar.
+    assertEquals(16, RosterImageLoader.sampleSize(4000, 4000, 198))
+    // A 40000x10 panorama: the short side alone would keep sample 1; the bounds force it down.
+    val sample = RosterImageLoader.sampleSize(40000, 10, 198)
+    assertTrue(40000 / sample <= RosterImageLoader.MAX_DECODED_SIDE)
+    // A tall, large photo stays under the pixel budget.
+    val tall = RosterImageLoader.sampleSize(3000, 9000, 198)
+    assertTrue((3000L / tall) * (9000L / tall) <= RosterImageLoader.MAX_DECODED_PIXELS)
+  }
+
+  @Test
   fun armsOneFirstFrameStampOnlyForAPopulatedModel() {
     val view = mount(model(populated = false))
     assertFalse(view.awaitingFirstFrame)

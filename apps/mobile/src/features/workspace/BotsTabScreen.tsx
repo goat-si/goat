@@ -62,7 +62,7 @@ import {
   type DemoBotItem,
 } from "../showcase/mobilePreviewDemo";
 import { BotsTabNewBotSheet } from "./deferredBotHomeParts";
-import { botStatusLine, rosterSessionKey, useRosterShells } from "./BotsTabScreen.rosterStatus";
+import { botStatusLine, rosterEpochToken, rosterSessionKey, useRosterShells } from "./BotsTabScreen.rosterStatus";
 import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
@@ -544,7 +544,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   // Native list unless this binary lacks it; the demo keeps its React Native showcase.
   const nativeRoster = !demoEnabled && goatBotRosterLinked();
   // What a native tap may act on: it changes with the roster's structure, never with a status line or face.
-  const rosterEpoch = JSON.stringify([
+  // Native gets only an opaque token of it.
+  const rosterEpoch = rosterEpochToken(JSON.stringify([
     roster.environmentId,
     roster.poolRoute?.owner?.nodeId ?? null,
     pinnedEntries.map((item) => item.id),
@@ -552,7 +553,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     showAllBots,
     canPinMore,
     roster.error ?? null,
-  ]);
+  ]));
   const onRosterAction = (action: RosterActionEvent) => {
     const drop = (reason: string) => console.warn(`[bot-roster] dropped ${action.kind}: ${reason}`);
     if (action.epoch !== rosterEpoch) return drop("the roster changed");

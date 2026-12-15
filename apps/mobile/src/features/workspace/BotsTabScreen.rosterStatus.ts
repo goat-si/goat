@@ -13,6 +13,21 @@ export function rosterSessionKey(ref: ScopedThreadRef): string {
   return `${String(ref.environmentId)}:${String(ref.threadId)}`;
 }
 
+/**
+ * An opaque token for the roster's structure key: the native view gets this, never the key, so no computer,
+ * owner or error text crosses into native props. Two FNV-1a passes give 64 bits; equal keys give equal tokens.
+ */
+export function rosterEpochToken(key: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ key.length;
+  for (let index = 0; index < key.length; index += 1) {
+    const code = key.charCodeAt(index);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ code ^ (a >>> 7), 0x01000193) >>> 0;
+  }
+  return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
+}
+
 function isThreadWaitingForUser(thread: EnvironmentThreadShell): boolean {
   return (
     thread.hasPendingApprovals ||

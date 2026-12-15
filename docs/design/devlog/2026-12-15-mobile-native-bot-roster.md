@@ -10,8 +10,8 @@ populated frame is measured on the device. React Native keeps the screen around 
 pill, connection strip, pairing card, sheets) and owns every decision: the native view draws what it is given
 and reports taps.
 
-Phase: P/A closed with plan review round 2; B granted by the coordinator after the review findings close
-(2026-12-15).
+Phase: B (build). Plan review round 2 approved; the coordinator granted B and approved the goat-bot additions
+below (2026-12-15).
 
 ## Baseline & Audit Evidence
 
@@ -84,7 +84,9 @@ skips changes under 0.5 dp, and sets `shouldUseAndroidLayout = true` with its ow
 - Module `apps/mobile/modules/goat-bot-roster/src/` (kit): the contract types, the view wrapper with its lazy
   linked check (`requireNativeView` resolved at first render, never at import), the theme payload builder, the
   layout estimate, the section layout (pin order and collapse, used by both paths) and the pin icon path.
-- `apps/mobile/src/features/goat-bot/MobileBotRosterNative.tsx` (new, goat-bot feature): builds each avatar
+- `apps/mobile/src/features/goat-bot/MobileBotRosterNative.tsx` (new, goat-bot feature, approved): a lazy wrapper the
+  barrel exports; it `require`s `MobileBotRosterNativeView.tsx` on first render, so app start and every test that
+  imports the barrel load nothing new. `MobileBotRosterNativeView.tsx` builds each avatar
   descriptor with the existing helpers (`goatBotPicture`, `goatBotPictureFontSize`, `mobileGoatBotMemberPicture`,
   `mobileBotShape`, `memberStateEyes`, `goatBotSleepingAccent`, `avatarCrop` normalisation), resolves host
   photos through the same lazy `MobileBotAvatarImageBridge` path `GoatBotFaceAvatar` uses (same Pen cache and
@@ -94,8 +96,7 @@ skips changes under 0.5 dp, and sets `shouldUseAndroidLayout = true` with its ow
 - `BotsTabScreen.tsx` keeps the roster, the pins, the taps and the status lines; the pure status function moves
   to `BotsTabScreen.rosterStatus.ts` (imports only packages and kit; `goatBotPlainLine` is passed in), so both
   paths share it and the screen stays under 1,000 lines.
-- Shared one-line edits: `export` on `memberStateEyes` (approved) and on the pin path in
-  `MobileBotSvgChips.tsx` (or a copy of that one path string in the module; coordinator's choice).
+- Shared one-line edits (approved): `export` on `memberStateEyes` and on `ICON_PATHS` in `MobileBotSvgChips.tsx`.
 
 ### Data flow
 
@@ -116,7 +117,7 @@ skips changes under 0.5 dp, and sets `shouldUseAndroidLayout = true` with its ow
 ### Taps
 
 The view emits `onRosterAction` with `kind` (`open`, `pin`, `unpin`, `toggleMore`), `botId` (absent for
-`toggleMore`) and `epoch`. The epoch changes only with structure: environment, pool owner, roster
+`toggleMore`) and `epoch`, an opaque 64-bit token of the structure key (the key itself stays in JS). The epoch changes only with structure: environment, pool owner, roster
 membership, pin set, Show more, roster error. Subtitles, faces, photos and the minute clock never change it,
 so a tap that crosses a status refresh still lands. JS then checks the action against the current sections
 (`open`: the bot is listed; `pin`: unpinned and a slot is free; `unpin`: pinned member; `toggleMore`: more
@@ -128,9 +129,10 @@ re-render) goes through the same check.
 
 The native side gets bot ids, display text, local image URIs, colours and path data. It never sees
 environment or session ids, host paths, tokens or Pen state, and it logs counts and reasons only. Images:
-`file://` inside the app's caches, tmp or documents (standardized path, no `..`), or `data:image/png|jpeg|webp|gif`
-(no SVG) under 2 MB; decoded off the main thread and downsampled to the avatar's pixel size; a failure uses the
-fallback descriptor.
+`file://` inside the app's caches, tmp, documents or files (standardized path, no `..`, any size as React Native
+took it), or `data:image/png|jpeg|webp|gif` (no SVG) under 2 MB; checked, base64-decoded and decoded off the main
+thread, downsampled to the avatar with the longest side at most 2048 px (Android also at most 2048x2048 pixels) for
+any aspect ratio; a failure uses the fallback descriptor.
 
 ### Native drawing and accessibility
 
@@ -195,6 +197,12 @@ fallback descriptor.
 2. Non-scrolling self-sized block inside the existing ScrollView (lane, 2026-12-15): keeps the strip, pairing
    card, bottom clearance and demo order and avoids nested scrolling.
 3. React Native keeps all routing, pin writes and permission checks; native reports taps (lane, 2026-12-15).
+5. Heights and statuses (after plan review round 2 P2): a height request is sent once per measured height and
+   frame, and again after a new window or attach, on both platforms (Android's state update has no dedup of its
+   own); the native path reads one derived atom per set of session refs, bounded to 8 keys, only on that branch.
+6. After code review round 1 (terra xhigh, REQUEST_CHANGES, 2 P1, 3 P2): opaque epoch token; bounded decode for
+   any aspect ratio with an out-of-memory guard; VoiceOver order set from the model (`accessibilityElements`);
+   no file-size limit on local photos; all photo checks and decoding off the main thread.
 4. After plan review round 1 (Neon, gemini-4-neon high, REQUEST_CHANGES, 5 P1): code placed by layer so no
    import site is added; probes replaced by one derived atom; height prop in place of `minHeight`, Android dp,
    dedup and layout opt-in; structural epoch with section checks; `populated` rule and same-build baseline.
@@ -204,16 +212,31 @@ fallback descriptor.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_native1215_roster` | native roster lane | plan, then B1-B4 | base `b64506f7a36` (2026-12-15) |
+| `goat2_native1215_roster` | native roster lane | module, iOS, Android, wiring | base `b64506f7a36`; see the tip below (2026-12-15) |
 
 ## Verification Proofs
 
-- Plan review round 1 on `c43dbe7173`: REQUEST_CHANGES, 5 P1, 3 P2, 1 P3 (all addressed in this revision).
-- NOT RUN: every build, test and device check above (phase B).
+- Plan review round 1 on `c43dbe7173`: REQUEST_CHANGES, 5 P1, 3 P2, 1 P3. Round 2 on `55ed06dfc0`: APPROVE, 3 P2
+  folded into B. Code review round 1 on `642ed68ae6`: REQUEST_CHANGES, 2 P1 and 3 P2, all fixed (decision 6).
+- Observed on this Mac (Command Line Tools only, no Xcode or JDK):
+  - `apps/mobile/modules/goat-bot-roster/tests/run-ios.sh`: the shipped Swift (model, path parser, image loader,
+    avatar, controls, view) compiled for Mac Catalyst and run: 205/205 checks (layout at 320/390/430/744 pt and
+    font scales 1.0/1.4/2.0, wrap and justify-around, height requests once per height and frame, accessibility
+    elements, labels, ids, disabled state and reading order after a reorder, taps with epoch, reuse by id,
+    refusal, photo limits, panorama bound and fallback, populated stamp).
+  - `pnpm exec tsc --noEmit -p .` in apps/mobile: exit 0.
+  - Full mobile suite on `642ed68ae6` (`vp test run --project unit --project react --maxWorkers=6`): 1,137 files,
+    10,843 tests pass, 1 skipped (the suite's own). On the first targeted run `GoatBotRouteScreen.pool.test.tsx`
+    loaded react-native-svg through the barrel; the lazy wrapper fixed it.
+  - `pnpm check:ratchets`: pass (no new layer sites). `pnpm check:i18n`: 0 missing. oxlint on changed files: clean.
+- NOT RUN: iOS simulator SDK compile and Release Hermes simulator build (no Xcode on this Mac); Android Gradle,
+  Kotlin compile and Robolectric (`./gradlew :goat-bot-roster:testDebugUnitTest`, lidge); device parity screenshots
+  and first-populated measurements (coordinator: paired devices).
 
 ## Open Gaps
 
-1. Coordinator: approve `MobileBotRosterNative.tsx` in features/goat-bot plus its barrel line (the layer
-   ratchet leaves no other place for the avatar descriptors), and pick export or copy for the pin path.
-2. Plan review round 2.
-3. Android device proof: the coordinator decides after the pushed candidate builds on lidge.
+1. Android: compile and run the Robolectric suite on lidge (pushed candidate); the Kotlin has not compiled yet.
+2. iOS: simulator SDK compile and a Release Hermes run on a Mac with Xcode.
+3. Device proof: parity screenshots (light, dark, large text, compact and split) and first-populated numbers
+   with the same-build baseline patch (frame marker 1x1, not 0x0, on Android).
+4. Code review round 2 (terra xhigh).

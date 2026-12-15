@@ -101,4 +101,20 @@ func testImageSources() {
   if case let .data(data)? = loader.source(for: "data:image/png;base64,AAAAAAAA") {
     check(RosterImageLoader.decode(.data(data), pixelSize: 8) == nil, "garbage does not decode")
   }
+  // An extreme panorama decodes with a bounded longest side, and its short side still covers the avatar.
+  let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4000, height: 10), format: {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    return format
+  }())
+  let wide = renderer.pngData { context in
+    UIColor.red.setFill()
+    context.fill(CGRect(x: 0, y: 0, width: 4000, height: 10))
+  }
+  if let image = RosterImageLoader.decode(.data(wide), pixelSize: 8) {
+    let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+    check(max(pixels.width, pixels.height) <= CGFloat(RosterImageLoader.maxDecodedSide), "panorama longest side bounded \(pixels)")
+  } else {
+    check(false, "panorama decodes")
+  }
 }
