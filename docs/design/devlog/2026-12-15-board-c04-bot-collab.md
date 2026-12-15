@@ -75,7 +75,30 @@ stays the fast path to steer a working child, and the resident prompt does not g
 | `goat2_board_w2_c04_bot` | W2 C04-Bot lane | bot-to-bot board flows, request marks, prompt replacement | see PR (2026-12-15) |
 
 ## Verification Proofs
-Filled in below from runs on the branch head.
+On the branch after merging `origin/goat2` at `7e05526571` (`RUST_TEST_THREADS=4`):
+- `cargo test -p goat2-host --test board_bot_collab` -> 4 passed, 0 failed (no person line or
+  channel or notes write from internal runs; an unstored mark sends nothing; the owed reply is
+  answered once after a restart; hop 4 passes, hop 5 refused, ring and crossing refused while
+  another flow passes; a worker of board work reports back internally with no fallback line).
+- `cargo test -p goat2-host-bot` -> 284 passed (9 in `board_collab`: hop cap, ring, crossing,
+  boundary, retry, pruning, roots and lost flows, host fencing, unreadable ledger and start
+  cleanup); `cargo test -p goat2-host --test bot_runtime` -> 107 passed;
+  `cargo test -p goat2-host-ports --lib bot::` -> 37 passed;
+  `cargo test -p goat2-host-core --lib instructions` -> 32 passed (budget snapshot and the moved
+  rules fingerprint); `cargo test -p goat2-host-mcp-dispatch --lib` -> 593 passed, 1 ignored.
+- Regression proofs (temporary mutations, reverted): `prepare` returning `Ok(None)` -> the
+  no-leak and the hop/ring/crossing e2e tests FAILED; `worker_started` returning early -> the
+  worker e2e test FAILED.
+- `cargo clippy -p goat2-host-bot -p goat2-host-ports -p goat2-host-mcp-dispatch -p goat2-host-core
+  -p goat2-host --all-targets -- -D warnings`, `cargo fmt --all --check`, `check-layers` (67
+  crates, 0 violations), `check-discipline` (0 findings), `pnpm check:ratchets` -> exit 0.
+  Ratchets: prompt-budget 15,124 / 15,129 B (net 0 B); host-core production lines +11
+  (`instructions.rs`); `Inner` fields 50/50, locks 19/20, internal deps 34/34 (+0). Bot
+  `SESSION_RULES` source -12 B; rendered profiles all shrink (`bot` 4,977 -> 4,862 B).
+- NOT RUN: `headless_host_screen_run_routes_tabs_through_the_headless_browser` and
+  `disabled_browser_skill_refuses_tab_calls_and_leaves_other_surfaces_alone` in
+  `goat2-host-mcp-dispatch` pass only with a local browser; this machine has none (they fail at
+  `open_tab` with `unavailable`), and this branch changes no screen code.
 
 ## Review
 - Round 1 (gpt-6.1-terra high, on `7f01448abe`): FAIL. P1 channel tools ignored the internal
@@ -86,13 +109,29 @@ Filled in below from runs on the branch head.
   lane ships its entry point (`open_root`, `prepare(.., board: true)`) and the e2e tests drive
   it the way that delivery will (Open Gaps 1). Note from the reviewer: thread.send keeps the
   interaction-mode ceiling check in the actor (`InteractionModeEscalationDenied`).
+- Round 2 (same reviewer, on `ea3c72c5e9`, final round): FAIL. P1 a worker started by internal
+  work reported into an unmarked run of its bot, and the guards' child-report fallback wrote a
+  person line: fixed in `d6f0198972` (an internal run's `ChildStarted` records the worker with
+  its place in the flow; its report input is marked internal in `observed` and carried so the
+  run that takes it resumes that place; `bound` marks any run that takes a hand-off or such a
+  report internal in memory as well; `watch_child_report` schedules no fallback for internal
+  workers), e2e test `a_worker_started_by_board_work_reports_back_internally`, which FAILED
+  with the worker hook disabled. P1 a hop-cap stop whose write failed: now refused as
+  `board_state_unavailable` and kept in memory for the retried write. P1 the Board-first rule
+  goes live when `board.post` is listed before board delivery exists: not changed here; on this
+  base no `board.*` path is listed, so the rule is inert, and its switch is the catalog listing
+  (MCP lane), which must land with or after the actor-wake delivery (Open Gaps 1). No third round
+  (two-round limit).
 
 ## Open Gaps
 1. Board delivery wiring (who sends a board post into a member bot's thread) belongs to the actor
-   wake lane: it calls `board_collab::prepare(.., board: true)` or `reply_sink::mark_request`
-   before its send, as the integration tests do.
+   wake lane: a delivery that starts work calls `board_collab::open_root`, a bot's post to
+   another bot calls `board_collab::prepare(.., board: true)` from the posting run, and both
+   report the send with `Prepared::sent`, as the integration tests do. Until that lands, the MCP
+   lane must not list `board.*` (listing turns the Board-first prompt rule on).
 2. The host's steer frame still tells a steered run to answer a person's message with
    `goat_send_to_user`; in an internal run that call is refused (with a message that says GOAT
    wakes the bot afterwards). Adjusting the frame text is host-core actor work outside this lane.
-3. A worker started by an internal run reports back into a new run of its bot that is not
-   internal (B3 behavior); internal work should keep its workers' reports internal.
+3. Remote workers (`task.create` with `target.host`) of internal work report back through the
+   remote completion path, whose input this slice does not mark internal yet; the hook that admits
+   a remote start does not receive the calling run, so it cannot refuse one either.

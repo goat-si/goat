@@ -651,6 +651,9 @@ pub fn prepare(
     delivery: &str,
     board: bool,
 ) -> Result<Option<Prepared>, Refusal> {
+    if !super::runtime::installed(host) {
+        return Ok(None);
+    }
     let (Some(from), Some(to)) = (
         conversation_bot(host, from_thread),
         conversation_bot(host, to_thread),
@@ -755,6 +758,9 @@ pub fn open_root(
     to_thread: &ThreadId,
     delivery: &str,
 ) -> Result<Option<Prepared>, Refusal> {
+    if !super::runtime::installed(host) {
+        return Ok(None);
+    }
     let Some(to) = conversation_bot(host, to_thread) else {
         return Ok(None);
     };
@@ -915,14 +921,21 @@ pub fn is_internal_worker(host: &Host, worker: &ThreadId) -> bool {
     with_flows(host, |f| (false, f.ledger.worker(worker).is_some())).0
 }
 
+/// Whether `run` is internal board work: nothing it writes reaches a person, a channel or the
+/// person's notes (false on a host without bot services).
+pub fn is_internal_run(host: &Host, run: &RunId) -> bool {
+    super::runtime::installed(host) && reply_sink::run_sink(host, run) == ReplySink::InternalBoard
+}
+
 /// Hook (a run took inputs): the hand-offs among them place the run in their flow, and a run
 /// that takes one is internal work whatever else it carries.
 pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
     let internal = with_flows(host, |f| {
         let (changed, cursor) = f.ledger.take(inputs);
-        let report = inputs
-            .iter()
-            .fold(false, |any, i| f.reports.remove(i) || any);
+        let mut report = false;
+        for input in inputs {
+            report |= f.reports.remove(input);
+        }
         let internal = cursor.is_some() || report;
         if let Some(cursor) = cursor
             && f.runs.get(run).is_none_or(|c| c.hop < cursor.hop)

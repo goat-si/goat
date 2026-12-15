@@ -19,9 +19,7 @@ impl McpSurface {
         let mut first = false;
         if caller.kind == ThreadKind::Bot {
             // P0-05: internal board work reaches no person, whatever kind of message it writes.
-            if goat2_host_bot::bot::guards::reply_sink::run_sink(self, &caller.run_id)
-                == goat2_host_bot::bot::guards::reply_sink::ReplySink::InternalBoard
-            {
+            if goat2_host_bot::bot::board_collab::is_internal_run(self, &caller.run_id) {
                 return err(
                     ErrorCode::PermissionDenied,
                     "internal_board_run",

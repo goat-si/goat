@@ -20,11 +20,7 @@ fn authorize_caller(
     path: &str,
 ) -> Result<std::sync::Arc<UnifiedBotChannelsManager>, Box<SurfaceResult>> {
     // P0-05: internal board work reaches no connected channel.
-    if !goat2_host_bot::bot::guards::reply_sink::may_deliver(
-        host,
-        &caller.run_id,
-        goat2_host_bot::bot::guards::reply_sink::DeliveryTarget::ExternalChannel,
-    ) {
+    if goat2_host_bot::bot::board_collab::is_internal_run(host, &caller.run_id) {
         return Err(Box::new(SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "internal_board_run",

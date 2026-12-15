@@ -53,6 +53,14 @@ impl BotService {
     }
 }
 
+/// Whether this host runs [BotService] (a test host may run without bot services).
+pub(crate) fn installed(host: &Host) -> bool {
+    host.bot_runtime()
+        .as_any()
+        .downcast_ref::<BotService>()
+        .is_some()
+}
+
 /// This host's bot services state. A host opened without [BotService] (a test host with no bot
 /// services) has none: calling a bot service on it is a programming error.
 pub(crate) fn state(host: &Host) -> &BotState {
