@@ -392,9 +392,12 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           </>
         ) : (
           <>
-            <div role="cell" title={sample.loadPerCore == null ? cpuLabel : loadLabel} style={{ minWidth: 0 }}>
-              <Bar value={Math.min(100, machineLoadPercent(sample))} dim={!answering} />
-            </div>
+            <Tooltip>
+              <TooltipTrigger render={<div role="cell" style={{ minWidth: 0 }} />}>
+                <Bar value={Math.min(100, machineLoadPercent(sample))} dim={!answering} />
+              </TooltipTrigger>
+              <TooltipPopup>{sample.loadPerCore == null ? cpuLabel : loadLabel}</TooltipPopup>
+            </Tooltip>
             <div role="cell" style={{ minWidth: 0 }}>
               <Bar value={percent(sample.memoryUsedBytes, sample.memoryTotalBytes)} dim={!answering} />
             </div>

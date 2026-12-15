@@ -3,6 +3,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetMachine, FleetSnapshot, HostSample, HostSettings } from "@goat2/contracts-rs";
+import { defaultFakeHostSettings } from "../host/fake-host/helpers.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { OutboxEntry } from "../host/outbox.ts";
@@ -108,46 +109,6 @@ function makeMachine(
     sample,
     ...(cached !== undefined ? { cached } : {}),
     ...(work !== undefined ? { work } : {}),
-  };
-}
-
-function makeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
-  return {
-    goatBotAlerts: "needs_you",
-    newWorktreesStartFromOrigin: true,
-    textGenerationModelSelection: { instanceId: "codex", model: "default" },
-    sourceControlWritingStyle: "repo_conventions",
-    githubAccountChoices: {},
-    sourceControlCustomInstructions: "",
-    followChangeRequestTemplates: true,
-    threadTitleInstructions: "",
-    disabledGlobalSkills: [],
-    agentToolListing: "core",
-    enableAgentThemeWrites: false,
-    mcpLazyStartServers: [],
-    mcpEagerServers: [],
-    disabledBuiltInSkills: [],
-    mcpServers: {},
-    storageCleanup: {
-      worktreeKeepWhen: "always",
-      worktreeAfterDays: 14,
-      worktreeSettledAfterDays: 7,
-      worktreeOnMerge: true,
-      worktreeOnDelete: true,
-      worktreeUnchanged: true,
-      worktreeOnArchive: false,
-      worktreeSnapshotChanges: false,
-      worktreeKeepRecent: 5,
-      worktreeCleanupPreview: true,
-      worktreeSnapshotDays: 14,
-    },
-    snoozePresets: [],
-    snoozeLimitedThreads: false,
-    autoResumeLimitedThreads: false,
-    sidebarAutoSettleOnMerge: true,
-    sidebarAutoSettleKeepPullRequests: false,
-    keepAwakeWhileAgentsWork: true,
-    ...overrides,
   };
 }
 
@@ -717,7 +678,7 @@ describe("Settings › Machines", () => {
         transport.emit({
           type: "settings",
           subId: settingsSub.subId,
-          settings: makeHostSettings({ newWorktreesStartFromOrigin: true }),
+          settings: defaultFakeHostSettings({ newWorktreesStartFromOrigin: true }),
         });
       }
       await Promise.resolve();

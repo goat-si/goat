@@ -32,3 +32,11 @@ Afterward the web unit selection passed 266 tests and Chromium passed 8 includin
 The PR records the final immutable head, review and gate results.
 
 NOT RUN: live peer network transport or a packaged desktop session. The reproduction used an isolated probe and sample replay.
+
+## Ratchet correction
+
+The first review approved d3964eed5d8ab76001ceadfac71df02a0230acb1 with zero P0 and zero P1.
+The ratchet gate then flagged a native tooltip and a 1,020-line test file.
+Reused the shared tooltip and defaultFakeHostSettings. Repeated the Chromium capture and layout tests
+(5 passed) and replayed the serialized sample through HostClient with ScriptedTransport
+(1 passed, CPU 6% followed by a dash when the next snapshot had no sample).
