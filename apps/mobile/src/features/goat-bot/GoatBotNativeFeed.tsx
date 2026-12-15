@@ -125,7 +125,7 @@ function nativeVisibleItemIndexes(
 }
 
 class GoatBotNativeRangeTracker {
-  viewInstance = 0;
+  activeGen = 0;
   acceptedRevision = 0;
   requiredDividerRevision = 0;
   currentHasUnread = false;
@@ -134,7 +134,7 @@ class GoatBotNativeRangeTracker {
   onViewable: ((indexes: ReadonlyArray<number>) => void) | undefined = undefined;
   showing = false;
   latest: {
-    readonly viewInstance: number;
+    readonly viewGen: number;
     readonly revision: number;
     readonly firstRowId: string | null | undefined;
     readonly lastRowId: string | null | undefined;
@@ -142,14 +142,24 @@ class GoatBotNativeRangeTracker {
   } | null = null;
 
   sync(
+    viewGen: number,
     items: ReadonlyArray<GoatBotChatItem>,
     onViewable: ((indexes: ReadonlyArray<number>) => void) | undefined,
     showing: boolean,
     hasUnread: boolean,
   ): void {
+    const viewChanged = showing && viewGen !== this.activeGen;
+    if (viewChanged) {
+      this.activeGen = viewGen;
+      this.acceptedRevision = 0;
+      this.latest = null;
+      this.currentHasUnread = false;
+      this.currentDividerIndex = -1;
+      this.requiredDividerRevision = 0;
+    }
     const dividerIndex = hasUnread ? items.findIndex((item) => item.kind === "unread") : -1;
     const barrierChanged =
-      hasUnread && (!this.currentHasUnread || dividerIndex !== this.currentDividerIndex);
+      hasUnread && (viewChanged || !this.currentHasUnread || dividerIndex !== this.currentDividerIndex);
     this.items = items;
     this.onViewable = onViewable;
     this.showing = showing;
@@ -164,7 +174,8 @@ class GoatBotNativeRangeTracker {
     }
   }
 
-  onBatchDispatched(revision: number, hasUnread: boolean): void {
+  onBatchDispatched(viewGen: number, revision: number, hasUnread: boolean): void {
+    if (viewGen !== this.activeGen) return;
     if (
       this.currentHasUnread &&
       hasUnread &&
@@ -174,18 +185,21 @@ class GoatBotNativeRangeTracker {
     }
   }
 
-  onBatchAccepted(revision: number): void {
+  onBatchAccepted(viewGen: number, revision: number): void {
+    if (viewGen !== this.activeGen) return;
     if (revision > this.acceptedRevision) this.acceptedRevision = revision;
     this.deliver();
   }
 
   onVisibleRange(
+    viewGen: number,
     firstRowId: string | null | undefined,
     lastRowId: string | null | undefined,
     revision: number,
   ): void {
+    if (viewGen !== this.activeGen) return;
     this.latest = {
-      viewInstance: this.viewInstance,
+      viewGen,
       revision,
       firstRowId,
       lastRowId,
@@ -195,10 +209,11 @@ class GoatBotNativeRangeTracker {
   }
 
   viewGone(hasUnread: boolean): void {
-    this.viewInstance += 1;
+    this.activeGen = -1;
     this.acceptedRevision = 0;
     this.latest = null;
     this.currentHasUnread = hasUnread;
+    this.currentDividerIndex = -1;
     this.requiredDividerRevision = hasUnread ? Number.POSITIVE_INFINITY : 0;
   }
 
@@ -207,7 +222,7 @@ class GoatBotNativeRangeTracker {
     const onViewable = this.onViewable;
     const event = this.latest;
     if (!onViewable || !event || event.delivered) return;
-    if (event.viewInstance !== this.viewInstance) return;
+    if (event.viewGen !== this.activeGen) return;
     const required = this.requiredDividerRevision;
     const accepted = this.acceptedRevision;
     if (this.currentHasUnread && required === Number.POSITIVE_INFINITY) return;
@@ -269,23 +284,35 @@ class GoatBotFeedSender {
   readonly #batcher = new GoatBotFeedBatcher();
   #wanted: ReadonlyArray<FeedRow> = [];
   #view: () => GoatThreadFeedHandle | null = () => null;
+  #activeGen = -1;
   #busy = false;
   #undelivered = 0;
   #retry: ReturnType<typeof setTimeout> | null = null;
+  #activeTimer: ReturnType<typeof setTimeout> | null = null;
   #disposed = false;
 
   constructor(
     readonly onGiveUp: () => void,
     readonly onFirstRow: (id: string | undefined) => void,
-    readonly onBatchDispatched?: (revision: number, hasUnread: boolean) => void,
-    readonly onBatchAccepted?: (revision: number, hasUnread: boolean) => void,
+    readonly onBatchDispatched?: (viewGen: number, revision: number, hasUnread: boolean) => void,
+    readonly onBatchAccepted?: (viewGen: number, revision: number, hasUnread: boolean) => void,
   ) {}
 
-  /** Called from an effect: `view` reads the mounted native view's handle. */
-  send(rows: ReadonlyArray<FeedRow>, view: () => GoatThreadFeedHandle | null): void {
+  /** Called from an effect: `view` reads the mounted native view's handle for `viewGen`. */
+  send(viewGen: number, rows: ReadonlyArray<FeedRow>, view: () => GoatThreadFeedHandle | null): void {
+    if (viewGen !== this.#activeGen) {
+      if (this.#retry !== null) clearTimeout(this.#retry);
+      this.#retry = null;
+      if (this.#activeTimer !== null) clearTimeout(this.#activeTimer);
+      this.#activeTimer = null;
+      this.#activeGen = viewGen;
+      this.#busy = false;
+      this.#undelivered = 0;
+      this.#batcher.viewGone();
+    }
     this.#wanted = rows;
     this.#view = view;
-    if (!this.#busy && this.#retry === null) void this.#drain();
+    if (!this.#busy && this.#retry === null) void this.#drain(viewGen);
   }
 
   /** The feed unmounted: nothing more is sent or retried. */
@@ -293,25 +320,34 @@ class GoatBotFeedSender {
     this.#disposed = true;
     if (this.#retry !== null) clearTimeout(this.#retry);
     this.#retry = null;
+    if (this.#activeTimer !== null) clearTimeout(this.#activeTimer);
+    this.#activeTimer = null;
   }
 
   /** Mounted again (an effect re-run in development): sending resumes with what is wanted now. */
   revive(): void {
     if (!this.#disposed) return;
     this.#disposed = false;
-    if (!this.#busy && this.#retry === null) void this.#drain();
+    if (this.#activeGen >= 0 && !this.#busy && this.#retry === null) {
+      void this.#drain(this.#activeGen);
+    }
   }
 
   /** The native view unmounted while the feed stays (an emptied chat): stop, and start over when it returns. */
   viewGone(): void {
+    this.#activeGen = -1;
+    this.#busy = false;
     if (this.#retry !== null) clearTimeout(this.#retry);
     this.#retry = null;
+    if (this.#activeTimer !== null) clearTimeout(this.#activeTimer);
+    this.#activeTimer = null;
     this.#undelivered = 0;
     this.#wanted = [];
     this.#batcher.viewGone();
   }
 
-  #notDelivered(fromRevision: number): void {
+  #notDelivered(viewGen: number, fromRevision: number): void {
+    if (this.#disposed || this.#activeGen !== viewGen) return;
     this.#batcher.notDelivered(fromRevision);
     this.#undelivered += 1;
     if (this.#undelivered > UNDELIVERED_RETRIES) {
@@ -321,23 +357,26 @@ class GoatBotFeedSender {
     // An idle chat sends nothing new, so try again shortly.
     this.#retry = setTimeout(() => {
       this.#retry = null;
-      if (!this.#disposed && !this.#busy) void this.#drain();
+      if (!this.#disposed && this.#activeGen === viewGen && !this.#busy) {
+        void this.#drain(viewGen);
+      }
     }, RETRY_DELAY_MS);
   }
 
-  async #drain(): Promise<void> {
-    if (this.#disposed) return;
+  async #drain(viewGen: number): Promise<void> {
+    if (this.#disposed || this.#activeGen !== viewGen) return;
     this.#busy = true;
     try {
       for (;;) {
+        if (this.#disposed || this.#activeGen !== viewGen) return;
         const wanted = this.#wanted;
         const batch = this.#batcher.next(wanted);
         if (batch === null) return;
         const hasUnread = wanted.some((row) => row.id === "unread-divider");
-        this.onBatchDispatched?.(batch.revision, hasUnread);
+        this.onBatchDispatched?.(viewGen, batch.revision, hasUnread);
         const view = this.#view();
         if (view === null) {
-          this.#notDelivered(batch.fromRevision);
+          this.#notDelivered(viewGen, batch.fromRevision);
           return;
         }
         let result: Awaited<ReturnType<GoatThreadFeedHandle["applyRowBatch"]>>;
@@ -347,26 +386,34 @@ class GoatBotFeedSender {
             view.applyRowBatch(batch),
             new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new Error("GoatThreadFeed did not answer")), APPLY_TIMEOUT_MS);
+              this.#activeTimer = timer;
             }),
           ]);
         } catch (error) {
-          if (timer !== null) clearTimeout(timer);
+          if (timer !== null) {
+            clearTimeout(timer);
+            if (this.#activeTimer === timer) this.#activeTimer = null;
+          }
+          if (this.#disposed || this.#activeGen !== viewGen) return;
           if (isTerminalBackendUnavailableError(error)) {
             this.onGiveUp();
             return;
           }
           // The view may or may not have applied it; the window resent on top of fromRevision is refused with the
           // revision the view holds if it did, and the window after that lands.
-          this.#notDelivered(batch.fromRevision);
+          this.#notDelivered(viewGen, batch.fromRevision);
           return;
         }
-        if (timer !== null) clearTimeout(timer);
-        if (this.#disposed) return;
+        if (timer !== null) {
+          clearTimeout(timer);
+          if (this.#activeTimer === timer) this.#activeTimer = null;
+        }
+        if (this.#disposed || this.#activeGen !== viewGen) return;
         this.#undelivered = 0;
         if (result.accepted) {
           this.#batcher.accepted();
           this.onFirstRow(wanted[0]?.id);
-          this.onBatchAccepted?.(result.revision, hasUnread);
+          this.onBatchAccepted?.(viewGen, result.revision, hasUnread);
           continue;
         }
         this.#batcher.refused(result.revision);
@@ -376,7 +423,9 @@ class GoatBotFeedSender {
         }
       }
     } finally {
-      this.#busy = false;
+      if (this.#activeGen === viewGen) {
+        this.#busy = false;
+      }
     }
   }
 }
@@ -401,13 +450,14 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const [heldFirst, setHeldFirst] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [rangeTracker] = useState(() => new GoatBotNativeRangeTracker());
+  const [viewGenState, setViewGenState] = useState({ showing: false, gen: 0 });
   const [sender] = useState(
     () =>
       new GoatBotFeedSender(
         () => setFailed(true),
         setHeldFirst,
-        (revision, hasUnread) => rangeTracker.onBatchDispatched(revision, hasUnread),
-        (revision) => rangeTracker.onBatchAccepted(revision),
+        (viewGen, revision, hasUnread) => rangeTracker.onBatchDispatched(viewGen, revision, hasUnread),
+        (viewGen, revision) => rangeTracker.onBatchAccepted(viewGen, revision),
       ),
   );
   const [atStart, setAtStart] = useState(false);
@@ -503,10 +553,21 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
 
   // A chat that empties (a reset) shows the RN empty state; its rows come back to the native list.
   const showing = mode === "native" && drawable && theme.ok && items.length > 0;
+  // Advance the view generation synchronously whenever a replacement native view mounts so async
+  // completions, timeouts, and visible-range callbacks from an earlier view instance are discarded.
+  const viewGen =
+    viewGenState.showing === showing
+      ? viewGenState.gen
+      : showing
+        ? viewGenState.gen + 1
+        : viewGenState.gen;
+  if (viewGenState.showing !== showing) {
+    setViewGenState({ showing, gen: viewGen });
+  }
   // oxlint-disable-next-line goat/react-effect-budget -- Keep native visible-range matching synchronized with current items and divider presence.
   useLayoutEffect(() => {
-    rangeTracker.sync(items, onViewableIndexes, showing, hasUnread);
-  }, [hasUnread, items, onViewableIndexes, rangeTracker, showing]);
+    rangeTracker.sync(viewGen, items, onViewableIndexes, showing, hasUnread);
+  }, [hasUnread, items, onViewableIndexes, rangeTracker, showing, viewGen]);
   useEffect(() => {
     onShownChange(showing);
   }, [onShownChange, showing]);
@@ -518,7 +579,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   // After the revive effect, so a development re-run of both sends again. Nothing is sent while the native view is
   // not shown (an emptied chat shows the RN empty state); a view that comes back starts from a whole window.
   useEffect(() => {
-    if (showing) sender.send(mapped.rows, () => handleRef.current);
+    if (showing) sender.send(viewGen, mapped.rows, () => handleRef.current);
     else {
       sender.viewGone();
       rangeTracker.viewGone(hasUnread);
@@ -526,7 +587,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
       setPage(null);
       anchor.current = null;
     }
-  }, [handleRef, hasUnread, mapped.rows, rangeTracker, sender, showing]);
+  }, [handleRef, hasUnread, mapped.rows, rangeTracker, sender, showing, viewGen]);
 
   const onText = useCallback((itemId: string, text: string | null) => {
     setLiveText((current) => {
@@ -675,7 +736,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
           onVisibleRangeChange={(event) => {
             const { firstRowId, lastRowId, revision } = event.nativeEvent;
             if (typeof revision !== "number") return;
-            rangeTracker.onVisibleRange(firstRowId, lastRowId, revision);
+            rangeTracker.onVisibleRange(viewGen, firstRowId, lastRowId, revision);
           }}
           onBackgroundTap={onBackgroundTap ? () => onBackgroundTap() : undefined}
         />

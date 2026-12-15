@@ -148,7 +148,12 @@ import {
 } from "./goatBotHomeEnvironment";
 import { environmentPresentations } from "./presentation";
 import { goatBotConversation } from "./prepare-conversation";
-import { createAppGoatBotReads, readValidObservedAtom } from "./threads";
+import {
+  createAppGoatBotReads,
+  readPassiveGoatBotTargetContext,
+  readValidObservedAtom,
+  resolvePassiveBotTarget,
+} from "./threads";
 
 function mountLiveShellAtoms(registry: AtomRegistry.AtomRegistry): () => void {
   const stops = [
@@ -391,11 +396,29 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
       const unsub = registry.subscribe(deniedAtom, () => {});
       try {
         expect(goatBotConversation({ botId: "researcher" }, reads)).toBeNull();
+        expect(resolvePassiveBotTarget({ botId: "researcher" }, registry)).toEqual({ kind: "blocked" });
       } finally {
         unsub();
       }
     } finally {
       u0();
+    }
+  });
+
+  it("readPassiveGoatBotTargetContext and resolvePassiveBotTarget never evaluate presentationsAtom on a cold registry", () => {
+    const coldRegistry = AtomRegistry.make();
+    const before = mocks.presentationsEvaluations;
+    try {
+      expect(readPassiveGoatBotTargetContext(coldRegistry)).toEqual({
+        homeEnvironmentId: null,
+        poolRoute: null,
+        poolRouteLive: false,
+        catalog: null,
+      });
+      expect(resolvePassiveBotTarget({ botId: "researcher" }, coldRegistry)).toEqual({ kind: "blocked" });
+      expect(mocks.presentationsEvaluations).toBe(before);
+    } finally {
+      coldRegistry.dispose();
     }
   });
 });

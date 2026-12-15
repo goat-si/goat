@@ -751,6 +751,79 @@ it("never lets an older in-flight no-divider batch ack clear the barrier for a n
   expect(calls.viewable).toHaveBeenCalledWith([2]);
 });
 
+it("discards a hung old-view batch timeout across empty/refill so the replacement view delivers rev 1 unread range", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // Old view accepts rev 1, then hangs on rev 2 (no divider).
+  await show(props([user("u1", "hi")], { onViewableIndexes: calls.viewable }));
+  feed.hangLeft = 1;
+  await show(props([user("u1", "hi"), bot("b1", "old")], { onViewableIndexes: calls.viewable }));
+  // Empty -> unmount old native view, then refill replacement view with an unread divider.
+  await show(props([], { onViewableIndexes: calls.viewable }));
+  feed.state = null;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "new")], {
+      onViewableIndexes: calls.viewable,
+    }),
+  );
+  // Old view's 5000ms timeout must NOT corrupt replacement view or stall delivery.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5032);
+  });
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+});
+
+it("discards a late old-view ack and old-view range handler across empty/refill before the replacement view acks", async () => {
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // Hold old view's no-divider ack1.
+  const oldAck = Promise.withResolvers<void>();
+  feed.ack = oldAck.promise;
+  await show(props([user("u1", "hi"), bot("b1", "old")], { onViewableIndexes: calls.viewable }));
+  const oldRangeHandler = feed.props?.onVisibleRangeChange as
+    | ((event: { nativeEvent: Record<string, unknown> }) => void)
+    | undefined;
+  expect(oldRangeHandler).toBeTypeOf("function");
+
+  // Empty -> unmount old view, refill replacement view with divider and hold replacement ack1.
+  await show(props([], { onViewableIndexes: calls.viewable }));
+  feed.state = null;
+  const newAck = Promise.withResolvers<void>();
+  feed.ack = newAck.promise;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "new")], {
+      onViewableIndexes: calls.viewable,
+    }),
+  );
+
+  // Resolve ONLY old ack1 and fire both old and new rev1 ranges before replacement ack1 completes.
+  await act(async () => {
+    oldAck.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  await act(async () => {
+    oldRangeHandler?.({ nativeEvent: { firstRowId: "b1", lastRowId: "b1", revision: 1 } });
+  });
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+
+  // Only once replacement ack1 resolves does the buffered replacement rev1 range deliver.
+  feed.ack = null;
+  await act(async () => {
+    newAck.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+});
+
 it("falls back to RN when a late unread divider arrives on an older binary without visibleRangeRevision", async () => {
   await show(props([user("u1", "hi"), bot("b1", "earlier")]));
   expect(byTestId("native-feed")).not.toBeNull();

@@ -153,26 +153,29 @@ describe("selectWorkspaceDetail", () => {
 
 describe("workspaceDetailLinkAction", () => {
   it("selects a linked thread, pull request, or GOAT Bot conversation with source=link, and leaves other links alone", () => {
-    expect(workspaceDetailLinkAction({ routes: [{ name: "Home" }, threadA] })).toMatchObject({
-      ...selectWorkspaceDetail(threadA),
-      payload: { detail: threadA, source: "link" },
+    expect(workspaceDetailLinkAction({ routes: [{ name: "Home" }, threadA] })).toEqual({
+      ...selectWorkspaceDetail(threadA, undefined, "link"),
+      payload: { detail: threadA, sheet: undefined, source: "link" },
     });
-    expect(workspaceDetailLinkAction({ routes: [pullRequest] })).toMatchObject({
-      ...selectWorkspaceDetail(pullRequest),
-      payload: { detail: pullRequest, source: "link" },
+    expect(workspaceDetailLinkAction({ routes: [pullRequest] })).toEqual({
+      ...selectWorkspaceDetail(pullRequest, undefined, "link"),
+      payload: { detail: pullRequest, sheet: undefined, source: "link" },
     });
-    expect(workspaceDetailLinkAction({ routes: [{ name: "Home" }, { name: "GoatBot", params: {} }] })).toMatchObject({
-      payload: { detail: { name: "GoatBot", params: {} }, source: "link" },
+    expect(workspaceDetailLinkAction({ routes: [{ name: "Home" }, { name: "GoatBot", params: {} }] })).toEqual({
+      ...selectWorkspaceDetail({ name: "GoatBot", params: {} }, undefined, "link"),
+      payload: { detail: { name: "GoatBot", params: {} }, sheet: undefined, source: "link" },
     });
     expect(
       workspaceDetailLinkAction({ routes: [{ name: "Home" }, { name: "GoatBot", params: { botId: "scout" } }] }),
-    ).toMatchObject({
-      payload: { detail: { name: "GoatBot", params: { botId: "scout" } }, source: "link" },
+    ).toEqual({
+      ...selectWorkspaceDetail({ name: "GoatBot", params: { botId: "scout" } }, undefined, "link"),
+      payload: { detail: { name: "GoatBot", params: { botId: "scout" } }, sheet: undefined, source: "link" },
     });
     expect(
       workspaceDetailLinkAction({ routes: [{ name: "GoatBot", params: { taskId: "task-1" } }] }),
-    ).toMatchObject({
-      payload: { detail: { name: "GoatBot", params: { taskId: "task-1" } }, source: "link" },
+    ).toEqual({
+      ...selectWorkspaceDetail({ name: "GoatBot", params: { taskId: "task-1" } }, undefined, "link"),
+      payload: { detail: { name: "GoatBot", params: { taskId: "task-1" } }, sheet: undefined, source: "link" },
     });
     expect(
       workspaceDetailLinkAction({

@@ -80,9 +80,11 @@ import { environmentPresentations } from "./presentation";
 import {
   createConversationLeases,
   goatBotConversation,
+  resolveGoatBotTarget,
   type ConversationLease,
   type GoatBotConversationReads,
   type PrepareConversationInput,
+  type ResolvedGoatBotTarget,
 } from "./prepare-conversation";
 import { serverEnvironment } from "./server";
 import { appAtomRegistry } from "./atom-registry";
@@ -836,23 +838,30 @@ export function readPassiveGoatBotTargetContext(
 ): {
   readonly homeEnvironmentId: EnvironmentId | null;
   readonly poolRoute: MobilePoolRoute | null | undefined;
+  readonly poolRouteLive: boolean;
   readonly catalog: { readonly isReady: boolean; readonly entries: ReadonlyMap<EnvironmentId, unknown> } | null;
 } {
   const reads = registry === appAtomRegistry ? appGoatBotReads : createAppGoatBotReads(registry);
+  const poolRoute = reads.poolRoute?.();
   return {
     homeEnvironmentId: reads.homeEnvironmentId(),
-    poolRoute: reads.poolRoute?.(),
+    poolRoute,
+    poolRouteLive:
+      poolRoute === undefined || (poolRoute !== null && routeStillLive(poolRoute, poolRoute.environmentId)),
     catalog: Option.getOrNull(readValidObservedAtom(registry, environmentCatalog.catalogValueAtom)),
   };
 }
 
-/** Passively resolves the destination computer of a tapped bot (e.g., cross-computer standalone member B). */
-export function resolvePassiveBotDestinationEnvironment(
+/**
+ * Passively resolves the destination identity of a tapped bot (independent of lease eligibility),
+ * covering single-chat, multi-chat, task routes, and cross-computer standalone/pooled members.
+ */
+export function resolvePassiveBotTarget(
   params: { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string } | undefined,
   registry: AtomRegistry.AtomRegistry = appAtomRegistry,
-): EnvironmentId | null {
+): ResolvedGoatBotTarget {
   const reads = registry === appAtomRegistry ? appGoatBotReads : createAppGoatBotReads(registry);
-  return goatBotConversation(params, reads)?.environmentId ?? null;
+  return resolveGoatBotTarget(params, reads);
 }
 
 /** Whether this phone currently records a connection refusal for `environmentId`. */

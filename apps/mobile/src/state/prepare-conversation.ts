@@ -178,6 +178,85 @@ export interface GoatBotConversationReads<Route extends PreparedPoolRoute = Prep
 const showsOneChat = (bot: BotProfile) => mobileBotOpenChats(bot).length === 1;
 
 /**
+ * Passively resolved destination identity of a GOAT Bot route, derived independently of lease
+ * eligibility so delayed-navigation guards cover multi-chat bots, task routes, B->C remaps,
+ * sessionThreadId remaps, deleted bots, and refusal/owner drift against the current roster.
+ */
+export type ResolvedGoatBotTarget =
+  | {
+      readonly kind: "resolved";
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId | null;
+    }
+  | { readonly kind: "unresolved" }
+  | { readonly kind: "blocked" };
+
+export function resolveGoatBotTarget<Route extends PreparedPoolRoute = PreparedPoolRoute>(
+  params: { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string } | undefined,
+  reads: GoatBotConversationReads<Route>,
+): ResolvedGoatBotTarget {
+  const botId = params?.botId;
+  const hasTask = params?.taskId !== undefined;
+  const poolRoute = reads.poolRoute?.();
+  if (poolRoute === null) return { kind: "blocked" };
+  if (poolRoute !== undefined) {
+    if (params?.rosterEnvironmentId !== undefined && params.rosterEnvironmentId !== poolRoute.environmentId) {
+      return { kind: "blocked" };
+    }
+    const bots = reads.livePoolBots?.(poolRoute) ?? null;
+    if (bots === null) return { kind: "unresolved" };
+    if (botId === undefined) {
+      const main = bots.find((bot) => bot.role === "main" && bot.state !== "deleted");
+      if (main === undefined) return { kind: "blocked" };
+      return {
+        kind: "resolved",
+        environmentId: main.environmentId,
+        threadId: hasTask ? null : main.sessionThreadId,
+      };
+    }
+    if (!reads.membersSupported(poolRoute.environmentId)) return { kind: "blocked" };
+    const member = bots.find((bot) => bot.role === "member" && bot.botId === botId);
+    if (member === undefined || member.state === "deleted") return { kind: "blocked" };
+    return {
+      kind: "resolved",
+      environmentId: member.environmentId,
+      threadId: hasTask ? null : member.sessionThreadId,
+    };
+  }
+  if (botId === undefined) {
+    const botRef = reads.mainBotRef();
+    if (!botRef) return { kind: "unresolved" };
+    if (reads.canReadStandalone && !reads.canReadStandalone(botRef.environmentId)) {
+      return { kind: "blocked" };
+    }
+    return {
+      kind: "resolved",
+      environmentId: botRef.environmentId,
+      threadId: hasTask ? null : botRef.threadId,
+    };
+  }
+  const environmentId = reads.homeEnvironmentId();
+  if (params?.rosterEnvironmentId !== undefined && params.rosterEnvironmentId !== environmentId) {
+    return { kind: "blocked" };
+  }
+  if (environmentId === null) return { kind: "unresolved" };
+  if (!reads.membersSupported(environmentId)) return { kind: "blocked" };
+  if (reads.canReadStandalone && !reads.canReadStandalone(environmentId)) return { kind: "blocked" };
+  const kept = reads.keptBots(environmentId);
+  if (kept === null) return { kind: "unresolved" };
+  const member = kept.find((bot) => bot.role === "member" && bot.botId === botId);
+  if (member === undefined || member.state === "deleted") return { kind: "blocked" };
+  if (reads.canReadStandalone && !reads.canReadStandalone(member.environmentId)) {
+    return { kind: "blocked" };
+  }
+  return {
+    kind: "resolved",
+    environmentId: member.environmentId,
+    threadId: hasTask ? null : member.sessionThreadId,
+  };
+}
+
+/**
  * The conversation a GOAT Bot route will show, as GoatBotRouteScreen picks it: the main bot's
  * saved conversation, or a named member's own. A named member that is unknown, deleted or not
  * supported resolves to nothing; it never falls back to the main bot's conversation.

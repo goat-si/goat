@@ -7,10 +7,14 @@ const mocks = vi.hoisted(() => ({
   preloadConversationRouteScreen: vi.fn(),
   homeEnvId: "env-a" as string | null,
   poolRoute: undefined as unknown,
+  poolRouteLive: true,
   catalogReady: true,
-  catalogEntries: new Set(["env-a", "env-b"]),
+  catalogEntries: new Set(["env-a", "env-b", "env-c"]),
   refusedEnvs: new Set<string>(),
-  resolvedDestEnv: null as string | null,
+  resolvedTarget: { kind: "unresolved" } as
+    | { readonly kind: "resolved"; readonly environmentId: string; readonly threadId: string | null }
+    | { readonly kind: "unresolved" }
+    | { readonly kind: "blocked" },
 }));
 
 vi.mock("../../state/goatBotHomeEnvironment", () => ({
@@ -22,12 +26,13 @@ vi.mock("../../state/threads", () => ({
   readPassiveGoatBotTargetContext: () => ({
     homeEnvironmentId: mocks.homeEnvId,
     poolRoute: mocks.poolRoute,
+    poolRouteLive: mocks.poolRouteLive,
     catalog: {
       isReady: mocks.catalogReady,
       entries: new Map([...mocks.catalogEntries].map((id) => [id, true])),
     },
   }),
-  resolvePassiveBotDestinationEnvironment: () => mocks.resolvedDestEnv,
+  resolvePassiveBotTarget: () => mocks.resolvedTarget,
   startOpeningEnvironmentThread: mocks.startOpeningEnvironmentThread,
 }));
 vi.mock("../../deferred-route-screens", () => ({
@@ -49,17 +54,18 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.homeEnvId = "env-a";
   mocks.poolRoute = undefined;
+  mocks.poolRouteLive = true;
   mocks.catalogReady = true;
-  mocks.catalogEntries = new Set(["env-a", "env-b"]);
+  mocks.catalogEntries = new Set(["env-a", "env-b", "env-c"]);
   mocks.refusedEnvs = new Set();
-  mocks.resolvedDestEnv = null;
+  mocks.resolvedTarget = { kind: "unresolved" };
   resetConversationRoutePreloadsForTests();
 });
 
 describe("delayed tap revalidation", () => {
-  it("invalidates normal, explicit-roster, and cross-computer member taps when home/owner drifts or destination refuses before execution", () => {
+  it("invalidates normal, explicit-roster, and multi-chat taps on home/owner drift, B->C remap, thread remap, or destination refusal", () => {
     const tap = { name: "GoatBot", params: { botId: "scout" } } as never;
-    mocks.resolvedDestEnv = "env-b";
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };
     const snap = captureWorkspaceDetailTapSnapshot(tap);
     expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(true);
 
@@ -67,6 +73,34 @@ describe("delayed tap revalidation", () => {
     mocks.refusedEnvs.add("env-b");
     expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
     mocks.refusedEnvs.delete("env-b");
+
+    // B -> C remap against the now-current roster projection aborts stale navigation.
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-c", threadId: "scout-thread-1" };
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+
+    // Same computer B, sessionThreadId remap aborts stale navigation.
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-2" };
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+
+    // Bot removed/blocked before execution aborts stale navigation.
+    mocks.resolvedTarget = { kind: "blocked" };
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };
+
+    // Multi-chat / task route on B captures B independently of lease eligibility and rejects B refusal.
+    const multiChatTap = { name: "GoatBot", params: { botId: "scout", taskId: "task-1" } } as never;
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: null };
+    const multiSnap = captureWorkspaceDetailTapSnapshot(multiChatTap);
+    expect(isWorkspaceDetailTapStillValid(multiChatTap, multiSnap)).toBe(true);
+    mocks.refusedEnvs.add("env-b");
+    expect(isWorkspaceDetailTapStillValid(multiChatTap, multiSnap)).toBe(false);
+    mocks.refusedEnvs.delete("env-b");
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };
+
+    // Pool owner becomes non-live via host_status before delayed execution.
+    mocks.poolRouteLive = false;
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    mocks.poolRouteLive = true;
 
     // Home environment drifts while deferred (affects both normal and explicit-roster taps).
     const explicitTap = { name: "GoatBot", params: { botId: "scout", rosterEnvironmentId: "env-a" } } as never;

@@ -7,11 +7,12 @@ import {
   type ConversationRouteName,
 } from "../../deferred-route-screens";
 import { expectedPoolOwner, type MobilePoolRoute } from "../../state/goatBotHomeEnvironment";
+import type { ResolvedGoatBotTarget } from "../../state/prepare-conversation";
 import {
   isEnvironmentConnectionRefused,
   prepareGoatBotConversation,
   readPassiveGoatBotTargetContext,
-  resolvePassiveBotDestinationEnvironment,
+  resolvePassiveBotTarget,
   startOpeningEnvironmentThread,
 } from "../../state/threads";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
@@ -37,14 +38,14 @@ export interface WorkspaceDetailTapSnapshot {
   readonly homeEnvironmentId: EnvironmentId | null;
   readonly poolRouteKey: string;
   readonly explicitRosterEnvironmentId: string | null;
-  readonly resolvedBotEnvironmentId: EnvironmentId | null;
+  readonly resolvedTarget: ResolvedGoatBotTarget;
   readonly threadEnvironmentId: string | null;
 }
 
 /**
  * Captures the resolved target identity at tap time (including normal main/member taps without
- * `rosterEnvironmentId` and cross-computer standalone member destinations) so delayed navigation
- * can verify the target has not drifted or been refused.
+ * `rosterEnvironmentId`, multi-chat/task routes, and cross-computer member destinations) so delayed
+ * navigation can re-resolve against the current roster projection and abort on owner/remap/refusal.
  */
 export function captureWorkspaceDetailTapSnapshot(
   detail: WorkspaceDetail,
@@ -56,15 +57,15 @@ export function captureWorkspaceDetailTapSnapshot(
     const context =
       typeof readPassiveGoatBotTargetContext === "function"
         ? readPassiveGoatBotTargetContext()
-        : { homeEnvironmentId: null, poolRoute: undefined, catalog: null };
+        : { homeEnvironmentId: null, poolRoute: undefined, poolRouteLive: true, catalog: null };
     return {
       homeEnvironmentId: context.homeEnvironmentId,
       poolRouteKey: poolRouteKeyOf(context.poolRoute),
       explicitRosterEnvironmentId: params?.rosterEnvironmentId ?? null,
-      resolvedBotEnvironmentId:
-        typeof resolvePassiveBotDestinationEnvironment === "function"
-          ? resolvePassiveBotDestinationEnvironment(params)
-          : null,
+      resolvedTarget:
+        typeof resolvePassiveBotTarget === "function"
+          ? resolvePassiveBotTarget(params)
+          : { kind: "unresolved" },
       threadEnvironmentId: null,
     };
   }
@@ -73,7 +74,7 @@ export function captureWorkspaceDetailTapSnapshot(
       homeEnvironmentId: null,
       poolRouteKey: "thread",
       explicitRosterEnvironmentId: null,
-      resolvedBotEnvironmentId: null,
+      resolvedTarget: { kind: "unresolved" },
       threadEnvironmentId: first(detail.params?.environmentId) ?? null,
     };
   }
@@ -81,12 +82,12 @@ export function captureWorkspaceDetailTapSnapshot(
     homeEnvironmentId: null,
     poolRouteKey: "other",
     explicitRosterEnvironmentId: null,
-    resolvedBotEnvironmentId: null,
+    resolvedTarget: { kind: "unresolved" },
     threadEnvironmentId: null,
   };
 }
 
-/** Revalidates a tap's resolved destination immediately before delayed navigation executes. */
+/** Revalidates a tap's resolved destination against the current roster projection immediately before delayed navigation executes. */
 export function isWorkspaceDetailTapStillValid(
   detail: WorkspaceDetail,
   snapshot: WorkspaceDetailTapSnapshot,
@@ -94,7 +95,7 @@ export function isWorkspaceDetailTapStillValid(
   const context =
     typeof readPassiveGoatBotTargetContext === "function"
       ? readPassiveGoatBotTargetContext()
-      : { homeEnvironmentId: null, poolRoute: undefined, catalog: null };
+      : { homeEnvironmentId: null, poolRoute: undefined, poolRouteLive: true, catalog: null };
   const catalog = context.catalog;
   if (detail.name === "Thread") {
     const env = snapshot.threadEnvironmentId;
@@ -104,6 +105,7 @@ export function isWorkspaceDetailTapStillValid(
     return !isEnvironmentConnectionRefused(envId);
   }
   if (detail.name !== "GoatBot") return true;
+  if (!context.poolRouteLive) return false;
   const nowPoolRoute = context.poolRoute;
   const nowPoolKey = poolRouteKeyOf(nowPoolRoute);
   const nowHome = context.homeEnvironmentId;
@@ -120,11 +122,31 @@ export function isWorkspaceDetailTapStillValid(
     }
   }
   if (nowHome !== null && isEnvironmentConnectionRefused(nowHome)) return false;
-  if (snapshot.resolvedBotEnvironmentId !== null) {
-    if (catalog !== null && catalog.isReady && !catalog.entries.has(snapshot.resolvedBotEnvironmentId)) {
+  const params = detail.params as
+    | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
+    | undefined;
+  const nowTarget: ResolvedGoatBotTarget =
+    typeof resolvePassiveBotTarget === "function"
+      ? resolvePassiveBotTarget(params)
+      : { kind: "unresolved" };
+  if (nowTarget.kind === "blocked") return false;
+  if (snapshot.resolvedTarget.kind === "resolved") {
+    if (nowTarget.kind !== "resolved") return false;
+    if (
+      nowTarget.environmentId !== snapshot.resolvedTarget.environmentId ||
+      nowTarget.threadId !== snapshot.resolvedTarget.threadId
+    ) {
       return false;
     }
-    if (isEnvironmentConnectionRefused(snapshot.resolvedBotEnvironmentId)) return false;
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(nowTarget.environmentId)) {
+      return false;
+    }
+    if (isEnvironmentConnectionRefused(nowTarget.environmentId)) return false;
+  } else if (nowTarget.kind === "resolved") {
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(nowTarget.environmentId)) {
+      return false;
+    }
+    if (isEnvironmentConnectionRefused(nowTarget.environmentId)) return false;
   }
   return true;
 }

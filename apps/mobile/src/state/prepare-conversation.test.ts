@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   createConversationLeases,
   goatBotConversation,
+  resolveGoatBotTarget,
   type ConversationTarget,
   type GoatBotConversationReads,
 } from "./prepare-conversation";
@@ -300,6 +301,44 @@ describe("goatBotConversation", () => {
         } as Partial<GoatBotConversationReads>),
       ),
     ).toBeNull();
+  });
+
+  it("resolveGoatBotTarget resolves multi-chat and task routes on cross-computer member B independently of lease eligibility", () => {
+    const computerA = EnvironmentId.make("comp-a");
+    const computerB = EnvironmentId.make("comp-b");
+    const multiChatMemberOnB = {
+      ...bot({
+        botId: BotId.make("scout"),
+        role: "member",
+        environmentId: computerB,
+        sessionThreadId: ThreadId.make("scout-thread"),
+      }),
+      chatTabs: [{ threadId: ThreadId.make("scout-chat-2") }],
+    } as BotProfile;
+    let refusedB = false;
+    const reads = goatBotReads({
+      homeEnvironmentId: () => computerA,
+      keptBots: (env) => (env === computerA ? [multiChatMemberOnB] : null),
+      canReadStandalone: (env) => !(refusedB && env === computerB),
+    });
+
+    // Multi-chat member does not prepare a speculative lease, yet target resolution STILL knows computer B.
+    expect(goatBotConversation({ botId: "scout" }, reads)).toBeNull();
+    expect(resolveGoatBotTarget({ botId: "scout" }, reads)).toEqual({
+      kind: "resolved",
+      environmentId: computerB,
+      threadId: ThreadId.make("scout-thread"),
+    });
+    expect(resolveGoatBotTarget({ botId: "scout", taskId: "task-1" }, reads)).toEqual({
+      kind: "resolved",
+      environmentId: computerB,
+      threadId: null,
+    });
+
+    // Refusing destination B immediately blocks target resolution for both single-chat and multi-chat/task routes.
+    refusedB = true;
+    expect(resolveGoatBotTarget({ botId: "scout" }, reads)).toEqual({ kind: "blocked" });
+    expect(resolveGoatBotTarget({ botId: "scout", taskId: "task-1" }, reads)).toEqual({ kind: "blocked" });
   });
 });
 
