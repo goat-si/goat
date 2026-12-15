@@ -24,9 +24,12 @@ const legacyPermissionEnvironmentsAtom = Atom.make((get) =>
   ),
 ).pipe(Atom.withLabel("mobile:legacy-permission-environments"));
 
-async function loadDismissedEnvironmentIds(): Promise<Set<string>> {
+async function loadDismissedEnvironmentIds(
+  shouldSkipRead: () => boolean,
+): Promise<Set<string> | null> {
   try {
     await whenProtectedDataAvailable();
+    if (shouldSkipRead()) return null;
     const raw = await nativeSecretStore.getItemAsync(storageKey);
     const value: unknown = raw === null ? [] : JSON.parse(raw);
     return new Set(
@@ -43,12 +46,37 @@ async function loadDismissedEnvironmentIds(): Promise<Set<string>> {
  */
 export function installPermissionUpdateNotice(): () => void {
   let dismissed: Set<string> | null = null;
+  let loadingDismissed = false;
   const shownThisLaunch = new Set<string>();
   let showing = false;
   let disposed = false;
 
+  const hasCandidateTarget = () =>
+    appAtomRegistry
+      .get(legacyPermissionEnvironmentsAtom)
+      .some(({ environmentId }) => !shownThisLaunch.has(environmentId));
+
+  const ensureDismissedLoaded = () => {
+    if (disposed || dismissed !== null || loadingDismissed || !hasCandidateTarget()) {
+      return;
+    }
+    loadingDismissed = true;
+    void loadDismissedEnvironmentIds(() => disposed || !hasCandidateTarget()).then((ids) => {
+      loadingDismissed = false;
+      if (disposed) return;
+      if (ids !== null) {
+        dismissed = ids;
+      }
+      presentNext();
+    });
+  };
+
   const presentNext = () => {
-    if (disposed || dismissed === null || showing) return;
+    if (disposed || showing) return;
+    if (dismissed === null) {
+      ensureDismissedLoaded();
+      return;
+    }
     const known = dismissed;
     const environment = appAtomRegistry
       .get(legacyPermissionEnvironmentsAtom)
@@ -74,10 +102,6 @@ export function installPermissionUpdateNotice(): () => void {
 
   const unsubscribe = appAtomRegistry.subscribe(legacyPermissionEnvironmentsAtom, presentNext, {
     immediate: true,
-  });
-  void loadDismissedEnvironmentIds().then((ids) => {
-    dismissed = ids;
-    presentNext();
   });
   return () => {
     disposed = true;
