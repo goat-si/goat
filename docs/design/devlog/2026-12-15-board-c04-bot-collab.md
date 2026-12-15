@@ -124,6 +124,7 @@ On the branch after merging `origin/goat2` at `7e05526571` (`RUST_TEST_THREADS=4
   (two-round limit).
 
 ## Open Gaps
+
 1. Board delivery wiring (who sends a board post into a member bot's thread) belongs to the actor
    wake lane: a delivery that starts work calls `board_collab::open_root`, a bot's post to
    another bot calls `board_collab::prepare(.., board: true)` from the posting run, and both
@@ -135,3 +136,12 @@ On the branch after merging `origin/goat2` at `7e05526571` (`RUST_TEST_THREADS=4
 3. Remote workers (`task.create` with `target.host`) of internal work report back through the
    remote completion path, whose input this slice does not mark internal yet; the hook that admits
    a remote start does not receive the calling run, so it cannot refuse one either.
+
+## 2026-12-15 follow-up: board tools listed
+With `board.*` listed on `goat2` (MCP lane), the Board-first rule renders, and the composed
+orchestration section went over its 2,000 B cap (2,086 B without the Visuals rule). The rule is
+now: Handoffs via `board.*` (`urgent` escalates); `thread.send` only steers a busy child.
+Observed after merging `origin/goat2`: `cargo test -p goat2-host-core --lib instructions` 32
+passed (snapshot refreshed); prompt-budget 15,067 / 15,129 B (57 B under the 15,124 B baseline);
+`cargo clippy -p goat2-host-core --all-targets -- -D warnings`, `cargo fmt --check` and
+`pnpm check:ratchets` exit 0; `cargo test -p goat2-host --test board_bot_collab` 4 passed.

@@ -142,14 +142,13 @@ const MESSAGING_SCOPE: &str = "any thread in your mode (remote `host`; mesh work
 /// The messaging rule. Board first (C04): with the board tools listed, routine handoffs go on the
 /// board, `thread.send` stays the fast path to steer a working child, and typed urgency escalates.
 fn messaging_rule(board: bool) -> String {
-    let (lead, tail) = match board {
-        true => (
-            "- Board: routine worker/peer handoffs via `board.*` (`urgent`/`emergency` escalate at once); read ",
-            "; `thread.send` only steers a busy child now.",
-        ),
-        false => ("- Read/message ", "."),
-    };
-    [lead, MESSAGING_SCOPE, tail].concat()
+    match board {
+        true => {
+            "- Handoffs via `board.*` (`urgent` escalates); `thread.send` only steers a busy child."
+                .to_owned()
+        }
+        false => ["- Read/message ", MESSAGING_SCOPE, "."].concat(),
+    }
 }
 
 /// The lanes rule: finish paths (`origin.report` for launched threads) and escalation paths
