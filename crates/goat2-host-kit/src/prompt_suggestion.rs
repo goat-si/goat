@@ -9,8 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
-    AssistantDelivery, AssistantMessagePhase, BlobRef, DeliveryOutcome, InputId, InputSource,
-    LogEvent, LogLine, RunId, RunOutcome, TurnItemBody,
+    Actor, AssistantDelivery, AssistantMessagePhase, BlobRef, CreationSource, DeliveryOutcome,
+    InputAccepted, InputId, InputSource, LogEvent, LogLine, RunId, RunOutcome, TurnItemBody,
 };
 
 /// Most words a suggestion in a space-separated language may have.
@@ -25,9 +25,11 @@ pub const CONTEXT_MAX_CHARS: usize = 2000;
 pub const ANSWER_MAX_CHARS: usize = 2400;
 /// Maximum number of prior completed human turns included for multi-turn intent & style continuity.
 pub const MAX_PRIOR_TURNS: usize = 3;
-/// Per-turn character caps for earlier turns.
-const PRIOR_USER_MAX_CHARS: usize = 320;
-const PRIOR_ANSWER_MAX_CHARS: usize = 400;
+/// Maximum spilled blob size read for a final assistant answer (512 KiB).
+pub const MAX_BLOB_READ_BYTES: usize = 512 * 1024;
+/// Per-turn character caps for earlier turns (applied in [build_prompt], after redaction).
+pub const PRIOR_USER_MAX_CHARS: usize = 320;
+pub const PRIOR_ANSWER_MAX_CHARS: usize = 400;
 
 const META: &[&str] = &[
     "done",
@@ -191,6 +193,14 @@ const AGENT_VOICE_SUFFIXES: &[&str] = &[
     "생성했습니다",
     "추가했습니다",
     "삭제했습니다",
+    "마쳤습니다",
+    "끝냈습니다",
+    "끝났습니다",
+    "해결했습니다",
+    "파악했습니다",
+    "찾았습니다",
+    "검증했습니다",
+    "통과했습니다",
     "완료됐습니다",
     "완료되었습니다",
     "추천합니다",
@@ -249,7 +259,7 @@ pub fn accept(raw: &str) -> Option<String> {
     if text.is_empty() || !text.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let lower = text.to_lowercase();
+    let lower = text.replace(['\u{2019}', '\u{2018}'], "'").to_lowercase();
     let bare = lower.trim_end_matches(['.', '!', '。', '！']).trim();
     let wrapped = (text.starts_with('[') && text.ends_with(']'))
         || (text.starts_with('(') && text.ends_with(')'))
@@ -424,14 +434,29 @@ pub fn run_context(lines: &[LogLine], run: &RunId) -> Option<RunContext> {
     run_context_with_blobs(lines, run, |_| None)
 }
 
+fn is_human_authored_input(input: &InputAccepted) -> bool {
+    input.from == InputSource::User
+        && input
+            .created_by
+            .as_ref()
+            .is_none_or(|actor| *actor == Actor::User)
+        && input.sender_thread_id.is_none()
+        && input
+            .creation_source
+            .as_ref()
+            .is_none_or(|src| matches!(src, CreationSource::Web | CreationSource::Mobile))
+}
+
 /// Like [run_context], resolving spilled [BlobRef] bodies for large assistant answers via
 /// `read_blob` so the true conclusion is read instead of the 2 KB log-line prefix.
+///
+/// Returned fields are unclipped so callers redact full values before [build_prompt] clips them.
 pub fn run_context_with_blobs(
     lines: &[LogLine],
     run: &RunId,
     mut read_blob: impl FnMut(&BlobRef) -> Option<String>,
 ) -> Option<RunContext> {
-    let mut accepted_inputs: HashMap<&InputId, (&InputSource, &str)> = HashMap::new();
+    let mut accepted_inputs: HashMap<&InputId, (bool, &str)> = HashMap::new();
     let mut edited_text: HashMap<&InputId, &str> = HashMap::new();
     let mut cancelled_inputs: HashSet<&InputId> = HashSet::new();
     let mut run_starts: HashMap<&RunId, (usize, &[InputId])> = HashMap::new();
@@ -441,7 +466,10 @@ pub fn run_context_with_blobs(
     for (idx, line) in lines.iter().enumerate() {
         match &line.event {
             LogEvent::InputAccepted(input) => {
-                accepted_inputs.insert(&input.input_id, (&input.from, input.text.as_str()));
+                accepted_inputs.insert(
+                    &input.input_id,
+                    (is_human_authored_input(input), input.text.as_str()),
+                );
             }
             LogEvent::InputChanged(change) => {
                 if let Some(text) = change.text.as_deref() {
@@ -493,10 +521,10 @@ pub fn run_context_with_blobs(
             if cancelled_inputs.contains(id) {
                 continue;
             }
-            let Some(&(source, raw_text)) = accepted_inputs.get(id) else {
+            let Some(&(is_human, raw_text)) = accepted_inputs.get(id) else {
                 continue;
             };
-            if *source != InputSource::User {
+            if !is_human {
                 continue;
             }
             let text = edited_text.get(id).copied().unwrap_or(raw_text).trim();
@@ -513,6 +541,7 @@ pub fn run_context_with_blobs(
 
     let mut resolve_final_answer = |run_id: &RunId| -> Option<String> {
         let mut fallback: Option<String> = None;
+        let mut fallback_blob_failed = false;
         for line in lines.iter().rev() {
             let LogEvent::ItemCompleted(done) = &line.event else {
                 continue;
@@ -532,22 +561,39 @@ pub fn run_context_with_blobs(
             };
             if *streaming
                 || matches!(delivery, Some(AssistantDelivery::Async))
-                || matches!(phase, Some(AssistantMessagePhase::Commentary))
+                || matches!(
+                    phase,
+                    Some(AssistantMessagePhase::Commentary | AssistantMessagePhase::PartialAnswer)
+                )
             {
                 continue;
             }
-            let resolved = done
-                .blob
-                .as_ref()
-                .and_then(&mut read_blob)
-                .unwrap_or_else(|| text.clone());
+            let resolved = if let Some(blob) = &done.blob {
+                let full = (blob.size_bytes <= MAX_BLOB_READ_BYTES as u64)
+                    .then(|| read_blob(blob))
+                    .flatten();
+                match full {
+                    Some(body) => body,
+                    // Fail closed when a spilled final answer's blob is unavailable or over cap:
+                    // never pass the truncated 2 KB log-line prefix as the turn's conclusion.
+                    None => {
+                        if matches!(phase, Some(AssistantMessagePhase::FinalAnswer)) {
+                            return None;
+                        }
+                        fallback_blob_failed = true;
+                        continue;
+                    }
+                }
+            } else {
+                text.clone()
+            };
             if resolved.trim().is_empty() {
                 continue;
             }
             if matches!(phase, Some(AssistantMessagePhase::FinalAnswer)) {
                 return Some(resolved);
             }
-            if fallback.is_none() {
+            if fallback.is_none() && !fallback_blob_failed {
                 fallback = Some(resolved);
             }
         }
@@ -573,10 +619,7 @@ pub fn run_context_with_blobs(
             resolve_user_message(&started.run_id),
             resolve_final_answer(&started.run_id),
         ) {
-            prior_turns.push(PriorTurn {
-                user: clip_head_and_tail(&user, PRIOR_USER_MAX_CHARS),
-                answer: clip_end(&ans, PRIOR_ANSWER_MAX_CHARS),
-            });
+            prior_turns.push(PriorTurn { user, answer: ans });
             if prior_turns.len() >= MAX_PRIOR_TURNS {
                 break;
             }
@@ -697,9 +740,9 @@ pub fn build_prompt(context: &RunContext) -> String {
         earlier.push_str("<earlier_turns>\n");
         for turn in &context.prior_turns {
             earlier.push_str("<user>\n");
-            earlier.push_str(&turn.user);
+            earlier.push_str(&clip_head_and_tail(&turn.user, PRIOR_USER_MAX_CHARS));
             earlier.push_str("\n</user>\n<final_answer>\n");
-            earlier.push_str(&turn.answer);
+            earlier.push_str(&clip_end(&turn.answer, PRIOR_ANSWER_MAX_CHARS));
             earlier.push_str("\n</final_answer>\n");
         }
         earlier.push_str("</earlier_turns>\n\n");

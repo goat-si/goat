@@ -118,7 +118,7 @@ async fn fallback(host: Host, id: ThreadId, run: RunId) {
     let read = tokio::task::spawn_blocking(move || {
         pure::read_run_context(
             |b, n| store.read_page(&thread, b, n),
-            |b| store.read_blob(&thread, b),
+            |b| store.read_blob_bounded(&thread, b, pure::MAX_BLOB_READ_BYTES),
             end,
             &of,
         )

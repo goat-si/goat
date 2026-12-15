@@ -29,13 +29,24 @@ Users reported that composer Tab next-prompt suggestions (`promptSuggestions`) h
 - `crates/goat2-host-kit/src/background_text.rs` & `background_text_tests.rs`: run-checked `attach` and `InputSteering` clear.
 - `crates/goat2-host-core/src/prompt_suggestions.rs` & `prompt_suggestions_tests.rs`: wired blob reading, post-grace card read, `redact_handoff_text`, `accept_for_context`, and run-checked `attach` while staying within `host-core-src-lines`.
 
+## Independent Review Round 1 (`codex / gpt-6.3-astra`, high, default)
+
+Reviewed `76db62611a1d6718dd3fc5f58252f5558504ebc0`: `0 P0 / 1 P1 / 4 P2 / 1 P3` (FAIL). All findings addressed in the follow-up commit:
+
+- **P1 (redaction before clipping)**: removed clipping of `PriorTurn` fields inside `run_context_with_blobs`; `context.redact_with` now redacts full unclipped history and `build_prompt` performs clipping afterward. Added boundary-spanning `Authorization: Bearer` regression tests on both `PRIOR_USER_MAX_CHARS` and `PRIOR_ANSWER_MAX_CHARS`.
+- **P2 (provenance)**: `is_human_authored_input` rejects MCP/agent-launched inputs (`created_by != User`, `sender_thread_id.is_some()`, `creation_source` outside `Web`/`Mobile`).
+- **P2 (`PartialAnswer`)**: excluded `AssistantMessagePhase::PartialAnswer` alongside `Commentary`.
+- **P2 (bounded blob + fail-closed)**: host-core now uses `store.read_blob_bounded(..., pure::MAX_BLOB_READ_BYTES)` (512 KiB) and `resolve_final_answer` fails closed when a spilled blob is over cap or unreadable instead of falling back to the 2 KB log-line prefix.
+- **P2 (Claude multi-turn wire proof)**: added `wire/prompt_suggestion_multi_turn.ndjson` + integration test proving silent turn 1 + mid-turn stray drop + turn 2 suggestion delivery.
+- **P3 (curly apostrophes & Korean status endings)**: normalized `’`/`‘` to `'` in `accept()` and added Korean completion/status suffixes (`마쳤습니다`, `해결했습니다`, `파악했습니다`, `통과했습니다`, etc.).
+
 ## Verification
 
-- `cargo test --locked -p goat2-host-kit` (288 passed, 0 failed)
+- `cargo test --locked -p goat2-host-kit` (291 passed, 0 failed)
 - `cargo test --locked -p goat2-contracts` (passed, 0 failed)
-- `cargo test --locked -p goat2-engine-claude --test prompt_suggestion` (2 passed, 0 failed)
+- `cargo test --locked -p goat2-engine-claude --test prompt_suggestion` (3 passed, 0 failed)
 - `cargo test --locked -p goat2-engine-claude --lib prompt_suggestion` (4 passed, 0 failed)
-- `cargo test --locked -p goat2-host-core -- prompt_suggestions` (10 passed, 0 failed)
+- `cargo test --locked -p goat2-host-core -- prompt_suggestions` (11 passed, 0 failed)
 - `cargo clippy --locked -p goat2-host-kit -p goat2-host-core -p goat2-engine-claude -p goat2-contracts --all-targets -- -D warnings` (passed, 0 warnings)
 - `cargo fmt --all -- --check` (passed)
 - `python3 scripts/check-layers.py --manifests` (ok, 67 crates, 0 violations)

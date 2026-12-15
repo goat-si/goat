@@ -52,8 +52,12 @@ fn stays_silent_on_anything_the_person_would_not_type() {
         "Sorry, I cannot help",
         "오류가 발생했습니다",
         "Let me run the tests",
+        "Let\u{2019}s see what failed",
         "I'll fix the build",
+        "I\u{2019}ll check the logs",
         "I've fixed the race condition",
+        "I\u{2019}ve updated the handler",
+        "Here\u{2019}s the summary",
         "I'm checking the logs now",
         "You should run the test suite",
         "We should refactor this module",
@@ -67,6 +71,10 @@ fn stays_silent_on_anything_the_person_would_not_type() {
         "테스트를 실행하겠습니다",
         "먼저 로그를 확인해 보겠습니다",
         "테스트를 수정했습니다",
+        "테스트를 마쳤습니다",
+        "문제를 해결했습니다",
+        "원인을 파악했습니다",
+        "모든 테스트가 통과했습니다",
         "변경 사항을 반영했습니다",
         "PR 생성을 추천합니다",
         "다음 단계를 진행할 수 있습니다",
@@ -302,9 +310,9 @@ fn reads_final_answer_ignoring_mid_turn_commentary_and_async_deliveries() {
 }
 
 #[test]
-fn stays_silent_when_run_only_emitted_commentary() {
+fn stays_silent_when_run_only_emitted_commentary_or_partial_answer() {
     let run = RunId::new("run-1".to_owned());
-    let lines = vec![
+    let commentary_only = vec![
         accepted(1, "in-1", serde_json::json!({"kind": "user"}), "Check logs"),
         started(2, "run-1", &["in-1"]),
         answer_with(
@@ -316,7 +324,182 @@ fn stays_silent_when_run_only_emitted_commentary() {
             None,
         ),
     ];
-    assert_eq!(run_context(&lines, &run), None);
+    assert_eq!(run_context(&commentary_only, &run), None);
+
+    let partial_only = vec![
+        accepted(1, "in-1", serde_json::json!({"kind": "user"}), "Check logs"),
+        started(2, "run-1", &["in-1"]),
+        answer_with(
+            3,
+            "run-1",
+            "Partial answer still in progress.",
+            Some("partial_answer"),
+            None,
+            None,
+        ),
+    ];
+    assert_eq!(run_context(&partial_only, &run), None);
+}
+
+#[test]
+fn excludes_mcp_and_agent_launched_inputs_from_target_and_prior_turns() {
+    let mcp_input = |seq: u64, id: &str, text: &str| {
+        line(
+            seq,
+            serde_json::json!({
+                "type": "input.accepted", "inputId": id, "from": {"kind": "user"},
+                "mode": "followup", "text": text, "clientRequestId": format!("c-{id}"),
+                "createdBy": "agent", "creationSource": "mcp", "senderThreadId": "thr-parent"
+            }),
+        )
+    };
+    // Target run started by MCP agent dispatch -> must stay silent (None).
+    let target_mcp = vec![
+        mcp_input(1, "in-1", "Run delegated task"),
+        started(2, "run-1", &["in-1"]),
+        answer_with(3, "run-1", "Done.", Some("final_answer"), None, None),
+    ];
+    assert_eq!(run_context(&target_mcp, &RunId::new("run-1")), None);
+
+    // Prior MCP turn + MCP steer on human run -> both excluded from history & user message.
+    let mixed = vec![
+        mcp_input(1, "in-mcp-1", "SECRET_DELEGATED_PROMPT"),
+        started(2, "run-1", &["in-mcp-1"]),
+        answer_with(
+            3,
+            "run-1",
+            "Delegated answer",
+            Some("final_answer"),
+            None,
+            None,
+        ),
+        finished(4, "run-1", "completed"),
+        accepted(
+            5,
+            "in-human",
+            serde_json::json!({"kind": "user"}),
+            "Fix auth",
+        ),
+        started(6, "run-2", &["in-human"]),
+        mcp_input(7, "in-mcp-steer", "AGENT_STEER_NOISE"),
+        input_delivered(8, "in-mcp-steer", "run-2", "steer"),
+        answer_with(9, "run-2", "Fixed auth.", Some("final_answer"), None, None),
+    ];
+    let ctx = run_context(&mixed, &RunId::new("run-2")).expect("human run");
+    assert!(ctx.prior_turns.is_empty(), "MCP prior turn excluded");
+    assert_eq!(ctx.message, "Fix auth");
+}
+
+#[test]
+fn fails_closed_when_spilled_final_answer_blob_is_unavailable_or_over_cap() {
+    let run = RunId::new("run-1".to_owned());
+    let missing_blob = BlobRef {
+        path: "blobs/a-3.txt".to_owned(),
+        size_bytes: 90_000,
+    };
+    let lines = vec![
+        accepted(1, "in-1", serde_json::json!({"kind": "user"}), "Analyze"),
+        started(2, "run-1", &["in-1"]),
+        answer_with(
+            3,
+            "run-1",
+            "TRUNCATED_HEAD_PREFIX_MUST_NOT_LEAK",
+            Some("final_answer"),
+            None,
+            Some(missing_blob),
+        ),
+    ];
+    assert_eq!(
+        read_run_context(
+            |_, _| Ok::<_, ()>((lines.clone(), false)),
+            |_| Err(()),
+            10,
+            &run,
+        )
+        .unwrap(),
+        None,
+        "unavailable blob must fail closed instead of sending 2 KB head prefix"
+    );
+
+    let huge_blob = BlobRef {
+        path: "blobs/a-3.txt".to_owned(),
+        size_bytes: (MAX_BLOB_READ_BYTES as u64) + 1,
+    };
+    let huge_lines = vec![
+        accepted(1, "in-1", serde_json::json!({"kind": "user"}), "Analyze"),
+        started(2, "run-1", &["in-1"]),
+        answer_with(
+            3,
+            "run-1",
+            "TRUNCATED_HEAD_PREFIX_MUST_NOT_LEAK",
+            Some("final_answer"),
+            None,
+            Some(huge_blob),
+        ),
+    ];
+    let mut called = false;
+    assert_eq!(
+        read_run_context(
+            |_, _| Ok::<_, ()>((huge_lines.clone(), false)),
+            |_| {
+                called = true;
+                Ok(b"should not be read".to_vec())
+            },
+            10,
+            &run,
+        )
+        .unwrap(),
+        None,
+    );
+    assert!(!called, "over-cap blob must not be read");
+}
+
+#[test]
+fn redacts_boundary_spanning_bearer_secrets_in_prior_turns_before_clipping() {
+    // Place an opaque Bearer token right across BOTH the prior-user tail boundary and the
+    // prior-answer tail boundary so clipping before redaction would strip "Authorization: Bearer "
+    // and leak the raw opaque token into the generated prompt.
+    let opaque_user = "opaqueUserTokenValue9876543210abcdef";
+    let opaque_answer = "opaqueAnswerTokenValue0123456789fedcba";
+    let user_tail_keep = (PRIOR_USER_MAX_CHARS - "\n...\n".len()) / 2;
+    let user_prefix = "u".repeat(PRIOR_USER_MAX_CHARS);
+    let user_suffix = "x".repeat(user_tail_keep.saturating_sub(opaque_user.len()));
+    let prior_user = format!("{user_prefix}Authorization: Bearer {opaque_user}{user_suffix}");
+
+    let ans_prefix = "a".repeat(PRIOR_ANSWER_MAX_CHARS);
+    let ans_suffix = "y".repeat(PRIOR_ANSWER_MAX_CHARS.saturating_sub(opaque_answer.len()));
+    let prior_answer = format!("{ans_prefix}Authorization: Bearer {opaque_answer}{ans_suffix}");
+
+    let lines = vec![
+        accepted(1, "in-1", serde_json::json!({"kind": "user"}), &prior_user),
+        started(2, "run-1", &["in-1"]),
+        answer_with(3, "run-1", &prior_answer, Some("final_answer"), None, None),
+        finished(4, "run-1", "completed"),
+        accepted(5, "in-2", serde_json::json!({"kind": "user"}), "next"),
+        started(6, "run-2", &["in-2"]),
+        answer_with(7, "run-2", "Done.", Some("final_answer"), None, None),
+    ];
+    let mut ctx = run_context(&lines, &RunId::new("run-2")).expect("context");
+    // A prefix-dependent redactor (matching how Authorization: Bearer rules work): only redacts
+    // when "Authorization: Bearer " is still intact before the opaque value (i.e. before clipping).
+    let redact_bearer = |s: &str| -> String {
+        let mut out = s.to_owned();
+        for tok in [opaque_user, opaque_answer] {
+            let full = format!("Authorization: Bearer {tok}");
+            out = out.replace(&full, "Authorization: Bearer [REDACTED]");
+        }
+        out
+    };
+    ctx.redact_with(redact_bearer);
+    let prompt = build_prompt(&ctx);
+    assert!(
+        !prompt.contains(opaque_user),
+        "prior user boundary-spanning Bearer token must not survive into prompt: {prompt}"
+    );
+    assert!(
+        !prompt.contains(opaque_answer),
+        "prior answer boundary-spanning Bearer token must not survive into prompt: {prompt}"
+    );
 }
 
 #[test]
