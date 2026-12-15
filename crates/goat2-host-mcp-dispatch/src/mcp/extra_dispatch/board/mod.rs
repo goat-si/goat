@@ -137,6 +137,14 @@ async fn run(
                 let _membership = MEMBERSHIP.lock().await;
                 access.ensure_tree_membership(host).await?;
             }
+            // A bot's post is a hand-off of this run: the wakes it causes are checked against the
+            // run's bot-to-bot flow, so the host records the run before the post commits.
+            if let (BoardTool::Post, Some(key)) =
+                (tool, args.get("clientRequestId").and_then(Value::as_str))
+            {
+                let (thread, run) = (&caller.thread_id, &caller.run_id);
+                goat2_host_bot::bot::board_collab::note_post(host, &access.board, key, thread, run);
+            }
             dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
         }
     };

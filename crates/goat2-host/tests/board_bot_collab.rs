@@ -717,7 +717,24 @@ async fn post_to_board(
     key: &str,
 ) -> goat2_contracts::BoardEventId {
     use goat2_contracts::{BoardEventKind, BoardPostInput};
-    use goat2_host_ports::board::BoardService;
+    use goat2_host_ports::board::{AuthenticatedPrincipal, BoardService};
+    // A thread posts the way its agent does: board.post through the MCP board handler, from its
+    // active run (which records the run that wrote the post).
+    if let AuthenticatedPrincipal::Thread { thread_key, .. } = &from {
+        let author = caller(t, thread_key).await;
+        let args = serde_json::json!({"boardId": board, "kind": "instruction", "text": key, "to": [to], "clientRequestId": key});
+        let posted = t
+            .host
+            .mcp()
+            .dispatch_extra(&author, "board.post", args)
+            .await
+            .expect("board.post is a host extra path");
+        let SurfaceResult::Ok { value, .. } = posted else {
+            panic!("board.post {key}: {posted:?}");
+        };
+        let id = value["event"]["eventId"].as_str().unwrap();
+        return goat2_contracts::BoardEventId::new(id);
+    }
     t.host
         .board()
         .service()
@@ -921,4 +938,75 @@ async fn board_posts_stop_at_the_hop_cap() {
     assert_eq!(inputs_with(&t, &b, event.as_str()), 0);
     assert!(flows(&t).flows.iter().any(|f| f.halted));
     t.host.shutdown().await;
+}
+
+/// A bot's post whose writing run the host has no record of (it was not posted from a run through
+/// board.post, as after a restart) is never re-rooted: the bot it addresses is not woken and the
+/// wake is closed, so no hop, ring or boundary check is skipped.
+#[tokio::test]
+async fn a_bot_post_without_its_run_on_record_wakes_no_bot() {
+    use goat2_contracts::{BoardEventKind, BoardPostInput, BoardTrustPartition};
+    use goat2_host_ports::board::{
+        AuthenticatedPrincipal as Principal, BoardEffectiveWakePolicy as Wake, BoardService,
+        BoardStore,
+    };
+    let t = setup().await;
+    let (a, b, _) = bots(&t);
+    let store = t.host.board().store();
+    let board = store
+        .create_board(&a, BoardTrustPartition::Personal, Wake::Always)
+        .unwrap()
+        .board_id;
+    let mb = store
+        .add_child(&board, &b, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let before = accepted_board_wakes(&t, &b);
+    t.host
+        .board()
+        .service()
+        .post(
+            &Principal::personal_thread(a.clone()),
+            BoardPostInput {
+                board_id: board.clone(),
+                kind: BoardEventKind::Instruction,
+                text: "no run on record".into(),
+                to: vec![mb],
+                broadcast: false,
+                reply_to: None,
+                urgent: false,
+                attachment_ids: vec![],
+                client_request_id: "unrecorded".into(),
+            },
+        )
+        .await
+        .unwrap();
+    eventually("the unattributed wake is closed", || {
+        store.pending_deliveries(&board).unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(accepted_board_wakes(&t, &b), before);
+}
+
+/// Board wakes `thread` accepted (every one a system input, never a person's message).
+fn accepted_board_wakes(t: &T, thread: &ThreadId) -> usize {
+    t.host
+        .store()
+        .read_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(input)
+                if input.client_request_id.starts_with("board-wake:") =>
+            {
+                assert_eq!(
+                    input.from,
+                    InputSource::System,
+                    "a board wake is a system input"
+                );
+                Some(())
+            }
+            _ => None,
+        })
+        .count()
 }
