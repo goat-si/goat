@@ -264,6 +264,19 @@ describe("appendStream and keepTail", () => {
 });
 
 describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
+  it("cleans checkpoint and completed excerpts while retaining the original message", () => {
+    const state = { ...emptyThreadState("t-1"), checkpointCard: makeCard({ latestAnswerExcerpt: "**Ready**" }) };
+    expect(projectGoat2Thread(state).thread.latestAnswerExcerpt).toBe("Ready");
+    const text = "[보고서](" + "x".repeat(200) + ") `goat_thread_send`";
+    const next = applyThreadEvents(state, "t-1", [makeLine(6, {
+      type: "item.completed", runId: "run-1", engineLocator: null, v: 1, seq: 6, at: AT,
+      item: { ...baseItem("reply"), type: "assistant_message", messageId: "m-1", text, streaming: false },
+    })]);
+    const projection = projectGoat2Thread(next);
+    expect(projection.thread.latestAnswerExcerpt).toBe("보고서 goat_thread_send");
+    expect(projection.turnItems).toContainEqual(expect.objectContaining({ type: "assistant_message", text }));
+  });
+
   it("clears the prior goal when a provider switch is followed by its goal-clear event", () => {
     const goal = { objective: "Ship", status: "paused" as const };
     let state = emptyThreadState("t-goal-switch");

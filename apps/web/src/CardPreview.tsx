@@ -11,8 +11,8 @@ export function CardPreview({ text }: { readonly text: string }) {
 
 /** Only Markdown summaries opt in. Preserve plain multiline bodies and the complete expanded text. */
 export function SummaryPreview({ text }: { readonly text: string }) {
-  const marked = /[`*_~[|]|^\s*(?:>|#{1,6} |[-+] |\d+[.)] )/m.test(text.slice(0, PREVIEW_PREFIX));
-  const collapsed = marked ? goatBotPreviewText(text) : text;
+  const marked = /[`*_~[|]|^[ \t]*(?:>|#{1,6}\s|[-+]\s|\d+[.)]\s)/m.test(text.slice(0, PREVIEW_PREFIX));
+  const collapsed = marked ? goatBotPreviewText(text) || text : text;
   return <MeasuredPreview key={text} text={text} collapsed={collapsed} />;
 }
 

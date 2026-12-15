@@ -1,3 +1,4 @@
+import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { useWebT } from "../../i18n/index.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/V2LifecycleRow.tsx @916b5ccc1b2.
 // Restores v1-faithful lifecycle timeline rows (run_interrupt_request, run_interrupt_result, compaction,
@@ -474,8 +475,8 @@ function SubagentTimelineLink(props: {
   const liveStatus = props.status;
   const status = props.event ? props.event.status : liveStatus;
   const statusLabel = props.event?.label ?? t(subagentStatusVisual(liveStatus).label);
-  const result = props.result?.trim();
-  const progress = props.progress?.trim();
+  const result = previewPrefix(props.result ?? "").trim();
+  const progress = previewPrefix(props.progress ?? "").trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
   const rawDetail = settled ? result || progress : progress || result;
   const detail = subagentCardDetail(rawDetail ?? null);

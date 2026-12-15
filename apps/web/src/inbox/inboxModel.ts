@@ -100,7 +100,7 @@ export function itemSummary(item: DecisionItem, t: WebTranslate): string {
     return item.request.detail ?? item.request.reason ?? t("inbox.kind.approval");
   }
   if (item.kind === "user_input") {
-    return item.request.questions[0]?.question.split("\n")[0] ?? t("inbox.kind.question");
+    return item.request.questions[0]?.question.split("\n", 1)[0] ?? t("inbox.kind.question");
   }
   if (item.kind === "decision") {
     return item.decision.title;

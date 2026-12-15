@@ -1,3 +1,4 @@
+import { SummaryPreview } from "./CardPreview";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -143,6 +144,18 @@ for (const theme of ["light", "dark"]) {
     await verifyPreview(host, prompt);
   });
 }
+
+it("keeps a long Markdown summary readable beyond the preview prefix", async () => {
+  const source = "**확인** [PR](url) " + token;
+  const host = await mount(<SummaryPreview text={source} />);
+  const body = host.querySelector("[data-card-preview]")!;
+  expect(body.textContent).toMatch(/^확인 PR x+/);
+  const toggle = host.querySelector("button")!;
+  await act(async () => userEvent.click(toggle));
+  expect(body.textContent).toBe(source);
+  await act(async () => userEvent.click(toggle));
+  expect(body.textContent).toMatch(/^확인 PR x+/);
+});
 
 it("wraps unbroken text in a creation card and hosted thread preview without nested buttons", async () => {
   const host = await mount(<>

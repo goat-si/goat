@@ -1,4 +1,4 @@
-import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
+import { goatBotPreviewText, previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { resolveModelShortName } from "../modelShortName.ts";
 import type {
   ModelSelection,
@@ -122,32 +122,9 @@ export function subagentDetailPreview(input: {
   const terminal = isTerminalSubagentStatus(input.status);
   const preferred = terminal ? input.result : input.progress;
   const fallback = terminal ? input.progress : input.result;
-  const detail = preferred?.trimStart() || fallback?.trimStart() || "";
-  if (detail.length <= 280) return detail.trimEnd().replace(/\s+/gu, " ") || null;
-  const whitespace = /\s+/uy;
-  // UTF-16 units appended so far (each entry is one unit), joined only when the detail is cut or done.
-  const units: string[] = [];
-  for (let index = 0; index < detail.length; index += 1) {
-    whitespace.lastIndex = index;
-    const gap = whitespace.exec(detail);
-    if (gap) {
-      index += gap[0].length;
-      if (index === detail.length) break;
-      if (units.length > 0) units.push(" ");
-    }
-    units.push(detail[index] as string);
-    if (units.length > 280) {
-      const compact = units.join("");
-      let end = 280;
-      const previous = compact.charCodeAt(end - 1);
-      const next = compact.charCodeAt(end);
-      if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-        end -= 1;
-      }
-      return `${compact.slice(0, end).trimEnd()}…`;
-    }
-  }
-  return units.join("") || null;
+  // Preserve line boundaries until the scanner has consumed fences and list prefixes.
+  const detail = goatBotPreviewText(preferred ?? "") || goatBotPreviewText(fallback ?? "");
+  return detail.length > 280 ? `${previewPrefix(detail, 280).trimEnd()}…` : detail || null;
 }
 
 export function subagentCardDetail(detail: string | null): string | null {

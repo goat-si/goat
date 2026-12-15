@@ -1,7 +1,7 @@
 // W3-Chat S2g (Grok Bot hands-on RM-02/05/08): the text side of the bot chat polish. The bot's answers come from the
 // thread log (the same lines the v1 timeline renders), so Copy, Reply and the document viewer use the answer's own
 // Markdown, never text scraped back out of the rendered page.
-import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
+import { goatBotPreviewText, previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
 import {
@@ -62,7 +62,7 @@ export function answerFor(answers: readonly BotAnswer[], rowMessageId: string | 
 }
 
 function truncate(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max).trimEnd() + "…";
+  return text.length <= max ? text : previewPrefix(text, max).trimEnd() + "…";
 }
 
 /** The one-line name of a quoted answer for the "Replying to" chip. */

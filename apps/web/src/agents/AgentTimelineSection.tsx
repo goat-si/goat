@@ -1,3 +1,4 @@
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useState } from 'react'
 import { LegendList } from '@legendapp/list/react'
 import { V1AgentTimeLabel } from '../surfaces.ts'
@@ -79,7 +80,7 @@ export function AgentTimelineSection({
           className="flex min-w-0 items-center gap-2 rounded-full bg-muted px-3 py-1.5 text-left hover:bg-accent">
           {/* Adapted from v1 SubagentTooltipContent.tsx:121-160 (916b5ccc1b2). */}
           <span className="flex items-center -space-x-1">
-            {entries.slice(0, 3).map((a, index) => <span key={a.key} className="group/agent relative rounded-full bg-background ring-1 ring-background"><AgentAvatar agent={a} provider={providerFor(a)} bot={bot} /><span role="tooltip" className="pointer-events-none absolute bottom-full left-0 z-50 mb-2 hidden w-56 rounded-xl border border-border bg-popover p-3 text-left text-xs text-popover-foreground shadow-lg group-hover/agent:block"><span className="block truncate font-medium text-foreground">{agentName(a, index)}</span><span className="mt-1 block truncate">{[a.model, a.effort].filter(Boolean).join(' · ') || a.driver || t('agents.fallbackName')}</span><span className="mt-1 block"><AgentRowStatus agent={a} /></span>{(a.summary || a.task) && <span className="mt-1 block line-clamp-3 text-muted-foreground">{a.summary || agentTask(a.task)}</span>}</span></span>)}
+            {entries.slice(0, 3).map((a, index) => <span key={a.key} className="group/agent relative rounded-full bg-background ring-1 ring-background"><AgentAvatar agent={a} provider={providerFor(a)} bot={bot} /><span role="tooltip" className="pointer-events-none absolute bottom-full left-0 z-50 mb-2 hidden w-56 rounded-xl border border-border bg-popover p-3 text-left text-xs text-popover-foreground shadow-lg group-hover/agent:block"><span className="block truncate font-medium text-foreground">{agentName(a, index)}</span><span className="mt-1 block truncate">{[a.model, a.effort].filter(Boolean).join(' · ') || a.driver || t('agents.fallbackName')}</span><span className="mt-1 block"><AgentRowStatus agent={a} /></span>{(a.summary || a.task) && <span className="mt-1 block line-clamp-3 text-muted-foreground">{goatBotPreviewText(a.summary ?? "") || agentTask(a.task)}</span>}</span></span>)}
             {displayedTotal > 3 && <span className="ps-1 text-xs">+{displayedTotal - 3}</span>}
           </span>
           <span className="whitespace-nowrap">{t(summaryKey, { count: displayedTotal })} · {summaryStatus}</span>

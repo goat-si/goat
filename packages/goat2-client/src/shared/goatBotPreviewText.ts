@@ -1,7 +1,7 @@
 // A preview can start with an entire chat message or end halfway through a Markdown span.
 export const PREVIEW_PREFIX = 512;
 
-function prefix(text: string, limit: number): string {
+export function previewPrefix(text: string, limit = PREVIEW_PREFIX): string {
   if (text.length <= limit) return text;
   const last = text.charCodeAt(limit - 1);
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
@@ -9,12 +9,12 @@ function prefix(text: string, limit: number): string {
 
 /** Shell contracts allow 160 UTF-16 units. Remove destinations and markers before clipping. */
 export function threadAnswerPreview(text: string): string {
-  return prefix(goatBotPreviewText(text), 160).trimEnd();
+  return previewPrefix(goatBotPreviewText(text), 160).trimEnd();
 }
 
 /** One forward scan. Only the bounded prefix is read, including for unfinished links and fences. */
 export function goatBotPreviewText(markdown: string): string {
-  const text = prefix(markdown, PREVIEW_PREFIX);
+  const text = previewPrefix(markdown);
   if (!text) return "";
   const block = /(?:>[ \t]*|#{1,6}[ \t]+|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/y;
   const rule = /(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+(?:[ \t]*:?-+:?)?[ \t]*)$/my;
@@ -25,13 +25,13 @@ export function goatBotPreviewText(markdown: string): string {
   let lineStart = true;
   let fence = "";
   let ticks = 0;
-  let bracket = -1;
+  const brackets: number[] = [];
   // Output slots let a later delimiter remove its opener without searching backwards.
-  let emphasis = -1;
-  let italic = -1;
+  const open: Record<string, number | undefined> = {};
+  let tableRow = false;
   let autoLink = false;
   for (let i = 0; i < text.length;) {
-    const c = text[i]!;
+    const c = text.charAt(i);
     if (/\s/.test(c)) {
       space = parts.length > 0;
       if (c === "\n" || c === "\r") lineStart = true;
@@ -52,6 +52,7 @@ export function goatBotPreviewText(markdown: string): string {
         continue;
       }
     }
+    if (lineStart) tableRow = c === "|" && text[i + 1] !== "|";
     lineStart = false;
     prose.lastIndex = i;
     if (prose.test(text)) {
@@ -68,13 +69,22 @@ export function goatBotPreviewText(markdown: string): string {
       continue;
     }
     if (!fence && !ticks) {
-      if (c === "|") {
+      if (c === "|" && tableRow) {
         space = parts.length > 0;
         continue;
       }
-      if (c === "]" && bracket >= 0 && text[i] === "(") {
-        parts[bracket] = "";
-        bracket = -1;
+      const bracket = c === "]" ? brackets.pop() : undefined;
+      if (bracket !== undefined && text[i] === "(") {
+        // Empty alt text must not leave a second space between the surrounding words.
+        if (bracket === parts.length - 1) {
+          parts.pop();
+          if (parts.at(-1) === " ") {
+            parts.pop();
+            space = true;
+          }
+        } else {
+          parts[bracket] = "";
+        }
         let depth = 1;
         i++;
         while (i < text.length && depth) {
@@ -85,7 +95,6 @@ export function goatBotPreviewText(markdown: string): string {
         }
         continue;
       }
-      if (c === "]") bracket = -1;
       if (c === "<" && (text.startsWith("https://", i) || text.startsWith("http://", i))) {
         autoLink = true;
         continue;
@@ -96,20 +105,25 @@ export function goatBotPreviewText(markdown: string): string {
       }
       if (c === "*" || c === "_" || c === "~") {
         while (text[i] === c) i++;
-        const insideWord = /\w/.test(text[start - 1] ?? "") && /\w/.test(text[i] ?? "");
-        if (!insideWord && i - start >= 2) continue;
-        if (!insideWord && c !== "~") {
-          const open = c === "*" ? emphasis : italic;
-          if (open >= 0 && !space) {
-            parts[open] = "";
-            if (c === "*") emphasis = -1;
-            else italic = -1;
+        const marker = text.slice(start, i);
+        const before = text.charAt(start - 1);
+        const after = text.charAt(i);
+        const paired = open[marker];
+        if (paired !== undefined && !space && !(c === "_" && /\w/.test(after))) {
+          parts[paired] = "";
+          open[marker] = undefined;
+          continue;
+        }
+        // Require a left boundary. Keep literal math, globs and unmatched identifier prefixes.
+        if ((space || !parts.length || /[([{"'“‘]/.test(before)) && /\S/.test(after) &&
+            (c !== "~" || marker.length === 2) && marker.length <= 3) {
+          open[marker] = parts.length + Number(space);
+          // A bold span often runs past the end of a streamed prefix. Keep filesystem globs.
+          if ((marker === "**" || marker === "***") && after !== "/") {
+            if (space) parts.push(" ");
+            space = false;
+            parts.push("");
             continue;
-          }
-          if ((space || !parts.length || /[([{"'“‘]/.test(text[start - 1] ?? "")) && /\S/.test(text[i] ?? "")) {
-            const position = parts.length + Number(space);
-            if (c === "*") emphasis = position;
-            else italic = position;
           }
         }
       }
@@ -117,11 +131,11 @@ export function goatBotPreviewText(markdown: string): string {
     if (space) parts.push(" ");
     space = false;
     if (!fence && !ticks && (c === "[" || (c === "!" && text[i] === "["))) {
-      bracket = parts.length;
+      brackets.push(parts.length);
       if (c === "!") i++;
     }
     if (!fence && !ticks && c === "\\" && /[\\`*_{}[\]()#+\-.!|~>]/.test(text[i] ?? "")) {
-      parts.push(text[i++]!);
+      parts.push(text.charAt(i++));
     } else {
       parts.push(text.slice(start, i));
     }

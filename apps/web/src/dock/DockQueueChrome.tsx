@@ -2,6 +2,7 @@
 // 1. Pager bar (1 / N) with Show all <-> One at a time toggle and quiet Not now deferral.
 // 2. Deferred 1-line cap when the user clicks Not now or types in the composer (zero focus steal).
 // 3. Expanded stack container for viewing / jumping across all queued requests without nested cards.
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import type { RuntimeRequestId } from "@goat2/contracts";
 import type {
@@ -325,7 +326,7 @@ export function DockExpandedStack({
                   {item.index + 1}.
                 </span>
                 <span className="shrink-0 font-medium text-foreground">{item.typeLabel}</span>
-                <span className="min-w-0 truncate text-muted-foreground">{item.summary}</span>
+                <span className="min-w-0 truncate text-muted-foreground">{goatBotPreviewText(item.summary)}</span>
               </span>
               <span className="shrink-0 font-medium text-foreground/80">
                 {t("dock.defer.review")}

@@ -1,4 +1,4 @@
-import { goatBotPreviewText, PREVIEW_PREFIX } from "../shared/goatBotPreviewText.ts";
+import { goatBotPreviewText, previewPrefix } from "../shared/goatBotPreviewText.ts";
 
 export type WorkLogToolLifecycleStatus = "inProgress" | "completed" | "failed" | "declined" | "stopped" | "idle";
 
@@ -83,7 +83,7 @@ export function commandlessCommandLabel(
 }
 
 export function liveThoughtLine(markdown: string): string {
-  const source = markdown.slice(0, PREVIEW_PREFIX);
+  const source = previewPrefix(markdown);
   const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(source)?.[1];
   const text = goatBotPreviewText(heading ?? source);
   if (heading !== undefined) return text;

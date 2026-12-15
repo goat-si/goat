@@ -57,15 +57,15 @@ beforeAll(loadDeferredSurfaces);
 describe("InboxScreen at fleet scale", () => {
   it("presents the same plain summary to sighted and screen reader users", () => {
     const card = { ...waitingCard("child", "2026-12-05T00:00:00Z"),
-      needsYou: { kind: "approval" as const, summary: "**검토** [PR](url)" } };
+      needsYou: { kind: "approval" as const, summary: "**검토** [PR](url) check || stop __dirname" } };
     setGoat2InboxSource({ connected: true, waiting: [], unwatched: [card.id], cards: { child: card }, threads: {} });
     const container = document.createElement("div");
     const root = createRoot(container);
     try {
       act(() => root.render(createElement(InboxScreen, { onOpenThread: vi.fn() })));
       const row = container.querySelector("[data-inbox-card]");
-      expect(row?.querySelector(".goat2-inbox-row-summary")?.textContent).toBe("검토 PR");
-      expect(row?.getAttribute("aria-label")).toContain("검토 PR");
+      expect(row?.querySelector(".goat2-inbox-row-summary")?.textContent).toBe("검토 PR check || stop __dirname");
+      expect(row?.getAttribute("aria-label")).toContain("검토 PR check || stop __dirname");
     } finally {
       act(() => root.unmount());
     }
