@@ -844,7 +844,11 @@ impl Inner {
         self.end_steers(&turn_id, steers, &mut state.steer_waiters, &ended);
         state.turn = None;
         state.last_finished = Some(turn_id.clone());
-        state.suggestion_turn.finished(&turn_id);
+        if matches!(outcome, TurnOutcome::Done) {
+            state.suggestion_turn.finished(&turn_id);
+        } else {
+            state.suggestion_turn.clear();
+        }
         self.emit(EngineEvent::TurnFinished { turn_id, outcome });
         self.settled.notify_waiters();
         // A steer still waiting to learn whether this CLI reports lifecycle frames stops waiting.
