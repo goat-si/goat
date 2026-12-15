@@ -1,0 +1,26 @@
+# First Bot list and first conversation on mobile
+
+## What counts
+
+Start at the workspace entry. Count only the actual main and member buttons and the selected chat's messages. A splash, header, layout skeleton or default GOAT avatar does not count. A real empty conversation must still open the correct member. A cached name must never authorize a write. Keep the same signed-in account, route and pairing checks.
+
+Baseline `f228f8aa9b7` includes the Fleet Hub changes. In GOAT 1 `bd37d35b333b`, `apps/mobile/src/Stack.tsx` lines 135 and 783 imported the Bot route eagerly. This implementation keeps the module deferred. It uses the existing navigation, chat, native view and persistence interfaces. No new v1 or external source lift.
+
+## Launch and selection
+
+- `8f03d56f2a5` and `e8624080d3d` start the visible Bots body on its first commit. A Home-only Android launch selects Bots. An explicit destination, a hidden tab and a split layout still use the appropriate workspace path. Hidden Android prewarming stays module-only for Bots. The Threads body and bot creation form load on demand.
+- Navigation previously placed two animation callbacks and a transition before each of the list and the Bot detail. Both now request their real bodies without waiting on these callbacks. Other detail pages retain their previous gate. An idle callback warms the Bot route first on the Bots tab. Native rendering resolves on demand with its parent. Unsupported cases still use the React Native list.
+- Bot preparation retains the selected thread lease and skips the unrelated SQLite tail query of up to 50 snapshots. The same test confirms that a subsequent Thread tap still warms its page once.
+- During a pending main status read, ordinary settled messages from the live roster's current mapped chat can render with the same display key. Only the confirmed session can authorize sends. The preview never enters the outbox acknowledgment path. Task, member, alternate tab, stale owner and attachment handling remain separate.
+- `655c7c40c9a` and `7cc88e39708` share owner-qualified reads, skip Slack settings on the launch tab, isolate main face updates and read the quiet shell for a working row. The last excerpt updates as the run settles. `2a1fba31056` distinguishes a waiting Home from eight online machines elsewhere in the fleet.
+- Stored non-pooled summaries can show verified names before pending asks only with a single proven scope. With multiple scopes the store resolves the newest matching pair first. Verification repeats on remount. There is no additional cache for a pooled roster.
+
+## Reproduction and validation
+
+- The unchanged five-file baseline passed 64 tests. New tests on the original implementation failed on the two-frame barriers, Android cold links, wrong idle priority, an extra tail query, and a held Hub response. A mounted release-compiler test at `apps/mobile/src/features/goat-bot/GoatBotRouteScreen.pool.test.tsx` supplies status and then the roster to a real registry. Previously no open buttons existed before a frame callback. Now the main and both member buttons have distinct targets in the first ready commit. Refusal removes both members. The delayed-Home cases failed separately on the previous UI and passed in a 95-test focused run.
+- The plain 220-message preview made 330 metadata reader calls before and 2 after. In a local alternating Node benchmark with identical fixtures, five warm-ups and 19 measured batches of ten, median time per preview fell from 0.481 to 0.057 ms at 220 messages and from 2.345 to 0.278 ms at 1,000. This is the preview computation only.
+- An isolated Replay host was seeded with three profiles. On one iOS simulator the baseline JS bundle built before product edits with Hermes v99 stayed on the single GOAT face and Connecting after the host confirmed all three profiles. With the same paired host, the intermediate Release build `655c7c40c9a` showed GOAT, Atlas and Scout. GOAT opened the seeded reply, Atlas opened its own empty conversation. Repeating the installation comparison reproduced that difference. Device automation overhead is included in observations, so these are functional results only.
+- A standalone owner read with no shell or a second overlapping shell failed review at `c7e1f330326`. The recovery tests failed before `fcf6b462a38`. All 54 direct roster tests passed at `63bc3017a58` on independent recheck.
+- Related reports cover [stored roster](2026-12-15-mobile-bot-roster-first-open.md), [direct Hub](2026-12-15-direct-hub-roster.md), [Pen connection](2026-12-15-mobile-pen-first-hello.md) and [history](2026-12-15-pen-thread-history-latency.md).
+
+NOT RUN: Matched installed OpenBot comparison, physical cellular handover, battery measurement or store release. The screenshot alone cannot identify a unique cause of a physical-device freeze.
