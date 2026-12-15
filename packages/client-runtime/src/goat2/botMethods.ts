@@ -63,6 +63,8 @@ const DEFAULT_FACE_COLOR = "#64748B";
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const DEFAULT_BOTS_SNAPSHOT_WAIT_MS = 3_000;
+// Up to 1,024 profiles plus their work frames and a bounded window of resumed card deltas.
+const MAX_REFRESH_FRAMES = 4096;
 
 type ExpectedPoolOwner = NonNullable<ChannelListBotsInput["expectedPoolOwner"]>;
 const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
@@ -72,15 +74,10 @@ const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
 const localThread = (id: string) =>
   typeof id === "string" && id.length > 0 && id.trim() === id && !id.startsWith(REMOTE_MACHINE_ID_PREFIX);
 
-interface PrivateRoster {
-  answer: CardsBotAnswer;
-  applied: Map<string, Goat2BotProfile>;
-}
-
 interface RosterRetry {
   readonly writeRevision: number;
   readonly invalidated: Deferred.Deferred<void>;
-  request?: Fiber.Fiber<PrivateRoster | undefined, ChannelGatewayError>;
+  request?: Fiber.Fiber<void, ChannelGatewayError>;
   readers: number;
 }
 
@@ -105,6 +102,7 @@ class HubRoster {
   readonly waiters = new Set<() => void>();
   private retry: RosterRetry | undefined;
   refused = false;
+  refreshed = false;
 
   observeRefusal(frame: HostFrame | null) {
     if (frame?.type !== "error" || !denied(frame.code)) return;
@@ -126,7 +124,7 @@ class HubRoster {
     if (this.retry && this.retry.writeRevision !== writeRevision) this.invalidateRetry();
     if (writeRevision === null) return;
     const shell = this.current;
-    if (this.refused || this.shells.size !== 1 || !shell?.live || shell.pending || shell.retired?.() ||
+    if (this.refused || this.shells.size !== 1 || !shell?.live || shell.pending || !shell.resume?.() ||
       !this.owner || !sameOwner(this.owner, expected) || !this.ids.some(id => !shell.rows.has(id))) return;
     if (arm) this.retry ??= { writeRevision, invalidated: Deferred.makeUnsafe<void>(), readers: 0 };
     return this.retry;
@@ -180,6 +178,8 @@ class HubRoster {
     const cards = (frame: HostFrame | null) => {
       if (answer.closed) return;
       this.observeRefusal(frame);
+      if (this.retry?.request && (frame?.type === "card_changed" || frame?.type === "cards_changed" ||
+        frame?.type === "card_removed" || frame?.type === "cards_reset")) this.invalidateRetry();
       // The most recent bot signal selects one stream. Never union incomplete answers.
       if (frame?.type === "bot_changed" || frame?.type === "bot_removed" ||
         (frame?.type === "cards_reset" && !frame.machine)) {
@@ -601,6 +601,17 @@ export function ensureGoat2BotsSnapshot(
   });
 }
 
+// A shell replacement can make a previously missing chat addressable. Status and
+// dispatch must still have the same complete live proof, including during ingress
+// before a removal or reset has reached the shared map.
+export function currentRefreshedRoster(wire: Goat2Wire, owner: ExpectedPoolOwner | undefined) {
+  const { hub, bots } = botStoreFor(wire);
+  if (!hub.refreshed) return undefined;
+  if (!owner || !hub.current?.live || hub.refused || wire.botWriteRevision === null) return null;
+  const rows = hub.read(owner, bots);
+  return rows && rows.every(bot => bots.get(bot.botId) === bot) ? rows : null;
+}
+
 /** Remote profiles belong to this read only. Never merge them into the paired host's bot map. */
 export function readGoat2BotRoster(
   wire: Goat2Wire,
@@ -611,7 +622,9 @@ export function readGoat2BotRoster(
     const hello = yield* wire.hello;
     if (!owner || owner.nodeId === hello.environmentId) {
       yield* ensureGoat2BotsSnapshot(wire, snapshotWaitMs);
-      return getGoat2CachedBots(wire);
+      const current = owner && currentRefreshedRoster(wire, owner);
+      if (current === null) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+      return current ?? getGoat2CachedBots(wire);
     }
     const { nodeId } = owner;
     const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } });
@@ -631,58 +644,68 @@ export function readGoat2BotRoster(
   });
 }
 
-// A resumed shell can catch up while the Hub is still installing its roster. A later
-// Ready status does not replay profiles. Only a subsequent list may ask for a new
-// snapshot. Never feed this short-lived stream into the shell, task signals or sends.
-function fetchPrivateRoster(wire: Goat2Wire, hub: HubRoster, retry: RosterRetry, remaining: number) {
+// A resume while the Hub is installing its roster can catch up with zero profiles.
+// Keep the original shell until a fresh subscription proves a complete successor.
+// Only the live shell consumer may apply those frames or satisfy a list or send.
+function refreshShell(
+  wire: Goat2Wire, hub: HubRoster, retry: RosterRetry, owner: ExpectedPoolOwner, deadline: number,
+  valid: (answer: CardsBotAnswer, applied: Map<string, Goat2BotProfile>) => boolean,
+) {
+  const live = hub.current;
+  const resume = live?.resume?.();
+  if (!live || !resume) return Effect.void;
   const answer = new CardsBotAnswer();
   const applied = new Map<string, Goat2BotProfile>();
+  const frames: HostFrame[] = [];
   let sealed = false;
-  const snapshot = wire.subscribe({
-    type: "subscribe_cards", after: null, includeRemote: false,
-    projectPage: { kind: "initial", sort: "settled" },
-  }, frame => {
-    if (!frame) return; // Normal unsubscribe also reports null.
+  const snapshot = wire.subscribe({ type: "subscribe_cards", ...resume }, frame => {
+    if (!frame) return;
     hub.observeRefusal(frame);
-    // A cursorless local answer has no reset or removal. Reject duplicate rows
-    // and changes queued behind the terminal frame before the consumer runs.
-    if (frame.type === "cards_reset" || frame.type === "bot_removed" ||
-      (frame.type === "bot_changed" && (sealed || answer.rows.has(frame.bot?.botId)))) {
+    if (answer.closed) return;
+    if (sealed || frames.length >= MAX_REFRESH_FRAMES || frame.type === "cards_reset" || frame.type === "bot_removed" ||
+      (frame.type === "bot_changed" && answer.rows.has(frame.bot?.botId))) {
       answer.close();
       return;
     }
     if (frame.type === "cards_caught_up") sealed = true;
+    frames.push(frame);
     answer.cards(frame);
-  }).pipe(
+  }, answer).pipe(
     Stream.takeUntil(frame => answer.closed || frame.type === "cards_caught_up"),
-    Stream.runForEach(frame => Effect.sync(() => {
+    Stream.runForEach(frame => Effect.gen(function* () {
       if (answer.closed) return;
       if (frame.type === "bot_changed") {
         applied.set(frame.bot.botId, frame.bot);
         answer.applied(frame.bot);
-      } else if (frame.type === "cards_caught_up") answer.caughtUp(frame);
+      }
+      if (frame.type !== "cards_caught_up") return;
+      answer.caughtUp(frame);
+      yield* Effect.yieldNow;
+      const now = yield* Clock.currentTimeMillis;
+      if (now >= deadline || !answer.live || !retry.readers || live.resume?.()?.after !== resume.after ||
+        frame.cursor?.epoch !== resume.after.epoch || !Number.isSafeInteger(frame.cursor.cardSeq) ||
+        frame.cursor.cardSeq < resume.after.cardSeq ||
+        hub.retryFor(wire, owner) !== retry || !valid(answer, applied)) return;
+      live.binding?.replace(answer, frames);
     })),
-    Effect.as({ answer, applied }),
   );
-  return Effect.raceAllFirst([
-    snapshot,
-    Deferred.await(retry.invalidated).pipe(Effect.as(undefined)),
-    Effect.sleep(`${remaining} millis`).pipe(Effect.as(undefined)),
-    wire.closed,
-  ]).pipe(Effect.mapError(error => error instanceof Goat2SubscriptionError && denied(error.code)
-    ? new ChannelGatewayError({ reason: "forbidden" }) : mapBotError(error)));
+  return Effect.raceFirst(snapshot, Deferred.await(retry.invalidated))
+    .pipe(Effect.mapError(error => error instanceof Goat2SubscriptionError && denied(error.code)
+      ? new ChannelGatewayError({ reason: "forbidden" }) : mapBotError(error)));
 }
 
 // The subscription belongs to all current readers. Cancel it when the last one
 // leaves, including when the reader that started it is interrupted first.
-function shareRosterRetry(wire: Goat2Wire, hub: HubRoster, retry: RosterRetry, remaining: number) {
+function shareRosterRetry(
+  retry: RosterRetry, remaining: number, refresh: Effect.Effect<void, ChannelGatewayError>,
+) {
   return Effect.acquireUseRelease(
     Effect.gen(function* () {
       const run = Effect.runForkWith(yield* Effect.context<never>());
       retry.readers++;
-      return retry.request ??= run(fetchPrivateRoster(wire, hub, retry, remaining));
+      return retry.request ??= run(Effect.raceFirst(refresh, Effect.sleep(`${remaining} millis`)));
     }),
-    request => Effect.raceFirst(Fiber.join(request), Effect.as(Effect.sleep(`${remaining} millis`), undefined)),
+    request => Effect.raceFirst(Fiber.join(request), Effect.sleep(`${remaining} millis`)),
     request => Effect.suspend(() => {
       if (--retry.readers) return Effect.void;
       delete retry.request;
@@ -750,16 +773,15 @@ function directHubList(
       }
       const remaining = deadline - (yield* Clock.currentTimeMillis);
       if (remaining > 0 && hub.retryFor(wire, owner) === retry) {
-        const snapshot = yield* shareRosterRetry(wire, hub, retry, remaining);
-        yield* Effect.yieldNow;
-        const now = yield* Clock.currentTimeMillis;
+        yield* shareRosterRetry(retry, remaining, refreshShell(
+          wire, hub, retry, owner, deadline, (answer, applied) => read(answer, applied) !== undefined,
+        ));
         if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
         if (hub.retryFor(wire, owner) === retry) {
-          const result = snapshot?.answer.live && read(snapshot.answer, snapshot.applied);
-          if (result && now < deadline) return { bots: sortBotsMainFirst(result) };
           return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
         }
-        // A live update won. Only that stream can satisfy the rest of this wait.
+        // Either a live change or the replacement invalidated this attempt. Wait
+        // only on the original shell's application path, within the same deadline.
       }
     }
     // Catch-up does not drain later bot frames or synchronize the owner status stream.

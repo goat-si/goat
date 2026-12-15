@@ -813,13 +813,19 @@ export function subscribeGoat2Shell(
               ),
             );
 
+        roster.answer.onReplace = () => {
+          goat2HubRoster(wire).refreshed = true;
+          clearGoat2Bots(wire);
+        };
+        roster.answer.resume = () => !closed && live && pages.current && !pages.partial && !retired() && lastCursor
+          ? { after: lastCursor, includeRemote } : undefined;
         const signals = Stream.mergeAll(
           [
             wire
               .subscribe({
                 type: "subscribe_cards", after: subscribeAfter, includeRemote,
                 ...(subscribeAfter === null ? { projectPage: { kind: "initial" as const, sort: "settled" } } : {}),
-              }, roster.cards)
+              }, roster.cards, roster.answer)
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),
             Stream.fromQueue(completions).pipe(Stream.map((done): Signal => ({ source: "page-end", done }))),
             optional("projects"),
