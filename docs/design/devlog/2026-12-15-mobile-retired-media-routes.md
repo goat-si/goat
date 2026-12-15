@@ -1,0 +1,60 @@
+# Mobile: retire a signed-out account key's media routes
+
+## Goal
+
+After sign-out, no media request dials with the retired account phone key: its loopback media routes stop, its
+streams in flight are cancelled, a registration that was under way is refused, and a machine paired again (or given
+back its own key) never reuses an account-key URL. Self-paired playback and every other phone key's routes keep
+working. No new network flow, no key material logged.
+
+Lane: goat2_native1215_media from 696514abc4 (goat2_native1215_hints, frozen). Approved scope (parent, 2026-12-15):
+media_proxy.go and tests, GoatPen native modules and index.ts, penHttpTunnel.ts, mobileCloudSession.ts, their tests,
+this devlog.
+
+## Baseline & Audit Evidence (read at 696514abc4; origin/goat2 1a2c5cf6f5 has no change to these files)
+
+- apps/mobile/modules/goat-pen/go/media_proxy.go: RegisterRoute (:222-273) keeps the *mobile.Identity; a refresh of
+  the same node+service+path swaps it (:237-241); routes leave by LRU at 64, UnregisterRoute (unused by JS) or Close.
+  serveHTTP (:348-) runs each request under its own reqCtx/cancel and dials with the route's identity copy.
+- apps/mobile/src/connection/penHttpTunnel.ts: registeredMediaProxyUrls is keyed nodeId:path (:1316, :1344) and is
+  cleared only by resetPenHttpAfterResume (:263-273). loadPenNodeOptions reads the key by target.phoneKeyRef (:464).
+- apps/mobile/src/features/cloud/mobileCloudSession.ts signOut: retires the key (identity queue, first step) and prunes
+  machines; touches no media state.
+- Hint effects of a retired-key media dial on the Go-owned cache (relay win drops raced candidates, reservation
+  contention, entries learned under the retired key outliving sign-out) disappear once such dials stop.
+
+## Plan
+
+Selective retirement is safe because every route and every live stream knows its phone identity
+(mobile.Identity.NoisePub, a public key) and every request has its own cancel; a phone public key is never reused by
+another key.
+
+1. media_proxy.go: a package-level retired-phone set (bounded, 32 public keys, process lifetime) and a registry of
+   live proxies. RetireMediaPhone(noisePub) (gomobile: (int, error)) validates the key (32 bytes base64url), adds it
+   to the set, then for each live proxy under its mutex removes the routes whose identity has that public key and
+   cancels that key's streams in flight; it returns how many routes and streams it stopped. RegisterRoute refuses a
+   retired identity (and a refresh to one). serveHTTP registers each stream (public key, cancel) under the proxy
+   mutex before it dials and refuses (410) when the key is retired, so a request that looked its route up just before
+   the retirement cannot start. Lock order: retire takes the set lock, releases it, then each proxy mutex; a stream
+   start takes the proxy mutex then reads the set (no cycle).
+2. GoatPen native (Swift, Kotlin): AsyncFunction retireMediaProxyPhone(noisePub) on the io queue/executor calling
+   PenbridgeRetireMediaPhone; no proxy instance needed (it may not exist yet). index.ts wrapper returns the count, or
+   null on an older native build.
+3. penHttpTunnel.ts: the route map is keyed nodeId + phoneKeyRef + path and remembers the phone key ref; a
+   per-phoneKeyRef generation is read before a registration and the URL is tracked only if it did not move;
+   retirePenMediaRoutesForPhone({phoneKeyRef, noisePub}) raises the generation, drops that ref's URLs and calls the
+   native retire. Nothing global: no evictPenTunnelSessions, no other ref's URLs.
+4. mobileCloudSession.ts signOut: the queued key-retirement step reads the key, derives its public key through the
+   bridge (bounded, 2 s; the delete happens regardless), deletes the key, and resolves to the public key; after a
+   successful delete the media routes of that key and ref are retired (injected dependency, default
+   retirePenMediaRoutesForPhone), before the machine prune. A failure is reported in the sign-out error; a failed key
+   delete retires nothing (the key may be used again).
+
+Tests (red first): Go media_proxy_test (retire removes only that key's routes and cancels only its stream; a
+registration after retire and a refresh to a retired identity are refused; another key's route plays on; a request
+that looked up before the retire cannot start); penHttpTunnel unit (map keyed by phone ref; retire drops only that
+ref and calls native; a registration finishing after retire is not tracked); mobileCloudSession (sign-out retires the
+account key's public key and ref after the delete and before the prune; delete failure retires nothing).
+Gates: go test (goat-pen go), vp test for the touched files and the full mobile suite once, typecheck, discipline;
+Android Kotlin compile on lidge as before; iOS compile by the parent.
+
