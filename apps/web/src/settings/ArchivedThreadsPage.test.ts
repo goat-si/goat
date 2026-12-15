@@ -25,6 +25,13 @@ describe("archivedGroups", () => {
     ]);
   });
 
+  it("keeps the archive key while an unloaded project falls back to its repository", () => {
+    const projectId = "38ad751d-d84f-a82d-eac1-d8c789da2d91";
+    const cwd = "/home/dev/.t3/worktrees/goat2/" + projectId;
+    expect(archivedGroups({ w: card("w", "2026-12-15", { projectId, cwd }) }))
+      .toMatchObject([{ key: "project:" + projectId, label: "goat2" }]);
+  });
+
   it("labels a Windows host's folder by its last segment", () => {
     const cwd = "C:\\Users\\super\\Developer\\app";
     const groups = archivedGroups({ w: card("w", "2026-11-30T01:00:00Z", { cwd }) }, new Map());

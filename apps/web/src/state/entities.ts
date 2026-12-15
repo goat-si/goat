@@ -15,7 +15,7 @@ import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { useContext, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import { cardProjectLabel, type ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardEnvironmentId, cardShell, projectFolderOf } from "../sidebar/cardShell";
 import { InThreadSidebar } from "../sidebar/inThreadSidebar";
@@ -121,7 +121,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
     extra.push({
       ...decodePaletteProject({
         id,
-        title: folder || "Thread",
+        title: cardProjectLabel(card) || "Thread",
         workspaceRoot: card.workspace?.root || effectiveThreadCwd(card) || "/",
         defaultModelSelection: null,
         scripts: [],

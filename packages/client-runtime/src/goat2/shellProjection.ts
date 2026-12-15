@@ -19,6 +19,7 @@ import {
   GOAT2_NO_PROJECT_TITLE,
   folderPlacementOf,
   projectHoldingCard,
+  projectDisplayTitle,
   standInRepositoryIdentity,
 } from "./folderPlacement.ts";
 
@@ -414,7 +415,7 @@ export function projectShellSnapshot(cards: readonly ThreadCard[], projects: rea
     catch { reportSkipped(card); return false; }
   });
   const real = projects.filter((project) => !project.deletedAt).flatMap((project) => {
-    try { return [Schema.decodeUnknownSync(OrchestrationProjectShell)({ ...project, defaultModelSelection: project.defaultModelSelection ? { ...project.defaultModelSelection, options: project.defaultModelSelection.options ?? undefined } : null })]; }
+    try { return [Schema.decodeUnknownSync(OrchestrationProjectShell)({ ...project, title: projectDisplayTitle(project), defaultModelSelection: project.defaultModelSelection ? { ...project.defaultModelSelection, options: project.defaultModelSelection.options ?? undefined } : null })]; }
     catch { if (!skippedProjectIds.has(project.id)) { skippedProjectIds.add(project.id); console.warn(`GOAT 2 shell skipped invalid project ${project.id}`); } return []; }
   });
   const folders = new Map<string, ThreadCard[]>();

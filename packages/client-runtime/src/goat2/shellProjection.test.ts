@@ -58,6 +58,13 @@ describe("GOAT 2 shell projection", () => {
       card("old-host-home", { engine: { ...card("x").engine, cwd: "/Users/jun" } }),
     ];
 
+    it("uses the managed repository name without rewriting folder identity or workspaceRoot", () => {
+      const cwd = "C:\\Users\\dev\\.goat2\\worktrees\\goat2\\goat-1234567890abcdef";
+      const snap = projectShellSnapshot([card("old", { engine: { ...card("old").engine, cwd } })], [], "host");
+      valid(snap);
+      expect(snap.projects).toMatchObject([{ id: "goat2-folder:" + cwd, title: "goat2", workspaceRoot: cwd }]);
+    });
+
     it("files linked worktrees under their main checkout and folders outside any repository under No project", () => {
       const snap = projectShellSnapshot(fleet, [], "host");
       valid(snap);
