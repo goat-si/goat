@@ -244,7 +244,16 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd");
-        c.args(["/C", script]).no_console_window();
+        // As the last command, a lookup failure exits cmd /C with 1 (a deliberate
+        // skip). Let EXIT /B propagate ERRORLEVEL instead: missing commands set
+        // 9009, while an explicit exit 1 still skips. Don't extend a trailing
+        // shell operator or escape with another command.
+        let command = if script.trim_end().ends_with(['&', '|', '^']) {
+            script.to_owned()
+        } else {
+            format!("{script}&exit /b")
+        };
+        c.args(["/C", &command]).no_console_window();
         c
     };
     #[cfg(not(windows))]

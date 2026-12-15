@@ -183,9 +183,10 @@ impl Cluster<'_> {
                         }
                         (Some(folder), seed) => {
                             // One data dir per lineage: a new Home starts on an empty folder.
-                            let dir = ControlDir::open(
-                                &folder.join(format!("l{}-{}", lineage.n, lineage.id)),
-                            )?;
+                            // The fixture's "studio:t1" is not a valid NTFS component.
+                            let id = lineage.id.replace('%', "%25").replace(':', "%3A");
+                            let dir =
+                                ControlDir::open(&folder.join(format!("l{}-{id}", lineage.n)))?;
                             let log = DiskLogStore::open(&dir)?;
                             let state = StateMachineStore::open(&dir)?;
                             match seed {

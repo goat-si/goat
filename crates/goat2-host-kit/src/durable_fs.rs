@@ -17,6 +17,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+pub mod windows_links;
+
 /// Observable stages of [`write_file_atomic_observed`] for deterministic durability-ordering tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomicWriteStage {

@@ -1096,7 +1096,7 @@ fn stale_probe(person_downs: Option<PathBuf>) -> Arc<VersionedProbe> {
 // A node without a version and without service.dial (from before PERF-P1-01) is stopped by its pid (no down
 // marker), the bundled goat2-pen starts, and diagnostics hear about it.
 #[tokio::test]
-async fn external_pen_without_service_dial_is_replaced_and_reported() {
+async fn external_pen_without_service_dial_is_reported_and_replaced_where_supported() {
     let dir = tempfile::tempdir().unwrap();
     let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
         pid: 88,
@@ -1113,14 +1113,22 @@ async fn external_pen_without_service_dial_is_replaced_and_reported() {
     let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
     let mut rx = sup.subscribe();
     wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
-        s.pid.is_some() && !s.external
+        if cfg!(windows) {
+            s.external && s.state == PenHealthState::Healthy
+        } else {
+            s.pid.is_some() && !s.external
+        }
     })
     .await;
-    assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
-    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
+    let replacements = usize::from(!cfg!(windows));
+    assert_eq!(probe.stops.load(Ordering::SeqCst), replacements);
+    assert_eq!(spawner.spawns.load(Ordering::SeqCst), replacements);
     let reports = reports.lock().unwrap().clone();
     let first = reports.first().cloned().flatten().expect("a report");
     assert!(first.kind == "no_service_dial" && first.running_version.is_none());
+    if cfg!(windows) {
+        assert!(first.action.contains("goat2-pen down"));
+    }
     sup.stop().await;
 }
 
@@ -1135,11 +1143,24 @@ async fn a_persons_down_during_the_catch_up_keeps_pen_down() {
     cfg.health_probe_interval = Duration::from_millis(20);
     let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
     let mut rx = sup.subscribe();
+    // Windows reports the stale node and waits for its owner to stop it.
+    #[cfg(windows)]
+    {
+        wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
+            s.external && s.state == PenHealthState::Healthy
+        })
+        .await;
+        std::fs::write(dir.path().join("down"), "").unwrap();
+        probe.alive.store(false, Ordering::SeqCst);
+    }
     wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
         s.state == PenHealthState::Stopped
     })
     .await;
-    assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        probe.stops.load(Ordering::SeqCst),
+        usize::from(!cfg!(windows))
+    );
     assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
     assert!(dir.path().join("down").exists());
     sup.stop().await;
@@ -1181,7 +1202,7 @@ async fn external_pen_attaches_when_current_and_restarts_only_when_strictly_olde
     );
     sup.stop().await;
 
-    // Strictly older running Pen -> stops external and spawns bundled binary.
+    // Only platforms that can stop the external node replace an older Pen.
     let older_probe = Arc::new(VersionedProbe {
         alive: AtomicBool::new(true),
         stops: AtomicUsize::new(0),
@@ -1193,13 +1214,16 @@ async fn external_pen_attaches_when_current_and_restarts_only_when_strictly_olde
         PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), older_probe.clone());
     let mut rx2 = sup2.subscribe();
     let upgraded = wait_for_snapshot(&mut rx2, Duration::from_secs(3), |s| {
-        s.pid.is_some() && !s.external
+        if cfg!(windows) {
+            s.external && s.state == PenHealthState::Healthy
+        } else {
+            s.pid.is_some() && !s.external
+        }
     })
     .await;
-    assert!(
-        !upgraded.external
-            && older_probe.stops.load(Ordering::SeqCst) == 1
-            && spawner.spawns.load(Ordering::SeqCst) == 1
-    );
+    assert_eq!(upgraded.external, cfg!(windows));
+    let replacements = usize::from(!cfg!(windows));
+    assert_eq!(older_probe.stops.load(Ordering::SeqCst), replacements);
+    assert_eq!(spawner.spawns.load(Ordering::SeqCst), replacements);
     sup2.stop().await;
 }
