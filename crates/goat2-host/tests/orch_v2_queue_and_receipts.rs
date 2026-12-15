@@ -982,7 +982,9 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     .unwrap();
     host.command(set_followup).await.unwrap();
 
-    // Queue two human follow-ups BEFORE any child-completion wakes arrive.
+    // Queue two human messages BEFORE any child-completion wakes arrive. The first waits as a
+    // collect message so it never joins the second's run (a person's adjacent plain follow-ups
+    // share one) and stays queued for the reorder guards below.
     let human_1 = host
         .command(ClientFrame::SendInput {
             machine: None,
@@ -990,7 +992,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             client_request_id: "b5-human-1".into(),
             thread_id: parent_id.clone(),
             text: "human first".into(),
-            mode: InputMode::Followup,
+            mode: InputMode::Collect,
             attachments: None,
             context_records: None,
             workspace_strategy: None,

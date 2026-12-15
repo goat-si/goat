@@ -15,6 +15,7 @@ const mock = vi.hoisted(() => ({
   unregisterMediaProxyRoute: vi.fn().mockResolvedValue(undefined) as unknown as ((url: string) => Promise<void>) | undefined,
   evictPenTunnelSessions: vi.fn().mockResolvedValue(1) as unknown as (() => Promise<number>) | undefined,
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
+  peekAllowedRelays: undefined as (() => unknown) | undefined,
   forgetDirectAddrs: vi.fn().mockResolvedValue(undefined),
   clearDirectAddrs: vi.fn().mockResolvedValue(undefined),
   subscribeAccountRoom: vi.fn().mockResolvedValue("room-1"),
@@ -196,6 +197,33 @@ describe("Pen native wrapper", () => {
   it("returns the compiled native relay allowlist", async () => {
     await expect(allowedRelays()).resolves.toEqual(["wss://relay.example"]);
     expect(mock.allowedRelays).toHaveBeenCalled();
+  });
+  it("copies a warm list in native channel order without submitting to the Expo queue", async () => {
+    const list = ["https://b.example", "https://a.example"];
+    mock.peekAllowedRelays = () => list;
+    mock.allowedRelays.mockClear();
+    try {
+      const ready = await allowedRelays();
+      expect(ready).toEqual(list);
+      expect(ready).not.toBe(list);
+      expect(mock.allowedRelays).not.toHaveBeenCalled();
+    } finally {
+      mock.peekAllowedRelays = undefined;
+    }
+  });
+  it("retains authoritative empty and failure results when the peek cannot be used", async () => {
+    try {
+      for (const value of [null, [], "bad", [" "], ["a\nb"], ["https://a.example", null]]) {
+        mock.peekAllowedRelays = () => value;
+        mock.allowedRelays.mockResolvedValueOnce([]);
+        await expect(allowedRelays()).resolves.toEqual([]);
+      }
+      mock.peekAllowedRelays = () => { throw new Error("peek"); };
+      mock.allowedRelays.mockRejectedValueOnce(new Error("authoritative"));
+      await expect(allowedRelays()).rejects.toThrow("authoritative");
+    } finally {
+      mock.peekAllowedRelays = undefined;
+    }
   });
   it("forgets a node's direct addresses on unpair and clears them all", async () => {
     await expect(forgetDirectAddrs("node-1")).resolves.toBeUndefined();

@@ -448,5 +448,30 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");
     schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
     schema_file::<ApprovalOrigin>(&mut files, "ApprovalOrigin");
+    schema_file::<BoardEvent>(&mut files, "BoardEvent");
+    schema_file::<BoardMembership>(&mut files, "BoardMembership");
+    schema_file::<BoardPlan>(&mut files, "BoardPlan");
+    schema_file::<BoardSummary>(&mut files, "BoardSummary");
+    schema_file::<BoardUpdate>(&mut files, "BoardUpdate");
+    schema_file::<BoardWsAction>(&mut files, "BoardWsAction");
+    schema_file::<BoardErrorBody>(&mut files, "BoardErrorBody");
+    schema_file::<BoardReadInput>(&mut files, "BoardReadInput");
+    schema_file::<BoardReadResult>(&mut files, "BoardReadResult");
+    schema_file::<BoardPostInput>(&mut files, "BoardPostInput");
+    schema_file::<BoardPostResult>(&mut files, "BoardPostResult");
+    schema_file::<BoardWaitInput>(&mut files, "BoardWaitInput");
+    schema_file::<BoardWaitResult>(&mut files, "BoardWaitResult");
+    schema_file::<BoardAckInput>(&mut files, "BoardAckInput");
+    schema_file::<BoardAckResult>(&mut files, "BoardAckResult");
+    schema_file::<BoardMembersInput>(&mut files, "BoardMembersInput");
+    schema_file::<BoardMembersResult>(&mut files, "BoardMembersResult");
+    schema_file::<BoardJoinInput>(&mut files, "BoardJoinInput");
+    schema_file::<BoardJoinResult>(&mut files, "BoardJoinResult");
+    schema_file::<BoardLeaveInput>(&mut files, "BoardLeaveInput");
+    schema_file::<BoardLeaveResult>(&mut files, "BoardLeaveResult");
+    schema_file::<BoardPlanReadInput>(&mut files, "BoardPlanReadInput");
+    schema_file::<BoardPlanReadResult>(&mut files, "BoardPlanReadResult");
+    schema_file::<BoardPlanUpdateInput>(&mut files, "BoardPlanUpdateInput");
+    schema_file::<BoardPlanUpdateResult>(&mut files, "BoardPlanUpdateResult");
     files
 }

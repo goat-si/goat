@@ -18,7 +18,10 @@
 export interface FolderPlacementCard {
   readonly projectId: string | null;
   readonly engine: { readonly cwd: string };
-  readonly workspace?: { readonly root?: string | null | undefined } | null | undefined;
+  readonly workspace?: {
+    readonly root?: string | null | undefined;
+    readonly worktreePath?: string | null | undefined;
+  } | null | undefined;
   readonly repositoryKey?: string | null | undefined;
   readonly checkout?: { readonly mainRoot?: string | null | undefined } | null | undefined;
 }
@@ -49,6 +52,47 @@ export function folderTitleOf(root: string): string {
   return root.split(/[\\/]/).filter(Boolean).at(-1) ?? root;
 }
 
+const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
+/** A display name only. Never use a repository slug to construct a path or a project id. */
+export function projectFolderLabel(path: string | null | undefined, title?: string | null): string | null {
+  // The owning machine and renderer can use different separators.
+  const parts = path?.trim().split(/[\\/]+/).filter(Boolean) ?? [];
+  const leaf = parts.at(-1);
+  const name = title?.trim();
+  if (name && name !== leaf && !UUID.test(name)) return name;
+  if (!leaf || /^[a-z]:$/i.test(leaf)) return null;
+  // GOAT and legacy T3 put a generated checkout under worktrees/<repository>/<lane>.
+  const managed = parts.at(-3)?.toLowerCase() === "worktrees" &&
+    (UUID.test(leaf) || /-[a-f0-9]{16}(?:-\d+)?$/i.test(leaf) ||
+      parts.slice(0, -3).some((part) => /^\.(?:goat2?|t3)(?:-.*)?$/i.test(part)));
+  const folder = managed ? parts.at(-2) : leaf;
+  return folder && !UUID.test(folder) ? folder : null;
+}
+
+/** Preserve an explicit rename and leave invalid wire titles for the normal schema checks. */
+export function projectDisplayTitle(project: { readonly title: string; readonly workspaceRoot: string }): string {
+  if (!project.title?.trim()) return project.title;
+  return projectFolderLabel(project.workspaceRoot, project.title) ?? GOAT2_NO_PROJECT_TITLE;
+}
+
+/** Use the owning host's Git common-dir result first, then workspace metadata from older peers. */
+export function cardProjectLabel(card: FolderPlacementCard, title?: string | null): string | null {
+  const workspace = card.workspace?.root?.trim();
+  const checkout = card.checkout?.mainRoot?.trim();
+  const cwd = card.engine.cwd;
+  const path = checkout || workspace || cwd;
+  // A default title from a managed checkout can survive after Git reports the main root.
+  const generated = title && [workspace, cwd, card.workspace?.worktreePath].some(
+    (candidate) => candidate && folderTitleOf(candidate) === title && projectFolderLabel(candidate) !== title,
+  );
+  return projectFolderLabel(path, generated ? null : title)
+    ?? (workspace && workspace !== path ? projectFolderLabel(workspace) : null)
+    ?? (cwd !== path ? projectFolderLabel(cwd) : null)
+    ?? projectFolderLabel(card.workspace?.worktreePath)
+    ?? projectFolderLabel(card.repositoryKey);
+}
+
 const placements = new WeakMap<object, FolderPlacement>();
 
 export function folderPlacementOf(card: FolderPlacementCard): FolderPlacement {
@@ -64,12 +108,12 @@ function place(card: FolderPlacementCard): FolderPlacement {
   if (checkout != null) {
     const mainRoot = trimFolder(checkout.mainRoot ?? "");
     return mainRoot.length > 0
-      ? { kind: "checkout", root: mainRoot, title: folderTitleOf(mainRoot), exact: true }
+      ? { kind: "checkout", root: mainRoot, title: cardProjectLabel(card) ?? GOAT2_NO_PROJECT_TITLE, exact: true }
       : { kind: "none" };
   }
   const folder = cardFolderOf(card);
   if (folder.length === 0 || HOME_FOLDER.test(folder)) return { kind: "none" };
-  return { kind: "checkout", root: folder, title: folderTitleOf(folder), exact: false };
+  return { kind: "checkout", root: folder, title: cardProjectLabel(card) ?? GOAT2_NO_PROJECT_TITLE, exact: false };
 }
 
 function isSameOrInside(path: string, root: string): boolean {

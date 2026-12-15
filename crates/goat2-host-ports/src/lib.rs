@@ -8,6 +8,7 @@
 //! `crate::...` paths still resolve.
 
 pub mod api;
+pub mod board;
 pub mod bot;
 pub mod brain_deadline;
 pub mod checkpoint;

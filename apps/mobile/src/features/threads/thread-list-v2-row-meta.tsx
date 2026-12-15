@@ -109,7 +109,7 @@ export function ThreadListV2WorktreeGlyph(props: {
   );
 }
 
-/** The second line's lead, as the web sidebar shows it: the folder, then the launcher it came via. */
+/** The folder beside the project mark, followed by the launcher it came via. */
 export function ThreadListV2RowOrigin(props: {
   readonly thread: Pick<EnvironmentThreadShell, "source">;
   readonly project: Pick<EnvironmentProject, "workspaceRoot" | "title"> | null;
@@ -118,14 +118,8 @@ export function ThreadListV2RowOrigin(props: {
   const folder = folderName(props.project?.workspaceRoot) ?? props.project?.title ?? null;
   const text = [folder, threadOriginLabel(props.thread.source)].filter(Boolean).join(" · ");
   return (
-    <Text className={cn("text-xs", props.className)} numberOfLines={1}>
+    <Text className={cn("min-w-0 text-xs", props.className)} numberOfLines={1}>
       {text}
     </Text>
   );
 }
-
-export const TITLE_FAVICON_SIZE = 15;
-// Centers the favicon on the first line of the text-base title.
-export const TITLE_FAVICON_OFFSET = 4;
-// Lines below the title start where the title text does.
-export const TITLE_TEXT_INSET = TITLE_FAVICON_SIZE + 8;

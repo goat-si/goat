@@ -713,3 +713,18 @@ async fn an_idle_child_is_no_work_handed_on() {
     );
     assert!(!work_handed_on(&host, &thread));
 }
+/// A closing footer that asks nothing never reaches the person; one that asks keeps its words.
+#[test]
+fn an_empty_needs_input_footer_is_dropped_from_the_answer() {
+    assert_eq!(
+        answer_text(None, "Done: deployed.\n\nNEEDS INPUT: none"),
+        "Done: deployed."
+    );
+    assert_eq!(
+        answer_text(None, "배포했어요.\n입력 필요: 없음"),
+        "배포했어요."
+    );
+    assert_eq!(answer_text(None, "NEEDS INPUT: n/a"), "");
+    let asks = "Ready.\nNEEDS INPUT: which branch?";
+    assert_eq!(answer_text(None, asks), asks);
+}

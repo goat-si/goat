@@ -319,6 +319,8 @@ struct RunDigestCapture {
     touched_paths: Vec<String>,
     source_kind: crate::memory::boilerplate::TurnOriginKind,
     system_inputs: Vec<InputId>,
+    /// Whether a person's own message started the run (its first input), set once.
+    started_by_person: Option<bool>,
 }
 
 impl RunDigestCapture {
@@ -341,6 +343,8 @@ impl RunDigestCapture {
 
     fn capture_input(&mut self, q: &QueuedInput) {
         use crate::memory::boilerplate::TurnOriginKind;
+        let person = || crate::core::queue_policy::is_person_queued(q);
+        self.started_by_person.get_or_insert_with(person);
         let origin = if matches!(q.source, InputSource::Child { .. }) {
             TurnOriginKind::SubagentWorker
         } else if q.created_by == Some(goat2_contracts::Actor::Agent)

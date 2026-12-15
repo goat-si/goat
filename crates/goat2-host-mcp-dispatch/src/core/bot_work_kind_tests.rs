@@ -766,3 +766,31 @@ async fn a_bots_channel_conversation_launches_bot_work_and_a_mismatched_one_does
             .await,
     );
 }
+
+#[tokio::test]
+async fn channel_tools_refuse_external_sessions_before_resolving_connections() {
+    let (host, dir) = make_host().await;
+    for name in ["thr_telegram_conv_scope", "thr_discord_unlinked_scope"] {
+        let caller = person_caller(&host, dir.path(), name, false);
+        let result = host
+            .mcp()
+            .discord_tool(
+                &caller,
+                "discord.history",
+                serde_json::json!({"channelId":"123456789012345678"}),
+            )
+            .await;
+        assert!(
+            matches!(&result, SurfaceResult::Error { error } if error.reason == "discord_owner_only"),
+            "{result:?}"
+        );
+        let result = host
+            .mcp()
+            .telegram_tool(&caller, "telegram.chats_list", serde_json::json!({}))
+            .await;
+        assert!(
+            matches!(&result, SurfaceResult::Error { error } if error.reason == "telegram_owner_only"),
+            "{result:?}"
+        );
+    }
+}

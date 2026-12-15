@@ -46,3 +46,19 @@ describe("paired display data", () => {
     expect(await store.read("a", "fleet")).toBeNull();
   });
 });
+
+it("binds sealed rosters to owner, machine, timestamp and the durable fence across restarts", async () => {
+  const kv = createMemoryKvBackend();
+  const next = () => createDisplayStore({
+    kv, now: () => 10, scopes: async () => [],
+    seal: async value => value, open: async value => value,
+  });
+  const store = next();
+  const raw = await store.rosterLease("a", "owner").seal("member", 10);
+  expect(await next().rosterLease("a", "owner").open(raw!, 10)).toBe("member");
+  expect(await store.rosterLease("b", "owner").open(raw!, 10)).toBeNull();
+  expect(await store.rosterLease("a", "other").open(raw!, 10)).toBeNull();
+  expect(await store.rosterLease("a", "owner").open(raw!, 9)).toBeNull();
+  store.clear("a");
+  expect(await next().rosterLease("a", "owner").open(raw!, 10)).toBeNull();
+});

@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "BoardGoal": {
+      "additionalProperties": false,
+      "description": "The board's declared goal.",
+      "properties": {
+        "line": {
+          "description": "One line on what done looks like.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "line"
+      ],
+      "type": "object"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardOutcome": {
+      "additionalProperties": false,
+      "description": "One declared outcome. Outcomes carry no status: progress lives in events and receipts.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "BoardPlan": {
+      "description": "The board's declarative plan, updated with optimistic concurrency on `revision`.",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardGoal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcomes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BoardOutcome"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "boardId",
+        "revision"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "plan": {
+      "$ref": "#/$defs/BoardPlan"
+    }
+  },
+  "required": [
+    "plan"
+  ],
+  "title": "BoardPlanUpdateResult",
+  "type": "object"
+}

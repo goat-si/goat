@@ -23,11 +23,6 @@ function DemoThreadRow(props: {
       className="border-b border-border px-5 py-3 active:bg-row-hover"
     >
       <View className="flex-row items-center gap-2.5">
-        <View className="size-[18px] items-center justify-center rounded-[5px] bg-primary">
-          <Text className="font-goat-bold text-[10px] text-primary-foreground">
-            {item.projectInitial}
-          </Text>
-        </View>
         <Text
           numberOfLines={1}
           className="min-w-0 flex-1 font-goat-medium text-[16px] leading-[22px] text-foreground"
@@ -57,15 +52,20 @@ function DemoThreadRow(props: {
         </View>
       </View>
 
-      <View className="mt-1 flex-row items-center justify-between pl-[28px]">
+      <View className="mt-1 flex-row items-center justify-between gap-2">
         <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
-          <SymbolView name="arrow.triangle.branch" size={12} tintColorClassName="accent-icon-muted" />
-          <Text numberOfLines={1} className="text-[13px] text-foreground-muted">
+          <View className="size-4 items-center justify-center rounded bg-primary">
+            <Text allowFontScaling={false} className="font-goat-medium text-xs text-primary-foreground">
+              {item.projectInitial}
+            </Text>
+          </View>
+          <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
             {item.branch}
             {item.via ? ` · via ${item.via}` : ""}
           </Text>
+          <SymbolView name="arrow.triangle.branch" size={12} tintColorClassName="accent-icon-muted" />
         </View>
-        <View className="flex-row items-center gap-2">
+        <View className="max-w-[45%] shrink flex-row items-center gap-2">
           {item.prNumber ? (
             <View className="flex-row items-center gap-0.5">
               <SymbolView
@@ -76,7 +76,7 @@ function DemoThreadRow(props: {
               <Text className="text-[12px] text-foreground-muted">#{item.prNumber}</Text>
             </View>
           ) : null}
-          <Text className="text-[12px] text-foreground-muted">{item.machineName}</Text>
+          <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">{item.machineName}</Text>
         </View>
       </View>
     </Pressable>

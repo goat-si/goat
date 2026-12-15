@@ -1,0 +1,13 @@
+{
+  "action": "post",
+  "input": {
+    "boardId": "brd_thr_owner_1",
+    "clientRequestId": "req-2",
+    "kind": "ask",
+    "text": "Which branch has the fix?",
+    "to": [
+      "bmb_worker_1"
+    ],
+    "urgent": true
+  }
+}

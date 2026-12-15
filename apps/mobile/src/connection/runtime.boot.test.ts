@@ -18,6 +18,8 @@ const probes = vi.hoisted(() => ({
   networkStateCalls: [] as Array<{ resolve: (state: { isConnected: boolean; type: string }) => void }>,
   networkStateListeners: new Set<(state: { isConnected: boolean; type: string }) => void>(),
   deviceIdReadStarted: false,
+  penKeyReads: 0,
+  relayReads: 0,
   resolveDeviceId: null as ((value: string | null) => void) | null,
   openSocketCalls: [] as Array<{ nodeId: string }>,
   appStateListeners: new Set<(state: string) => void>(),
@@ -38,7 +40,10 @@ vi.mock("@goat/mobile-pen-native", () => ({
   onSocketMessage: vi.fn(() => ({ remove() {} })),
   onTransportActivity: vi.fn(() => ({ remove() {} })),
   onSocketClose: vi.fn(() => ({ remove() {} })),
-  allowedRelays: vi.fn(async () => ["wss://relay.example"]),
+  allowedRelays: vi.fn(async () => {
+    probes.relayReads += 1;
+    return ["wss://relay.example"];
+  }),
   addNetworkPathListener: vi.fn(() => ({ remove() {} })),
   addBackgroundQuiesceListener: vi.fn(() => ({ remove() {} })),
   addLanCandidateListener: vi.fn(() => ({ remove() {} })),
@@ -92,6 +97,7 @@ vi.mock("expo-secure-store", () => ({
       return gate.promise;
     }
     if (key === "goat.pen.key.boot-test") {
+      probes.penKeyReads += 1;
       return "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     }
     return null;
@@ -175,6 +181,7 @@ vi.mock("../lib/runtime", async () => {
 });
 
 function resetProbes() {
+  probes.penKeyReads = probes.relayReads = 0;
   probes.networkStateCalls.length = 0;
   probes.networkStateListeners.clear();
   probes.deviceIdReadStarted = false;
@@ -189,7 +196,7 @@ async function waitFor(predicate: () => boolean, label: string, timeoutMs = 2_00
   }, { timeout: timeoutMs, interval: 10 });
 }
 
-async function seedSinglePenHost() {
+async function seedPenCatalog(mode: "empty" | "disabled" | "single" | "multiple" = "single") {
   const [{ CATALOG_METADATA_KEY }, { createMemoryKvBackend, resetHotShellStoreForTests }, { environmentCatalog }] =
     await Promise.all([
       import("./catalog-store"),
@@ -213,7 +220,15 @@ async function seedSinglePenHost() {
   const metadataDocumentRaw = await Effect.runPromise(
     encodeConnectionCatalogStorage({
       ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
-      targets: [target],
+      targets: mode === "empty" ? [] : mode === "multiple" ? [
+        new Goat2PenConnectionTarget({
+          ...target, environmentId: EnvironmentId.make("other"), nodeId: "b".repeat(26),
+          connectionId: "pen:" + "b".repeat(26),
+        }),
+        target,
+      ] : [target],
+      ...(mode === "multiple" ? { hub: { environmentId: envId } } : {}),
+      disabledEnvironmentIds: mode === "disabled" ? [envId] : [],
     }),
   );
   kv.setStringSync(
@@ -230,13 +245,38 @@ async function seedSinglePenHost() {
 }
 
 describe("mobile cold-launch connection runtime boot path", () => {
+  for (const mode of ["empty", "disabled", "multiple"] as const) {
+    it(`requests keys and relays only for the entry host on ${mode} launch`, async () => {
+      vi.resetModules();
+      resetProbes();
+      const { environmentCatalog } = await seedPenCatalog(mode);
+      const registry = AtomRegistry.make();
+      const unmount = registry.mount(environmentCatalog.catalogValueAtom);
+      try {
+        await waitFor(() => probes.networkStateCalls.length > 0, "connectivity");
+        probes.networkStateCalls[0]!.resolve({ isConnected: true, type: "WIFI" });
+        await waitFor(() => registry.get(environmentCatalog.catalogValueAtom).isReady, "catalog ready");
+        await waitFor(() => probes.deviceIdReadStarted, "deferred reporter");
+        const paired = mode === "multiple";
+        if (paired) await waitFor(() => probes.openSocketCalls.length > 0, "entry host");
+        expect(probes.openSocketCalls).toEqual(paired ? [{ nodeId: "a".repeat(26) }] : []);
+        expect(probes.penKeyReads).toBe(paired ? 1 : 0);
+        expect(probes.relayReads).toBe(paired ? 1 : 0);
+      } finally {
+        probes.resolveDeviceId?.("fixture");
+        unmount();
+        registry.dispose();
+      }
+    });
+  }
+
   it(
     "starts the first Pen host dial after a single connectivity IPC and publishes catalog readiness without waiting for BackgroundActivity Keychain I/O",
     { timeout: 10_000 },
     async () => {
       vi.resetModules();
       resetProbes();
-      const { envId, environmentCatalog } = await seedSinglePenHost();
+      const { envId, environmentCatalog } = await seedPenCatalog();
 
       const registry = AtomRegistry.make();
       const unmount = registry.mount(environmentCatalog.catalogValueAtom);
@@ -290,7 +330,7 @@ describe("mobile cold-launch connection runtime boot path", () => {
     async () => {
       vi.resetModules();
       resetProbes();
-      const { envId, environmentCatalog } = await seedSinglePenHost();
+      const { envId, environmentCatalog } = await seedPenCatalog();
 
       const registry = AtomRegistry.make();
       const unmount = registry.mount(environmentCatalog.catalogValueAtom);
@@ -312,6 +352,8 @@ describe("mobile cold-launch connection runtime boot path", () => {
         // Both boot services have reached their parked states before we allow a network change.
         await waitFor(() => probes.deviceIdReadStarted, "offline reporter is parked on Keychain");
         expect(probes.openSocketCalls).toHaveLength(0);
+        expect(probes.penKeyReads).toBe(0);
+        expect(probes.relayReads).toBe(0);
 
         // Network comes online after offline boot -> must dial promptly without stale offline replay.
         await waitFor(

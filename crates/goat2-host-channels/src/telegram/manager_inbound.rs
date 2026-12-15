@@ -12,6 +12,7 @@ use goat2_contracts::{
 use crate::slack::auth::cap_runtime_mode;
 use crate::slack::lease::LeaseError;
 
+use super::InboundOrigin;
 use super::bot_api::{SendMessageOutcome, SendMessageRequest};
 use super::config_store::{
     RedeemTelegramLinkOutcome, TELEGRAM_LINK_CODE_TTL_MS, TelegramOutboxEnqueueOutcome,
@@ -80,6 +81,7 @@ pub struct TelegramDedupKeys {
 /// Authorized inbound Telegram message ready to enter a GOAT thread mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedTelegramInput {
+    pub(super) tool_session_id: uuid::Uuid,
     pub connection_id: String,
     pub conversation_key: String,
     pub suggested_thread_id_prefix: &'static str,
@@ -300,6 +302,13 @@ impl TelegramChannelManager {
         Ok(out)
     }
 
+    pub(crate) fn poll_origin(&self, cid: &str) -> Option<InboundOrigin> {
+        let connections = self.connections.lock().ok()?;
+        let row = connections.get(cid)?;
+        (row.persisted.enabled && row.persisted.mode == ChannelConnectionMode::Byob)
+            .then_some(InboundOrigin::Poll(row.poll_generation))
+    }
+
     /// Phase 1: validates lease fence, bot-loop guard, dedup (read-only), `/start <CODE>` or
     /// `link <CODE>` redemption, scope, `Linked`/`Workspace` auth + runtime-mode ceiling,
     /// forum-topic `(chat_id, message_thread_id)` pinned-bot routing, and Managed-mode
@@ -309,6 +318,17 @@ impl TelegramChannelManager {
         event: TelegramInboundEvent,
         now_ms: u64,
     ) -> Result<TelegramIngestOutcome, TelegramManagerError> {
+        self.admit_from_transport(event, now_ms, None)
+    }
+
+    /// Runtime origin is host-provided. Check it on the very snapshot whose
+    /// generation accompanies the accepted input, before link codes or dedup.
+    pub(crate) fn admit_from_transport(
+        &self,
+        event: TelegramInboundEvent,
+        now_ms: u64,
+        origin: Option<InboundOrigin>,
+    ) -> Result<TelegramIngestOutcome, TelegramManagerError> {
         let stored = self
             .connections
             .lock()
@@ -316,6 +336,25 @@ impl TelegramChannelManager {
             .get(&event.connection_id)
             .cloned()
             .ok_or_else(|| TelegramManagerError::ConnectionNotFound(event.connection_id.clone()))?;
+
+        let mismatched = match origin {
+            Some(InboundOrigin::Managed) => {
+                stored.persisted.mode != ChannelConnectionMode::OAuthManaged
+                    || stored.persisted.chat_id.as_ref() != Some(&event.chat_id)
+            }
+            Some(InboundOrigin::Poll(generation)) => {
+                stored.persisted.mode != ChannelConnectionMode::Byob
+                    || generation != stored.poll_generation
+            }
+            None => false,
+        };
+        if mismatched {
+            return Ok(TelegramIngestOutcome::Denied {
+                reason: TelegramAuthDenyReason::ChatNotAllowed {
+                    chat_id: event.chat_id,
+                },
+            });
+        }
 
         if let Err(error) = self.leases.verify_fence(
             &event.connection_id,
@@ -462,6 +501,7 @@ impl TelegramChannelManager {
         {
             self.store
                 .delete_conversation_by_key(&event.connection_id, &conversation_key)?;
+            stored.forget_tool_conversation(&conversation_key);
             if trailing.is_empty() && event.attachments.is_empty() {
                 self.store.record_dedup_keys(
                     &event.connection_id,
@@ -557,6 +597,7 @@ impl TelegramChannelManager {
 
         Ok(TelegramIngestOutcome::Accepted(Box::new(
             AcceptedTelegramInput {
+                tool_session_id: stored.tools.id,
                 connection_id: event.connection_id,
                 conversation_key,
                 suggested_thread_id_prefix,

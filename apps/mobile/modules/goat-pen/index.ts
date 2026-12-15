@@ -306,6 +306,7 @@ export interface LanDiscoveryStatus {
 interface NativeAccountRoomPresenceEvent { roomId: string; snapshotJson: string }
 
 interface NativePen {
+  peekAllowedRelays?(): string[] | null;
   allowedRelays(): Promise<string[]>;
   forgetDirectAddrs(nodeId: string): Promise<void>;
   clearDirectAddrs(): Promise<void>;
@@ -565,7 +566,21 @@ export function cancelOpen(requestId: string) {
   inFlightPairingSocketOpens.delete(requestId);
   return native.cancelOpen(requestId);
 }
-export function allowedRelays() { return native.allowedRelays(); }
+export function allowedRelays(): Promise<string[]> {
+  // Older binaries and early callers still read the same channel list asynchronously.
+  try {
+    const ready = native.peekAllowedRelays?.();
+    if (Array.isArray(ready) && ready.length > 0) {
+      const list = [...ready];
+      if (list.every((line) => typeof line === "string" && line.trim() !== "" && !/[\r\n]/.test(line))) {
+        return Promise.resolve(list);
+      }
+    }
+  } catch {
+    // Only the optional peek failed. Preserve the authoritative read's result or rejection.
+  }
+  return native.allowedRelays();
+}
 /**
  * Drops the direct addresses a node told this phone (they make the next dial race the node's LAN/overlay addresses
  * beside the relays). Call it when the phone unpairs the node; a node that refuses this phone (4401) is forgotten

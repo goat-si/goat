@@ -22,6 +22,28 @@ pub enum ReceiptLang {
 const CJK_WEIGHT: usize = 3;
 
 impl ReceiptLang {
+    /// A short stable tag for storing the language ([Self::from_tag]).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Ko => "ko",
+            Self::Ja => "ja",
+            Self::Zh => "zh",
+            Self::Ru => "ru",
+        }
+    }
+
+    /// The language a [Self::tag] names; English for anything else.
+    pub fn from_tag(tag: &str) -> Self {
+        match tag {
+            "ko" => Self::Ko,
+            "ja" => Self::Ja,
+            "zh" => Self::Zh,
+            "ru" => Self::Ru,
+            _ => Self::En,
+        }
+    }
+
     /// The language of a person's message by its letters: a non-Latin script that makes up at least a fifth of the
     /// message (CJK characters weighted as words) decides it, so a Korean message with a code name or a URL in it is
     /// Korean, and an English message naming one Korean word stays English.

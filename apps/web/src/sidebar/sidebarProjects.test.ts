@@ -93,6 +93,14 @@ describe("sidebar projects (host projects -> v1 project snapshots)", () => {
     expect(error).toHaveBeenCalledOnce();
     error.mockRestore();
   });
+  it("shows a managed project's repository or its custom name, keeping its original root", () => {
+    const workspaceRoot = "/home/dev/.goat2/worktrees/goat2/lane-0123456789abcdef";
+    const out = environmentProjectsOf([
+      project("default", { workspaceRoot, title: "lane-0123456789abcdef" }),
+      project("custom", { workspaceRoot, title: "Dashboard" }),
+    ]);
+    expect(out.map((p) => [p.title, p.workspaceRoot])).toEqual([["goat2", workspaceRoot], ["Dashboard", workspaceRoot]]);
+  });
   it("normalizes open host enums before decoding", () => {
     const out = environmentProjectsOf([project("newer", { scripts: [{ id: "s", name: "Launch", command: "go", icon: "terminal", runOnWorktreeCreate: false }], defaultThreadEnvMode: "sandbox" })]);
     expect(out[0]?.scripts[0]?.icon).toBe("play");

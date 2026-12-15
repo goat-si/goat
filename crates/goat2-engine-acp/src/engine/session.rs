@@ -204,6 +204,15 @@ impl AcpSession {
         } else {
             None
         };
+        let preexisting_subagents = if shared.subagent_idle_watch.is_some() {
+            let flavor = Arc::clone(&shared.flavor);
+            let session_id = shared.session_id();
+            tokio::task::spawn_blocking(move || flavor.known_subagent_sessions(&session_id))
+                .await
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
         let (turn_id, prompt_seq, turn_before, took_suppress_notice) = {
             let mut state = shared.state.lock().expect("state");
             if state.turn.is_some() {
@@ -215,6 +224,11 @@ impl AcpSession {
                 return TurnStartResult::Declined {
                     reason: "GOAT stopped this turn before its prompt was sent".into(),
                 };
+            }
+            if !preexisting_subagents.is_empty() {
+                state
+                    .subagents
+                    .record_preexisting_children(preexisting_subagents);
             }
             state.turn_counter += 1;
             state.prompt_counter += 1;

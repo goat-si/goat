@@ -42,6 +42,7 @@ use crate::util::new_id;
 // The rest of the MCP effects, by topic (PART_HOT W3 slice 2). Each module reads this one's names
 // through `use super::*;` and its items are re-exported here, so `mcp_ops::<item>` paths hold.
 mod attachments_requests;
+mod channel_tools;
 mod child_start;
 mod child_wait;
 mod connectors;
@@ -280,24 +281,32 @@ impl McpHost for McpSurface {
         )
     }
     fn discord_tool_gate(&self) -> goat2_contracts::DiscordToolGate {
+        if !self.bot_channels_enabled() {
+            return Default::default();
+        }
         self.bot_channels()
             .map_or_else(Default::default, |m| m.discord_tools().gate())
     }
-    async fn discord_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
-        let Some(channels) = self.bot_channels() else {
-            let off = goat2_contracts::DiscordToolGate::default().refusal();
-            let (reason, message) = off.map_or(("", ""), |r| (r.code, r.message));
-            return SurfaceResult::err(ErrorCode::Unavailable, reason, message, false);
-        };
-        let owner = workspace_caller(self, &caller.thread_id).owner;
-        match channels.discord_tools().run(owner, path, args).await {
-            Ok(value) => SurfaceResult::ok(value),
-            Err(e) => {
-                let mut error = SurfaceError::new(e.surface_code(), e.code, e.message, e.retryable);
-                error.details = e.details;
-                SurfaceResult::Error { error }
-            }
+    fn telegram_tool_gate(&self) -> goat2_contracts::TelegramToolGate {
+        if !self.bot_channels_enabled() {
+            return Default::default();
         }
+        self.bot_channels()
+            .map_or_else(Default::default, |m| m.telegram_tools().gate())
+    }
+    async fn authorize_channel_action(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &Value,
+    ) -> Result<String, SurfaceResult> {
+        channel_tools::channel_action(self, caller, path, args).await
+    }
+    async fn discord_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+        channel_tools::run(self, caller, path, args).await
+    }
+    async fn telegram_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+        channel_tools::run(self, caller, path, args).await
     }
     async fn connector_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
         self.mcp_connector_tool(caller, path, args).await

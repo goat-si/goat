@@ -1,0 +1,6 @@
+{
+  "code": "cursor_expired",
+  "highWater": 240,
+  "message": "History before seq 101 was compacted.",
+  "retainedFromSeq": 101
+}
