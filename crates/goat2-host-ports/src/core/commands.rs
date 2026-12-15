@@ -290,6 +290,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ClientSettingsGet { .. }
         | Command::KeybindingsGet { .. }
         | Command::MeasureStorage { .. }
+        | Command::CompactStorage { .. }
         | Command::KeybindingsSave { .. }
         | Command::ReadAppearance { .. }
         | Command::UpdateAppearance { .. }

@@ -72,4 +72,34 @@ describe("storage measurement client", () => {
     expect(await pending).toMatchObject({ ok: false, error });
     client.close();
   });
+
+  it("sends compact_storage, watches storageCompact, and waits a minute for the pass", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      const values: (boolean | null)[] = [];
+      const stop = client.watchStorageCompactCapability((value) => values.push(value));
+      const sub = transport.sent.find((f) => f.type === "subscribe_host_status");
+      if (!sub || sub.type !== "subscribe_host_status") throw new Error("missing status subscription");
+      transport.emit({ type: "host_status", subId: sub.subId, storageMeasure: true } as HostFrame);
+      expect(values.at(-1)).toBe(false);
+      transport.emit({ type: "host_status", subId: sub.subId, storageCompact: true } as HostFrame);
+      expect(values.at(-1)).toBe(true);
+      const pending = client.compactStorage("compact-key");
+      const frame = transport.sent.find((f) => f.type === "compact_storage");
+      expect(frame).toMatchObject({ type: "compact_storage", clientRequestId: "compact-key" });
+      if (!frame || frame.type !== "compact_storage") throw new Error("missing compaction request");
+      expect(frame).not.toHaveProperty("dryRun");
+      // Longer than the default 15 s command bound: the host works ten seconds and may finish a large thread.
+      await vi.advanceTimersByTimeAsync(30_000);
+      const compaction = { dryRun: false, candidates: 1, threadsCompacted: 1, threadsSkipped: 0, threadsFailed: 0, remaining: 0, logBytesBefore: 9, logBytesAfter: 3, blobsPacked: 2, blobBytesPacked: 8, looseFilesRemoved: 2, looseBytesRemoved: 8, packBytes: 5 };
+      transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { storageCompaction: compaction } });
+      expect((await pending).value?.storageCompaction).toEqual(compaction);
+      const lost = client.compactStorage();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await lost).toMatchObject({ ok: false });
+      stop(); client.close();
+    } finally { vi.useRealTimers(); }
+  });
 });

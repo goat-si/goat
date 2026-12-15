@@ -1,7 +1,7 @@
 // FakeHost layer 2: the scene setters tests and demo scenes use (keybindings, appearance, fleet, phones, bots,
 // memory, disk, LAN, secrets, computer use, identity, tailnet, code join, SSH).
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
-import type { AppearanceLayoutSlots, AppearanceThemeReview, BotWorkRow, EnvironmentThemeRecord, ProjectCloneSnapshot, StorageMeasurement } from "@goat2/contracts-rs";
+import type { AppearanceLayoutSlots, AppearanceThemeReview, BotWorkRow, EnvironmentThemeRecord, ProjectCloneSnapshot, StorageCompaction, StorageMeasurement } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
@@ -366,6 +366,11 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.storageMeasurement = measurement;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
+  /** Serve Compact storage (host_status.storageCompact) with this answer to compact_storage. */
+  serveStorageCompaction(compaction: StorageCompaction) {
+    this.storageCompaction = compaction;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   protected emitHostStatus(subId: string) {
     const since = this.opts.now();
     this.emit({ type: "host_status", subId,
@@ -418,6 +423,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.keybindingsServed ? { keybindings: true } : {}),
       ...(this.storageMeasurement !== null ? { storageMeasure: true } : {}),
+      ...(this.storageCompaction !== null ? { storageCompact: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true } : {}),

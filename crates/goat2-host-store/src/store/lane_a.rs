@@ -333,4 +333,14 @@ impl ThreadStore for LaneAStore {
         self.store.set_flush_waker(waker);
         true
     }
+
+    fn cold_candidates(&self, policy: &ColdPolicy) -> Vec<ThreadId> {
+        self.store.cold_candidates(policy)
+    }
+
+    // Lane A holds the thread's own lock while it seals and packs; appends of that thread wait
+    // for it there, and other threads are not held up.
+    fn compact_cold_thread(&self, id: &ThreadId, policy: &ColdPolicy) -> StoreResult<ColdReport> {
+        self.store.compact_cold_thread(id, policy)
+    }
 }

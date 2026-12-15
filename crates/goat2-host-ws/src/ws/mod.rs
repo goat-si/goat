@@ -45,6 +45,7 @@ mod remote_thread;
 mod remote_thread_promote;
 mod replay;
 mod replay_fold;
+mod storage_compact;
 mod storage_measure;
 mod streams;
 #[cfg(any(test, feature = "test-support"))]

@@ -33,6 +33,9 @@ pub async fn execute_doctor(data_dir: &Path, command: &DoctorCommand) -> CliOutc
                     CliOutcome::error("reindex_failed", format!("the reindex stopped: {e}"))
                 })
         }
+        DoctorCommand::Storage { dry_run, days } => {
+            super::doctor_storage::execute(data_dir, *dry_run, *days).await
+        }
     }
 }
 

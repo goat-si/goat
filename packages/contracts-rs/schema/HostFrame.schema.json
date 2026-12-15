@@ -6680,6 +6680,10 @@
           "$ref": "#/$defs/StorageCleanupRun",
           "description": "`run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started\nor joined (lane WC). Absent when the request started nothing."
         },
+        "storageCompaction": {
+          "$ref": "#/$defs/StorageCompaction",
+          "description": "`compact_storage`: what the pass did."
+        },
         "storageMeasurement": {
           "$ref": "#/$defs/StorageMeasurement"
         },
@@ -31336,6 +31340,113 @@
         }
       ]
     },
+    "StorageCompaction": {
+      "additionalProperties": false,
+      "description": "Totals of one `compact_storage` pass over this host's idle threads.",
+      "properties": {
+        "blobBytesPacked": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blobsPacked": {
+          "description": "Tool output files newly packed, and their bytes before compression.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "candidates": {
+          "description": "Idle threads when the pass started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dryRun": {
+          "description": "Only counted: nothing was changed.",
+          "type": "boolean"
+        },
+        "logBytesAfter": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "logBytesBefore": {
+          "description": "Bytes of the compacted threads' history files before and after.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "looseBytesRemoved": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "looseFilesRemoved": {
+          "description": "Loose tool output files removed because their pack holds them, and their bytes.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "packBytes": {
+          "description": "Size of the compacted threads' packs afterwards.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining": {
+          "description": "Idle threads the pass did not reach before its time or thread limit.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadsCompacted": {
+          "description": "Threads the pass made cold (sealed history, packed tool output, or found nothing left to do).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadsFailed": {
+          "description": "Threads whose files could not be read or written; they are left as they were.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadsSkipped": {
+          "description": "Threads left as they were for a reason (a run started meanwhile, too much to pack at once).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dryRun",
+        "candidates",
+        "threadsCompacted",
+        "threadsSkipped",
+        "threadsFailed",
+        "remaining",
+        "logBytesBefore",
+        "logBytesAfter",
+        "blobsPacked",
+        "blobBytesPacked",
+        "looseFilesRemoved",
+        "looseBytesRemoved",
+        "packBytes"
+      ],
+      "type": "object"
+    },
     "StorageMeasurement": {
       "additionalProperties": false,
       "properties": {
@@ -38473,6 +38584,10 @@
         },
         "storageCleanupBackground": {
           "description": "This host accepts `background` on `run_storage_cleanup` and\n`respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).\nOmitted when false; older hosts refuse the field.",
+          "type": "boolean"
+        },
+        "storageCompact": {
+          "description": "This host accepts `compact_storage` (Settings > Storage > Compact storage).\nOmitted on older hosts.",
           "type": "boolean"
         },
         "storageMeasure": {

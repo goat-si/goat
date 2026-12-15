@@ -700,6 +700,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ClientSettingsUpdate { .. }
         | ClientFrame::KeybindingsGet { .. }
         | ClientFrame::MeasureStorage { .. }
+        | ClientFrame::CompactStorage { .. }
         | ClientFrame::KeybindingsSave { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::PatchMcpServer { .. }

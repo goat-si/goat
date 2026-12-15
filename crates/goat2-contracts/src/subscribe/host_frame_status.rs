@@ -360,6 +360,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 storage_measure: bool,
+                /// This host accepts `compact_storage` (Settings > Storage > Compact storage).
+                /// Omitted on older hosts.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                storage_compact: bool,
                 /// This host sends a person's answer to a secret request of a thread on another machine
                 /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
                 /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted

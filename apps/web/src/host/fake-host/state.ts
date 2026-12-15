@@ -4,7 +4,7 @@ import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
 import type { StorageCleanupReport,StorageCleanupRun } from "../wire.ts";
-import type { BotWorkRow,ProjectCloneSnapshot,StorageMeasurement,WorktreeInventory } from "@goat2/contracts-rs";
+import type { BotWorkRow,ProjectCloneSnapshot,StorageCompaction,StorageMeasurement,WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState } from "../transport.ts";
 import { type InheritedHistory,type InheritedHistoryCursor,type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
@@ -178,6 +178,8 @@ export abstract class FakeHostState {
   protected diskUsageSceneLevel: "ok" | "elevated" | "critical" | null = null;
   /** Scene "storage-measure": host_status.storageMeasure and the measure_storage answer (null: a host without it). */
   protected storageMeasurement: StorageMeasurement | null = null;
+  /** Scene "storage-measure": host_status.storageCompact and the compact_storage answer (null: a host without it). */
+  protected storageCompaction: StorageCompaction | null = null;
   protected memory: FakeMemory | null = null;
   protected readonly proactiveStore = new FakeProactiveStore();
   /** GOAT Artifacts P1-D (scene "artifacts"): host_status.artifacts and remoteArtifacts, the artifact frames and feed

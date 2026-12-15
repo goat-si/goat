@@ -137,6 +137,7 @@ import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StopHeldTurnOutcome } from "./StopHeldTurnOutcome.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { StorageCleanupRun } from "./StorageCleanupRun.ts";
+import type { StorageCompaction } from "./StorageCompaction.ts";
 import type { StorageMeasurement } from "./StorageMeasurement.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TailnetPeerList } from "./TailnetPeerList.ts";
@@ -177,6 +178,10 @@ artifactDeleted?: ArtifactDeletedValue,
  * `artifact_save_to_workspace`: the written file.
  */
 artifactSaved?: ArtifactSavedValue, storageMeasurement?: StorageMeasurement,
+/**
+ * `compact_storage`: what the pass did.
+ */
+storageCompaction?: StorageCompaction,
 /**
  * `device_settings`: the device service's JSON for that step.
  */

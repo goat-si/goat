@@ -392,6 +392,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         appearance_sync: false,
         appearance_review: false,
         storage_measure: false,
+        storage_compact: false,
         dev_import: None,
         pull_request_methods: Vec::new(),
         bot_model_policy: false,

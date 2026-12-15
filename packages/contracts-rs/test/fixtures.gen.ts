@@ -1838,6 +1838,14 @@ export const client_frame__codex_hooks = {
   "type": "codex_hooks"
 } satisfies ClientFrame;
 
+export const client_frame__compact_storage = {
+  "clientRequestId": "storage-compact-1",
+  "dryRun": false,
+  "minIdleDays": 7,
+  "reqId": "req-storage-compact-1",
+  "type": "compact_storage"
+} satisfies ClientFrame;
+
 export const client_frame__computer_use_install_driver = {
   "clientRequestId": "c",
   "reqId": "r",

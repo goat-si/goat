@@ -13,7 +13,9 @@ use goat2_host_diagnostics::storage_measure::{Measurement, ScanLimits, ScanStatu
 use tokio::sync::Semaphore;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const MAX_ENTRIES: usize = 100_000;
+// A real data folder holds about 270,000 files before cold storage packs its tool output; the time
+// limit below still bounds a scan of a larger one.
+const MAX_ENTRIES: usize = 1_000_000;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_DEPTH: usize = 24;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

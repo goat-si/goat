@@ -659,12 +659,21 @@ async fn phone_storage_capability_is_hidden_and_command_denied() {
     .unwrap();
     let (status, _) = until(&mut ws, |f| f["type"] == "host_status").await;
     assert_ne!(status["storageMeasure"], true, "{status}");
+    assert_ne!(status["storageCompact"], true, "{status}");
     ws.send(Message::text(
         json!({"type":"measure_storage","reqId":"storage","clientRequestId":"storage"}).to_string(),
     ))
     .await
     .unwrap();
     let (denied, _) = until(&mut ws, |f| f["reqId"] == "storage").await;
+    assert_eq!(denied["type"], "error", "{denied}");
+    assert_eq!(denied["code"], "not_authorized", "{denied}");
+    ws.send(Message::text(
+        json!({"type":"compact_storage","reqId":"compact","clientRequestId":"compact"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (denied, _) = until(&mut ws, |f| f["reqId"] == "compact").await;
     assert_eq!(denied["type"], "error", "{denied}");
     assert_eq!(denied["code"], "not_authorized", "{denied}");
     h.host.shutdown().await;

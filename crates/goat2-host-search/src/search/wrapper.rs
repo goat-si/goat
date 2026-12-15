@@ -659,6 +659,20 @@ impl ThreadStore for SearchingStore {
     fn set_flush_waker(&self, waker: crate::store::StoreFlushWaker) -> bool {
         self.inner.set_flush_waker(waker)
     }
+
+    // Cold storage changes no line or blob a read returns, so the search index has nothing to
+    // follow; forwarded so the host's store is never the trait's empty default.
+    fn cold_candidates(&self, policy: &crate::store::ColdPolicy) -> Vec<ThreadId> {
+        self.inner.cold_candidates(policy)
+    }
+
+    fn compact_cold_thread(
+        &self,
+        id: &ThreadId,
+        policy: &crate::store::ColdPolicy,
+    ) -> StoreResult<crate::store::ColdReport> {
+        self.inner.compact_cold_thread(id, policy)
+    }
 }
 
 /// One search on a blocking thread (the index reads SQLite), for every caller: the UI's

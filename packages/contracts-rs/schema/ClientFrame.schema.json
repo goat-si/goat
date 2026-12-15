@@ -9111,6 +9111,41 @@
     },
     {
       "additionalProperties": false,
+      "description": "Move this host's idle threads into cold storage when `storageCompact` is advertised:\nthe history before each thread's last checkpoint is sealed into a compressed segment\nand the tool output files its log names are packed into one compressed file. Every\nread returns the same bytes afterwards. A thread is idle once it has not changed for\n`minIdleDays` days (default 7; an archived one after one day, or after `minIdleDays`\nwhen that is shorter); a thread with an active run or an input being delivered is left\nalone. With `dryRun: true` nothing changes and only the idle threads are counted.\nAnswered by `command_result` with `value.storageCompaction`. One pass runs at a time\nand each is bounded in time (`remaining` counts the idle threads it did not reach).\nLocal UI connections only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "minIdleDays": {
+          "format": "uint32",
+          "maximum": 3650,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "compact_storage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.\n`background` as on `run_storage_cleanup`: answer once the run is accepted instead of after it.",
       "properties": {
         "background": {

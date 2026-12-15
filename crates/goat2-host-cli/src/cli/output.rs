@@ -576,8 +576,16 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
-        Some(CliCommand::Doctor(_)) => {
-            if let Some(rendered) = super::domains::history_cmd::render_doctor_human(value) {
+        Some(CliCommand::Doctor(cmd)) => {
+            let rendered = match cmd {
+                crate::cli::args::DoctorCommand::ReindexThreads => {
+                    super::domains::history_cmd::render_doctor_human(value)
+                }
+                crate::cli::args::DoctorCommand::Storage { .. } => {
+                    super::domains::doctor_storage::render_human(value)
+                }
+            };
+            if let Some(rendered) = rendered {
                 return rendered;
             }
         }

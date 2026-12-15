@@ -192,7 +192,7 @@ machine?: MachineRef, } | { "type": "run_storage_cleanup", reqId: string, client
  * clean itself). Clients send `background` with it; the run is followed on that
  * machine's cleanup feed.
  */
-machine?: MachineRef, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, background?: boolean, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId,
+machine?: MachineRef, } | { "type": "compact_storage", reqId: string, clientRequestId: string, dryRun?: boolean, minIdleDays?: number, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, background?: boolean, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId,
 /**
  * The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId.
  */
