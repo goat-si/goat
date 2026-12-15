@@ -56,6 +56,7 @@ describe("Pen direct addresses: Rust's generation moves before Go forgets", () =
 
     const forgetting = forgetPenDirectAddrsForNodes([NODE_A], async () => native);
     const clearing = clearPenDirectAddrs(async () => native);
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(native.forgetDirectAddrs).not.toHaveBeenCalled();
     expect(native.clearDirectAddrs).not.toHaveBeenCalled();

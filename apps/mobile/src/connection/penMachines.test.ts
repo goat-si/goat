@@ -36,6 +36,7 @@ describe("Pen machines", () => {
     await held.waiting;
     const completed = machines.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
     // Let the identity call run as far as it can while the replacing write is held (in-memory storage: microtasks only).
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
     await new Promise((resolve) => setTimeout(resolve, 0));
     held.release();
     await replaced;
@@ -179,6 +180,7 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
     });
 
     const removal = machines.removeByPhoneKeyRef(accountKey, forget);
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
     await Promise.race([removal, new Promise((resolve) => setTimeout(resolve, 0))]);
     expect(forget).toHaveBeenCalledWith([nodeId]);
     // The person pairs the same machine again while the forget runs; the pairing learns addresses once it is stored.
@@ -186,6 +188,7 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
       log.push("re-pair");
       hints.set(nodeId, "new pairing");
     });
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(log).toEqual([]);
     release();

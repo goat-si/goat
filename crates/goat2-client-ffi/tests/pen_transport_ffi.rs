@@ -743,7 +743,7 @@ struct FakeGoStore {
     observed: Mutex<Vec<(String, String, String, bool)>>,
     completed: Mutex<Vec<(bool, String)>>,
     token_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-    slow_hints: AtomicBool,
+    hints_gate: Mutex<Option<mpsc::Receiver<()>>>,
     panic_hints: AtomicBool,
 }
 
@@ -779,9 +779,10 @@ impl PenDirectHintStore for FakeGoStore {
         if self.panic_hints.load(Ordering::Acquire) {
             panic!("store panicked");
         }
-        if self.slow_hints.load(Ordering::Acquire) {
-            // discipline-allow: test-fixed-sleep A store stuck on storage, longer than the dial's bound on it.
-            std::thread::sleep(Duration::from_secs(3));
+        // A store stuck on storage: it answers only once the test releases it.
+        let gate = self.hints_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(Duration::from_secs(10));
         }
         Ok(self.snapshot.lock().unwrap().clone())
     }
@@ -958,20 +959,23 @@ fn a_forget_during_the_token_call_keeps_the_dial_off_the_hints() {
     mgr.shutdown();
 }
 
-// A store stuck on storage or panicking only costs the dial its cached hints: the relay still
-// opens within the bound, and the dial still reports with its token.
+// A store stuck on storage or panicking only costs the dial its cached hints: the relay opens
+// while the store is still stuck (it is released only after the open), and the dial still
+// reports with its token.
 #[test]
 fn a_slow_or_panicking_store_costs_the_dial_only_its_hints() {
     let go = GoResponder::spawn();
-    for (i, slow) in [true, false].into_iter().enumerate() {
+    for (i, stuck) in [true, false].into_iter().enumerate() {
         let store = FakeGoStore::with_snapshot(r#"{"direct":[],"relays":[]}"#);
-        store.slow_hints.store(slow, Ordering::Release);
-        store.panic_hints.store(!slow, Ordering::Release);
+        let (release, gate) = mpsc::channel();
+        if stuck {
+            *store.hints_gate.lock().unwrap() = Some(gate);
+        }
+        store.panic_hints.store(!stuck, Ordering::Release);
         let mgr = PenTransportManager::new_with_direct_hint_store(loopback_config(), store.clone())
             .expect("manager");
         let mut opts = make_open_opts(&go, &format!("slow-{i}"), 1, "echo");
         opts.local_sign_key_b64.clear();
-        let started = Instant::now();
         let (l, rx) = RecordingListener::new();
         mgr.open_socket(opts, l).expect("open");
         wait_for(&rx, Duration::from_secs(10), |e| {
@@ -983,11 +987,7 @@ fn a_slow_or_panicking_store_costs_the_dial_only_its_hints() {
                 }
             )
         });
-        assert!(
-            started.elapsed() < Duration::from_millis(2500),
-            "the store held the dial for {:?}",
-            started.elapsed()
-        );
+        let _ = release.send(());
         until("the report", || {
             store.observed.lock().unwrap().first().cloned()
         });

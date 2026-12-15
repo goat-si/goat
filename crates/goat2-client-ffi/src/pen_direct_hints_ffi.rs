@@ -74,7 +74,10 @@ pub trait PenDirectHintStore: Send + Sync {
         refused: bool,
     ) -> Result<String, PenHintStoreError>;
     /// Ends a reservation, with the node's authenticated answer when `answered`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one flat call per gomobile-bound penbridge.RustCompleteDirectAsk"
+    )]
     fn complete(
         &self,
         reservation: String,
