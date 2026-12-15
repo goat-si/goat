@@ -3,7 +3,7 @@
 //! Every bot execution has an origin ([ExecutionOrigin]) and a reply sink ([ReplySink]). The host
 //! enforces the sink at every delivery point ([DeliveryTarget]): an execution that serves internal
 //! board or bot-to-bot work ([ReplySink::InternalBoard]) never reaches the person's chat, an
-//! external channel (Slack, Telegram, Discord) or the person's memory, whatever text it writes.
+//! external channel or the person's memory, whatever text it writes.
 //! A model's own "no reply" marker is never the boundary; the sink is.
 //!
 //! When a person's message ends up inside such an execution (steered into it while it ran), its

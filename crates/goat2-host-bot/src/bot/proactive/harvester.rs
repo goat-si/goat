@@ -1423,8 +1423,8 @@ mod tests {
             "cardSeq": 1,
             "children": { "running": 0, "total": 0 },
             "engine": {
-                "providerInstanceId": "codex",
-                "modelSelection": { "instanceId": "codex", "model": "example" },
+                "providerInstanceId": "fake",
+                "modelSelection": { "instanceId": "fake", "model": "example" },
                 "runtimeMode": "auto",
                 "cwd": "example"
             },
