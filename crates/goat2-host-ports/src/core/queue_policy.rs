@@ -418,6 +418,136 @@ mod tests {
         }
     }
 
+    fn with_text(id: &str, text: &str, mode: InputMode) -> QueuedInput {
+        QueuedInput {
+            text: text.into(),
+            ..input(id, mode, false)
+        }
+    }
+
+    fn app_record() -> goat2_contracts::ComposerContextRecord {
+        goat2_contracts::ComposerContextRecord::App {
+            mention_id: "m".into(),
+            app_bundle_id: "test.app".into(),
+            name: None,
+        }
+    }
+
+    /// F23: `/goal` and `/compact` always take a turn of their own, also inside a collect run and
+    /// also when they carry a context record, so the engine sees them as the only input.
+    #[test]
+    fn goal_and_compact_controls_always_run_on_their_own_turn() {
+        let codex = goat2_contracts::EngineDriver::Codex;
+        let a = input("a", InputMode::Collect, false);
+        let goal = with_text("goal", "/goal ship the release", InputMode::Collect);
+        let b = input("b", InputMode::Collect, false);
+        assert_eq!(
+            ids(&split_compact_controls(
+                vec![a.clone(), goal.clone(), b.clone()],
+                &codex
+            )),
+            ids(std::slice::from_ref(&a))
+        );
+        assert_eq!(
+            ids(&split_compact_controls(vec![goal.clone(), b.clone()], &codex)),
+            ids(std::slice::from_ref(&goal))
+        );
+        let mut compact = with_text("compact", "/compact", InputMode::Collect);
+        compact.context_records.push(app_record());
+        assert_eq!(
+            ids(&split_compact_controls(
+                vec![a.clone(), compact.clone(), b.clone()],
+                &codex
+            )),
+            ids(std::slice::from_ref(&a))
+        );
+        assert_eq!(
+            ids(&split_compact_controls(vec![compact.clone(), b], &codex)),
+            ids(&[compact])
+        );
+    }
+
+    /// A person's queued follow-ups share one run, each kept as its own input, up to 8 inputs or
+    /// 32 KiB of text (the first one always goes).
+    #[test]
+    fn a_persons_queued_followups_share_a_run_up_to_eight_inputs_or_32_kib() {
+        let many: Vec<_> = (0..10)
+            .map(|i| input(&format!("f{i}"), InputMode::Followup, false))
+            .collect();
+        assert_eq!(
+            runs(many.clone(), coding),
+            vec![ids(&many[..8]), ids(&many[8..])]
+        );
+        let big = |id: &str| with_text(id, &"x".repeat(12 * 1024), InputMode::Followup);
+        let (b1, b2, b3) = (big("b1"), big("b2"), big("b3"));
+        assert_eq!(
+            runs(vec![b1.clone(), b2.clone(), b3.clone()], coding),
+            vec![ids(&[b1, b2]), ids(&[b3])]
+        );
+        let huge = with_text("huge", &"y".repeat(40 * 1024), InputMode::Followup);
+        let next = input("next", InputMode::Followup, false);
+        assert_eq!(
+            runs(vec![huge.clone(), next.clone()], coding),
+            vec![ids(&[huge]), ids(&[next])]
+        );
+        // Every input keeps its own id, attachments and context records.
+        let plain = input("plain", InputMode::Followup, false);
+        let mut noted = input("noted", InputMode::Followup, false);
+        noted.context_records.push(app_record());
+        let batch = coding(&[plain.clone(), noted.clone()]);
+        assert_eq!(batch, vec![plain, noted]);
+    }
+
+    /// Only the same person's plain follow-ups that sit next to each other in the queue coalesce.
+    #[test]
+    fn only_adjacent_plain_followups_of_the_same_person_coalesce() {
+        let f1 = input("f1", InputMode::Followup, false);
+        let f2 = input("f2", InputMode::Followup, false);
+        let model_override = QueuedInput {
+            model_override: Some(Box::new(goat2_contracts::ReplyModelOverride {
+                selection: goat2_contracts::ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "other".into(),
+                    options: None,
+                },
+                consent: None,
+            })),
+            ..input("override", InputMode::Followup, false)
+        };
+        let retry = input("retry:run_1:in_1", InputMode::Followup, false);
+        let resume = input("persist:resume_1", InputMode::Followup, false);
+        let goal = with_text("goal", "/goal finish", InputMode::Followup);
+        let steer = input("steer", InputMode::Steer, false);
+        let collect = input("collect", InputMode::Collect, false);
+        for other in [
+            agent_send("agent"),
+            routine("routine"),
+            model_override,
+            retry,
+            resume,
+            goal,
+            collect,
+        ] {
+            assert_eq!(
+                ids(&coding(&[f1.clone(), other.clone(), f2.clone()])),
+                ids(std::slice::from_ref(&f1)),
+                "{:?} joined the person's run",
+                other.input_id
+            );
+        }
+        assert_eq!(
+            ids(&coding(&[steer.clone(), f1.clone()])),
+            ids(&[steer])
+        );
+        // On a bot thread the person goes first, but only neighbours in the real queue coalesce.
+        let c = input("c", InputMode::Followup, true);
+        let p3 = input("p3", InputMode::Followup, false);
+        assert_eq!(
+            runs(vec![f1.clone(), f2.clone(), c.clone(), p3.clone()], bot),
+            vec![ids(&[f1, f2]), ids(&[p3]), ids(&[c])]
+        );
+    }
+
     #[test]
     fn batches_interrupts_then_all_children_or_contiguous_collect() {
         let h = input("h", InputMode::Collect, false);

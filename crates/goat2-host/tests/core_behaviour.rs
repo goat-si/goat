@@ -23,6 +23,8 @@ mod provider_auth_barrier;
 mod provider_wait;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
+#[path = "core_behaviour/queue_holds.rs"]
+mod queue_holds;
 #[path = "core_behaviour/reply_wait.rs"]
 mod reply_wait;
 #[path = "core_behaviour/restart_durability.rs"]
