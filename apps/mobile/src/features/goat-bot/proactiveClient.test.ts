@@ -78,6 +78,25 @@ describe("mobile proactiveClient", () => {
     expect(await result).toMatchObject({ ok: false, code: "not_connected" });
   });
 
+  it("does not decode high-volume cards, replies and fleet frames again for bot settings", () => {
+    const socket = new FakeSocket();
+    const session = attachTestSocket(socket, ENV_ID);
+    session.apply(["orchestration:read"]);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      for (const type of ["card_changed", "cards_changed", "thread_event", "thread_event_batch", "fleet_delta", "page"]) {
+        socket.emitMessage({ type, subId: "a", rows: [{ type: "settings" }] });
+      }
+      expect(parse).not.toHaveBeenCalled();
+      // JSON member ordering is not part of the protocol.
+      socket.emitMessage({ subId: "settings", type: "settings", settings: {} });
+      expect(parse).toHaveBeenCalledOnce();
+    } finally {
+      parse.mockRestore();
+      session.retire();
+    }
+  });
+
   it("tracks phone_hello scopes, settings.proactiveBot, and live proactive_changed frames", () => {
     const socket = new FakeSocket();
     const session = attachTestSocket(socket, ENV_ID);

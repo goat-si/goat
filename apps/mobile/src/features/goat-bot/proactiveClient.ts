@@ -266,8 +266,12 @@ function applyProactiveResult(environmentId: string, result: ProactiveActionResu
   refreshEnvSnapshot(environmentId);
 }
 
+// Pen sends compact frames with a leading type. The primary wire already decodes
+// all of them. Only skip known unrelated envelopes here, never search nested text.
+const IGNORED_DATA_FRAME = /^\{"type":"(?:card_changed|cards_changed|thread_event|thread_event_batch|fleet_delta|page)"/;
+
 function handleInboundFrame(tracked: TrackedSocket, raw: unknown): void {
-  if (typeof raw !== "string") return;
+  if (typeof raw !== "string" || IGNORED_DATA_FRAME.test(raw)) return;
   let frame: InboundHostFrameLike;
   try {
     frame = JSON.parse(raw) as InboundHostFrameLike;
