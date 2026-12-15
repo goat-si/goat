@@ -15,7 +15,7 @@ import {
   AlertDialogTitle,
 } from "../components/ui/alert-dialog";
 import { Button } from "../components/ui/button";
-import { Spinner } from "../components/ui/spinner";
+import { BootBelow, BootStage } from "../shell/BootScreen.tsx";
 import { toastManager } from "../components/ui/toast";
 
 const BANNER_CLICK_GUARD_MS = 500;
@@ -146,7 +146,9 @@ export function RestartActiveWorkDialog({
 }
 
 /**
- * Compact full-window overlay shown while stopping active work / swapping / relaunching.
+ * Full-window restart screen shown while stopping active work / swapping / relaunching. It is the boot surface
+ * (shell/BootScreen.tsx: shell background, GOAT mark, hairline), so the restart and the relaunched window's
+ * first frames read as one screen.
  * Steps: 0-500ms live copy -> >5s elapsed counter + Cancel -> >15s Escape Hatch bar.
  */
 export function RestartProgressOverlay({
@@ -205,7 +207,6 @@ export function RestartProgressOverlay({
   const showElapsed = !stalled && elapsedSeconds >= OVERLAY_ELAPSED_REVEAL_S;
   const version = state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
   const manualUrl = version ? desktopReleasePageUrl(version) : null;
-  const fadingOut = state.status === "relaunching";
 
   return (
     <div
@@ -215,25 +216,21 @@ export function RestartProgressOverlay({
       data-restart-progress-overlay=""
       data-restart-status={state.status}
       data-restart-stalled={stalled ? "true" : "false"}
-      className="fixed inset-0 flex items-center justify-center p-4 transition-opacity"
+      className="goat-boot"
       style={{
         zIndex: "var(--z-index-modal, 50)",
-        backgroundColor: "color-mix(in srgb, var(--goat2-backdrop, #000) 72%, transparent)",
-        backdropFilter: "blur(4px)",
-        opacity: fadingOut ? 0.85 : 1,
-        transitionDuration: "var(--duration-exit, 150ms)",
+        backgroundColor: "var(--goat2-bg)",
+        animation: "goat-boot-in var(--duration-exit, 150ms) ease-out both",
       }}
     >
-      <div className="w-full max-w-sm rounded-xl border border-border bg-card p-5 text-card-foreground shadow-lg">
-        <div className="flex items-center gap-3" aria-live="polite">
-          <Spinner size="xs" tone="current" />
-          <p data-restart-step-copy="" className="text-sm font-medium text-foreground">
-            {t(restartStepKey(state))}
-          </p>
-        </div>
+      <BootStage />
+      <BootBelow>
+        <p data-restart-step-copy="" className="goat-boot-title" aria-live="polite">
+          {t(restartStepKey(state))}
+        </p>
 
         {showElapsed ? (
-          <div className="mt-3 flex items-center justify-between gap-3">
+          <div className="flex items-center justify-center gap-3">
             <p data-restart-elapsed="" className="text-xs tabular-nums text-muted-foreground">
               {t("desktop.updates.restartStillStopping", { seconds: elapsedSeconds })}
             </p>
@@ -254,11 +251,11 @@ export function RestartProgressOverlay({
         ) : null}
 
         {stalled ? (
-          <div data-restart-escape-hatch="" className="mt-4 space-y-3 border-t border-border pt-3">
-            <p className="text-xs leading-relaxed text-warning-foreground">
+          <div data-restart-escape-hatch="" className="flex max-w-sm flex-col items-center gap-3">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               {t(canForceQuit ? "desktop.updates.restartTakingLong" : "desktop.updates.swapTakingLong")}
             </p>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {canForceQuit ? (
                 <Button
                   type="button"
@@ -283,20 +280,20 @@ export function RestartProgressOverlay({
               >
                 {t("desktop.updates.openLog")}
               </Button>
-              {manualUrl && version ? (
-                <a
-                  className="text-xs text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
-                  href={manualUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  {t("settings.about.manualDownload", { version })}
-                </a>
-              ) : null}
             </div>
+            {manualUrl && version ? (
+              <a
+                className="text-xs text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
+                href={manualUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                {t("settings.about.manualDownload", { version })}
+              </a>
+            ) : null}
           </div>
         ) : null}
-      </div>
+      </BootBelow>
     </div>
   );
 }

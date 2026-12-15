@@ -5,7 +5,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
-import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
 import type { HostClientActions, MachineOpenState } from "@goat2/client";
@@ -170,7 +170,7 @@ function InitialAccount({ children, offline }: { children: ReactNode; offline: R
   const client = useClient();
   const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
   if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
-  return closed && offline ? offline : <RouteSuspenseFallback />;
+  return closed && offline ? offline : <BootScreen phase="starting" />;
 }
 
 export function HostProvider({ value, children, offline }: { value: HostContextValue; children: ReactNode; offline?: ReactNode }) {

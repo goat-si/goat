@@ -7,7 +7,8 @@ import "./lift-entry.css";
 import "./popup/popupPolish.css";
 import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "./surfaces.shell.ts";
 import { App } from "./App.tsx";
-import { Disconnected } from "./app/workspaceParts.tsx";
+import { BootDisconnected } from "./app/workspaceParts.tsx";
+import { BootScreen } from "./shell/BootScreen.tsx";
 import { preloadHostedViews } from "./app/hostedGate.tsx";
 import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
@@ -63,7 +64,7 @@ function SessionApp({ initial, ui }: { initial: HostContextValue["client"]; ui: 
 
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   if (location.pathname.startsWith("/popout/thread/")) {
-    createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host} offline={<Disconnected />}><Suspense fallback={null}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>);
+    createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host} offline={<BootDisconnected />}><Suspense fallback={<BootScreen />}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>);
     requestAnimationFrame(() => scheduleMarkdownPrewarm());
     return;
   }
@@ -88,7 +89,7 @@ function render(host: HostContextValue, ui: UiStore) {
   createRoot(rootEl).render(
     <StrictMode>
       <RootErrorBoundary>
-        <HostProvider value={host} offline={<Disconnected />}>
+        <HostProvider value={host} offline={<BootDisconnected />}>
           <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
             <V1I18n><div data-host-shell><OlderHostBanner /><div data-host-app><SessionApp initial={host.client} ui={ui} /></div></div></V1I18n>
           </V1TooltipProvider>

@@ -1,0 +1,35 @@
+# Boot and restart screen (Desktop + Web)
+
+- **Date:** 2026-12-16
+- **Base:** `origin/goat2` @ `7127eab00ac8b4e7265f450161e6ce2bed3c48d8`
+- **Owner report:** "재시작할때나 시작할때 로딩화면이 너무 짜치는데 완전 백지화면" (the launch and update-restart screens are blank or cheap).
+
+## What a launch showed, frame by frame
+
+| Phase | Before | Cause |
+|---|---|---|
+| Electron window, frame 0 | `#F5F5F5` / `#0E1117` (correct) | `getInitialWindowBackgroundColor` already matches `--goat2-bg`; unchanged |
+| HTML parsed, bundle loading (up to `FIRST_FRAME_WAIT_MS` = 3 s more for route chunks) | Browser default canvas: white in Light, `#121212` in Dark | `index.html` had no background and an empty `#root`; `theme-boot.js` paints a colour only for a kept custom palette |
+| React mounted, account not answered (`InitialAccount`) | "Loading…" pinned to the top edge | `RouteSuspenseFallback` uses `flex: 1` inside a block parent |
+| Host closed before the first answer | The in-workspace `Disconnected` text, top-left of a blank page | Same parent |
+| Desktop update restart (`RestartProgressOverlay`) | Small card over a 72% black, blurred workspace | Its own visual language, unlike the relaunched window |
+
+## Change
+
+One boot surface, drawn in three places with the same CSS:
+
+- `apps/web/index.html`: a 2.6 KB inline `<style>` (allowed by `style-src 'unsafe-inline'` in the web, hosted and Electron CSPs; no inline script) paints `--goat2-bg` for both looks through zero-specificity `:where(html)` rules, so `app.css`, a kept palette and the dark-brightness lift (`--dark-lift`) still win. `#root` holds the GOAT mark (`@goat2/shared/goatMark` geometry) and a 56 px hairline with an indeterminate sweep; `prefers-reduced-motion` stops the sweep. React's first commit replaces it.
+- `apps/web/src/shell/BootScreen.tsx`: the React copy with the same classes. `useBootClock` sets `--goat-boot-t` to minus `performance.now()`, so the fade and sweep continue on the page's timeline; everything but the mark sits in `BootBelow` (absolutely placed under the centre), so the mark keeps its pixel. A phase line ("Starting GOAT…" / "Connecting to the GOAT host…") appears after 1.2 s; after 15 s a "This is taking longer than usual." line and a Reload button appear (CSS delay, no timers).
+- `InitialAccount` (HostProvider) shows `BootScreen phase="starting"`; the boot-time offline element is `BootDisconnected` (connecting with the hairline, or the host-down diagnostic / device-refused line without it). The popout's Suspense fallback is the bare mark.
+- `RestartProgressOverlay` is an opaque `goat-boot` surface: mark, hairline, the step copy, then the existing elapsed counter, Cancel and escape hatch. All `data-restart-*` hooks stay.
+- Copy: four `app.boot.*` keys in all 9 locales.
+
+## Proof
+
+- Handoff probe (Chromium, bundle held 1.5 s, both looks): mark at (625, 375, 30 px) in the HTML copy and in all three React samples; `#root` never empty; the sweep transform advances in the React copy.
+- `apps/web/src/app/bootScreen.test.tsx`: 7 tests, RED on the base (7 failing assertions), GREEN on the change. They pin the boot colours to `app.css` and the Electron constants, the mark to the shared geometry, the CSP/footprint limits, the account hold, both offline states and the restart overlay.
+- Neighbouring suites (restart coordinators, theme-boot, host diagnostics, favicon, boot cache): 47/47. Desktop `mainBootNoReload`, `mainPostPaint`, `startupImportGraph`, `DesktopWindowAppearance`, `appearanceSafeMode`, `ElectronProtocol`: 39/39.
+- Gates: `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:i18n` (11,400 keys, 0 missing), `check-web-flat`, `check-frontend-layers --changed`, `check-discipline` (0), `git diff --check`; build and entry bundle in the PR body.
+- `$dev-design` ui-lint static on the three changed UI files: 0 findings; copy-lint on the EN/KO strings: 0 findings.
+- NOT RUN: a packaged Electron launch and a real update restart (Chromium with a mocked desktop bridge stands in; the Electron frame-0 colour code is unchanged).
+- NOT RUN: `apps/mobile` (out of scope; owned by the Mobile Wave 1B lane).

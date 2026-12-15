@@ -1,4 +1,8 @@
 {
+  "app.boot.connecting": "正在连接 GOAT 主机…",
+  "app.boot.reload": "重新加载",
+  "app.boot.slow": "这比平时花的时间更长。",
+  "app.boot.starting": "正在启动 GOAT…",
   "app.botChatTabs.close": "关闭聊天",
   "app.botChatTabs.newChat": "新聊天",
   "app.botChatTabs.rename": "重命名聊天",
