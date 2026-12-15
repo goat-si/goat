@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { applyHostThemeMode, __resetThemeStoreForTests } from "../hooks/useTheme";
+import { updateClientSettings } from "../hooks/useSettings";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost, item, line } from "../host/fakeHost.ts";
@@ -35,8 +37,7 @@ const text = [
 ].join("\n\n");
 
 afterEach(() => {
-  document.documentElement.classList.remove("dark");
-  document.documentElement.removeAttribute("data-theme");
+  __resetThemeStoreForTests();
   vi.restoreAllMocks();
 });
 
@@ -44,8 +45,7 @@ for (const theme of ["light", "dark"] as const) {
   it(`typesets math in the timeline and Markdown artifact preview (${theme})`, async () => {
     const warning = vi.spyOn(console, "warn");
     await page.viewport(1100, 850);
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    document.documentElement.dataset.theme = theme;
+    applyHostThemeMode(theme);
     const world = demoWorld();
     const id = "t-math";
     const lines = [
@@ -81,7 +81,7 @@ for (const theme of ["light", "dark"] as const) {
         await expect.poll(() => view.getBoundingClientRect().height).toBeGreaterThan(100);
         await expect.poll(() => view.checkVisibility({ opacityProperty: true, visibilityProperty: true })).toBe(true);
         const count = view.querySelectorAll("[data-markdown-math]").length;
-        if (count) await expect.poll(() => view.querySelectorAll(".katex").length).toBe(count);
+        await expect.poll(() => view.querySelectorAll(".katex").length).toBe(count);
         await expect.poll(() => view.querySelector(".chat-markdown-shiki pre")?.textContent).toContain("$12\\mu$");
         await document.fonts.ready;
         await page.screenshot({ element: host, path: `../../../../.vitest/math/${reader}-${theme}.png` });
@@ -100,7 +100,7 @@ for (const theme of ["light", "dark"] as const) {
         expect.soft(view.querySelectorAll("li .katex")).toHaveLength(2);
         expect.soft(view.querySelectorAll("td .katex")).toHaveLength(3);
         expect.soft(view.querySelectorAll(".katex-display")).toHaveLength(2);
-        expect.soft(view.querySelector(".katex-display annotation")?.textContent).toBe(board);
+        expect.soft(view.querySelectorAll(".katex-html .mfrac").length).toBeGreaterThanOrEqual(3);
         expect.soft(view.querySelector(".katex-display .katex-html")?.textContent).toContain("턴");
         expect.soft(view.querySelector("li:last-child .katex-html")?.textContent).toContain("건");
         for (const formula of view.querySelectorAll<HTMLElement>(".katex")) {
@@ -110,6 +110,11 @@ for (const theme of ["light", "dark"] as const) {
           expect(formula.getBoundingClientRect().height).toBeGreaterThan(0);
           expect(document.fonts.check(style.fontSize + " KaTeX_Main")).toBe(true);
         }
+        await act(async () => { expect(await updateClientSettings({ mathRenderingEnabled: false })).toBe(true); });
+        expect(view.querySelector("[data-markdown-math]")).toBeNull();
+        expect(view.innerText).toContain("$$" + board + "$$");
+        await act(async () => { expect(await updateClientSettings({ mathRenderingEnabled: true })).toBe(true); });
+        await expect.poll(() => view.querySelectorAll(".katex").length).toBe(10);
       }
       expect([...document.fonts].some((face) => face.family === "KaTeX_Main" && face.status === "loaded")).toBe(true);
       expect(warning.mock.calls.flat().join(" ")).not.toMatch(/KaTeX|strict mode/i);
