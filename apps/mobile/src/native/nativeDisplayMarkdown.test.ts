@@ -54,3 +54,12 @@ it("gives a reply with a table delimiter row the same copy warm and cold", () =>
   nativeDisplayMarkdown(reply.slice(0, reply.indexOf("---")), true);
   expect(nativeDisplayMarkdown(reply, true)).toBe(nativeMathMarkdown(reply));
 });
+
+it("checks a delimiter row with a long run of spaces in linear time", () => {
+  for (const n of [8_000, 64_000]) {
+    const markdown = "**확률 $p$**로\n\n|---" + " ".repeat(n) + "x";
+    const started = performance.now();
+    nativeDisplayMarkdown(markdown, true);
+    expect(performance.now() - started).toBeLessThan(250);
+  }
+});

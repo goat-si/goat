@@ -101,7 +101,8 @@ type Mark = {
   mixed: boolean;
 };
 type Edit = { start: number; end: number; text: string };
-const TABLE_DELIMITER = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+// Each whitespace run follows a pipe or a cell, so no run can be split two ways (linear time).
+const TABLE_DELIMITER = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
 
 // A pipe after an even run of backslashes (none, or an escaped backslash) splits a cell.
 function hasUnescapedPipe(text: string): boolean {
