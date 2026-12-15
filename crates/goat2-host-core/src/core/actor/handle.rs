@@ -394,6 +394,11 @@ impl Actor {
         })
     }
 
+    /// The running turn's first input was a person's own message (fixed when the run begins).
+    fn person_started_run(&self) -> bool {
+        matches!(&self.phase, Phase::Running(run) if run.digest_capture.started_by_person == Some(true))
+    }
+
     #[inline(never)]
     pub(super) fn accept(&mut self, input: NewInput) -> BoxFuture<'_, Result<InputAck, Refusal>> {
         self.accept_with(input, Vec::new(), false)
@@ -580,7 +585,17 @@ impl Actor {
                         Ok(Some(ack)) => Ok(ack),
                         // While a turn runs that the engine can steer, the watch's updates are
                         // steered into it (one input for every update waiting at that moment).
-                        Ok(None) if automatic && !self.held && self.wake_steers_now() => {
+                        // Routine progress waits for a person's turn to end (below).
+                        Ok(None)
+                            if automatic
+                                && !self.held
+                                && self.wake_steers_now()
+                                && !crate::core::queue_policy::watch_update_waits_for_turn_end(
+                                    &input.client_request_id,
+                                    &input.text,
+                                    self.person_started_run(),
+                                ) =>
+                        {
                             input.mode = Some(InputMode::Steer);
                             self.steering_watch_wake = true;
                             let accepted = self.accept_with(input, Vec::new(), automatic).await;

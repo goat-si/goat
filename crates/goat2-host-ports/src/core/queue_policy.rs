@@ -2,14 +2,69 @@
 
 use crate::api::Refusal;
 use crate::api::commands::Reason;
-use goat2_contracts::{InputId, InputMode, InputSource, QueuedInput};
+use goat2_contracts::{
+    Actor, CreationSource, InputId, InputMode, InputSource, QueuedInput, ThreadId,
+};
+
+/// Most inputs one run of a person's queued follow-ups carries (the first one included).
+pub const COALESCE_MAX_INPUTS: usize = 8;
+/// Most text, in bytes, one run of a person's queued follow-ups carries; the first one always goes.
+pub const COALESCE_MAX_TEXT_BYTES: usize = 32 * 1024;
 
 fn child(q: &QueuedInput) -> bool {
     matches!(q.source, InputSource::Child { .. })
 }
 
+/// A person's own message: a human source that no agent wrote, not sent by another thread and
+/// not by an MCP client.
+pub fn is_person_authored(
+    source: &InputSource,
+    created_by: Option<&Actor>,
+    sender_thread_id: Option<&ThreadId>,
+    creation_source: Option<&CreationSource>,
+) -> bool {
+    source.is_human()
+        && !matches!(created_by, Some(Actor::Agent))
+        && sender_thread_id.is_none()
+        && creation_source != Some(&CreationSource::Mcp)
+}
+
+/// [is_person_authored] for a queued input.
+pub fn is_person_queued(q: &QueuedInput) -> bool {
+    is_person_authored(
+        &q.source,
+        q.created_by.as_ref(),
+        q.sender_thread_id.as_ref(),
+        q.creation_source.as_ref(),
+    )
+}
+
+/// [is_person_queued] and not a usage-limit retry of an earlier run.
+pub fn is_person_message(q: &QueuedInput) -> bool {
+    is_person_queued(q) && super::usage_limit::retry_origin_run_of_input(&q.input_id).is_none()
+}
+
+/// `/goal` or `/compact` as the first word: a control the engine must see as a turn's only input.
+fn control_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    first.eq_ignore_ascii_case("/goal") || first.eq_ignore_ascii_case("/compact")
+}
+
+/// An input that runs on a turn boundary of its own and never shares a run with its neighbours:
+/// a persistence resume, a usage-limit retry (it runs with its own run's other retries only), an
+/// engine continuation, a one-reply model override, and a `/goal` or `/compact` control, with or
+/// without attachments and context records.
+pub fn is_control_boundary(q: &QueuedInput, continuations: &[InputId]) -> bool {
+    super::persistence::is_resume(&q.input_id)
+        || super::usage_limit::retry_origin_run_of_input(&q.input_id).is_some()
+        || continuations.contains(&q.input_id)
+        || q.model_override.is_some()
+        || control_command(&q.text)
+}
+
 /// The inputs the next run carries. An interrupt goes first, alone; then every child's report
-/// together; then the oldest input alone, or the collect run it starts.
+/// together; then the oldest input alone, the collect run it starts, or a person's follow-up with
+/// the same person's plain follow-ups right behind it in the queue ([coalesce]).
 ///
 /// A bot thread (`bot`) answers the person first (PRD bot redesign 4.1 #3, `user >
 /// child.reported > routine`): after an interrupt, the person's oldest message (with the collect
@@ -27,24 +82,24 @@ pub fn take_batch(pending: &[QueuedInput], bot: bool) -> Vec<QueuedInput> {
             .cloned()
             .collect();
         if !people.is_empty() {
-            return oldest_batch(&people);
+            return oldest_batch(&people, pending);
         }
     }
     let children: Vec<_> = pending.iter().filter(|q| child(q)).cloned().collect();
     if !children.is_empty() {
         return children;
     }
-    oldest_batch(pending)
+    oldest_batch(pending, pending)
 }
 
-/// The oldest input alone, every retry input belonging to the head's failed run, or the
-/// contiguous collect run it starts.
-fn oldest_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
-    let Some(head) = pending.first() else {
+/// The oldest of `candidates` alone, every retry input belonging to the head's failed run, the
+/// contiguous collect run it starts, or a person's coalesced follow-ups (adjacent in `queue`).
+fn oldest_batch(candidates: &[QueuedInput], queue: &[QueuedInput]) -> Vec<QueuedInput> {
+    let Some(head) = candidates.first() else {
         return Vec::new();
     };
     if let Some(origin_run) = super::usage_limit::retry_origin_run_of_input(&head.input_id) {
-        return pending
+        return candidates
             .iter()
             .filter(|q| {
                 super::usage_limit::retry_origin_run_of_input(&q.input_id) == Some(origin_run)
@@ -53,34 +108,152 @@ fn oldest_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
             .collect();
     }
     if head.mode == InputMode::Collect {
-        pending
+        candidates
             .iter()
             .take_while(|q| q.mode == InputMode::Collect)
             .cloned()
             .collect()
     } else {
-        vec![head.clone()]
+        coalesce(head, queue)
     }
 }
 
-/// Native compaction must occupy a run on its own, including in collect mode.
-pub fn split_compact_controls(
-    mut batch: Vec<QueuedInput>,
-    driver: &goat2_contracts::EngineDriver,
-) -> Vec<QueuedInput> {
-    let at = batch.iter().position(|q| {
-        if !q.attachments.is_empty() || !q.context_records.is_empty() {
-            return false;
+/// A person's plain follow-up and the same person's plain follow-ups right behind it in the
+/// queue (nothing else between them), up to [COALESCE_MAX_INPUTS] inputs and
+/// [COALESCE_MAX_TEXT_BYTES] of text. Each stays its own input: its id, attachments, context
+/// records and delivery are untouched. Anything else runs alone.
+fn coalesce(head: &QueuedInput, queue: &[QueuedInput]) -> Vec<QueuedInput> {
+    let plain_followup = |q: &QueuedInput| {
+        q.mode == InputMode::Followup && is_person_message(q) && !is_control_boundary(q, &[])
+    };
+    let mut batch = vec![head.clone()];
+    let Some(at) = queue.iter().position(|q| q.input_id == head.input_id) else {
+        return batch;
+    };
+    if !plain_followup(head) {
+        return batch;
+    }
+    let mut bytes = head.text.len();
+    for q in &queue[at + 1..] {
+        let same_person = q.source == head.source
+            && q.created_by == head.created_by
+            && q.sender_thread_id == head.sender_thread_id
+            && q.creation_source == head.creation_source;
+        if batch.len() >= COALESCE_MAX_INPUTS
+            || !same_person
+            || !plain_followup(q)
+            || bytes + q.text.len() > COALESCE_MAX_TEXT_BYTES
+        {
+            break;
         }
-        matches!(
-            goat2_engine_api::classify_input(driver, &q.text, false),
-            goat2_engine_api::EngineInputKind::Compact { .. }
-        )
-    });
-    if let Some(at) = at {
-        batch.truncate(if at == 0 { 1 } else { at });
+        bytes += q.text.len();
+        batch.push(q.clone());
     }
     batch
+}
+
+/// A batch never carries a control boundary ([is_control_boundary]) with other inputs: a
+/// boundary at the head runs alone (a retry with its own run's other retries), and otherwise the
+/// batch ends before the first boundary, which goes next.
+pub fn split_control_boundaries(
+    mut batch: Vec<QueuedInput>,
+    continuations: &[InputId],
+) -> Vec<QueuedInput> {
+    let Some(head) = batch.first() else {
+        return batch;
+    };
+    if let Some(origin) = super::usage_limit::retry_origin_run_of_input(&head.input_id) {
+        let end = batch
+            .iter()
+            .position(|q| {
+                super::usage_limit::retry_origin_run_of_input(&q.input_id) != Some(origin)
+            })
+            .unwrap_or(batch.len());
+        batch.truncate(end);
+        return batch;
+    }
+    let end = if is_control_boundary(head, continuations) {
+        1
+    } else {
+        batch
+            .iter()
+            .position(|q| is_control_boundary(q, continuations))
+            .unwrap_or(batch.len())
+    };
+    batch.truncate(end);
+    batch
+}
+
+/// What the thread tells the selector beyond its queue.
+pub struct BatchRules<'a> {
+    /// A bot thread answers the person first ([take_batch]).
+    pub bot: bool,
+    /// Queued inputs the thread starts as engine continuations.
+    pub continuations: &'a [InputId],
+    /// A usage-limit hold is open: only a person's own message (never a retry, a child's report
+    /// or a host wake) may start a run until the hold is resolved.
+    pub usage_limit_open: bool,
+}
+
+/// The one selector for the next run's inputs: begin_run, the permit checks and the start
+/// withdrawal all read it, so they always agree.
+pub fn next_batch(pending: &[QueuedInput], rules: &BatchRules<'_>) -> Vec<QueuedInput> {
+    let batch = if rules.usage_limit_open {
+        let people: Vec<_> = pending
+            .iter()
+            .filter(|q| is_person_message(q))
+            .cloned()
+            .collect();
+        match people.iter().find(|q| q.mode == InputMode::Interrupt) {
+            Some(interrupt) => vec![interrupt.clone()],
+            None => oldest_batch(&people, pending),
+        }
+    } else {
+        take_batch(pending, rules.bot)
+    };
+    split_control_boundaries(batch, rules.continuations)
+}
+
+/// Who may undo a person's Stop hold with a new input.
+pub struct HoldRelease<'a> {
+    pub source: &'a InputSource,
+    pub created_by: Option<&'a Actor>,
+    /// A host-made input that never undoes a Stop (a pull request watch update, a child's result).
+    pub automatic: bool,
+    /// The engine asked to continue its own turn.
+    pub continuation: bool,
+    pub merge_back: bool,
+    /// The input answers an open request (it is admitted with that request's resolution).
+    pub answers_request: bool,
+}
+
+/// A person's input, or an agent's explicit send (a parent's or launcher's `thread.send`, an
+/// approved escalation, a child's continue; others are refused before this), releases a Stop
+/// hold. Host wakes (a background process or wait finishing, a wait match, a decision routed to
+/// the parent, a routine), child results, continuations and answers never do.
+pub fn releases_stop_hold(release: HoldRelease<'_>) -> bool {
+    !release.automatic
+        && !release.continuation
+        && !release.merge_back
+        && !release.answers_request
+        && (release.source.is_human()
+            || (matches!(release.source, InputSource::System)
+                && matches!(release.created_by, Some(Actor::Agent))))
+}
+
+/// A pull request watch update that waits for the end of a turn a person started instead of
+/// steering into it: routine progress (new comments, passing checks). Failed checks and the end of
+/// a watch (`pr-watch:terminal:`) still steer at once.
+pub fn watch_update_waits_for_turn_end(
+    client_request_id: &str,
+    text: &str,
+    person_turn: bool,
+) -> bool {
+    person_turn
+        && client_request_id.starts_with("pr-watch:progress:")
+        && !text
+            .lines()
+            .any(|line| line.trim_start().starts_with("- Checks failed"))
 }
 
 pub fn editable(q: &QueuedInput, text: Option<&str>) -> Result<(), Refusal> {
@@ -197,388 +370,5 @@ pub fn promote(q: Option<&QueuedInput>, state: PromoteState) -> Result<(), Refus
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use goat2_contracts::ThreadId;
-
-    fn input(id: &str, mode: InputMode, is_child: bool) -> QueuedInput {
-        QueuedInput {
-            input_id: InputId::new(id),
-            text: id.into(),
-            mode,
-            source: if is_child {
-                InputSource::Child {
-                    thread_id: ThreadId::new(id),
-                }
-            } else {
-                InputSource::User
-            },
-            attachments: vec![],
-            context_records: vec![],
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
-            model_override: None,
-        }
-    }
-    fn ids(items: &[QueuedInput]) -> Vec<InputId> {
-        items.iter().map(|q| q.input_id.clone()).collect()
-    }
-    fn coding(pending: &[QueuedInput]) -> Vec<QueuedInput> {
-        take_batch(pending, false)
-    }
-    fn bot(pending: &[QueuedInput]) -> Vec<QueuedInput> {
-        take_batch(pending, true)
-    }
-    fn routine(id: &str) -> QueuedInput {
-        QueuedInput {
-            source: InputSource::System,
-            ..input(id, InputMode::Followup, false)
-        }
-    }
-    fn agent_send(id: &str) -> QueuedInput {
-        QueuedInput {
-            created_by: Some(goat2_contracts::Actor::Agent),
-            sender_thread_id: Some(ThreadId::new("thr_agent")),
-            ..input(id, InputMode::Followup, false)
-        }
-    }
-
-    /// Drains the queue the way the actor does: one batch per run, in order.
-    fn runs(
-        mut pending: Vec<QueuedInput>,
-        take: fn(&[QueuedInput]) -> Vec<QueuedInput>,
-    ) -> Vec<Vec<InputId>> {
-        let mut out = Vec::new();
-        while !pending.is_empty() {
-            let batch = take(&pending);
-            assert!(!batch.is_empty());
-            pending.retain(|q| !batch.iter().any(|b| b.input_id == q.input_id));
-            out.push(ids(&batch));
-        }
-        out
-    }
-
-    /// PRD bot redesign 4.1 #3: on a bot thread the person's message goes before queued child
-    /// reports, and child reports before routines, each tier in arrival order.
-    #[test]
-    fn a_bot_answers_the_person_before_child_reports_and_routines() {
-        let r1 = routine("r1");
-        let c1 = input("c1", InputMode::Followup, true);
-        let p1 = input("p1", InputMode::Followup, false);
-        let r2 = routine("r2");
-        let c2 = input("c2", InputMode::Followup, true);
-        let p2 = input("p2", InputMode::Followup, false);
-        let queue = vec![
-            r1.clone(),
-            c1.clone(),
-            p1.clone(),
-            r2.clone(),
-            c2.clone(),
-            p2.clone(),
-        ];
-        assert_eq!(
-            runs(queue.clone(), bot),
-            vec![
-                vec![p1.input_id.clone()],
-                vec![p2.input_id.clone()],
-                ids(&[c1.clone(), c2.clone()]),
-                vec![r1.input_id.clone()],
-                vec![r2.input_id.clone()],
-            ]
-        );
-        // A coding thread keeps its order: every child report first, then arrival order.
-        assert_eq!(
-            runs(queue, coding),
-            vec![
-                ids(&[c1, c2]),
-                ids(&[r1]),
-                ids(&[p1]),
-                ids(&[r2]),
-                ids(&[p2]),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_bot_still_takes_an_interrupt_first_and_keeps_the_persons_collect_run() {
-        let c = input("c", InputMode::Followup, true);
-        let interrupt = input("i", InputMode::Interrupt, false);
-        assert_eq!(
-            ids(&bot(&[
-                c.clone(),
-                input("p", InputMode::Followup, false),
-                interrupt.clone()
-            ])),
-            ids(&[interrupt])
-        );
-        let a = input("a", InputMode::Collect, false);
-        let b = input("b", InputMode::Collect, false);
-        let tail = input("tail", InputMode::Followup, false);
-        assert_eq!(
-            ids(&bot(&[routine("r"), c, a.clone(), b.clone(), tail])),
-            ids(&[a, b])
-        );
-        assert!(bot(&[]).is_empty());
-    }
-
-    /// An agent's send to a bot thread (source user, created by an agent) is not the person: it
-    /// waits behind child reports like a routine.
-    #[test]
-    fn an_agents_send_to_a_bot_is_not_the_persons_message() {
-        let c = input("c", InputMode::Followup, true);
-        let sent = agent_send("agent");
-        assert_eq!(ids(&bot(&[sent.clone(), c.clone()])), ids(&[c]));
-        let r = routine("r");
-        assert_eq!(ids(&bot(&[r.clone(), sent.clone()])), ids(&[r]));
-        assert_eq!(ids(&bot(std::slice::from_ref(&sent))), ids(&[sent]));
-    }
-
-    fn ready() -> PromoteState {
-        PromoteState {
-            continuation: false,
-            running: true,
-            stopping: false,
-            resend_blocked: false,
-            steerable: true,
-            turn_ready: true,
-        }
-    }
-
-    #[test]
-    fn codex_control_commands_split_collect_runs_without_losing_order() {
-        fn split_codex_controls(batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
-            split_compact_controls(batch, &goat2_contracts::EngineDriver::Codex)
-        }
-        let a = input("a", InputMode::Collect, false);
-        let compact = input("/compact", InputMode::Collect, false);
-        let b = input("b", InputMode::Collect, false);
-        assert_eq!(
-            ids(&split_codex_controls(vec![
-                a.clone(),
-                compact.clone(),
-                b.clone()
-            ])),
-            ids(std::slice::from_ref(&a))
-        );
-        assert_eq!(
-            ids(&split_codex_controls(vec![compact.clone(), b.clone()])),
-            ids(&[compact])
-        );
-        assert_eq!(
-            ids(&split_codex_controls(vec![a.clone(), b.clone()])),
-            ids(&[a, b])
-        );
-        let prompt = input("/compact extra", InputMode::Collect, false);
-        let next = input("after", InputMode::Collect, false);
-        assert_eq!(
-            ids(&split_codex_controls(vec![prompt.clone(), next.clone()])),
-            ids(&[prompt])
-        );
-    }
-
-    #[test]
-    fn pi_and_omo_compaction_split_collect_but_structured_compact_does_not() {
-        for pi in [
-            goat2_contracts::EngineDriver::Pi,
-            goat2_contracts::EngineDriver::Omo,
-        ] {
-            let normal = input("first", InputMode::Collect, false);
-            let compact = input(" /compact notes", InputMode::Collect, false);
-            let after = input("after", InputMode::Collect, false);
-            assert_eq!(
-                ids(&split_compact_controls(
-                    vec![normal.clone(), compact.clone(), after.clone()],
-                    &pi
-                )),
-                ids(std::slice::from_ref(&normal))
-            );
-            assert_eq!(
-                ids(&split_compact_controls(
-                    vec![compact.clone(), after.clone()],
-                    &pi
-                )),
-                ids(std::slice::from_ref(&compact))
-            );
-            let mut structured = compact;
-            structured
-                .context_records
-                .push(goat2_contracts::ComposerContextRecord::App {
-                    mention_id: "m".into(),
-                    app_bundle_id: "test.app".into(),
-                    name: None,
-                });
-            assert_eq!(
-                ids(&split_compact_controls(
-                    vec![structured.clone(), after.clone()],
-                    &pi
-                )),
-                ids(&[structured, after])
-            );
-        }
-    }
-
-    #[test]
-    fn batches_interrupts_then_all_children_or_contiguous_collect() {
-        let h = input("h", InputMode::Collect, false);
-        let c1 = input("c1", InputMode::Followup, true);
-        let c2 = input("c2", InputMode::Collect, true);
-        let h2 = input("h2", InputMode::Collect, false);
-        assert_eq!(
-            ids(&coding(&[h.clone(), c1.clone(), h2.clone(), c2.clone()])),
-            ids(&[c1, c2])
-        );
-        let interrupt = input("i", InputMode::Interrupt, false);
-        assert_eq!(
-            ids(&coding(&[h.clone(), interrupt.clone()])),
-            ids(&[interrupt])
-        );
-        let c = input("child", InputMode::Followup, true);
-        let interrupt = input("interrupt", InputMode::Interrupt, false);
-        assert_eq!(ids(&coding(&[c, interrupt.clone()])), ids(&[interrupt]));
-        assert_eq!(
-            ids(&coding(&[
-                h.clone(),
-                h2.clone(),
-                input("end", InputMode::Followup, false)
-            ])),
-            ids(&[h, h2])
-        );
-        assert!(coding(&[]).is_empty());
-        let first = input("first", InputMode::Followup, false);
-        assert_eq!(
-            ids(&coding(&[
-                first.clone(),
-                input("second", InputMode::Collect, false)
-            ])),
-            ids(&[first])
-        );
-        // Usage-limit retry followups for the same originating run batch into one run without
-        // absorbing unrelated later messages (even if an unrelated message arrived between partial
-        // retry admissions across a crash).
-        let r1 = input("retry:run_1:in_1", InputMode::Followup, false);
-        let r2 = input("retry:run_1:in_2", InputMode::Followup, false);
-        let after = input("after", InputMode::Followup, false);
-        assert_eq!(
-            ids(&coding(&[r1.clone(), r2.clone(), after.clone()])),
-            ids(&[r1.clone(), r2.clone()])
-        );
-        assert_eq!(
-            ids(&coding(&[r1.clone(), after.clone(), r2.clone()])),
-            ids(&[r1, r2])
-        );
-    }
-
-    #[test]
-    fn mutation_guards_blank_and_child_inputs() {
-        let h = input("h", InputMode::Followup, false);
-        let c = input("c", InputMode::Followup, true);
-        assert_eq!(
-            editable(&h, Some(" \n ")).unwrap_err().code,
-            Reason::InvalidRequest
-        );
-        assert!(editable(&h, Some("hello")).is_ok());
-        assert!(editable(&h, None).is_ok());
-        assert!(editable(&c, Some("hello")).is_err());
-        assert!(editable(&c, None).is_err());
-    }
-
-    #[test]
-    fn reorder_respects_child_priority_and_relative_order() {
-        let a = input("a", InputMode::Followup, false);
-        let b = input("b", InputMode::Followup, false);
-        let c = input("c", InputMode::Followup, true);
-        let d = input("d", InputMode::Followup, true);
-        let queue = [c.clone(), d.clone(), a.clone(), b.clone()];
-        assert!(reorder(&queue, &ids(&[c.clone(), d.clone(), b.clone(), a.clone()])).is_ok());
-        assert!(reorder(&queue, &ids(&[d.clone(), c.clone(), a.clone(), b.clone()])).is_err());
-        assert!(reorder(&queue, &ids(&[a.clone(), c.clone(), d.clone(), b.clone()])).is_err());
-        // [h, c] -> [c, h] and [c, h] -> [h, c] are both refused (child wakes never move).
-        assert!(reorder(&[a.clone(), c.clone()], &ids(&[c.clone(), a.clone()])).is_err());
-        assert!(reorder(&[c.clone(), a.clone()], &ids(&[a.clone(), c.clone()])).is_err());
-        // Legitimate human-only reorder [h1, h2, c] -> [h2, h1, c] (full or partial) is allowed.
-        let arrived_before_child = [a.clone(), b.clone(), c.clone()];
-        assert!(
-            reorder(
-                &arrived_before_child,
-                &ids(&[b.clone(), a.clone(), c.clone()])
-            )
-            .is_ok()
-        );
-        assert!(reorder(&arrived_before_child, &ids(&[b.clone(), a.clone()])).is_ok());
-        // Implicit moves of a child wake across human items (full or partial) are refused.
-        let mixed = [a.clone(), c.clone(), b.clone()];
-        assert!(reorder(&mixed, &ids(&[b.clone(), a.clone(), c.clone()])).is_err());
-        assert!(reorder(&mixed, &ids(&[b.clone(), c.clone(), a.clone()])).is_err());
-        assert!(reorder(&mixed, &ids(&[b.clone(), a.clone()])).is_err());
-        assert!(reorder(&queue, &ids(&[b.clone(), a.clone()])).is_err());
-        assert!(reorder(&[a.clone(), c.clone()], &ids(std::slice::from_ref(&c))).is_err());
-        assert!(reorder(&[a.clone(), b.clone()], &ids(&[b, a])).is_ok());
-    }
-
-    #[test]
-    fn promotion_reports_starting_and_nonsteerable_with_precedence() {
-        let h = input("h", InputMode::Followup, false);
-        let starting = PromoteState {
-            turn_ready: false,
-            ..ready()
-        };
-        assert_eq!(
-            promote(Some(&h), starting).unwrap_err().message,
-            "the running turn is still starting; the message stays queued"
-        );
-        let unsupported = PromoteState {
-            steerable: false,
-            turn_ready: false,
-            ..ready()
-        };
-        assert_eq!(
-            promote(Some(&h), unsupported).unwrap_err().message,
-            "the active engine session cannot be steered"
-        );
-    }
-
-    #[test]
-    fn promotion_checks_every_admission_condition() {
-        let h = input("h", InputMode::Followup, false);
-        let c = input("c", InputMode::Followup, true);
-        assert!(promote(Some(&h), ready()).is_ok());
-        assert_eq!(promote(None, ready()).unwrap_err().code, Reason::NotQueued);
-        assert_eq!(
-            promote(Some(&c), ready()).unwrap_err().code,
-            Reason::SteerRefused
-        );
-        let states = [
-            PromoteState {
-                continuation: true,
-                ..ready()
-            },
-            PromoteState {
-                running: false,
-                ..ready()
-            },
-            PromoteState {
-                stopping: true,
-                ..ready()
-            },
-            PromoteState {
-                resend_blocked: true,
-                ..ready()
-            },
-            PromoteState {
-                steerable: false,
-                ..ready()
-            },
-            PromoteState {
-                turn_ready: false,
-                ..ready()
-            },
-        ];
-        for state in states {
-            assert_eq!(
-                promote(Some(&h), state).unwrap_err().code,
-                Reason::SteerRefused
-            );
-        }
-    }
-}
+#[path = "queue_policy_tests.rs"]
+mod tests;

@@ -23,6 +23,11 @@ import { act, useLayoutEffect, useState, type ReactNode, type ComponentProps } f
 import { createRoot, type Root } from "react-dom/client";
 import { useDerivedValue } from "react-native-reanimated";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+// Keep the inbox's bot roster out of the native connection runtime in the row harness.
+vi.mock("../goat-bot", () => ({
+  useMobileBotRoster: () => ({ listedBots: [] }),
+  MobileBotProfileAvatar: () => null,
+}));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 
@@ -177,6 +182,9 @@ vi.mock("react-native", () => ({
   },
   StyleSheet: { create: <A,>(value: A) => value, hairlineWidth: 1, absoluteFillObject: {} },
 }));
+vi.mock("../../components/ProjectFavicon", () => ({
+  ProjectFavicon: (props: { workspaceRoot: string }) => <span data-project={props.workspaceRoot} />,
+}));
 vi.mock("../../components/ui/AppText", () => ({ AppText: TextHost, AppTextInput: InputHost }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../threads/HumanHandoffCard", () => ({
@@ -296,6 +304,7 @@ vi.mock("../threads/QuestionAttachments", () => ({
   ),
 }));
 import { useDecisionInbox, useDecisionInboxSessionState } from "./useDecisionInbox";
+import { RemoteInboxThreadRow } from "./RemoteInboxThreadRow";
 import { DecisionsRouteScreen, MobileBotQuestions } from "./DecisionsRouteScreen";
 import { InboxTabScreen } from "../workspace/InboxTabScreen";
 import { ChildThreadApprovals } from "../threads/ChildThreadApprovals";
@@ -1366,6 +1375,33 @@ it("supports a direct empty route and Home fallback", async () => {
   expect(container.textContent).toContain("No pending thread requests");
   await click("Back");
   expect(navigate).toHaveBeenCalledWith("Home", undefined);
+});
+
+it("leads remote inbox metadata with the scoped project and preserves machine actions", async () => {
+  const ref = { environmentId: envA, threadId: ThreadId.make("goat2-remote:peer-1:thread") };
+  const projectId = ProjectId.make("goat2-remote:peer-1:project");
+  fixture.threadShell = {
+    environmentId: envA, projectId, title: "Remote task",
+    source: { remoteMachine: { nodeId: "peer-1", name: "Studio" } } as EnvironmentThreadShell["source"],
+  };
+  fixture.projects = [{
+    environmentId: envA, id: projectId, title: "Project", workspaceRoot: "/remote/repo",
+    repositoryIdentity: null, defaultModelSelection: null, scripts: [],
+    createdAt: a.createdAt, updatedAt: a.createdAt,
+  }];
+  const onOpen = vi.fn();
+  await render(<RemoteInboxThreadRow threadRef={ref} onOpen={onOpen} />);
+  const icon = container.querySelector('[data-project="/remote/repo"]');
+  expect(icon).not.toBeNull();
+  expect(icon?.parentElement?.firstElementChild).toBe(icon);
+  expect(icon?.nextElementSibling?.textContent).toBe("Project");
+  expect(container.textContent).toContain("Remote taskProject· Studio");
+  await click("Open thread");
+  expect(onOpen).toHaveBeenCalledTimes(1);
+  fixture.projects = [];
+  await render(<RemoteInboxThreadRow threadRef={ref} />);
+  expect(container.querySelector("[data-project]")).toBeNull();
+  expect(container.textContent).toContain("Update GOAT 2 on Studio");
 });
 
 it("names the remote Mac and answers its approval using the scoped thread", async () => {

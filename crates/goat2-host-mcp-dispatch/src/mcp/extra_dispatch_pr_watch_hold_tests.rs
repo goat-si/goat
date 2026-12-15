@@ -324,6 +324,72 @@ async fn watch_updates_steer_into_a_running_turn_as_one_block_exactly_once() {
     host.shutdown().await;
 }
 
+/// A person's turn is not interrupted by routine watch news: a comment update waits and arrives
+/// when the turn ends, while failed checks still steer into it at once.
+#[tokio::test]
+async fn a_comment_update_waits_for_the_persons_turn_while_failed_checks_steer() {
+    use goat2_contracts::{DeliveredAs, DeliveryOutcome};
+    let prs = Prs::default();
+    prs.add(7);
+    prs.add(8);
+    let (host, engine, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &engine,
+        "watch-person",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    watch(&host, &caller, 7).await;
+    watch(&host, &caller, 8).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let steered = |host: &Host| {
+        host.store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|line| {
+                matches!(&line.event, LogEvent::InputDelivered(d)
+                    if d.delivered_as == DeliveredAs::Steer && d.outcome == DeliveryOutcome::Accepted)
+            })
+            .count()
+    };
+    // Failed checks steer into the person's turn (the turn may still be starting at first).
+    prs.edit(7, |detail, _| detail.checks = Some(vec![check("failure")]));
+    let start = Instant::now();
+    while steered(&host) == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the failed checks were never steered"
+        );
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll until the steer lands
+    }
+    assert!(watch_inputs(&host, &tid)[0].1.contains("Checks failed"));
+    // A comment while the same turn runs waits for it to end.
+    prs.edit(8, |_, activity| {
+        activity
+            .comments
+            .push(comment("c1", "Please rename the flag."))
+    });
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert_eq!(watch_inputs(&host, &tid).len(), 1, "the comment waits");
+    assert_eq!(steered(&host), 1);
+    assert_eq!(queued_system_rows(&host, &tid), 0);
+    assert!(engine.finish_turn(&tid, "done"));
+    wait_for_watch_inputs(&host, &tid, 2).await;
+    let inputs = watch_inputs(&host, &tid);
+    assert!(
+        inputs[1].1.contains("Please rename the flag."),
+        "{inputs:?}"
+    );
+    assert_eq!(steered(&host), 1, "the comment arrived as its own turn");
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn watch_context_waits_for_a_later_wake_without_repeating() {
     use goat2_contracts::PullRequestWatchWakeMode;

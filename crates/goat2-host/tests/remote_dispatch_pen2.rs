@@ -8610,7 +8610,7 @@ async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
 }
 
 #[tokio::test]
-async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
+async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_wire() {
     use futures_util::{SinkExt, StreamExt};
     use goat2_contracts::{HostFrame, MeshHello};
     use goat2_host::ws::peer::{
@@ -8685,12 +8685,22 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
                 |call| matches!(call, FakeCall::Steer { thread_id, .. } if thread_id == &target),
             )
             .count();
-        if steers == 3 {
+        let queued: Vec<_> = b
+            .host
+            .store()
+            .fold(&target)
+            .unwrap()
+            .queued_inputs
+            .into_iter()
+            .map(|q| q.mode)
+            .collect();
+        // Only the send without a mode steers; explicit Followup and Collect wait as asked.
+        if steers == 1 && queued == vec![InputMode::Followup, InputMode::Collect] {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "timed out waiting for 3 remote steers (saw {steers})"
+            "timed out waiting for 1 remote steer and 2 queued sends (saw {steers}, {queued:?})"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -8747,7 +8757,8 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
     a.host.shutdown().await;
     b.host.shutdown().await;
 
-    // Part 2: Inspect outbound wire PeerRpcBody::SendThread mode so older peers also receive Steer.
+    // Part 2: Inspect outbound wire PeerRpcBody::SendThread mode: no mode goes out as Steer and an
+    // explicit mode as asked (an older peer turns Followup and Collect into Steer on receipt).
     struct WireCapturePeer(Arc<std::sync::Mutex<Vec<Option<InputMode>>>>);
     #[async_trait]
     impl PeerDialer for WireCapturePeer {
@@ -8854,8 +8865,8 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
         *captured.lock().unwrap(),
         vec![
             Some(InputMode::Steer),
-            Some(InputMode::Steer),
-            Some(InputMode::Steer),
+            Some(InputMode::Followup),
+            Some(InputMode::Collect),
             Some(InputMode::Interrupt),
         ]
     );

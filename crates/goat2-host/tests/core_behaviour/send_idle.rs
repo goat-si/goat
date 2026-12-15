@@ -260,7 +260,8 @@ async fn a_reorder_that_puts_another_input_first_withdraws_the_start() {
         .await
         .input_id
         .unwrap();
-    let b = send(&t, &id, "reorder-2", "b", InputMode::Followup)
+    // A collect message: it never joins a's run, so putting it first leaves a out of the next run.
+    let b = send(&t, &id, "reorder-2", "b", InputMode::Collect)
         .await
         .input_id
         .unwrap();
@@ -281,6 +282,48 @@ async fn a_reorder_that_puts_another_input_first_withdraws_the_start() {
     assert!(starting(&t, &id).is_empty());
     eventually("b started", || started_with(&t, &id, &b)).await;
     assert!(!started_with(&t, &id, &a));
+}
+
+#[tokio::test]
+async fn a_reorder_of_a_persons_coalesced_followups_keeps_both_in_the_starting_run() {
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 400,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = start_user_thread(&t, "reorder-co", None).await;
+    let a = send(&t, &id, "reorder-co-1", "a", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let b = send(&t, &id, "reorder-co-2", "b", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    assert!(accepted(&t, &id, &a).starts_run);
+    assert!(!accepted(&t, &id, &b).starts_run);
+    t.host
+        .command(ClientFrame::ReorderQueued {
+            machine: None,
+            req_id: "r-reorder-co".into(),
+            client_request_id: "reorder-co-3".into(),
+            thread_id: id.clone(),
+            input_ids: vec![b.clone(), a.clone()],
+            expected_queue_revision: None,
+        })
+        .await
+        .unwrap();
+    eventually("both started together", || started_with(&t, &id, &b)).await;
+    assert!(!withdrawn(&t, &id, &a), "a still rides in the next run");
+    let run = events(&t, &id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::RunStarted(r) => Some(r.input_ids),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(run, vec![b, a], "the run keeps the person's new order");
 }
 
 #[tokio::test]

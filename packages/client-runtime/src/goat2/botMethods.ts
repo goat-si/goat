@@ -34,6 +34,7 @@ import type {
   ModelSelection as Goat2ModelSelection,
 } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -146,7 +147,7 @@ class HubRoster {
 
   private notify() {
     const current = this.current;
-    if (!current || current.live || (!current.pending && current.rows.size === this.ids.length)) {
+    if (!current || (!current.pending && (current.live || current.rows.size === this.ids.length))) {
       for (const wake of this.waiters) wake();
     }
   }
@@ -598,15 +599,17 @@ function directHubList(
   };
   const ready = Effect.callback<void>(resume => {
     const wake = () => {
-      if (hub.epoch === epoch && !hub.current?.live && !read()) return;
+      if (hub.epoch === epoch && !read()) return;
       hub.waiters.delete(wake);
-      resume(Effect.void);
+      // Let synchronous ingress finish before the final check (e.g. status then reset).
+      resume(Effect.yieldNow);
     };
     hub.waiters.add(wake);
     wake();
     return Effect.sync(() => { hub.waiters.delete(wake); });
   });
   return Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + timeoutMs;
     // Give a concurrently starting shell its pre-persistence claim before a one-shot read.
     if (!store.shellSubscribers && !store.hub.bootstrap) yield* Effect.yieldNow;
     if (!store.shellSubscribers) {
@@ -623,11 +626,22 @@ function directHubList(
         return { bots: sortBotsMainFirst(result) };
       }
     }
-    yield* Effect.raceFirst(Effect.raceFirst(ready, Effect.sleep(`${timeoutMs} millis`)), wire.closed);
-    // The final frame can be followed by a reset, owner change or close before this fiber runs.
-    const result = read();
-    if (!result) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
-    return { bots: sortBotsMainFirst(result) };
+    // Catch-up does not drain later bot frames or synchronize the owner status stream.
+    // A reset or another frame can invalidate a wake before this fiber resumes. In that
+    // case wait for fresh proof, keeping the original budget even after shell takeover.
+    while (hub.epoch === epoch) {
+      const remaining = deadline - (yield* Clock.currentTimeMillis);
+      if (remaining <= 0) break;
+      const woke = yield* Effect.raceAllFirst([
+        Effect.as(ready, true),
+        Effect.as(Effect.sleep(`${remaining} millis`), false),
+        wire.closed,
+      ]);
+      if (!woke) break;
+      const result = read();
+      if (result) return { bots: sortBotsMainFirst(result) };
+    }
+    return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
   });
 }
 
