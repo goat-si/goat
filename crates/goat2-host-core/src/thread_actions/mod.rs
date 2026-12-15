@@ -787,13 +787,7 @@ impl Host {
             tokio::task::spawn_blocking(move || -> Result<(), String> {
                 let snapshot_write = (|| -> std::io::Result<()> {
                     std::fs::create_dir_all(&snapshot_dir)?;
-                    let thread_store_dir = data_dir.join("threads").join(thread_id.as_str());
-                    copy_thread_dir_held(
-                        &*store,
-                        &thread_id,
-                        &thread_store_dir,
-                        &snapshot_dir.join("thread-files"),
-                    )?;
+                    copy_thread_dir_held(&*store, &thread_id, &data_dir, &snapshot_dir)?;
                     let bundle = ThreadRestoreBundle {
                         version: RESTORE_BUNDLE_VERSION,
                         card: card_clone,

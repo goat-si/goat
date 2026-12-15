@@ -1139,16 +1139,22 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Copy a thread's folder for a soft-delete snapshot while the store holds the thread's lock, so
-/// no compaction swap or cold blob pack changes the folder halfway through the copy (a snapshot
-/// with a new hot log but without its new segment would not restore). A thread the gate refuses
-/// (a damaged or quarantined log, which no compaction touches) is copied as it is.
+/// Copy `<data_dir>/threads/<id>` into `<snapshot_dir>/thread-files` for a soft-delete snapshot
+/// while the store holds the thread's lock, so no compaction swap or cold blob pack changes the
+/// folder halfway through the copy (a snapshot with a new hot log but without its new segment
+/// would not restore). A thread the gate refuses (a damaged or quarantined log, which no
+/// compaction touches) is copied as it is.
 pub fn copy_thread_dir_held(
     store: &dyn crate::store::ThreadStore,
     id: &ThreadId,
-    src: &Path,
-    dst: &Path,
+    data_dir: &Path,
+    snapshot_dir: &Path,
 ) -> std::io::Result<()> {
+    let (src, dst) = (
+        data_dir.join("threads").join(id.as_str()),
+        snapshot_dir.join("thread-files"),
+    );
+    let (src, dst) = (src.as_path(), dst.as_path());
     if !src.is_dir() {
         return Ok(());
     }
@@ -1162,6 +1168,10 @@ pub fn copy_thread_dir_held(
         (Ok(()), None) => Ok(()),
     }
 }
+
+#[cfg(test)]
+#[path = "snapshot_copy_tests.rs"]
+mod snapshot_copy_tests;
 
 pub fn fallback_thread_created_from_card(card: &ThreadCard) -> ThreadCreated {
     ThreadCreated {
