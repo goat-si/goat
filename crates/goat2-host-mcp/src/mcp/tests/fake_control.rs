@@ -13,11 +13,24 @@ macro_rules! impl_fake_host {
                 self.slack_calls.lock().unwrap().push(path.to_owned());
                 SurfaceResult::ok(json!({"ran": path}))
             }
+            async fn authorize_channel_action(&self, _: &api::Caller, _: &str, _: &Value) -> Result<String, SurfaceResult> {
+                if self.deny_channel_action.load(Ordering::SeqCst) {
+                    return Err(SurfaceResult::err(ErrorCode::PermissionDenied,"channel_action_denied","Access revoked.",false));
+                }
+                Ok(format!("connection-{}",self.channel_selection.load(Ordering::SeqCst)))
+            }
             fn discord_tool_gate(&self) -> goat2_contracts::DiscordToolGate {
                 *self.discord_gate.lock().unwrap()
             }
             async fn discord_tool(&self, _: &api::Caller, path: &str, _: Value) -> SurfaceResult {
                 self.discord_calls.lock().unwrap().push(path.to_owned());
+                SurfaceResult::ok(json!({"ran": path}))
+            }
+            fn telegram_tool_gate(&self) -> goat2_contracts::TelegramToolGate {
+                *self.telegram_gate.lock().unwrap()
+            }
+            async fn telegram_tool(&self, _: &api::Caller, path: &str, _: Value) -> SurfaceResult {
+                self.telegram_calls.lock().unwrap().push(path.to_owned());
                 SurfaceResult::ok(json!({"ran": path}))
             }
             async fn surface_remote(

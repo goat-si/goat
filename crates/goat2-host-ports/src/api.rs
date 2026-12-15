@@ -1173,6 +1173,11 @@ pub trait McpHost: Send + Sync + 'static {
     fn discord_tool_gate(&self) -> goat2_contracts::DiscordToolGate {
         goat2_contracts::DiscordToolGate::default()
     }
+    /// The Telegram tools (`telegram.*`) this host's Telegram connections turn on for agents; the
+    /// default keeps every Telegram tool out of listings, goat_describe and calls.
+    fn telegram_tool_gate(&self) -> goat2_contracts::TelegramToolGate {
+        goat2_contracts::TelegramToolGate::default()
+    }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
@@ -2448,6 +2453,20 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, args);
         None
     }
+    /// Recheck live authority before a keyed channel action, including cached receipts.
+    async fn authorize_channel_action(
+        &self,
+        _caller: &Caller,
+        _path: &str,
+        _args: &serde_json::Value,
+    ) -> Result<String, SurfaceResult> {
+        Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "channel_action_denied",
+            "Channel action unavailable.",
+            false,
+        ))
+    }
     /// Runs one `discord.*` tool for `caller`, after the router checked [McpHost::discord_tool_gate].
     async fn discord_tool(
         &self,
@@ -2460,6 +2479,21 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "discord_not_connected",
             "Discord is not connected on this host.",
+            false,
+        )
+    }
+    /// Runs one `telegram.*` tool for `caller`, after the router checked [McpHost::telegram_tool_gate].
+    async fn telegram_tool(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> SurfaceResult {
+        let _ = (caller, path, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "telegram_not_connected",
+            "Telegram is not connected on this host.",
             false,
         )
     }

@@ -16,6 +16,11 @@ pub mod rate_limit;
 mod tests;
 #[cfg(test)]
 mod tests_http;
+pub mod tools;
+mod tools_scope;
+#[cfg(test)]
+mod tools_tests;
+mod tools_transport;
 
 use std::sync::LazyLock;
 use std::time::Duration;

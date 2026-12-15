@@ -80,6 +80,7 @@ pub struct TelegramDedupKeys {
 /// Authorized inbound Telegram message ready to enter a GOAT thread mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedTelegramInput {
+    pub(super) tool_session_id: uuid::Uuid,
     pub connection_id: String,
     pub conversation_key: String,
     pub suggested_thread_id_prefix: &'static str,
@@ -462,6 +463,7 @@ impl TelegramChannelManager {
         {
             self.store
                 .delete_conversation_by_key(&event.connection_id, &conversation_key)?;
+            stored.forget_tool_conversation(&conversation_key);
             if trailing.is_empty() && event.attachments.is_empty() {
                 self.store.record_dedup_keys(
                     &event.connection_id,
@@ -557,6 +559,7 @@ impl TelegramChannelManager {
 
         Ok(TelegramIngestOutcome::Accepted(Box::new(
             AcceptedTelegramInput {
+                tool_session_id: stored.tools.id,
                 connection_id: event.connection_id,
                 conversation_key,
                 suggested_thread_id_prefix,

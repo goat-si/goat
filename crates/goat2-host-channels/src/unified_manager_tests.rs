@@ -22,6 +22,40 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
+fn channel_body(msg: &UnifiedInboundMessage) -> &str {
+    if msg.platform == ChannelPlatform::Slack {
+        return &msg.text;
+    }
+    let (body, frame) = msg
+        .text
+        .rsplit_once("\n\n<<<GOAT_UNTRUSTED_CHANNEL_IDENTITY\n")
+        .unwrap();
+    let json = frame
+        .strip_suffix("\nGOAT_UNTRUSTED_CHANNEL_IDENTITY>>>")
+        .unwrap();
+    let id: Value = serde_json::from_str(json).unwrap();
+    assert_eq!(id["connectionId"], msg.connection_id);
+    assert_eq!(id["platform"], msg.platform_key());
+    match &msg.input_source {
+        goat2_contracts::InputSource::Discord {
+            guild_id,
+            channel_id,
+            ..
+        } => {
+            assert_eq!(id["guildId"], json!(guild_id));
+            assert_eq!(id["channelId"], *channel_id);
+            assert!(id.get("guildName").is_some());
+        }
+        goat2_contracts::InputSource::Telegram { chat_id, .. } => {
+            assert_eq!(id["chatId"], *chat_id);
+            assert!(id.get("chatTitle").is_some());
+            assert!(id.get("botHandle").is_some());
+        }
+        _ => panic!("expected a Discord or Telegram source"),
+    }
+    body
+}
+
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct RecordingDiscordApi {
@@ -839,7 +873,7 @@ async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
         (
             msg.platform,
             msg.connection_id.as_str(),
-            msg.text.as_str(),
+            channel_body(&msg),
             msg.sender_id.as_str()
         ),
         (
@@ -934,7 +968,7 @@ async fn byob_telegram_polling_e2e_inbound_and_outbox_flush() {
         (
             msg.platform,
             msg.connection_id.as_str(),
-            msg.text.as_str(),
+            channel_body(&msg),
             msg.sender_id.as_str()
         ),
         (
@@ -1100,7 +1134,11 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
             .await
             .unwrap()
             .unwrap();
-        seen.push((m.platform, m.connection_id, m.text));
+        seen.push((
+            m.platform,
+            m.connection_id.clone(),
+            channel_body(&m).to_owned(),
+        ));
     }
     assert!(seen.contains(&(
         ChannelPlatform::Discord,
@@ -1251,8 +1289,8 @@ async fn setup_managed_outbound_pair(
             .await
             .unwrap()
             .unwrap();
-        let tid = ThreadId::new(m.suggested_thread_id);
-        match (m.platform, m.text.as_str()) {
+        let tid = ThreadId::new(m.suggested_thread_id.clone());
+        match (m.platform, channel_body(&m)) {
             (ChannelPlatform::Discord, _) => d_tid = Some(tid),
             (ChannelPlatform::Telegram, "general") => tg_gen_tid = Some(tid),
             (ChannelPlatform::Telegram, _) => tg_top_tid = Some(tid),
@@ -3109,13 +3147,13 @@ async fn telegram_managed_new_unlinked_link_rejected_callback_and_400_fallback_e
                 .unwrap(),
         );
     }
-    assert_eq!(received[0].text, "first msg");
-    assert_eq!(received[1].text, "second fresh msg");
+    assert_eq!(channel_body(&received[0]), "first msg");
+    assert_eq!(channel_body(&received[1]), "second fresh msg");
     assert_ne!(
         received[0].suggested_thread_id, received[1].suggested_thread_id,
         "/new must create a new GOAT thread"
     );
-    assert_eq!(received[2].text, "approve:1");
+    assert_eq!(channel_body(&received[2]), "approve:1");
 
     // Non-numeric GOAT botId "main" must NOT be stored as telegram_connections.bot_id
     let persisted = mgr
@@ -4303,5 +4341,115 @@ async fn hub_connector_reuses_the_local_ledger_and_rejects_a_changed_destination
             .is_empty()
     );
     assert_eq!(store.list_outbox(cid).unwrap().len(), 1);
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn channel_tools_route_managed_reads_and_writes_through_the_authenticated_bridge() {
+    let app = Router::new().fallback(post(|uri:Uri, headers:HeaderMap,Json(body):Json<Value>|async move {
+        assert_eq!(headers["authorization"], "Bearer test-credential");
+        assert_eq!(headers["x-goat-node-id"], "test-host");
+        let args = &body["args"];
+        assert!(args.get("clientRequestId").is_none());
+        let op = body["operation"].as_str().unwrap();
+        let result = match uri.path() {
+            "/v1/channels/discord/tools" => {
+                assert_eq!(body["connectionId"], "discord-123456789012345678");
+                assert_eq!(body["externalScopeId"], "123456789012345678");
+                match op {
+                    "guild_info" => json!({"id":"123456789012345678","name":"Guild"}),
+                    "channel_info" => json!({"id":"234567890123456789","type":0,"guild_id":"123456789012345678"}),
+                    "send" => {
+                        assert_eq!(args["channelId"], "234567890123456789");
+                        assert_eq!(args["text"], "hello");
+                        json!({"id":"345678901234567890"})
+                    }
+                    _=>panic!("unexpected Discord operation"),
+                }
+            }
+            "/v1/channels/telegram/tools" => {
+                assert_eq!(body["connectionId"],"telegram--42");
+                assert_eq!(body["externalScopeId"],"-42");
+                match op {
+                    "chat_info" => json!({"id":-42,"type":"group","title":"Team"}),
+                    "send" => {
+                        assert_eq!(args["text"],"hello");
+                        assert_eq!(args["replyToMessageId"],42);
+                        json!({"message_id":43})
+                    }
+                    _=>panic!("unexpected Telegram operation"),
+                }
+            }
+            _=>panic!("unexpected route"),
+        };
+        Json(json!({"result":result}))
+    }));
+    let url = spawn_router(app).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = build_mgr(dir.path(), RecordingDiscordApi::new("").0, None, &url);
+    let (sink, _inbound) = MockSink::new(Some(("test-credential".into(), "test-host".into())));
+    mgr.start(sink);
+    mgr.discord()
+        .complete_oauth_managed(DiscordCompleteOAuthRequest {
+            connection_id: "discord-123456789012345678".into(),
+            guild_id: "123456789012345678".into(),
+            guild_name: None,
+            bot_user_id: None,
+            bot_handle: None,
+            target_bot_id: None,
+            linked_external_user_id: None,
+            linked_external_username: None,
+            linked_goat_account_id: None,
+            now_ms: 1,
+        })
+        .unwrap();
+    mgr.telegram()
+        .complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
+            connection_id: Some("telegram--42".into()),
+            chat_id: "-42".into(),
+            chat_title: None,
+            bot_id: None,
+            bot_username: None,
+            target_bot_id: None,
+            linked_external_user_id: None,
+            linked_goat_account_id: None,
+            now_ms: 1,
+        })
+        .unwrap();
+    assert!(mgr.discord_tools().gate().connected && mgr.telegram_tools().gate().connected);
+    let rule = crate::agent_rule::session_rule(None, Some(&mgr)).unwrap();
+    assert!(rule.contains("discord.*") && rule.contains("telegram.*"));
+    let discord = mgr
+        .discord_tools()
+        .run(true, "discord.guild_info", json!({}))
+        .await
+        .unwrap();
+    assert!(discord["untrustedData"].as_str().unwrap().contains("Guild"));
+    let telegram = mgr
+        .telegram_tools()
+        .run(true, "telegram.chat_info", json!({"chatId":"-42"}))
+        .await
+        .unwrap();
+    assert!(telegram["untrustedData"].as_str().unwrap().contains("Team"));
+    let sent = mgr
+        .discord_tools()
+        .run(
+            true,
+            "discord.send",
+            json!({"channelId":"234567890123456789","text":"hello","clientRequestId":"send"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent["messageIds"][0], "345678901234567890");
+    let reply = mgr
+        .telegram_tools()
+        .run(
+            true,
+            "telegram.reply",
+            json!({"chatId":"-42","text":"hello","replyToMessageId":42,"clientRequestId":"reply"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["messageId"], 43);
     mgr.shutdown().await;
 }

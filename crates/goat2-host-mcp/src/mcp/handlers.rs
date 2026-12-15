@@ -721,12 +721,17 @@ async fn run_handler(
                 None => host.slack_tool(caller, path, args).await,
             }
         }
-        // A Discord tool the host's Discord gate holds back (no enabled connection with a bot
-        // token) is refused here, after every fence, also when called by name.
+        // Gate both native channel groups on a usable managed binding or BYOB credential.
         _ if goat2_contracts::is_discord_tool_path(path) => {
             match host.discord_tool_gate().refusal() {
                 Some(no) => SurfaceResult::err(ErrorCode::Unavailable, no.code, no.message, false),
                 None => host.discord_tool(caller, path, args).await,
+            }
+        }
+        _ if goat2_contracts::is_telegram_tool_path(path) => {
+            match host.telegram_tool_gate().refusal() {
+                Some(no) => SurfaceResult::err(ErrorCode::Unavailable, no.code, no.message, false),
+                None => host.telegram_tool(caller, path, args).await,
             }
         }
         _ if path.starts_with("connector.") => host.connector_tool(caller, path, args).await,

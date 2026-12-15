@@ -17,6 +17,13 @@ fn availability(entry: &Value, caller: &api::Caller, switches: &Switches) -> Val
     {
         return json!({"now": false, "reason": refusal.message});
     }
+    if let Some(refusal) = entry["path"]
+        .as_str()
+        .filter(|p| goat2_contracts::is_telegram_tool_path(p))
+        .and_then(|_| switches.telegram.refusal())
+    {
+        return json!({"now": false, "reason": refusal.message});
+    }
     if entry["path"]
         .as_str()
         .is_some_and(|p| switches.media.hides(p))

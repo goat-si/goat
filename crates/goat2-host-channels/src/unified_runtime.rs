@@ -1098,6 +1098,13 @@ async fn process_discord_inbound(
                 false
             };
 
+            let config = deps.discord.store().get_connection(&cid).ok().flatten();
+            let identity = serde_json::json!({
+                "platform":"discord","connectionId":cid,"guildId":guild_id,
+                "channelId":channel_id,"threadId":d_tid,
+                "guildName":config.as_ref().filter(|c|guild_id.is_some() && c.guild_id==guild_id).and_then(|c|c.guild_name.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
+                "botHandle":config.as_ref().and_then(|c|c.bot_handle.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
+            });
             let msg = UnifiedInboundMessage {
                 platform: ChannelPlatform::Discord,
                 connection_id: acc.connection_id.clone(),
@@ -1107,7 +1114,7 @@ async fn process_discord_inbound(
                 input_source: acc.input_source.clone(),
                 sender_id,
                 linked: acc.linked,
-                text: acc.text.clone(),
+                text: crate::channel_tools::with_identity(&acc.text, identity),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
                 target_bot_id: acc.target_bot_id.clone(),
                 client_request_id: format!("discord:{cid}:{msg_key}"),
@@ -1905,6 +1912,7 @@ async fn process_telegram_inbound(
         .map(|u| u.to_string())
         .or_else(|| callback_query_id.clone())
         .unwrap_or_else(|| event.message_id.clone());
+    let chat_title = event.chat_title.clone();
     let outcome = deps
         .telegram
         .admit_event(event, now)
@@ -1942,6 +1950,19 @@ async fn process_telegram_inbound(
                 )
             });
             let (attachments, text) = resolve_telegram_attachments(deps, &cid, &acc).await;
+            let config = deps.telegram.store().get_connection(&cid).ok().flatten();
+            let title = chat_title.as_deref().or_else(|| {
+                config
+                    .as_ref()
+                    .filter(|c| c.chat_id.as_ref() == Some(&chat_id))
+                    .and_then(|c| c.chat_title.as_deref())
+            });
+            let identity = serde_json::json!({
+                "platform":"telegram","connectionId":cid,"chatId":chat_id,
+                "chatTitle":title.map(|s|goat2_contracts::text::clamp_chars(s,128)),
+                "messageThreadId":acc.normalized_message_thread_id,
+                "botHandle":config.as_ref().and_then(|c|c.bot_username.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
+            });
             let msg = UnifiedInboundMessage {
                 platform: ChannelPlatform::Telegram,
                 connection_id: acc.connection_id.clone(),
@@ -1951,7 +1972,7 @@ async fn process_telegram_inbound(
                 input_source: acc.input_source.clone(),
                 sender_id,
                 linked: acc.linked,
-                text,
+                text: crate::channel_tools::with_identity(&text, identity),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
                 target_bot_id: acc.bound_bot_id.clone(),
                 client_request_id: format!("telegram:{cid}:{msg_key}"),
@@ -1961,18 +1982,21 @@ async fn process_telegram_inbound(
             let tid = deps.deliver(sink.as_ref(), msg).await?;
             let conv = TelegramConversation {
                 connection_id: cid,
-                conversation_key: acc.conversation_key,
+                conversation_key: acc.conversation_key.clone(),
                 thread_id: tid.as_str().to_owned(),
-                pinned_bot_id: acc.bound_bot_id,
+                pinned_bot_id: acc.bound_bot_id.clone(),
                 chat_id,
                 message_thread_id: acc.normalized_message_thread_id,
                 notified_seq: 0,
                 created_at_ms: now,
             };
-            let _ = deps.telegram.store().insert_or_get_conversation(&conv);
+            let mapped = deps.telegram.store().insert_or_get_conversation(&conv);
             deps.telegram
                 .commit_admitted(&acc.dedup_keys, now_ms())
                 .map_err(|e| e.to_string())?;
+            if mapped.is_ok_and(|row| row.thread_id == conv.thread_id) {
+                deps.telegram.record_tool_input(&acc);
+            }
         }
         TelegramIngestOutcome::AccountLinked {
             reply_chat_id,
@@ -2178,6 +2202,30 @@ impl BridgeJwtProvider for RuntimeJwtProvider {
             })
     }
 }
+#[async_trait]
+impl crate::channel_tools::ManagedTools for UnifiedChannelSupervisor {
+    async fn call(
+        &self,
+        connection: &goat2_contracts::ChannelConnectionConfig,
+        operation: &str,
+        args: Value,
+    ) -> Result<Value, crate::bridge_client::BridgeError> {
+        let sink = self.state.lock().ok().and_then(|state| state.sink.clone());
+        let (jwt, node) = sink
+            .as_deref()
+            .and_then(|s| resolve_runtime_creds(&self.deps, s))
+            .ok_or_else(|| {
+                crate::bridge_client::BridgeError::InvalidRequest(
+                    "Channel bridge unavailable".into(),
+                )
+            })?;
+        self.deps
+            .bridge_http
+            .managed_tool(&jwt, &node, connection, operation, args)
+            .await
+    }
+}
+
 fn resolve_runtime_creds(
     deps: &RuntimeDeps,
     sink: &dyn UnifiedChannelInboundSink,
