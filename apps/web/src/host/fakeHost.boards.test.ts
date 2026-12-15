@@ -1,18 +1,23 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost, FAKE_BOARD_OWNER_THREAD_ID } from "./fakeHost.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const boardId = `brd_${FAKE_BOARD_OWNER_THREAD_ID}`;
 
 it("serves the fixture board, cursors, subscriptions and actions", async () => {
   const host = new FakeHost(demoWorld(), { now: () => "2026-11-28T15:41:00.000Z" });
   const frames: HostFrame[] = [];
   host.onFrame((frame) => frames.push(frame));
-  await tick();
-  const send = async (frame: object) => { host.send(frame as ClientFrame); await tick(); };
   const result = (reqId: string) => frames.find((f) => f.type === "command_result" && f.reqId === reqId);
+  // Each frame is answered (its command_result, or the status a subscribe starts); pushed updates follow in order.
+  const send = async (frame: { reqId?: string; subId?: string }) => {
+    host.send(frame as ClientFrame);
+    await vi.waitFor(() => {
+      const answered = frame.reqId ? result(frame.reqId) : frames.some((f) => "subId" in f && f.subId === frame.subId);
+      if (!answered) throw new Error("not answered yet");
+    });
+  };
   const act = (reqId: string, action: object) => send({ type: "board_action", reqId, clientRequestId: reqId, action });
   await send({ type: "subscribe_host_status", subId: "status" });
   expect(frames).toContainEqual(expect.objectContaining({ type: "host_status", boardWs: true }));
