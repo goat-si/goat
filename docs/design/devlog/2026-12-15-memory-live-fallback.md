@@ -125,3 +125,20 @@ defaults. No new protocol fields or changes to normal session model choices.
 * The combined library gate showed `recall/tests/v3.rs:61` ranking filler ahead of a named
   entity. The isolated rerun passed. Exercise mixed probe scores deterministically and keep
   named entities and due work ahead of filler after scope and relevance filtering.
+
+## Review regression results
+
+At fe01bc5944 the two provider probe tests failed against the old adapters. Antigravity
+returned no provenance while a check was running. Claude had no positive generation signal for
+the reported gateway model. The two Stage 1 egress tests and mixed-score recall test all failed.
+Both probe tests and all three host-memory regressions subsequently passed. A separate regression
+showed an append racing the third stalled sweep could lose its wake when the cursor was saved.
+
+60f04b8266 checks service policy generation, live enablement and settings as well as persisted
+revocations. Claude keeps the manifest visible and marks positive generation support for
+reported IDs. Antigravity keeps observation time across status probes. In addition to the
+10 s initial refresh, an outstanding Antigravity inventory gets up to 20 s on the provider
+watch channel when no eligible row is available. No retry polling. The cursor merge rearms a
+concurrent append. The named-entity boost covers one missing full-text search contribution
+after relevance checks. No changes to project labels, routing, the Web app or schema.
+NOT RUN: real account sign-ins. Final verification uses test providers and local fixtures.
