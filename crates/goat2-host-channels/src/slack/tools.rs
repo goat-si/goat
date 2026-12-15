@@ -590,13 +590,14 @@ pub fn accepted_target(source: &goat2_contracts::InputSource) -> Option<Target> 
         inbound_thread_ts: thread_ts.clone(),
         // Before canonical reply addresses, top-level mentions persisted no
         // thread_ts. Never turn that absence into permission to read history.
-        conversation_thread_ts: (!channel_id.starts_with('D')).then(|| {
-            thread_ts
-                .as_ref()
-                .or(reply_address.thread_ts.as_ref())
-                .unwrap_or(message_ts)
-                .clone()
-        }),
+        conversation_thread_ts: thread_ts
+            .as_ref()
+            .or(reply_address.thread_ts.as_ref())
+            .or(Some(message_ts))
+            .filter(|ts| {
+                !channel_id.starts_with('D') && crate::slack_native::validate::is_slack_ts(ts)
+            })
+            .cloned(),
         is_dm: channel_id.starts_with('D'),
     })
 }

@@ -352,6 +352,12 @@ impl Exec<'_, '_> {
                 (channel, ts)
             }
         };
+        if !self.call.owner && !channel.starts_with('D') && thread_ts.is_none() {
+            return Err(SlackToolError::refused(
+                "slack_thread_required",
+                "This command has no Slack thread. Use slack.history for an allowed channel.",
+            ));
+        }
         let mut params = json!({"channelId": channel, "limit": limit});
         if let Some(ts) = thread_ts {
             params["threadTs"] = json!(ts);

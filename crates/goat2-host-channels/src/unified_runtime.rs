@@ -2930,6 +2930,18 @@ async fn process_managed_slack_frame(
         };
         Some(bundle.bot_token)
     };
+    let mut input_source = acc.input_source.clone();
+    if is_slash_command
+        && let InputSource::Slack {
+            reply_address,
+            message_ts,
+            ..
+        } = &mut input_source
+    {
+        // A command has a trigger ID, not a message to read, react to or thread under.
+        reply_address.thread_ts = None;
+        *message_ts = format!("command:{message_ts}");
+    }
     let (suggested_tid, _, _) = build_slack_thread_spec(&cid, &conv_key, acc.linked, &text);
     let suggested_tid_str = suggested_tid.as_str().to_owned();
     let msg = UnifiedInboundMessage {
@@ -2938,7 +2950,7 @@ async fn process_managed_slack_frame(
         conversation_key: conv_key.clone(),
         existing_thread_id: None,
         suggested_thread_id: suggested_tid_str.clone(),
-        input_source: acc.input_source.clone(),
+        input_source,
         sender_id: user_id,
         linked: acc.linked,
         text,
@@ -3181,8 +3193,13 @@ fn resolve_managed_slack_cid(
     revoked: bool,
 ) -> Option<String> {
     let matches_team = |id: &str| {
-        managed_slack::installation(deps, id)
-            .is_some_and(|(cfg, bundle)| (revoked || cfg.enabled) && bundle.team_id == team_id)
+        if revoked {
+            // Only select here. The credential read in revoke_oauth_grant is
+            // fallible and locked. Its error must reach the bridge before ACK.
+            deps.slack.tool_team(id).as_deref() == Some(team_id)
+        } else {
+            managed_slack::workspace(deps, id).is_some_and(|(_, bundle)| bundle.team_id == team_id)
+        }
     };
     if let Some(cid) = hint {
         // Older bridges stored the initial authorization hint. Resolve that

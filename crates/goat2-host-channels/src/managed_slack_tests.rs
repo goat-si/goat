@@ -268,3 +268,30 @@ async fn disabled_slack_installation_cannot_resume_after_revocation() {
     assert!(result.is_err());
     assert!(!mgr.managed_slack_gate().connected);
 }
+
+#[tokio::test]
+async fn unreadable_grant_keeps_revocation_unacknowledged_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let deps = &mgr.supervisor().deps;
+    let sink: Arc<dyn UnifiedChannelInboundSink> = Arc::new(UnexpectedInbound);
+    let path = dir.path().join("channels/slack/secrets").join(format!(
+        "{}.bin",
+        crate::slack_oauth::slack_oauth_record_name(A)
+    ));
+    let sealed = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"unreadable").unwrap();
+    let event =
+        serde_json::json!({"kind":"app_uninstalled","connectionId":A,"externalScopeId":TEAM_A});
+    assert!(
+        process_managed_slack_frame(deps, &sink, &event)
+            .await
+            .is_err()
+    );
+    std::fs::write(&path, sealed).unwrap();
+    process_managed_slack_frame(deps, &sink, &event)
+        .await
+        .unwrap();
+    assert!(mgr.slack_oauth().load(A).unwrap().is_none());
+    assert!(mgr.slack_oauth().load(B).unwrap().is_some());
+}

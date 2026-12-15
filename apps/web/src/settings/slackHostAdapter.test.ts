@@ -65,6 +65,8 @@ describe("createSlackHostPort", () => {
     const toolOptIns = { members: true, history: false, historyChannelIds: [], search: true };
     const userToken = ["xoxp", "1", "2", "test"].join("-");
     const expectedToolOptIns = { ...toolOptIns, members: false };
+    await expect(port.saveToolOptIns(connectionId, toolOptIns, teamId)).rejects.toThrow();
+    expect(sent).toHaveLength(0);
     await port.saveToolOptIns(connectionId, toolOptIns, teamId, expectedToolOptIns);
     await port.saveSearchToken(connectionId, teamId, userToken);
     await port.saveSearchToken(connectionId, teamId, null);

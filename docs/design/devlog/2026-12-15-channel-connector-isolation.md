@@ -153,3 +153,12 @@ previous settings on save.
 - Reapply the Slack authorization guard to stored targets on discovery and
   execution, and inside managed retries. The focused channel harness passed
   295 tests and the two changed Web suites passed 31 tests.
+
+At 88b3785ab905 the reviewers confirmed the original blockers were addressed.
+The follow-up exposed a lost revocation on credential-store read errors,
+invalid command thread roots and an optional-property type error. Three
+regressions failed before correction and the adapter reproduced TS2345.
+The handler now withholds acknowledgment on credential failure. A slash
+command can post without a message root but cannot implicitly read channel
+history. The Web adapter rejects partial save guards. The isolated channel
+harness passed 297 tests and both Web suites passed 31 after correction.

@@ -156,7 +156,11 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
       );
     },
     async saveToolOptIns(connectionId, toolOptIns, teamId, expectedToolOptIns) {
-      return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns, ...(teamId !== undefined ? { teamId, expectedToolOptIns } : {}) }));
+      if (teamId === undefined && expectedToolOptIns === undefined) {
+        return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns }));
+      }
+      if (!teamId || !expectedToolOptIns) throw new Error(webT("settings.channels.host.unexpectedReply"));
+      return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, teamId, expectedToolOptIns, toolOptIns }));
     },
     async saveSearchToken(connectionId, teamId, token) {
       return snapshotOf(await send({ op: "set_search_token", connectionId, teamId, ...(token === null ? {} : { userToken: token }) }));

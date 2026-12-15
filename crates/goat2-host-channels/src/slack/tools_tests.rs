@@ -1030,3 +1030,35 @@ async fn socket_tools_keep_the_admitted_root_and_recheck_live_access() {
     }
     assert_eq!(io.sent(), sent);
 }
+
+#[tokio::test]
+async fn channel_command_has_no_message_root_or_implicit_history() {
+    let t = target(false);
+    let source = goat2_contracts::InputSource::Slack {
+        connection_id: t.connection_id.clone(),
+        team_id: t.team_id.clone(),
+        channel_id: t.channel_id.clone(),
+        user_id: t.user_id.clone(),
+        message_ts: "12345.67890.trigger".into(),
+        thread_ts: None,
+        reply_address: goat2_contracts::ReplyAddress {
+            channel_id: t.channel_id,
+            thread_ts: None,
+            team_id: Some(t.team_id),
+            reply_broadcast: false,
+        },
+    };
+    let target = super::tools::accepted_target(&source).unwrap();
+    assert_eq!(target.thread_ts(), None);
+    let io = FakeIo::default();
+    let off = SlackToolOptIns::default();
+    let c = call(Some(&target), &off);
+    for params in [json!({}), json!({"channelId":"C0123456789"})] {
+        assert!(run(&io, &c, "slack.thread_read", params).await.is_err());
+    }
+    assert!(io.sent().is_empty());
+    run(&io, &c, "slack.reply", json!({"text":"in channel"}))
+        .await
+        .unwrap();
+    assert!(io.sent()[0].1.get("threadTs").is_none());
+}

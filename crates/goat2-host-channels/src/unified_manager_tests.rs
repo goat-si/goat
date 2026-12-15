@@ -3824,6 +3824,12 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
         .unwrap()
         .unwrap();
     assert_eq!(m3.text, "fresh topic");
+    let tool_target = crate::slack::tools::accepted_target(&m3.input_source).unwrap();
+    assert_eq!(
+        tool_target.thread_ts(),
+        None,
+        "a slash trigger is not a thread root"
+    );
     assert_ne!(m3.suggested_thread_id, m2.suggested_thread_id);
     sink.emit_bot_reply(
         &ThreadId::new(m3.suggested_thread_id.clone()),
