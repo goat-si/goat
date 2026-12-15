@@ -29,8 +29,11 @@
 //! deadlines across a restart (quitting the app ends the work, PART1 fixed decision). v1 seals
 //! the message when the next item exists; the GOAT 2 log records items when they complete, so
 //! the next item seals it when that item completes.
+//!
+//! A message the person cancels while it waits in the queue (`input.changed {cancelled: true}`,
+//! from any cancel path) will never run: its guard ends without a line ([Cancelled]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use goat2_contracts::{
@@ -134,6 +137,57 @@ struct ChainState {
 }
 const MAX_PROMISE_CHAINS: usize = 1024;
 
+/// Inputs of a bot thread a log line cancelled (`input.changed {cancelled: true}`), noted while
+/// that line is published ([observed]), so no guard writes a line for them after the cancel is
+/// on disk ([commit], [forget_cancelled]). Its own lock, never held while the guards lock is
+/// taken: [observed] runs inside an append the guards lock may be holding. Bounded: cancelled
+/// inputs no guard watched (a worker's report, a wake) leave oldest first.
+#[derive(Debug, Default)]
+pub struct Cancelled {
+    order: VecDeque<InputId>,
+    ids: HashSet<InputId>,
+}
+const MAX_CANCELLED: usize = 1024;
+
+impl Cancelled {
+    fn note(&mut self, id: &InputId) {
+        if !self.ids.insert(id.clone()) {
+            return;
+        }
+        self.order.push_back(id.clone());
+        while self.order.len() > MAX_CANCELLED {
+            if let Some(old) = self.order.pop_front() {
+                self.ids.remove(&old);
+            }
+        }
+    }
+
+    fn take(&mut self, id: &InputId) -> bool {
+        if !self.ids.remove(id) {
+            return false;
+        }
+        self.order.retain(|i| i != id);
+        true
+    }
+}
+
+/// Under the guards lock: when this message was cancelled, its guard ends here (no line).
+fn forget_cancelled(host: &Host, guards: &mut Guards, input: &InputId) -> bool {
+    let cancelled = host
+        .bot_services()
+        .cancelled
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take(input);
+    if cancelled && let Some(p) = guards.pending.remove(input) {
+        // A queued message is in no run; one a start carried leaves that run's list too.
+        if let Some(run) = p.run {
+            forget_inputs(guards, &run, std::slice::from_ref(input));
+        }
+    }
+    cancelled
+}
+
 fn stale_promise_nudge(
     lines: &[goat2_contracts::LogLine],
     run: &RunId,
@@ -221,6 +275,8 @@ struct ChildReport {
 pub(crate) enum Seen {
     Message { run: RunId, text: String },
     Work { thread: ThreadId, run: RunId },
+    /// Queued inputs a log line cancelled ([note_cancelled]).
+    Cancelled { inputs: Vec<InputId> },
 }
 
 /// Hook (every appended batch, inside Host::publish): pass the run items on to the observer
@@ -231,6 +287,7 @@ pub(crate) enum Seen {
 pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
     reply_sink::observe_inputs(host, thread, lines);
     crate::bot::work_ledger::observe_person_resume(host, thread, lines);
+    note_cancelled(host, thread, lines);
     if !lines
         .iter()
         .any(|l| matches!(l.event, LogEvent::ItemCompleted(_)))
@@ -273,6 +330,40 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts:
         host.bot_services()
             .seen_batches
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// [observed]: the queued inputs of a bot thread this batch cancelled. Takes only the
+/// [Cancelled] lock; [Seen::Cancelled] then ends their guards at once on the observer task.
+fn note_cancelled(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
+    let ids: Vec<InputId> = lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            LogEvent::InputChanged(c) if c.cancelled == Some(true) => Some(c.input_id.clone()),
+            _ => None,
+        })
+        .collect();
+    if ids.is_empty() || !super::registry::is_bot_thread(host, thread) {
+        return;
+    }
+    {
+        let mut cancelled = host
+            .bot_services()
+            .cancelled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in &ids {
+            cancelled.note(id);
+        }
+    }
+    if let Some(tx) = host
+        .bot_services()
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tx.send(vec![Seen::Cancelled { inputs: ids }]);
     }
 }
 
@@ -323,6 +414,17 @@ async fn observe(host: &Host, seen: Seen) {
             return;
         }
         Seen::Work { thread, run } => (thread, run),
+        Seen::Cancelled { inputs } => {
+            let mut guards = host
+                .bot_services()
+                .guards
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for input in &inputs {
+                forget_cancelled(host, &mut guards, input);
+            }
+            return;
+        }
     };
     let sealed = {
         let guards = host
@@ -590,6 +692,8 @@ enum Committed {
     /// The message moved since the snapshot (its run changed, or it got a receipt, or it is
     /// gone): nothing written, the guard looks again.
     Stale,
+    /// The message was cancelled: its guard ends without a line.
+    Cancelled,
 }
 
 /// Write a host receipt for this message only (every message keeps its own timer and receipt).
@@ -602,6 +706,9 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if forget_cancelled(host, &mut guards, input) {
+        return Committed::Cancelled;
+    }
     match guards.pending.get(input) {
         Some(now) if now.receipt.is_none() && now.run == p.run => {}
         _ => return Committed::Stale,
@@ -652,13 +759,10 @@ async fn check(host: &Host, input: &InputId) -> Checked {
         return Checked::Done;
     }
     match p.lang.progress_line(&progress(host, &p)) {
-        Some(text) => {
-            if commit(host, &p, input, Source::Fallback, text) == Committed::Written {
-                Checked::Done
-            } else {
-                Checked::Later
-            }
-        }
+        Some(text) => match commit(host, &p, input, Source::Fallback, text) {
+            Committed::Written | Committed::Cancelled => Checked::Done,
+            Committed::Failed | Committed::Stale => Checked::Later,
+        },
         None => Checked::Later,
     }
 }
@@ -683,7 +787,7 @@ async fn fixed(host: &Host, input: &InputId) {
                         Source::Fixed,
                         p.lang.session_working().to_owned(),
                     ) {
-                        Committed::Written => return,
+                        Committed::Written | Committed::Cancelled => return,
                         // Bound differently now: look again at once.
                         Committed::Stale => continue,
                         Committed::Failed => {}
