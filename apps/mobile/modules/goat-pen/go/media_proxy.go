@@ -113,13 +113,36 @@ func NewMediaProxy() (*MediaProxy, error) {
 	return newMediaProxyWithDialer(defaultProxyDial, defaultProxyDialTimeout, defaultProxyIdleTimeout)
 }
 
-type mediaRequest struct{ ctx context.Context }
+// mediaRequest is a proxy dial's cancellation: the request's context or its owner generation's retirement.
+type mediaRequest struct {
+	ctx   context.Context
+	fence ownerDialFence
+}
 
-func (r mediaRequest) Canceled() bool { return r.ctx.Err() != nil }
+func (r mediaRequest) Canceled() bool { return r.ctx.Err() != nil || r.fence.Canceled() }
+
+type ownerDialFenceKey struct{}
+
+// withOwnerDialFence carries a route's owner generation to its dial.
+func withOwnerDialFence(ctx context.Context, f ownerDialFence) context.Context {
+	if f.owner == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, ownerDialFenceKey{}, f)
+}
+
+func ownerDialFenceFrom(ctx context.Context) ownerDialFence {
+	f, _ := ctx.Value(ownerDialFenceKey{}).(ownerDialFence)
+	return f
+}
 
 func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Node, service string, dialTimeout time.Duration) (io.ReadWriteCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	fence := ownerDialFenceFrom(ctx)
+	if fence.Canceled() {
+		return nil, errOwnerRetired
 	}
 	timeoutMs := int(dialTimeout / time.Millisecond)
 	if timeoutMs <= 0 {
@@ -129,12 +152,16 @@ func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Nod
 		stream *mobile.Stream
 		err    error
 	}
-	attempt := mobile.NewDialAttempt(mediaRequest{ctx})
+	attempt := mobile.NewDialAttempt(mediaRequest{ctx: ctx, fence: fence})
 	defer attempt.Close()
 	ch := make(chan dialResult)
 	go func() {
 		tunnelPool.closeIdleForNode(id, node)
-		if err := ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err == nil && fence.Canceled() {
+			err = errOwnerRetired
+		}
+		if err != nil {
 			// Cancelled (a retired owner, a closed player) while idle sessions closed: never start the dial.
 			select {
 			case ch <- dialResult{err: err}:
@@ -143,6 +170,10 @@ func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Nod
 			return
 		}
 		s, err := observedDial(id, node, func() (*mobile.Stream, error) {
+			// The last check before the network: a retired owner generation's dial never starts.
+			if fence.Canceled() {
+				return nil, errOwnerRetired
+			}
 			s, err := attempt.Dial(id, node, service, timeoutMs)
 			if err == nil && ctx.Err() != nil {
 				_ = s.Close()
@@ -165,6 +196,9 @@ func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Nod
 				go r.stream.Close()
 			}
 			return nil, err
+		}
+		if errors.Is(r.err, errOwnerRetired) {
+			return nil, r.err
 		}
 		if r.err != nil {
 			return nil, classifyOpen(r.err)
@@ -490,6 +524,12 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	defer p.unenroll(enrolled)
 	stopProxyCancel := context.AfterFunc(p.ctx, cancel)
 	defer stopProxyCancel()
+	// A cancelled request (its owner retired, the proxy closed) must not stay in a write to a player that stopped
+	// reading: that would hold its stream slot. The deadline ends the write; a request that finishes on its own stops
+	// this first, so a kept-alive connection never inherits the deadline.
+	responses := http.NewResponseController(w)
+	stopWriteCancel := context.AfterFunc(reqCtx, func() { _ = responses.SetWriteDeadline(time.Now()) })
+	defer stopWriteCancel()
 
 	select {
 	case p.sem <- struct{}{}:
@@ -506,7 +546,7 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stream, err := p.dial(reqCtx, route.id, route.node, route.service, p.dialTimeout)
+	stream, err := p.dial(withOwnerDialFence(reqCtx, ownerDialFence{owner: route.owner, gen: route.ownerGen}), route.id, route.node, route.service, p.dialTimeout)
 	if err != nil {
 		if reqCtx.Err() != nil {
 			return

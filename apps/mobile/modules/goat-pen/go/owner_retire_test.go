@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -526,5 +527,169 @@ func TestOwnerTagTableRefusesWhenFull(t *testing.T) {
 			t.Fatal("a tagged op of the retired generation was not stopped")
 		}
 		op.untagOwner()
+	}
+}
+
+// A dial set up before the commit that reaches the network after it never starts: the fence is checked right before
+// attempt.Dial on both dial paths (after observedDial took the direct-address cache), so no relay or direct
+// connection is made with the retired key.
+func TestARetiredDialNeverReachesTheNetwork(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = c.Close()
+		}
+	}()
+	id, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := mobile.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := mobile.NewNode(strings.Repeat("c", 26), peer.NoisePub(), "ws://"+ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := testOwner(t)
+	g := PenOwnerGeneration(owner)
+	fence := ownerDialFence{owner: lookupPenOwner(owner, false), gen: g}
+	if fence.Canceled() {
+		t.Fatal("a current generation reads as cancelled")
+	}
+	attempt := newFencedDialAttempt(fence)
+	defer releaseDialAttempt(attempt)
+	CommitPenOwnerRetirement(owner)
+	if !fence.Canceled() {
+		t.Fatal("the retired generation does not cancel its dial")
+	}
+	if _, err := defaultTunnelDial(attempt, id, node, "goat2", 2000); !errors.Is(err, errOwnerRetired) {
+		t.Fatalf("pool dial = %v, want errOwnerRetired", err)
+	}
+	ctx := withOwnerDialFence(context.Background(), fence)
+	if _, err := defaultProxyDial(ctx, id, node, "goat2", 2*time.Second); !errors.Is(err, errOwnerRetired) {
+		t.Fatalf("proxy dial = %v, want errOwnerRetired", err)
+	}
+	// discipline-allow: test-fixed-sleep Grace for a connection that should never come; the assertion is that none arrives.
+	time.Sleep(100 * time.Millisecond)
+	if n := accepted.Load(); n != 0 {
+		t.Fatalf("the retired key reached the network %d times", n)
+	}
+}
+
+// A retirement committed after a request acquired its session, before it wrote: the request is refused before its
+// first byte (GOAT 1 penFetch rechecks after acquisition), and the session is not kept.
+func TestRetireAfterAcquireRefusesTheWrite(t *testing.T) {
+	h := newFakeTunnelHost(t, echoPathHandler)
+	p := useRetainingTestPool(t, h, time.Minute, time.Minute)
+	idAcc, node := testPeers(t)
+	owner := testOwner(t)
+	g := PenOwnerGeneration(owner)
+	op := NewOp()
+	if err := op.SetOwner(owner, g); err != nil {
+		t.Fatal(err)
+	}
+	defer op.untagOwner()
+	ran := false
+	r := p.exchange(op, idAcc, node, "goat2", 10_000, func() { CommitPenOwnerRetirement(owner) }, nil, func(c *tunnelConn) (any, error) {
+		ran = true
+		return nil, nil
+	})
+	if !errors.Is(r.err, errOwnerRetired) || ran {
+		t.Fatalf("exchange = %v (ran %v), want errOwnerRetired before the write", r.err, ran)
+	}
+	waitFor(t, "the session to close", func() bool { return h.closedConns() == 1 })
+
+	// The last check is right before the first byte: a pooled connection of a retired pool refuses to start a request.
+	c := newTunnelConn(&fakeStream{Conn: nopConn{}})
+	c.np = &nodePool{owner: lookupPenOwner(owner, false), ownerGen: g}
+	if err := c.startRequest(); !errors.Is(err, errOwnerRetired) {
+		t.Fatalf("startRequest on a retired pool = %v", err)
+	}
+}
+
+type nopConn struct{ net.Conn }
+
+func (nopConn) Read([]byte) (int, error)    { select {} }
+func (nopConn) Write(p []byte) (int, error) { return len(p), nil }
+func (nopConn) Close() error                { return nil }
+
+// Two local players that stop reading hold both stream slots of the account's routes. Retiring the account frees them
+// at once, so self-paired playback is not blocked behind a write that never ends.
+func TestRetireFreesTheSlotsOfPlayersThatStopReading(t *testing.T) {
+	idAcc, node := makeTestIdentityAndNode(t)
+	idSelf, _ := makeTestIdentityAndNode(t)
+	endless := func(_ context.Context, id *mobile.Identity, _ *mobile.Node, _ string, _ time.Duration) (io.ReadWriteCloser, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+				return
+			}
+			if id == idSelf {
+				_, _ = fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nself")
+				return
+			}
+			_, _ = fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n")
+			chunk := make([]byte, 64*1024)
+			for {
+				if _, err := server.Write(chunk); err != nil {
+					return
+				}
+			}
+		}()
+		return client, nil
+	}
+	proxy, err := newMediaProxyWithDialer(endless, 5*time.Second, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	owner := testOwner(t)
+	g := PenOwnerGeneration(owner)
+	accURL, err := proxy.RegisterOwnedRoute(idAcc, node, "goat2", "/a.mp4", owner, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfURL, err := proxy.RegisterRoute(idSelf, node, "goat2", "/a.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(accURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		c, err := net.Dial("tcp4", u.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		// A player that asks and never reads.
+		_, _ = fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", u.Path, u.Host)
+	}
+	waitFor(t, "both slots to be taken", func() bool { return len(proxy.sem) == maxProxyStreams })
+	next := CommitPenOwnerRetirement(owner)
+	SweepPenOwner(owner, next)
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(selfURL)
+	if err != nil {
+		t.Fatalf("self-paired playback is blocked behind the retired players: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "self" {
+		t.Fatalf("self-paired body %q", body)
 	}
 }

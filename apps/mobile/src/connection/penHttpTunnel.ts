@@ -648,6 +648,9 @@ async function runOwnedPenRequest<T>(
   signal: AbortSignal | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
+  // Checked in the same synchronous step that tracks and submits the request: a retirement before this refuses it, one
+  // after it finds it tracked and cancels it.
+  assertOwnerCurrent(fence);
   const untrack = trackOwnerRequest(fence, () => {
     void Pen.cancelOpen(requestId).catch(() => undefined);
   });
@@ -918,7 +921,8 @@ export function promotePenAssetFetch(
 ): void {
   try {
     const path = extractPenRequestPath(relativeUrl);
-    const flightKey = assetFlightKey(ownerFence(target), `${target.nodeId}:${canonicalAssetCachePath(path)}`);
+    const fence = ownerFence(target);
+    const flightKey = assetFlightKey(fence, assetCacheKey(fence, target.nodeId, canonicalAssetCachePath(path)));
     const existing = inFlightAssetFetches.get(flightKey);
     if (existing === undefined) return;
     if (PEN_HTTP_PRIORITY_RANK[priority] > PEN_HTTP_PRIORITY_RANK[existing.priority]) {
@@ -977,6 +981,17 @@ const registeredMediaProxyUrls = new Map<string, { readonly url: string; readonl
 
 function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): string {
   return `${fence.ref}\u0000${fence.epoch}\u0000${nodeId}:${path}`;
+}
+
+/**
+ * The media cache key of a file: node and path, and for a retirable phone key also the reference and its epoch. A
+ * retirable key's downloads (their files, staging files and cache entries) are its epoch's own, so a retired download
+ * that fails never deletes a file another key or a newer epoch downloaded.
+ */
+function assetCacheKey(fence: PenOwnerFence, nodeId: string, canonicalPath: string): string {
+  return fence.retirable
+    ? `${fence.ref}\u0000${fence.epoch}\u0000${nodeId}:${canonicalPath}`
+    : `${nodeId}:${canonicalPath}`;
 }
 
 /** In-flight download key: a retired epoch's download is never joined by a newer request. */
@@ -1075,7 +1090,7 @@ export function peekPenAssetCache(
 ): string | null {
   try {
     const path = extractPenRequestPath(relativeUrl);
-    const cacheKey = `${target.nodeId}:${canonicalAssetCachePath(path)}`;
+    const cacheKey = assetCacheKey(ownerFence(target), target.nodeId, canonicalAssetCachePath(path));
     const primary = mediaCachePoolForKind(classifyPenMediaKind(path, mimeType));
     const hit = peekPoolCacheEntry(primary, cacheKey);
     if (hit !== null) return hit;
@@ -1237,7 +1252,7 @@ export async function fetchPenAssetToCache(input: {
   const pool = mediaCachePoolForKind(kind);
   const lane: PenHttpLane = kind === "video" ? "video" : "default";
   const initialPriority: PenHttpPriority = input.priority ?? "normal";
-  const cacheKey = `${input.target.nodeId}:${canonicalAssetCachePath(path)}`;
+  const cacheKey = assetCacheKey(fence, input.target.nodeId, canonicalAssetCachePath(path));
   const flightKey = assetFlightKey(fence, cacheKey);
   const existing = inFlightAssetFetches.get(flightKey);
   if (existing !== undefined) {
@@ -1276,9 +1291,7 @@ export async function fetchPenAssetToCache(input: {
       }
       deleteFileBestEffort(sinkFile);
     }
-    // A retirable key's partial download belongs to its epoch: a retired download never shares a staging file.
-    const ownerPart = fence.retirable ? `-${stableHashHex(`${fence.ref}\u0000${fence.epoch}`)}` : "";
-    const resumeFileName = `${fileName}.resume-${stableHashHex(path)}${ownerPart}.part`;
+    const resumeFileName = `${fileName}.resume-${stableHashHex(path)}.part`;
     const etagFileName = `${resumeFileName}.etag`;
     const stagingFile = new File(cacheDir, resumeFileName);
     const etagFile = new File(cacheDir, etagFileName);
@@ -1563,6 +1576,7 @@ export async function resolvePenMediaStreamUrl(input: {
 
   if (hasNativeProxy) {
     try {
+      assertOwnerCurrent(fence);
       const proxyUrl = await Pen.registerMediaProxyRoute({
         ...node,
         ...owner,

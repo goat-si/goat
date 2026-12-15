@@ -62,8 +62,15 @@ type tunnelDialFunc func(attempt *mobile.DialAttempt, id *mobile.Identity, node 
 
 func defaultTunnelDial(attempt *mobile.DialAttempt, id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error) {
 	stream, err := observedDial(id, node, func() (*mobile.Stream, error) {
+		// The last check before the network: a dial of a retired owner generation never starts.
+		if attemptRetired(attempt) {
+			return nil, errOwnerRetired
+		}
 		return attempt.Dial(id, node, service, timeoutMs)
 	})
+	if errors.Is(err, errOwnerRetired) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, classifyOpen(err)
 	}
@@ -148,6 +155,11 @@ func (c *tunnelConn) startWatch() {
 
 // startRequest is called before the first byte of a request: it refuses a spoiled connection.
 func (c *tunnelConn) startRequest() error {
+	// The last check before the first byte of a request: never written for a retired owner generation.
+	if c.np != nil && c.np.retired() {
+		c.notSent = true
+		return errOwnerRetired
+	}
 	if c.spoiled.Load() {
 		c.notSent = true
 		return errSpoiled
@@ -372,13 +384,19 @@ func (p *sessionPool) maybeDialLocked(np *nodePool) {
 	if !need {
 		return
 	}
-	attempt := mobile.NewDialAttempt(nil)
+	attempt := newFencedDialAttempt(ownerDialFence{owner: np.owner, gen: np.ownerGen})
 	np.dialing = attempt
 	epoch := p.epoch
 	p.dials.Add(1)
 	go func() {
-		s, err := dial(attempt)
-		_ = attempt.Close()
+		var s penStream
+		var err error
+		if attemptRetired(attempt) {
+			err = errOwnerRetired
+		} else {
+			s, err = dial(attempt)
+		}
+		releaseDialAttempt(attempt)
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		np.dialing = nil
@@ -723,6 +741,13 @@ func (p *sessionPool) exchange(
 		if touch != nil {
 			touch()
 		}
+		// Checked again once the session is in hand (GOAT 1 penFetch rechecks after acquisition): a retirement
+		// committed while this request waited never gets a request written.
+		if owner != nil && !owner.current(ownerGen) {
+			c.reusable = false
+			p.release(c)
+			return openResult{err: errOwnerRetired}
+		}
 		if !o.attach(c) {
 			c.reusable = false
 			p.release(c)
@@ -895,6 +920,39 @@ func (o *Op) SetOwner(owner string, gen int64) error {
 	}
 	po.ops[o] = gen
 	return nil
+}
+
+// ownerDialFence is the owner generation a dial is made for. Canceled reports its retirement: it is a
+// mobile.DialCancellation (checked at the session's confirmation, so a retired key's session is never confirmed), and
+// the dial paths check it once more right before the dial reaches the network.
+type ownerDialFence struct {
+	owner *penOwner
+	gen   int64
+}
+
+func (f ownerDialFence) Canceled() bool { return f.owner != nil && !f.owner.current(f.gen) }
+
+// dialFences maps a pool dial's attempt to its fence while the dial runs.
+var dialFences sync.Map
+
+func newFencedDialAttempt(f ownerDialFence) *mobile.DialAttempt {
+	if f.owner == nil {
+		return mobile.NewDialAttempt(nil)
+	}
+	attempt := mobile.NewDialAttempt(f)
+	dialFences.Store(attempt, f)
+	return attempt
+}
+
+// releaseDialAttempt ends a pool dial's setup handle (Close cancels setup only) and forgets its fence.
+func releaseDialAttempt(attempt *mobile.DialAttempt) {
+	dialFences.Delete(attempt)
+	_ = attempt.Close()
+}
+
+func attemptRetired(attempt *mobile.DialAttempt) bool {
+	v, ok := dialFences.Load(attempt)
+	return ok && v.(ownerDialFence).Canceled()
 }
 
 // ownerTag returns o's owner and generation (nil while untagged).

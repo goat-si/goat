@@ -1365,3 +1365,40 @@ describe("retiring a signed-out account key's media", () => {
   });
 });
 
+describe("retirement round 2", () => {
+  it("cancels or refuses a request whose key read finished just before the retirement on an older native build", async () => {
+    mocks.penOwnerApisAvailable.mockReturnValue(false);
+    const key = deferred<string>();
+    mocks.getItemAsync.mockReturnValueOnce(key.promise);
+    const pending = deferred<never>();
+    mocks.fetchToSink.mockReturnValue(pending.promise);
+    const request = fetchPenToSink({ target: accountTarget, path: "/api/a", sinkPath: "file:///cache/a" });
+    await waitUntil("the key read", () => mocks.getItemAsync.mock.calls.length === 1);
+    key.resolve("A".repeat(43));
+    await Promise.resolve();
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    // Either never submitted, or submitted and cancelled by the retirement.
+    expect(mocks.fetchToSink.mock.calls.length).toBe(mocks.cancelOpen.mock.calls.length);
+    pending.promise.catch(() => undefined);
+    pending.reject(new Error("cancelled"));
+    await expect(request).rejects.toBeInstanceOf(PenOwnerRetiredError);
+  });
+
+  it("never deletes a self-paired file when a retired download of the same path fails", async () => {
+    const account = deferred<never>();
+    mocks.fetchToSink.mockImplementationOnce(() => account.promise);
+    const retired = fetchPenAssetToCache({ target: accountTarget, relativeUrl: "/api/assets/t/same.png" });
+    await waitUntil("the account download", () => mocks.fetchToSink.mock.calls.length === 1);
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([7, 7]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 2 };
+    });
+    const selfUri = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/t/same.png" });
+    expect(mocks.files.has(selfUri)).toBe(true);
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    account.reject(new Error("cancelled"));
+    await expect(retired).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    expect(mocks.files.has(selfUri)).toBe(true);
+    expect(peekPenAssetCache(penTarget, "/api/assets/t/same.png")).toBe(selfUri);
+  });
+});
