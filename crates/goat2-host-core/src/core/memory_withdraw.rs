@@ -178,12 +178,16 @@ impl Host {
                     .and_then(|f| f.branch_state)
                     .is_some()
                 {
-                    refs_to_fence.extend(
-                        goat2_host_ports::core::branch::collect_branch_engine_refs(
-                            self.store().as_ref(),
-                            &card.id,
-                        ),
-                    );
+                    let branch_refs = goat2_host_ports::core::branch::collect_branch_engine_refs(
+                        self.store().as_ref(),
+                        &card.id,
+                    )
+                    .map_err(|msg| {
+                        std::io::Error::other(format!(
+                            "cannot collect branch refs for bot memory reset: {msg}"
+                        ))
+                    })?;
+                    refs_to_fence.extend(branch_refs);
                 }
             }
         }

@@ -22,9 +22,9 @@ pub(super) fn scan_branched_fresh_tail(
     id: &ThreadId,
     last: u64,
     budget: TailBudget,
-) -> Result<Vec<(LogLine, usize)>, StoreError> {
+) -> Result<(Vec<(LogLine, usize)>, bool), StoreError> {
     if last == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let page_size = if budget.compact { 64 } else { 256 };
     let mut before = last.saturating_add(1);
@@ -60,16 +60,19 @@ pub(super) fn scan_branched_fresh_tail(
     }
     if !truncated {
         rev_lines.reverse();
-        return Ok(rev_lines);
+        return Ok((rev_lines, false));
     }
 
     // Slow path: the contiguous suffix hit the byte or line cap. Scan up to
     // BRANCH_REPLAY_SCAN_MAX_LINES and pack active-branch lines + branch topology within budget.
     let all_sized = read_bounded_history(store, id, last)?;
     if all_sized.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
-    Ok(pack_branched_replay(&all_sized, last, budget.max_bytes))
+    Ok((
+        pack_branched_replay(&all_sized, last, budget.max_bytes),
+        true,
+    ))
 }
 
 fn read_bounded_history(

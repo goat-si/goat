@@ -480,12 +480,15 @@ pub fn active_branch_lines_at(
 }
 
 /// Collect all distinct native `engine_ref.id`s across every branch of `thread_id` (used when
-/// fencing bot memory resets so dormant sibling refs cannot be resumed afterwards).
-pub fn collect_branch_engine_refs(store: &dyn ThreadStore, thread_id: &ThreadId) -> Vec<String> {
-    let Ok(lines) = super::fork::source::read_source_lines(store, thread_id) else {
-        return Vec::new();
-    };
-    BranchTree::from_lines(&lines, None).all_engine_ref_ids()
+/// fencing bot memory resets so dormant sibling refs cannot be resumed afterwards). Fails closed
+/// if history cannot be read.
+pub fn collect_branch_engine_refs(
+    store: &dyn ThreadStore,
+    thread_id: &ThreadId,
+) -> Result<Vec<String>, String> {
+    let lines =
+        super::fork::source::read_source_lines(store, thread_id).map_err(|err| err.message)?;
+    Ok(BranchTree::from_lines(&lines, None).all_engine_ref_ids())
 }
 
 /// Choose Track A (`NativeResume`) vs Track B (`ContextCarryover` / `FreshRoot`) when switching to
@@ -509,21 +512,31 @@ pub fn plan_branch_switch_execution(
     (BranchExecutionMode::ContextCarryover, None)
 }
 
+/// Resolves whether a rewind request carries a new user input to append atomically: non-empty
+/// `new_text` OR any attachment (attachment-only edit-and-resend maps `None` to `""`).
+pub fn rewind_input_text(
+    new_text: Option<&str>,
+    attachments: &[goat2_contracts::ChatAttachment],
+) -> Option<String> {
+    match new_text {
+        Some(t) if !t.trim().is_empty() || !attachments.is_empty() => Some(t.to_owned()),
+        None if !attachments.is_empty() => Some(String::new()),
+        _ => None,
+    }
+}
+
 /// Validates that any `InputAccepted` line produced by `req` fits within the store's 64 KiB line
 /// limit BEFORE session retirement or workspace file restoration (matches `actor/accept.rs`).
 pub fn validate_rewind_request_input_size(req: &RewindBranchReq) -> Result<(), &'static str> {
-    let Some(text) = req
-        .new_text
-        .as_ref()
-        .filter(|t| !t.trim().is_empty() || !req.attachments.is_empty())
-    else {
+    let Some(text) = rewind_input_text(req.new_text.as_deref(), &req.attachments) else {
         return Ok(());
     };
     let ev = LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-        input_id: InputId::new("in_check"),
+        // Match `new_id("in")` 35-character length so near-limit inputs never pass preflight and fail append.
+        input_id: InputId::new("in_00000000000000000000000000000000"),
         client_request_id: req.client_request_id.clone(),
         from: goat2_contracts::InputSource::User,
-        text: text.clone(),
+        text,
         mode: goat2_contracts::InputMode::Steer,
         attachments: req.attachments.clone(),
         context_records: req.context_records.clone(),
@@ -628,30 +641,27 @@ pub fn build_rewind_events(
             restored_checkpoint_turn: req.restore_checkpoint_turn,
         },
     ))];
-    let input_id = req
-        .new_text
-        .filter(|t| !t.trim().is_empty() || !req.attachments.is_empty())
-        .map(|text| {
-            let id = new_input_id();
-            events.push(LogEvent::InputAccepted(goat2_contracts::InputAccepted {
-                input_id: id.clone(),
-                client_request_id: req.client_request_id,
-                from: goat2_contracts::InputSource::User,
-                text,
-                mode: goat2_contracts::InputMode::Steer,
-                attachments: req.attachments,
-                context_records: req.context_records,
-                starts_run: true,
-                kind: None,
-                source: None,
-                request_hash: None,
-                created_by: Some(goat2_contracts::Actor::User),
-                sender_thread_id: None,
-                creation_source: Some(goat2_contracts::CreationSource::Web),
-                model_override: None,
-            }));
-            id
-        });
+    let input_id = rewind_input_text(req.new_text.as_deref(), &req.attachments).map(|text| {
+        let id = new_input_id();
+        events.push(LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+            input_id: id.clone(),
+            client_request_id: req.client_request_id,
+            from: goat2_contracts::InputSource::User,
+            text,
+            mode: goat2_contracts::InputMode::Steer,
+            attachments: req.attachments,
+            context_records: req.context_records,
+            starts_run: true,
+            kind: None,
+            source: None,
+            request_hash: None,
+            created_by: Some(goat2_contracts::Actor::User),
+            sender_thread_id: None,
+            creation_source: Some(goat2_contracts::CreationSource::Web),
+            model_override: None,
+        }));
+        id
+    });
     (events, input_id)
 }
 

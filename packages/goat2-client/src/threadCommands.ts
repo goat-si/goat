@@ -12,6 +12,7 @@ import type {
 } from "@goat2/contracts-rs";
 import type { TimerPort } from "./ports.ts";
 import { threadKeyParts } from "./threadIdentity.ts";
+import { newestSeqGapBefore } from "./threadSync.ts";
 import type { FrameOf } from "./wire.ts";
 
 export const THREAD_WRONG_FRAME_MESSAGE = "The host answered with the wrong frame.";
@@ -181,7 +182,8 @@ export function requestHistoryPage<Handle>(ports: HistoryPagePorts<Handle>, thre
 export interface OlderPageThread {
   readonly hasOlder: boolean;
   readonly pageReqId: string | null;
-  readonly lines: ReadonlyArray<{ readonly seq: number }>;
+  readonly lines: ReadonlyArray<{ readonly seq: number; readonly type?: string }>;
+  readonly foldedTurns?: ReadonlyArray<{ readonly fromSeq: number; readonly toSeq: number }> | undefined;
   readonly childHasOlder?: boolean | undefined;
   readonly inherited?: { readonly nextCursor?: InheritedCursor | null | undefined } | null | undefined;
 }
@@ -202,7 +204,7 @@ export function planReadOlder(input: {
   if (!thread.hasOlder || thread.pageReqId) return null;
   const parts = threadKeyParts(threadId);
   if (parts && !machine) return { kind: "unavailable", error: REMOTE_MACHINE_UNAVAILABLE };
-  const before = thread.lines[0]?.seq ?? 1;
+  const before = newestSeqGapBefore(thread.lines, thread.foldedTurns) ?? (thread.lines[0]?.seq ?? 1);
   const cursor = !thread.childHasOlder ? thread.inherited?.nextCursor ?? undefined : undefined;
   const frame: ReadPageFrame = {
     type: "read_page", reqId, threadId: parts?.threadId ?? threadId, before, limit, includeInherited: true,

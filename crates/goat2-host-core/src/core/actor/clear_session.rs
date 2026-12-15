@@ -101,19 +101,23 @@ impl Actor {
         Ok(())
     }
 
+    fn clear_bot_brief(&mut self, card: &ThreadCard) {
+        self.brief_due = None;
+        if card.kind == ThreadKind::Bot
+            && let Some(bot) = crate::bot::registry::bot_of_thread(&self.host, &self.id)
+        {
+            let _ = crate::bot::brief::forget_record(&self.host, &bot);
+        }
+    }
+
     async fn retire_for_branch(&mut self, card: &ThreadCard, reason: &str) {
         if self.session.is_some() {
             self.stop_session(reason).await;
         }
         self.pgen += 1;
         self.host.revoke_tokens(&self.id);
-        self.brief_due = None;
         self.portable_delivered = false;
-        if card.kind == ThreadKind::Bot
-            && let Some(bot) = crate::bot::registry::bot_of_thread(&self.host, &self.id)
-        {
-            let _ = crate::bot::brief::forget_record(&self.host, &bot);
-        }
+        self.clear_bot_brief(card);
     }
 
     async fn load_branch_tree(
@@ -147,12 +151,7 @@ impl Actor {
                 return Err(err);
             }
             self.stop_for_reset("session cleared", true).await?;
-            self.brief_due = None;
-            if card.kind == ThreadKind::Bot
-                && let Some(bot) = crate::bot::registry::bot_of_thread(&self.host, &self.id)
-            {
-                let _ = crate::bot::brief::forget_record(&self.host, &bot);
-            }
+            self.clear_bot_brief(&card);
             let appended = self.write_durable(vec![LogEvent::SessionCleared(
                 goat2_contracts::SessionCleared {
                     reason,
@@ -255,6 +254,9 @@ impl Actor {
     }
 
     fn branch_preflight(&self, action: &str) -> Result<(ThreadCard, Fold), Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
         let (card, fold) = self
             .host
             .inner
@@ -265,6 +267,12 @@ impl Actor {
             return Err(Refusal::passing(
                 Reason::ThreadRunning,
                 format!("Stop the current turn before {action}."),
+            ));
+        }
+        if !pending_in(&fold).is_empty() {
+            return Err(Refusal::passing(
+                Reason::InvalidRequest,
+                format!("Clear or send queued messages before {action}."),
             ));
         }
         if let Some(err) = self.reset_preflight_blocker(&fold, action) {
@@ -337,10 +345,14 @@ impl Actor {
                 engine_ref,
                 || InputId::new(new_id("in")),
             );
-            if self.is_fenced() {
-                return Err(fenced_refusal());
-            }
-            let appended = match self.host.append_durable(&self.id, events) {
+            let append_res = if self.is_fenced() {
+                Err(crate::store::StoreError::InvalidEvent(
+                    "thread became fenced before branch write".into(),
+                ))
+            } else {
+                self.host.append_durable(&self.id, events)
+            };
+            let appended = match append_res {
                 Ok(a) => a,
                 Err(store_err) => {
                     if let Some(rid) = redo_id {
@@ -355,11 +367,14 @@ impl Actor {
                         if fence {
                             self.trip_fence();
                         }
-                        return Err(if passing {
+                        return Err(if passing && !self.is_fenced() {
                             Refusal::passing(Reason::InvalidRequest, msg)
                         } else {
                             Refusal::new(Reason::UnknownOutcome, msg)
                         });
+                    }
+                    if self.is_fenced() {
+                        return Err(fenced_refusal());
                     }
                     return Err(self.write_failed(&store_err, OnRefused::Refuse));
                 }

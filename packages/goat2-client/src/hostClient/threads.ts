@@ -276,15 +276,7 @@ export abstract class HostClientThreads extends HostClientCommands {
   /** Switch a branched thread's active head to the most recently active leaf under `targetRunId`. */
   async switchBranch(input: Omit<CommandBody<"switch_branch">, "type">, clientRequestId?: string) {
     const target = this.resolveThreadTarget(input.threadId, input.machine);
-    const result = await this.command(withThreadTarget({ type: "switch_branch" as const, ...input }, target), clientRequestId);
-    const view = this.snapshot.state.threads[input.threadId];
-    if (result.ok && view && view.subId && this.snapshot.connection === "open") {
-      const hasSeqGap = view.lines.some((line, idx) => idx > 0 && line.seq > (view.lines[idx - 1]?.seq ?? 0) + 1);
-      if (view.hasOlder || hasSeqGap) {
-        this.retryThreadView(input.threadId);
-      }
-    }
-    return result;
+    return this.command(withThreadTarget({ type: "switch_branch" as const, ...input }, target), clientRequestId);
   }
 
   private get cursorRegistry(): AgentCursorRegistry<AgentCursorFrameEvent> {

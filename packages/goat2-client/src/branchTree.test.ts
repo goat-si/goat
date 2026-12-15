@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { LogLine } from "@goat2/contracts-rs";
 import { EMPTY_BRANCH_PROJECTION, projectThreadBranches } from "./branchTree.ts";
+import { newestSeqGapBefore } from "./threadSync.ts";
+import { planReadOlder } from "./threadCommands.ts";
 
 const TS = "2026-12-16T00:00:00Z";
 
@@ -186,5 +188,31 @@ describe("projectThreadBranches", () => {
       prevRunId: null,
       nextRunId: "r2",
     });
+  });
+
+  it("keeps sparse branched replays pageable past seq 1 while ignoring linear folded-turn gaps", () => {
+    // Sparse branched replay includes seq 1 (ThreadCreated) + seq 2..4 (branch A) + seq 50 (branch.switched).
+    const sparse = [
+      { seq: 1, type: "thread.created" },
+      { seq: 2, type: "input.accepted" },
+      { seq: 3, type: "run.started" },
+      { seq: 4, type: "run.finished" },
+      { seq: 50, type: "branch.switched" },
+    ];
+    expect(newestSeqGapBefore(sparse)).toBe(50);
+    const plan = planReadOlder({
+      thread: { hasOlder: true, childHasOlder: true, pageReqId: null, lines: sparse },
+      threadId: "t1",
+      machine: undefined,
+      reqId: "p1",
+      limit: 100,
+    });
+    expect(plan).toEqual({
+      kind: "send",
+      cursor: undefined,
+      frame: { type: "read_page", reqId: "p1", threadId: "t1", before: 50, limit: 100, includeInherited: true },
+    });
+    // Linear threads (including folded settled turns) are unaffected by internal seq gaps.
+    expect(newestSeqGapBefore([{ seq: 1 }, { seq: 2 }, { seq: 10 }], [{ fromSeq: 3, toSeq: 9 }])).toBeNull();
   });
 });

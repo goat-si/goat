@@ -10261,11 +10261,11 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         )
         .unwrap();
 
-    for (sub_id, compact) in [("sub_desktop", false), ("sub_compact", true)] {
+    for (sub_id, compact_window) in [("sub_desktop", false), ("sub_compact", true)] {
         let mut ws = connect(&url).await;
         write(
             &mut ws,
-            json!({"type":"subscribe_thread","subId":sub_id,"threadId":id,"compact":compact}),
+            json!({"type":"subscribe_thread","subId":sub_id,"threadId":id,"compactWindow":compact_window}),
         )
         .await;
         let (mut saw_in1, mut saw_r1, mut saw_r1_reply, mut saw_sibling_r2) =
@@ -10298,7 +10298,64 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         }
         assert!(
             saw_in1 && saw_r1 && saw_r1_reply && saw_sibling_r2,
-            "compact={compact}: expected r1 input/run/reply + sibling r2 marker, got in1={saw_in1} r1={saw_r1} reply={saw_r1_reply} r2={saw_sibling_r2}"
+            "compactWindow={compact_window}: expected r1 input/run/reply + sibling r2 marker, got in1={saw_in1} r1={saw_r1} reply={saw_r1_reply} r2={saw_sibling_r2}"
         );
     }
+
+    // Verify a passive subscriber with a sparse replay automatically resets and receives Branch B's
+    // payloads when another client appends a live `branch.switched` back to Branch B (r27).
+    let mut passive_ws = connect(&url).await;
+    write(
+        &mut passive_ws,
+        json!({"type":"subscribe_thread","subId":"sub_passive","threadId":id,"compactWindow":true}),
+    )
+    .await;
+    let _ = read_until(&mut passive_ws, |f| f["type"] == "thread_caught_up").await;
+    let switched = host
+        .store
+        .append(
+            &id,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: Some(RunId::new("r27")),
+                previous_head_run_id: Some(RunId::new("r1")),
+                rewound_before_run_id: None,
+                execution_mode: BranchExecutionMode::ContextCarryover,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+    let _ = host
+        .lines
+        .send(ThreadLive::Line(Arc::new(switched.lines[0].clone())));
+    let (mut saw_reset, mut saw_r27_input, mut saw_r27_reply) = (false, false, false);
+    loop {
+        let f = read(&mut passive_ws).await;
+        if f["type"] == "thread_reset" {
+            saw_reset = true;
+        } else if f["type"] == "thread_event" {
+            let line = &f["line"];
+            if line["type"] == "input.accepted" && line["inputId"] == "in27" {
+                saw_r27_input = true;
+            }
+            if line["type"] == "item.completed" && line["runId"] == "r27" {
+                saw_r27_reply = true;
+            }
+        } else if f["type"] == "thread_event_batch" {
+            for line in f["lines"].as_array().into_iter().flatten() {
+                if line["type"] == "input.accepted" && line["inputId"] == "in27" {
+                    saw_r27_input = true;
+                }
+                if line["type"] == "item.completed" && line["runId"] == "r27" {
+                    saw_r27_reply = true;
+                }
+            }
+        } else if f["type"] == "thread_caught_up" {
+            break;
+        }
+    }
+    assert!(
+        saw_reset && saw_r27_input && saw_r27_reply,
+        "passive sparse subscriber must reset and receive switched branch payloads: reset={saw_reset} in27={saw_r27_input} reply27={saw_r27_reply}"
+    );
 }

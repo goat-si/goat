@@ -127,14 +127,23 @@ pub(super) async fn execute_8(
                 reply,
             })
             .await;
+            let accepted_input = reply.as_ref().is_ok_and(|out| {
+                out.branch_switched
+                    .as_ref()
+                    .is_some_and(|b| b.input_id.is_some())
+            });
+            let confirmed_no_write = reply
+                .as_ref()
+                .is_ok_and(|out| out.branch_switched.is_none())
+                || reply.as_ref().err().is_some_and(|r| r.passing);
             super::send::finish_upload_binding(
                 host,
                 &thread_id,
                 &bound,
                 &marked,
                 &client_request_id,
-                reply.is_ok(),
-                reply.as_ref().err().is_some_and(|r| r.passing),
+                accepted_input,
+                confirmed_no_write,
             );
             let out = reply?;
             Ok(CommandValue {

@@ -17,6 +17,7 @@ import {
   keepTail as sharedKeepTail,
   mergeLines,
   newestRunId,
+  newestSeqGapBefore,
   nextFoldedTurnBefore,
   outputPersisted,
   reopenedNative,
@@ -690,15 +691,22 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       const inherited = frame.inheritedHistory;
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor,
-        ...(inherited ? { inherited: mergeInherited(v.inherited, inherited), inheritedStatus: inheritedStatus(inherited), childHasOlder: v.childHasOlder || inherited.status === "pending", hasOlder: v.hasOlder || inherited.status === "pending" || inherited.nextCursor !== undefined } : {}),
-        nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
-        nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
-        nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
-        replayRule: frame.replayRule ?? 0,
-        // Only a fresh or reset replay folds; a cursor resume sends no digests and the held ones still stand.
-        ...(frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? { foldedTurns: frame.foldedTurns } : {}),
-      })));
+      return none(withThread(state, frame.threadId, (v) => {
+        const folded = frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? frame.foldedTurns : v.foldedTurns;
+        const hasGap = newestSeqGapBefore(v.lines, folded) !== null;
+        return {
+          ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor,
+          childHasOlder: v.childHasOlder || hasGap || inherited?.status === "pending",
+          hasOlder: v.hasOlder || hasGap || inherited?.status === "pending" || inherited?.nextCursor !== undefined,
+          ...(inherited ? { inherited: mergeInherited(v.inherited, inherited), inheritedStatus: inheritedStatus(inherited) } : {}),
+          nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
+          nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
+          nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
+          replayRule: frame.replayRule ?? 0,
+          // Only a fresh or reset replay folds; a cursor resume sends no digests and the held ones still stand.
+          ...(frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? { foldedTurns: frame.foldedTurns } : {}),
+        };
+      }));
     }
     case "page": {
       const t = state.threads[frame.threadId];
@@ -716,13 +724,17 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const held = t.inherited?.nextCursor;
       const keepHeld = !prior && held && (inherited?.status === "pending" || (next && held.lineageHash === next.lineageHash && held.threadId === next.threadId && held.epoch === next.epoch && (next.segment > held.segment || (next.segment === held.segment && next.through >= held.through))));
       const page = inherited && keepHeld ? { ...inherited, nextCursor: held } : inherited;
-      return none(withThread(state, frame.threadId, (v) => ({
-        ...v, lines: mergeLines(frame.lines, v.lines),
-        ...(page && !stuck ? { inherited: mergeInherited(v.inherited, page), inheritedStatus: inheritedStatus(page) } : stuck ? { inheritedStatus: "error" as const } : {}),
-        childHasOlder: frame.hasMore || page?.status === "pending",
-        hasOlder: stuck || frame.hasMore || page?.status === "pending" || page?.nextCursor !== undefined,
-        loadedOlder: true, pageReqId: null, pageCursor: undefined, pageError: stuck ? "History page did not advance." : null,
-      })));
+      return none(withThread(state, frame.threadId, (v) => {
+        const merged = mergeLines(frame.lines, v.lines);
+        const hasGap = newestSeqGapBefore(merged, v.foldedTurns) !== null;
+        return {
+          ...v, lines: merged,
+          ...(page && !stuck ? { inherited: mergeInherited(v.inherited, page), inheritedStatus: inheritedStatus(page) } : stuck ? { inheritedStatus: "error" as const } : {}),
+          childHasOlder: frame.hasMore || hasGap || page?.status === "pending",
+          hasOlder: stuck || frame.hasMore || hasGap || page?.status === "pending" || page?.nextCursor !== undefined,
+          loadedOlder: true, pageReqId: null, pageCursor: undefined, pageError: stuck ? "History page did not advance." : null,
+        };
+      }));
     }
     case "item_started": {
       const t = state.threads[frame.threadId];

@@ -86,40 +86,45 @@ Baseline commit: `475f44f014e` (`origin/goat2`, 2026-12-16).
 |---|---|---|---|
 | `goat/5c2b04e8` | local implementation lane | Wave 1: Core + Contracts + Host + Auto Hub + WS + Web/Desktop UI | updated in commit following this devlog (base `475f44f014e`, 2026-12-16) |
 
-## Verification Proofs (C-Gate R1 Fixes Verified)
+## Verification Proofs (C-Gate R1 & R2 Fixes Verified)
 
-All 10 C-Gate R1 P1 blockers (8 Rust/Host/Store/WS from `gpt-6.3-astra` + 2 Client/Web UI from `claude-opus-5-5`, plus O(N) MRU propagation and accepted-steer parity) resolved:
-- **Rust P1-1 (send admission & Stop hold):** `Command::RewindBranch` reuses `send::prevalidate_user_send`, `resolve_attachments_in_place`, and `finish_upload_binding`; actor prevalidates serialized `InputAccepted` size before session retirement or file restore and releases Stop-hold on edit-and-resend.
-- **Rust P1-2 (compensation & uncertain append):** `compensate_rewind_write_failure` distinguishes `StoreError::is_refused_write()` (compensating redo + answer inspection) from uncertain I/O/sync failures (fences without blind redo and surfaces `redoId` for manual recovery).
-- **Rust P1-3 (default fork source):** `resolve_source_point(..., None)` filters candidates to the active branch when `BranchSwitched` exists.
-- **Rust P1-4 (native eligibility & bot reset):** `provider_supports_native_resume` + `provider_supports_native_turn_fork` require strong native identity and proven provider resumability (`live_resumable` / capability flags); `classify_rewind_fork_result` falls back only on `EngineError::Unsupported(_)`; `memory_withdraw` fences dormant branch `engine_ref`s via `collect_branch_engine_refs`.
-- **Rust P1-5 (carryover fail-closed):** `prepare_turn_handoff` propagates carryover errors into `TurnStartResult::Declined` before engine dispatch so `pending_carryover` survives retries and restarts.
-- **Rust P1-6 (bot brief fail-closed):** `bot/brief.rs` returns empty history instead of falling through to chronological tail when branched history read fails.
-- **Rust P1-7 (WS bounded ancestor backfill):** `ws/replay_branch.rs` packs essential topology + active-branch payloads within `budget.max_bytes` (desktop 1 MiB & compact 128 KiB), and `HostClientThreads::switchBranch` triggers `retryThreadView` when `hasOlder` or a `seq` gap is present.
-- **Rust P1-8 (out-of-order normalization):** `BranchTree` and `active_branch_lines_at` normalize unsorted log lines chronologically, keep accepted steers (`DeliveredAs::Steer`), and compute MRU `last_active_seq` in O(N).
-- **UI P1-1 & P1-2:** `EditFromHereMenu` passes the message's own `rewindRunId` (never `k-1`); `resolveLocalBranchRunId` unwraps fork-qualified `[threadId, rawRunId]` for current-thread rows, excludes inherited parent rows and secondary steer rows.
+All 10 C-Gate R1 P1 blockers (8 Rust/Host/Store/WS from `gpt-6.3-astra` + 2 Client/Web UI from `claude-opus-5-5`, plus O(N) MRU propagation and accepted-steer parity) and all 5 C-Gate R2 P1 blockers from `gpt-6.3-astra` (plus Opus R2 P2s for flicker-free switching and sparse pagination) resolved:
+- **R1 Rust P1-1..8 & UI P1-1..2 (`597360a7bf8`, Opus Client/Web UI R2 PASS `0 P0 / 0 P1`):**
+  - `Command::RewindBranch` reuses `send::prevalidate_user_send`, `resolve_attachments_in_place`, and `finish_upload_binding`; actor prevalidates serialized `InputAccepted` size before session retirement or file restore and releases Stop-hold on edit-and-resend.
+  - `compensate_rewind_write_failure` distinguishes `StoreError::is_refused_write()` (compensating redo + answer inspection) from uncertain I/O/sync failures (fences without blind redo and surfaces `redoId` for manual recovery).
+  - `resolve_source_point(..., None)` filters candidates to the active branch; `provider_supports_native_resume` + `provider_supports_native_turn_fork` require strong native identity and proven provider resumability; `classify_rewind_fork_result` falls back only on `EngineError::Unsupported(_)`; `memory_withdraw` fences dormant branch `engine_ref`s via `collect_branch_engine_refs`.
+  - `prepare_turn_handoff` propagates carryover errors into `TurnStartResult::Declined` before engine dispatch so `pending_carryover` survives retries and restarts; `bot/brief.rs` fails closed when branched history read fails.
+  - `BranchTree` and `active_branch_lines_at` normalize unsorted log lines chronologically, keep accepted steers (`DeliveredAs::Steer`), and compute MRU `last_active_seq` in O(N).
+  - `EditFromHereMenu` passes the message's own `rewindRunId` (never `k-1`); `resolveLocalBranchRunId` unwraps fork-qualified `[threadId, rawRunId]` for current-thread rows and excludes inherited parent rows and secondary steer rows.
+- **R2 Rust P1-1..5 (resolved in follow-up commit on `goat/5c2b04e8`):**
+  - **Upload settlement & attachment-only size check:** `rewind_input_text` unifies text/attachment-only rewind across `validate_rewind_request_input_size` (35-char synthetic `in_...` ID) and `build_rewind_events`; `execute_8_9_14.rs` settles uploads only when `out.branch_switched.input_id.is_some()` and releases tentative bindings on refused checkpoint restores.
+  - **Pending / Stop-held queue guard:** `branch_preflight` refuses branch mutations while `!pending_in(&fold).is_empty()` so an older queued/Stop-held prompt can never run ahead of an edited rewind prompt.
+  - **Preflight & post-restore fence compensation:** `branch_preflight` refuses already-fenced actors before session retirement/file restore; if `self.is_fenced()` trips after `apply_rewind_checkpoint` succeeded, routes through `compensate_rewind_write_failure` so `checkpoint_redo` runs and `redoId` is never dropped.
+  - **Fail-closed bot reset on unreadable branch history:** `collect_branch_engine_refs` returns `Result<Vec<String>, String>` and `memory_withdraw.rs` aborts before `begin_reset` or wiping memory files if dormant branch history cannot be read.
+  - **Server-driven sparse branch reset + gap-aware pagination + flicker-free switch:** `scan_branched_fresh_tail` returns `(lines, sparse)` so `thread_feed.rs` triggers `Again::Reset(ResetReason::TooFarBehind)` for any sparse subscriber receiving live `BranchSwitched` (initiator, second tab, paired phone); `hostClient/threads.ts` drops the flickering `retryThreadView` reset on switch; `threadSync.ts` / `hostStore.ts` inspect internal seq gaps on branched threads (`newestSeqGapBefore`) so truncated active history stays pageable; WS test uses `"compactWindow": compact_window` and proves passive sparse-subscriber live reset + Branch B delivery.
+  - **Host-core ratchet extraction:** Moved pure git-text context/routing helpers (`git_text_context.rs`) into `goat2-host-ports` (`host-core-src-lines: 91489 / 91495`).
 
 Fresh runs on current tree:
 - `scripts/disk-preflight.sh` -> `disk-preflight: ok`, `dev-machine-check: ok, kache 2.4.0`.
 - `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 67 crates, 0 without a layer, 0 layer violations`.
 - `cargo fmt --all -- --check` -> exit 0.
 - `cargo clippy -p goat2-contracts -p goat2-thread-store -p goat2-host-checkpoint -p goat2-host-ports -p goat2-host-core -p goat2-host-bot -p goat2-host-ws -p goat2-parity -p goat2-host --all-targets --locked -- -D warnings` -> exit 0 (0 warnings).
-- `cargo test -p goat2-contracts --test generated --test roundtrip --test frozen_v1 --locked` -> `generated` 7/7, `roundtrip` 49/49, `frozen_v1` 4/4 (plus 171/171 unit tests).
-- `cargo test -p goat2-thread-store --test log_and_fold --locked` -> 20/20 passed.
-- `cargo test -p goat2-host-ports --lib --locked` -> **367/367 passed** (including `core::branch::tests` 4/4, `fork::history_tests`, `fork::source_tests`, `checkpoint_restore::tests`).
+- `cargo test -p goat2-contracts --test generated --test frozen_v1 --locked` -> `generated` 7/7, `frozen_v1` 4/4.
+- `cargo test -p goat2-thread-store --test log_and_fold --locked` -> **20/20 passed**.
+- `cargo test -p goat2-host-ports --lib --locked` -> **367/367 passed** (including `core::branch::tests`, `fork::history_tests`, `fork::source_tests`, `checkpoint_restore::tests`).
+- `cargo test -p goat2-host-core --lib git_text --locked` -> **5/5 passed**.
 - `cargo test -p goat2-host-bot --lib auto_hub::archive::history::tests::project_strips_native_refs_and_checkpoints_from_branch_switched --locked` -> 1/1 passed.
+- `cargo test -p goat2-host-ws --lib ws::tests::branched_fresh_replay --locked` -> **2/2 passed** (including `branched_fresh_replay_preserves_old_active_branch_past_desktop_and_compact_byte_caps` at >1.3 MiB under both desktop 1 MiB and `compactWindow: true` 128 KiB caps + live passive sparse-subscriber `BranchSwitched` reset).
 - `cargo test -p goat2-host --test conversation_branching --locked` -> 2/2 passed.
-- `cargo test -p goat2-host-ws --lib ws::tests::branched_fresh_replay --locked` -> **2/2 passed** (including `branched_fresh_replay_preserves_old_active_branch_past_desktop_and_compact_byte_caps` at >1.3 MiB under both desktop 1 MiB and compact 128 KiB caps).
 - `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` -> `0`.
-- `pnpm --filter @goat2/contracts-rs test && pnpm --filter @goat2/contracts-rs typecheck` -> exit 0.
-- `pnpm --filter @goat2/client test src/branchTree.test.ts src/hostStatusFlags.test.ts` -> 14/14 passed.
+- `pnpm --filter @goat2/client test` -> **265/265 files, 2,493/2,493 passed** (including `branchTree.test.ts` 4/4 and `hostStore.test.ts`).
 - `pnpm --filter @goat2/client typecheck && pnpm --filter @goat2/web typecheck` -> exit 0.
 - `pnpm lint:oxlint` -> `0 warnings and 0 errors` on 12,833 files.
 - `pnpm check:i18n` -> `9 languages, 11412 keys, 0 missing keys, 0 problems`, `0 new` hard-coded UI text.
-- `node scripts/check-ratchets.ts` -> all ratchets PASS (7 improved, 0 regressions).
-- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,723 B gzip`).
+- `node scripts/check-ratchets.ts` -> all ratchets PASS (7 improved, 0 regressions; `host-core-src-lines: 91489 / 91495`).
+- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,721 B gzip`).
 - `pnpm --filter @goat2/web exec vitest run --project browser src/timeline/BranchSwitcher.browser.test.tsx` -> **6/6 passed** in real Chromium.
-- `pnpm --filter @goat2/web exec playwright test e2e/conversation-branching.spec.ts` -> 1/1 passed in real Chromium (6.8s).
+- `pnpm --filter @goat2/web exec playwright test e2e/conversation-branching.spec.ts` -> 1/1 passed in real Chromium (6.6s).
 - `git diff --check` -> exit 0.
 - `NOT RUN:` full workspace `cargo test --workspace` (deferred to PR opt-in CI after release freeze lifts); full Playwright E2E matrix; `apps/mobile` iOS Simulator / Android Emulator (no `apps/mobile` production code touched in Wave 1).
 

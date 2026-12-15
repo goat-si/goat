@@ -2,16 +2,21 @@
 //! `goat2-host-core/src/git_text.rs`).
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
 
 use goat2_contracts::{
     DeliveryOutcome, InputId, InputSource, LogEvent, ModelSelection, ThreadCard, ThreadId,
 };
+use goat2_engine_api::TextGenerationRequest;
 use goat2_host_engines::providers::Providers;
+use goat2_host_forge::git_actions::GitActionError;
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::approval_values::ApprovalValues;
 use goat2_host_store::ThreadStore;
 use goat2_host_worktree::git_text_history::{self, Message};
 use goat2_host_worktree::text_generation_route::resolve_text_generation_route;
+use serde_json::Value;
 
 use super::branch::active_branch_lines_at;
 use super::fork::source::read_source_lines;
@@ -34,6 +39,41 @@ pub fn text_generation_route(
         Some(list) => resolve_text_generation_route(&saved, &list, startable),
         None => startable(saved.instance_id.as_str()).then_some(saved),
     }
+}
+
+/// Executes a schema-validated background text-generation request for git/PR actions.
+pub async fn generate_git_text(
+    providers: &Providers,
+    settings: &SettingsStore,
+    cwd: &Path,
+    prompt: &str,
+    output_schema: Value,
+    reasoning_effort: impl FnOnce(Option<&[goat2_contracts::ProviderOptionSelection]>) -> Option<String>,
+    is_valid: impl FnOnce(&Value, &Value) -> bool,
+) -> Result<Value, GitActionError> {
+    let failure = || GitActionError::Unavailable("Text generation failed.".into());
+    let selection = text_generation_route(providers, settings).ok_or_else(failure)?;
+    let (factory, target, _) = providers
+        .factory_for_start(selection.instance_id.as_str())
+        .map_err(|_| failure())?;
+    let timeout = Duration::from_secs(180);
+    let request = TextGenerationRequest {
+        thread_id: None,
+        model: selection.model,
+        reasoning_effort: reasoning_effort(selection.options.as_deref()),
+        prompt: prompt.to_owned(),
+        output_schema: output_schema.clone(),
+        cwd: cwd.to_owned(),
+        timeout,
+    };
+    let answer = tokio::time::timeout(timeout, factory.generate_text(&target, request))
+        .await
+        .map_err(|_| failure())?
+        .map_err(|_| failure())?;
+    if !is_valid(&output_schema, &answer) {
+        return Err(failure());
+    }
+    Ok(answer)
 }
 
 /// The bounded, redacted active-branch thread history for PR text (must run on a blocking thread).

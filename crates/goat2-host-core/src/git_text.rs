@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_engine_api::TextGenerationRequest;
-pub(crate) use goat2_host_ports::core::git_text_context::{providers_ready, text_generation_route};
+pub(crate) use goat2_host_ports::core::git_text_context::{
+    generate_git_text, providers_ready, text_generation_route, thread_context_from_store,
+};
 use serde_json::Value;
 
 use crate::forge::git_actions::{GitActionError, text_generation::GitTextGenerator};
@@ -34,31 +34,22 @@ pub(crate) fn ready(host: &crate::core::Host) -> bool {
     providers_ready(&host.inner.providers, &host.inner.settings)
 }
 
-/// Collect bounded, historical thread messages away from the async executor.
 pub(crate) async fn thread_context(
     host: &crate::core::Host,
     thread_id: &goat2_contracts::ThreadId,
 ) -> Option<String> {
     let card = host.store().card(thread_id)?;
-    let store = host.store().clone();
-    let thread = thread_id.clone();
-    let values = host.inner.secrets.approval_values().clone();
+    let (store, thread, values) = (
+        host.store().clone(),
+        thread_id.clone(),
+        host.inner.secrets.approval_values().clone(),
+    );
     tokio::task::spawn_blocking(move || {
         thread_context_from_store(store.as_ref(), &thread, &card, values.as_ref())
     })
     .await
     .ok()
     .flatten()
-}
-
-/// The bounded, redacted active-branch thread history for PR text (must run on a blocking thread).
-pub(crate) fn thread_context_from_store(
-    store: &dyn crate::store::ThreadStore,
-    thread: &goat2_contracts::ThreadId,
-    card: &goat2_contracts::ThreadCard,
-    values: &crate::secrets::approval_values::ApprovalValues,
-) -> Option<String> {
-    goat2_host_ports::core::git_text_context::thread_context_from_store(store, thread, card, values)
 }
 
 #[async_trait]
@@ -73,41 +64,27 @@ impl GitTextGenerator for EngineGitTextGenerator {
         prompt: &str,
         output_schema: Value,
     ) -> Result<Value, GitActionError> {
-        let failure = || GitActionError::Unavailable("Text generation failed.".into());
-        let selection =
-            text_generation_route(&self.providers, &self.settings).ok_or_else(failure)?;
-        let (factory, target, _) = self
-            .providers
-            .factory_for_start(selection.instance_id.as_str())
-            .map_err(|_| failure())?;
-        let reasoning_effort =
-            crate::core::instructions::extract_reasoning_effort(selection.options.as_deref());
-        let timeout = Duration::from_secs(180);
-        let request = TextGenerationRequest {
-            thread_id: None,
-            model: selection.model,
-            reasoning_effort,
-            prompt: prompt.to_owned(),
-            output_schema: output_schema.clone(),
-            cwd: cwd.to_owned(),
-            timeout,
-        };
-        let answer = tokio::time::timeout(timeout, factory.generate_text(&target, request))
-            .await
-            .map_err(|_| failure())?
-            .map_err(|_| failure())?;
-        if !valid_generated_value(&output_schema, &answer) {
-            return Err(failure());
-        }
-        Ok(answer)
+        generate_git_text(
+            &self.providers,
+            &self.settings,
+            cwd,
+            prompt,
+            output_schema,
+            crate::core::instructions::extract_reasoning_effort,
+            valid_generated_value,
+        )
+        .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goat2_engine_api::{EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec};
-    use std::sync::Mutex;
+    use goat2_engine_api::{
+        EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec,
+        TextGenerationRequest,
+    };
+    use std::{sync::Mutex, time::Duration};
 
     struct FakeFactory {
         requests: Mutex<Vec<TextGenerationRequest>>,

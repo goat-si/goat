@@ -16,6 +16,9 @@ pub(super) struct Replay {
     pub(super) snapshot_fold: Option<Box<goat2_contracts::Fold>>,
     /// Settled turns a fresh replay folded ([TailBudget::fold_settled]); empty otherwise.
     pub(super) folded: Vec<goat2_contracts::FoldedTurnDigest>,
+    /// True when a branched fresh replay exceeded `budget.max_bytes` and returned a sparse view.
+    /// Live `branch.switched` events reset sparse subscribers so every client gets the new branch.
+    pub(super) sparse_branch: bool,
 }
 
 pub(super) fn local_page(
@@ -682,6 +685,7 @@ pub(super) fn replay_once(
                     snapshot_card: None,
                     snapshot_fold: None,
                     folded: Vec::new(),
+                    sparse_branch: false,
                 });
             }
         }
@@ -689,10 +693,10 @@ pub(super) fn replay_once(
     let is_branched = card_fold
         .as_ref()
         .is_some_and(|(_, fold)| fold.branch_state.is_some());
-    let lines = if is_branched {
+    let (lines, sparse_branch) = if is_branched {
         super::replay_branch::scan_branched_fresh_tail(store, id, last, budget)?
     } else {
-        scan_fresh_tail(store, id, last, budget)?
+        (scan_fresh_tail(store, id, last, budget)?, false)
     };
     let upto = lines.last().map_or(last, |(line, _)| line.seq.max(last));
     let has_base_line = lines.iter().any(|(line, _)| {
@@ -739,6 +743,7 @@ pub(super) fn replay_once(
         snapshot_card,
         snapshot_fold,
         folded,
+        sparse_branch,
     })
 }
 // discipline-allow: suppression-reason moved unchanged from ws/mod.rs (PART_HOT W3 slice 4); the arguments are the feed inputs.
@@ -753,14 +758,15 @@ pub(super) async fn do_replay(
     budget: TailBudget,
     accept_batches: bool,
     include_inherited: bool,
-) -> Option<ThreadCursor> {
+) -> Option<(ThreadCursor, bool)> {
     let store = host.store();
     let read_id = id.clone();
     let fresh = after.is_none();
     let result = tokio::task::spawn_blocking(move || {
         let replay = replay(store.as_ref(), &read_id, after, forced, budget)?;
         let inherited = if include_inherited && (fresh || replay.reset.is_some()) {
-            if replay.lines.first().is_some_and(|(line, _)| line.seq == 1) {
+            if !replay.sparse_branch && replay.lines.first().is_some_and(|(line, _)| line.seq == 1)
+            {
                 crate::core::fork::history::inherited_page(
                     store.as_ref(),
                     &read_id,
@@ -911,5 +917,5 @@ pub(super) async fn do_replay(
             folded_turns: replay.folded,
         },
     );
-    Some(cursor)
+    Some((cursor, replay.sparse_branch))
 }

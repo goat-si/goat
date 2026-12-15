@@ -386,3 +386,29 @@ export function foldedTurnsFrom<D extends Pick<FoldedTurnDigest, "toSeq">>(
   const kept = digests?.filter((digest) => digest.toSeq >= firstSeq);
   return kept && kept.length > 0 ? kept : undefined;
 }
+
+/**
+ * Returns the upper `before` seq cursor of the newest unloaded history gap in `lines`, or `null`
+ * when `lines` has no unloaded gap. Internal gaps (past `seq === 1`) are inspected ONLY on
+ * branched threads (which can receive sparse active-branch replays from `replay_branch.rs`),
+ * leaving linear & folded-turn threads strictly on the `first.seq > 1` rule.
+ */
+export function newestSeqGapBefore(
+  lines: ReadonlyArray<{ readonly seq: number; readonly type?: string }>,
+  foldedTurns?: ReadonlyArray<Pick<FoldedTurnDigest, "fromSeq" | "toSeq">> | undefined,
+): number | null {
+  if (lines.length === 0) return null;
+  const first = lines[0];
+  if (first && first.seq > 1) return first.seq;
+  if (!lines.some((line) => line.type === "branch.switched")) return null;
+  for (let i = lines.length - 1; i >= 1; i--) {
+    const cur = lines[i];
+    const prev = lines[i - 1];
+    if (!cur || !prev || cur.seq <= prev.seq + 1) continue;
+    const gapStart = prev.seq + 1;
+    const gapEnd = cur.seq - 1;
+    const insideFold = foldedTurns?.some((d) => gapStart >= d.fromSeq && gapEnd <= d.toSeq) ?? false;
+    if (!insideFold) return cur.seq;
+  }
+  return null;
+}

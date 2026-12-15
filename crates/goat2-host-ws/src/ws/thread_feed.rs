@@ -64,7 +64,7 @@ pub(super) async fn thread(
     // While this subscription lives the thread is open: its remote children's machines stay linked.
     let _view = host.open_thread_view(&id);
     let (mut rx, snapshot) = host.watch_thread(&id);
-    let Some(mut sent) = do_replay(
+    let Some((mut sent, mut sparse_branch)) = do_replay(
         &host,
         &full,
         &sub,
@@ -194,14 +194,20 @@ pub(super) async fn thread(
                 update = rx.recv() => match update {
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
                         streams.flush(host.as_ref(), &tx, &full, &sub, &id);
-                        streams.past_replay = true;
-                        last = line.seq;
-                        // Serialized once for every subscription of this thread (Perf-R8).
-                        send_line(&FANOUT, &tx, &full, &sub, &id, &line);
-                        // Queued unless this subscription is dropping: the first drop makes every
-                        // later frame drop too, so the client has every line up to this one.
-                        if !tx.behind() {
-                            sent.seq = line.seq;
+                        if sparse_branch
+                            && matches!(line.event, goat2_contracts::LogEvent::BranchSwitched(_))
+                        {
+                            again = Some(Again::Reset(ResetReason::TooFarBehind));
+                        } else {
+                            streams.past_replay = true;
+                            last = line.seq;
+                            // Serialized once for every subscription of this thread (Perf-R8).
+                            send_line(&FANOUT, &tx, &full, &sub, &id, &line);
+                            // Queued unless this subscription is dropping: the first drop makes every
+                            // later frame drop too, so the client has every line up to this one.
+                            if !tx.behind() {
+                                sent.seq = line.seq;
+                            }
                         }
                     }
                     Ok(ThreadLive::Text { item_id, stream, offset, stream_kind, text }) => {
@@ -282,7 +288,7 @@ pub(super) async fn thread(
             };
             // The same answer a subscribe_thread with this cursor gets: the store may still answer
             // a reset for it (another epoch, or more than the replay bound behind).
-            let Some(cursor) = do_replay(
+            let Some((cursor, next_sparse)) = do_replay(
                 &host,
                 &full,
                 &sub,
@@ -297,6 +303,9 @@ pub(super) async fn thread(
             else {
                 return;
             };
+            if matches!(again, Again::Reset(_)) || next_sparse {
+                sparse_branch = next_sparse;
+            }
             last = cursor.seq;
             sent = cursor;
             streams.load(host.as_ref(), &full, &sub, &id, items);
