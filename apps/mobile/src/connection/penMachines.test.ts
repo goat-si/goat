@@ -312,4 +312,3 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
     }
   });
 });
-
