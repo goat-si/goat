@@ -17,9 +17,8 @@ use goat2_mobile_transport::pen::client::{
     CachedHints, PenDialOptions, WinningPathKind, fetch_direct_answer,
 };
 use goat2_mobile_transport::pen::identity::{PenIdentity, encode_b64url};
-use goat2_mobile_transport::pen::pathrace::{DirectAddrCache, validate_direct_socket_addr};
+use goat2_mobile_transport::pen::pathrace::{DirectAddrCache, shared_direct_candidate};
 use goat2_mobile_transport::pen::wire::allowed_relays;
-use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,10 +120,7 @@ fn parse_snapshot(raw: &str, allow_loopback: bool) -> CachedHints {
     let direct = snapshot
         .direct
         .into_iter()
-        .filter(|a| {
-            validate_direct_socket_addr(a, allow_loopback).is_some()
-                && a.parse::<SocketAddr>().is_ok_and(|s| s.to_string() == *a)
-        })
+        .filter(|a| shared_direct_candidate(a, allow_loopback).is_some())
         .take(MAX_SNAPSHOT_ITEMS)
         .collect();
     let relays = snapshot

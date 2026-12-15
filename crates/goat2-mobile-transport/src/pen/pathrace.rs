@@ -64,6 +64,13 @@ pub fn validate_direct_socket_addr(raw: &str, allow_loopback: bool) -> Option<So
     None
 }
 
+/// A cached direct candidate another transport's cache handed over (`pen/mobile`
+/// `DirectAddrCache.SharedHints`): accepted only in its canonical bare `ip:port` form and only when
+/// this transport dials it (`pen/conformance-vectors/06-direct-hint-handoff.json`).
+pub fn shared_direct_candidate(raw: &str, allow_loopback: bool) -> Option<SocketAddr> {
+    validate_direct_socket_addr(raw, allow_loopback).filter(|addr| addr.to_string() == raw)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateKind {
     Direct,

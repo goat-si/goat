@@ -22,12 +22,12 @@ use goat2_mobile_transport::pen::noise::{
 };
 use goat2_mobile_transport::pen::pathrace::{
     CandidateKind, RaceEvent, RaceOutcome, compute_schedule, evaluate_race_events, is_tailscale_ip,
-    plan_candidates, validate_magicdns_answer,
+    plan_candidates, shared_direct_candidate, validate_magicdns_answer,
 };
 use goat2_mobile_transport::pen::stream::{PenStreamState, StreamRecord};
 use goat2_mobile_transport::pen::wire::{
     ACK_EVERY, ChannelTag, HEADER_LEN, MAX_ACK, MAX_RELAY_MESSAGE, MuxFrame, RelayAckTracker,
-    TunnelMuxState, WireError, challenge_message, close_code, decode_pairing_qr,
+    TunnelMuxState, WireError, allowed_relays, challenge_message, close_code, decode_pairing_qr,
     effective_relay_close_code, is_control_stream, parse_ack, relay_origin, websocket_url,
 };
 use serde::Deserialize;
@@ -1510,6 +1510,87 @@ fn conformance_05_identity_login() {
             "assertion check {}: {:?}",
             ac.name,
             res
+        );
+    }
+}
+
+// ---- 06-direct-hint-handoff.json ----
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectHintVectors {
+    version: String,
+    go_stored_to_rust: Vec<GoStoredToRust>,
+    rust_answer_to_go: Vec<RustAnswerToGo>,
+    rust_snapshot_rejects: Vec<String>,
+    relays: Vec<RelayHandoff>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoStoredToRust {
+    stored: String,
+    shared: Option<String>,
+    rust_dials: bool,
+}
+
+#[derive(Deserialize)]
+struct RustAnswerToGo {
+    answer: String,
+    stored: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RelayHandoff {
+    offered: String,
+    allowed: Option<String>,
+}
+
+// The Rust side of the Go-owned cache handoff (Go checks the same file in
+// pen/conformance-vectors/direct_hints_test.go): Rust dials every bare candidate Go hands it, never
+// Go's stored ws:// spelling; every candidate Rust would hand Go is one Go stores; both allowlists
+// keep the same relay spellings.
+#[test]
+fn conformance_direct_hint_handoff() {
+    let v: DirectHintVectors = read_vector_json("06-direct-hint-handoff.json");
+    assert_eq!(v.version, "pen-conformance/1");
+    for c in &v.go_stored_to_rust {
+        assert!(
+            shared_direct_candidate(&c.stored, false).is_none(),
+            "Rust must never take Go's stored spelling {:?}",
+            c.stored
+        );
+        match &c.shared {
+            Some(shared) => assert_eq!(
+                shared_direct_candidate(shared, false).is_some(),
+                c.rust_dials,
+                "shared {shared:?}"
+            ),
+            None => assert!(!c.rust_dials),
+        }
+    }
+    for c in &v.rust_answer_to_go {
+        if shared_direct_candidate(&c.answer, false).is_some() {
+            assert!(
+                c.stored.is_some(),
+                "Go drops {:?}, which Rust would hand it",
+                c.answer
+            );
+        }
+    }
+    for raw in &v.rust_snapshot_rejects {
+        assert!(
+            shared_direct_candidate(raw, false).is_none(),
+            "Rust took {raw:?}"
+        );
+    }
+    for c in &v.relays {
+        let got = allowed_relays(ChannelTag::Release, std::slice::from_ref(&c.offered));
+        assert_eq!(
+            got,
+            c.allowed.iter().cloned().collect::<Vec<_>>(),
+            "offered {:?}",
+            c.offered
         );
     }
 }
