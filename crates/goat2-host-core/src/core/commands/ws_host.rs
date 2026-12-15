@@ -843,6 +843,9 @@ impl WsHost for Host {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         Some(self.inner.forge.checkpoints().clone())
     }
+    fn board(&self) -> Option<Arc<goat2_host_ports::board::HostBoardRuntime>> {
+        Some(self.inner.mcp.board().clone())
+    }
     fn card_runtime_busy(&self, card: &ThreadCard) -> bool {
         crate::worktree::restore::card_is_busy(self, card)
     }

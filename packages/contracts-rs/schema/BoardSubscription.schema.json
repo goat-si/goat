@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "BoardEpoch": {
+      "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
+      "type": "string"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardSummary": {
+      "description": "One board as a list row or header shows it.",
+      "properties": {
+        "activeMemberCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "epoch": {
+          "$ref": "#/$defs/BoardEpoch"
+        },
+        "highWater": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastEventAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "planRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "readOnly": {
+          "description": "History is damaged or from a newer build; the board can be read but not written.",
+          "type": "boolean"
+        },
+        "retainedFromSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tombstoned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId",
+        "ownerThreadId",
+        "epoch",
+        "highWater",
+        "retainedFromSeq",
+        "activeMemberCount",
+        "planRevision",
+        "tombstoned",
+        "readOnly"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer to `subscribe_board` (`commandResult.value.boardSubscription`). `board_update` frames for\nthe board follow it, each after `afterSeq`; a failed subscribe answers a `command_result` error whose\n`reason` is the board error code and whose `details` is the [BoardErrorBody].",
+  "properties": {
+    "afterSeq": {
+      "description": "Events after this sequence (and the given epoch) arrive as `board_update` frames: the\nsubscribe's `afterSeq`, or the board's high water when none was given.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "summary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Absent when the owner has not created the board yet (nothing is created); updates start once it\nexists."
+    }
+  },
+  "required": [
+    "boardId",
+    "afterSeq"
+  ],
+  "title": "BoardSubscription",
+  "type": "object"
+}

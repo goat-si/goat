@@ -446,6 +446,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 codex_hooks: bool,
+                /// This host serves the thread board frames (capability [crate::BOARD_WS_CAPABILITY]:
+                /// `subscribe_board`, `unsubscribe_board`, `board_action`, `board_update`). Omitted when
+                /// false, which is also what a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                board_ws: bool,
                 /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
                 /// switch, as a host before this field sends; the UI shows the switch only when present.
                 #[serde(default, skip_serializing_if = "Option::is_none")]

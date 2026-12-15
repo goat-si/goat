@@ -1074,6 +1074,11 @@ async fn phone_connection(
                     h.capabilities
                         .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
                 }
+                // Thread boards (ws/board.rs): read and watch with orchestration:read, act with operate.
+                if app.host.board().is_some() {
+                    h.capabilities
+                        .push(goat2_contracts::BOARD_WS_CAPABILITY.to_owned());
+                }
                 // This host decides phone alerts and sends them on this socket (phone_alert frames).
                 // Temporary web sessions never receive them.
                 if app.options.phone_alerts.is_some() {

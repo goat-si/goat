@@ -55,6 +55,10 @@
         }
       ]
     },
+    "BoardEpoch": {
+      "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
+      "type": "string"
+    },
     "BoardEventId": {
       "description": "One board event (`bev_<uuid>`).",
       "type": "string"
@@ -132,6 +136,23 @@
       "description": "One membership of a thread on a board (`bmb_<uuid>`).",
       "type": "string"
     },
+    "BoardMembersInput": {
+      "additionalProperties": false,
+      "description": "`board.members`.",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "includeInactive": {
+          "description": "Include members that left.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId"
+      ],
+      "type": "object"
+    },
     "BoardOutcome": {
       "additionalProperties": false,
       "description": "One declared outcome. Outcomes carry no status: progress lives in events and receipts.",
@@ -146,6 +167,19 @@
       "required": [
         "id",
         "text"
+      ],
+      "type": "object"
+    },
+    "BoardPlanReadInput": {
+      "additionalProperties": false,
+      "description": "`board.plan.read`.",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        }
+      },
+      "required": [
+        "boardId"
       ],
       "type": "object"
     },
@@ -239,12 +273,64 @@
         "clientRequestId"
       ],
       "type": "object"
+    },
+    "BoardReadInput": {
+      "additionalProperties": false,
+      "description": "`board.read`: events after a cursor; the newest window when `afterSeq` is absent.",
+      "properties": {
+        "afterSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardEpoch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The epoch the cursor belongs to; required with `afterSeq`."
+        },
+        "limit": {
+          "description": "At most [BOARD_READ_MAX_LIMIT].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "Case-insensitive text filter within what the caller may see.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "boardId"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.",
+  "description": "A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.\n\nThe WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,\n`join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the\nperson's explicit hand-off of one thread onto a board.",
   "oneOf": [
     {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "const": "post",
@@ -261,6 +347,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "const": "ack",
@@ -277,6 +364,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "const": "join",
@@ -293,6 +381,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "const": "leave",
@@ -309,6 +398,7 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "const": "plan_update",
@@ -321,6 +411,116 @@
       "required": [
         "action",
         "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "`board.read` as the person: every event, members' pre-join history included.",
+      "properties": {
+        "action": {
+          "const": "read",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/BoardReadInput"
+        }
+      },
+      "required": [
+        "action",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "members",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/BoardMembersInput"
+        }
+      },
+      "required": [
+        "action",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "plan_read",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/BoardPlanReadInput"
+        }
+      },
+      "required": [
+        "action",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The board's summary, or none when the owner never created one (nothing is created).",
+      "properties": {
+        "action": {
+          "const": "summary",
+          "type": "string"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        }
+      },
+      "required": [
+        "action",
+        "boardId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The boards a thread owns or is an active member of.",
+      "properties": {
+        "action": {
+          "const": "list_for_thread",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "action",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The person enrols `threadId` on the board as an explicit member: it sees only what is posted\nfrom its join on (`joinedAtSeq = highWater + 1`). Both threads must exist on this host and share\na trust partition; the owner's board is created when it has none yet. Moving a thread under\nanother never enrols it by itself.",
+      "properties": {
+        "action": {
+          "const": "join_thread",
+          "type": "string"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "action",
+        "boardId",
+        "threadId"
       ],
       "type": "object"
     }

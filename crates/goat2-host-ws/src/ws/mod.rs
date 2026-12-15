@@ -1,5 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+mod board;
 pub mod client_compression;
 mod codec;
 mod codex_hooks;
@@ -214,6 +215,8 @@ struct App {
     provider_oauth_relay: Arc<crate::provider_oauth_relay::ProviderOAuthRelay>,
     /// Tests only ([WriterPause]); None in a served router.
     pause: Option<Arc<WriterPause>>,
+    /// The board live view (capability board_ws/1); None when the host serves no boards.
+    board: Option<Arc<board::BoardHub>>,
 }
 
 /// Tests: holds the socket writer of every connection of one router (frames stay queued) until
@@ -496,6 +499,7 @@ fn router_inner(
             get(get_help_docs).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
         )
         .with_state(App {
+            board: host.board().map(board::BoardHub::new),
             host,
             options,
             inbox_wires: Arc::default(),
@@ -581,6 +585,7 @@ async fn get_help_docs(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWires>) -> App {
     App {
+        board: host.board().map(board::BoardHub::new),
         host,
         options,
         inbox_wires,

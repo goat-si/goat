@@ -510,3 +510,16 @@ pub(super) fn closed_list_refs<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
+
+closed_frame!(closed_subscribe_board, (String, crate::BoardId, Option<u64>, Option<crate::BoardEpoch>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, board_id: crate::BoardId,
+    #[serde(default, with = "crate::serde_util::safe_u64_nonnull")] after_seq: Option<u64>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] epoch: Option<crate::BoardEpoch>
+}, |r: Raw| (r.req_id, r.board_id, r.after_seq, r.epoch));
+closed_frame!(closed_unsubscribe_board, (String, crate::BoardId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, board_id: crate::BoardId
+}, |r: Raw| (r.req_id, r.board_id));
+closed_frame!(closed_board_action, (String, String, crate::BoardWsAction), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    action: crate::BoardWsAction
+}, |r: Raw| (r.req_id, r.client_request_id, r.action));

@@ -3,6 +3,8 @@ import type { AccountJoinApprovalRequest } from "./AccountJoinApprovalRequest.ts
 import type { AgentCursorSnapshot } from "./AgentCursorSnapshot.ts";
 import type { ArtifactRecord } from "./ArtifactRecord.ts";
 import type { AttentionGap } from "./AttentionGap.ts";
+import type { BoardId } from "./BoardId.ts";
+import type { BoardUpdate } from "./BoardUpdate.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
@@ -419,6 +421,12 @@ threadGroups?: boolean,
  */
 codexHooks?: boolean,
 /**
+ * This host serves the thread board frames (capability [crate::BOARD_WS_CAPABILITY]:
+ * `subscribe_board`, `unsubscribe_board`, `board_action`, `board_update`). Omitted when
+ * false, which is also what a host before this field sends.
+ */
+boardWs?: boolean,
+/**
  * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
  * switch, as a host before this field sends; the UI shows the switch only when present.
  */
@@ -824,4 +832,4 @@ updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_br
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "sign_in_changed", kind: SignInChangeKind, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, } | { "type": "live_view_remote_changed", state: LiveViewRemoteState, };
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "sign_in_changed", kind: SignInChangeKind, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, } | { "type": "live_view_remote_changed", state: LiveViewRemoteState, } | { "type": "board_update", boardId: BoardId, update: BoardUpdate, };

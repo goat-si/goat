@@ -1,0 +1,201 @@
+{
+  "$defs": {
+    "BoardEpoch": {
+      "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
+      "type": "string"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    },
+    "BoardMembership": {
+      "description": "One thread's membership on a board.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "joinedAtSeq": {
+          "description": "First sequence this membership may see.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastReadSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "membershipGeneration": {
+          "description": "Bumped on every join of the same thread; a stale generation cannot act.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/BoardMembershipOrigin"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "trustPartition": {
+          "$ref": "#/$defs/BoardTrustPartition"
+        }
+      },
+      "required": [
+        "memberId",
+        "threadKey",
+        "origin",
+        "membershipGeneration",
+        "joinedAtSeq",
+        "active",
+        "lastReadSeq",
+        "trustPartition"
+      ],
+      "type": "object"
+    },
+    "BoardMembershipOrigin": {
+      "description": "How a thread became a member.",
+      "oneOf": [
+        {
+          "const": "owner",
+          "description": "The thread that owns the board.",
+          "type": "string"
+        },
+        {
+          "const": "implicit_child",
+          "description": "A child the owner started; sees the board from its first event.",
+          "type": "string"
+        },
+        {
+          "const": "explicit_join",
+          "description": "A thread that joined later; sees nothing before `joinedAtSeq`.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardSummary": {
+      "description": "One board as a list row or header shows it.",
+      "properties": {
+        "activeMemberCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "epoch": {
+          "$ref": "#/$defs/BoardEpoch"
+        },
+        "highWater": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastEventAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "planRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "readOnly": {
+          "description": "History is damaged or from a newer build; the board can be read but not written.",
+          "type": "boolean"
+        },
+        "retainedFromSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tombstoned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId",
+        "ownerThreadId",
+        "epoch",
+        "highWater",
+        "retainedFromSeq",
+        "activeMemberCount",
+        "planRevision",
+        "tombstoned",
+        "readOnly"
+      ],
+      "type": "object"
+    },
+    "BoardThreadBoard": {
+      "description": "One board a thread belongs to, as `list_for_thread` returns it.",
+      "properties": {
+        "membership": {
+          "$ref": "#/$defs/BoardMembership"
+        },
+        "summary": {
+          "$ref": "#/$defs/BoardSummary"
+        }
+      },
+      "required": [
+        "summary",
+        "membership"
+      ],
+      "type": "object"
+    },
+    "BoardTrustPartition": {
+      "description": "Which trust partition a membership belongs to. External members (channels, remote peers) never mix\nauthority with personal ones.",
+      "enum": [
+        "personal",
+        "external"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer to `list_for_thread`: the thread's own board first, then the boards it joined, by board id.",
+  "properties": {
+    "boards": {
+      "items": {
+        "$ref": "#/$defs/BoardThreadBoard"
+      },
+      "type": "array"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "truncated": {
+      "description": "More than [BOARD_WS_LIST_MAX] boards matched; the rest were left out.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "threadId",
+    "boards"
+  ],
+  "title": "BoardThreadBoards",
+  "type": "object"
+}

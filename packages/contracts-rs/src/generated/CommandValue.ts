@@ -13,6 +13,8 @@ import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
 import type { ArtifactWriteValue } from "./ArtifactWriteValue.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
+import type { BoardSubscription } from "./BoardSubscription.ts";
+import type { BoardWsActionResult } from "./BoardWsActionResult.ts";
 import type { BotChannelResult } from "./BotChannelResult.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
@@ -712,4 +714,12 @@ preCompactFork?: PreCompactForkResult,
 /**
  * Result of `codex_hooks` (`list` or `update`).
  */
-codexHooks?: CodexHooksResult, };
+codexHooks?: CodexHooksResult,
+/**
+ * Result of `subscribe_board`.
+ */
+boardSubscription?: BoardSubscription,
+/**
+ * Result of `board_action`.
+ */
+boardAction?: BoardWsActionResult, };

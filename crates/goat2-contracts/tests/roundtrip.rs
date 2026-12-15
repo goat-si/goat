@@ -429,6 +429,10 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "board_plan_read_result" => roundtrip::<BoardPlanReadResult>(value),
         "board_plan_update_input" => roundtrip::<BoardPlanUpdateInput>(value),
         "board_plan_update_result" => roundtrip::<BoardPlanUpdateResult>(value),
+        "board_ws_action_result" => roundtrip::<BoardWsActionResult>(value),
+        "board_subscription" => roundtrip::<BoardSubscription>(value),
+        "board_thread_board" => roundtrip::<BoardThreadBoard>(value),
+        "board_thread_boards" => roundtrip::<BoardThreadBoards>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -825,6 +829,10 @@ fn schema(root: &str) -> Value {
         "board_plan_read_result" => s!(BoardPlanReadResult),
         "board_plan_update_input" => s!(BoardPlanUpdateInput),
         "board_plan_update_result" => s!(BoardPlanUpdateResult),
+        "board_ws_action_result" => s!(BoardWsActionResult),
+        "board_subscription" => s!(BoardSubscription),
+        "board_thread_board" => s!(BoardThreadBoard),
+        "board_thread_boards" => s!(BoardThreadBoards),
         _ => panic!("unknown root {root}"),
     }
 }

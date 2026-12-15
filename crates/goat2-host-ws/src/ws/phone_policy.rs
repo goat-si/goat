@@ -47,8 +47,20 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // The connection's own push policy (lane goat2_perf_host_push): no data, only pacing.
         ClientFrame::Pong { .. }
         | ClientFrame::Unsubscribe { .. }
+        | ClientFrame::UnsubscribeBoard { .. }
         | ClientFrame::SetPush { .. }
         | ClientFrame::SetClientPresence { .. } => PhoneFramePolicy::SessionControl,
+        // Thread boards on this host (ws/board.rs, board_ws/1): a phone watches and reads them with the
+        // scope it reads threads with, and posts, edits the plan or enrols a thread with operate scope.
+        // The phone acts as the person, never as a thread.
+        ClientFrame::SubscribeBoard { .. } => PhoneFramePolicy::Scope("orchestration:read"),
+        ClientFrame::BoardAction { action, .. } => {
+            if action.is_mutation() {
+                PhoneFramePolicy::Scope("orchestration:operate")
+            } else {
+                PhoneFramePolicy::Scope("orchestration:read")
+            }
+        }
         // Another machine's own git and forge CLIs (Settings > Source Control, no thread) are
         // desktop-only: a phone reaches every machine itself (1-hop) and never pivots through a
         // host to another. A thread's forge check on another machine stays a panel read below.

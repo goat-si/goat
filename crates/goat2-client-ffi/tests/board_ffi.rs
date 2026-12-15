@@ -397,3 +397,37 @@ fn swift_and_kotlin_bindings_carry_the_board_surface() {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }
 }
+
+#[test]
+fn a_resync_update_refuses_with_its_cursor_details_and_leaves_the_scope_unchanged() {
+    let handle = BoardProjectorHandle::new();
+    let base = handle
+        .reset_snapshot_json(scope(), snapshot_json(0))
+        .expect("reset")
+        .revision;
+    let resync = include_str!("../../goat2-contracts/tests/fixtures/board_update/resync.json");
+    assert_eq!(
+        handle.apply_update_json(scope(), resync.to_owned()),
+        Err(FfiBoardRejection::ResyncRequired {
+            code: "cursor_expired".into(),
+            retained_from_seq: Some(40),
+            current_epoch: None,
+        })
+    );
+    assert_eq!(handle.revision(scope()).expect("revision"), Some(base));
+
+    let mut epoch: Value = serde_json::from_str(resync).expect("json");
+    epoch["error"] =
+        json!({"code": "epoch_mismatch", "message": "replaced", "currentEpoch": "epoch-next"});
+    assert!(matches!(
+        handle.apply_update_json(scope(), epoch.to_string()),
+        Err(FfiBoardRejection::ResyncRequired { code, current_epoch: Some(next), .. })
+            if code == "epoch_mismatch" && next == "epoch-next"
+    ));
+    let mut other: Value = serde_json::from_str(resync).expect("json");
+    other["boardId"] = json!("brd_thr_other");
+    assert!(matches!(
+        handle.apply_update_json(scope(), other.to_string()),
+        Err(FfiBoardRejection::BoardMismatch { .. })
+    ));
+}

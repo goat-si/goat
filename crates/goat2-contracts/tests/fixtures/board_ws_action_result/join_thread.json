@@ -1,0 +1,16 @@
+{
+  "action": "join_thread",
+  "result": {
+    "epoch": "7f0c2a8e-1c1e-4b7a-9a52-0d6c2b1f9e10",
+    "membership": {
+      "active": true,
+      "joinedAtSeq": 13,
+      "lastReadSeq": 14,
+      "memberId": "bmb_worker_1",
+      "membershipGeneration": 2,
+      "origin": "explicit_join",
+      "threadKey": "thr_worker_1",
+      "trustPartition": "personal"
+    }
+  }
+}

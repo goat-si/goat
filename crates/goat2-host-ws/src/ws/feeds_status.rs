@@ -404,6 +404,7 @@ pub(super) async fn host_status(
                         thread_groups,
                         // Codex lifecycle hook discovery and trust review (ws/codex_hooks.rs).
                         codex_hooks: host.codex_hooks_served(),
+                        board_ws: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.

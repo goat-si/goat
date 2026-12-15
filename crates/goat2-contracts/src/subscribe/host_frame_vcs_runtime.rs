@@ -441,6 +441,13 @@ macro_rules! host_frame_vcs_runtime {
             LiveViewRemoteChanged {
                 state: crate::LiveViewRemoteState,
             },
+            /// A change on a board this connection watches (`subscribe_board`, capability
+            /// [crate::BOARD_WS_CAPABILITY]). Events arrive in `seq` order, each once, after the
+            /// subscription's `afterSeq`; a `resync` update ends the subscription.
+            BoardUpdate {
+                board_id: crate::BoardId,
+                update: crate::BoardUpdate,
+            },
         }
     };
 }

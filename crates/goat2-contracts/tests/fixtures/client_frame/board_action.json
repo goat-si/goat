@@ -1,0 +1,10 @@
+{
+  "type": "board_action",
+  "reqId": "r-board-3",
+  "clientRequestId": "c-board-3",
+  "action": {
+    "action": "join_thread",
+    "boardId": "brd_thr_owner_1",
+    "threadId": "thr_worker_1"
+  }
+}

@@ -543,6 +543,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BoardPlanReadResult>(&cfg)?;
         export::<BoardPlanUpdateInput>(&cfg)?;
         export::<BoardPlanUpdateResult>(&cfg)?;
+        export::<BoardWsActionResult>(&cfg)?;
+        export::<BoardSubscription>(&cfg)?;
+        export::<BoardThreadBoard>(&cfg)?;
+        export::<BoardThreadBoards>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

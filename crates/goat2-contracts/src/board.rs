@@ -80,6 +80,14 @@ pub const BOARD_WAIT_MAX_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 pub const BOARD_CLIENT_REQUEST_ID_MAX_BYTES: usize = 128;
 /// Most outcomes in a board plan.
 pub const BOARD_PLAN_MAX_OUTCOMES: usize = 64;
+/// Capability a host advertises when it serves the board WebSocket frames (`subscribe_board`,
+/// `unsubscribe_board`, `board_action` and `board_update`): `phone_hello.hello.capabilities` and
+/// `host_status.boardWs`.
+pub const BOARD_WS_CAPABILITY: &str = "board_ws/1";
+/// Most boards one WebSocket connection watches at once; another `subscribe_board` is refused.
+pub const BOARD_WS_MAX_SUBSCRIPTIONS: usize = 32;
+/// Most boards `list_for_thread` returns.
+pub const BOARD_WS_LIST_MAX: usize = 64;
 
 impl BoardId {
     /// The board owned by `owner`.
@@ -747,18 +755,177 @@ pub struct BoardSummary {
 }
 
 /// A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.
+///
+/// The WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,
+/// `join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the
+/// person's explicit hand-off of one thread onto a board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "action",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BoardWsAction {
+    Post {
+        input: BoardPostInput,
+    },
+    Ack {
+        input: BoardAckInput,
+    },
+    Join {
+        input: BoardJoinInput,
+    },
+    Leave {
+        input: BoardLeaveInput,
+    },
+    PlanUpdate {
+        input: BoardPlanUpdateInput,
+    },
+    /// `board.read` as the person: every event, members' pre-join history included.
+    Read {
+        input: BoardReadInput,
+    },
+    Members {
+        input: BoardMembersInput,
+    },
+    PlanRead {
+        input: BoardPlanReadInput,
+    },
+    /// The board's summary, or none when the owner never created one (nothing is created).
+    Summary {
+        board_id: BoardId,
+    },
+    /// The boards a thread owns or is an active member of.
+    ListForThread {
+        thread_id: ThreadId,
+    },
+    /// The person enrols `threadId` on the board as an explicit member: it sees only what is posted
+    /// from its join on (`joinedAtSeq = highWater + 1`). Both threads must exist on this host and share
+    /// a trust partition; the owner's board is created when it has none yet. Moving a thread under
+    /// another never enrols it by itself.
+    JoinThread {
+        board_id: BoardId,
+        thread_id: ThreadId,
+    },
+}
+
+impl BoardWsAction {
+    /// The board the action names, when it names one.
+    pub fn board_id(&self) -> Option<&BoardId> {
+        match self {
+            Self::Post { input } => Some(&input.board_id),
+            Self::Ack { input } => Some(&input.board_id),
+            Self::Join { input } => Some(&input.board_id),
+            Self::Leave { input } => Some(&input.board_id),
+            Self::PlanUpdate { input } => Some(&input.board_id),
+            Self::Read { input } => Some(&input.board_id),
+            Self::Members { input } => Some(&input.board_id),
+            Self::PlanRead { input } => Some(&input.board_id),
+            Self::Summary { board_id } | Self::JoinThread { board_id, .. } => Some(board_id),
+            Self::ListForThread { .. } => None,
+        }
+    }
+
+    /// Whether the action changes a board (a paired phone needs its operate scope for it).
+    pub fn is_mutation(&self) -> bool {
+        matches!(
+            self,
+            Self::Post { .. }
+                | Self::Ack { .. }
+                | Self::Join { .. }
+                | Self::Leave { .. }
+                | Self::PlanUpdate { .. }
+                | Self::JoinThread { .. }
+        )
+    }
+}
+
+/// One board a thread belongs to, as `list_for_thread` returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardThreadBoard {
+    pub summary: BoardSummary,
+    pub membership: BoardMembership,
+}
+
+/// Answer to `list_for_thread`: the thread's own board first, then the boards it joined, by board id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardThreadBoards {
+    pub thread_id: ThreadId,
+    pub boards: Vec<BoardThreadBoard>,
+    /// More than [BOARD_WS_LIST_MAX] boards matched; the rest were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub truncated: bool,
+}
+
+/// Answer to a `board_action` (`commandResult.value.boardAction`), tagged like the action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "action",
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-pub enum BoardWsAction {
-    Post { input: BoardPostInput },
-    Ack { input: BoardAckInput },
-    Join { input: BoardJoinInput },
-    Leave { input: BoardLeaveInput },
-    PlanUpdate { input: BoardPlanUpdateInput },
+pub enum BoardWsActionResult {
+    Post {
+        result: Box<BoardPostResult>,
+    },
+    Ack {
+        result: Box<BoardAckResult>,
+    },
+    Join {
+        result: Box<BoardJoinResult>,
+    },
+    Leave {
+        result: Box<BoardLeaveResult>,
+    },
+    PlanUpdate {
+        result: Box<BoardPlanUpdateResult>,
+    },
+    Read {
+        result: Box<BoardReadResult>,
+    },
+    Members {
+        result: Box<BoardMembersResult>,
+    },
+    PlanRead {
+        result: Box<BoardPlanReadResult>,
+    },
+    Summary {
+        board_id: BoardId,
+        /// Absent when the owner never created a board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<Box<BoardSummary>>,
+    },
+    ListForThread {
+        result: Box<BoardThreadBoards>,
+    },
+    JoinThread {
+        result: Box<BoardJoinResult>,
+    },
+}
+
+/// Answer to `subscribe_board` (`commandResult.value.boardSubscription`). `board_update` frames for
+/// the board follow it, each after `afterSeq`; a failed subscribe answers a `command_result` error whose
+/// `reason` is the board error code and whose `details` is the [BoardErrorBody].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSubscription {
+    pub board_id: BoardId,
+    /// Absent when the owner has not created the board yet (nothing is created); updates start once it
+    /// exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<BoardSummary>,
+    /// Events after this sequence (and the given epoch) arrive as `board_update` frames: the
+    /// subscribe's `afterSeq`, or the board's high water when none was given.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub after_seq: u64,
 }
 
 /// A change the host pushes to clients watching a board.
@@ -784,5 +951,11 @@ pub enum BoardUpdate {
     },
     Summary {
         summary: BoardSummary,
+    },
+    /// The live view lost its place (history compacted past it, or the board's epoch changed). No
+    /// more updates follow on this subscription: read again and subscribe with a new cursor.
+    Resync {
+        board_id: BoardId,
+        error: BoardErrorBody,
     },
 }

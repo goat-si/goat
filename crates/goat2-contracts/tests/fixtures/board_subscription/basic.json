@@ -1,0 +1,16 @@
+{
+  "afterSeq": 14,
+  "boardId": "brd_thr_owner_1",
+  "summary": {
+    "activeMemberCount": 6,
+    "boardId": "brd_thr_owner_1",
+    "epoch": "7f0c2a8e-1c1e-4b7a-9a52-0d6c2b1f9e10",
+    "highWater": 14,
+    "lastEventAt": "2026-12-15T06:00:00Z",
+    "ownerThreadId": "thr_owner_1",
+    "planRevision": 3,
+    "readOnly": false,
+    "retainedFromSeq": 1,
+    "tombstoned": false
+  }
+}

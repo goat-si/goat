@@ -800,6 +800,9 @@ impl ClientFrame {
             }
             | Self::CodexHooks {
                 client_request_id, ..
+            }
+            | Self::BoardAction {
+                client_request_id, ..
             } => Some(client_request_id),
             _ => None,
         }

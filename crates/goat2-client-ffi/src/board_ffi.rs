@@ -26,8 +26,8 @@ pub const MAX_BOARD_SNAPSHOT_JSON_BYTES: usize = 8 * 1024 * 1024;
 /// Most bytes of one update JSON.
 pub const MAX_BOARD_UPDATE_JSON_BYTES: usize = 1024 * 1024;
 
-/// Why a board call was refused. Every variant but `InvalidJson`, `PayloadTooLarge` and `Poisoned` mirrors the core's
-/// `BoardRejection`: the scope is unchanged and the caller resyncs.
+/// Why a board call was refused. Every variant but `InvalidJson`, `PayloadTooLarge`, `ResyncRequired` and `Poisoned`
+/// mirrors the core's `BoardRejection`: the scope is unchanged and the caller resyncs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiBoardRejection {
     #[error("board scope is not attached")]
@@ -54,6 +54,15 @@ pub enum FfiBoardRejection {
     InvalidJson { reason: String },
     #[error("board JSON of {bytes} bytes is over the limit of {max}")]
     PayloadTooLarge { bytes: u64, max: u64 },
+    /// The host ended the live board subscription (a `resync` update: the cursor was compacted away, the epoch
+    /// changed or the cursor ran ahead). The scope is unchanged; read the board again (`reset_snapshot_json`, with
+    /// `current_epoch` when it is set) and subscribe with the new cursor. `code` is the board error code.
+    #[error("the host ended the live board view ({code}); read the board again")]
+    ResyncRequired {
+        code: String,
+        retained_from_seq: Option<u64>,
+        current_epoch: Option<String>,
+    },
     #[error("an internal panic poisoned the board projector; rebuild it and resync")]
     Poisoned,
 }
@@ -748,8 +757,11 @@ fn receipt_from_wire(receipt: wire::BoardDeliveryReceipt) -> BoardReceiptRecord 
     }
 }
 
-fn update_from_wire(update: wire::BoardUpdate) -> BoardUpdateInput {
-    match update {
+fn update_from_wire(
+    scope: &BoardScopeKey,
+    update: wire::BoardUpdate,
+) -> Result<BoardUpdateInput, FfiBoardRejection> {
+    Ok(match update {
         wire::BoardUpdate::Event { event } => {
             BoardUpdateInput::Event(Box::new(event_from_wire(*event)))
         }
@@ -764,7 +776,24 @@ fn update_from_wire(update: wire::BoardUpdate) -> BoardUpdateInput {
         wire::BoardUpdate::Summary { summary } => {
             BoardUpdateInput::Summary(summary_from_wire(summary))
         }
-    }
+        wire::BoardUpdate::Resync { board_id, error } => {
+            if board_id.as_str() != scope.board_id {
+                return Err(FfiBoardRejection::BoardMismatch {
+                    expected: scope.board_id.clone(),
+                    got: board_id.0,
+                });
+            }
+            let code = serde_json::to_value(error.code)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "resync".to_owned());
+            return Err(FfiBoardRejection::ResyncRequired {
+                code,
+                retained_from_seq: error.retained_from_seq,
+                current_epoch: error.current_epoch.map(|epoch| epoch.0),
+            });
+        }
+    })
 }
 
 fn snapshot_from_wire(
@@ -854,7 +883,8 @@ impl BoardProjectorHandle {
     ) -> Result<FfiBoardApplyResult, FfiBoardRejection> {
         let key = BoardScopeKey::from(scope);
         let update: wire::BoardUpdate = decode(&update_json, MAX_BOARD_UPDATE_JSON_BYTES)?;
-        let outcome = self.lock()?.apply(&key, update_from_wire(update))?;
+        let update = update_from_wire(&key, update)?;
+        let outcome = self.lock()?.apply(&key, update)?;
         Ok(outcome.into())
     }
 
