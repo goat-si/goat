@@ -266,3 +266,39 @@ busy loops: 50/50 PASS each, loops reaped.
 
 NOT RUN: iOS compile (parent owns), simulator/device, :app compile with goat-pen-rs linked, Release Hermes simulator
 proof (parent owns the PR evidence).
+
+## Code review round 1: REJECT; fixes (2026-12-15)
+
+Independent review (codex gpt-6.3-astra xhigh, read-only, thread thr_04e15df73ec4ef4ed540ee34b807c389) at 29561d3c1c:
+no P0; P1 #1, #4, #5 CLOSED; #2 and #3 OPEN; two new P1s. Fixed in b75a23c624, red first:
+
+- #2 (JS, older native): a request whose key read finished just before the retirement was submitted after the epoch
+  rose with no cancel. runOwnedPenRequest now checks the epoch in the same synchronous step that tracks and submits
+  the request; resolvePenMediaStreamUrl checks right before the registration. Test: penHttpTunnel.test.ts "cancels or
+  refuses a request whose key read finished just before the retirement on an older native build" (red: expected 1 to
+  be 0).
+- #3 (Go, dials and first write): the pool and proxy dials carry their owner generation (ownerDialFence). It is checked
+  right before attempt.Dial (inside observedDial, after it took the direct-address cache) and is the DialAttempt's
+  DialCancellation, so pathrace refuses to confirm a retired key's session. The exchange rechecks after acquiring a
+  session (GOAT 1 916b5ccc1b2 packages/pen-protocol/src/client/penFetch.ts:277-282,306-310), and startRequest refuses
+  the first byte for a retired pool. Tests: TestARetiredDialNeverReachesTheNetwork (no connection reaches a loopback
+  relay after the commit, on both paths), TestRetireAfterAcquireRefusesTheWrite (red: the request ran after the
+  commit).
+- New P1, slots held by players that stopped reading: a cancelled media request now sets a write deadline (a
+  response controller, AfterFunc on its context, stopped before a normal finish), so a write blocked on the local
+  player ends and frees the stream slot. Test: TestRetireFreesTheSlotsOfPlayersThatStopReading (red: self-paired GET
+  timed out behind two retired players).
+- New P1, a retired download deleting a self-paired file: a retirable key's media cache key (file, staging file and
+  cache entry) holds its reference and epoch (assetCacheKey), so a failing retired download deletes only its own
+  files. Self-paired keys keep the old keys. Test: penHttpTunnel.test.ts "never deletes a self-paired file when a
+  retired download of the same path fails" (red: hung to the 60 s test timeout).
+
+Windows that remain (no protocol or pen/mobile change in scope): a handshake already past the check before
+attempt.Dial may still send its first message until the sweep cancels the attempt, and pathrace never confirms that
+session, so the node opens no stream; a request already past startRequest may still write until the sweep stops its op
+and closes the session.
+
+Verification at b75a23c624 (lidge): go test -race -count=1 (goat-pen go) ok; 13 owner/proxy tests -race
+-test.count=50 -test.cpu=4 with 4 busy loops: 50/50 each; 6 mobile test files 121/121; tsc exit 0; discipline 0
+findings; full apps/mobile suite 10851 passed, 2 skipped, exit 0. Native Swift/Kotlin and exported Go APIs are unchanged since 29561d3c1c (its Android compile and bindings
+check stand).
