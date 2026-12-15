@@ -1408,6 +1408,7 @@ mod tests {
                 Some("1.6.0"),
                 can_logout,
             );
+            let accounts = flavor.accounts.clone();
             let factory = AcpEngineFactory::new(std::sync::Arc::new(flavor));
             let config = ProbeConfig {
                 launch: Some(goat2_engine_api::LaunchSpec {
@@ -1417,7 +1418,22 @@ mod tests {
                 }),
                 ..ProbeConfig::default()
             };
-            check_antigravity_provider(&factory, &config)
+            let result = check_antigravity_provider(&factory, &config);
+            let claim = accounts.request_catalog(&profile_dir).unwrap();
+            let checking = check_antigravity_provider(&factory, &config);
+            assert_eq!(
+                checking.catalog_freshness,
+                Some(goat2_contracts::CatalogFreshness::Cached)
+            );
+            accounts.end_catalog(&profile_dir, claim, Err("offline".into()));
+            let failed = check_antigravity_provider(&factory, &config);
+            assert_eq!(
+                failed.catalog_freshness,
+                Some(goat2_contracts::CatalogFreshness::Cached)
+            );
+            assert!(result.catalog_fetched_at.is_some());
+            assert_eq!(result.catalog_fetched_at, failed.catalog_fetched_at);
+            result
         };
 
         let oauth_logout = build(

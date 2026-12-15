@@ -977,3 +977,73 @@ async fn live_fallback_single_isolated_provider_tries_sibling_on_failure() {
         assert_eq!(calls, ["live-chat-mini", "live-chat-pro"]);
     }
 }
+
+#[tokio::test]
+async fn live_fallback_hydrated_policy_blocks_egress_without_sidecar() {
+    verify_live_withdrawal(false).await;
+}
+
+#[tokio::test]
+async fn live_fallback_disable_during_refresh_blocks_egress() {
+    verify_live_withdrawal(true).await;
+}
+
+async fn verify_live_withdrawal(disable: bool) {
+    use crate::memory::{MemoryService, dream::DreamFactoryLookup};
+    struct Lookup(StubLookup, std::sync::Weak<MemoryService>, bool);
+    #[async_trait]
+    impl DreamFactoryLookup for Lookup {
+        async fn refresh_for_memory(&self) {
+            if self.2 {
+                self.1.upgrade().unwrap().update_settings(false, false);
+            }
+        }
+        fn factory_for_start(&self, id: &str) -> Option<(Arc<dyn EngineFactory>, ProviderTarget)> {
+            self.0.factory_for_start(id)
+        }
+        fn list_provider_statuses(&self) -> Vec<ServerProviderEntry> {
+            self.0.list_provider_statuses()
+        }
+        fn model_price_and_context(&self, _: &str) -> (Option<f64>, Option<u64>) {
+            (None, None)
+        }
+        fn validate_schema(&self, _: &Value, _: &Value) -> bool {
+            false
+        }
+    }
+    let dir = tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub", true, false).unwrap();
+    if !disable {
+        svc.hydrate_dream_model_from_settings(goat2_contracts::MemoryDreamModelConfig {
+            mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+            selection: None,
+        });
+    }
+    let calls = Arc::new(Mutex::default());
+    let factory: Arc<dyn EngineFactory> = Arc::new(StubTextGenFactory {
+        responses: Mutex::default(),
+        calls: calls.clone(),
+    });
+    let lookup = StubLookup {
+        entries: providers(&[("claudeAgent", "claudeAgent", &["claude-haiku-5-5"])]),
+        factories: HashMap::from([("claudeAgent".into(), factory)]),
+        configured_hint: None,
+    };
+    crate::memory::install_memory_llm_bridge(
+        &svc,
+        Arc::new(Lookup(lookup, Arc::downgrade(&svc), disable)),
+    );
+    let result = svc
+        .installed_extractor()
+        .extract_turn(
+            svc.memory_root(),
+            &sample_digest(),
+            "test",
+            &stage1_extraction_output_schema(),
+            &AtomicBool::new(false),
+            &Notify::new(),
+        )
+        .await;
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(!matches!(result, Ok(Some(_))));
+}

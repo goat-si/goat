@@ -2997,3 +2997,9 @@ async fn ui_commands_search_includes_external_folders_only_without_a_narrower_fi
     .expect("search payload");
     assert_eq!(one.hits.len(), 1, "{one:?}");
 }
+
+impl MemoryService {
+    pub(crate) fn installed_extractor(&self) -> Arc<dyn EpisodicLlmExtractor> {
+        self.episodic_llm.read().unwrap().clone().unwrap()
+    }
+}

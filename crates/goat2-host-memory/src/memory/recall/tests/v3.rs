@@ -228,3 +228,65 @@ async fn v3_isolated_bot_recalls_its_own_taxonomy_pages_and_never_shared_ones() 
         "shared page leaked to an isolated bot: {block}"
     );
 }
+
+#[tokio::test]
+async fn live_fallback_partial_search_keeps_named_entity_and_due_task_ahead_of_filler() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hits = Vec::new();
+    for (path, kind, text, score) in [
+        (
+            "entities/dana-kim.md",
+            MemoryFileKind::Entity,
+            "Dana Kim prefers short meeting agendas.",
+            16_393,
+        ),
+        (
+            "tasks/open.md",
+            MemoryFileKind::Task,
+            "[ ] Submit the grant report to Dana Kim (due 2026-12-01)",
+            32_000,
+        ),
+        (
+            "concepts/general.md",
+            MemoryFileKind::Concept,
+            "Meeting agenda for the weekly grant sync.",
+            31_000,
+        ),
+    ] {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, format!("## Current\n- {text}\n")).unwrap();
+        hits.push(RecallSearchHit {
+            hit: MemorySearchHit {
+                external_source: None,
+                path: path.into(),
+                kind,
+                line: 2,
+                end_line: 2,
+                excerpt: text.into(),
+                match_kind: MemoryMatchKind::Exact,
+                score,
+                revision: "test".into(),
+                updated_at: v3_now().to_rfc3339(),
+            },
+            semantic_cosine_bps: None,
+        });
+    }
+    let out = recall_for_turn_with_backend(
+        &SemanticTestBackend {
+            root: dir.path().into(),
+            hits,
+        },
+        &base_request("Can you set up a meeting with Dana Kim about the grant report?"),
+        &mut HashSet::new(),
+        v3_now(),
+        NON_DEADLINE_TEST_BUDGET,
+    )
+    .await
+    .unwrap();
+    let top: Vec<_> = out.chunks.iter().take(2).map(|c| c.path.as_str()).collect();
+    assert!(
+        top.contains(&"entities/dana-kim.md") && top.contains(&"tasks/open.md"),
+        "{top:?}"
+    );
+}
