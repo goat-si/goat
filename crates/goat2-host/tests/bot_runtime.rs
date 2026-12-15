@@ -1680,6 +1680,54 @@ async fn unbacked_promise_nudges_once_then_notices_and_resets() {
     eventually("new chain guard", || t.host.store().read_after(&id, 0).unwrap().iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id.starts_with("guard:fake-async-promise:"))).count() == 2).await;
 }
 
+/// A bot that registered a wait (`bot.wait_until`) and says it will report later keeps its word
+/// through the wait: the promise guard counts the bot's active waits, so it neither injects a
+/// "nothing is running" turn nor tells the person no watcher runs.
+#[tokio::test]
+async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
+    use goat2_host::api::{BotWaitUntilArgs, WaitCondition};
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "wait-promise-1", "tell me when the file shows up").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let path = t.dir.path().join("arrives-later");
+    let result = t
+        .host
+        .mcp()
+        .bot_wait_until(
+            &me,
+            BotWaitUntilArgs {
+                condition: WaitCondition::FileExists {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                ttl_seconds: None,
+                label: None,
+                client_request_id: Some("wait-promise-wait".into()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(result, SurfaceResult::Ok { ref value, .. } if value["state"] == "watching"),
+        "{result:?}"
+    );
+    t.fake.finish_turn(&id, "I'll check later.");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(
+        !lines.iter().any(|l| matches!(&l.event, LogEvent::InputAccepted(i)
+            if i.client_request_id.starts_with("guard:fake-async-promise:"))),
+        "an active wait backs the promise: no guard turn"
+    );
+    assert!(
+        !notified(&t, &id)
+            .iter()
+            .any(|n| n.kind == NotifyKind::Notice),
+        "no 'nothing is running' notice while the wait runs"
+    );
+}
+
 #[tokio::test]
 async fn ack_first_then_result_and_no_second_ack() {
     let t = setup_quiet().await;
