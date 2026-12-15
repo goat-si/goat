@@ -158,3 +158,17 @@ it("a held open handler presents nothing once the chat shows a bot whose model i
   }
   expect(mocks.builds).toBe(0);
 });
+
+it("ignores a delayed tap from a draft pane that was replaced", async () => {
+  await show("first draft", editable);
+  const previous = opens.at(-1);
+  expect(previous).toBeTypeOf("function");
+  // The composer keys the pane by its draft address, even for two chats with the same bot.
+  await act(() => root.render(<Probe key="second-chat" prompt="새 초안" menu={editable} />));
+  await act(() => previous?.());
+  expect(mocks.present).not.toHaveBeenCalled();
+  expect(mocks.builds).toBe(0);
+  await act(() => container.querySelector("button")?.click());
+  expect(presented().prompt).toBe("새 초안");
+  expect(mocks.builds).toBe(1);
+});

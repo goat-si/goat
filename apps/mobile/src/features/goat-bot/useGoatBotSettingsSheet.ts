@@ -1,6 +1,6 @@
-import type { RuntimeMode } from "@goat2/contracts";
+import type { RuntimeMode, ServerConfig } from "@goat2/contracts";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import { buildModelOptions, type ModelOption } from "../../lib/modelOptions";
@@ -10,6 +10,12 @@ import { useExistingThreadSettingsRoutePresentation } from "../threads/existing-
 import { useThreadSettingsSheetPresentation } from "../threads/use-thread-settings-sheet-presentation";
 import { createGoatBotSettingsSession } from "./goatBotSettingsSession";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
+
+interface ModelOptionsCache {
+  readonly config: ServerConfig;
+  readonly selectionKey: string;
+  readonly options: ReadonlyArray<ModelOption>;
+}
 
 export function useGoatBotSettingsSheet(input: {
   readonly menu: GoatBotModelPillMenu | null;
@@ -34,13 +40,12 @@ export function useGoatBotSettingsSheet(input: {
   // The model list walks every provider and model. It is built when the sheet is first presented and
   // reused while this chat shows the same config and model; a closed sheet or a model that cannot
   // change builds none.
-  const built = useRef<{ readonly key: readonly unknown[]; readonly options: ReadonlyArray<ModelOption> } | null>(null);
+  const built = useRef<ModelOptionsCache | null>(null);
   // Built only when the sheet shows, with the words in the box then: typing builds no session.
   const buildSession = () => {
     if (!presentable || !menu?.environmentId || !selection || !menu.selectSelection || !config) return null;
-    const key = [input.ownerId, config, selectionKey];
-    if (!built.current || built.current.key.some((part, index) => part !== key[index])) {
-      built.current = { key, options: buildModelOptions(config, selection, undefined, null) };
+    if (built.current?.config !== config || built.current.selectionKey !== selectionKey) {
+      built.current = { config, selectionKey, options: buildModelOptions(config, selection, undefined, null) };
     }
     return createGoatBotSettingsSession({
       ownerId: input.ownerId,
@@ -57,7 +62,16 @@ export function useGoatBotSettingsSheet(input: {
   };
   const current = useRef({ buildSession, route, presentation });
   useEffect(() => { current.current = { buildSession, route, presentation }; });
-  useEffect(() => () => current.current.route.clear(input.ownerId), [input.ownerId]);
+  // Replacing the keyed draft pane retires its settings button before a delayed tap can publish an old prompt.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      built.current = null;
+      current.current.route.clear(input.ownerId);
+    };
+  }, [input.ownerId]);
   const pushed = useRef(false);
   useEffect(() => {
     const value = current.current;
@@ -80,7 +94,7 @@ export function useGoatBotSettingsSheet(input: {
   // One handler for the life of the chat, so the model control keeps its props while the person types.
   // A handler held from an earlier render opens nothing once the chat's model can no longer change.
   const open = useStableCallback(() => {
-    if (!menu?.canChange) return;
+    if (!mounted.current || !menu?.canChange) return;
     const session = buildSession();
     if (!session) return;
     route.present(session);
