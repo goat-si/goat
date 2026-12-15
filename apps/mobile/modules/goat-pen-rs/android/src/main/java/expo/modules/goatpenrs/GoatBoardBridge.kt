@@ -228,4 +228,3 @@ private fun boardDict(value: FfiBoardSummary): Map<String, Any?> {
   result["attentionCount"] = value.attentionCount.toDouble()
   return result
 }
-

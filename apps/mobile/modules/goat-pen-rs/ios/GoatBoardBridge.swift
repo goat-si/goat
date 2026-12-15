@@ -276,4 +276,3 @@ private func boardDict(_ value: FfiBoardSummary) -> [String: Any] {
   result["attentionCount"] = Double(value.attentionCount)
   return result
 }
-
