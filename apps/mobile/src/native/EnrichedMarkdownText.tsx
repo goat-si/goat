@@ -143,8 +143,9 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     fileEmbedLabel,
   ]);
   const displayMarkdown = useMemo(
-    () => nativeDisplayMarkdown(markdown, mathRenderingEnabled),
-    [markdown, mathRenderingEnabled],
+    () =>
+      nativeDisplayMarkdown(markdown, mathRenderingEnabled, props.preserveMarkdownSource === true),
+    [markdown, mathRenderingEnabled, props.preserveMarkdownSource],
   );
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
   const onLinksChange = useCallback((links: MarkdownLinkOccurrence[]) => {
@@ -360,11 +361,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
               preserveWindowsPaths: true,
             }}
             enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
-            onTaskListItemPress={
-              props.onTaskListItemPress
-                ? (event) => props.onTaskListItemPress?.({ ...event, mathRenderingEnabled })
-                : undefined
-            }
+            onTaskListItemPress={props.onTaskListItemPress}
             enableCodeBlockWrapToggle
             spoilerOverlay="solid"
             onLinkPress={

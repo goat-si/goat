@@ -55,10 +55,16 @@ export function nativeDollarTextMarkdown(source: string): string {
   return source.includes("$") ? applyEdits(source, commonMarkCjkEmphasisEdits(source, [])) : source;
 }
 
-export function nativeMathMarkdown(source: string): string {
+/**
+ * The display copy for MD4C with math on. Emphasis around a formula is repaired unless the
+ * caller keeps its own display copy (notes match checkbox taps against theirs).
+ */
+export function nativeMathMarkdown(source: string, repairEmphasis = true): string {
   if (!/\$|\\[()[\]]/.test(source)) return source;
   let fence = "";
   let ticks = 0;
+  // Per run length, the paragraph end before which no closing run exists.
+  const unclosedBefore = new Map<number, number>();
   let open: { at: number; mark: string; close: string } | undefined;
   const edits: Edit[] = [];
   const formulas: Array<MarkdownFormula & { mark: string }> = [];
@@ -82,7 +88,20 @@ export function nativeMathMarkdown(source: string): string {
     if (fence) continue;
     if (mark.startsWith("`")) {
       reject();
-      if (!ticks || ticks === mark.length) ticks = ticks ? 0 : mark.length;
+      if (ticks) {
+        if (ticks === mark.length) ticks = 0;
+      } else if ((unclosedBefore.get(mark.length) ?? -1) <= at) {
+        // As in MD4C, a run opens code only when a run of its length closes it in the paragraph.
+        const blank = /\n[ \t]*\n/g;
+        blank.lastIndex = at;
+        const end = blank.exec(source)?.index ?? source.length;
+        const run = /`+/g;
+        run.lastIndex = at + mark.length;
+        let closer: RegExpExecArray | null;
+        while ((closer = run.exec(source)) && closer.index < end && closer[0].length !== mark.length);
+        if (closer && closer.index < end) ticks = mark.length;
+        else unclosedBefore.set(mark.length, end);
+      }
       continue;
     }
     if (ticks) continue;
@@ -112,7 +131,7 @@ export function nativeMathMarkdown(source: string): string {
   if (formulas.length === 0 && edits.length === 0) return source;
   // Emphasis around a formula before a CJK particle (**확률 $p$**로) needs a joiner beside
   // the formula. Only typeset formulas are opaque; every other dollar reaches MD4C as text.
-  const emphasis = commonMarkCjkEmphasisEdits(source, formulas);
+  const emphasis = repairEmphasis ? commonMarkCjkEmphasisEdits(source, formulas) : [];
   const startsAt = new Map(emphasis.map((edit) => [edit.start, edit.text]));
   const endsAt = new Map(emphasis.map((edit) => [edit.end, edit.text]));
   for (const formula of formulas) {

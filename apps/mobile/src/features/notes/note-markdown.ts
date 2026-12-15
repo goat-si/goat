@@ -4,7 +4,6 @@ import type { Root, RootContent } from "mdast";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { nativeDisplayMarkdown } from "../../native/nativeDisplayMarkdown";
 
 // Hermes cannot run the shipped WebAssembly parser, and native exposes no source positions.
 // Keep the original bytes for offsets; use the existing slot rules only as candidates, then verify native tap identity.
@@ -160,19 +159,12 @@ export interface NoteCheckboxEvent {
   readonly index: number;
   readonly checked: boolean;
   readonly text: string;
-  /** The math setting of the native copy that drew the label; absent means math off. */
-  readonly mathRenderingEnabled?: boolean;
 }
-/** Exactly the copy the native note view draws: NoteMarkdown's repair, then the viewer's math pass. */
-export function noteDisplayMarkdown(markdown: string, mathRenderingEnabled: boolean): string {
-  return nativeDisplayMarkdown(markdownWithCommonMarkCjkEmphasis(markdown), mathRenderingEnabled);
-}
-
 /** Native events carry the new state and the first rendered line, without source positions. */
 export function applyNoteCheckboxEvent(markdown: string, event: NoteCheckboxEvent): string | null {
   // The display adapter deliberately declines ambiguous repairs. Parse exactly
   // what the native view received, then use the original slots for the edit.
-  const display = noteDisplayMarkdown(markdown, event.mathRenderingEnabled === true);
+  const display = markdownWithCommonMarkCjkEmphasis(markdown);
   const root = parser.parse(display);
   const boxes = parseCheckboxes(display, root);
   const box = boxes[event.index];

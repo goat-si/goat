@@ -69,3 +69,48 @@ and retries when the same binding returns to the feed viewport. The scroll-away 
 test in apps/mobile/modules/goat-thread-feed/tests/ios/ViewTests.swift requires the Mac harness.
 NOT RUN: Apple SDK build, Catalyst tests and real 60/120 Hz frame measurements on Linux.
 NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430).
+
+## 2026-12-16 · Korean emphasis around inline math (IMG_3409)
+
+Reported (owner, real iPhone screenshot IMG_3409): Korean study notes showed raw `$…$` beside particles
+and literal `**` around bold that holds a formula.
+
+Observed on 09774ab723 (goat2) with the installed enriched-markdown fork (C probe built from
+`cpp/enrmrkd/enrmrkd.c` and its WASM build in `markdownDocument.test.ts`):
+
+- `$x$` beside Hangul already renders: #6066's nativeMathMarkdown hands MD4C `\(x\)`. The
+  screenshot most likely predates that build (inferred: its `$p = …$,` rendered while `$-2.15$를` did not).
+- Still broken: `**확률 $p$**로`, `**로그오즈(…$-\infty$)**를`, italic and blockquote variants.
+  MD4C needs a U+2060 joiner before a closing `**` between punctuation and Hangul, and
+  `blockEdits` in packages/shared/src/markdownCjkEmphasis.ts returned no edits when a dollar sat inside
+  emphasis (09774ab723 markdownCjkEmphasis.ts:199).
+- The native thread feed (modules/goat-thread-feed/ios/FeedMarkdown.swift) already renders every snippet
+  correctly (CJK flanking at FeedMarkdown.swift:319-320, formulas opaque); observed with a Swift driver over
+  the shipped file. Web (remark-math + remarkCjkEmphasis) renders them as the fix now does.
+
+Decisions:
+
+- nativeMathMarkdown passes the formulas it hands MD4C to the shared repair
+  (`commonMarkCjkEmphasisEdits(markdown, formulas)`). The repair parses a same-length masked copy: a
+  one-line formula becomes an opaque `%x…x%` atom (pipes kept for table cells), every other dollar is
+  text, and blocks that hold a formula over several lines stay as authored.
+- A dollar formula whose final neighbour MD4C would reject (a letter, a mark, the joiner) switches to bracket
+  math, which MD4C resolves before emphasis with no flanking rule; never when the body holds the bracket
+  closer (enrmrkd.c:3161).
+- With math off, the viewer runs the same repair with every dollar as text, as web does.
+- Notes keep #6066's display: formulas only, no emphasis repair. Their checkbox guard matches native taps
+  against labels it reconstructs with remark (features/notes/note-markdown.ts), and review found two
+  code-hidden MD4C tasks whose labels would start to match a later task once the bold closes (P1).
+- `nativeDisplayMarkdown` reuses the settled prefix of a streamed reply at the boundaries the native stream
+  cache already uses, and transforms the whole reply whenever that cache must (a reference definition).
+  A backtick run opens code only when a run of its length closes it in the paragraph, as in MD4C.
+
+Review (codex gpt-6.3-astra, high, default tier): round 1 on 0e96888003 found the notes P1 plus masking,
+performance and test-helper P2/P3s; round 2 on 69395a0b42 found the two notes and cache P1s above. Both
+rounds' repros are pinned in note-markdown.test.ts, markdownDocument.test.ts and
+nativeDisplayMarkdown.test.ts. Fail-before: 11 of the new display tests failed on 09774ab723 with assertion
+mismatches (no missing-export failures).
+
+NOT RUN: paired Release Hermes iPhone 17 screenshot of IMG_3409 (agent device access is off for this lane's
+thread: device_agent_access_disabled; the coordinator captures it on another Mac).
+NOT RUN: goat-pen-rs in the simulator build (no reachable Mac has the iOS Rust targets; owner-only install).

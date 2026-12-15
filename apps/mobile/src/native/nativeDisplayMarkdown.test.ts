@@ -8,6 +8,9 @@ const reply = [
   "```ts\nconst a = \"$x$\";\n\n**$p$**로\n```",
   "$$\n\\frac{1}{2}\n$$",
   "> **확률 $p$**로 끝 $5",
+  "인용 `x",
+  "나머지` 확률$p$로 [r] **값 $q$**은",
+  "[r]: https://example.org",
   "",
 ].join("\n\n");
 
@@ -19,4 +22,9 @@ it("streams the same display copy as one pass over the whole reply", () => {
       expect(nativeDisplayMarkdown(prefix, math)).toBe(whole(prefix));
     }
   }
+});
+
+it("gives a copy that keeps its own source (notes) formulas only", () => {
+  expect(nativeDisplayMarkdown("**확률 $p$**로 확률$p$로", true, true)).toBe("**확률 $p$**로 확률\\(p\\)로");
+  expect(nativeDisplayMarkdown("**확률 $p$**로", false, true)).toBe("**확률 $p$**로");
 });

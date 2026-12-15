@@ -76,8 +76,6 @@ export interface SelectableMarkdownTextProps {
     readonly index: number;
     readonly checked: boolean;
     readonly text: string;
-    /** Whether the view drew this label with math rendering on: its display copy depends on it. */
-    readonly mathRenderingEnabled?: boolean;
   }) => void;
   readonly textStyle: NativeMarkdownTextStyle;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
