@@ -56,3 +56,26 @@ Review the exact head independently before a single push. No schema, dependency 
 Revert the code commits to restore old selection and cadence without a data conversion.
 
 NOT RUN: implementation and verification pending D-1.
+
+## D-1 corrections after review of 066ac6f472
+
+The first review found four P1s. These requirements supersede the corresponding plan details.
+
+1. Codex-only uses **local Stage 1 extraction and strict MCP Codex dreaming**. Never send memory
+   to ordinary Codex generate_text (crates/goat2-engine-codex/src/text_generation.rs:219-244).
+   Limit the production Stage 1 bridge to verified tool-disabled drivers, including Claude and
+   Antigravity. Exercise the bridge with a Codex factory that would record any accidental call.
+2. Require affirmative freshness. On the host accept only recent checkedAt and catalog timestamps
+   (bounded age, reject malformed/future data) and reject cached or curated fallback rows.
+   Read this filtered snapshot again before each attempt, even if refresh returned success
+   (crates/goat2-host-engines/src/providers/refresh.rs:630-635,668-674). Test a stale signed-in
+   result surviving refresh, missing models and unknown authentication. Fake live probes stamp
+   current time. Keep the GOAT 1 fail-closed principle (bd37d35b333b,
+   apps/server/src/memory/MemoryProviderPolicy.ts:9-18,41-61) using existing GOAT 2 policy reads.
+3. At the locked pending-envelope merge (dream/transaction/commit.rs:461-482,548-564)
+   defer a new agentic proposal when that path already awaits approval. Preserve the original
+   proposal and mark its target skipped so the new source stays retryable. Cover both USER.md
+   and MEMORY.md across consecutive automatic runs. Keep deterministic MEMORY.md accumulation.
+4. Gate post-run writes in service/dreams.rs:106-114 on actual completion. A follower, disabled
+   service, cadence skip or busy slot must never archive tasks or refresh sources after rejection.
+   Prove with a due resolved-task fixture. Automatic wakes must never use the manual force path.
