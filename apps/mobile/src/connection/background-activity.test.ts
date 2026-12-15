@@ -1,6 +1,7 @@
-import { EnvironmentRegistry } from "@goat2/client-runtime/connection";
+import { EnvironmentRegistry, type NetworkStatus } from "@goat2/client-runtime/connection";
 import { type ClientActivityReportInput, EnvironmentId, WS_METHODS } from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -50,6 +51,7 @@ import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import * as MobileStorage from "../persistence/mobile-storage";
 import {
   layerReporter,
+  type PresenceCandidateEntry,
   selectPrimaryPresenceEnvironmentId,
   supportsClientActivityReport,
 } from "./background-activity";
@@ -69,6 +71,49 @@ function setup() {
 function changeAppState(next: string) {
   appState.current = next;
   appState.listener?.(next);
+}
+
+const primary = EnvironmentId.make("primary");
+const secondary = EnvironmentId.make("secondary");
+const supported = { enabled: true, target: { _tag: "PrimaryConnectionTarget" } };
+const pen = { enabled: true, target: { _tag: "Goat2PenConnectionTarget" } };
+
+function startReporter(
+  initial: ReadonlyMap<EnvironmentId, PresenceCandidateEntry>,
+  deviceId: Effect.Effect<string, MobileSecureStorage.MobileSecureStorageError> = Effect.succeed("device"),
+  network: NetworkStatus = "online",
+) {
+  return Effect.gen(function* () {
+    const entries = yield* SubscriptionRef.make(initial);
+    const networkStatus = yield* SubscriptionRef.make(network);
+    const calledEnvs: Array<EnvironmentId> = [];
+    const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+      entries,
+      networkStatus,
+      run: (envId: EnvironmentId, effect: Effect.Effect<void>) => {
+        calledEnvs.push(envId);
+        return effect;
+      },
+    } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+    const readDeviceId = vi.fn(() => deviceId);
+    const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
+      getItem: () => Effect.suspend(readDeviceId),
+      setItem: () => Effect.void,
+      removeItem: () => Effect.void,
+    });
+
+    // Build independently so an eager, blocked read fails the listener assertion immediately.
+    yield* Layer.build(
+      layerReporter.pipe(
+        Layer.provide(MobileStorage.layer),
+        Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, secureStorage)),
+        Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+      ),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* TestClock.adjust("0 millis");
+    expect(appState.listener).toBeDefined();
+    return { entries, networkStatus, calledEnvs, readDeviceId };
+  });
 }
 
 describe("mobile background activity", () => {
@@ -158,28 +203,8 @@ describe("mobile background activity", () => {
           { enabled: true },
         ]),
       );
-      const entries = yield* SubscriptionRef.make(thirtyEntries);
-      const calledEnvs: Array<EnvironmentId> = [];
-      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
-        entries,
-        run: (envId: EnvironmentId, effect: Effect.Effect<void>) => {
-          calledEnvs.push(envId);
-          return effect;
-        },
-      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
-      const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
-        getItem: () => Effect.succeed("device"),
-        setItem: () => Effect.void,
-        removeItem: () => Effect.void,
-      });
-
-      yield* Layer.build(
-        layerReporter.pipe(
-          Layer.provide(MobileStorage.layer),
-          Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, secureStorage)),
-          Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
-        ),
-      );
+      const { calledEnvs, readDeviceId } = yield* startReporter(thirtyEntries);
+      expect(readDeviceId).not.toHaveBeenCalled();
       // Startup sends exactly 1 foreground report over Socket #1 (NOT 30).
       yield* TestClock.adjust("1 second");
       expect(calledEnvs).toEqual([EnvironmentId.make("environment-reporter-1")]);
@@ -220,6 +245,7 @@ describe("mobile background activity", () => {
       changeAppState("active");
       yield* TestClock.adjust("1 second");
       expect(calledEnvs).toHaveLength(3);
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
       expect(reports.at(-1)).toMatchObject({
         environmentId: "environment-reporter-1",
         appState: "active",
@@ -251,38 +277,193 @@ describe("mobile background activity", () => {
         ]);
         expect(selectPrimaryPresenceEnvironmentId(mixedEntries, penEnv1)).toBe(primaryEnv);
 
-        const entries = yield* SubscriptionRef.make(penOnlyEntries);
-        const calledEnvs: Array<EnvironmentId> = [];
-        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
-          entries,
-          run: (envId: EnvironmentId, effect: Effect.Effect<void>) => {
-            calledEnvs.push(envId);
-            return effect;
-          },
-        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
-        const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
-          getItem: () => Effect.succeed("device"),
-          setItem: () => Effect.void,
-          removeItem: () => Effect.void,
-        });
-
-        yield* Layer.build(
-          layerReporter.pipe(
-            Layer.provide(MobileStorage.layer),
-            Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, secureStorage)),
-            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
-          ),
-        );
-
+        const { calledEnvs, readDeviceId } = yield* startReporter(penOnlyEntries);
         yield* TestClock.adjust("1 second");
         changeAppState("background");
         yield* TestClock.adjust("1 second");
         changeAppState("active");
         yield* TestClock.adjust("1 second");
 
+        expect(readDeviceId).not.toHaveBeenCalled();
         expect(calledEnvs).toEqual([]);
         expect(reports).toEqual([]);
       }),
+  );
+
+  it.effect("debounces the first supported target after empty boot and ignores canceled availability", () =>
+    Effect.gen(function* () {
+      setup();
+      const { entries, readDeviceId, calledEnvs } = yield* startReporter(new Map());
+      yield* TestClock.adjust("1 second");
+      changeAppState("background");
+      yield* SubscriptionRef.set(entries, new Map([[primary, supported]]));
+      yield* TestClock.adjust("249 millis");
+      yield* SubscriptionRef.set(entries, new Map([[primary, pen]]));
+      yield* TestClock.adjust("1 second");
+      expect(readDeviceId).not.toHaveBeenCalled();
+      expect(calledEnvs).toEqual([]);
+
+      yield* SubscriptionRef.set(entries, new Map([[primary, pen], [secondary, supported]]));
+      yield* TestClock.adjust("249 millis");
+      expect(readDeviceId).not.toHaveBeenCalled();
+      yield* TestClock.adjust("1 millis");
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+      expect(calledEnvs).toEqual([secondary]);
+      expect(reports[0]).toMatchObject({ appState: "background", visible: false, clientId: "mobile-device" });
+    }),
+  );
+
+  it.effect("does not wake a disabled or unsupported target and cancels debounce on dispose", () =>
+    Effect.gen(function* () {
+      setup();
+      const { readDeviceId, calledEnvs } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = yield* startReporter(new Map<EnvironmentId, PresenceCandidateEntry>([
+            [primary, { ...supported, enabled: false }],
+            [secondary, { ...supported, unsupportedReason: "unsupported" }],
+          ]));
+          yield* TestClock.adjust("1 second");
+          yield* SubscriptionRef.set(reporter.entries, new Map([[primary, supported]]));
+          yield* TestClock.adjust("249 millis");
+          return reporter;
+        }),
+      );
+      expect(appState.listener).toBeUndefined();
+      yield* TestClock.adjust("1 second");
+      expect(readDeviceId).not.toHaveBeenCalled();
+      expect(calledEnvs).toEqual([]);
+    }),
+  );
+
+  it.effect("keeps the debounce clock running while waiting for an ID across reconnect", () =>
+    Effect.gen(function* () {
+      setup();
+      const gate = yield* Deferred.make<string>();
+      const { networkStatus, calledEnvs, readDeviceId } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Deferred.await(gate),
+      );
+      yield* TestClock.adjust("300 millis");
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+      yield* SubscriptionRef.set(networkStatus, "offline");
+      yield* TestClock.adjust("1 second");
+      changeAppState("background");
+      yield* SubscriptionRef.set(networkStatus, "online");
+      yield* TestClock.adjust("250 millis");
+      expect(calledEnvs).toEqual([]);
+      yield* Deferred.succeed(gate, "delayed");
+      yield* TestClock.adjust("1 millis");
+      expect(calledEnvs).toEqual([primary]);
+      expect(reports[0]).toMatchObject({ appState: "background", visible: false });
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("rechecks app state and primary after an ID wait and coalesces the replacement", () =>
+    Effect.gen(function* () {
+      setup();
+      const gate = yield* Deferred.make<string>();
+      const { entries, calledEnvs, readDeviceId } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Deferred.await(gate),
+      );
+      yield* TestClock.adjust("300 millis");
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+      expect(calledEnvs).toEqual([]);
+      changeAppState("background");
+      yield* SubscriptionRef.set(entries, new Map([[secondary, supported]]));
+      yield* Deferred.succeed(gate, "delayed");
+      yield* TestClock.adjust("249 millis");
+      expect(calledEnvs).toEqual([]);
+      yield* TestClock.adjust("1 millis");
+      expect(calledEnvs).toEqual([secondary]);
+      expect(reports[0]).toMatchObject({ appState: "background", visible: false, clientId: "mobile-delayed" });
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("drops the old foreground value when a background transition races the ID read", () =>
+    Effect.gen(function* () {
+      setup();
+      const gate = yield* Deferred.make<string>();
+      const { calledEnvs } = yield* startReporter(new Map([[primary, supported]]), Deferred.await(gate));
+      yield* TestClock.adjust("300 millis");
+      changeAppState("background");
+      yield* Deferred.succeed(gate, "delayed");
+      yield* TestClock.adjust("249 millis");
+      expect(calledEnvs).toEqual([]);
+      yield* TestClock.adjust("1 millis");
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ appState: "background", visible: false });
+    }),
+  );
+
+  it.effect("samples inactive during a pending foreground read without a second transition", () =>
+    Effect.gen(function* () {
+      setup();
+      const gate = yield* Deferred.make<string>();
+      yield* startReporter(new Map([[primary, supported]]), Deferred.await(gate));
+      yield* TestClock.adjust("300 millis");
+      changeAppState("inactive");
+      yield* Deferred.succeed(gate, "delayed");
+      yield* TestClock.adjust("1 second");
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ appState: "inactive", visible: true });
+    }),
+  );
+
+  it.effect("drops a pending report when the same target becomes Pen and reports on reactivation", () =>
+    Effect.gen(function* () {
+      setup();
+      const gate = yield* Deferred.make<string>();
+      const { entries, calledEnvs, readDeviceId } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Deferred.await(gate),
+      );
+      yield* TestClock.adjust("300 millis");
+      yield* SubscriptionRef.set(entries, new Map([[primary, pen]]));
+      yield* Deferred.succeed(gate, "delayed");
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([]);
+      expect(reports).toEqual([]);
+      yield* SubscriptionRef.set(entries, new Map([[primary, supported]]));
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([primary]);
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("waits offline and reuses the fallback ID on reconnect without duplicate reports", () =>
+    Effect.gen(function* () {
+      setup();
+      const failure = new MobileSecureStorage.MobileSecureStorageError({
+        operation: "read",
+        key: "fixture",
+        cause: new Error("unavailable"),
+      });
+      const { networkStatus, readDeviceId, calledEnvs } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.fail(failure),
+        "offline",
+      );
+      yield* TestClock.adjust("1 second");
+      expect(readDeviceId).not.toHaveBeenCalled();
+      expect(calledEnvs).toEqual([]);
+      yield* SubscriptionRef.set(networkStatus, "online");
+      yield* TestClock.adjust("1 second");
+      yield* SubscriptionRef.set(networkStatus, "online");
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([primary]);
+      yield* SubscriptionRef.set(networkStatus, "offline");
+      yield* TestClock.adjust("1 second");
+      yield* SubscriptionRef.set(networkStatus, "online");
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([primary, primary]);
+      expect(reports.map((report) => report.clientId)).toEqual([
+        "ephemeral-mobile-client", "ephemeral-mobile-client",
+      ]);
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+    }),
   );
 
   it.effect("wires native GoatBackgroundQuiesce events into mobileSocketGovernor.onBackgroundQuiesce", () =>
@@ -309,32 +490,17 @@ describe("mobile background activity", () => {
       const spy = vi.spyOn(mobileSocketGovernor, "onBackgroundQuiesce").mockImplementation(() => {});
 
       try {
-        const entries = yield* SubscriptionRef.make(new Map());
-        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
-          entries,
-          run: (_envId: EnvironmentId, effect: Effect.Effect<void>) => effect,
-        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
-        const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
-          getItem: () => Effect.succeed("device"),
-          setItem: () => Effect.void,
-          removeItem: () => Effect.void,
-        });
-
         yield* Effect.scoped(
           Effect.gen(function* () {
-            yield* Layer.build(
-              layerReporter.pipe(
-                Layer.provide(MobileStorage.layer),
-                Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, secureStorage)),
-                Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
-              ),
-            );
+            const { readDeviceId } = yield* startReporter(new Map());
+            expect(readDeviceId).not.toHaveBeenCalled();
             listeners.get("onBackgroundQuiesce")?.({ markMs: 10_000, lowPowerMode: false });
             listeners.get("onBackgroundQuiesce")?.({ markMs: 30_000, lowPowerMode: true });
             expect(spy).toHaveBeenCalledTimes(2);
           }),
         );
 
+        expect(appState.listener).toBeUndefined();
         expect(removed).toContain("onBackgroundQuiesce");
         expect(removed).toContain("onLowPowerModeChanged");
       } finally {

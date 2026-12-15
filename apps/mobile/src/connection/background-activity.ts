@@ -63,6 +63,7 @@ export function currentMobileBackgroundErgonomicsPolicy(
 
 export interface PresenceCandidateEntry {
   readonly enabled?: boolean;
+  readonly unsupportedReason?: string;
   readonly target?: { readonly _tag?: string };
   readonly supportsClientActivityReport?: boolean;
 }
@@ -72,7 +73,7 @@ export interface PresenceCandidateEntry {
  * skip them unless explicitly marked supported.
  */
 export function supportsClientActivityReport(entry: PresenceCandidateEntry | undefined): boolean {
-  if (entry === undefined) return false;
+  if (entry === undefined || entry.unsupportedReason !== undefined) return false;
   if (entry.supportsClientActivityReport !== undefined) {
     return entry.supportsClientActivityReport;
   }
@@ -97,9 +98,6 @@ export function selectPrimaryPresenceEnvironmentId(
   for (const [environmentId, entry] of entries) {
     if (entry?.enabled !== false && supportsClientActivityReport(entry)) return environmentId;
   }
-  for (const [environmentId, entry] of entries) {
-    if (supportsClientActivityReport(entry)) return environmentId;
-  }
   return null;
 }
 
@@ -119,32 +117,37 @@ export const layerReporter = Layer.effectDiscard(
   Effect.gen(function* () {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const storage = yield* MobileStorage.MobileStorage;
-    const clientId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
+    const loadClientId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
       Effect.map((deviceId) => `mobile-${deviceId}`),
       Effect.orElseSucceed(() => "ephemeral-mobile-client"),
+      Effect.cached,
     );
-    const transitionQueue = yield* Queue.sliding<string | null | undefined>(1);
-    const requestTransitionReport = (state: string | null | undefined) =>
-      Queue.offerUnsafe(transitionQueue, state);
+    const transitionQueue = yield* Queue.sliding<number>(1);
+    let revision = 0;
+    const requestTransitionReport = () => Queue.offerUnsafe(transitionQueue, ++revision);
     let appState: string | null | undefined = AppState.currentState;
     let lastReportedForeground: boolean | null = null;
-    let lastReportedEnvironmentId: EnvironmentId | null = null;
+    let primary: EnvironmentId | null = null;
+    const currentTarget = Effect.gen(function* () {
+      if ((yield* SubscriptionRef.get(registry.networkStatus)) === "offline") return null;
+      return selectPrimaryPresenceEnvironmentId(yield* SubscriptionRef.get(registry.entries));
+    });
 
-    const reportPresence = (nextState: string | null | undefined) =>
+    const reportPresence = (requested: number) =>
       Effect.gen(function* () {
-        const foreground = isForeground(nextState);
-        const entries = yield* SubscriptionRef.get(registry.entries);
-        const primaryEnvId = selectPrimaryPresenceEnvironmentId(entries);
-        if (primaryEnvId === null) return;
+        const primaryEnvId = primary;
+        const foreground = isForeground(appState);
         if (
-          lastReportedForeground === foreground &&
-          lastReportedEnvironmentId === primaryEnvId
+          primaryEnvId === null ||
+          lastReportedForeground === foreground ||
+          (yield* currentTarget) !== primaryEnvId ||
+          requested !== revision
         ) {
           return;
         }
-        lastReportedForeground = foreground;
-        lastReportedEnvironmentId = primaryEnvId;
-        const observedAtMs = yield* Clock.currentTimeMillis;
+        // Keychain can outlive a transition. Leave its replacement to the same debounce queue.
+        const clientId = yield* loadClientId;
+        if ((yield* currentTarget) !== primaryEnvId || requested !== revision) return;
         yield* registry
           .run(
             primaryEnvId,
@@ -158,6 +161,10 @@ export const layerReporter = Layer.effectDiscard(
               ) {
                 return;
               }
+              // Acquiring the supervisor can also suspend while the target is replaced.
+              const observedAtMs = yield* Clock.currentTimeMillis;
+              if ((yield* currentTarget) !== primaryEnvId || requested !== revision) return;
+              lastReportedForeground = foreground;
               yield* request(WS_METHODS.serverReportClientActivity, {
                 environmentId: primaryEnvId,
                 clientId,
@@ -165,7 +172,7 @@ export const layerReporter = Layer.effectDiscard(
                 visible: foreground,
                 focused: foreground,
                 recentlyInteracted: foreground,
-                appState: normalizeAppState(nextState),
+                appState: normalizeAppState(appState),
                 scopes: [...BASELINE_SCOPES, ...retainedMobileBackgroundScopes(primaryEnvId)],
                 ttlMs: LEASE_TTL_MS,
                 observedAt: DateTime.makeUnsafe(observedAtMs),
@@ -186,7 +193,7 @@ export const layerReporter = Layer.effectDiscard(
             // Re-check widget presence on foreground return in case widgets were added/removed.
             sharedWidgetPresenceGate.invalidate();
           }
-          if (changed) requestTransitionReport(nextState);
+          if (changed) requestTransitionReport();
         });
         const removeQuiesce = subscribeNativeBackgroundQuiesce(() => {
           mobileSocketGovernor.onBackgroundQuiesce();
@@ -204,12 +211,29 @@ export const layerReporter = Layer.effectDiscard(
         }),
     );
 
-    // Emit initial presence once on startup/primary-environment availability.
-    requestTransitionReport(appState);
+    // Both refs replay their current value. Only a new primary or a reconnect needs fresh presence.
+    const refreshTarget = () =>
+      Effect.gen(function* () {
+        const next = yield* currentTarget;
+        if (primary === next) return;
+        primary = next;
+        lastReportedForeground = null;
+        requestTransitionReport();
+      });
+    yield* SubscriptionRef.changes(registry.entries).pipe(
+      Stream.runForEach(refreshTarget),
+      Effect.forkScoped,
+    );
+    yield* SubscriptionRef.changes(registry.networkStatus).pipe(
+      Stream.runForEach(refreshTarget),
+      Effect.forkScoped,
+    );
 
     yield* Stream.fromQueue(transitionQueue).pipe(
       Stream.debounce("250 millis"),
-      Stream.runForEach((state) => reportPresence(state)),
+      // Let the latest transition finish debouncing even while the first read is pending.
+      Stream.buffer({ capacity: 1, strategy: "sliding" }),
+      Stream.runForEach(reportPresence),
       Effect.forkScoped,
     );
   }),
