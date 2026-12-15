@@ -172,6 +172,9 @@ export class BoardStore {
     }
     if (this.live) return;
     this.live = true;
+    // The connection may have changed while nobody watched: start from what it is now.
+    this.wasOnline = connectionOpen(this.source);
+    if (this.snapshot.online !== this.wasOnline) this.emit({ online: this.wasOnline });
     this.stopConnection = this.source.subscribeConnection?.(() => this.onConnection()) ?? null;
     void this.start();
   }
@@ -225,7 +228,7 @@ export class BoardStore {
     }
     if (cursor && summary.epoch !== cursor.epoch) return this.resync();
     this.emit({ view: { ...this.snapshot.view, summary, epoch: summary.epoch, error: null } });
-    if (cursor) await this.catchUp(generation);
+    if (cursor) await this.catchUp(generation, cursor.afterSeq);
     else await this.loadFirst(generation);
   }
 
@@ -246,16 +249,22 @@ export class BoardStore {
     this.emit({ view: { ...view, status: "ready", error: null } });
   }
 
-  /** After a reconnect: read every page after the last seq shown, then refresh members and plan. */
-  private async catchUp(generation: number): Promise<void> {
+  /**
+   * After a reconnect: read every page after the resume cursor, then refresh members and plan. The cursor is this
+   * loop's own (nextAfterSeq of each page): a post or live event answered meanwhile with a newer seq must not make it
+   * skip pages not read yet.
+   */
+  private async catchUp(generation: number, from: number): Promise<void> {
+    let afterSeq = from;
     for (;;) {
-      const view = this.snapshot.view;
-      if (view.epoch === null) return;
-      const page = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, afterSeq: view.lastSeq, epoch: view.epoch, limit: BOARD_CATCH_UP_PAGE } });
+      const epoch = this.snapshot.view.epoch;
+      if (epoch === null) return;
+      const page = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, afterSeq, epoch, limit: BOARD_CATCH_UP_PAGE } });
       if (generation !== this.generation) return;
       if (!page.ok) return this.failLoad(page.failure);
       this.emit({ view: applyRead(this.snapshot.view, page.value.result) });
-      if (!page.value.result.more || page.value.result.events.length === 0) break;
+      if (!page.value.result.more || page.value.result.nextAfterSeq <= afterSeq) break;
+      afterSeq = page.value.result.nextAfterSeq;
     }
     const [members, plan] = await Promise.all([
       runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: false } }),
@@ -441,7 +450,13 @@ export class BoardStore {
     });
     if (answer.ok) {
       const plan = answer.value.result.plan;
-      this.emit({ view: { ...this.snapshot.view, plan }, plan: IDLE_PLAN });
+      // Edits typed while the save was in flight were not in it: keep them, now against the saved revision.
+      const latest = this.snapshot.plan.draft;
+      const edited = latest !== null && latest !== draft;
+      this.emit({
+        view: { ...this.snapshot.view, plan },
+        plan: edited ? { draft: { ...latest, baseRevision: plan.revision }, saving: false, conflict: false, error: null } : IDLE_PLAN,
+      });
       return true;
     }
     if (answer.failure.code === "plan_conflict") {

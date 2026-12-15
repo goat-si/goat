@@ -22,7 +22,8 @@ function createHandoffStore(client: HostClient, id: string): HandoffStore {
     let enabled = false;
     stop = client.watchHostStatus((status) => {
       enabled = status?.boardWs === true;
-      if (!enabled) { if (value !== empty) publish(empty); return; }
+      // Boards switched off: forget the answer, and read again if they come back.
+      if (!enabled) { requested = false; if (value !== empty) publish(empty); return; }
       if (requested) return;
       requested = true;
       void client.boardAction({ action: "members", input: { boardId: "brd_" + id, includeInactive: false } }).then((answer) => {

@@ -9,6 +9,8 @@ it("serves the fixture board, cursors, subscriptions and actions", async () => {
   const host = new FakeHost(demoWorld(), { now: () => "2026-11-28T15:41:00.000Z" });
   const frames: HostFrame[] = [];
   host.onFrame((frame) => frames.push(frame));
+  // The fake host opens on its own schedule; frames sent before that are dropped.
+  await vi.waitFor(() => { if (host.state !== "open") throw new Error("not open yet"); });
   const result = (reqId: string) => frames.find((f) => f.type === "command_result" && f.reqId === reqId);
   // Each frame is answered (its command_result, or the status a subscribe starts); pushed updates follow in order.
   const send = async (frame: { reqId?: string; subId?: string }) => {
