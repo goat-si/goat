@@ -452,3 +452,51 @@ b64506f7a3); retire the old route at sign-out. P3 stale comments fixed in the ne
 
 Full mobile suite on the round-2 code (vp test run --project unit --project react --maxWorkers=4): 10833 passed,
 2 skipped (existing skips).
+
+## Android first Rust dial before Go startup (2026-12-15)
+
+Base `077925676c059542c3c82a8d1620208d850e9172`, branch `goat2_native1215_hints_android_validation`.
+In `apps/mobile/modules/goat-pen-rs/android/src/main/java/expo/modules/goatpenrs/GoatPenDirectHintStore.kt:13`
+the callback had no context. In `apps/mobile/modules/goat-pen/android/src/main/java/expo/modules/goatpen/GoatPenDirectHints.kt:25-33`
+it could only reuse a path supplied by Go startup. When Rust won that race, the memory-only cache correctly
+refused to issue a token (`apps/mobile/modules/goat-pen/go/direct_share.go:7-18`).
+
+The fix passes only the application context into the transport. The first caller of the shared Android
+helper resolves the existing no-backup filename under a monitor. It marks initialization complete after
+the Go setter returns, so a racing dial cannot use the old cache and a failed initialization can retry.
+Later calls still ask Go for a new generation on every dial. No address, key, token or reservation is
+cached by the adapter. No executor or startup task was added. The Rust callback still runs under the
+existing blocking-pool timeout and admission checks in `crates/goat2-client-ffi/src/pen_direct_hints_ffi.rs:101-114,173-190`.
+
+At `7ac4abc4a463572f156cfd36bc83e1d3d659e715`, an isolated Robolectric API 35 probe on Linux
+exercised the Android application context, Kotlin bridge, generated UniFFI bindings and Rust manager
+with empty routes and ephemeral identities. A temporary JNA adapter called the real Go cache functions
+against a scratch directory in place of device JNI. On the base, the first callback got no token and
+never queried hints. With the change the first dial set the file, obtained a token and queried hints.
+The second dial obtained a token and queried hints without another setter call. Directory lookup and
+the first setter ran on the same Rust callback thread, off the caller. No network route was supplied.
+
+The checked-in `GoatPenDirectHintStoreTest` records calls at the gomobile boundary. Kotlin 2.2.10
+and JUnitCore with Robolectric API 35 reproduced the missing setter on the base (only a token
+request) and passed with the new constructor. The test passes an Activity and observes directory
+access through the application only. It also checks that Go startup and a second dial reuse the
+same path. Both test dependencies are test-only and use versions already in the mobile tree.
+
+Safety review of `077925676c..7ac4abc4a4` found no new background work or changes to the identity,
+allowlist, forget, reservation or revocation paths. The only process-wide state added is the
+initialization flag, guarded by the same monitor on every access. The Go setter is the only
+production writer of the cache path. The caller receives Go's current token, including an empty
+result when Go declines. The adapter neither synthesizes tokens nor logs them.
+
+- In `apps/mobile/modules/goat-pen/go`, `go test -count=1 -run '^(TestRustDials|TestSetDirectAddrCacheFile|TestNodeWithDirectHints)' -v .` passed 5 tests.
+- In `pen`, `go test -count=1 -run '^(TestSharedDialTokens|TestOnlyTheActiveRefresh|TestSharedHints|TestGosOwnLate|TestTokensAndReservations|TestARefusal|TestForgetStoredBefore)' -v ./mobile` passed 9 tests.
+- The development Go AAR and `GOAT_PEN_RS_ANDROID_ABIS=arm64-v8a` Rust build produced the
+  gomobile methods, aligned library (minimum alignment 0x4000) and matching UniFFI bindings.
+  Frozen pnpm install and development Android prebuild with `GOAT_MOBILE_REQUIRE_PEN_RS=1` passed.
+- From `apps/mobile/android`, `./gradlew --no-daemon --max-workers=2 --console=plain -Pkotlin.compiler.execution.strategy=in-process -PreactNativeArchitectures=arm64-v8a --no-build-cache :goat-mobile-pen-native:clean :goat-pen-rs:clean :goat-mobile-pen-native:testDebugUnitTest :goat-pen-rs:testDebugUnitTest`
+  rebuilt both production and test Kotlin targets and succeeded in 34 seconds. The seven XML
+  reports showed 35 passed, zero skipped, zero failures and zero errors. `javap -p -c` confirmed
+  that the store constructor retains only the result of `Context.getApplicationContext()`.
+- `git diff --check` and `node scripts/check-discipline.ts 077925676c 7ac4abc4a4` passed.
+
+NOT RUN: device or emulator, other ABIs, full app assembly, iOS, CI or independent pre-merge review.
