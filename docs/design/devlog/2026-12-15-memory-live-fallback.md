@@ -154,3 +154,15 @@ leader recheck. A shared early-return helper replaces duplicate skipped-result a
 `cargo test --locked -p goat2-host-memory --lib live_fallback` passed 27/27 with these
 guards. The legacy semantic path also reads current policy before dispatch. A final
 independent pass and exact-head gates are required by the originating task before publication.
+
+## Revalidation after strict startup
+
+Review of 4118072015 confirmed the earlier transaction guards. It found that provider
+startup could outlast authorization (`dream/agentic_mcp.rs:568-615`) and a failed settings
+save could leave stale authorization on disk (`service.rs:755-765`). At 704f031b35,
+`cargo test --locked -p goat2-host-memory -p goat2-host-core --lib --no-fail-fast live_denial`
+failed all three tests. Both stages now intersect active rules with the durable policy.
+A missing file is distinct from an existing blank policy, which denies model use while
+allowing local consolidation. The strict session checks the current target, permissions
+and settings after startup, before sending the first prompt, and shuts down on refusal.
+The two host-memory denial regressions passed locally. The full gate checks the host session.

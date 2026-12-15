@@ -168,6 +168,67 @@ impl Default for DreamModelConsentConfig {
 }
 
 impl DreamModelConsentConfig {
+    pub(super) fn from_providers<I, S>(providers: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let tokens: Vec<String> = providers
+            .into_iter()
+            .map(Into::into)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let has_opt_out_syntax = tokens.iter().any(|t| t.starts_with('!'));
+        let mut authorized = BTreeSet::new();
+        let mut revoked = BTreeSet::new();
+        if tokens.is_empty() {
+            // Default-ON opt-out mode: no providers revoked.
+        } else if !has_opt_out_syntax {
+            // Preserve legacy positive-only allowlist semantics.
+            revoked.insert("*".to_owned());
+            for tok in tokens {
+                authorized.insert(tok);
+            }
+        } else {
+            for tok in tokens {
+                if let Some(neg) = tok.strip_prefix('!') {
+                    let target = neg.trim();
+                    if !target.is_empty() {
+                        revoked.insert(target.to_owned());
+                    }
+                } else {
+                    authorized.insert(tok);
+                }
+            }
+            // Explicit per-provider opt-out always wins over a conflicting positive entry.
+            for id in &revoked {
+                if id != "*" {
+                    authorized.remove(id);
+                }
+            }
+        }
+        Self {
+            authorized_providers: authorized,
+            revoked_providers: revoked,
+            ..Self::default()
+        }
+    }
+
+    /// Both the live settings and the durable policy must authorize an instance.
+    pub(super) fn restrict_to(&mut self, live: &Self) {
+        if live.revoked_providers.contains("*") {
+            self.authorized_providers = live
+                .authorized_providers
+                .iter()
+                .filter(|id| self.is_provider_authorized(id))
+                .cloned()
+                .collect();
+        }
+        self.revoked_providers
+            .extend(live.revoked_providers.iter().cloned());
+    }
+
     pub fn is_provider_authorized(&self, provider_instance_id: &str) -> bool {
         let trimmed = provider_instance_id.trim();
         if trimmed.is_empty() {
@@ -207,9 +268,7 @@ impl DreamModelConsentStore {
             }
             Err(e) => return Err(MemoryError::Io(e)),
         };
-        if raw.trim().is_empty() {
-            return Ok(DreamModelConsentConfig::default());
-        }
+        // Only an absent file is a fresh install. Blank or torn writes must fail closed.
         let mut parsed: DreamModelConsentConfig = serde_json::from_str(&raw)?;
         if parsed.version > MODEL_POLICY_SCHEMA_VERSION {
             return Err(MemoryError::InvalidRequest(format!(
@@ -282,43 +341,9 @@ impl DreamModelConsentStore {
     {
         let mut cfg = self.load()?;
         cfg.version = MODEL_POLICY_SCHEMA_VERSION;
-        let tokens: Vec<String> = providers
-            .into_iter()
-            .map(Into::into)
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let has_opt_out_syntax = tokens.iter().any(|t| t.starts_with('!'));
-        let mut authorized = BTreeSet::new();
-        let mut revoked = BTreeSet::new();
-        if tokens.is_empty() {
-            // Default-ON opt-out mode: no providers revoked.
-        } else if !has_opt_out_syntax {
-            // Preserve legacy positive-only allowlist semantics.
-            revoked.insert("*".to_owned());
-            for tok in tokens {
-                authorized.insert(tok);
-            }
-        } else {
-            for tok in tokens {
-                if let Some(neg) = tok.strip_prefix('!') {
-                    let target = neg.trim();
-                    if !target.is_empty() {
-                        revoked.insert(target.to_owned());
-                    }
-                } else {
-                    authorized.insert(tok);
-                }
-            }
-            // Explicit per-provider opt-out always wins over a conflicting positive entry.
-            for id in &revoked {
-                if id != "*" {
-                    authorized.remove(id);
-                }
-            }
-        }
-        cfg.authorized_providers = authorized;
-        cfg.revoked_providers = revoked;
+        let rules = DreamModelConsentConfig::from_providers(providers);
+        cfg.authorized_providers = rules.authorized_providers;
+        cfg.revoked_providers = rules.revoked_providers;
         self.save(&cfg)?;
         Ok(cfg)
     }

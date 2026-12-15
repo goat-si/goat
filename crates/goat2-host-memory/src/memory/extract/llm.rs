@@ -368,9 +368,11 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
         let service = self.service.as_ref().and_then(std::sync::Weak::upgrade);
         let generation = service.as_ref().map(|s| s.policy_generation());
         let load = || {
-            let mut consent = store
-                .load()
-                .map_err(|_| "stage1_policy_unavailable".to_owned())?;
+            let mut consent = match &service {
+                Some(svc) => svc.dream_engine().current_consent(),
+                None => store.load(),
+            }
+            .map_err(|_| "stage1_policy_unavailable".to_owned())?;
             if let Some(svc) = &service {
                 if !svc.is_enabled() || Some(svc.policy_generation()) != generation {
                     return Err("stage1_disabled".to_owned());

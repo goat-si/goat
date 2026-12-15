@@ -803,11 +803,25 @@ async fn live_denial_survives_failed_policy_save_and_stale_file() {
     );
 }
 
-#[test]
-fn live_denial_blank_policy_is_not_a_fresh_install() {
-    let (_dir, svc, _) = live_service("all");
+#[tokio::test]
+async fn live_denial_blank_policy_is_not_a_fresh_install() {
+    let (_dir, svc, runner) = live_service("all");
     let store = svc.dream_engine().model_consent_store();
     std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
     std::fs::write(store.path(), "  ").unwrap();
     assert!(store.load().is_err());
+    seed_live(&svc, 1);
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        out.fallback_reason.as_deref(),
+        Some("memory_policy_unavailable")
+    );
+    assert!(runner.calls.lock().unwrap().is_empty());
+    assert_eq!(out.entries_consumed, 1);
 }

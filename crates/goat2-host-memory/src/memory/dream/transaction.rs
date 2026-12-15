@@ -227,7 +227,7 @@ impl MemoryDreamEngine {
                     )?
                 };
                 let tombstones = read_tombstones(&root_for_collect)?;
-                let consent = DreamModelConsentStore::new(root_for_collect).load()?;
+                let consent = DreamModelConsentStore::new(root_for_collect).load();
                 Ok::<_, MemoryError>((entries, bounded, reached_tail, tombstones, consent))
             })
             .await
@@ -253,6 +253,11 @@ impl MemoryDreamEngine {
                     .unwrap_or_else(|| live.policy.clone())
             }
         };
+        let policy_error = consent_cfg.is_err();
+        let consent_cfg = consent_cfg.unwrap_or_else(|_| DreamModelConsentConfig {
+            policy: DreamModelPolicy::DeterministicOnly,
+            ..Default::default()
+        });
         let effective_policy = policy_now(&consent_cfg);
 
         struct AgenticStage2Outcome {
@@ -272,7 +277,11 @@ impl MemoryDreamEngine {
         // Model-assisted consolidation can combine pages. Keep project-scoped batches on
         // the deterministic topic path even during the one-time cleanup pass.
         let project_batch = entries.iter().any(|e| e.scope == "project");
-        let mut agentic_fallback_reason = project_batch.then(|| "project_scope".to_owned());
+        let mut agentic_fallback_reason = if policy_error {
+            Some("memory_policy_unavailable".to_owned())
+        } else {
+            project_batch.then(|| "project_scope".to_owned())
+        };
         let mut agentic_failed_at_runtime = false;
         let mut agentic_failed_telemetry: Option<AgenticRunTelemetry> = None;
         let mut agentic_stage2: Option<AgenticStage2Outcome> = None;
@@ -298,6 +307,7 @@ impl MemoryDreamEngine {
         if !opts.pressure_only
             && (!entries.is_empty() || needs_cleanup_migration)
             && !project_batch
+            && !policy_error
             && agentic_runner.is_configured()
         {
             let pool = self.provider_pool();
@@ -329,7 +339,10 @@ impl MemoryDreamEngine {
                     if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                         return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                     }
-                    let live = self.model_consent_store().load()?;
+                    let Ok(live) = self.current_consent() else {
+                        agentic_fallback_reason = Some("memory_policy_unavailable".to_owned());
+                        break;
+                    };
                     if live.policy != consent_cfg.policy || policy_now(&live) != effective_policy {
                         agentic_fallback_reason = Some("memory_policy_changed".into());
                         break;
@@ -793,7 +806,7 @@ impl MemoryDreamEngine {
                 }
                 let pool = self.provider_pool();
                 let consolidator = self.semantic_consolidator();
-                let live = self.model_consent_store().load()?;
+                let live = self.current_consent()?;
                 if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                     return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                 }

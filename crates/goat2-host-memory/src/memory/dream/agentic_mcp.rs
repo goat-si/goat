@@ -589,6 +589,15 @@ pub async fn run_agentic_dream_with_factory(
         return Err(DreamSemanticError::Cancelled);
     }
 
+    // Startup may have awaited a sign-in, a slow CLI or a settings change.
+    let service = &req.sandbox.service;
+    let permit = service.try_send_fence_read();
+    if permit.is_none() || !service.may_send_dream(&model_selection) {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+        return Err(DreamSemanticError::PolicyViolation {
+            reason: "memory_egress_withdrawn".into(),
+        });
+    }
     let turn_prompt = build_agentic_dream_turn_prompt(&req);
     let turn_input = vec![EngineInput {
         kind: EngineInputKind::Prompt,
@@ -615,6 +624,7 @@ pub async fn run_agentic_dream_with_factory(
         ) => res,
     };
 
+    drop(permit);
     let active_turn_id = match start_res {
         Ok(TurnStartResult::Accepted { turn_id }) => turn_id,
         Ok(TurnStartResult::Declined { reason })
