@@ -562,3 +562,71 @@ async fn live_fallback_first_completed_session_is_due() {
     assert_eq!(out.entries_consumed, 1);
     assert_eq!(runner.calls.lock().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn live_fallback_cleanup_cannot_bypass_poison_backoff() {
+    let (_dir, svc, runner) = live_service("all");
+    let now = chrono::Utc::now();
+    seed_live(&svc, 1);
+    svc.dream_engine()
+        .cursor_store()
+        .update(|cursor| {
+            cursor.cleanup_migration_version = 0;
+            cursor.last_dream_at = Some((now - chrono::Duration::days(2)).to_rfc3339());
+            cursor.completed_sessions_since_dream = 5;
+            cursor.record_run_progress(now, 0, true, true, None, None);
+        })
+        .unwrap();
+    let out = svc
+        .run_transactional_dream_at(Default::default(), now)
+        .await
+        .unwrap();
+    assert_eq!(out.report.status, MemoryDreamStatus::Skipped);
+    assert!(runner.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn live_fallback_poison_halts_after_three_full_sweeps() {
+    let mut cursor = DreamCursor {
+        completed_sessions_since_dream: 5,
+        ..Default::default()
+    };
+    let now = chrono::Utc::now();
+    for _ in 0..3 {
+        cursor.record_run_progress(now, 0, true, true, None, None);
+    }
+    assert!(!cursor.should_auto_dream(now + chrono::Duration::days(2), true, 86400, 5));
+}
+
+#[tokio::test]
+async fn live_fallback_never_consumes_beyond_prompt_budget() {
+    let (_dir, svc, _runner) = live_service("l1");
+    let ep = svc.memory_root().join("episodic/2026-12-12");
+    std::fs::create_dir_all(&ep).unwrap();
+    let mut data = String::from(
+        "# Episodic Log — 2026-12-12 (device: dev)\n\n## 10:00 UTC · thread:thr-live\n",
+    );
+    for i in 0..180 {
+        data.push_str(&format!("<!-- e:01JLIVE000000000000000{i:04} src:user observed:2026-12-12 scope:shared -->\n- Always run cargo test before deployment for release {i} and keep the build artifacts in the shared workspace for verification.\n"));
+    }
+    std::fs::write(ep.join("dev.md"), data).unwrap();
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let cursor = svc.dream_engine().cursor_store().load().unwrap();
+    assert!(
+        out.entries_consumed > 0 && out.entries_consumed < 180,
+        "consumed {}",
+        out.entries_consumed
+    );
+    assert!(cursor.backlog_remaining);
+    assert!(
+        !cursor
+            .consumed_entry_ids
+            .contains("01JLIVE0000000000000000179")
+    );
+}

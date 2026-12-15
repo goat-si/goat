@@ -924,3 +924,36 @@ async fn live_fallback_empty_then_malformed_extracts_locally() {
     .await;
     assert_eq!(calls, ["claude-haiku-5-5", "gemini-4-hydrogen"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn live_fallback_append_wakes_automatic_dream_before_hourly_tick() {
+    let dir = tempdir().unwrap();
+    let svc =
+        crate::memory::service::MemoryService::open(dir.path().to_path_buf(), "hub", true, false)
+            .unwrap();
+    let mut digest = sample_digest();
+    digest.user_messages = vec!["Always run cargo test before pushing a pull request.".to_owned()];
+    let mut rx = svc.subscribe_sync_triggers();
+    let mut running = svc.dream_engine().watch_running();
+    let handle = svc.start_transactional_dream_scheduler(Duration::from_secs(3600));
+    assert!(svc.on_session_run_completed(digest));
+    rx.recv().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), running.changed())
+        .await
+        .expect("must wake on append")
+        .unwrap();
+    running.wait_for(|active| !*active).await.unwrap();
+    assert_eq!(
+        handle.last_report().unwrap().status,
+        goat2_contracts::MemoryDreamStatus::Completed
+    );
+    assert!(
+        !svc.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .consumed_entry_ids
+            .is_empty()
+    );
+    svc.shutdown();
+}
