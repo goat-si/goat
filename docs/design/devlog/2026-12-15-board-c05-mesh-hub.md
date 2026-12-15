@@ -55,7 +55,7 @@ Fleet Hub move (#6039) carries a Hub bot's busy boards with one authoritative ow
   P1 a parking wait skipped the Hub write admission; P1 a duplicate did not raise the generation
   fence; P1 capture dropped a complete final record without a newline; P1 a full outbox silently
   dropped moved wakes; P2 rename touched free text. Each has a regression test.
-- Round 2 (same reviewer): FAIL. Fixed: P1 imported wakes were not gated on Hub ownership; a moved wake
+- Round 2 (same reviewer): FAIL. Fixed in `bb139e360d`: P1 imported wakes were not gated on Hub ownership; a moved wake
   matching a local dead letter was skipped; the generation 3 -> 5 -> 4 regression had not landed (it
   is in `receivers_refuse_older_hub_generations_unbound_threads_and_expired_wakes` now).
 - Not fixed in this lane (cross-lane, two-round limit reached), see Open Gaps 1 and 2.
