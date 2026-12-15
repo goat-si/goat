@@ -465,6 +465,9 @@ describe("structure the parsers read differently", () => {
     "**확률 $p$**로 수식$수_{1}+수_{2}$로",
     "1. 식 $$\n    \\(참고) `code`\n   **확률 $p$**로",
     "**$10\\\\|20$**로 | [자료](/guide)\n---|---\nx|y",
+    "intro\n    ~~~\n    \\( 설명\n    `code`\n    ~~~\n**확률 $p$**로",
+    "~~~\ncode\n    ~~~\n~~~\n\\( 설명 `code`\n**확률 $p$**로",
+    "``` a`b\n\\( 설명 `code`\n```\n**확률 $p$**로",
   ])("keeps #6066's copy for %j", (markdown) => {
     const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
     // nativeMathMarkdown without the repair is #6066's copy byte for byte.

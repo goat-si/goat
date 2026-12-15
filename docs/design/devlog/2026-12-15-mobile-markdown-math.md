@@ -102,7 +102,8 @@ Decisions (the change is limited to prose emphasis around a formula with math on
 - A copy keeps #6066's display when the parsers can read its structure differently: a tab in a line's
   indentation outside fences, an indented line the scan skips that holds `$`, `\(` or `\[`, or a bracket
   opener in a destination, autolink or code span the scan skips (MD4C resolves bracket math before links,
-  images and code). A formula
+  images and code), or a dollar or bracket opener behind a fence marker the parsers may not read as one
+  (indented four columns or by a tab, or a backtick in a backtick fence's info string). A formula
   with an unescaped pipe is not trusted, and beside a table delimiter row a paragraph with one gets no
   repair.
 - Bracket math keeps #6066's one-unit letter rule and adds one case: a dollar formula beside a joiner
@@ -114,15 +115,20 @@ Decisions (the change is limited to prose emphasis around a formula with math on
 - `nativeDisplayMarkdown` reuses a streamed reply's settled prefix with the native stream cache's guards
   (findSafeSettledPrefixEnd, tailStartsWithSafeNonContinuation, a whole pass for reference definitions,
   table delimiter rows or a reply the guards above exclude) and only where the math scan has no code span or fence open.
+- The repair parses a reply twice more than goat2 and reads formula bodies remark-math hid, and micromark
+  pairs each emphasis run by searching back through its paragraph. A reply whose emphasis runs times
+  characters, summed over blank-line chunks, exceed 1,000,000 keeps #6066's copy (about 10 ms at worst).
 
 Review (codex gpt-6.3-astra, high, default tier): rounds on 0e96888003 and 69395a0b42, then fresh final
-reviews on 0d1014d206, 02c5de3084, d496309d5b, 2fe0cedfe6, e054c039e2, c2816b4456, 24263e2f80, b3c8adbd49
-and 878870efc4. Their P1s (notes tap
+reviews on 0d1014d206, 02c5de3084, d496309d5b, 2fe0cedfe6, e054c039e2, c2816b4456, 24263e2f80, b3c8adbd49,
+878870efc4, 34796b4a31 and 7078cb77f0. Their P1s (notes tap
 identity, cache reuse, a code-span lookahead, skipped dollars, remark-math on the masked copy, conversions
 in misread code, destinations and math-off fences, price pairs across emphasis/links/cells, an erased pipe
 escape, a skipped bracket opener capturing a new closer in an indented line or an image destination, tab
 indentation read as code, a table guard that varied by cached piece, emphasis edits inside an untrusted
-`$수_{1}+수_{2}$`, an indented opener skipped under a pending `$$`, a `\\|` read as escaped) are pinned in note-markdown.test.ts,
+`$수_{1}+수_{2}$`, an indented opener skipped under a pending `$$`, a `\\|` read as escaped, a table delimiter
+regex quadratic in a space run, an indented `~~~` read as a fence, unmatched emphasis inside a display formula
+slowing the parse) are pinned in note-markdown.test.ts,
 markdownDocument.test.ts and nativeDisplayMarkdown.test.ts; each repro failed on the reviewed head with an
 assertion mismatch or a thrown parse. Fail-before for the bug: 11 display tests failed on 09774ab723.
 

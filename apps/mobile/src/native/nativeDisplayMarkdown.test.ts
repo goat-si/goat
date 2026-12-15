@@ -63,3 +63,13 @@ it("checks a delimiter row with a long run of spaces in linear time", () => {
     expect(performance.now() - started).toBeLessThan(250);
   }
 });
+
+it("keeps goat2's copy when unmatched emphasis inside a display would slow the repair", () => {
+  for (const n of [2_000, 8_000]) {
+    const markdown = "**확률 $p$**로\n$$\n" + "a* ".repeat(n) + "\n$$";
+    const started = performance.now();
+    const shown = nativeDisplayMarkdown(markdown, true);
+    expect(performance.now() - started).toBeLessThan(250);
+    expect(shown).toBe(nativeMathMarkdown(markdown, false));
+  }
+});

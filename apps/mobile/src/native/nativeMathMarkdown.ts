@@ -17,6 +17,30 @@ type Edit = { start: number; end: number; text: string };
 // Container prefix (quotes, list markers) of a line, and a fence opener after it, as in tokens.
 const CONTAINER = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*/;
 const FENCE = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$/;
+const MATH = /\$|\\[([]/;
+
+// The scan reads every marker line as a fence. Indented four columns or by a tab, it can be a
+// paragraph continuation or code to MD4C, and a backtick in a backtick fence's info string makes
+// the line a code span; the parsers then read the lines the scan skips as prose.
+function ambiguousFence(line: string, marker: string, info: string): boolean {
+  const prefix = line.slice(0, line.length - marker.length - info.length);
+  return /[ ]{4}|\t/.test(prefix) || (marker.startsWith("`") && info.includes("`"));
+}
+
+// Micromark pairs each emphasis run by searching back through its paragraph, so a run costs time
+// in the paragraph's length. The repair parses the reply twice more than goat2 and reads formula
+// bodies that remark-math hid, so a reply over this many runs times characters, summed over its
+// blank-line chunks (no paragraph crosses one), keeps goat2's copy.
+const PARSE_WORK_BUDGET = 1_000_000;
+
+function withinParseBudget(source: string): boolean {
+  let work = 0;
+  for (const chunk of source.split(/\n[ \t\r]*\n/)) {
+    work += (chunk.match(/[*_~]+/g)?.length ?? 0) * chunk.length;
+    if (work > PARSE_WORK_BUDGET) return false;
+  }
+  return true;
+}
 
 // Remark and MD4C expand a tab in indentation differently (list prose or code), so a copy
 // with one outside fences keeps #6066's display.
@@ -61,6 +85,7 @@ function applyEdits(source: string, edits: Edit[]): string {
 
 function scan(source: string) {
   let fence = "";
+  let fenceAmbiguous = false;
   let ticks = 0;
   let open: { at: number; mark: string; close: string } | undefined;
   const edits: Edit[] = [];
@@ -73,6 +98,7 @@ function scan(source: string) {
   // destination, autolink or code span, or any opener on a skipped indented line, could pair
   // with a closer this pass adds, so such a copy gets no repair.
   let skippedMath = false;
+  const lastMath = Math.max(source.lastIndexOf("$"), source.lastIndexOf("\\("), source.lastIndexOf("\\["));
   function literal(at: number, mark: string) {
     if (mark.startsWith("$")) for (let i = 0; i < mark.length; i++) textDollars.add(at + i);
     edits.push({ start: at, end: at + mark.length, text: mark.startsWith("$") ? "\\$".repeat(mark.length) : "\\" + mark });
@@ -87,11 +113,22 @@ function scan(source: string) {
     const marker = match[1];
     if (marker && !ticks) {
       reject();
-      if (!fence) fence = marker;
-      else if (marker.startsWith(fence) && !match[2]!.trim()) fence = "";
+      const ambiguous = ambiguousFence(mark, marker, match[2]!);
+      if (!fence) {
+        fence = marker;
+        fenceAmbiguous = ambiguous;
+        if (ambiguous && MATH.test(match[2]!)) skippedMath = true;
+      } else if (marker.startsWith(fence) && !match[2]!.trim()) {
+        fence = "";
+        // MD4C may keep the fence open, so text the scan reads next can be code to it.
+        if (ambiguous && at < lastMath) skippedMath = true;
+      }
       continue;
     }
-    if (fence) continue;
+    if (fence) {
+      if (fenceAmbiguous && MATH.test(mark)) skippedMath = true;
+      continue;
+    }
     // Check a skipped indented line before any other skip (an open code span or display).
     if (/^(?: {4}|\t)/.test(mark) && /\$|\\[([]/.test(mark)) skippedMath = true;
     if (mark.startsWith("`")) {
@@ -135,9 +172,9 @@ export function nativeMathSettles(source: string): boolean {
   return scan(source).settled;
 }
 
-/** Whether the whole copy may get the emphasis repair: no line holds an ambiguous indent. */
+/** Whether the whole copy may get the emphasis repair: no ambiguous indent, within the budget. */
 export function nativeMathRepairs(source: string): boolean {
-  return !scan(source).skippedMath && !tabIndented(source);
+  return !scan(source).skippedMath && !tabIndented(source) && withinParseBudget(source);
 }
 
 /**
@@ -151,7 +188,7 @@ export function nativeMathMarkdown(source: string, repairEmphasis = true): strin
   if (formulas.length === 0 && edits.length === 0) return source;
   // Emphasis around a formula before a CJK particle (**확률 $p$**로) needs a joiner beside
   // the formula. Only typeset formulas are opaque; every other dollar reaches MD4C as text.
-  const repair = repairEmphasis && !skippedMath && !tabIndented(source);
+  const repair = repairEmphasis && !skippedMath && !tabIndented(source) && withinParseBudget(source);
   const emphasis = repair ? commonMarkCjkEmphasisEdits(source, { formulas, textDollars }) : [];
   // A joiner beside a dollar formula would stop MD4C from closing it; bracket math has no
   // flanking rule (enrmrkd.c:3336), unless its body holds the closer.
