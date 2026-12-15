@@ -152,7 +152,7 @@ export function useThreadContextDragHandle(input: {
   readonly disabled: boolean;
   readonly refs?: ReadonlyArray<ScopedThreadRef>;
   readonly unrestricted?: boolean;
-  readonly onThreadParentDrag?: ((source: string, parent: string, drop: boolean) => boolean) | undefined;
+  readonly onThreadParentDrag?: ((source: string, parent: string | null, drop: boolean) => boolean) | undefined;
 }): { onPointerDown: (event: ReactPointerEvent<Element>) => void } | undefined {
   const latestRef = useLatestRef(input);
   const activeSensorRef = useRef<SidebarPointerSensor | null>(null);
@@ -176,20 +176,48 @@ export function useThreadContextDragHandle(input: {
         activeSensorRef.current?.cancel();
         let sensor: SidebarPointerSensor | null = null;
         const list = cur.onThreadParentDrag && event.currentTarget.closest("[data-goat2-thread-list]");
+        const project = list && event.currentTarget.closest("[data-project-group]");
+        let listRight: number | undefined;
+        let dock: HTMLElement | null = null;
         let marked: HTMLElement | null = null;
-        const mark = (row: HTMLElement | null) => {
-          if (marked === row) return;
+        let action: "nest" | "top" | undefined;
+        const mark = (element: HTMLElement | null, next?: "nest" | "top") => {
+          if (marked === element && action === next) return;
           marked?.removeAttribute("data-thread-parent-over");
-          row?.setAttribute("data-thread-parent-over", "true");
-          marked = row;
+          marked?.removeAttribute("data-thread-unparent-over");
+          dock?.removeAttribute("data-thread-unparent-over");
+          if (next === "top") {
+            dock?.setAttribute("data-thread-unparent-over", "true");
+            element?.setAttribute("data-thread-unparent-over", "true");
+          } else if (next === "nest") {
+            element?.setAttribute("data-thread-parent-over", "true");
+          }
+          marked = element;
+          action = next;
         };
         const overParent = (point: { x: number; y: number }, drop: boolean) => {
           if (!list?.isConnected) return false;
-          const row = document.elementFromPoint(point.x, point.y)?.closest<HTMLElement>("[data-sidebar-row]");
-          const key = row?.dataset.sidebarRow;
-          const accepted = !!(row && key && list.contains(row) && cur.onThreadParentDrag?.(cur.threadKey, key, drop));
-          mark(accepted && row ? row : null);
-          return accepted;
+          const hit = document.elementFromPoint(point.x, point.y);
+          if (!hit || hit.closest("[data-thread-context-drop]")) return false;
+          const onDock = dock?.contains(hit);
+          if (!onDock && hit.closest("[data-goat2-thread-list]") !== list) return false;
+
+          // Shelf toggles also have navigation row keys. A rejected thread row (including
+          // the source) must never fall through to the empty-space target.
+          const header = hit.closest<HTMLElement>("[data-sidebar-unparent-target]");
+          if (header?.hasAttribute("data-project-group-toggle") && header.closest("[data-project-group]") !== project) return false;
+          const row = hit.closest<HTMLElement>("[data-sidebar-row]");
+          if (row && !header) {
+            const key = row.dataset.sidebarRow;
+            if (!key || !cur.onThreadParentDrag?.(cur.threadKey, key, drop)) return false;
+            mark(row, "nest");
+            return true;
+          }
+          const control = hit.closest(INTERACTIVE_ROW_CHILD_SELECTOR);
+          if (control && control !== header) return false;
+          if (!cur.onThreadParentDrag?.(cur.threadKey, null, drop)) return false;
+          mark(header, "top");
+          return true;
         };
         // Document-owned sensor survives row virtualization/unmount during drag (v1 CommandPalette.drag.ts:17)
         // and cleans itself up on pointerup, pointercancel, Escape, blur, pagehide, resize, or visibilitychange.
@@ -203,6 +231,7 @@ export function useThreadContextDragHandle(input: {
             },
             onFinish: () => {
               mark(null);
+              dock?.removeAttribute("data-thread-unparent-dropzone");
               if (activeSensorRef.current === sensor) {
                 activeSensorRef.current = null;
               }
@@ -210,10 +239,17 @@ export function useThreadContextDragHandle(input: {
             },
             onDrop: (point) => overParent(point, true) || dropThreadContext(point, dropRefs),
           },
-          onStart: () => {},
+          onStart: () => {
+            if (!list?.isConnected) return;
+            listRight = list.getBoundingClientRect().right;
+            if (!cur.onThreadParentDrag?.(cur.threadKey, null, false)) return;
+            dock = list.closest("[data-sidebar-col]")?.querySelector("[data-thread-unparent-dock]") ?? null;
+            dock?.setAttribute("data-thread-unparent-dropzone", "");
+          },
           onMove: (point) => {
-            overParent(point, false);
-            moveThreadContextDrag(point, { title: cur.title, count: dropRefs.length });
+            if (!overParent(point, false)) mark(null);
+            // Keep the label beside the list so it never covers the highlighted row or header.
+            moveThreadContextDrag(point, { title: cur.title, count: dropRefs.length, action, labelX: action && listRight });
           },
           onPending: () => {},
           onAbort: () => {},

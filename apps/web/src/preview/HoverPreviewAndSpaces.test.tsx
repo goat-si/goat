@@ -28,6 +28,7 @@ import { SpacesChip } from "./SpacesChip";
 import {
   collectActiveSpaces,
   collectManageableSpaces,
+  DEFAULT_SPACE_IDLE_TTL_MS,
   isIdleSpaceCloseEligible,
   isSensitivePreviewUrl,
   resetSpaceThumbnailsForTests,
@@ -403,6 +404,27 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     const latest = collectManageableSpaces({ ...input, browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey });
     expect(isIdleSpaceCloseEligible(latest.find((space) => space.tabId === "tab-old-1")!, input.nowMs)).toBe(false);
     expect(isIdleSpaceCloseEligible(latest.find((space) => space.tabId === "tab-old-2")!, input.nowMs)).toBe(true);
+  });
+  it("suspends deadlines in Side Chat and picks up newly idle tabs on return", () => {
+    vi.useFakeTimers();
+    openGoat2BrowserTab(refB, "docs", "https://docs.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "docs");
+    const updatedAt = new Date(Date.now() - DEFAULT_SPACE_IDLE_TTL_MS + 1_000).toISOString();
+    const cards = { [THREAD_B]: { status: "idle", updatedAt } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); expect(vi.getTimerCount()).toBe(0); });
+    const show = (kind: string) =>
+      act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind={kind} cards={cards} />));
+    show("terminal");
+    expect(vi.getTimerCount()).toBe(1);
+    show("side-chat");
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(1_000));
+    show("terminal");
+    expect(host.querySelector("[data-spaces-status-bar]")).not.toBeNull();
+    show("side-chat");
+    expect(host.childElementCount).toBe(0);
   });
   it("offers idle management from a terminal when expired spaces are hidden", () => {
     vi.useFakeTimers();

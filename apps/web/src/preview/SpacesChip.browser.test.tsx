@@ -1,5 +1,6 @@
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -23,11 +24,76 @@ beforeEach(() => {
 afterEach(() => {
   document.documentElement.classList.remove("dark");
   for (const root of roots.splice(0)) root.unmount();
+  vi.useRealTimers();
   for (const host of hosts.splice(0)) host.remove();
   useRightPanelStore.getState().removeThread(ref);
   useRightPanelStore.getState().removeThread(refB);
   removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, ["old", "a"]);
   removeGoat2BrowserTabs(`${refB.environmentId}:${refB.threadId}`, ["b"]);
+});
+
+function mountSpaces(status: "needs_you" | "idle", mode: "inline" | "sheet") {
+  openGoat2BrowserTab(refB, "b", "https://docs.example.test/");
+  useRightPanelStore.getState().openBrowser(refB, "b");
+  const host = document.createElement("div");
+  const viewport = document.createElement("div");
+  if (mode === "sheet") viewport.dataset.slot = "sheet-viewport";
+  const content = document.createElement("div");
+  content.dataset.rightPanelSurfaceContent = "";
+  content.style.height = "50vh";
+  viewport.append(content);
+  host.append(viewport);
+  document.body.append(host);
+  hosts.push(host);
+  const root = createRoot(content);
+  roots.push(root);
+  const cards = {
+    [refB.threadId]: { title: "Docs", status, updatedAt: "2020-01-01T00:00:00Z" },
+  } as unknown as Record<string, ThreadCard>;
+  return (kind: string) => flushSync(() => {
+    root.render(<V1Boundary><SpacesChip currentThreadId={ref.threadId} activeSurfaceKind={kind} mode={mode} cards={cards} /></V1Boundary>);
+  });
+}
+
+function expectNoSpaces() {
+  expect(document.querySelector("[data-spaces-status-bar], [data-spaces-chip], [data-spaces-chip-lifted]")).toBeNull();
+  expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+}
+
+it("hides waiting spaces in Side Chat and cancels pending hover on a lifted preview", () => {
+  const show = mountSpaces("needs_you", "sheet");
+  vi.useFakeTimers();
+  show("side-chat");
+  expectNoSpaces();
+  show("files");
+  expect(document.querySelector("[data-spaces-status-bar] [data-spaces-waiting-dot]")).not.toBeNull();
+  show("preview");
+  const lifted = '[data-spaces-chip-lifted] [data-spaces-presentation="floating"]';
+  document.querySelector(lifted)!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  show("side-chat");
+  expectNoSpaces();
+  show("preview");
+  expect(document.querySelector(lifted)?.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelectorAll("[data-spaces-chip]")).toHaveLength(1);
+});
+
+it("hides idle management and close feedback in Side Chat without restoring expired feedback", () => {
+  const show = mountSpaces("idle", "inline");
+  vi.useFakeTimers();
+  show("side-chat");
+  expectNoSpaces();
+  show("terminal");
+  flushSync(() => document.querySelector<HTMLButtonElement>("[data-spaces-status-bar] [data-spaces-chip]")!.click());
+  flushSync(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")!.click());
+  flushSync(() => removeGoat2BrowserTabs(`${refB.environmentId}:${refB.threadId}`, ["b"]));
+  expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 closed");
+  show("side-chat");
+  expectNoSpaces();
+  vi.advanceTimersByTime(5_000);
+  show("files");
+  expectNoSpaces();
 });
 
 it("opens a management-only card by keyboard within the v1 portal", async () => {

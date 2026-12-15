@@ -82,3 +82,22 @@
   position: relative;
   z-index: 30;
 }
+
+/* The dock overlays header controls during a drag. Neither it nor a target ring changes list geometry. */
+[data-thread-unparent-dropzone] ~ div {
+  visibility: hidden;
+}
+
+[data-thread-unparent-over="true"] {
+  background-color: var(--surface-row-selected);
+  color: var(--fg-primary);
+  border-radius: var(--radius-lg);
+  outline: thin solid var(--fg-primary);
+  outline-offset: calc(-0.25 * var(--spacing));
+}
+
+[data-thread-unparent-dropzone][data-thread-unparent-over] {
+  background-color: var(--surface-well);
+  border-color: var(--fg-primary);
+  outline: none;
+}

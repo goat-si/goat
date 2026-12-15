@@ -123,6 +123,7 @@ listed (the host still restores the login shell `PATH` and real `HOME`, so only 
 | `--open-thread` key | Thread | Shows |
 |---|---|---|
 | `fix` | Fix flaky pairing retry | thinking, search/edit/terminal tool calls, markdown summary |
+| `board` | Release readiness | populated Board plan, members and release events |
 | `simulator` | Check Settings on GOAT Dev iPhone | `goat_screen_run` tool calls with a screenshot image |
 | `reports` | Collect lane reports | a `<remote_reports>` block and its summary |
 | `pr` | Watch PR #4875 checks | PR watch updates |

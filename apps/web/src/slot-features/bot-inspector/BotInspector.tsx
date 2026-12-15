@@ -33,6 +33,7 @@ import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
 import { ProactiveInspectorSection } from "./ProactiveInspectorSection.tsx";
 import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
+import { useBoardHandoffs } from "./boardHandoffs.ts";
 import { suggestions, type SuggestionId } from "./botSuggestions.ts";
 import { useChannelsHubState, useSlackHubState } from "../../bot-home/connectStatus.ts";
 import { displayBotPurpose, fillCopy } from "../../bot-home/copy.ts";
@@ -205,6 +206,7 @@ export function BotInspector({
   const ledgerSupport = useHostCapability(client, "botWorkLedger");
   // A bot on another machine: this host's work rows and views of the same bot id are not its (every main is `goat`).
   const remoteMachine = bot.card?.machine;
+  const handoffs = useBoardHandoffs(client, remoteMachine ? null : bot.threadId);
   const ledgerWork = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
   // A worker archived here leaves the Tasks list even while the host still holds its row (#5893).
   const ledgerOn = ledgerSupport === true || (ledgerSupport === null && ledgerWork !== undefined);
@@ -414,7 +416,7 @@ export function BotInspector({
                 <BotActivityBuckets counts={counts} />
               </div>
               <div ref={tasksRef} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
-                <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} onTaskMenu={onTaskMenu} />
+                <BotOverviewTasks client={client} botThreadId={bot.threadId} handoffs={handoffs} key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} onTaskMenu={onTaskMenu} />
               </div>
               {activity.channels.length > 0 ? (
                 <div data-inspector-section="channels" style={{ display: "flex", flexDirection: "column" }}>

@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as Queue from "effect/Queue";
+import { AsyncResult } from "effect/reactivity";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const f = vi.hoisted(() => ({ supported: true, native: true, client: {} as Record<string, unknown>, attach: vi.fn(), apply: vi.fn(), drain: vi.fn(), detach: vi.fn(), markRead: vi.fn(), events: [] as unknown[], actions: [] as unknown[] }));
+vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: { atom: () => ({}) } }));
+vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => AsyncResult.success(f.client), subscribe: () => () => {} } }));
+vi.mock("../../state/goat2PhoneCapabilities", () => ({ GOAT2_PHONE_CAPABILITY_BOARD_WS: "board_ws/1", useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: f.supported ? ["board_ws/1"] : [] }) }));
+vi.mock("../../connection/board-core", () => ({ BOARD_LOCAL_MACHINE: "local", resolveBoardCoreNative: async () => f.native ? {} : null, createBoardCoreSession: () => ({ attach: f.attach, apply: f.apply, drain: f.drain, detach: f.detach, markRead: f.markRead }) }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
+import { useMobileBoard, useMobileBoardPeek, type MobileBoardController, type MobileBoardPeek } from "./useMobileBoard";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const environmentId = EnvironmentId.make("env");
+const threadId = ThreadId.make("owner");
+const patch = { full: true, summary: { highWaterSeq: 1 }, events: [{ eventId: "native" }] };
+const summary = { boardId: "brd_owner" };
+
+beforeEach(() => {
+  f.supported = true; f.native = true; f.events = []; f.actions = [];
+  f.attach.mockReset().mockReturnValue({ ok: true, value: patch });
+  f.apply.mockReset().mockReturnValue({ ok: true, value: { applied: true } });
+  f.drain.mockReset().mockReturnValue({ ok: true, value: patch });
+  f.detach.mockReset().mockReturnValue({ ok: true, value: true });
+  f.markRead.mockReset().mockReturnValue({ ok: true, value: true });
+  f.client = {
+    "goat2.subscribeBoard": () => Stream.concat(Stream.fromIterable(f.events), Stream.never),
+    "goat2.boardAction": (input: { action: string }) => {
+      f.actions.push(input);
+      switch (input.action) {
+        case "read": return Effect.succeed({ action: "read", result: { boardId: "brd_owner", epoch: "e", events: [], highWater: 0, retainedFromSeq: 0, nextAfterSeq: 0, more: false } });
+        case "members": return Effect.succeed({ action: "members", result: { boardId: "brd_owner", members: [] } });
+        case "plan_read": return Effect.succeed({ action: "plan_read", result: { plan: {} } });
+        case "summary": return Effect.succeed({ action: "summary", boardId: "brd_owner" });
+        case "post": return Effect.fail({ reason: "read_only", message: "read only" });
+        case "plan_update": return Effect.fail({ reason: "plan_conflict", message: "conflict" });
+        default: return Effect.succeed({ action: input.action });
+      }
+    },
+  };
+});
+async function mount(peek = false) {
+  let board: MobileBoardController | undefined;
+  let view: MobileBoardPeek | undefined;
+  function Probe() { if (peek) view = useMobileBoardPeek({ environmentId, ownerThreadId: threadId, enabled: true }); else board = useMobileBoard({ environmentId, threadId, enabled: true }); return null; }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => { root.render(<Probe />); });
+  return { board: () => board!, peek: () => view!, unmount: () => act(() => root.unmount()) };
+}
+describe("useMobileBoard", () => {
+  it("shares the subscription and native projection until the last mount leaves", async () => {
+    let emit: ((event: unknown) => void) | undefined;
+    const subscribe = vi.fn(() => Stream.callback(queue => Effect.sync(() => {
+      emit = event => { Queue.offerUnsafe(queue, event); };
+      emit({ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } });
+    })));
+    f.client["goat2.subscribeBoard"] = subscribe;
+    const first = await mount();
+    const second = await mount();
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(f.attach).toHaveBeenCalledOnce();
+    first.unmount();
+    expect(f.detach).not.toHaveBeenCalled();
+    await act(async () => { emit!({ type: "update", update: { type: "member", membership: {} } }); });
+    expect(f.apply).toHaveBeenCalledOnce();
+    expect(second.board().state.status).toBe("ready");
+    second.unmount();
+    expect(f.detach).toHaveBeenCalledOnce();
+  });
+  it("is off without capability or the native bridge", async () => {
+    f.supported = false; const first = await mount(); expect(first.board().state.status).toBe("off"); first.unmount();
+    f.supported = true; f.native = false; const second = await mount(); expect(second.board().state.status).toBe("off"); second.unmount();
+  });
+  it("stays subscribed with none when the board does not exist", async () => {
+    f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0 } }];
+    const result = await mount(); expect(result.board().state.status).toBe("none"); expect(f.attach).not.toHaveBeenCalled(); result.unmount();
+  });
+  it("remembers a board when its subscription fails", async () => {
+    f.client["goat2.subscribeBoard"] = () => Stream.concat(
+      Stream.make({ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }),
+      Stream.fail({ message: "disconnected" }),
+    );
+    const result = await mount();
+    expect(result.board().state).toMatchObject({ status: "error", boardKnown: true });
+    result.unmount();
+  });
+  it("applies buffered updates to native, renders the full patch unchanged and detaches", async () => {
+    f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }, { type: "update", update: { type: "member", membership: {} } }];
+    const result = await mount();
+    expect(result.board().state).toEqual({ status: "ready", patch });
+    if (result.board().state.status === "ready") expect((result.board().state as { patch: unknown }).patch).toBe(patch);
+    expect(f.apply).toHaveBeenCalledOnce(); expect(f.drain).toHaveBeenCalledWith(expect.anything(), 0);
+    result.unmount(); expect(f.detach).toHaveBeenCalledOnce();
+  });
+  it("returns host refusal reasons for post and plan changes", async () => {
+    const result = await mount();
+    await expect(result.board().post({ kind: "answer", text: "hi" })).resolves.toMatchObject({ ok: false, code: "read_only" });
+    await expect(result.board().updatePlan({ expectedRevision: 1, outcomes: [] })).resolves.toMatchObject({ ok: false, code: "plan_conflict" });
+    result.unmount();
+  });
+  it("detaches and reads a fresh snapshot after the projector rejects an update", async () => {
+    vi.useFakeTimers();
+    f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }, { type: "update", update: { type: "member", membership: {} } }];
+    f.apply.mockReturnValueOnce({ ok: false, rejection: { code: "revision_gap", message: "gap" } });
+    const result = await mount();
+    expect(f.detach).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(f.attach).toHaveBeenCalledTimes(2);
+    expect(result.board().state.status).toBe("ready");
+    result.unmount(); vi.useRealTimers();
+  });
+  it("resubscribes after a resync frame", async () => {
+    vi.useFakeTimers();
+    let subscriptions = 0;
+    f.client["goat2.subscribeBoard"] = () => {
+      subscriptions++;
+      return Stream.concat(Stream.fromIterable(subscriptions === 1 ? [
+        { type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } },
+        { type: "update", update: { type: "resync", error: { message: "gap" } } },
+      ] : [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }]), Stream.never);
+    };
+    const result = await mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(subscriptions).toBe(2);
+    expect(result.board().state.status).toBe("ready");
+    result.unmount(); vi.useRealTimers();
+  });
+  it("peek reports a missing board without reading its plan or members", async () => {
+    const result = await mount(true); expect(result.peek()).toMatchObject({ status: "ready", summary: null, plan: null, members: [] });
+    expect(f.actions).toHaveLength(1); result.unmount();
+  });
+});

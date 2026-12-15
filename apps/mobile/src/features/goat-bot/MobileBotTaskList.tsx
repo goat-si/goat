@@ -80,6 +80,7 @@ export function mobileBotTaskListItems(props: {
   readonly chatTasks: ReadonlyArray<GoatBotTaskCard>;
   /** A listed task opens its peek on the bot's home. */
   readonly onPeekTask: (id: ChannelTaskId) => void;
+  readonly onOpenBoard?: ((input: { taskId: ChannelTaskId; worker: { environmentId: EnvironmentId; threadId: ThreadId }; title: string }) => void) | undefined;
   /** A task only the conversation still shows, or an older one, opens its own screen. */
   readonly onOpenTask: (id: ChannelTaskId, title?: string) => void;
   readonly onOpenThread: (thread: ThreadSelection) => void;
@@ -168,7 +169,7 @@ export function mobileBotTaskListItems(props: {
   const older = (row: TaskRow) =>
     history?.supported === true && !history.currentTaskIds.has(row.task.taskId);
   // The row menu and the open control's assistive actions offer the same choices.
-  const actions = (row: TaskRow) => [
+  const actions = (row: TaskRow, worker: TaskRow["worker"]) => [
     { id: "work", title: props.expanded.has(row.task.taskId) ? gt("Hide work") : gt("Show work") },
     ...(older(row)
       ? openable
@@ -184,8 +185,13 @@ export function mobileBotTaskListItems(props: {
             ...(row.unread ? [{ id: "read", title: gt("Mark read") }] : []),
           ]
         : []),
+    ...(openable && worker && props.onOpenBoard ? [{ id: "board", title: gt("Board") }] : []),
   ];
-  const choose = (row: TaskRow, id: string) => {
+  const choose = (row: TaskRow, worker: TaskRow["worker"], id: string) => {
+    if (id === "board" && openable && worker && props.onOpenBoard) {
+      props.onOpenBoard({ taskId: row.task.taskId, worker: { environmentId: worker.environmentId, threadId: worker.threadId }, title: row.task.title });
+      return;
+    }
     if (id === "work") props.onToggleExpanded(row.task.taskId);
     else if (older(row)) {
       if (id === "open" && openable) props.onOpenTask(row.task.taskId, row.task.title);
@@ -216,6 +222,7 @@ export function mobileBotTaskListItems(props: {
           entry.taskId === row.task.taskId &&
           (entry.workKind === "coding" || entry.workKind === "chore"),
       );
+      const worker = row.worker ?? props.rows.find((entry): entry is Extract<BotThreadRow, { kind: "coding" }> => entry.kind === "coding" && entry.taskId === row.task.taskId);
       const workKind = codingRow?.workKind ?? null;
       const remoteHosts = [...new Set(remote.map((entry) => entry.host).filter(Boolean))];
       items.push({
@@ -224,8 +231,8 @@ export function mobileBotTaskListItems(props: {
           <MobileBotRowMenu
             label={gt("Actions for {title}", { title: row.task.title })}
             title={row.task.title}
-            actions={actions(row)}
-            onSelect={(id) => choose(row, id)}
+            actions={actions(row, worker)}
+            onSelect={(id) => choose(row, worker, id)}
             row={
               <MobileBotWorkRow
                 row={row}
@@ -235,12 +242,12 @@ export function mobileBotTaskListItems(props: {
                 openable={openable}
                 workKind={workKind}
                 remoteHosts={remoteHosts}
-                actions={actions(row)
+                actions={actions(row, worker)
                   .filter(
                     (action) => !("attributes" in action && action.attributes?.disabled === true),
                   )
                   .map((action) => ({ name: action.id, label: action.title }))}
-                onAction={(name) => choose(row, name)}
+                onAction={(name) => choose(row, worker, name)}
                 onPress={() => props.onPeekTask(row.task.taskId)}
               />
             }

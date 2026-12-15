@@ -25,7 +25,16 @@ class GoatPenRsModule : Module() {
   private var sockets: GoatClientCoreSockets? = null
   /** Pairing, idle launches and recovery launches do not construct a transport. */
   private var transport: GoatPenTransportBridge? = null
+  private var board: GoatBoardBridge? = null
   private var destroyed = false
+
+  @Synchronized
+  private fun boardBridge(): GoatBoardBridge? {
+    if (destroyed) return null
+    return board ?: GoatBoardBridge().also { board = it }
+  }
+
+  private fun boardDestroyed(): Map<String, Any?> = mapOf("ok" to false, "rejection" to mapOf("code" to "scope_not_attached", "message" to "module destroyed"))
 
   @Synchronized
   private fun existingSockets(): GoatClientCoreSockets? = sockets
@@ -87,6 +96,8 @@ class GoatPenRsModule : Module() {
     destroyed = true
     val s = sockets.also { sockets = null }
     val t = transport.also { transport = null }
+    board?.destroy()
+    board = null
     return Pair(s, t)
   }
 
@@ -118,6 +129,11 @@ class GoatPenRsModule : Module() {
     }
 
     // Each call takes one map lookup and one short engine call; none waits on I/O or another thread.
+    Function("attachBoard") { scope: Map<String, Any?>, json: String -> boardBridge()?.attachBoard(scope, json) ?: boardDestroyed() }
+    Function("applyBoard") { scope: Map<String, Any?>, json: String -> boardBridge()?.applyBoard(scope, json) ?: boardDestroyed() }
+    Function("drainBoard") { scope: Map<String, Any?>, revision: Double -> boardBridge()?.drainBoard(scope, revision) ?: boardDestroyed() }
+    Function("markBoardRead") { scope: Map<String, Any?>, seq: Double -> boardBridge()?.markRead(scope, seq) ?: boardDestroyed() }
+    Function("detachBoard") { scope: Map<String, Any?> -> boardBridge()?.detachBoard(scope) ?: boardDestroyed() }
     Function("attachSocket") { socketId: String ->
       attach(socketId)
     }

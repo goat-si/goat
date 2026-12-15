@@ -17,12 +17,15 @@ import { dismissContextMenu } from "../contextMenuFallback.ts";
 import { resetLaunchGroupSession } from "../components/sidebar/useLaunchGroups.ts";
 import { resetLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 import { V1I18n } from "../i18n.tsx";
+import { ThreadContextDragGhost } from "../components/chat/ThreadContextDragGhost.tsx";
+import { V1ThreadComposer } from "../composer/V1ThreadComposer.tsx";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 import { ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
 
 const noop = () => {};
 const now = Date.parse("2026-12-14T05:00:00Z");
-function ActivityList({ client, items, activeThreadId, projects = [] }: {
+function ActivityList({ client, items, activeThreadId, projects = [], view = "activity" }: {
+  view?: "activity" | "projects";
   client: HostClient;
   items: Record<string, ThreadCard>;
   activeThreadId: string | null;
@@ -33,7 +36,7 @@ function ActivityList({ client, items, activeThreadId, projects = [] }: {
         <V1I18n>
           <ThreadSidebarHeader projects={projects} onOpenThread={noop} onNewThread={noop} />
           <ThreadSidebarList
-            cards={items} activeThreadId={activeThreadId} providers={null} projects={projects} sidebarView="activity"
+            cards={items} activeThreadId={activeThreadId} providers={null} projects={projects} sidebarView={view}
             foldOpen={false} onFoldOpenChange={noop} snoozedOpen={false} onSnoozedOpenChange={noop}
             onOpenThread={noop} onPin={noop} onUnpin={noop} onReorderPinned={async () => true}
             onRename={noop} onSettle={noop} onUnsettle={noop} onSnooze={noop} onUnsnooze={noop}
@@ -153,6 +156,13 @@ it("moves one 191-child group in a 1,500-card sidebar", async () => {
     await userEvent.dragAndDrop(row("grok")!, row("goat")!);
     await vi.waitFor(() => expect(moved.card.organizedParentThreadId).toBe("goat"));
     expect(moved.lines).toHaveLength(3);
+
+    // The deferred search view still virtualizes large groups and returns to the list on Escape.
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+    await userEvent.type(search, "Launch");
+    await vi.waitFor(() => expect(host.querySelector("[data-goat2-search-virtualized] [role=option]")).toBeTruthy());
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(row("goat")).toBeTruthy());
   } finally {
     dismissContextMenu();
     root.unmount();
@@ -163,3 +173,157 @@ it("moves one 191-child group in a 1,500-card sidebar", async () => {
     document.documentElement.style.colorScheme = "";
   }
 });
+
+it.each(["zone", "section", "shelf", "project", "space", "row", "cancel", "blur", "pointercancel", "self", "top", "composer"])(
+  "routes sidebar drags to %s", async (target) => {
+    await page.viewport(560, 510);
+    localStorage.removeItem("goat:sidebar:launch-groups-expanded");
+    resetLaunchGroupSession();
+    resetLaunchGroupShowMore();
+    const host = document.createElement("aside");
+    host.setAttribute("data-v1", "");
+    host.setAttribute("data-sidebar-col", "");
+    host.style.cssText = "width:288px;height:100vh;padding:6px 4px;display:flex;flex-direction:column;background:var(--surface-sidebar)";
+    if (target === "zone") host.style.width = "168px";
+    if (target === "row") host.style.width = "360px";
+    document.body.append(host);
+    const root = createRoot(host);
+    const cards: Record<string, ThreadCard> = {};
+    for (const [id, title] of [["parent", "Plan the desktop release"], ["child", "Review keyboard shortcuts"],
+      ["other", "Update the changelog"], ["docs", "Publish release notes"]] as const) {
+      cards[id] = {
+        ...blankCard(id, "user", title, new Date(now - Object.keys(cards).length * 60000).toISOString(), {
+          botId: null, parent: null, model: "gpt-6", cwd: "/work/Atlas",
+        }),
+        status: "running", activeRunId: "run-" + id,
+        ...(id === "child" ? { organizedParentThreadId: "parent" } : {}),
+      };
+    }
+    const world = demoWorld();
+    for (const id of Object.keys(world.threads)) delete world.threads[id];
+    for (const card of Object.values(cards)) world.threads[card.id] = { card, lines: [] };
+    const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: "integration" });
+    const command = vi.spyOn(client, "command");
+    const restore = __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const drops = vi.fn();
+    const render = () => flushSync(() => root.render(<>
+      <ActivityList client={client} items={{ ...cards, child: world.threads.child!.card }} activeThreadId="child"
+        view={target === "project" ? "projects" : "activity"} />
+      <ThreadContextDragGhost />
+      {target === "composer" && <div style={{ position: "fixed", left: 320, top: 200, width: 150 }}>
+        <V1ThreadComposer variant="thread" runtimeMode="full-access" onRuntimeModeChange={noop}
+          dropTargetKey="thread:active" onDropThreadContext={drops}
+          picker={<span>Model</span>} send={<button>Send</button>} input={<textarea />} />
+      </div>}
+    </>));
+    const find = (selector: string) => host.querySelector<HTMLElement>(selector);
+    const row = (id: string) => find('[data-sidebar-row$=":' + id + '"]')!;
+    const zone = () => find("[data-thread-unparent-dropzone]");
+    const moves = () => command.mock.calls.filter(([cmd]) => cmd.type === "set_thread_parent");
+    function pointer(type: string, element: Element, dx = 0, dy = 0) {
+      const rect = element.getBoundingClientRect();
+      const clientX = rect.left + rect.width / 2 + dx;
+      const clientY = rect.top + rect.height / 2 + dy;
+      const hit = document.elementFromPoint(clientX, clientY)!;
+      hit.dispatchEvent(new PointerEvent(type, {
+        clientX, clientY, pointerId: 7, button: 0, buttons: type === "pointerup" ? 0 : 1,
+        pointerType: "mouse", isPrimary: true, bubbles: true, cancelable: true,
+      }));
+    }
+    const capture = async (state: string) => {
+      await new Promise(requestAnimationFrame);
+      await Promise.all(host.getAnimations({ subtree: true })
+        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+        .map((animation) => animation.finished));
+      for (const theme of ["light", "dark"]) {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        document.documentElement.style.colorScheme = theme;
+        await document.fonts.ready;
+        await new Promise(requestAnimationFrame);
+        await page.screenshot({ path: "../../../.vitest/unparent-" + state + "-" + theme + ".png" });
+      }
+    };
+    try {
+      render();
+      await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+      if (!row("child")) await userEvent.click(find('[data-launch-group$=":parent"] > button')!);
+      await vi.waitFor(() => expect(row("child")?.dataset.sidebarParent).toMatch(/:parent$/));
+      const source = row(target === "top" ? "other" : "child");
+      expect(zone()).toBeNull();
+      if (target === "shelf") {
+        await userEvent.dragAndDrop(source, find('[data-testid="sidebar-settled-shelf-toggle"]')!);
+        await vi.waitFor(() => expect(world.threads.child!.card.organizedParentThreadId).toBeNull());
+        expect(moves()).toHaveLength(1);
+        expect(zone()).toBeNull();
+        return;
+      }
+      const start = source.getBoundingClientRect().top;
+      pointer("pointerdown", source);
+      pointer("pointermove", source, 15);
+      const section = find('[data-testid="sidebar-priority-header"]')!;
+      if (target === "section") {
+        pointer("pointermove", section);
+        await capture("drag");
+      }
+      expect(source.getBoundingClientRect().top).toBe(start);
+      if (target === "top") expect(zone()).toBeNull();
+      else {
+        expect(zone()?.textContent).toContain("Drop to move to top level");
+        expect(zone()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(start);
+        expect(zone()!.scrollWidth).toBeLessThanOrEqual(zone()!.clientWidth);
+      }
+      const destination = target === "zone" ? zone()!
+        : target === "project" ? find("[data-project-group-toggle]")!
+        : target === "space" ? find("[data-goat2-thread-list]")!
+        : target === "self" ? source
+        : target === "row" ? row("other")
+        : target === "composer" ? find("[data-thread-context-drop]")!
+        : section;
+      const offset = target === "space" ? 110 : 0;
+      pointer("pointermove", destination, 0, offset);
+      await new Promise(requestAnimationFrame);
+      const ghost = document.querySelector<HTMLElement>("[data-thread-context-drag-ghost]")!;
+      if (target === "row") {
+        expect(destination.dataset.threadParentOver).toBe("true");
+        expect(ghost.textContent).toContain("Move under");
+        expect(ghost.getBoundingClientRect().left).toBeGreaterThan(destination.getBoundingClientRect().right);
+      } else if (target === "composer" || target === "top" || target === "self") {
+        expect(find("[data-thread-unparent-over]")).toBeNull();
+      } else {
+        expect(zone()?.dataset.threadUnparentOver).toBe("true");
+        expect(ghost.textContent).toContain("Move to top level");
+        if (target === "section" || target === "project") {
+          expect(destination.closest<HTMLElement>("[data-sidebar-unparent-target]")?.dataset.threadUnparentOver).toBe("true");
+        }
+      }
+      if (target === "cancel") await userEvent.keyboard("{Escape}");
+      if (target === "blur") window.dispatchEvent(new Event("blur"));
+      if (target === "pointercancel") pointer("pointercancel", destination);
+      pointer("pointerup", destination, 0, offset);
+      expect(find("[data-thread-unparent-dropzone], [data-thread-unparent-over], [data-thread-parent-over]")).toBeNull();
+      if (target === "composer") {
+        await vi.waitFor(() => expect(drops).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ threadId: "child" })]));
+      } else expect(drops).not.toHaveBeenCalled();
+      if (["top", "cancel", "blur", "pointercancel", "self", "composer"].includes(target)) {
+        expect(moves()).toHaveLength(0);
+        return;
+      }
+      const parentThreadId = target === "row" ? "other" : null;
+      expect(moves().map(([cmd]) => cmd)).toEqual([{ type: "set_thread_parent", threadId: "child", parentThreadId }]);
+      await vi.waitFor(() => expect(world.threads.child!.card.organizedParentThreadId).toBe(parentThreadId));
+      if (parentThreadId === null) {
+        render();
+        await vi.waitFor(() => expect(row("child")?.hasAttribute("data-sidebar-parent")).toBe(false));
+        if (target === "section") await capture("dropped");
+      }
+    } finally {
+      window.dispatchEvent(new Event("blur"));
+      root.unmount();
+      host.remove();
+      client.close();
+      restore[Symbol.dispose]();
+      document.documentElement.classList.remove("dark");
+      document.documentElement.style.colorScheme = "";
+    }
+  },
+);

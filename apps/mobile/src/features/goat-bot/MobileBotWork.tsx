@@ -37,17 +37,16 @@ import type { MobileNoteWording, MobileNoteWordings } from "./mobileNoteWordings
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileHomeTaskReads } from "./useMobileAcknowledgeTaskRead";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import {
   type MobileBotHomeItem,
   isMobileWorkRowCollapsed,
-  mobileBotTaskListItems,
   carded,
 } from "./MobileBotTaskList";
 import { message, MobileBotWorkIdentity, MobileBotWorkTabs } from "./mobileBotHomeItems";
 import { choreWorker, MobileGeneralWorkTimeline } from "./MobileGeneralWorkTimeline";
 import { MobileBotPeek } from "./MobileBotPeek";
-import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
+import { mobileBotTaskSectionItems } from "./mobileBotTaskSection";
+import { MobileBoardHandoff } from "../board";
 import { useMobileHomeCurrentWork } from "./useMobileHomeCurrentWork";
 import { type GoatBotKeptWork, useWorkScope, useKeptChildren, useKeptWork, useWorkRefused } from "./useKeptWhileOffline";
 import { useMobileBotWorkHistory } from "./useMobileBotWorkHistory";
@@ -225,6 +224,9 @@ export function MobileBotWork(props: {
   const afterOlderHome = useAfterSheetGone(props.visible, Platform.OS !== "android", workOwner);
   // The task this sheet peeks at; its child work loads like a task screen's.
   const [peekTaskId, setPeekTaskId] = useState<ChannelTaskId | null>(null);
+  const [board, setBoard] = useState<{ owner: string; generation: number; worker: { environmentId: EnvironmentId; threadId: ThreadId } } | null>(null);
+  const boardPane = open && board?.owner === workOwner && board.generation === sheet.generation ? board : null;
+  if (board && !boardPane) setBoard(null);
   const childTaskId = props.taskId ?? peekTaskId;
   const children = useEnvironmentQuery(
     environmentId && enabled && capabilities?.goatBotChildWork === true && childTaskId
@@ -398,6 +400,7 @@ export function MobileBotWork(props: {
   const closeSheet = () => {
     setReturnKey(null);
     setPeekTaskId(null);
+    setBoard(null);
     setTaskFocus(null);
     setOpen(false);
   };
@@ -436,7 +439,8 @@ export function MobileBotWork(props: {
     setTaskFocus(null);
   };
   const goBack = () => {
-    if (peekTaskId !== null) leavePeek();
+    if (boardPane) setBoard(null);
+    else if (peekTaskId !== null) leavePeek();
     else closeSheet();
   };
   useMobileHomeTaskReads({
@@ -621,17 +625,9 @@ export function MobileBotWork(props: {
       );
     }
     if (enabled || keep && (listData !== null || awaitingConfig)) {
-      const loading = listData === null && !threads.error;
-      if (loading)
         homeItems.push(
-          message(
-            "tasks-loading",
-            <PerceivedLatencySkeleton variant="bot-hub" label="Loading tasks…" />,
-          ),
-        );
-      if (listData !== null || (chatTasks ?? []).length > 0) {
-        homeItems.push(
-          ...mobileBotTaskListItems({
+          ...mobileBotTaskSectionItems({
+            loading: listData === null && !threads.error, showList: listData !== null || (chatTasks ?? []).length > 0,
             gt,
             botName,
             chips,
@@ -646,62 +642,28 @@ export function MobileBotWork(props: {
             onToggleFinished: () => setShowAllFinished((value) => !value),
             expanded: new Set(expanded),
             onToggleExpanded: toggleExpanded,
-            details: (id) => {
-              if (!detailWork) return [];
-              const entry = [...detailWork.inProgress, ...detailWork.done].find(
-                (item) => item.row.task.taskId === id,
-              );
-              return entry
-                ? mobileBotWorkDetails({
-                    entry,
-                    rows: homeRows,
-                    openable: enabled,
-                    supported: enabled && capabilities?.goatBotChildWork === true,
-                    error: expandedChildren.error,
-                    pending: expandedChildren.isPending,
-                    groupChildren:
-                      expandedData?.groups.find((group) => group.taskId === id)?.children.length ??
-                      null,
-                    currentLinks: current.linksFor(id),
-                    openThread: (thread) => {
-                      closeSheet();
-                      props.onOpenThread(thread);
-                    },
-                  })
-                : [];
-            },
+            detailWork, detailRows: homeRows, detailOpenable: enabled,
+            detailSupported: enabled && capabilities?.goatBotChildWork === true,
+            detailError: expandedChildren.error, detailPending: expandedChildren.isPending,
+            detailGroups: expandedData?.groups ?? [], detailLinks: current.linksFor,
+            detailOpenThread: (thread) => { closeSheet(); props.onOpenThread(thread); },
             // Offline rows stay listed, but nothing can be opened or changed until it reconnects.
             canUpdate: actions.canUpdate,
             openable: enabled,
             rows: homeRows,
             chatTasks: chatTasks ?? [],
-            history: props.taskId
-              ? undefined
-              : {
-                  supported: history.supported,
-                  currentTaskIds: history.currentTaskIds,
-                  launchesTruncated: history.launchesTruncated,
-                  currentEligible: current.eligible,
-                  hasMore: history.hasMore,
-                  loading: history.loading,
-                  incomplete: history.incomplete,
-                  failed: history.failed,
-                  onLoadMore: () => void history.loadMore(),
-                },
-            onPeekTask: (id) => {
-              setReturnKey(null);
-              setPeekTaskId(id);
-            },
+            history: props.taskId ? undefined : { supported: history.supported,
+              currentTaskIds: history.currentTaskIds, launchesTruncated: history.launchesTruncated,
+              currentEligible: current.eligible, hasMore: history.hasMore, loading: history.loading,
+              incomplete: history.incomplete, failed: history.failed, onLoadMore: () => void history.loadMore() },
+            onPeekTask: (id) => { setReturnKey(null); setPeekTaskId(id); },
+            onOpenBoard: routineThreadId ? ({ worker }) => setBoard({ owner: workOwner, generation: sheet.generation, worker }) : undefined,
             onOpenTask: openTaskFromHome,
-            onOpenThread: (thread) => {
-              closeSheet();
-              props.onOpenThread(thread);
-            },
+            onOpenThread: (thread) => { closeSheet(); props.onOpenThread(thread); },
             onUpdate: (input) => void actions.update(input),
             failed: threads.error !== null && threads.error !== undefined,
           }),
         );
-      }
     }
     homeItems.splice(
       workStart,
@@ -936,10 +898,15 @@ export function MobileBotWork(props: {
             ref={listRef}
             items={homeItems}
             bottomInset={24}
-            covered={peekEntry !== null}
+            covered={peekEntry !== null || boardPane !== null}
             // A drag takes over from a scroll still being aimed.
             onScrollBeginDrag={homeScroll.cancel}
           />
+          {boardPane && environmentId && routineThreadId ? (
+            <View className="absolute inset-0 bg-screen px-4 pt-4">
+              <MobileBoardHandoff environmentId={environmentId} boardThreadId={routineThreadId} boardTitle={botName} threadId={boardPane.worker.threadId} canOperate={actions.canUpdate} onBack={() => setBoard(null)} onOpenThread={(thread) => { closeSheet(); props.onOpenThread(thread); }} />
+            </View>
+          ) : null}
           {peekEntry ? (
             <View className="absolute inset-0 bg-screen px-4 pt-4">
               {peekWorker ? (

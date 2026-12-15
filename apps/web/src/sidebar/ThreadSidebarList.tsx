@@ -46,7 +46,7 @@ import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
 import { DeferredTopSectionDialog } from "../orchestration/lazy.ts";
 import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
-import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
+import { DeferredSidebarSearchResults, activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
 import { SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
@@ -73,7 +73,6 @@ import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMo
 import { SidebarRowItem } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndoNotice.tsx";
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
-import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
@@ -783,7 +782,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     ? searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD
     : !archivedOnly && !isGroupedNonActivity && virtualModel !== null;
   const listContent = isSearching ? (
-        <SidebarSearchResults
+        <DeferredSidebarSearchResults
           searchResults={searchResults} titleTail={threadSearch.titleTail}
           keyOf={keyOf}
           highlightedIndex={searchHighlightedIndex}
@@ -907,7 +906,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
           {/* Pinned sits at the very top, BEFORE Priority (PRD §8.4). */}
           {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
+            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}

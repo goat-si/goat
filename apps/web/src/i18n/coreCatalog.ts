@@ -5,6 +5,8 @@
 const domains = import.meta.glob<Readonly<Record<string, string>>>(
   [
     "./translations/en/*.json",
+    // groups/board.ts
+    "!./translations/en/board.json",
     // groups/contextUsage.ts
     "!./translations/en/contextUsage.json",
     // groups/settings.ts

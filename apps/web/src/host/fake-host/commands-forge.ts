@@ -620,10 +620,10 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
       case "pull_request_diff_file_contents":
       case "pull_request_linked_threads":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      case "board_action":
+        throw new Error("Board actions must be handled by the connection dispatcher");
       case "orchestration_change":
         return this.changeOrchestration(frame.request, now);
-      case "board_action":
-        return this.fail("not_available", "Thread boards are not available in this demo.");
     }
     return this.runThreadCommands(frame, now);
   }

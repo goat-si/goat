@@ -29,7 +29,18 @@ public final class GoatPenRsModule: Module {
   /// Pairing, idle launches and recovery launches do not construct a transport.
   /// Guarded by lock.
   private var transport: GoatPenTransportBridge?
+  private var board: GoatBoardBridge?
   private var destroyed = false
+
+  private func boardBridge() -> GoatBoardBridge? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !destroyed else { return nil }
+    if let board { return board }
+    let created = GoatBoardBridge()
+    board = created
+    return created
+  }
 
   private func existingSockets() -> GoatClientCoreSockets? {
     lock.lock()
@@ -113,6 +124,7 @@ public final class GoatPenRsModule: Module {
       self.sockets = nil
       let transport = self.transport
       self.transport = nil
+      self.board = nil
       self.lock.unlock()
       transport?.destroy()
       sockets?.detachAll()
@@ -128,6 +140,21 @@ public final class GoatPenRsModule: Module {
     }
 
     // Each call takes one lock and one short engine call; none waits on I/O.
+    Function("attachBoard") { (scope: [String: Any], json: String) -> [String: Any] in
+      self.boardBridge()?.attachBoard(scope: scope, snapshotJson: json) ?? ["ok": false, "rejection": ["code": "scope_not_attached", "message": "module destroyed"]]
+    }
+    Function("applyBoard") { (scope: [String: Any], json: String) -> [String: Any] in
+      self.boardBridge()?.applyBoard(scope: scope, updateJson: json) ?? ["ok": false, "rejection": ["code": "scope_not_attached", "message": "module destroyed"]]
+    }
+    Function("drainBoard") { (scope: [String: Any], revision: Double) -> [String: Any] in
+      self.boardBridge()?.drainBoard(scope: scope, fromRevision: revision) ?? ["ok": false, "rejection": ["code": "scope_not_attached", "message": "module destroyed"]]
+    }
+    Function("markBoardRead") { (scope: [String: Any], seq: Double) -> [String: Any] in
+      self.boardBridge()?.markRead(scope: scope, seq: seq) ?? ["ok": false, "rejection": ["code": "scope_not_attached", "message": "module destroyed"]]
+    }
+    Function("detachBoard") { (scope: [String: Any]) -> [String: Any] in
+      self.boardBridge()?.detachBoard(scope: scope) ?? ["ok": false, "rejection": ["code": "scope_not_attached", "message": "module destroyed"]]
+    }
     Function("attachSocket") { (socketId: String) throws -> Bool in
       try self.attach(socketId: socketId)
     }

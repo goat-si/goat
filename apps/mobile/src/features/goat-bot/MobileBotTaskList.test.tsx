@@ -1,6 +1,6 @@
 import { act, Profiler, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { BotThreadRow, ChannelTaskId, type ChannelUpdateTaskViewInput } from "@goat2/contracts";
+import { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId, type ChannelUpdateTaskViewInput } from "@goat2/contracts";
 import type { BotWorkTask, GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import * as Schema from "effect/Schema";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -631,4 +631,27 @@ it("enforces single-line title truncation, compact non-wrapping 2-line PR chips,
   expect(firstRow?.textContent).toContain("#41");
   expect(firstRow?.textContent).toContain("+2");
   expect(firstRow?.textContent).not.toContain("#42");
+});
+
+it("offers Board only for an openable worker and passes the matching thread", async () => {
+  const onOpenBoard = vi.fn();
+  const workerTask = { ...task, worker: { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("worker") } };
+  await show({ work: work([{ ...listedTask, row: workerTask }]), rows: [workerTask], onOpenBoard });
+  await act(async () => (container.querySelector('[aria-label="Actions for Review"]') as HTMLButtonElement).click());
+  let choices = alert.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress: () => void }>;
+  expect(choices.map((item) => item.text)).toEqual(["Show work", "Unpin", "Mark done", "Mark read", "Board"]);
+  await act(async () => choices.at(-1)?.onPress());
+  expect(onOpenBoard).toHaveBeenCalledWith({ taskId: task.task.taskId, worker: workerTask.worker, title: "Review" });
+  const scoped = { ...coding, taskId: task.task.taskId };
+  await show({ work: work([listedTask]), rows: [task, scoped], onOpenBoard });
+  await act(async () => (container.querySelector('[aria-label="Actions for Review"]') as HTMLButtonElement).click());
+  choices = alert.mock.calls.at(-1)?.[2] as typeof choices;
+  await act(async () => choices.at(-1)?.onPress());
+  expect(onOpenBoard).toHaveBeenLastCalledWith({ taskId: task.task.taskId, worker: { environmentId: "env", threadId: "thread-9" }, title: "Review" });
+  for (const options of [{ rows: [task], onOpenBoard }, { rows: [workerTask] }, { rows: [workerTask], onOpenBoard, openable: false }]) {
+    await show({ work: work([{ ...listedTask, row: options.rows[0] as typeof task }]), ...options });
+    await act(async () => (container.querySelector('[aria-label="Actions for Review"]') as HTMLButtonElement).click());
+    choices = alert.mock.calls.at(-1)?.[2] as typeof choices;
+    expect(choices.map((item) => item.text)).not.toContain("Board");
+  }
 });

@@ -34,6 +34,9 @@ import {
   type ServerProvider,
 } from "@goat2/contracts";
 import type {
+  BoardSubscription,
+  BoardUpdate,
+  BoardWsAction,
   ComputerUsePermissions,
   ComputerUsePlatform,
   DesktopAppsUnavailableReason,
@@ -47,6 +50,8 @@ import type {
   MemoryStatusSnapshot,
 } from "@goat2/contracts-rs";
 import * as Duration from "effect/Duration";
+import * as Cause from "effect/Cause";
+import * as Queue from "effect/Queue";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -873,12 +878,49 @@ export const registerGoat2MachineMethods = () => ({
     readGoat2MachineNewThreadOptions(wire, input as Goat2MachineNewThreadOptionsInput),
 });
 
+export function registerGoat2BoardMethods() {
+  return {
+    "goat2.subscribeBoard": (wire: Wire, raw: unknown) => {
+      const input = raw as { boardId: string; afterSeq?: number; epoch?: string };
+      type Event = { type: "subscribed"; subscription: BoardSubscription } | { type: "update"; update: BoardUpdate };
+      return Stream.callback<Event, unknown>(queue => Effect.gen(function* () {
+        const buffered: BoardUpdate[] = [];
+        let subscribed = false;
+        const offer = (update: BoardUpdate) => {
+          if (!subscribed) { buffered.push(update); return; }
+          Queue.offerUnsafe(queue, { type: "update", update });
+          if (update.type === "resync") Queue.endUnsafe(queue);
+        };
+        yield* Effect.acquireRelease(
+          Effect.sync(() => wire.onBoardUpdate(input.boardId, offer, error => Queue.failCauseUnsafe(queue, Cause.fail(error)))),
+          remove => Effect.sync(() => {
+            if (!remove()) return;
+            Effect.runFork(Effect.suspend(() => wire.isClosed() || wire.hasBoardWatchers(input.boardId)
+              ? Effect.void
+              : wire.command({ type: "unsubscribe_board", boardId: input.boardId }, { omitClientRequestId: true }).pipe(Effect.ignore)));
+          }),
+        );
+        const value = yield* wire.command({ type: "subscribe_board", ...input }, { omitClientRequestId: true });
+        if (!value?.boardSubscription) return yield* Effect.fail(new Goat2WireError({ message: "Missing board subscription" }));
+        Queue.offerUnsafe(queue, { type: "subscribed", subscription: value.boardSubscription });
+        subscribed = true;
+        for (const update of buffered) { offer(update); if (update.type === "resync") break; }
+      }), { bufferSize: Infinity });
+    },
+    "goat2.boardAction": (wire: Wire, input: unknown) =>
+      wire.command({ type: "board_action", action: input as BoardWsAction } as CommandBody).pipe(
+        Effect.flatMap(value => value?.boardAction ? Effect.succeed(value.boardAction) : Effect.fail(new Goat2WireError({ message: "Missing board action result" }))),
+      ),
+  };
+}
+
 export const goat2Methods: Record<
   string,
   (wire: Wire, input: unknown) => Effect.Effect<unknown, unknown> | Stream.Stream<unknown, unknown>
 > = Object.assign(
   Object.create(null),
   registerGoat2Methods(),
+  registerGoat2BoardMethods(),
   registerGoat2MachineMethods(),
   registerGoat2ComputerUseMethods(),
   registerGoat2DeviceMethods(),

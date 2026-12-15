@@ -14,6 +14,7 @@ import {
   iosCommands,
   parseArgs,
   seedOwner,
+  seedBoard,
   readEnvironmentId,
   redactPairLinks,
   replayProviderInstance,
@@ -110,6 +111,11 @@ describe("parseArgs", () => {
     assert.throws(() => parseArgs(["--platform", "ios", "--open-thread", "limit", "--live-turn", "--live-model", "codex:gpt-6-luna"], home), /cannot share/);
   });
 
+  it("selects the board seed and requires seeding", () => {
+    assert.deepEqual(parseArgs(["--platform", "none", "--open-thread", "board"], home).target, { kind: "thread", key: "board" });
+    assert.throws(() => parseArgs(["--platform", "none", "--open-thread", "board", "--no-seed"], home), /board requires seeding/);
+  });
+
   it("refuses unknown flags, platforms, two targets and a bad live model", () => {
     assert.throws(() => parseArgs([], home), /--platform/);
     assert.throws(() => parseArgs(["--platform", "web"], home), /--platform/);
@@ -117,6 +123,55 @@ describe("parseArgs", () => {
     assert.throws(() => parseArgs(["--platform", "ios", "--live-model", "luna"], home), /instance:model/);
     assert.throws(() => parseArgs(["--platform", "ios", "--frobnicate"], home), /unknown/);
     assert.throws(() => parseArgs(["--platform", "ios", "--name", "../x"], home), /--name/);
+  });
+});
+
+describe("board seed", () => {
+  const threads = [{ key: "board", threadId: "owner" }, { key: "fix", threadId: "fix" }, { key: "simulator", threadId: "sim" }];
+  function fakeBoard(missingOutcome = false, activeCount = 2) {
+    const frames: any[] = [];
+    const events: any[] = [];
+    let plan: any;
+    return {
+      frames,
+      async command(frame: any): Promise<Record<string, unknown>> {
+        frames.push(frame);
+        const action = frame.action;
+        if (action.action === "plan_update") plan = { ...action.input, revision: 1 };
+        if (action.action === "post") events.push({ ...action.input, seq: events.length + 3 });
+        const result = action.action === "read" ? { epoch: "epoch", highWater: 6, events }
+          : action.action === "plan_read" ? { plan: { ...plan, outcomes: missingOutcome ? plan.outcomes.slice(0, 2) : plan.outcomes } }
+          : action.action === "members" ? { members: ["fix", "sim"].slice(0, activeCount).map((threadKey) => ({ active: true, threadKey })) }
+          : {};
+        return { boardAction: { action: action.action, result } };
+      },
+    };
+  }
+  it("sends joins, plan, distinct posts and verifies the persisted board", async () => {
+    const ws = fakeBoard();
+    const proof = await seedBoard(ws, threads);
+    assert.deepEqual(ws.frames.map((frame) => frame.type), Array(10).fill("board_action"));
+    const actions = ws.frames.map((frame) => frame.action);
+    assert.deepEqual(actions.map((a) => a.action), ["join_thread", "join_thread", "plan_update", "post", "post", "post", "post", "read", "plan_read", "members"]);
+    assert.deepEqual(actions.slice(0, 2), [{ action: "join_thread", boardId: "brd_owner", threadId: "fix" }, { action: "join_thread", boardId: "brd_owner", threadId: "sim" }]);
+    assert.equal(actions[2].input.expectedRevision, 0);
+    assert.deepEqual(actions[2].input.outcomes.map((o: any) => o.id), ["o1", "o2", "o3"]);
+    const posts = actions.slice(3, 7).map((a) => a.input);
+    assert.deepEqual(posts.map((p) => p.kind), ["progress", "done", "blocked", "ask"]);
+    assert.equal(new Set(posts.map((p) => p.clientRequestId)).size, 4);
+    assert.deepEqual(proof, { boardId: "brd_owner", epoch: "epoch", highWater: 6, eventSeqs: { progress: 3, done: 4, blocked: 5, ask: 6 }, outcomeIds: ["o1", "o2", "o3"], activeMembers: 2 });
+  });
+  it("rejects missing outcomes and inactive memberships", async () => {
+    await assert.rejects(seedBoard(fakeBoard(true), threads), /plan or outcomes missing/);
+    await assert.rejects(seedBoard(fakeBoard(false, 1), threads), /fewer than 2 active joined members/);
+  });
+  it("matches the board fixture to a realistic replay turn", () => {
+    const board = SEED_THREADS.find((t) => t.key === "board");
+    assert.deepEqual(board, { key: "board", title: "Release readiness", prompt: "[seed:board] Review release readiness." });
+    const turn = pickTurn(replayScript(), board!.prompt);
+    assert.equal(turn.match, "[seed:board]");
+    assert.ok(turn.steps.some((step) => "thought" in step));
+    assert.ok(turn.steps.some((step) => "text" in step && step.text.includes("## Release readiness")));
   });
 });
 

@@ -1,5 +1,6 @@
 import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 import { lazy, Suspense, useState } from "react";
+import { loadJoinBoardOffer } from "../board/lazy.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { webT } from "../i18n/index.ts";
@@ -7,7 +8,7 @@ import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { readEnvironmentScope } from "../state/session.ts";
 import { cardEnvironmentId, type Goat2SidebarCard as Card } from "./cardShell.ts";
-import { canNestThread, isParentRow } from "./threadParent.ts";
+import { canNestThread, hasDisplayParent, isParentRow } from "./threadParent.ts";
 
 const ThreadParentPicker = lazy(() => import("./ThreadParentPicker.tsx"));
 
@@ -37,7 +38,18 @@ export function useThreadParent(
         type: "set_thread_parent", threadId: source.id, parentThreadId: target?.id ?? null,
         ...(source.machine ? { machine: source.machine } : {}),
       });
-      if (!result.ok) onError(result.error?.message ? localizeHostError(result.error.message) : webT("sidebar.move.failed"));
+      if (!result.ok) {
+        onError(result.error?.message ? localizeHostError(result.error.message) : webT("sidebar.move.failed"));
+        return;
+      }
+      // A move never joins a board by itself: when the host serves boards (board_ws/1, checked in the lazy offer) and
+      // the new parent has one, the person is offered Join. Boards are this host's: a local thread under a local parent.
+      if (target && !source.machine && !target.machine) {
+        // The move succeeded either way: a failed offer (chunk load, host refusal) shows nothing.
+        void loadJoinBoardOffer()
+          .then((offer) => offer({ source: client, parentThreadId: target.id, parentTitle: target.title, threadId: source.id }))
+          .catch(() => false);
+      }
     } catch (error) {
       onError(error instanceof Error && error.message ? localizeHostError(error.message) : webT("sidebar.move.failed"));
     }
@@ -45,10 +57,15 @@ export function useThreadParent(
 
   // The document sensor can outlive the row. Resolve both ends again on release, including
   // after scrolling, a card update, or an access change while the pointer was down.
-  const drag = useStableCallback((key: string, parentKey: string, drop: boolean) => {
+  const drag = useStableCallback((key: string, parentKey: string | null, drop: boolean) => {
     const source = rows.get(key);
-    const target = rows.get(parentKey);
-    if (!source || !target || !allowed(source) || !accepts(source, target)) return false;
+    if (!source || !allowed(source)) return false;
+    if (parentKey === null) {
+      if (!hasDisplayParent(source)) return false;
+    } else {
+      const target = rows.get(parentKey);
+      if (!target || !accepts(source, target)) return false;
+    }
     if (drop) void move(key, parentKey);
     return true;
   });
