@@ -105,13 +105,12 @@ impl SlackChannelManager {
             let conn = map
                 .get_mut(connection_id)
                 .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
-            if let Some(team_id) = team_id {
-                conn.check_team(team_id)?;
-                if expected != Some(&conn.tool_opt_ins) {
-                    return Err(SlackManagerError::InvalidToolOptIns(
-                        "Slack tool settings changed. Reload the workspace and review its permissions before saving.".into()
-                    ));
-                }
+            match (team_id,expected) {
+                (None,None) => {} // Legacy token-free settings operation.
+                (Some(team),Some(prior)) if prior == &conn.tool_opt_ins => conn.check_team(team)?,
+                _ => return Err(SlackManagerError::InvalidToolOptIns(
+                    "Slack tool settings changed or the workspace check is incomplete. Reload the workspace before saving.".into()
+                )),
             }
             if let Some(store) = &self.config_store {
                 store.set_tool_opt_ins(connection_id, &opt_ins)?;

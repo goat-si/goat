@@ -162,3 +162,8 @@ The handler now withholds acknowledgment on credential failure. A slash
 command can post without a message root but cannot implicitly read channel
 history. The Web adapter rejects partial save guards. The isolated channel
 harness passed 297 tests and both Web suites passed 31 after correction.
+
+The adapter and server now both reject incomplete card guards. At
+01c1d654c504 the host still accepted a previous snapshot without a team.
+The regression reproduced that write. Only the legacy form with neither
+field and the complete card form with an explicit connection can save.

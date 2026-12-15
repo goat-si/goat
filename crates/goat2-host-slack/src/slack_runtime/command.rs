@@ -59,6 +59,16 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             expected_tool_opt_ins,
             tool_opt_ins,
         } => {
+            if (team_id.is_some() || expected_tool_opt_ins.is_some())
+                && connection_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+            {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "A Slack workspace card must specify its connection.",
+                ));
+            }
             let id = legacy_id(&rt, connection_id.as_deref());
             let (m, cid) = (rt.manager.clone(), id.clone());
             blocking(move || {

@@ -560,6 +560,11 @@ fn stale_card_cannot_reenable_revoked_history_by_editing_members() {
         members: false,
         ..original.clone()
     };
+    assert!(
+        mgr.save_team_tool_opt_ins(CONN, None, Some(&original), stale.clone(), T0)
+            .is_err()
+    );
+    assert_eq!(mgr.tool_opt_ins(CONN), revoked);
     for previous in [None, Some(&original)] {
         assert!(
             mgr.save_team_tool_opt_ins(CONN, Some("T1"), previous, stale.clone(), T0)

@@ -1146,6 +1146,12 @@ async fn workspace_tool_saves_are_write_only_and_never_restart_the_bridge() {
         let token = concat!("xox", "p-123456789-123456789-WriteOnlyMarker");
         for op in [
             permissions("T_WRONG"),
+            SlackChannelOp::SetToolOptIns {
+                connection_id: None,
+                team_id: Some(team.into()),
+                expected_tool_opt_ins: Some(Default::default()),
+                tool_opt_ins: Default::default(),
+            },
             search("T_WRONG", Some(token)),
             search(team, Some(BOT_TOKEN)),
             search(team, Some("")),
