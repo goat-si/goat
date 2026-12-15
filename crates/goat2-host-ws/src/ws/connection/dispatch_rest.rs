@@ -100,9 +100,10 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::CompactStorage { req_id, dry_run, min_idle_days, .. } => {
             let store = app.host.store();
+            let search = app.host.search_index();
             let tx = tx.clone();
             tokio::spawn(async move {
-                let reply = match storage_compact::compact(store, dry_run.unwrap_or(false), min_idle_days).await {
+                let reply = match storage_compact::compact(store, search, dry_run.unwrap_or(false), min_idle_days).await {
                     Ok(totals) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
                         storage_compaction: Some(Box::new(totals)),
                         ..Default::default()

@@ -12,6 +12,9 @@ use crate::store::{ColdBackoff, ColdPassLimits, ThreadStore, cold_policy_for_day
 
 /// Work time of one pass; checked between threads.
 const MAX_WORK: Duration = Duration::from_secs(10);
+/// Time the search index gets for its FTS5 optimize, vacuum and WAL truncation once a pass has
+/// reached every idle thread (a step past it rolls back and changes nothing).
+const SEARCH_WORK: Duration = Duration::from_secs(10);
 /// How long past [MAX_WORK] the answer waits for the thread being compacted when time ran out
 /// (one thread packs at most 256 MiB). The client waits 60 s in all.
 const FINISH_GRACE: Duration = Duration::from_secs(40);
@@ -19,12 +22,14 @@ static PASSES: OnceLock<Semaphore> = OnceLock::new();
 
 pub(super) async fn compact(
     store: Arc<dyn ThreadStore>,
+    search: Option<Arc<crate::search::SearchIndex>>,
     dry_run: bool,
     min_idle_days: Option<u32>,
 ) -> Result<StorageCompaction, crate::api::CommandError> {
     run(
         PASSES.get_or_init(|| Semaphore::new(1)),
         store,
+        search,
         dry_run,
         min_idle_days,
         MAX_WORK,
@@ -35,6 +40,7 @@ pub(super) async fn compact(
 async fn run(
     passes: &'static Semaphore,
     store: Arc<dyn ThreadStore>,
+    search: Option<Arc<crate::search::SearchIndex>>,
     dry_run: bool,
     min_idle_days: Option<u32>,
     work: Duration,
@@ -48,7 +54,7 @@ async fn run(
     let task = tokio::task::spawn_blocking(move || {
         // Held until the pass ends, even when the answer below gave up waiting.
         let _permit = permit;
-        run_cold_pass(
+        let pass = run_cold_pass(
             &*store,
             &cold_policy_for_days(min_idle_days),
             ColdPassLimits {
@@ -58,7 +64,23 @@ async fn run(
             dry_run,
             &mut ColdBackoff::default(),
             &|| false,
-        )
+        );
+        // The search index once the threads are done (a doctor run repeats passes until then).
+        if let (Ok(totals), Some(index)) = (&pass, search)
+            && !dry_run
+            && totals.remaining == 0
+        {
+            match index.compact_storage(SEARCH_WORK) {
+                Ok(report) => tracing::info!(
+                    bytes_before = report.bytes_before,
+                    bytes_after = report.bytes_after,
+                    finished = report.finished,
+                    "search index compaction"
+                ),
+                Err(why) => tracing::info!(%why, "search index compaction skipped"),
+            }
+        }
+        pass
     });
     let finish_by = tokio::time::Instant::from_std(deadline + FINISH_GRACE);
     match tokio::time::timeout_at(finish_by, task).await {
@@ -98,18 +120,18 @@ mod tests {
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let store: Arc<dyn ThreadStore> = Arc::new(store);
         let held = ONE.try_acquire().unwrap();
-        let busy = run(&ONE, store.clone(), false, None, MAX_WORK).await;
+        let busy = run(&ONE, store.clone(), None, false, None, MAX_WORK).await;
         assert!(
             matches!(&busy, Err(e) if e.message.contains("already running")),
             "{busy:?}"
         );
         drop(held);
-        let dry = run(&ONE, store.clone(), true, Some(0), MAX_WORK)
+        let dry = run(&ONE, store.clone(), None, true, Some(0), MAX_WORK)
             .await
             .unwrap();
         assert!(dry.dry_run);
         assert_eq!((dry.candidates, dry.threads_compacted), (0, 0));
-        let real = run(&ONE, store, false, None, MAX_WORK).await.unwrap();
+        let real = run(&ONE, store, None, false, None, MAX_WORK).await.unwrap();
         assert!(!real.dry_run);
         assert_eq!(ONE.available_permits(), 1);
     }

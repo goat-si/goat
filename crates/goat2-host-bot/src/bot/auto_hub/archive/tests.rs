@@ -228,6 +228,32 @@ async fn receipts_attachments_queue_claims_and_bound_timers_survive_two_moves() 
             ],
         )
         .unwrap();
+    // The session goes cold before it moves: the answer's blob is packed and the history sealed,
+    // the attachment stays a loose file, and the move below must carry both byte for byte.
+    let cold = a
+        .store()
+        .compact_cold_thread(
+            id,
+            &crate::store::ColdPolicy {
+                min_idle: std::time::Duration::ZERO,
+                archived_min_idle: std::time::Duration::ZERO,
+                seal_min_log_bytes: 1024,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (cold.blobs_packed, cold.loose_files_removed),
+        (1, 1),
+        "{cold:?}"
+    );
+    assert!(cold.log_sealed, "{cold:?}");
+    assert!(
+        src.path()
+            .join("threads")
+            .join(id.as_str())
+            .join(&reference.path)
+            .exists()
+    );
     let mut claims = ProactiveClaimLog {
         version: 1,
         ..Default::default()
