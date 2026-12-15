@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient } from "effect/http";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as Dpop from "./dpop";
 import * as ManagedRelayLayer from "./managedRelayLayer";
@@ -88,8 +89,8 @@ function storedProofKeys() {
   return [...secureStore.entries()].filter(([key]) => key.includes("dpop"));
 }
 
-// Real time passes and pending promises settle, so any background lookup the layer started would have run by now.
-const idle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+// Let runnable fibers settle, including any speculative lookup started by the layer.
+const idle = TestClock.adjust("250 millis");
 
 const waitFor = (check: () => void) =>
   Effect.promise(() => vi.waitFor(check, { timeout: 10_000, interval: 5 }));
