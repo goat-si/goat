@@ -372,3 +372,35 @@ NOT RUN: Swift compile of GoatPenDirectHints.swift / GoatPenDirectHintStore.swif
 Kotlin compile of GoatPenDirectHints.kt / GoatPenDirectHintStore.kt (no Gradle app build here); device or simulator
 runs; the full pen ./... Go suite (only the touched packages ran). Integration check requested from the parent.
 
+
+## Check review round 1 and fixes (2026-12-15)
+
+Independent Check review (codex gpt-6.3-astra xhigh, fresh task thr_223772656c1287251a1a3d5ff242181c, GOAT
+thread) answered REJECT at 144e9d6088, the head pushed for preliminary integration. Its reproduced P1s and the fixes:
+
+1. **A sign-out forget that completes after the 2 s bound, or after a sibling rejected, could erase a new pairing's
+   hints; a Rust failure skipped Go.** Fix (3d120e274e): penMachines passes the time its queued step began
+   (storedBeforeMs); the native forgetDirectAddrsStoredBefore (Go ForgetStoredBefore) drops only entries stored up
+   to it and raises the node's generation, so a late completion leaves what a new pairing learned since; Go's
+   forget and clear run even when Rust's fail, every node settles before a failure is reported.
+2. **Android could hand Rust a token from the bridge's memory-only cache, which the file-backed cache then
+   replaces; both instances numbered reservations from 1.** Fix: tokens and reservations carry the cache instance
+   (inc), and RustDirectDialToken answers only from the file-backed cache ("" before: the dial uses and reports
+   nothing).
+3. **A retired account key's late 4401 could forget hints a restored pairing learned (same node key).** Fix: an
+   entry records the phone key it was learned through (Phone, optional in the v1 file); a refusal forgets only
+   what that phone key learned (or an entry that does not say). The phone key travels through the Rust trait
+   (observe and complete gained phone_pub_b64, b9ced635b8).
+4. **(Pre-existing) an old session's delayed identity write could replace or delete a newer session's key.** Fix:
+   identity read-or-create and sign-out's key delete run in one queue (withIdentityLock); the rollback delete is
+   gone because sign-out's delete is ordered after any write under way.
+
+P2s: Rust now refuses IPv6 zones (scope id) like Go (vector added, red first: Go drops "[fd00::1%3]:9", which
+Rust would hand it). Not changed: the relay-only interop test runs with the allowlist off, because the local
+harness relay is not on the compiled list; the allowlist path is covered by the conformance vectors.
+
+Red first for the fixes: Go new tests failed to build on the previous API; 6 TS tests failed against the previous
+implementation (identity race, Rust-failure, sibling settle, ordering, queued forget); the zone vector failed as
+above. Green: go pen/mobile + conformance-vectors + Go bridge, cargo test both crates (FFI 12), clippy, fmt,
+mobile typecheck, 102 targeted TS tests.
+

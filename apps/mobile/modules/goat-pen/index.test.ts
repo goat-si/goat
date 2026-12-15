@@ -17,6 +17,7 @@ const mock = vi.hoisted(() => ({
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
   forgetDirectAddrs: vi.fn().mockResolvedValue(undefined),
   clearDirectAddrs: vi.fn().mockResolvedValue(undefined),
+  forgetDirectAddrsStoredBefore: vi.fn().mockResolvedValue(undefined) as unknown as ((nodeId: string, atMs: number) => Promise<void>) | undefined,
   subscribeAccountRoom: vi.fn().mockResolvedValue("room-1"),
   publishAccountRoomPresence: vi.fn().mockResolvedValue(undefined),
   updateAccountRoomNetworkState: vi.fn().mockResolvedValue(undefined),
@@ -115,6 +116,7 @@ import {
   exportSleepIngressState,
   fetchToSink,
   forgetDirectAddrs,
+  forgetDirectAddrsStoredBefore,
   getApprovalSigningKeyStatus,
   getPenErrorCloseCode,
   getSocketBackpressure,
@@ -203,6 +205,21 @@ describe("Pen native wrapper", () => {
     expect(() => forgetDirectAddrs("")).toThrow(TypeError);
     await expect(clearDirectAddrs()).resolves.toBeUndefined();
     expect(mock.clearDirectAddrs).toHaveBeenCalled();
+  });
+  it("forgets what a node told this phone up to a time, or everything on an older native build", async () => {
+    await expect(forgetDirectAddrsStoredBefore("node-1", 1_700_000_000_000)).resolves.toBeUndefined();
+    expect(mock.forgetDirectAddrsStoredBefore).toHaveBeenCalledWith("node-1", 1_700_000_000_000);
+    expect(() => forgetDirectAddrsStoredBefore("node-1", Number.NaN)).toThrow(TypeError);
+    expect(() => forgetDirectAddrsStoredBefore("", 1)).toThrow(TypeError);
+    const fenced = mock.forgetDirectAddrsStoredBefore;
+    mock.forgetDirectAddrsStoredBefore = undefined;
+    mock.forgetDirectAddrs.mockClear();
+    try {
+      await expect(forgetDirectAddrsStoredBefore("node-2", 5)).resolves.toBeUndefined();
+      expect(mock.forgetDirectAddrs).toHaveBeenCalledWith("node-2");
+    } finally {
+      mock.forgetDirectAddrsStoredBefore = fenced;
+    }
   });
   it("returns the native Noise identity and derives public keys", async () => {
     mock.noisePubFromKey.mockResolvedValueOnce("pub");
