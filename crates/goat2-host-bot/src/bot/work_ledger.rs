@@ -34,6 +34,10 @@ use crate::core::Host;
 /// The ledger's pure state machine lives in goat2-host-ports; its items keep this path.
 pub use goat2_host_ports::bot::work_ledger::*;
 
+mod safety;
+use safety::SafetyClaim;
+pub(crate) use safety::observe_person_resume;
+
 // --- On the host -----------------------------------------------------------------------------
 
 /// The ledger in memory ([super::BotState]), read from disk on first use.
@@ -47,6 +51,9 @@ pub struct Book {
     pub starting: BTreeMap<ThreadId, u32>,
     /// Remote starts under way in this process, by request ([RemoteLaneHold]); not stored.
     pub(crate) remote_starting: BTreeMap<String, u32>,
+    /// Starts the switch-off safety gate let through, under way in this process ([safety]);
+    /// not stored.
+    pub(crate) safety: goat2_host_ports::bot::dispatch_safety::InflightClaims,
 }
 
 pub fn path(host: &Host) -> PathBuf {
@@ -170,7 +177,8 @@ pub fn stop(host: &Host, bot: &BotId, work_key: &str, now_ms: i64) -> std::io::R
 
 /// The person resumed work they stopped.
 pub fn resume(host: &Host, bot: &BotId, work_key: &str) -> std::io::Result<bool> {
-    change(host, |l| l.resume(bot, work_key))
+    let now = super::watchdog::now_ms();
+    change(host, |l| l.resume_at(bot, work_key, now))
 }
 
 /// [change] for a decision that must not be lost (a lane freed, a worker bound): when the file
@@ -235,6 +243,9 @@ pub struct LaneHold {
     admitted: bool,
     sending: bool,
     settled: bool,
+    /// The switch-off safety gate's claim on the work's key ([safety]), released when the start
+    /// settles.
+    claim: Option<SafetyClaim>,
 }
 
 impl Book {
@@ -318,6 +329,9 @@ impl LaneHold {
     pub fn bind(&mut self, child: &ThreadId) {
         let mut book = book(&self.host);
         book.mark(child);
+        if let Some(claim) = &self.claim {
+            claim.bind(&mut book, child);
+        }
         if self.admitted {
             let now = super::watchdog::now_ms();
             book.ledger
@@ -336,6 +350,7 @@ impl LaneHold {
     /// The worker accepted its task: the lane is its own.
     pub fn started(mut self) {
         self.settled = true;
+        safety::release(&self.host, self.claim.take());
         if let Some(child) = &self.child {
             settle_start(&self.host, child, self.admitted, || false);
         }
@@ -345,6 +360,7 @@ impl LaneHold {
     /// an admitted lane goes to the next queued piece.
     pub fn failed(mut self) {
         self.settled = true;
+        safety::release(&self.host, self.claim.take());
         self.release();
     }
 
@@ -367,6 +383,7 @@ impl LaneHold {
 
 impl Drop for LaneHold {
     fn drop(&mut self) {
+        safety::release(&self.host, self.claim.take());
         if self.settled {
             return;
         }
@@ -390,6 +407,15 @@ fn ledger_caller(
     if !admission_on(host) {
         return None;
     }
+    bot_caller(host, caller_thread, client_request_id)
+}
+
+/// The live bot whose thread `caller_thread` is and the durable key of its request.
+fn bot_caller(
+    host: &Host,
+    caller_thread: &ThreadId,
+    client_request_id: Option<&str>,
+) -> Option<(BotId, String)> {
     let bot =
         super::registry::bot_of_thread(host, caller_thread).filter(|b| b.archived_at.is_none())?;
     let request_id = client_request_id.map_or_else(
@@ -555,11 +581,15 @@ fn decide(
 
 /// The ledger's decision for a local child start (`task.create` / `thread.start`) from a bot's
 /// own thread, keyed by the child's title (the key the supervisor tracks its worker under):
-/// `Ok(Some(hold))` starts it with a lane held, `Ok(None)` leaves the ledger out (switch off,
-/// not a bot's thread), `Err(answer)` starts nothing: queued (maxLanes FIFO), joined to the same
+/// `Ok(Some(hold))` starts it with a lane held, `Ok(None)` leaves the ledger out (not a bot's
+/// thread), `Err(answer)` starts nothing: queued (maxLanes FIFO), joined to the same
 /// work (JOINED_NOTE), stopped by the person within a day (STOPPED_AGAIN), runaway fan-out
 /// paused, or the ledger file could not be written (no decision kept). The request's durable
 /// key is its `clientRequestId`, so a retry, also after a restart, gets the same decision.
+///
+/// With the switch off the bot's lanes and fan-out are not enforced, but its duplicate starts
+/// and the person's stops still are ([safety]): the hold it gets holds no lane, only the work's
+/// claim until the start settles.
 pub fn admit_child_start(
     host: &Host,
     caller_thread: &ThreadId,
@@ -567,6 +597,22 @@ pub fn admit_child_start(
     task: &str,
     client_request_id: Option<&str>,
 ) -> Result<Option<LaneHold>, Box<crate::api::SurfaceResult>> {
+    if !admission_on(host) {
+        let Some((bot, request_id)) = bot_caller(host, caller_thread, client_request_id) else {
+            return Ok(None);
+        };
+        let claim = safety::admit(host, &bot, caller_thread, &request_id, title)?;
+        return Ok(Some(LaneHold {
+            host: host.clone(),
+            bot,
+            request_id,
+            child: None,
+            admitted: false,
+            sending: false,
+            settled: false,
+            claim: Some(claim),
+        }));
+    }
     let Some((bot, request_id)) = ledger_caller(host, caller_thread, client_request_id) else {
         return Ok(None);
     };
@@ -579,6 +625,7 @@ pub fn admit_child_start(
         admitted: true,
         sending: false,
         settled: false,
+        claim: None,
     }))
 }
 
@@ -609,6 +656,9 @@ pub struct RemoteLaneHold {
     /// Holds (and counts in [Book::remote_starting]) a lane of the ledger.
     pub admitted: bool,
     pub settled: bool,
+    /// The switch-off safety gate's claim on the work's key ([safety]), released when the call
+    /// settles.
+    claim: Option<SafetyClaim>,
 }
 
 impl Book {
@@ -671,6 +721,7 @@ impl RemoteLaneHold {
     /// or the silence bound frees it: an answer alone never proves the work ended.
     pub fn started(mut self, correlation_id: &str, thread: Option<&ThreadId>) {
         self.settled = true;
+        safety::release(&self.host, self.claim.take());
         if !self.admitted {
             return;
         }
@@ -686,6 +737,7 @@ impl RemoteLaneHold {
     /// Nothing started on the peer for this call (it refused the frame, or none left).
     pub fn failed(mut self) {
         self.settled = true;
+        safety::release(&self.host, self.claim.take());
         self.release();
     }
 
@@ -709,6 +761,7 @@ impl RemoteLaneHold {
 
 impl Drop for RemoteLaneHold {
     fn drop(&mut self) {
+        safety::release(&self.host, self.claim.take());
         if self.settled {
             return;
         }
@@ -726,6 +779,8 @@ impl Drop for RemoteLaneHold {
 /// The ledger's decision for a bot's `task.create` on another machine (`remote_host`), with
 /// the answers of [admit_child_start]: `Ok(Some(hold))` sends it with a lane held
 /// ([RemoteLaneHold]), `Ok(None)` leaves the ledger out, `Err(answer)` sends nothing.
+/// With the switch off the hold holds no lane, only the work's claim while the call is under
+/// way ([safety]): the worker has no card here, so the claim is all this host sees of it.
 pub fn admit_remote_start(
     host: &Host,
     caller_thread: &ThreadId,
@@ -734,6 +789,21 @@ pub fn admit_remote_start(
     client_request_id: Option<&str>,
     remote_host: &str,
 ) -> Result<Option<RemoteLaneHold>, Box<crate::api::SurfaceResult>> {
+    if !admission_on(host) {
+        let Some((bot, request_id)) = bot_caller(host, caller_thread, client_request_id) else {
+            return Ok(None);
+        };
+        let claim = safety::admit(host, &bot, caller_thread, &request_id, title)?;
+        return Ok(Some(RemoteLaneHold {
+            host: host.clone(),
+            bot,
+            request_id,
+            sent: None,
+            admitted: false,
+            settled: false,
+            claim: Some(claim),
+        }));
+    }
     let Some((bot, request_id)) = ledger_caller(host, caller_thread, client_request_id) else {
         return Ok(None);
     };
@@ -746,6 +816,7 @@ pub fn admit_remote_start(
         sent: None,
         admitted,
         settled: false,
+        claim: None,
     }))
 }
 
@@ -822,6 +893,7 @@ pub fn admit_replayed_child(
             admitted: false,
             sending: false,
             settled: false,
+            claim: None,
         }));
     }
     let hold = admit_child_start(host, caller_thread, &child.title, task, client_request_id)?;

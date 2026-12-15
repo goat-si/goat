@@ -233,6 +233,10 @@ impl UnifiedBotChannelsManager {
     }
     pub fn discord_tools(&self) -> crate::discord::tools::DiscordToolRuntime<'_> {
         crate::discord::tools::DiscordToolRuntime::new(&self.discord, self.discord_rest.as_deref())
+            .with_managed(&self.supervisor)
+    }
+    pub fn telegram_tools(&self) -> crate::telegram::tools::TelegramToolRuntime<'_> {
+        crate::telegram::tools::TelegramToolRuntime::new(&self.telegram, &self.supervisor)
     }
     pub fn telegram(&self) -> &Arc<TelegramChannelManager> {
         &self.telegram
@@ -686,6 +690,7 @@ impl UnifiedBotChannelsManager {
                     connection_id,
                     guild_id,
                     guild_name,
+                    bot_handle,
                     bot_user_id,
                     authed_user_id,
                     authed_username,
@@ -707,7 +712,7 @@ impl UnifiedBotChannelsManager {
                         guild_id,
                         guild_name,
                         bot_user_id,
-                        bot_handle: None,
+                        bot_handle,
                         target_bot_id: p.target_bot_id,
                         linked_external_user_id: authed_user_id,
                         linked_external_username: authed_username,

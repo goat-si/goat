@@ -506,6 +506,7 @@ impl DiscordRestClient {
         token: &SecretToken,
         req: &DiscordSendMessageRequest,
         mentions: Value,
+        require_reply_target: bool,
     ) -> SendOutcome {
         let channel_id = match validate_path_segment("channel_id", &req.channel_id) {
             Ok(id) => id,
@@ -537,7 +538,7 @@ impl DiscordRestClient {
         {
             payload["message_reference"] = serde_json::to_value(MessageReference {
                 message_id: reply_id,
-                fail_if_not_exists: false,
+                fail_if_not_exists: require_reply_target,
             })
             .unwrap_or(Value::Null);
         }
@@ -605,7 +606,8 @@ impl DiscordToolApi for DiscordRestClient {
         req: &DiscordSendMessageRequest,
         users: &[String],
     ) -> SendOutcome {
-        self.send_tool_message_inner(token, req, tool_allowed_mentions(users))
+        // An agent-requested reply must not silently become a standalone post.
+        self.send_tool_message_inner(token, req, tool_allowed_mentions(users), true)
             .await
     }
 }
@@ -686,7 +688,7 @@ impl DiscordApiClient for DiscordRestClient {
         token: &SecretToken,
         req: &DiscordSendMessageRequest,
     ) -> SendOutcome {
-        self.send_tool_message_inner(token, req, allowed_mentions_none())
+        self.send_tool_message_inner(token, req, allowed_mentions_none(), false)
             .await
     }
 

@@ -537,8 +537,11 @@ impl Actor {
             ));
         }
         let mut mode = if is_agent_or_mcp_input(&input) {
+            // An explicit Followup or Collect waits as asked; no mode (child results) steers.
             match input.mode {
                 Some(InputMode::Interrupt) => InputMode::Interrupt,
+                Some(InputMode::Followup) => InputMode::Followup,
+                Some(InputMode::Collect) => InputMode::Collect,
                 _ if self.engine_steers_now(&card) => InputMode::Steer,
                 _ => InputMode::Followup,
             }
@@ -547,7 +550,7 @@ impl Actor {
                 self.engine_steers_now(&card),
                 &card,
                 &input.from,
-                input.mode,
+                input.mode.clone(),
             )
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
             if resolved == InputMode::Steer && !self.engine_steers_now(&card) {
@@ -580,17 +583,21 @@ impl Actor {
         if input.model_override.is_some() && mode == InputMode::Steer {
             mode = InputMode::Followup;
         }
-        // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
-        // releases it); child results and answers do not.
-        let releases_hold = !automatic
-            && (input.from.is_human() || matches!(input.from, InputSource::System))
-            && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
-            && input.kind != Some(InputKind::MergeBack);
+        let releases_hold = super::writes::releases_hold(&input, &pre, automatic);
         let is_retry_admission = retry_input_id.is_some();
         let input_id = retry_input_id
             .or_else(|| resume.as_ref().map(|r| r.input_id.clone()))
             .unwrap_or_else(|| InputId::new(new_id("in")));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
+        // A person's own new message (never a retry of an earlier run, a host wake or an agent).
+        let person = !automatic
+            && !is_retry_admission
+            && crate::core::queue_policy::is_person_authored(
+                &input.from,
+                input.created_by.as_ref(),
+                input.sender_thread_id.as_ref(),
+                input.creation_source.as_ref(),
+            );
         let person_on_bot = card.kind == ThreadKind::Bot
             && input.from.is_human()
             && input.created_by != Some(goat2_contracts::Actor::Agent);
@@ -601,6 +608,7 @@ impl Actor {
                 &mode,
                 self.held && !releases_hold,
                 person_on_bot,
+                person,
             );
         let accepted = InputAccepted {
             created_by: input.created_by,
@@ -915,21 +923,12 @@ impl Actor {
         if releases_hold {
             self.set_held(false);
         }
-        // A new non-retry human message supersedes an idle usage-limit wait (unless a partial
-        // retry admission is still in progress under the open usage-limit hold).
-        if !is_retry_admission
-            && !automatic
-            && input.from.is_human()
-            && self.has_open_usage_limit()
-            && !self.usage_limit_retry_pending()
-        {
-            self.on_usage_limit_cleared("new message received");
-        }
+        // A person's new message supersedes an open usage limit when its run starts: until then the
+        // hold picks it before any host work, and begin_run withdraws the limit with run.started.
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from, &input.text);
         if card.kind == ThreadKind::Bot
-            && input.from.is_human()
-            && accepted.created_by != Some(goat2_contracts::Actor::Agent)
+            && person
             && matches!(mode, InputMode::Steer | InputMode::Followup)
             && let Phase::Running(run) = &self.phase
             && !run.stopping

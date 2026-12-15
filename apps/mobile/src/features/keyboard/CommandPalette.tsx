@@ -117,6 +117,14 @@ const PaletteRow = memo(function PaletteRow(props: {
   readonly onSelect: (item: CommandPaletteResult) => void;
 }) {
   const { item, onSelect } = props;
+  const threadProject = item.kind === "thread" ? item.project : undefined;
+  const hasMatch = Boolean(props.searchMatch || item.matchHint);
+  // A project match already spells out the name. Keep it beside the mark for all other matches.
+  const detail = item.matchHint?.label === "Project"
+    ? null
+    : item.matchHint?.label === "Environment"
+      ? threadProject?.title
+      : item.detail;
   const foregroundClassName = props.selected
     ? "text-thread-selected-foreground"
     : "text-foreground";
@@ -137,7 +145,7 @@ const PaletteRow = memo(function PaletteRow(props: {
       style={{ height: ROW_HEIGHT }}
     >
       <View className="w-7 items-center">
-        {props.item.project ? (
+        {props.item.kind === "project" && props.item.project ? (
           <ProjectFavicon
             environmentId={props.item.project.environmentId}
             faviconPath={props.item.project.faviconPath}
@@ -170,45 +178,55 @@ const PaletteRow = memo(function PaletteRow(props: {
                 ))
               : props.item.title}
           </Text>
-          {/* The second line shows the snippet or hint, so keep where the thread
-              lives, unless the hint already names it. */}
-          {(props.searchMatch ||
-            (props.item.matchHint &&
-              props.item.matchHint.label !== "Project" &&
-              props.item.matchHint.label !== "Environment")) &&
-          props.item.detail ? (
+        </View>
+        <View className="flex-row items-center gap-1">
+          {threadProject ? (
+            <ProjectFavicon
+              environmentId={threadProject.environmentId}
+              faviconPath={threadProject.faviconPath}
+              projectIcon={threadProject.projectIcon}
+              projectTitle={threadProject.title}
+              size={15}
+              workspaceRoot={threadProject.workspaceRoot}
+            />
+          ) : null}
+          {detail ? (
             <Text
               numberOfLines={1}
-              className={cn("max-w-[45%] shrink-0 text-sm", mutedForegroundClassName)}
+              className={cn(
+                hasMatch ? "max-w-[40%] shrink" : "flex-1",
+                "text-sm",
+                mutedForegroundClassName,
+              )}
             >
-              {props.item.detail}
+              {detail}
+            </Text>
+          ) : null}
+          {props.searchMatch ? (
+            <View className="min-w-0 flex-1">
+              <ThreadSearchMatchExcerpt
+                match={props.searchMatch}
+                query={props.searchQuery}
+                selected={props.selected}
+                compact
+              />
+            </View>
+          ) : props.item.matchHint ? (
+            <Text numberOfLines={1} className={cn("min-w-0 flex-1 text-sm", mutedForegroundClassName)}>
+              {threadProject && props.item.matchHint.label === "Project"
+                ? null
+                : `${props.item.matchHint.label}: `}
+              {splitSearchText(props.item.matchHint.text, props.item.matchHint.ranges).map((part) => (
+                <Text
+                  key={part.start}
+                  className={cn("text-sm", part.highlighted && "font-goat-bold")}
+                >
+                  {part.text}
+                </Text>
+              ))}
             </Text>
           ) : null}
         </View>
-        {props.searchMatch ? (
-          <ThreadSearchMatchExcerpt
-            match={props.searchMatch}
-            query={props.searchQuery}
-            selected={props.selected}
-            compact
-          />
-        ) : props.item.matchHint ? (
-          <Text numberOfLines={1} className={cn("text-sm", mutedForegroundClassName)}>
-            {props.item.matchHint.label}:{" "}
-            {splitSearchText(props.item.matchHint.text, props.item.matchHint.ranges).map((part) => (
-              <Text
-                key={part.start}
-                className={cn("text-sm", part.highlighted && "font-goat-bold")}
-              >
-                {part.text}
-              </Text>
-            ))}
-          </Text>
-        ) : props.item.detail ? (
-          <Text numberOfLines={1} className={cn("text-sm", mutedForegroundClassName)}>
-            {props.item.detail}
-          </Text>
-        ) : null}
       </View>
       {Platform.OS !== "android" && props.index < 9 ? (
         <NativeText
@@ -489,6 +507,7 @@ export function CommandPalette(props: {
       return {
         key: scopedThreadKey(thread.environmentId, thread.id),
         kind: "thread",
+        ...(project ? { project } : {}),
         title: thread.title || "Untitled thread",
         detail: [project?.title, environment].filter(Boolean).join(" · "),
         searchTerms: [],

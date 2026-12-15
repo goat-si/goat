@@ -2,14 +2,14 @@
 //! channels, active threads and known direct messages, look up members, read a channel or
 //! thread, send to a channel, thread or person, and react.
 //!
-//! - No enabled Discord connection with a bot token on this host: no Discord tool is listed,
+//! - No enabled Discord connection with BYOB credentials or a managed binding on this host: no Discord tool is listed,
 //!   described or callable.
 //! - Connected: every tool is listed; each runs only for an owner caller (a GOAT thread whose
 //!   lineage crosses no external boundary). Discord and Telegram conversations and their
 //!   children are external, because one conversation thread serves several senders.
 
 /// Every Discord tool path, in catalog order.
-pub const DISCORD_TOOL_PATHS: [&str; 7] = [
+pub const DISCORD_TOOL_PATHS: [&str; 13] = [
     "discord.channels_list",
     "discord.members_list",
     "discord.user_lookup",
@@ -17,6 +17,12 @@ pub const DISCORD_TOOL_PATHS: [&str; 7] = [
     "discord.thread_read",
     "discord.send",
     "discord.react",
+    "discord.guilds_list",
+    "discord.guild_info",
+    "discord.channel_info",
+    "discord.reply",
+    "discord.upload",
+    "discord.thread_create",
 ];
 
 /// Whether `path` is a Discord tool.

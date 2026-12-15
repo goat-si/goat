@@ -82,3 +82,5 @@ async fn test_host(dir: &std::path::Path) -> Host {
 mod prompts_and_memory;
 
 mod rotation;
+
+mod children;

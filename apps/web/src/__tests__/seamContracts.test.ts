@@ -107,11 +107,13 @@ describe("cross-language seam contracts", () => {
     const denied = new Set(frames.filter(frame => variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
     expect(denied).toEqual(desktopOnly);
     // slack_channel is classified per op (slack_channel_policy): the token-free ops reach a paired phone, while
-    // configure (write-only xapp-/xoxb- tokens) and disconnect stay on the desktop.
+    // configure, search token writes, and disconnect stay on the desktop.
     expect(classified.has("slack_channel")).toBe(true);
     expect(variants.has("slack_channel")).toBe(false);
     const slackPolicy = phone.split("pub fn slack_channel_policy")[1]?.split("\n}\n")[0];
-    expect(slackPolicy).toMatch(/Op::Configure \{ \.\. \} \| Op::Disconnect \{ \.\. \} => PhoneFramePolicy::LocalUiOnly/);
+    expect(slackPolicy?.replace(/\s+/g, " ")).toContain(
+      "Op::Configure { .. } | Op::SetSearchToken { .. } | Op::Disconnect { .. } => { PhoneFramePolicy::LocalUiOnly }",
+    );
     expect(classified.has("git_init")).toBe(true);
     expect(variants.has("git_init")).toBe(false);
     expect(variants.has("subscribe_memory")).toBe(false);

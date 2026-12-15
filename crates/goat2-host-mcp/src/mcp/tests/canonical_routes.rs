@@ -384,6 +384,13 @@ async fn every_canonical_example_reaches_a_handler() {
                     );
                     assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
                 }
+                p if goat2_contracts::is_telegram_tool_path(p) => {
+                    assert_eq!(
+                        result["error"]["reason"], "telegram_not_connected",
+                        "{path}: {result}"
+                    );
+                    assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
+                }
                 p if p.starts_with("connector.") => {
                     assert_eq!(result["status"], "error", "{path}: {result}");
                     assert_eq!(

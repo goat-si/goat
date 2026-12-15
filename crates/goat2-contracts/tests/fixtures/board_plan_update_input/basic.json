@@ -1,0 +1,14 @@
+{
+  "boardId": "brd_thr_owner_1",
+  "expectedRevision": 3,
+  "goal": {
+    "line": "Every member sees one ordered history.",
+    "title": "Ship the board"
+  },
+  "outcomes": [
+    {
+      "id": "o1",
+      "text": "Store survives a crash."
+    }
+  ]
+}

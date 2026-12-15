@@ -72,6 +72,15 @@ const sessionSetup = Effect.gen(function* () {
   return { sync, standalone: Queue.take(local), changed: Queue.take(changes), client, host, open, status, statusId, list };
 });
 
+const expectUnavailable = (read: Fiber.Fiber<unknown, unknown>) =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust("2990 millis");
+    expect(read.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("10 millis");
+    expect(read.pollUnsafe()?._tag).toBe("Failure");
+    expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
+  });
+
 const setup = Effect.gen(function* () {
   const session = yield* sessionSetup;
   return { ...session, ...yield* session.open };
@@ -317,11 +326,11 @@ it.effect("keeps live membership through remote resets, repeated cursors, remova
     expect(yield* names()).toEqual(["Hub", "Edited"]);
     push("bot_removed", { botId: "ops" });
     yield* changed;
-    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    yield* expectUnavailable(yield* list());
     const smaller = { ...expected, rosterRevision: "8" };
     status({ ...owner, ...smaller, roster: { "a/goat": "mapped" } });
     expect(yield* names(smaller)).toEqual(["Hub"]);
-    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    yield* expectUnavailable(yield* list());
     bot({ ...member, archivedAt: "2026-12-01T00:00:00Z" });
     yield* changed;
     expect(yield* names(smaller)).toEqual(["Hub"]);
@@ -372,7 +381,7 @@ it.effect("a live remapping of the same IDs cannot reuse their old profiles", ()
     yield* Queue.take(sync);
     const newer = { ...expected, rosterRevision: "8" };
     status({ ...owner, ...newer, roster: { "a/goat": "ops", "b/ops": "mapped" } });
-    expect((yield* Fiber.await(yield* list(newer)))._tag).toBe("Failure");
+    yield* expectUnavailable(yield* list(newer));
   }));
 
 it.effect("a removed then restored mapping needs a new member even when status outruns cards", () =>
@@ -388,7 +397,7 @@ it.effect("a removed then restored mapping needs a new member even when status o
     status({ ...owner, rosterRevision: "8", roster: { "a/goat": "mapped" } });
     const restored = { ...expected, rosterRevision: "9" };
     status({ ...owner, ...restored });
-    expect((yield* Fiber.await(yield* list(restored)))._tag).toBe("Failure");
+    yield* expectUnavailable(yield* list(restored));
     bot({ ...member, name: "Restored" });
     yield* changed;
     expect((yield* Fiber.join(yield* list(restored))).bots[1]?.name).toBe("Restored");
@@ -477,10 +486,10 @@ it.effect("uses the completed shell after an owner interruption or re-election w
     yield* Queue.take(sync);
     expect((yield* Fiber.join(read)).bots).toHaveLength(2);
     status(undefined);
-    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    yield* expectUnavailable(yield* list());
     const elected = { ...expected, generation: "3" };
     status({ ...owner, ...elected });
-    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    yield* expectUnavailable(yield* list());
     expect((yield* Fiber.join(yield* list(elected))).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
     status({ ...owner, ...elected, phase: "preparing" });
     status({ ...owner, ...elected });
@@ -731,4 +740,110 @@ it.effect("a concurrently forked shell and owner list do not double-subscribe", 
     yield* changed;
     yield* flush;
     expect(read.pollUnsafe()?._tag).toBe("Success");
+  }));
+
+it.effect("a direct read between live receipt and shell application returns the applied edit", () =>
+  Effect.gen(function* () {
+    const { status, bot, changed, caught, sync, client, host } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    bot({ ...member, name: "Applied" });
+    // Ingress is synchronous. Start the RPC before the queued shell consumer gets a turn.
+    const read = yield* client[channels.listBots]({ expectedPoolOwner: expected }).pipe(
+      Effect.match({ onFailure: e => "reason" in e ? e.reason : e._tag, onSuccess: result => result.bots.map(b => b.name) }),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* changed;
+    yield* flush;
+    expect(yield* Fiber.join(read)).toEqual(["Hub", "Applied"]);
+    expect(cardsFor(host)).toHaveLength(1);
+  }));
+
+it.effect("a local reset after the status wake waits for its own complete answer", () =>
+  Effect.gen(function* () {
+    const { status, bot, changed, list, push } = yield* setup;
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    const read = yield* list();
+    yield* flush;
+    status(owner);
+    push("cards_reset", { epoch: "next" });
+    bot({ ...main, name: "New" });
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    bot({ ...member, name: "Fresh" });
+    yield* flush;
+    expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["New", "Fresh"]);
+  }));
+
+for (const first of ["status", "cards"]) {
+  it.effect("waits for both sides of a live roster revision with " + first + " first", () =>
+    Effect.gen(function* () {
+      const { status, bot, changed, caught, sync, list, host } = yield* setup;
+      status({ ...owner, rosterRevision: "6", roster: { "a/goat": "mapped" } });
+      bot(main);
+      caught();
+      yield* changed;
+      yield* Queue.take(sync);
+      if (first === "status") status(owner);
+      else bot(member);
+      const stale = yield* list({ ...expected, rosterRevision: "6" });
+      const read = yield* list();
+      yield* flush;
+      expect(read.pollUnsafe()).toBeUndefined();
+      if (first === "status") bot(member);
+      else status(owner);
+      yield* flush;
+      expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+      yield* expectUnavailable(stale);
+      expect(cardsFor(host)).toHaveLength(1);
+    }));
+}
+
+it.effect("a completed shell can receive its first ready owner after catch-up", () =>
+  Effect.gen(function* () {
+    const { status, bot, changed, caught, sync, list } = yield* setup;
+    status({ ...owner, phase: "preparing" });
+    bot(main);
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    const read = yield* list();
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    status(owner);
+    yield* flush;
+    expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+  }));
+
+it.effect("shell takeover and an invalidated wake share the original direct read deadline", () =>
+  Effect.gen(function* () {
+    const { list, standalone, open, status, changed, host } = yield* sessionSetup;
+    const read = yield* list();
+    yield* standalone;
+    yield* TestClock.adjust("2500 millis");
+    const { bot, push } = yield* open;
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    yield* TestClock.adjust("400 millis");
+    status(owner);
+    push("cards_reset", { epoch: "new" });
+    bot(main);
+    yield* TestClock.adjust("99 millis");
+    expect(read.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("1 millis");
+    expect(read.pollUnsafe()?._tag).toBe("Failure");
+    expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
+    expect(cardsFor(host)).toHaveLength(2);
   }));

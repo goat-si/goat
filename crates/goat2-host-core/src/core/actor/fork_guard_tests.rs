@@ -621,7 +621,8 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
             NewInput {
                 caller_run: None,
                 from: InputSource::System,
-                created_by: None,
+                // An agent's ordinary send; a host wake (no author) never undoes a Stop.
+                created_by: Some(goat2_contracts::Actor::Agent),
                 sender_thread_id: None,
                 creation_source: None,
                 text: "normal send".into(),
