@@ -100,3 +100,8 @@ linked installer. Reclassify shared Slack callers before dispatch on both
 transports. Verify a linked installer cannot read private content into a
 public channel via slack.read, slack.thread_read, history or members.
 Only owner desktop and proven owner DMs have owner workspace privileges.
+
+Fence every managed network attempt, even without a limiter. Recheck lease,
+enabled state and grant identity during rate-limit retries, after obtaining
+an upload ticket, before raw file bytes and before completion. Exercise
+lease loss on retry and between upload ticket and transfer in fake HTTP.
