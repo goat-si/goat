@@ -1,0 +1,148 @@
+# Mobile Rust transport: keep authenticated direct and relay hints
+
+## Goal
+
+Before the mobile Pen transport default flips from Go to Rust, the direct candidates and relay hints a paired node told
+the phone over an authenticated session survive every transport change: the Go-to-Rust upgrade, an app restart on Rust,
+a Rust-to-Go rollback, Go HTTP dials while Rust holds the sockets, "Try direct connection", unpair (forget) and
+sign-out/reset (clear). No new protocol, no new on-disk format, no secrets in JS, no extra discovery, nothing on the UI
+thread.
+
+Lane: goat2_native1215_hints (Plan/Audit by this thread; Build after the parent's grant). Base: goat2 at b64506f7a3.
+
+## Baseline & Audit Evidence
+
+All of the following are inferred from reading the code at b64506f7a3 unless marked otherwise.
+
+- Go owns the only persistent hint store. The bridge keeps one process cache
+  (apps/mobile/modules/goat-pen/go/direct.go:12-15) that the native module points at a no-backup file on creation
+  (direct.go:26-33; iOS apps/mobile/modules/goat-pen/ios/GoatPenModule.swift:205-208, Android
+  apps/mobile/modules/goat-pen/android/src/main/java/expo/modules/goatpen/GoatPenModule.kt:219-221). The cache
+  (pen/mobile/direct_addrs.go) binds entries to the node's Noise key, expires them after 7 days with a separate 7-day
+  clock for relays (:24, :227 validEntry), caps 32 nodes, fences late answers with an epoch raised by Forget/Clear, and
+  forgets a node on its 4401 except "unregistered" (:477 ObserveDialResult).
+- The Rust transport's cache is memory only and is created empty with every manager
+  (crates/goat2-client-ffi/src/pen_transport_ffi.rs:461-462 and :547-548; pathrace.rs:240-420). Nothing reads the Go
+  file and nothing writes Rust's answers anywhere durable.
+- Consequences when the user's preference is "rust": (1) after the Go-to-Rust upgrade, the first Rust launch races
+  only the relays the pairing QR saved, the compiled relays and live LAN discovery
+  (apps/mobile/src/connection/penSocket.ts:556-563); every address and relay the node told the phone in the Go era
+  is ignored; (2) each Rust launch learns again from scratch, because what Rust learns (client.rs:791-835
+  refresh_direct_addrs) dies with the process; (3) a rollback to Go, and Go's HTTP tunnel dials during a Rust launch,
+  never see what Rust learned.
+- Format mismatch (the first interop trap). Go stores canonical candidates as ws://ip:port
+  (pen/mobile/mobile.go:256), and Rust accepts only a bare ip:port: validate_direct_socket_addr parses a SocketAddr
+  (crates/goat2-mobile-transport/src/pen/pathrace.rs:52) and decode_address_answer keeps the node's bare form
+  (client.rs:860). If Go strings were passed straight into Rust, Rust would silently drop every candidate.
+  Relay spellings already agree (both return the compiled list's spelling: pen/internal/relays/relays.go:36,
+  crates/goat2-mobile-transport/src/pen/wire.rs:686). Key encoding: Go compares ident.B64 (RawURLEncoding) strings,
+  so Rust must pass the key re-encoded from its 32 bytes and never echo the caller's string.
+- Try direct on Rust: penDirectNative.forgetMachineRelayWinner clears only Go's relay winner
+  (apps/mobile/src/connection/penDirectNative.ts:26-32). tryDirectNow then closes the live sockets, and the supervisor
+  redials as a plain dial; only an upgrade dial (preferDirect) clears the Rust winner (penSocket.ts:549-551). Since
+  Rust's RelayWinnerCache still says that the relay won last time, the redial gets no direct head start.
+- Forget and clear already reach both stores (apps/mobile/src/connection/penDirectAddrs.ts:35-36, :46-47). Rust also
+  forgets on a non-"unregistered" 4401 (pen_transport_ffi.rs:1195-1201), but Go does not hear about it.
+
+## Decisions (proposed; waiting for the parent's grant)
+
+1. **The Go cache stays the single durable owner.** Rust keeps its in-memory cache for race semantics (head start,
+   drop_raced, refresh gap) and mirrors durable changes into Go through a native-only callback. Rust never writes a
+   file, the file format (v1) and its location are unchanged, and nothing needs migrating. This rules out a second Rust file
+   (two writers, migration, divergent TTLs) and a JS relay (hints would cross JS and JS could forge "authenticated"
+   entries).
+2. **Native seam, no JS.** A UniFFI foreign trait PenDirectHintStore (load / store / drop_raced / forget) is set on the
+   manager when the Rust bridge creates it (GoatPenTransportBridge ensureManager; lazy, so a default Go launch runs no
+   Rust and no startup code changes). The Swift/Kotlin implementation lives in goat-pen-rs and calls a small
+   GoatPenDirectHints wrapper in goat-pen, which already is a dependency of goat-pen-rs on both platforms
+   (GoatPenRs.podspec dependency GoatPenNative; build.gradle project(':goat-mobile-pen-native')), so goat-pen-rs never
+   links the Go aar itself.
+3. **Authenticated identity at both ends.** Go accepts a store only for a valid node id, a key that decodes to 32 bytes,
+   canonicalised candidates (parseDirectCandidate, same IP policy, cap maxDirectCandidates) and relays.Allowed; anything
+   else is dropped. Rust imports only candidates that validate_direct_socket_addr accepts with loopback off and only
+   when the key matches. The Go bridge translates ws://ip:port to the bare form Rust expects and leaves out wss://
+   candidates, which Rust cannot dial directly.
+4. **TTL is carried, not reset.** load returns ageMs and relaysAgeMs; Rust sets at = now - age and rejects an age of 7
+   days or more, so an imported entry expires when Go's would. Go clamps future timestamps exactly as validEntry does.
+5. **Two epochs fence every write.** load also returns Go's epoch; Rust passes it back with store/drop_raced and Go
+   refuses a stale one (a Forget/Clear in between). Rust's own (global, node) epoch, captured in open_socket, fences the
+   import. A load that timed out yields no Go epoch, and that dial then mirrors nothing.
+6. **Never block a dial or the UI.** Every callback runs on the Tokio blocking pool under catch_unwind; load is bounded
+   at 300 ms (Go's own directLoadWait) and a late answer is discarded; store/drop/forget are fire-and-forget.
+   open_socket (on the Expo module queue) never calls the store. When the store is set and the open has no relays, no
+   direct candidates and no Rust cache entry, the "no route" verdict moves from the synchronous check into the task
+   (which closes with the same reason), so a cache-only machine still dials after a restart.
+7. **4401 parity.** Rust's existing non-"unregistered" 4401 forget is mirrored to Go's Forget.
+8. **Try direct parity.** forgetMachineRelayWinner also clears the active Rust adapter's winner (bounded, and quiet on
+   an older native build), in penDirectNative.ts only.
+
+### Lifecycle matrix (what the change guarantees)
+
+| Event | Go cache (file) | Rust cache (memory) |
+|---|---|---|
+| Go-to-Rust upgrade, first Rust dial | read through load | imported with its age, raced at once |
+| Restart on Rust | holds what Rust stored (write-through) | imported on the first dial per node |
+| Rust learns (relay win then addrs ask, or a direct win older than 24 h) | store(epoch) | store_if_current, as today |
+| Relay won against cached candidates | drop_raced(epoch, the raced candidates) | drop_raced, as today |
+| Rust-to-Go rollback / Go HTTP dial during a Rust launch | already has Rust's answers | n/a |
+| Try direct | ForgetNodeRelayWinner | forgetNodeRelayWinner (new call) |
+| Unpair (forget) | Forget, epoch++ (JS, as today) | forget_node, epoch++ (JS, as today) |
+| Sign-out / reset (clear) | Clear, file removed (JS) | clear_all (JS) |
+| Node 4401 (not "unregistered") | Forget (mirrored, new) | forget_node, as today |
+| Node re-paired with a new key | key mismatch: nothing returned | key mismatch: nothing imported |
+
+### Files (Build scope, all dedicated or already in this lane's scope)
+
+- pen/mobile/direct_addrs_share.go (new): DirectAddrCache.Snapshot / StoreAuthenticatedAnswer / DropRacedFor with
+  gomobile-safe signatures (pen/mobile is bound too: build-pen-mobile.sh:20,:39); storeAnswer takes a node id instead
+  of a *Node (internal refactor, no behaviour change). pen/ is Desk A territory: flagged for the parent.
+- apps/mobile/modules/goat-pen/go/direct_share.go (new): DirectHintsForRust (JSON: epoch, direct, relays, ageMs,
+  relaysAgeMs), StoreDirectAnswerFromRust, DropRacedDirectAddrsFromRust.
+- goat-pen native: ios/GoatPenDirectHints.swift, android/.../GoatPenDirectHints.kt (new; cache file path + Penbridge
+  calls). Moving the path out of GoatPenModule OnCreate is a one-line edit in startup code, to coordinate with
+  Astra; without it, the wrapper repeats the same path and a test pins the two equal.
+- goat-pen-rs native: ios/GoatPenDirectHintStore.swift, android/.../GoatPenDirectHintStore.kt (new);
+  GoatPenTransportBridge.{swift,kt} ensureManager sets the store (one line each).
+- crates/goat2-client-ffi/src/pen_direct_hints_ffi.rs (new): the trait, record and mirroring helpers;
+  pen_transport_ffi.rs gains set_direct_hint_store and the import/mirror calls in run_socket_lifecycle.
+- crates/goat2-mobile-transport/src/pen/pathrace.rs: DirectAddrCache::import; client.rs: refresh_direct_addrs returns
+  what it stored.
+- apps/mobile/src/connection/penDirectNative.ts plus a new penDirectNative.test.ts.
+- Bindings regenerated by the existing scripts (generate-bindings.sh); untouched: penSocket.ts, platform.ts,
+  penTransportSwitch.ts.
+
+### Verification plan (red first)
+
+- Interop fixture shared by both suites: pen/conformance-vectors/06-direct-hint-handoff.json (Go cache entries, the
+  exact JSON DirectHintsForRust emits, and the bare/IPv6/ULA/CGNAT/wss/public/loopback cases with the expected
+  verdict on each side). Go: conformance_test.go plus a penbridge test; Rust: a goat2-mobile-transport test reading
+  the same file. Red: Rust importing Go's raw ws:// strings yields zero candidates.
+- Rust (goat2-client-ffi tests/pen_transport_ffi.rs, fake store): restart seeds the first dial (red: no store API);
+  an entry 7 days old is not imported; the key mismatch is ignored; Rust's forget between load and import discards it;
+  a store with Go's stale epoch is refused by Go; the load timing out does not delay the race beyond 300 ms; a
+  panicking store is caught; a non-"unregistered" 4401 mirrors forget and "unregistered" does not.
+- Go (penbridge): StoreDirectAnswerFromRust round-trips through the file and survives SetDirectAddrCacheFile on a fresh
+  cache (restart); a stale epoch, a bad key, a public address and a non-allowlisted relay are refused; Forget and Clear
+  fence it; HTTP dial reads the Rust-stored candidates via NodeWithDirectHints.
+- TS: penDirectNative.test.ts: tryDirectNow clears both winners (red today).
+- Gates: cargo test -p goat2-mobile-transport -p goat2-client-ffi, go test (pen/mobile, goat-pen/go; -p 4 -parallel 4),
+  pnpm --filter @goat/mobile test for the touched files and typecheck, generate-bindings.sh --check.
+- Independent lifecycle review (Astra or Neon) before the parent's PR; native device evidence stays with the parent.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| goat2_native1215_hints | this lane | design (this entry); build after the grant | base b64506f7a3 (2026-12-15) |
+
+## Verification Proofs
+
+None yet; this entry is the Plan/Audit output.
+
+NOT RUN: every check in the verification plan above (Build has not started).
+
+## Open Gaps
+
+1. Grant from the parent for Build, including the pen/mobile file (Desk A) and the one-line GoatPenModule path move
+   (coordinate with Astra), or the duplicated-path fallback.
+2. Relay winners stay process-lifetime in both transports (parity with Go; not persisted by design).
