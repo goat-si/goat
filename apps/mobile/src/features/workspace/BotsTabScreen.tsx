@@ -53,7 +53,7 @@ import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
 import { setMobileBotPinnedIds, useMobileBotPinnedIds } from "../goat-bot/mobileBotPinned";
 import { isComputerReadable } from "../goat-bot/useKeptPerComputer";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
-import { mainBotChat } from "../goat-bot/mobilePoolOwner";
+import { mainBotChat, routeStillLive } from "../goat-bot/mobilePoolOwner";
 import { whereNow } from "../goat-bot/whereNow";
 import { openSettings } from "../settings/settings-navigation";
 import {
@@ -441,20 +441,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   // pin kept in component state came back after the next visit or restart.
   const pinComputer = roster.environmentId === null ? "" : String(roster.environmentId);
   const customPinnedIds = useMobileBotPinnedIds(pinComputer);
-  // This screen as it is now: mounted and the computer its roster shows. A create's answer reads it.
-  const mount = useRef({ mounted: true, environmentId: roster.environmentId });
-  // oxlint-disable-next-line goat/react-effect-budget -- A create answers later; it must read this screen's committed state.
-  useLayoutEffect(() => {
-    mount.current = { mounted: true, environmentId: roster.environmentId };
-  }, [mount, roster.environmentId]);
-  // oxlint-disable-next-line goat/react-effect-budget -- A screen that left (another tab) opens nothing when its create answers.
-  useLayoutEffect(() => {
-    const owner = mount;
-    return () => {
-      owner.current = { ...owner.current, mounted: false };
-    };
-  }, [mount]);
-
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
   const bottomClearance =
     Platform.OS === "android"
@@ -551,6 +537,10 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const structureKey = JSON.stringify([
     roster.environmentId,
     roster.poolRoute?.owner?.nodeId ?? null,
+    roster.poolRoute?.owner?.clusterId ?? null,
+    roster.poolRoute?.owner?.generation ?? null,
+    roster.poolRoute?.owner?.rosterRevision ?? null,
+    sessionRefs.map((ref) => ref ? sessionKey(ref) : null),
     pinnedEntries.map((item) => item.id),
     visibleUnpinned.map((item) => item.id),
     showAllBots,
@@ -561,9 +551,23 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const generation = structure.key === structureKey ? structure.generation : structure.generation + 1;
   if (structure.key !== structureKey) setStructure({ key: structureKey, generation });
   const rosterEpoch = rosterEpochToken(`${rosterEpochSession}:${generation}`);
+  // Native events can be queued across commits. A captured handler must check
+  // the currently displayed conversation and the live read gate at dispatch.
+  const mount = useRef({ mounted: false, environmentId: roster.environmentId, rosterEpoch, onScreen });
+  // oxlint-disable-next-line goat/react-effect-budget -- Late create responses and native actions target the committed screen only.
+  useLayoutEffect(() => {
+    const committed = { mounted: true, environmentId: roster.environmentId, rosterEpoch, onScreen };
+    mount.current = committed;
+    return () => { committed.mounted = false; };
+  }, [roster.environmentId, rosterEpoch, onScreen]);
   const onRosterAction = (action: RosterActionEvent) => {
     const drop = (reason: string) => console.warn(`[bot-roster] dropped ${action.kind}: ${reason}`);
-    if (action.epoch !== rosterEpoch) return drop("the roster changed");
+    const current = mount.current;
+    if (!current.mounted || !current.onScreen || AppState.currentState !== "active") return;
+    if (action.epoch !== rosterEpoch || current.rosterEpoch !== rosterEpoch) return drop("the roster changed");
+    const id = current.environmentId;
+    if (id && (!isComputerReadable(registry, id, false, roster.poolRoute?.owner) ||
+      (roster.poolRoute && !routeStillLive(roster.poolRoute, id)))) return drop("access changed");
     const pinned = pinnedEntries.find((item) => item.id === action.botId);
     const listed = visibleUnpinned.find((item) => item.id === action.botId);
     if (action.kind === "open") {
@@ -813,10 +817,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             canPinMore={canPinMore}
             environmentId={roster.environmentId}
             epoch={rosterEpoch}
-            populated={
-              roster.bots.some((entry) => entry.profile !== null) ||
-              (roster.bots.length > 0 && !roster.waitingForRoster && !roster.membersUnknown)
-            }
+            populated={roster.bots.some((entry) => entry.profile !== null)}
             source={roster.summary ? "kept" : roster.bots.length > 0 ? "live" : "none"}
             listHeader={unpinnedEntries.length > 0 ? gt("Bots") : null}
             more={sections.collapsible ? { label: moreLabel } : null}

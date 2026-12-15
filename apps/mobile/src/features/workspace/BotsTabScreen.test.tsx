@@ -454,6 +454,7 @@ function renderBots() {
   });
   return {
     host,
+    redraw: () => act(() => root.render(<BotsTabScreen onOpenAccountMenu={() => {}} />)),
     unmount: () => {
       act(() => root.unmount());
     },
@@ -1639,6 +1640,38 @@ describe("BotsTabScreen live production data", () => {
       screen.unmount();
     });
 
+    it("rejects queued actions after a read refusal or unmount", () => {
+      mocks.nativeLinked = true;
+      setRoster(3);
+      const screen = renderBots();
+      const original = latest();
+      const open = () => original.onAction({ kind: "open", botId: "bot-1", epoch: original.model.epoch });
+      mocks.readable = false;
+      act(open);
+      mocks.readable = true;
+      screen.unmount();
+      act(open);
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+    });
+
+    it("rejects a delayed open when the same member now points at a different chat", () => {
+      mocks.nativeLinked = true;
+      setRoster(3);
+      const screen = renderBots();
+      const previous = latest();
+      mocks.roster.bots = mocks.roster.bots.map((entry) =>
+        entry.kind === "member" && entry.profile.botId === "bot-1"
+          ? { ...entry, profile: { ...entry.profile, sessionThreadId: "replacement" } } : entry);
+      screen.redraw();
+      const open = { kind: "open", botId: "bot-1", epoch: previous.model.epoch };
+      act(() => previous.onAction(open));
+      act(() => latest().onAction(open));
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      act(() => latest().onAction({ ...open, epoch: latest().model.epoch }));
+      expect(mocks.selectDetail).toHaveBeenCalledOnce();
+      screen.unmount();
+    });
+
     it("drops a delayed tap after the structure changes and returns", () => {
       mocks.nativeLinked = true;
       setRoster(9);
@@ -1721,7 +1754,7 @@ describe("BotsTabScreen live production data", () => {
       waiting.unmount();
       mocks.roster.waitingForRoster = false;
       const settled = renderBots();
-      expect(latest().model.populated).toBe(true);
+      expect(latest().model.populated).toBe(false);
       settled.unmount();
     });
 

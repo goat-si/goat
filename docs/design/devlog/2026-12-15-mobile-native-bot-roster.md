@@ -238,10 +238,11 @@ any aspect ratio; a failure uses the fallback descriptor.
   Kotlin compile and Robolectric (`./gradlew :goat-bot-roster:testDebugUnitTest`, lidge); device parity screenshots
   and first-populated measurements (coordinator: paired devices).
 
-## Open Gaps
 
-1. Android: compile and run the Robolectric suite on lidge (pushed candidate); the Kotlin has not compiled yet.
-2. iOS: simulator SDK compile and a Release Hermes run on a Mac with Xcode.
-3. Device proof: parity screenshots (light, dark, large text, compact and split) and first-populated numbers
-   with the same-build baseline patch (frame marker 1x1, not 0x0, on Android).
-4. Reconcile the Android owner's fixes with `2e6e11a2ed` (merge, no rebase).
+## Integration verification
+
+- After the initial Android compile, two test failures exposed a valid SVG fixture and a legacy bitmap shadow accepting invalid bytes. The corrected test requests native graphics and supplies an incomplete curve. A clean Gradle run at `dc752f5ab14` passed all nine Robolectric and five SVG tests without cached outputs.
+- A new test proved a withdrawn roster could still count as populated. Both platforms now cancel the pending callback, and the unused Swift height history was removed. The simulator SDK compiled and the Catalyst harness passed 207 checks.
+- Three further tests reproduced late actions after unmount, loss of access or a chat remap, and a placeholder counted as a real profile. Dispatch now checks the committed screen, current grant and opaque revision. The revision changes with owner, session, roster layout and generation. The label and status text stay outside the navigation identity. Five files including React Compiler coverage passed 2,112 checks, with mobile type checking and scoped lint clean.
+- The Release Hermes simulator showed three live native entries and moved Atlas between the pinned section and the list. In one run at `dc752f5ab14` a frame with three live rows was recorded 16.1 ms after props and 4,238 ms after process start. A previous candidate measured 27.9 ms and 6,558 ms. These observations include different host loads. There is no matched comparison or physical-device timing claim.
+- NOT RUN: physical phones, matched iOS and Android timings across screen sizes and font settings.
