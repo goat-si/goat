@@ -32,6 +32,33 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             card.goal = None;
             card.has_delivered_conversation = Some(false);
             fold.pending_handoff = None;
+            if let Some(bs) = fold.branch_state.as_mut() {
+                bs.pending_carryover = None;
+            }
+        }
+        LogEvent::BranchSwitched(e) => {
+            card.persistence_paused_run_id = None;
+            card.engine_ref = e.engine_ref.clone();
+            card.context_usage = None;
+            card.goal = None;
+            card.has_delivered_conversation = Some(e.active_head_run_id.is_some());
+            fold.pending_handoff = None;
+            let prev_count = fold.branch_state.as_ref().map_or(0, |b| b.switch_count);
+            let pending_carryover = if e.execution_mode == BranchExecutionMode::ContextCarryover {
+                e.active_head_run_id
+                    .clone()
+                    .map(|target_head_run_id| PendingBranchCarryover {
+                        branch_seq: line.seq,
+                        target_head_run_id,
+                    })
+            } else {
+                None
+            };
+            fold.branch_state = Some(BranchFoldState {
+                active_head_run_id: e.active_head_run_id.clone(),
+                pending_carryover,
+                switch_count: prev_count.saturating_add(1),
+            });
         }
         // G16 (C5-24): the engine follows the move, the old native session never resumes (the
         // next run.started records the new engine ref), and the move waits in pendingHandoff
@@ -59,6 +86,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 strategy: e.strategy.clone(),
                 at: line.at.clone(),
             });
+            if let Some(bs) = fold.branch_state.as_mut() {
+                bs.pending_carryover = None;
+            }
         }
         // The steer send boundary: the input leaves the queue and waits in pendingSteers until
         // input.delivered {as: steer} settles it or its run ends (then it is held for resend).
@@ -239,6 +269,13 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 } else {
                     take_queued(fold, &e.input_id)
                 };
+                let is_compact_only = taken.as_ref().is_some_and(|input| {
+                    ordinary_input(
+                        card,
+                        &input.text,
+                        !input.attachments.is_empty() || !input.context_records.is_empty(),
+                    ) == Some(false)
+                });
                 note_delivery(card, taken.as_ref(), &e.delivered_as);
                 // An accepted steer is kept until the next run.started: the engine can still
                 // cancel it, and then it comes back as a followup (owner decision 2026-11-29).
@@ -249,6 +286,17 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 }
                 if e.delivered_as != DeliveredAs::Steer && is_active(fold, &e.run_id) {
                     fold.active_run_reached_engine = true;
+                    // Clear pending Track B branch carryover only on confirmed delivery of an
+                    // ordinary turn input belonging to this active run (never on bare `/compact`,
+                    // goal-only `RunAccepted`, or declined starts).
+                    if e.delivered_as == DeliveredAs::Turn
+                        && fold.active_run_input_ids.contains(&e.input_id)
+                        && !is_compact_only
+                        && let Some(bs) = fold.branch_state.as_mut()
+                        && bs.pending_carryover.is_some()
+                    {
+                        bs.pending_carryover = None;
+                    }
                 }
             }
             DeliveryOutcome::Declined => {
@@ -324,6 +372,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             fold.counters.runs += 1;
             if let Some(engine_ref) = &e.engine_ref {
                 card.engine_ref = Some(engine_ref.clone());
+            }
+            if let Some(bs) = fold.branch_state.as_mut() {
+                bs.active_head_run_id = Some(e.run_id.clone());
             }
         }
         LogEvent::RunAccepted(e) => {

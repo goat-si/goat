@@ -390,6 +390,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::DismissDevImportOffer { .. } => "DismissDevImportOffer",
         crate::api::Command::SetClientPresence { .. } => "SetClientPresence",
         crate::api::Command::ClearSession { .. } => "ClearSession",
+        crate::api::Command::RewindBranch { .. } => "RewindBranch",
+        crate::api::Command::SwitchBranch { .. } => "SwitchBranch",
         crate::api::Command::ResetBotMemory { .. } => "ResetBotMemory",
         crate::api::Command::ProactiveAction { .. } => "ProactiveAction",
         crate::api::Command::HoldQueue { .. } => "HoldQueue",

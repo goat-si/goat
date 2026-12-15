@@ -173,6 +173,9 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         LogEvent::SessionCleared(_) => {
             return Err(MappingError::Unmapped("session.cleared".into()));
         }
+        LogEvent::BranchSwitched(_) => {
+            return Err(MappingError::Unmapped("branch.switched".into()));
+        }
     }
     Ok(out)
 }

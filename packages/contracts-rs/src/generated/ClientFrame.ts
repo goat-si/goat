@@ -20,6 +20,7 @@ import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
+import type { ChatAttachment } from "./ChatAttachment.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
@@ -1239,7 +1240,7 @@ expectedDigest: string, } | { "type": "clear_session", reqId: string, clientRequ
 /**
  * The thread's machine when it runs on another one: this host forwards the command there.
  */
-machine?: MachineRef, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, } | { "type": "rewind_branch", reqId: string, clientRequestId: string, threadId: ThreadId, targetRunId: RunId, newText?: string, attachments?: Array<ChatAttachment>, contextRecords?: Array<ComposerContextRecord>, restoreCheckpointTurn?: number, expectedPlanHash?: string, machine?: MachineRef, } | { "type": "switch_branch", reqId: string, clientRequestId: string, threadId: ThreadId, targetRunId: RunId, machine?: MachineRef, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

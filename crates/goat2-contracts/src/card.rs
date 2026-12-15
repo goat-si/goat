@@ -1085,19 +1085,25 @@ impl CardFile {
         }
     }
 
-    /// `v` for a card file holding this fold: [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION]
-    /// while a handoff is pending, else [crate::limits::CARD_FILE_FORMAT_VERSION].
+    /// `v` for a card file holding this fold: [crate::limits::CARD_FILE_BRANCH_VERSION] while
+    /// branch state is present, else [crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION] while a
+    /// handoff is pending, else [crate::limits::CARD_FILE_FORMAT_VERSION].
     pub fn version_for(fold: &Fold) -> u32 {
-        if fold.pending_handoff.is_some() {
+        if fold.branch_state.is_some() {
+            crate::limits::CARD_FILE_BRANCH_VERSION
+        } else if fold.pending_handoff.is_some() {
             crate::limits::CARD_FILE_PENDING_HANDOFF_VERSION
         } else {
             crate::limits::CARD_FILE_FORMAT_VERSION
         }
     }
 
-    /// Version a cached card and its fold, including the goal downgrade fence.
+    /// Version a cached card and its fold: branch state (v4) wins over goal (v3), pending handoff
+    /// (v2), and baseline (v1).
     pub fn version_for_card(card: &ThreadCard, fold: &Fold) -> u32 {
-        if card.goal.is_some() {
+        if fold.branch_state.is_some() {
+            crate::limits::CARD_FILE_BRANCH_VERSION
+        } else if card.goal.is_some() {
             crate::limits::CARD_FILE_GOAL_VERSION
         } else {
             Self::version_for(fold)

@@ -21,7 +21,9 @@ import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { BotProposal } from "./BotProposal.ts";
 import type { BotWorkRow } from "./BotWorkRow.ts";
+import type { BranchSwitchedResult } from "./BranchSwitchedResult.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
+import type { CheckpointRestoreAnswer } from "./CheckpointRestoreAnswer.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
@@ -459,6 +461,14 @@ botMemoryReset?: BotMemoryResetResult,
  * Result of `clear_session`.
  */
 sessionCleared?: SessionClearedResult,
+/**
+ * Result of `rewind_branch` or `switch_branch`.
+ */
+branchSwitched?: BranchSwitchedResult,
+/**
+ * Optional workspace checkpoint restore answer paired with `rewind_branch`.
+ */
+checkpointRestore?: CheckpointRestoreAnswer,
 /**
  * Result of `memory_sync_now`.
  */

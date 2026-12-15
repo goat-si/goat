@@ -120,31 +120,8 @@ impl Actor {
         let fold = store
             .fold(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        if !self.fork_holds.is_empty() {
-            // A fork is copying the head; the source keeps its provider until the copy is done.
-            return Err(Refusal::new(
-                Reason::ThreadRunning,
-                "The thread is being forked; switch providers once the fork is made.",
-            ));
-        }
-        // Check non-running blockers BEFORE stopping an active run so a resend hold never causes
-        // a gratuitous interrupt.
-        if !fold.held_inputs.is_empty()
-            || fold
-                .open_requests
-                .iter()
-                .any(|r| r.kind == RequestKind::Resend)
-        {
-            return Err(Refusal::new(
-                Reason::InvalidRequest,
-                "Resend or drop the unconfirmed message before switching providers.",
-            ));
-        }
-        if !fold.pending_steers.is_empty() {
-            return Err(Refusal::new(
-                Reason::ThreadRunning,
-                "A steer is currently in flight; switch providers once it settles.",
-            ));
+        if let Some(err) = self.reset_preflight_blocker(&fold, "switching providers") {
+            return Err(err);
         }
         // Non-engine runless open requests are not closed by stopping the engine session, so
         // refuse before interrupting an active run or tearing down the live session.
@@ -164,63 +141,7 @@ impl Actor {
                 "Answer the open request before switching providers.",
             ));
         }
-        // Cleanly stop any in-flight start or active run before writing `provider.switched`,
-        // deferring `maybe_start()` until after the switch is durable so queued work starts on
-        // the new provider with the handoff context.
-        match &mut self.phase {
-            Phase::Idle => {}
-            Phase::WaitingPermit | Phase::Starting(_) => {
-                self.start_only = None;
-                if let Some(wait) = self.permit_wait.take() {
-                    wait.abort();
-                }
-                if let Some(wait) = self.plan_probe_wait.take() {
-                    wait.abort();
-                }
-                self.host.inner.sched.withdraw(&self.id);
-                if matches!(self.phase, Phase::Starting(_)) {
-                    self.pgen += 1;
-                    self.host.revoke_tokens(&self.id);
-                }
-                self.host.clear_start_hold_pending(&self.id, None);
-                self.phase = Phase::Idle;
-                self.workspace_hold = None;
-                self.fail_pending_goal_control(Reason::NotAllowed, "provider switched");
-                self.withdraw_starts();
-            }
-            Phase::Running(_) => {
-                self.stop_screen().await?;
-                let turn_id = {
-                    let Phase::Running(run) = &mut self.phase else {
-                        unreachable!("matched a running run");
-                    };
-                    run.stopping = true;
-                    if run.interrupted_by.is_none() {
-                        run.interrupted_by = Some(Box::new(InterruptedBy {
-                            reason: Some("provider switched".to_owned()),
-                            stopped_by: Some(goat2_contracts::StoppedBy::Person),
-                        }));
-                    }
-                    run.turn_id.clone()
-                };
-                self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-                self.host.running_items_clear(&self.id);
-                if !turn_id.is_empty()
-                    && let Some(s) = &self.session
-                {
-                    let _ = s.session.interrupt(&turn_id).await;
-                }
-                if self.session.is_some() {
-                    self.stop_session("provider switched").await;
-                }
-                self.finish_run_inner(
-                    RunOutcome::Interrupted,
-                    Some("provider switched".to_owned()),
-                    false,
-                )
-                .await;
-            }
-        }
+        self.stop_for_reset("provider switched", false).await?;
         let result = self
             .write_switch(selection, runtime_mode, follow_up_mode)
             .await;

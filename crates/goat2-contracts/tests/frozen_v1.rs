@@ -32,6 +32,10 @@ const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[
         "session.cleared",
         include_str!("fixtures/log_line/session_cleared.json"),
     ),
+    (
+        "branch.switched",
+        include_str!("fixtures/log_line/branch_switched.json"),
+    ),
 ];
 
 #[test]

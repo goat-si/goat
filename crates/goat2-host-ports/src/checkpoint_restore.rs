@@ -247,6 +247,57 @@ pub async fn serve_checkpoint_redo(
     )
 }
 
+/// Validates that `turn` matches `parent_run_id` and applies the previewed checkpoint restore for
+/// a file-bearing conversation rewind. Returns `(answer, redo_id_if_restored)`.
+pub async fn apply_rewind_checkpoint(
+    host: Arc<dyn WsHost>,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    cwd: &str,
+    parent_run_id: Option<&goat2_contracts::RunId>,
+    turn: u32,
+    expected_plan_hash: Option<&str>,
+) -> Result<(CheckpointRestoreAnswer, Option<String>), (&'static str, String)> {
+    let Some(hash) = expected_plan_hash else {
+        return Err((
+            "invalid_request",
+            "restoreCheckpointTurn requires expectedPlanHash".into(),
+        ));
+    };
+    match parent_run_id {
+        None if turn != 0 => {
+            return Err((
+                "invalid_request",
+                "rewinding before Turn 1 only pairs with turn:0 checkpoint".into(),
+            ));
+        }
+        Some(parent)
+            if turn == 0
+                || svc.turn_run_id(thread_id, cwd, turn).await.as_ref() != Some(parent) =>
+        {
+            return Err((
+                "invalid_request",
+                "checkpoint turn does not match the rewind parent turn".into(),
+            ));
+        }
+        _ => {}
+    }
+    let ans = serve_checkpoint_restore(
+        host,
+        svc,
+        thread_id,
+        &format!("turn:{turn}"),
+        false,
+        Some(hash),
+    )
+    .await?;
+    let redo_id = match &ans {
+        CheckpointRestoreAnswer::Restored { redo_id, .. } => Some(redo_id.clone()),
+        _ => None,
+    };
+    Ok((ans, redo_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

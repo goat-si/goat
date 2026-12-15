@@ -238,6 +238,41 @@ impl Actor {
                 }
             }
         } else {
+            if eligible
+                && let Some(carryover) = self
+                    .host
+                    .inner
+                    .store
+                    .fold(&self.id)
+                    .and_then(|f| f.branch_state)
+                    .and_then(|b| b.pending_carryover)
+            {
+                let (store, thread_id, run_id_c, input_ids_c) = (
+                    self.host.inner.store.clone(),
+                    self.id.clone(),
+                    run_id.clone(),
+                    input_ids.to_vec(),
+                );
+                let (values, secret_values) = (
+                    self.host.inner.secrets.approval_values().clone(),
+                    self.host.inner.providers.redaction_values(),
+                );
+                if let Ok(Ok(Some(ctx))) = tokio::task::spawn_blocking(move || {
+                    goat2_host_ports::core::branch::prepare_branch_carryover(
+                        store.as_ref(),
+                        &thread_id,
+                        &carryover.target_head_run_id,
+                        &run_id_c,
+                        &input_ids_c,
+                        &values,
+                        &secret_values,
+                    )
+                })
+                .await
+                {
+                    crate::core::handoff::prepend_handoff_context(&ctx, inputs);
+                }
+            }
             None
         };
         (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt)

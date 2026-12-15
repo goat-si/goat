@@ -226,6 +226,104 @@
         }
       ]
     },
+    "BranchExecutionMode": {
+      "description": "How the provider engine session resumes after a `branch.switched` event.",
+      "oneOf": [
+        {
+          "const": "native_fork",
+          "description": "Track A: provider natively forked/rewound to the parent turn (`engineRef` holds the new\nnative session).",
+          "type": "string"
+        },
+        {
+          "const": "native_resume",
+          "description": "Track A/B: switched back to an existing branch leaf whose proven native `engineRef` is\nstill valid for the current provider instance.",
+          "type": "string"
+        },
+        {
+          "const": "context_carryover",
+          "description": "Track B: universal fallback; next eligible turn starts a fresh provider session seeded\nwith the redacted active-branch prefix transcript up to `activeHeadRunId`.",
+          "type": "string"
+        },
+        {
+          "const": "fresh_root",
+          "description": "Rewound before Turn 1 (`activeHeadRunId` is null); next turn starts a clean fresh session\nwith no prior transcript.",
+          "type": "string"
+        }
+      ]
+    },
+    "BranchFoldState": {
+      "description": "O(1) branching fold state persisted on [crate::Fold] once a thread has branched.\n\nAbsent on linear threads so linear logs and `card.json` files stay byte-for-byte at v1.",
+      "properties": {
+        "activeHeadRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Active branch head run (`None` when rewound before Turn 1)."
+        },
+        "pendingCarryover": {
+          "$ref": "#/$defs/PendingBranchCarryover",
+          "description": "Pending Track B prefix carryover waiting for confirmed delivery on the next ordinary turn."
+        },
+        "switchCount": {
+          "description": "Monotonic count of `branch.switched` events applied in this thread.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "switchCount"
+      ],
+      "type": "object"
+    },
+    "BranchSwitched": {
+      "description": "`branch.switched`: moves the thread's active conversation head to an earlier parent turn\n(rewind/edit) or another existing branch leaf (`< 1/2 >`), without truncating `goat.jsonl`.\nWritten at [crate::limits::BRANCH_LINE_VERSION].",
+      "properties": {
+        "activeHeadRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Active branch head after this switch (`None` = rewound before Turn 1)."
+        },
+        "engineRef": {
+          "$ref": "#/$defs/EngineRef",
+          "description": "Native provider session bound to the target branch (`Some` for `native_fork` or\n`native_resume`; `None` for `context_carryover` or `fresh_root`)."
+        },
+        "executionMode": {
+          "$ref": "#/$defs/BranchExecutionMode"
+        },
+        "previousHeadRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Active branch head immediately before this switch, when one existed."
+        },
+        "restoredCheckpointTurn": {
+          "description": "Checkpoint turn number restored atomically alongside this rewind, if requested.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rewoundBeforeRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "When rewinding before a specific turn to edit or retry it, the replaced turn's run id."
+        }
+      },
+      "required": [
+        "executionMode"
+      ],
+      "type": "object"
+    },
     "BrowserEngine": {
       "anyOf": [
         {
@@ -1615,6 +1713,10 @@
         "activeRunStartedAt": {
           "$ref": "#/$defs/IsoDateTime",
           "description": "The active run's `run.started` `at` (C5-25): set with `activeRunId` and cleared with it\n(`run.finished`, restart settlement). Absent-only; null is invalid; checkpoints written\nbefore this field read as absent, which means unknown while a run is active."
+        },
+        "branchState": {
+          "$ref": "#/$defs/BranchFoldState",
+          "description": "O(1) active-branch and pending-carryover fold state. Absent on linear threads; null is\ninvalid."
         },
         "counters": {
           "$ref": "#/$defs/FoldCounters"
@@ -3075,6 +3177,27 @@
           "type": "string"
         }
       ]
+    },
+    "PendingBranchCarryover": {
+      "description": "Durable Track B carryover intent stored inside [BranchFoldState].\n\nCleared only when an ordinary turn delivery confirms the carryover reached the engine, or when\nsuperseded by `session.cleared`, `provider.switched`, or a newer `branch.switched`.",
+      "properties": {
+        "branchSeq": {
+          "description": "Sequence number of the `branch.switched` line that requested this carryover.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetHeadRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Active branch head run id whose active-branch prefix must be injected into the next fresh\nprovider session."
+        }
+      },
+      "required": [
+        "branchSeq",
+        "targetHeadRunId"
+      ],
+      "type": "object"
     },
     "PendingHandoff": {
       "description": "A provider move whose handoff has not settled (G16). Set by `provider.switched`; cleared by\nan `item.completed` whose body is a `handoff` with the same `contextHandoffId` and\n`handoffStatus` `ready` or `failed` (a handoff item with another id only updates its own\nitem). A failed\nhandoff does not undo the move. It survives a restart as durable intent: the store never\nsettles it; the host finds it through [crate::ThreadCard::handoff_pending] and delivers it with\nthe next run on the new instance (or writes the item `failed` in that run).",
@@ -7391,6 +7514,19 @@
       "properties": {
         "type": {
           "const": "session.cleared",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/BranchSwitched",
+      "properties": {
+        "type": {
+          "const": "branch.switched",
           "type": "string"
         }
       },

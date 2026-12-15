@@ -30,6 +30,8 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::WithdrawMemory
         | Msg::ForceWithdrawMemory { .. }
         | Msg::ClearSession { .. }
+        | Msg::RewindBranch { .. }
+        | Msg::SwitchBranch { .. }
         | Msg::MemoryWithdrawalFailed { .. } => 0,
         Msg::Input(..)
         | Msg::UiInput(..)

@@ -113,11 +113,13 @@ pub enum LogEvent {
     ProviderSwitched(Box<ProviderSwitched>),
     #[serde(rename = "session.cleared")]
     SessionCleared(SessionCleared),
+    #[serde(rename = "branch.switched")]
+    BranchSwitched(Box<crate::BranchSwitched>),
 }
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 20] = [
+    pub const TYPE_TAGS: [&'static str; 21] = [
         "goal.updated",
         "thread.created",
         "thread.changed",
@@ -138,6 +140,7 @@ impl LogEvent {
         "checkpoint",
         "provider.switched",
         "session.cleared",
+        "branch.switched",
     ];
 
     /// The wire `type` tag.
@@ -163,15 +166,19 @@ impl LogEvent {
             Self::Checkpoint(_) => "checkpoint",
             Self::ProviderSwitched(_) => "provider.switched",
             Self::SessionCleared(_) => "session.cleared",
+            Self::BranchSwitched(_) => "branch.switched",
         }
     }
 
-    /// The `v` a line carrying this event is written with: [LOG_FORMAT_VERSION], or
-    /// [crate::limits::PROVIDER_SWITCHED_LINE_VERSION] for a handoff and its pending checkpoint;
-    /// [crate::limits::GOAL_LINE_VERSION] for a goal change or checkpoint retaining a goal;
-    /// [crate::limits::SESSION_CLEARED_LINE_VERSION] for `session.cleared`.
+    /// The `v` a line carrying this event is written with: highest active fence wins
+    /// (`BRANCH_LINE_VERSION` > `SESSION_CLEARED_LINE_VERSION` > `GOAL_LINE_VERSION` >
+    /// `PROVIDER_SWITCHED_LINE_VERSION` > `LOG_FORMAT_VERSION`).
     pub fn line_version(&self) -> u32 {
         match self {
+            Self::BranchSwitched(_) => crate::limits::BRANCH_LINE_VERSION,
+            Self::Checkpoint(c) if c.fold.branch_state.is_some() => {
+                crate::limits::BRANCH_LINE_VERSION
+            }
             Self::SessionCleared(_) => crate::limits::SESSION_CLEARED_LINE_VERSION,
             Self::GoalUpdated(_) => crate::limits::GOAL_LINE_VERSION,
             Self::Checkpoint(c) if c.card.goal.is_some() => crate::limits::GOAL_LINE_VERSION,
@@ -341,6 +348,16 @@ pub struct Fold {
     #[ts(optional, as = "Option<u64>")]
     #[schemars(with = "u64")]
     pub native_agents_from: Option<u64>,
+    /// O(1) active-branch and pending-carryover fold state. Absent on linear threads; null is
+    /// invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::BranchFoldState")]
+    pub branch_state: Option<crate::BranchFoldState>,
 }
 
 /// A bounded projection of a provider-native subagent. Status is the enclosing

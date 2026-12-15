@@ -387,6 +387,8 @@ pub(crate) fn admit(
         }
         Command::ChangeThread { thread_id, .. }
         | Command::ClearSession { thread_id, .. }
+        | Command::RewindBranch { thread_id, .. }
+        | Command::SwitchBranch { thread_id, .. }
         | Command::DeleteThread { thread_id, .. }
         | Command::ArchiveThread { thread_id, .. }
         | Command::ResumeQueue { thread_id, .. }

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "How the provider engine session resumes after a `branch.switched` event.",
+  "oneOf": [
+    {
+      "const": "native_fork",
+      "description": "Track A: provider natively forked/rewound to the parent turn (`engineRef` holds the new\nnative session).",
+      "type": "string"
+    },
+    {
+      "const": "native_resume",
+      "description": "Track A/B: switched back to an existing branch leaf whose proven native `engineRef` is\nstill valid for the current provider instance.",
+      "type": "string"
+    },
+    {
+      "const": "context_carryover",
+      "description": "Track B: universal fallback; next eligible turn starts a fresh provider session seeded\nwith the redacted active-branch prefix transcript up to `activeHeadRunId`.",
+      "type": "string"
+    },
+    {
+      "const": "fresh_root",
+      "description": "Rewound before Turn 1 (`activeHeadRunId` is null); next turn starts a clean fresh session\nwith no prior transcript.",
+      "type": "string"
+    }
+  ],
+  "title": "BranchExecutionMode"
+}

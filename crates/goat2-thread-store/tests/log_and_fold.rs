@@ -164,6 +164,23 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
     assert_eq!(cleared.card.goal, None);
     assert_eq!(cleared.card.engine_ref, None);
     assert_eq!(cleared.card.has_delivered_conversation, Some(false));
+    let branched = store
+        .append(
+            &p,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: Some(RunId::new("r1")),
+                previous_head_run_id: Some(RunId::new("r1")),
+                rewound_before_run_id: None,
+                execution_mode: BranchExecutionMode::ContextCarryover,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+    assert_eq!(
+        branched.lines[0].v,
+        goat2_contracts::limits::BRANCH_LINE_VERSION
+    );
     let text = log_text(dir.path(), "p");
     let mut tags = std::collections::BTreeSet::new();
     for raw in text.lines().skip(1) {
@@ -178,6 +195,110 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
     store.append(&p, vec![renamed("renamed")]).unwrap();
     tags.insert("thread.changed");
     assert_eq!(tags.len(), LogEvent::TYPE_TAGS.len(), "{tags:?}");
+}
+
+#[test]
+fn branch_switched_fences_v5_and_tracks_carryover_delivery_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("branch-t");
+    store
+        .create_thread(Some(t.clone()), created("branch", "/w"))
+        .unwrap();
+    store
+        .append(
+            &t,
+            vec![
+                input_mode("in1", "first turn", InputMode::Steer),
+                started("r1", &["in1"]),
+                delivered("in1", "r1", DeliveredAs::Turn, DeliveryOutcome::Accepted),
+                finished("r1", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let sw = store
+        .append(
+            &t,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: Some(RunId::new("r1")),
+                previous_head_run_id: Some(RunId::new("r1")),
+                rewound_before_run_id: Some(RunId::new("r2")),
+                execution_mode: BranchExecutionMode::ContextCarryover,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+    assert_eq!(sw.lines[0].v, goat2_contracts::limits::BRANCH_LINE_VERSION);
+    let fold = store.fold(&t).unwrap().unwrap();
+    assert!(
+        fold.branch_state
+            .as_ref()
+            .and_then(|b| b.pending_carryover.as_ref())
+            .is_some()
+    );
+    // Goal-only RunAccepted or declined start must NOT consume pending carryover.
+    store
+        .append(
+            &t,
+            vec![
+                input_mode("in2", "retry", InputMode::Steer),
+                started("r2", &["in2"]),
+                accepted("r2"),
+                delivered("in2", "r2", DeliveredAs::Turn, DeliveryOutcome::Declined),
+                finished("r2", RunOutcome::Failed),
+            ],
+        )
+        .unwrap();
+    assert!(
+        store
+            .fold(&t)
+            .unwrap()
+            .unwrap()
+            .branch_state
+            .as_ref()
+            .and_then(|b| b.pending_carryover.as_ref())
+            .is_some(),
+        "declined start must preserve pending carryover"
+    );
+    // Reopen from disk: card v4 + pending carryover must survive restart.
+    drop(store);
+    let card_json: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("threads/branch-t/card.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        card_json["v"],
+        serde_json::json!(goat2_contracts::limits::CARD_FILE_BRANCH_VERSION)
+    );
+    let (store, _) = open(dir.path());
+    assert!(
+        store
+            .fold(&t)
+            .unwrap()
+            .unwrap()
+            .branch_state
+            .as_ref()
+            .and_then(|b| b.pending_carryover.as_ref())
+            .is_some(),
+        "pending carryover must survive store reopen"
+    );
+    // Confirmed ordinary turn delivery clears pending carryover.
+    store
+        .append(
+            &t,
+            vec![
+                input_mode("in3", "real turn", InputMode::Steer),
+                started("r3", &["in3"]),
+                delivered("in3", "r3", DeliveredAs::Turn, DeliveryOutcome::Accepted),
+                finished("r3", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let after = store.fold(&t).unwrap().unwrap();
+    let bs = after.branch_state.unwrap();
+    assert_eq!(bs.pending_carryover, None);
+    assert_eq!(bs.active_head_run_id, Some(RunId::new("r3")));
 }
 
 #[test]

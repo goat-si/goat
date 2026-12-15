@@ -185,6 +185,16 @@ impl CheckpointService {
         (index.v == INDEX_VERSION).then_some(index)
     }
 
+    /// Reconciled run id owning `turn` in this thread's checkpoint index, if any.
+    pub async fn turn_run_id(&self, thread: &ThreadId, cwd: &str, turn: u32) -> Option<RunId> {
+        self.index(thread, Path::new(cwd))
+            .await
+            .turns
+            .into_iter()
+            .find(|t| t.turn == turn)
+            .and_then(|t| t.run_id)
+    }
+
     /// Read, change and save the thread's index file under its file lock (synchronous, no git), so
     /// writers never lose each other's entries. The file is written atomically (temp file and
     /// rename); nothing is written once the thread folder is gone. Returns what `change` returned.

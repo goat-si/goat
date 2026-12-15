@@ -368,20 +368,17 @@ fn prepare_provider_handoff_with_budget(
         .map_err(|err| err.message.clone())?;
     let current_inputs: HashSet<&InputId> = current_input_ids.iter().collect();
 
-    // Only read conversation history strictly after the latest `session.cleared` boundary so
-    // pre-`/clear` messages never leak back into a provider handoff context window.
+    // Filter strictly to the active branch path after the latest active-branch `session.cleared`
+    // so neither pre-`/clear` messages nor inactive/replaced branch turns ever leak into handoff.
     let clear_idx = lines
         .iter()
         .rposition(|line| matches!(line.event, LogEvent::SessionCleared(_)));
-    let effective_lines = match clear_idx {
-        Some(idx) => &lines[idx + 1..],
-        None => &lines,
-    };
+    let effective_lines = super::branch::active_branch_lines_at(&lines, None, None);
 
     let (prior_runs, mut entries) = extract_entries(
         store,
         thread_id,
-        effective_lines,
+        &effective_lines,
         current_run_id,
         &current_inputs,
         values,
@@ -457,6 +454,48 @@ fn prepare_provider_handoff_with_budget(
         summary,
         covered_run_ordinals,
     })
+}
+
+/// Inputs for rendering redacted Track B branch carryover context.
+pub(super) struct BranchCarryoverRender<'a> {
+    pub thread_id: &'a ThreadId,
+    pub active_lines: &'a [LogLine],
+    pub current_run_id: &'a RunId,
+    pub current_input_ids: &'a [InputId],
+    pub values: &'a ApprovalValues,
+    pub provider_secrets: &'a [String],
+    pub prompt_budget: usize,
+}
+
+/// Render redacted, budget-bounded conversation context from pre-filtered active-branch log lines
+/// for Track B branch carryover (reusing the exact handoff redaction & intact-item budget).
+pub(super) fn render_branch_carryover_from_lines(
+    store: &dyn ThreadStore,
+    req: BranchCarryoverRender<'_>,
+) -> Result<Option<String>, String> {
+    let current_inputs: HashSet<&InputId> = req.current_input_ids.iter().collect();
+    let (_, entries) = extract_entries(
+        store,
+        req.thread_id,
+        req.active_lines,
+        req.current_run_id,
+        &current_inputs,
+        req.values,
+        req.prompt_budget,
+    )?;
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let header =
+        "[Conversation branch context — prior turns on this active branch before continuing:]";
+    let rendered = select_and_render(req.thread_id, header, &entries, req.prompt_budget);
+    let mut prompt_context = redact_handoff_text(req.values, &rendered);
+    for secret in req.provider_secrets {
+        if secret.len() >= 8 && prompt_context.contains(secret.as_str()) {
+            prompt_context = prompt_context.replace(secret.as_str(), "[REDACTED]");
+        }
+    }
+    Ok(Some(prompt_context))
 }
 
 fn extract_entries(

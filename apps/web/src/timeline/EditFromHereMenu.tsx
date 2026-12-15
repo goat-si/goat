@@ -15,6 +15,7 @@ export interface EditFromHereMenuState {
 export interface EditFromHereMenuProps {
   readonly state: EditFromHereMenuState;
   readonly busy: boolean;
+  readonly onRewindAndEdit?: (() => void) | undefined;
   readonly onForkAndEdit: () => void;
   readonly onRestoreFiles: (request: CheckpointRollbackDialogRequest) => void;
   readonly onCopyPrompt: () => void;
@@ -32,6 +33,7 @@ const ENABLED_MENU_ITEM_SELECTOR =
 export function EditFromHereMenu({
   state,
   busy,
+  onRewindAndEdit,
   onForkAndEdit,
   onRestoreFiles,
   onCopyPrompt,
@@ -123,6 +125,28 @@ export function EditFromHereMenu({
       style={{ position: "fixed", left, ...placement, width: MENU_WIDTH, maxHeight: viewportHeight - edge - VIEWPORT_PADDING }}
       className="z-popover flex flex-col overflow-y-auto gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
     >
+      {onRewindAndEdit ? (
+        <button
+          type="button"
+          role="menuitem"
+          data-edit-from-here-option="rewind"
+          aria-disabled={busy ? "true" : undefined}
+          onClick={(event) => {
+            if (busy) {
+              event.preventDefault();
+              return;
+            }
+            onRewindAndEdit();
+          }}
+          className="flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-popover-foreground"
+        >
+          <PencilIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate font-medium">{tr("rollback.branch.editRewind")}</span>
+            <span className="text-xs text-muted-foreground">{tr("rollback.branch.editRewindSubtitle")}</span>
+          </span>
+        </button>
+      ) : null}
       <button
         type="button"
         role="menuitem"

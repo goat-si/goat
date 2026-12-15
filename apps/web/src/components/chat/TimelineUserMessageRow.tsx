@@ -1,6 +1,7 @@
 import { copyMessageSnapshot } from "./copySnapshot";
 import { useWebT } from "~/i18n/index";
-import { useTimelineCopyToComposer } from "../../timeline/threadContext";
+import { useTimelineBranch, useTimelineCopyToComposer } from "../../timeline/threadContext";
+import { BranchSwitcher, RewindUserMessageButton } from "../../timeline/BranchSwitcher";
 import { MessageMediaGrid } from "./MessageMediaGrid";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { TimelineSentByLabel, type SentBySender } from "./TimelineSentByLabel";
@@ -296,6 +297,8 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
 
 function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const activity = use(TimelineRowActivityCtx);
+  const branchCtx = useTimelineBranch();
   const { onImageExpand, onFileOpen } = ctx;
   const senderThreadId = row.message.senderThreadId;
   const resources = selectMessageImageResources(row.message.attachments);
@@ -504,6 +507,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     );
   };
 
+  const runId = row.projectedItem?.item.runId ?? null;
+  const siblingInfo = runId ? (branchCtx?.branches.siblingsByRunId.get(runId) ?? null) : null;
+  const canRewindThisRow = branchCtx !== null && runId !== null && !folded && userMessage.attribution !== "t3code" && userMessage.attribution !== "guest";
+  const branchDisabled = activity.isWorking || (branchCtx?.switching ?? false);
   return (
     <div
       className="group flex flex-col items-end gap-1"
@@ -696,12 +703,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         // GOAT 2: data-user-message-meta / data-user-message-time let the Bot chat put its read receipt on this line.
         <div
           className={cn(
-            "flex w-full items-center justify-end pe-1 text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100",
+            "flex w-full items-center justify-end gap-2 pe-1 text-xs tabular-nums",
             folded ? "max-w-[80%]" : "max-w-[70%]",
           )}
           data-user-message-meta=""
         >
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100">
             {sender.kind === "remote" && !sender.connected ? (
               <Tooltip>
                 <TooltipTrigger
@@ -735,6 +742,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               </TooltipPopup>
             </Tooltip>
             <div className="flex items-center gap-0.5">
+              {canRewindThisRow ? (
+                <RewindUserMessageButton disabled={branchDisabled} onClick={() => branchCtx.onOpenRewind({ runId, messageText: plainText })} />
+              ) : null}
               <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} sourceThreadId={row.projectedItem?.sourceThreadId} />
               {copyText && (
                 <MessageCopyButton
@@ -760,6 +770,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               )}
             </div>
           </div>
+          {siblingInfo !== null && branchCtx !== null ? (
+            <BranchSwitcher info={siblingInfo} disabled={branchDisabled} onSwitch={branchCtx.onSwitchBranch} />
+          ) : null}
         </div>
       ) : null}
     </div>

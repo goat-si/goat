@@ -34,6 +34,11 @@ pub const GOAL_LINE_VERSION: u32 = 3;
 /// older builds do not skip the event and continue resuming the cleared native provider session.
 pub const SESSION_CLEARED_LINE_VERSION: u32 = 4;
 
+/// Branch-switched events (`branch.switched`) and checkpoints whose fold holds `branchState` fence
+/// readers predating the branch fold so older builds never skip a rewind/branch switch or resume
+/// a diverged native provider session.
+pub const BRANCH_LINE_VERSION: u32 = 5;
+
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
 /// Schema `maxLength` alike (v1 `BotInstructions`).
 pub const BOT_INSTRUCTIONS_MAX_CHARS: usize = 16384;
@@ -91,6 +96,10 @@ pub const CARD_FILE_PENDING_HANDOFF_VERSION: u32 = 2;
 
 /// A cached card holding a goal must be rejected by older stores and rebuilt from the fenced log.
 pub const CARD_FILE_GOAL_VERSION: u32 = 3;
+
+/// A cached card holding `fold.branchState` must be rejected by older stores and rebuilt from the
+/// fenced log (`BRANCH_LINE_VERSION`). Takes precedence over goal and pending-handoff versions.
+pub const CARD_FILE_BRANCH_VERSION: u32 = 4;
 
 /// u64 counters on the wire (seq, cardSeq, generation, sizes, offsets, durations, token counts)
 /// stay at or below this so JavaScript numbers are exact. Generated JSON Schemas carry it as

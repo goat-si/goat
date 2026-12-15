@@ -13,6 +13,7 @@ import { demoProjectListing, demoSearchEntries } from "../fakeWorkspace.ts";
 import type { CommandResult,ThreadCard,ThreadDeleteReceipt } from "../wire.ts";
 import { TUI_HOLDS,type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,cascadeStamp,demoWorkspace,blankCard } from "./helpers.ts";
+import { runFakeBranchCommand } from "./branch.ts";
 import { FakeHostStartCommands,type StartCommandType } from "./commands-start.ts";
 
 /** Demo preset phone-scan: how long the pairing QR shows before the demo phone scans it. */
@@ -32,7 +33,7 @@ export type ThreadCommandType =
   | "hold_queue" | "list_queued" | "create_side_chat" | "pre_compact_fork"
   | "edit_queued" | "cancel_queued" | "promote_to_steer" | "reorder_queued" | "change_thread" | "delete_thread"
   | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
-  | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session"
+  | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session" | "rewind_branch" | "switch_branch"
   | "settle_thread" | "unsettle_thread" | "snooze_thread" | "unsnooze_thread" | "set_auto_settle" | "pin_thread"
   | "unpin_thread" | "reorder_pinned_thread" | "set_thread_parent";
 
@@ -904,11 +905,11 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         const reason = frame.reason ?? (t.card.kind === "bot" ? "bot_session_reset" : "user_clear");
         this.append(t, { type: "session.cleared", reason, clearedBy: "user" });
         this.touch(t, { engineRef: null, hasDeliveredConversation: false });
-        return this.ok({
-          threadId: t.card.id,
-          sessionCleared: { threadId: t.card.id, seq: t.lines[t.lines.length - 1]?.seq ?? 0, reason },
-        });
+        return this.ok({ threadId: t.card.id, sessionCleared: { threadId: t.card.id, seq: t.lines[t.lines.length - 1]?.seq ?? 0, reason } });
       }
+      case "rewind_branch":
+      case "switch_branch":
+        return runFakeBranchCommand({ activeRun: (t) => this.activeRun(t), append: (t, e) => this.append(t, e as never), admitStart: (t, id) => this.admitStart(t, id), touch: (t, p) => this.touch(t, p), fail: (c, m) => this.fail(c as never, m), ok: (v) => this.ok(v) }, this.world.threads, frame);
       case "settle_thread":
       case "unsettle_thread":
       case "snooze_thread":

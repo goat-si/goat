@@ -3324,7 +3324,7 @@ async fn checkpoint_is_first_replayed_line() {
             // The rule that chose this start rides along, so a client drops lines it kept
             // under another (G28).
             assert_eq!(v["replayRule"], json!(super::REPLAY_RULE), "{v}");
-            assert_eq!(super::REPLAY_RULE, 2);
+            assert_eq!(super::REPLAY_RULE, 3);
             break;
         }
         seq += 1;
@@ -9940,4 +9940,176 @@ async fn local_cards_keep_archived_settings_profile_until_delete() {
     host.bot_list.lock().unwrap().clear();
     host.cards.send(removed()).unwrap();
     assert_eq!(read(&mut ws).await["type"], "bot_removed");
+}
+
+#[tokio::test]
+async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_runs() {
+    use goat2_contracts::{
+        Actor, BranchExecutionMode, BranchSwitched, CreationSource, EngineConfig, FollowUpMode,
+        InputAccepted, InputId, InputMode, InputSource, LogEvent, ModelSelection,
+        ProviderInstanceId, RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCreated,
+        ThreadKind,
+    };
+    let (_dir, host, url) = setup().await;
+    let id = ThreadId::new("t-branch-replay");
+    let created = ThreadCreated {
+        capability_ceiling: None,
+        kind: ThreadKind::User,
+        title: "branch-replay".into(),
+        project_id: None,
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine: EngineConfig {
+            interaction_mode: None,
+            provider_instance_id: ProviderInstanceId::new("codex"),
+            model_selection: ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            cwd: "/tmp".into(),
+        },
+        follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
+    };
+    host.store.create(&id, created).unwrap();
+    let append_turn = |run: &str, input: &str, text: &str| {
+        host.store
+            .append(
+                &id,
+                vec![
+                    LogEvent::InputAccepted(InputAccepted {
+                        input_id: InputId::new(input),
+                        from: InputSource::User,
+                        mode: InputMode::Steer,
+                        text: text.into(),
+                        attachments: vec![],
+                        context_records: vec![],
+                        client_request_id: format!("cr-{input}"),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: true,
+                        created_by: Some(Actor::User),
+                        sender_thread_id: None,
+                        creation_source: Some(CreationSource::Web),
+                        model_override: None,
+                    }),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: RunId::new(run),
+                        input_ids: vec![InputId::new(input)],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::RunFinished(RunFinished {
+                        run_id: RunId::new(run),
+                        outcome: RunOutcome::Completed,
+                        reason: None,
+                        stopped_by: None,
+                        token_usage: None,
+                        model_unavailable: None,
+                    }),
+                ],
+            )
+            .unwrap();
+    };
+    append_turn("r1", "in1", "Original branch one prompt");
+    // Rewind to root, then append 12 newer turns on branch 2.
+    host.store
+        .append(
+            &id,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: None,
+                previous_head_run_id: Some(RunId::new("r1")),
+                rewound_before_run_id: Some(RunId::new("r1")),
+                execution_mode: BranchExecutionMode::FreshRoot,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+    for i in 2..=13 {
+        append_turn(
+            &format!("r{i}"),
+            &format!("in{i}"),
+            &format!("Branch two turn {i}"),
+        );
+    }
+    // Switch back to branch 1 (r1), which is now >10 chronological runs behind the tail.
+    host.store
+        .append(
+            &id,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: Some(RunId::new("r1")),
+                previous_head_run_id: Some(RunId::new("r13")),
+                rewound_before_run_id: None,
+                execution_mode: BranchExecutionMode::ContextCarryover,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+
+    *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
+    let mut ws = connect(&url).await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_host_status","subId":"hs"}),
+    )
+    .await;
+    let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
+    assert_eq!(status["conversationBranching"], true, "{status}");
+
+    write(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"s1","threadId":id,"foldSettledTurns":true}),
+    )
+    .await;
+    let mut saw_r1_input = false;
+    let mut saw_r1_run = false;
+    let caught = loop {
+        let f = read(&mut ws).await;
+        if f["type"] == "thread_event" {
+            let line = &f["line"];
+            if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+                saw_r1_input = true;
+            }
+            if line["type"] == "run.started" && line["runId"] == "r1" {
+                saw_r1_run = true;
+            }
+        } else if f["type"] == "thread_event_batch" {
+            for line in f["lines"].as_array().into_iter().flatten() {
+                if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+                    saw_r1_input = true;
+                }
+                if line["type"] == "run.started" && line["runId"] == "r1" {
+                    saw_r1_run = true;
+                }
+            }
+        } else if f["type"] == "thread_caught_up" {
+            break f;
+        }
+    };
+    assert!(
+        saw_r1_input,
+        "fresh replay must include old active branch input in1"
+    );
+    assert!(
+        saw_r1_run,
+        "fresh replay must include old active branch run r1"
+    );
+    assert_eq!(caught["replayRule"], 3, "{caught}");
+    assert!(
+        caught.get("foldedTurns").is_none()
+            || caught["foldedTurns"].as_array().is_some_and(Vec::is_empty),
+        "branched fresh replay must disable settled turn folding: {caught}"
+    );
 }

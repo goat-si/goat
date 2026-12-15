@@ -328,8 +328,9 @@ pub(super) fn native_agents_at_seq(
 
 /// The rule that picks a fresh replay's start, sent on every `thread_caught_up` so a client drops
 /// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
-/// whenever the start rule changes. 1: the latest turns ([scan_fresh_tail]).
-pub(super) const REPLAY_RULE: u32 = 2;
+/// whenever the start rule changes. 1: the latest turns ([scan_fresh_tail]); 3: branch-aware fresh
+/// tail so switching back to an older sibling never omits active-branch ancestors.
+pub(super) const REPLAY_RULE: u32 = 3;
 
 /// How far back [scan_fresh_tail] reads for the latest turn, in log seqs (unknown event types count
 /// too): a latest turn longer than this (items, inputs and requests, not text deltas) opens at its
@@ -602,6 +603,53 @@ pub(super) fn scan_fresh_tail(
     Ok(rev_lines)
 }
 
+/// Branch-aware fresh replay scan (A-Gate P1 #7): walks backwards up to `budget.max_bytes`
+/// without stopping early at a chronological `max_turns` count so switching back to an older
+/// sibling branch never drops its active-branch turns.
+fn scan_branched_fresh_tail(
+    store: &dyn ThreadStore,
+    id: &ThreadId,
+    last: u64,
+    budget: TailBudget,
+) -> Result<Vec<(LogLine, usize)>, StoreError> {
+    if last == 0 {
+        return Ok(Vec::new());
+    }
+    let page_size = if budget.compact { 64 } else { 256 };
+    let mut before = last.saturating_add(1);
+    let mut rev_lines: Vec<(LogLine, usize)> = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut stopped_by_budget = false;
+    loop {
+        let (lines, more, first) = store.read_page_sized(id, before, page_size)?;
+        for (line, line_bytes) in lines.into_iter().rev() {
+            if line.seq > last {
+                continue;
+            }
+            if !rev_lines.is_empty() && total_bytes + line_bytes > budget.max_bytes {
+                stopped_by_budget = true;
+                break;
+            }
+            total_bytes += line_bytes;
+            rev_lines.push((line, line_bytes));
+        }
+        if stopped_by_budget {
+            break;
+        }
+        match first {
+            Some(first) if more && first < before => {
+                if last.saturating_sub(first) > TURN_SCAN_MAX_LINES {
+                    break;
+                }
+                before = first;
+            }
+            _ => break,
+        }
+    }
+    rev_lines.reverse();
+    Ok(rev_lines)
+}
+
 pub(super) fn replay(
     store: &dyn ThreadStore,
     id: &ThreadId,
@@ -685,7 +733,14 @@ pub(super) fn replay_once(
             }
         }
     }
-    let lines = scan_fresh_tail(store, id, last, budget)?;
+    let is_branched = card_fold
+        .as_ref()
+        .is_some_and(|(_, fold)| fold.branch_state.is_some());
+    let lines = if is_branched {
+        scan_branched_fresh_tail(store, id, last, budget)?
+    } else {
+        scan_fresh_tail(store, id, last, budget)?
+    };
     let upto = lines.last().map_or(last, |(line, _)| line.seq.max(last));
     let has_base_line = lines.iter().any(|(line, _)| {
         matches!(
@@ -716,7 +771,8 @@ pub(super) fn replay_once(
         (None, None, native)
     };
     // Folding runs after the native agents and the base line were read from the whole tail.
-    let (lines, folded) = if budget.fold_settled {
+    // Disabled on branched threads so active-branch ancestors and branch points stay intact.
+    let (lines, folded) = if budget.fold_settled && !is_branched {
         fold_settled_turns(lines)
     } else {
         (lines, Vec::new())

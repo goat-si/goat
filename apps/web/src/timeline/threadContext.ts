@@ -3,8 +3,16 @@
 // V1ThreadTimeline provides them here so asset URL seams, diff/file seams, and MarkdownThreadLink's
 // `conversation://<uuid>` resolver can resolve targets against the current thread's cards and subagents.
 import { createContext, useContext } from "react";
+import type { ThreadBranchProjection } from "@goat2/client";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { ConversationSubagentCandidate } from "./conversationLinks.ts";
+
+export interface TimelineBranchContextValue {
+  readonly branches: ThreadBranchProjection;
+  readonly switching: boolean;
+  readonly onSwitchBranch: (targetRunId: string) => void;
+  readonly onOpenRewind: (target: { readonly runId: string; readonly messageText: string }) => void;
+}
 
 export interface TimelineConversationLinkContextValue {
   readonly subagents: ReadonlyArray<ConversationSubagentCandidate>;
@@ -22,6 +30,8 @@ export const TimelineCopyToComposerContext = createContext<((text: string) => vo
 /** Optional known git-repository status for the active timeline workspace. */
 export const TimelineIsGitRepoContext = createContext<boolean | null>(null);
 export const TimelineCheckpointPendingContext = createContext<"hidden" | "checking" | "error" | null>(null);
+/** In-thread conversation rewind & branch switching (< 1/2 >); null when unavailable or remote. */
+export const TimelineBranchContext = createContext<TimelineBranchContextValue | null>(null);
 /**
  * True where the timeline shows no turn memory: the bot chat (V1ThreadTimeline variant "bot", owner 2026-12-06: the
  * "Recalled N memories" bar is not shown in the web bot chat; the bot's Library keeps its Memory card). Coding threads
@@ -51,4 +61,8 @@ export function useTimelineCopyToComposer(): ((text: string) => void) | null {
 
 export function useTimelineIsGitRepo(): boolean | null {
   return useContext(TimelineIsGitRepoContext);
+}
+
+export function useTimelineBranch(): TimelineBranchContextValue | null {
+  return useContext(TimelineBranchContext);
 }

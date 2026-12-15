@@ -245,6 +245,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::ClearSession { .. }
+        | Command::RewindBranch { .. }
+        | Command::SwitchBranch { .. }
         | Command::ApproveWorktreeScript { .. }
         | Command::UpdateProject { .. } => 8,
         Command::ClientSettingsUpdate { .. }

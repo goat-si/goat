@@ -407,6 +407,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       threadFind: true,
+      conversationBranching: true,
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
       ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),

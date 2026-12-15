@@ -5,6 +5,7 @@ import { askAnswer } from "./askAnswer.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { exhaustiveDefault } from "./exhaustive.ts";
 import { createQueueReplay, pendingQueuedInputs, queueRows } from "./queueFold.ts";
+import { projectThreadBranches } from "./branchTree.ts";
 
 export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: InputSource["kind"] }
 export interface TranscriptBot { kind: "bot"; key: string; text: string; at: string; streaming: boolean }
@@ -217,6 +218,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     for (const r of fold.openRequests) { requests.set(r.requestId, { ...r, at: requests.get(r.requestId)?.at ?? at }); ask(r, at); ownItem(r); }
   };
 
+  const visibleLineSeqs = projectThreadBranches(view.lines).visibleLineSeqs;
   for (const line of view.lines) {
     const step = replay.apply(line);
     if (step.seeded !== null) restoreFrom(step.seeded, line.at);
@@ -226,6 +228,9 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     if (line.type === "checkpoint") {
       // A checkpoint carries the fold as of its seq; the queue restarts from it.
       restoreFrom(line.fold, line.at);
+      continue;
+    }
+    if (visibleLineSeqs !== null && !visibleLineSeqs.has(line.seq)) {
       continue;
     }
     // The fold's own resend request (fold.rs ensure_resend: an unknown run or delivery, pending steers at a run's end)

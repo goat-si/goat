@@ -282,6 +282,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SessionClearReason>(&cfg)?;
         export::<SessionCleared>(&cfg)?;
         export::<SessionClearedResult>(&cfg)?;
+        export::<BranchExecutionMode>(&cfg)?;
+        export::<PendingBranchCarryover>(&cfg)?;
+        export::<BranchFoldState>(&cfg)?;
+        export::<BranchSwitched>(&cfg)?;
+        export::<BranchSwitchedResult>(&cfg)?;
         export::<MemorySourceResult>(&cfg)?;
         export::<MemoryBudgetSnapshot>(&cfg)?;
         export::<MemoryStatusSnapshot>(&cfg)?;

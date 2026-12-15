@@ -377,6 +377,15 @@ impl Actor {
                     let result = self.clear_session(reason).await;
                     let _ = reply.send(result);
                 }
+                Msg::RewindBranch { req, reply } => {
+                    let _ = reply.send(self.rewind_branch(req).await);
+                }
+                Msg::SwitchBranch {
+                    target_run_id,
+                    reply,
+                } => {
+                    let _ = reply.send(self.switch_branch(target_run_id).await);
+                }
                 Msg::MemoryWithdrawalFailed { pgen } => {
                     if pgen == self.pgen && self.session.is_some() {
                         self.stop_session(MEMORY_WITHDRAWAL_FAILED).await;

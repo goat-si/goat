@@ -3,6 +3,8 @@
 
 /// Durable bot memory-reset fence preventing resumption of pre-wipe engine refs.
 pub mod bot_reset_fence;
+/// Pure in-thread conversation rewind & turn branching (`< 1/2 >`) logic.
+pub mod branch;
 /// The host command lock (moved from goat2-host-core, a pure type).
 pub mod command_lock;
 pub mod command_receipts;
@@ -52,6 +54,8 @@ pub mod slack_origin;
 pub mod thread_list;
 /// Persisting base64 tool result images as thread attachments (moved from goat2-host-core, host free).
 pub mod tool_images;
+/// Pure turn-item lookup, blob hydration, and transport detail bounds (moved from goat2-host-core, host free).
+pub mod turn_item;
 /// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).

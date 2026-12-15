@@ -90,6 +90,17 @@ fn project(event: &mut LogEvent) -> bool {
         // Keep the brief boundary without replaying a clear operation or
         // transferring a machine-specific actor identity.
         LogEvent::SessionCleared(clear) => clear.cleared_by = None,
+        // Preserve branch topology while stripping machine-local native session refs so Hub
+        // replicas rehydrate cleanly along the active branch without stale session ids.
+        LogEvent::BranchSwitched(sw) => {
+            sw.engine_ref = None;
+            sw.restored_checkpoint_turn = None;
+            sw.execution_mode = if sw.active_head_run_id.is_some() {
+                goat2_contracts::BranchExecutionMode::ContextCarryover
+            } else {
+                goat2_contracts::BranchExecutionMode::FreshRoot
+            };
+        }
         LogEvent::InputChanged(_)
         | LogEvent::InputDelivered(_)
         | LogEvent::InputSteering(_)
@@ -629,5 +640,48 @@ mod tests {
         let persisted = QueueHoldStore::load(dst.path());
         assert!(persisted.is_held(&moved));
         assert_eq!(persisted.current_revision(&moved, 0), before.queue_revision);
+    }
+
+    #[test]
+    fn project_strips_native_refs_and_checkpoints_from_branch_switched() {
+        let mut ev = LogEvent::BranchSwitched(Box::new(goat2_contracts::BranchSwitched {
+            active_head_run_id: Some(goat2_contracts::RunId::new("r1")),
+            previous_head_run_id: Some(goat2_contracts::RunId::new("r2")),
+            rewound_before_run_id: Some(goat2_contracts::RunId::new("r2")),
+            execution_mode: goat2_contracts::BranchExecutionMode::NativeFork,
+            engine_ref: Some(goat2_contracts::EngineRef {
+                driver: goat2_contracts::EngineDriver::Codex,
+                id: "secret-native-thread".into(),
+            }),
+            restored_checkpoint_turn: Some(1),
+        }));
+        assert!(project(&mut ev));
+        let LogEvent::BranchSwitched(bs) = ev else {
+            panic!("expected BranchSwitched");
+        };
+        assert_eq!(
+            bs.execution_mode,
+            goat2_contracts::BranchExecutionMode::ContextCarryover
+        );
+        assert_eq!(bs.engine_ref, None);
+        assert_eq!(bs.restored_checkpoint_turn, None);
+
+        let mut root_ev = LogEvent::BranchSwitched(Box::new(goat2_contracts::BranchSwitched {
+            active_head_run_id: None,
+            previous_head_run_id: Some(goat2_contracts::RunId::new("r1")),
+            rewound_before_run_id: Some(goat2_contracts::RunId::new("r1")),
+            execution_mode: goat2_contracts::BranchExecutionMode::NativeResume,
+            engine_ref: None,
+            restored_checkpoint_turn: Some(0),
+        }));
+        assert!(project(&mut root_ev));
+        let LogEvent::BranchSwitched(rbs) = root_ev else {
+            panic!("expected BranchSwitched");
+        };
+        assert_eq!(
+            rbs.execution_mode,
+            goat2_contracts::BranchExecutionMode::FreshRoot
+        );
+        assert_eq!(rbs.restored_checkpoint_turn, None);
     }
 }

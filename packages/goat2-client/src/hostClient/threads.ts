@@ -264,6 +264,20 @@ export abstract class HostClientThreads extends HostClientCommands {
   softDeleteReceipts(): boolean | null { return this.hostFlags.softDeleteReceipts; }
   /** host_status.botChatTabs (#4246): whether this host runs bot chat tabs; false before a status. */
   botChatTabs(): boolean { return this.hostFlags.botChatTabs; }
+  /** host_status.conversationBranching: in-thread conversation rewind and < 1/2 > turn branching. */
+  conversationBranching(): boolean | null { return this.hostFlags.conversationBranchingSupported; }
+
+  /** Rewind the thread before `targetRunId` (optionally restoring workspace files and/or sending an edited prompt). */
+  async rewindBranch(input: Omit<CommandBody<"rewind_branch">, "type">, clientRequestId?: string) {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    return this.command(withThreadTarget({ type: "rewind_branch" as const, ...input }, target), clientRequestId);
+  }
+
+  /** Switch a branched thread's active head to the most recently active leaf under `targetRunId`. */
+  async switchBranch(input: Omit<CommandBody<"switch_branch">, "type">, clientRequestId?: string) {
+    const target = this.resolveThreadTarget(input.threadId, input.machine);
+    return this.command(withThreadTarget({ type: "switch_branch" as const, ...input }, target), clientRequestId);
+  }
 
   private get cursorRegistry(): AgentCursorRegistry<AgentCursorFrameEvent> {
     return {

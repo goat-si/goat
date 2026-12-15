@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Durable Track B carryover intent stored inside [BranchFoldState].\n\nCleared only when an ordinary turn delivery confirms the carryover reached the engine, or when\nsuperseded by `session.cleared`, `provider.switched`, or a newer `branch.switched`.",
+  "properties": {
+    "branchSeq": {
+      "description": "Sequence number of the `branch.switched` line that requested this carryover.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "targetHeadRunId": {
+      "$ref": "#/$defs/RunId",
+      "description": "Active branch head run id whose active-branch prefix must be injected into the next fresh\nprovider session."
+    }
+  },
+  "required": [
+    "branchSeq",
+    "targetHeadRunId"
+  ],
+  "title": "PendingBranchCarryover",
+  "type": "object"
+}

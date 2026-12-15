@@ -53,16 +53,19 @@ export function hostFoldedTurnsByRunId(
   digests: ReadonlyArray<{ readonly runId: string; readonly durationMs?: number | undefined }> | undefined,
   pages: Readonly<Record<string, { readonly reqId: string | null; readonly error?: string | undefined }>> | undefined,
   lines?: ReadonlyArray<{ readonly type: string; readonly at: string }>,
+  activeRunIds?: ReadonlySet<string> | undefined,
 ): ReadonlyMap<RunId, HostFoldedTurn> | undefined {
   if (digests === undefined || digests.length === 0) return undefined;
+  const visibleDigests = activeRunIds ? digests.filter((d) => activeRunIds.has(d.runId)) : digests;
+  if (visibleDigests.length === 0) return undefined;
   const startedAt = new Map<string, string>();
-  const folded = new Set(digests.map((digest) => digest.runId));
+  const folded = new Set(visibleDigests.map((digest) => digest.runId));
   for (const line of lines ?? []) {
     const runId = line.type === "run.started" ? (line as { readonly runId?: string }).runId : undefined;
     if (runId !== undefined && folded.has(runId)) startedAt.set(runId, line.at);
   }
   const byRunId = new Map<RunId, HostFoldedTurn>();
-  for (const digest of digests) {
+  for (const digest of visibleDigests) {
     const page = pages?.[digest.runId];
     const started = startedAt.get(digest.runId);
     byRunId.set(RunId.make(digest.runId), {

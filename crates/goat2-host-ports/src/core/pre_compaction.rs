@@ -232,13 +232,8 @@ pub fn build_structured_checkpoint_summary(
     };
 
     let raw_lines = read_recent_lines(store, &source_id, through_seq)?;
-    let lines = match raw_lines
-        .iter()
-        .rposition(|line| matches!(line.event, LogEvent::SessionCleared(_)))
-    {
-        Some(idx) => &raw_lines[idx + 1..],
-        None => &raw_lines[..],
-    };
+    let active_lines = super::branch::active_branch_lines_at(&raw_lines, None, Some(through_seq));
+    let lines = &active_lines[..];
 
     let mut edits: HashMap<InputId, String> = HashMap::new();
     let mut cancelled_inputs: HashSet<InputId> = HashSet::new();

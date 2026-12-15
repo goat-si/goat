@@ -1,0 +1,10 @@
+{
+  "v": 5,
+  "seq": 23,
+  "at": "2026-12-16T00:00:00Z",
+  "type": "branch.switched",
+  "activeHeadRunId": "run_1",
+  "previousHeadRunId": "run_3",
+  "rewoundBeforeRunId": "run_2",
+  "executionMode": "context_carryover"
+}

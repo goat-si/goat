@@ -1,0 +1,7 @@
+{
+  "type": "switch_branch",
+  "reqId": "req-switch-1",
+  "clientRequestId": "cli-switch-1",
+  "threadId": "thr-1",
+  "targetRunId": "run_2"
+}

@@ -1650,6 +1650,47 @@
       ],
       "type": "string"
     },
+    "ChatAttachment": {
+      "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
+      "properties": {
+        "blob": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/ChatAttachmentType"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "name",
+        "mimeType",
+        "sizeBytes"
+      ],
+      "type": "object"
+    },
     "ChatAttachmentInput": {
       "properties": {
         "blob": {
@@ -1689,6 +1730,20 @@
         "sizeBytes"
       ],
       "type": "object"
+    },
+    "ChatAttachmentType": {
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ChatAttachmentTypeKnown": {
       "enum": [
@@ -16979,6 +17034,106 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Rewind a thread's conversation to just before `targetRunId`, optionally restoring\nworkspace files to the matching pre-turn checkpoint and/or submitting an edited\nprompt on the new sibling branch (`< 1/2 >`).",
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "#/$defs/ChatAttachment"
+          },
+          "type": "array"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "contextRecords": {
+          "items": {
+            "$ref": "#/$defs/ComposerContextRecord"
+          },
+          "type": "array"
+        },
+        "expectedPlanHash": {
+          "maxLength": 64,
+          "minLength": 64,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "newText": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "restoreCheckpointTurn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetRunId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "rewind_branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "targetRunId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Switch a branched thread's active conversation head to the most recently active\nleaf in `targetRunId`'s subtree (`< 1/2 >` sibling navigation).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "targetRunId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "switch_branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "targetRunId"
       ],
       "type": "object"
     },

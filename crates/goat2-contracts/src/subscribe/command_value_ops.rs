@@ -35,6 +35,14 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub session_cleared: Option<crate::SessionClearedResult>,
+            /// Result of `rewind_branch` or `switch_branch`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub branch_switched: Option<Box<crate::BranchSwitchedResult>>,
+            /// Optional workspace checkpoint restore answer paired with `rewind_branch`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub checkpoint_restore: Option<Box<crate::CheckpointRestoreAnswer>>,
             /// Result of `memory_sync_now`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

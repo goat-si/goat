@@ -145,6 +145,81 @@ macro_rules! client_frame_thread_lifecycle {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Rewind a thread's conversation to just before `targetRunId`, optionally restoring
+            /// workspace files to the matching pre-turn checkpoint and/or submitting an edited
+            /// prompt on the new sibling branch (`< 1/2 >`).
+            #[serde(deserialize_with = "closed_rewind_branch")]
+            #[schemars(extend("additionalProperties" = false))]
+            RewindBranch {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                target_run_id: RunId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                new_text: Option<String>,
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<crate::ChatAttachment>>")]
+                attachments: Vec<crate::ChatAttachment>,
+                #[serde(default, skip_serializing_if = "Vec::is_empty")]
+                #[ts(optional, as = "Option<Vec<crate::ComposerContextRecord>>")]
+                context_records: Vec<crate::ComposerContextRecord>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32")]
+                restore_checkpoint_turn: Option<u32>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String", length(min = 64, max = 64))]
+                expected_plan_hash: Option<String>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Switch a branched thread's active conversation head to the most recently active
+            /// leaf in `targetRunId`'s subtree (`< 1/2 >` sibling navigation).
+            #[serde(deserialize_with = "closed_switch_branch")]
+            #[schemars(extend("additionalProperties" = false))]
+            SwitchBranch {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                target_run_id: RunId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Thread actions are answered by command_result; their effects arrive as thread.changed.
             #[serde(deserialize_with = "closed_settle_thread")]
             #[schemars(extend("additionalProperties" = false))]

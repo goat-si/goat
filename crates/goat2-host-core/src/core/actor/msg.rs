@@ -405,6 +405,14 @@ pub enum Msg {
         reason: goat2_contracts::SessionClearReason,
         reply: oneshot::Sender<Result<goat2_contracts::SessionClearedResult, Refusal>>,
     },
+    RewindBranch {
+        req: super::clear_session::RewindBranchReq,
+        reply: oneshot::Sender<Result<super::clear_session::RewindBranchOut, Refusal>>,
+    },
+    SwitchBranch {
+        target_run_id: RunId,
+        reply: oneshot::Sender<Result<goat2_contracts::BranchSwitchedResult, Refusal>>,
+    },
     /// P0-01.8: the withdrawal of session `pgen` failed or timed out: stop that session.
     MemoryWithdrawalFailed {
         pgen: u64,
@@ -479,6 +487,8 @@ impl std::fmt::Debug for Msg {
             Msg::WithdrawMemory => "withdraw_memory",
             Msg::ForceWithdrawMemory { .. } => "force_withdraw_memory",
             Msg::ClearSession { .. } => "clear_session",
+            Msg::RewindBranch { .. } => "rewind_branch",
+            Msg::SwitchBranch { .. } => "switch_branch",
             Msg::MemoryWithdrawalFailed { .. } => "memory_withdrawal_failed",
         })
     }

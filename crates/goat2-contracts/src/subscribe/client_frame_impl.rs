@@ -129,6 +129,12 @@ impl ClientFrame {
             | Self::ClearSession {
                 client_request_id, ..
             }
+            | Self::RewindBranch {
+                client_request_id, ..
+            }
+            | Self::SwitchBranch {
+                client_request_id, ..
+            }
             | Self::ApproveWorktreeScript {
                 client_request_id, ..
             }

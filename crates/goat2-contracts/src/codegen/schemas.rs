@@ -318,6 +318,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SessionClearReason>(&mut files, "SessionClearReason");
     schema_file::<SessionCleared>(&mut files, "SessionCleared");
     schema_file::<SessionClearedResult>(&mut files, "SessionClearedResult");
+    schema_file::<BranchExecutionMode>(&mut files, "BranchExecutionMode");
+    schema_file::<PendingBranchCarryover>(&mut files, "PendingBranchCarryover");
+    schema_file::<BranchFoldState>(&mut files, "BranchFoldState");
+    schema_file::<BranchSwitched>(&mut files, "BranchSwitched");
+    schema_file::<BranchSwitchedResult>(&mut files, "BranchSwitchedResult");
     schema_file::<MemorySourceResult>(&mut files, "MemorySourceResult");
     schema_file::<MemoryBudgetSnapshot>(&mut files, "MemoryBudgetSnapshot");
     schema_file::<MemoryStatusSnapshot>(&mut files, "MemoryStatusSnapshot");

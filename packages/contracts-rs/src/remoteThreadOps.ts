@@ -117,6 +117,9 @@ export const REMOTE_THREAD_OPS = {
   // Part 2-02 §3.1-3.2: served by the machine that owns the thread; not forwarded yet (the frames carry no machine).
   checkpoint_restore: { remote: "unsupported", what: "Previewing a checkpoint restore of" },
   checkpoint_redo: { remote: "unsupported", what: "Bringing back the files of" },
+  // Wave 1 conversation rewind & turn branching: served by the owning machine; Wave 2 adds remote forwarding.
+  rewind_branch: { remote: "unsupported", what: "Rewinding" },
+  switch_branch: { remote: "unsupported", what: "Switching branches of" },
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   live_view_take_control: { remote: "owner", since: "remotePreview", what: "Taking control of the live view of" },
   live_view_release_control: { remote: "owner", since: "remotePreview", what: "Releasing control of the live view of" },
@@ -153,7 +156,10 @@ export const REMOTE_THREAD_OPS = {
 } as const satisfies { readonly [T in ThreadScopedFrameType]: OpFor<T> };
 
 /** Frames that can carry the machine but that the host still refuses for another machine (see the entries' comments). */
-export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [];
+export const MACHINE_SCOPED_BUT_REFUSED: ReadonlyArray<ThreadScopedFrameType> = [
+  "rewind_branch",
+  "switch_branch",
+];
 
 /**
  * The remote behaviour of a frame type on a host with these capabilities (host status flags), or null when the type

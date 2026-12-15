@@ -568,7 +568,12 @@ pub fn portable_context(
         "Source thread: {thread_id}; run: {run_id}; seq: {}\n",
         lineage.seq
     ));
-    let mut segments = vec![(thread_id.clone(), lines.to_vec(), lineage.seq)];
+    let mut segments = vec![(
+        thread_id.clone(),
+        lines.to_vec(),
+        lineage.seq,
+        Some(run_id.clone()),
+    )];
     let source_cleared = lines
         .iter()
         .any(|line| line.seq <= lineage.seq && matches!(line.event, LogEvent::SessionCleared(_)));
@@ -642,7 +647,7 @@ pub fn portable_context(
         } else {
             card.forked_from
         };
-        segments.push((link.thread_id, ancestor_lines, link.seq));
+        segments.push((link.thread_id, ancestor_lines, link.seq, link.run_id));
     }
     segments.reverse();
 
@@ -651,18 +656,13 @@ pub fn portable_context(
     }
 
     let mut renderer = Renderer::new(budget - header.len());
-    for (segment_id, segment_lines, segment_seq) in segments {
-        let mut selected: Vec<_> = segment_lines
-            .iter()
-            .filter(|line| line.seq <= segment_seq)
-            .collect();
-        selected.sort_by_key(|line| line.seq);
-        if let Some(clear_idx) = selected
-            .iter()
-            .rposition(|line| matches!(line.event, LogEvent::SessionCleared(_)))
-        {
-            selected = selected.split_off(clear_idx + 1);
-        }
+    for (segment_id, segment_lines, segment_seq, segment_run_id) in segments {
+        let filtered = crate::core::branch::active_branch_lines_at(
+            &segment_lines,
+            segment_run_id.as_ref(),
+            Some(segment_seq),
+        );
+        let selected: Vec<&LogLine> = filtered.iter().collect();
         render_segment(&mut renderer, store, &segment_id, &selected)?;
     }
     let mut output = header;

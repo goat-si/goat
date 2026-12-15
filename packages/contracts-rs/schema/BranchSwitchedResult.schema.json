@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "BranchExecutionMode": {
+      "description": "How the provider engine session resumes after a `branch.switched` event.",
+      "oneOf": [
+        {
+          "const": "native_fork",
+          "description": "Track A: provider natively forked/rewound to the parent turn (`engineRef` holds the new\nnative session).",
+          "type": "string"
+        },
+        {
+          "const": "native_resume",
+          "description": "Track A/B: switched back to an existing branch leaf whose proven native `engineRef` is\nstill valid for the current provider instance.",
+          "type": "string"
+        },
+        {
+          "const": "context_carryover",
+          "description": "Track B: universal fallback; next eligible turn starts a fresh provider session seeded\nwith the redacted active-branch prefix transcript up to `activeHeadRunId`.",
+          "type": "string"
+        },
+        {
+          "const": "fresh_root",
+          "description": "Rewound before Turn 1 (`activeHeadRunId` is null); next turn starts a clean fresh session\nwith no prior transcript.",
+          "type": "string"
+        }
+      ]
+    },
+    "InputId": {
+      "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `rewind_branch` and `switch_branch`.",
+  "properties": {
+    "activeHeadRunId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "executionMode": {
+      "$ref": "#/$defs/BranchExecutionMode"
+    },
+    "inputId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InputId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Accepted input id when `rewind_branch` also submitted an edited prompt (`newText`)."
+    },
+    "restoredCheckpointTurn": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "seq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "switched": {
+      "description": "False when the requested target branch was already active (idempotent no-op).",
+      "type": "boolean"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "seq",
+    "executionMode",
+    "switched"
+  ],
+  "title": "BranchSwitchedResult",
+  "type": "object"
+}

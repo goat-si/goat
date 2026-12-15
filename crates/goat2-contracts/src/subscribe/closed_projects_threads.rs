@@ -219,6 +219,47 @@ closed_frame!(closed_clear_session, (String, String, ThreadId, Option<crate::Ses
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] reason: Option<crate::SessionClearReason>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.reason, r.machine));
+closed_frame!(closed_rewind_branch, (
+    String,
+    String,
+    ThreadId,
+    RunId,
+    Option<String>,
+    Vec<crate::ChatAttachment>,
+    Vec<crate::ComposerContextRecord>,
+    Option<u32>,
+    Option<String>,
+    Option<crate::MachineRef>
+), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    target_run_id: RunId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] new_text: Option<String>,
+    #[serde(default)] attachments: Vec<crate::ChatAttachment>,
+    #[serde(default)] context_records: Vec<crate::ComposerContextRecord>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] restore_checkpoint_turn: Option<u32>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] expected_plan_hash: Option<String>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (
+    r.req_id,
+    r.client_request_id,
+    r.thread_id,
+    r.target_run_id,
+    r.new_text,
+    r.attachments,
+    r.context_records,
+    r.restore_checkpoint_turn,
+    r.expected_plan_hash,
+    r.machine
+));
+closed_frame!(closed_switch_branch, (String, String, ThreadId, RunId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    target_run_id: RunId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.target_run_id, r.machine));
 closed_frame!(closed_list_bots, (String, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>

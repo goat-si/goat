@@ -186,6 +186,16 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ClearSession {
             machine: Some(_), ..
         }
+        | ClientFrame::RewindBranch {
+            machine: Some(_), ..
+        }
+        | ClientFrame::RewindBranch {
+            restore_checkpoint_turn: Some(_),
+            ..
+        }
+        | ClientFrame::SwitchBranch {
+            machine: Some(_), ..
+        }
         | ClientFrame::SlackChannel {
             machine: Some(_), ..
         }
@@ -291,6 +301,12 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PreCompactFork { .. }
         | ClientFrame::RetryThread { .. }
         | ClientFrame::ClearSession { machine: None, .. }
+        | ClientFrame::RewindBranch {
+            machine: None,
+            restore_checkpoint_turn: None,
+            ..
+        }
+        | ClientFrame::SwitchBranch { machine: None, .. }
         | ClientFrame::ForkThread { .. }
         | ClientFrame::MergeBack { .. }
         | ClientFrame::ArchiveThread { .. }

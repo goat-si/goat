@@ -36,7 +36,7 @@ import {
   isEscEmergencyStopReason,
   type ComputerUseHistoryEntry,
 } from "./cuaReceipts.ts";
-import { classifyChildCompletionWake, parsePrWatchWake } from "@goat2/client";
+import { classifyChildCompletionWake, parsePrWatchWake, projectThreadBranches, type ThreadBranchProjection } from "@goat2/client";
 import {
   appendOrCoalesceChildWakeNotification,
   applyChildReportedSubagentItem,
@@ -95,6 +95,8 @@ export interface ProjectedThread {
    * item, because the engine item and the host request can use different ids.
    */
   readonly openRequestIds: ReadonlySet<string>;
+  /** Active-branch topology & sibling switcher metadata (EMPTY_BRANCH_PROJECTION on linear threads). */
+  readonly branches: ThreadBranchProjection;
 }
 
 // v1 chatAttachment.ts:148-186 consumes metadata; blob is host-only.
@@ -368,6 +370,8 @@ export function projectGoat2Lines(
   isBotThread?: boolean,
   botResultSeed?: BotResultWatermarkSeed,
 ): ProjectedLines {
+  const branches = projectThreadBranches(lines);
+  const visibleSeqs = branches.visibleLineSeqs;
   const input = { lines };
   const order: Encoded[] = [];
   const accepted = new Map<
@@ -597,6 +601,7 @@ export function projectGoat2Lines(
   };
 
   for (const line of input.lines) {
+    if (visibleSeqs !== null && !visibleSeqs.has(line.seq)) continue;
     resultWatermarks.observe(line);
     switch (line.type) {
       case "thread.created":
@@ -875,7 +880,7 @@ export function projectGoat2Lines(
     openRequestIds.add(requestId);
     if (open.itemId !== null) openRequestIds.add(`${open.runId ?? ""}/${open.itemId}`);
   }
-  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, openRequestIds, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
+  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, openRequestIds, branches, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */

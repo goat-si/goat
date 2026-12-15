@@ -1,0 +1,131 @@
+{
+  "$defs": {
+    "BranchExecutionMode": {
+      "description": "How the provider engine session resumes after a `branch.switched` event.",
+      "oneOf": [
+        {
+          "const": "native_fork",
+          "description": "Track A: provider natively forked/rewound to the parent turn (`engineRef` holds the new\nnative session).",
+          "type": "string"
+        },
+        {
+          "const": "native_resume",
+          "description": "Track A/B: switched back to an existing branch leaf whose proven native `engineRef` is\nstill valid for the current provider instance.",
+          "type": "string"
+        },
+        {
+          "const": "context_carryover",
+          "description": "Track B: universal fallback; next eligible turn starts a fresh provider session seeded\nwith the redacted active-branch prefix transcript up to `activeHeadRunId`.",
+          "type": "string"
+        },
+        {
+          "const": "fresh_root",
+          "description": "Rewound before Turn 1 (`activeHeadRunId` is null); next turn starts a clean fresh session\nwith no prior transcript.",
+          "type": "string"
+        }
+      ]
+    },
+    "EngineDriver": {
+      "description": "The provider behind an engine, as v1 `ProviderDriverKind` values (goat\n`apps/web/src/components/settings/providerDriverMeta.ts`). It names the provider, not the\ntransport, so moving a provider between driver crates never changes persisted lines. Registry\nagents are `acpRegistry` plus the agent id. Cloud kinds are Part 3.\n\nWire: `\"codex\"`, `\"claudeAgent\"`, `\"grok\"`, ..., `{\"acpRegistry\": {\"agentId\": \"kimi\"}}`.",
+      "oneOf": [
+        {
+          "enum": [
+            "codex",
+            "claudeAgent",
+            "grok",
+            "fx",
+            "antigravity",
+            "opencode",
+            "cursor",
+            "muse",
+            "pi",
+            "omo"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acpRegistry": {
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agentId"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acpRegistry"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EngineRef": {
+      "description": "Last seen engine session pointer (Codex threadId). Not the thread's identity.",
+      "properties": {
+        "driver": {
+          "$ref": "#/$defs/EngineDriver"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "driver",
+        "id"
+      ],
+      "type": "object"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`branch.switched`: moves the thread's active conversation head to an earlier parent turn\n(rewind/edit) or another existing branch leaf (`< 1/2 >`), without truncating `goat.jsonl`.\nWritten at [crate::limits::BRANCH_LINE_VERSION].",
+  "properties": {
+    "activeHeadRunId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Active branch head after this switch (`None` = rewound before Turn 1)."
+    },
+    "engineRef": {
+      "$ref": "#/$defs/EngineRef",
+      "description": "Native provider session bound to the target branch (`Some` for `native_fork` or\n`native_resume`; `None` for `context_carryover` or `fresh_root`)."
+    },
+    "executionMode": {
+      "$ref": "#/$defs/BranchExecutionMode"
+    },
+    "previousHeadRunId": {
+      "$ref": "#/$defs/RunId",
+      "description": "Active branch head immediately before this switch, when one existed."
+    },
+    "restoredCheckpointTurn": {
+      "description": "Checkpoint turn number restored atomically alongside this rewind, if requested.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "rewoundBeforeRunId": {
+      "$ref": "#/$defs/RunId",
+      "description": "When rewinding before a specific turn to edit or retry it, the replaced turn's run id."
+    }
+  },
+  "required": [
+    "executionMode"
+  ],
+  "title": "BranchSwitched",
+  "type": "object"
+}

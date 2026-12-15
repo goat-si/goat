@@ -55,3 +55,4 @@ export * from "./persistence.ts";
 export * from "./sideChatRpc.ts";
 export * from "./preCompaction.ts";
 export * from "./codexHooks.ts";
+export * from "./branchTree.ts";

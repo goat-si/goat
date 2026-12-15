@@ -612,6 +612,55 @@ impl Store {
                     return invalid(format!("session.cleared: {reason}"));
                 }
             }
+            LogEvent::BranchSwitched(e) => {
+                let in_flight = if fold.active_run_id.is_some() {
+                    Some("a run is active")
+                } else if !fold.pending_steers.is_empty() {
+                    Some("a steer is pending")
+                } else if !fold.starting_input_ids.is_empty() {
+                    Some("an input is starting a run")
+                } else if !fold.held_inputs.is_empty()
+                    || fold
+                        .open_requests
+                        .iter()
+                        .any(|r| r.kind == RequestKind::Resend)
+                {
+                    Some("inputs are held for resend")
+                } else {
+                    None
+                };
+                if let Some(reason) = in_flight {
+                    return invalid(format!("branch.switched: {reason}"));
+                }
+                match e.execution_mode {
+                    BranchExecutionMode::FreshRoot => {
+                        if e.active_head_run_id.is_some() || e.engine_ref.is_some() {
+                            return invalid(
+                                "branch.switched: fresh_root requires null activeHeadRunId and no engineRef"
+                                    .into(),
+                            );
+                        }
+                    }
+                    BranchExecutionMode::ContextCarryover => {
+                        if e.active_head_run_id.is_none() || e.engine_ref.is_some() {
+                            return invalid(
+                                "branch.switched: context_carryover requires activeHeadRunId and no engineRef"
+                                    .into(),
+                            );
+                        }
+                    }
+                    BranchExecutionMode::NativeFork | BranchExecutionMode::NativeResume => {
+                        if e.active_head_run_id.is_none()
+                            || e.engine_ref.as_ref().is_none_or(|r| r.id.trim().is_empty())
+                        {
+                            return invalid(
+                                "branch.switched: native mode requires activeHeadRunId and non-empty engineRef"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+            }
             LogEvent::ItemCompleted(item) => {
                 // A handoff item reaches the log settled: `pending` is live-only.
                 if let TurnItemBody::Handoff {

@@ -464,6 +464,8 @@ pub(super) async fn host_status(
                         machine_identity: host.serves_machine_identity(),
                         // Host-side single-thread Cmd+F scan (find_in_thread -> thread_find_matches).
                         thread_find: true,
+                        // In-thread conversation rewind and < 1/2 > turn branching.
+                        conversation_branching: true,
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
                         pull_request_methods: if host.serves_forge() {

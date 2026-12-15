@@ -1,0 +1,7 @@
+{
+  "threadId": "thr-1",
+  "seq": 23,
+  "activeHeadRunId": "run_1",
+  "executionMode": "context_carryover",
+  "switched": true
+}

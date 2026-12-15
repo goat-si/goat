@@ -896,10 +896,50 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
     let Some(last) = store.last_seq(thread) else {
         return Vec::new();
     };
-    // Newest first, page by page backward until the budget is spent or the log starts (other
-    // events between messages never push an exchange out of the tail).
     let mut newest_first: Vec<Said> = Vec::new();
     let mut used = 0;
+    let push_line = |event: LogEvent, newest_first: &mut Vec<Said>, used: &mut usize| -> bool {
+        let said = match event {
+            LogEvent::InputAccepted(i) if i.from.is_human() && !exclude.contains(&i.input_id) => {
+                Said::Person(i.text)
+            }
+            // The watchdog's stall notice is the host's, not the bot's words.
+            LogEvent::UserNotified(n)
+                if n.source == Some(goat2_contracts::NotificationSource::Watchdog) =>
+            {
+                return true;
+            }
+            LogEvent::UserNotified(n) => Said::Bot(n.text),
+            _ => return true,
+        };
+        let len = match &said {
+            Said::Person(t) | Said::Bot(t) => units(t),
+        };
+        if newest_first.len() == TAIL_MESSAGES || *used + len > TAIL_UNITS {
+            return false;
+        }
+        *used += len;
+        newest_first.push(said);
+        true
+    };
+    // Branched threads isolate the active branch so replaced turns never leak into the brief.
+    if store.fold(thread).and_then(|f| f.branch_state).is_some()
+        && let Ok(all) =
+            goat2_host_ports::core::fork::source::read_source_lines(store.as_ref(), thread)
+    {
+        for line in goat2_host_ports::core::branch::active_branch_lines_at(&all, None, Some(last))
+            .into_iter()
+            .rev()
+        {
+            if !push_line(line.event, &mut newest_first, &mut used) {
+                break;
+            }
+        }
+        newest_first.reverse();
+        return newest_first;
+    }
+    // Newest first, page by page backward until the budget is spent or the log starts (other
+    // events between messages never push an exchange out of the tail).
     let mut before = last + 1;
     'pages: while before > 1 {
         let Ok((lines, _)) = store.read_page(thread, before, TAIL_SCAN_LINES) else {
@@ -910,30 +950,12 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
         };
         before = first.seq;
         for line in lines.into_iter().rev() {
-            let said = match line.event {
-                LogEvent::SessionCleared(_) => break 'pages,
-                LogEvent::InputAccepted(i)
-                    if i.from.is_human() && !exclude.contains(&i.input_id) =>
-                {
-                    Said::Person(i.text)
-                }
-                // The watchdog's stall notice is the host's, not the bot's words.
-                LogEvent::UserNotified(n)
-                    if n.source == Some(goat2_contracts::NotificationSource::Watchdog) =>
-                {
-                    continue;
-                }
-                LogEvent::UserNotified(n) => Said::Bot(n.text),
-                _ => continue,
-            };
-            let len = match &said {
-                Said::Person(t) | Said::Bot(t) => units(t),
-            };
-            if newest_first.len() == TAIL_MESSAGES || used + len > TAIL_UNITS {
+            if matches!(line.event, LogEvent::SessionCleared(_)) {
                 break 'pages;
             }
-            used += len;
-            newest_first.push(said);
+            if !push_line(line.event, &mut newest_first, &mut used) {
+                break 'pages;
+            }
         }
     }
     newest_first.reverse();

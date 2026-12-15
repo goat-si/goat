@@ -592,6 +592,11 @@ machineIdentity?: boolean,
  */
 threadFind?: boolean,
 /**
+ * True when this host answers `rewind_branch` and `switch_branch` (`< 1/2 >`
+ * in-thread conversation rewind & turn branching). Omitted when false.
+ */
+conversationBranching?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
