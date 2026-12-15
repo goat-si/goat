@@ -4,7 +4,6 @@ import {
   markPenTransportRustActivated,
   penTransportLaunch,
   resetPenTransportSwitchForTests,
-  setPenTransportPreference,
 } from "./penTransportSwitch";
 
 const goNative = vi.hoisted(() => ({
@@ -38,7 +37,7 @@ vi.mock("./penTransportBridge", () => ({
 
 import { PenSocket } from "./penSocket";
 
-describe("PenSocket experimental Go/Rust transport dispatch", () => {
+describe("PenSocket machine transport dispatch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rustAdapterMock.current = null;
@@ -51,7 +50,7 @@ describe("PenSocket experimental Go/Rust transport dispatch", () => {
     resetPenTransportSwitchForTests();
   });
 
-  it("uses Go Pen by default and does not call Rust adapter", async () => {
+  it("uses Rust on the first machine open without a settings change", async () => {
     const rustSock = {
       ...goNative,
       openSocket: vi.fn(async () => "rs-sock-1"),
@@ -68,16 +67,15 @@ describe("PenSocket experimental Go/Rust transport dispatch", () => {
       loadNoiseKey: async () => "priv",
     });
     await vi.waitFor(() => {
-      expect(goNative.openSocket).toHaveBeenCalledTimes(1);
+      expect(rustSock.openSocket).toHaveBeenCalledTimes(1);
     });
-    expect(rustSock.openSocket).not.toHaveBeenCalled();
+    expect(goNative.openSocket).not.toHaveBeenCalled();
     sock.close();
   });
 
-  it("dispatches machine sockets to Rust when opted in and linked, while keeping pairing sockets on Go", async () => {
+  it("dispatches machine sockets to Rust when linked, while keeping pairing sockets on Go", async () => {
     const kv = createMemoryKvBackend();
     penTransportLaunch({ kv, isDurable: () => true });
-    setPenTransportPreference("rust");
     resetPenTransportSwitchForTests();
     expect(penTransportLaunch({ kv, isDurable: () => true }).active).toBe("rust");
 
@@ -124,7 +122,6 @@ describe("PenSocket experimental Go/Rust transport dispatch", () => {
   it("reads current LAN hints on every Rust probe and admits cache-only reconnects", async () => {
     const kv = createMemoryKvBackend();
     penTransportLaunch({ kv, isDurable: () => true });
-    setPenTransportPreference("rust");
     resetPenTransportSwitchForTests();
     penTransportLaunch({ kv, isDurable: () => true });
     const openSocket = vi.fn(async () => "rs-probe");
@@ -146,7 +143,6 @@ describe("PenSocket experimental Go/Rust transport dispatch", () => {
   it("falls back to Go cleanly without burning crash budget when GoatPenRs is unlinked", async () => {
     const kv = createMemoryKvBackend();
     penTransportLaunch({ kv, isDurable: () => true });
-    setPenTransportPreference("rust");
     resetPenTransportSwitchForTests();
     expect(penTransportLaunch({ kv, isDurable: () => true }).active).toBe("rust");
 

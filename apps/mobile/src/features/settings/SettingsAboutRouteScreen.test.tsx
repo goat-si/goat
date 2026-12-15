@@ -184,8 +184,8 @@ describe("About GOAT 2 rows", () => {
         "«Legal»",
       ]);
       expect(container.textContent).toContain("«Version»");
-      expect(container.querySelector("label")?.textContent).toBe("«Rust Pen transport»");
-      expect(container.querySelector<HTMLInputElement>("input")?.checked).toBe(false);
+      expect(container.textContent).not.toContain("Rust Pen transport");
+      expect(container.querySelector('input[type="checkbox"]')).toBeNull();
       expect(container.textContent).not.toContain("Client Storage");
       await act(async () => root.unmount());
     } finally {
