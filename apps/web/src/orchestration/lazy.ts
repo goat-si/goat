@@ -1,7 +1,6 @@
-// The parts of the feature the sidebar mounts or opens, as their own chunks: the thread group sections and their row menu
-// load with their strings (../../i18n/groups/orchestration.ts) only when a project shows a section or a row menu opens on
-// a host that keeps groups, so the entry bundle carries none of them.
-import { type ComponentProps } from "react";
+// Sidebar section surfaces and the host group menu register their orchestration strings on demand.
+// The device-local row menu stays synchronous even without a host group feed.
+import type { ComponentProps } from "react";
 import type { TopSectionList, TopSectionDialogProps } from "../sidebar/TopSectionList.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
 import type { ThreadGroupSectionsProps } from "./ThreadGroupSections.tsx";

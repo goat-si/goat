@@ -41,9 +41,5 @@
   "orchestration.status.needsYou": "需要你",
   "orchestration.status.queued": "排队中",
   "orchestration.status.running": "运行中",
-  "orchestration.status.unknown": "无法连接",
-  "orchestration.top.add": "添加到分组",
-  "orchestration.top.delete": "删除“{title}”？所有会话都会保留。",
-  "orchestration.top.hide": "在项目列表中隐藏已分组的会话",
-  "orchestration.top.save": "保存"
+  "orchestration.status.unknown": "无法连接"
 }

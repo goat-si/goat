@@ -1,3 +1,8 @@
+import { useCallback, useSyncExternalStore } from "react";
+import { newId } from "../host/client.ts";
+import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
+import { cardsSettled } from "../host/store.ts";
+
 // Device-local shortcuts. Members use HostClient thread keys, including the machine for remote cards.
 export interface TopSection {
   readonly id: string;
@@ -88,7 +93,7 @@ export function changeTopSections(action: Action) {
     current = { ...state, hideInProjects: !state.hideInProjects };
   } else {
     if (action.type === "create") {
-      sections.push({ id: crypto.randomUUID(), title: action.title.trim(), collapsed: false, members: [] });
+      sections.push({ id: newId(), title: action.title.trim(), collapsed: false, members: [] });
     } else if (section) {
       switch (action.type) {
         case "rename": sections[at] = { ...section, title: action.title.trim() }; break;
@@ -121,4 +126,23 @@ export function changeTopSections(action: Action) {
     // A full storage area still allows changes for this session.
   }
   notify();
+}
+
+// A new synchronized subscription (including reconnect) restores shortcuts beyond the first
+// project page. HostClient skips loaded cards and groups the rest by owning machine.
+export function useTopSections() {
+  const client = useOptionalHostClient();
+  const subscription = useOptionalHostSelector(client, s =>
+    s.connection === "open" && cardsSettled(s.state) ? s.state.cardsSubId : null, null);
+  const partial = client?.projectPages?.partial;
+  const subscribe = useCallback((changed: () => void) => {
+    const restore = () => {
+      if (!client || !subscription || !partial) return;
+      const keys = readTopSections().sections.flatMap(section => section.members);
+      if (keys.length) void client.lookupProjectCards(keys);
+    };
+    restore();
+    return subscribeTopSections(() => { restore(); changed(); });
+  }, [client, subscription, partial]);
+  return useSyncExternalStore(subscribe, readTopSections, readTopSections);
 }

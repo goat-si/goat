@@ -41,9 +41,5 @@
   "orchestration.status.needsYou": "확인 필요",
   "orchestration.status.queued": "대기 중",
   "orchestration.status.running": "실행 중",
-  "orchestration.status.unknown": "연결할 수 없음",
-  "orchestration.top.add": "섹션에 추가",
-  "orchestration.top.delete": "‘{title}’ 섹션을 삭제할까요? 모든 스레드는 그대로 유지됩니다.",
-  "orchestration.top.hide": "프로젝트 목록에서 섹션에 넣은 스레드 숨기기",
-  "orchestration.top.save": "저장"
+  "orchestration.status.unknown": "연결할 수 없음"
 }

@@ -19,10 +19,26 @@ import type { Project as WireProject } from "@goat2/contracts-rs";
 import type { ProjectGroupingSettings } from "../logicalProject";
 import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import type { Goat2SidebarCard } from "./cardShell";
+import { cardEnvironmentId, projectFolderOf, type Goat2SidebarCard } from "./cardShell";
 import { normalizeWireProject } from "../wireProject";
 import { remoteCardMatch, type RemoteMatchMember } from "../remoteProject.ts";
 import { sortProjectSnapshots } from "./sidebarProjectActivity.ts";
+
+const decodeFolderProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
+const folderProjectCache = new Map<string, EnvironmentProject>();
+export function projectOf(card: Goat2SidebarCard): EnvironmentProject {
+  const envId = cardEnvironmentId(card);
+  const folder = projectFolderOf(card) || "goat2";
+  const cacheKey = envId + "\n" + folder + "\n" + card.engine.cwd;
+  const hit = folderProjectCache.get(cacheKey);
+  if (hit) return hit;
+  const project = {
+    ...decodeFolderProject({ id: folder, title: folder, workspaceRoot: card.engine.cwd || "/", defaultModelSelection: null, scripts: [], createdAt: card.updatedAt, updatedAt: card.updatedAt }),
+    environmentId: envId,
+  };
+  folderProjectCache.set(cacheKey, project);
+  return project;
+}
 
 const decodeProject = Schema.decodeUnknownOption(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new WeakMap<ReadonlyArray<WireProject>, ReadonlyArray<EnvironmentProject>>();

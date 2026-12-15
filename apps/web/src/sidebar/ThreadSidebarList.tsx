@@ -1,5 +1,6 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
+import { useProjectLaunchFold } from "./useProjectLaunchFold.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
@@ -15,10 +16,9 @@ import { usePinnedRowsDnd } from "./usePinnedRowsDnd.ts";
 import { DndContext, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
-import * as Schema from "effect/Schema";
-import { OrchestrationProjectShell, type ScopedThreadRef } from "@goat2/contracts";
+import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat2/client-runtime/state/launch-fold";
 import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client-runtime/state/thread-list-priority";
 import { SidebarSearchResultRow, SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
@@ -43,7 +43,7 @@ import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchest
 import { DeferredTopSectionDialog } from "../orchestration/lazy.ts";
 import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
-import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { projectOf, environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
 import { SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -150,22 +150,6 @@ const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null
 const ACK_WOKE = (threadRef: ScopedThreadRef, visitedAt: string) => {
   uiStateActions.markThreadVisited(scopedThreadKey(threadRef), visitedAt);
 };
-const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
-const projectCache = new Map<string, EnvironmentProject>();
-function projectOf(card: Goat2SidebarCard): EnvironmentProject {
-  const envId = cardEnvironmentId(card);
-  const folder = projectFolderOf(card) || "goat2";
-  const cacheKey = envId + "\n" + folder + "\n" + card.engine.cwd;
-  const hit = projectCache.get(cacheKey);
-  if (hit) return hit;
-  const project = {
-    ...decodeProject({ id: folder, title: folder, workspaceRoot: card.engine.cwd || "/", defaultModelSelection: null, scripts: [], createdAt: card.updatedAt, updatedAt: card.updatedAt }),
-    environmentId: envId,
-  };
-  projectCache.set(cacheKey, project);
-  return project;
-}
-
 let sidebarCommits = 0;
 // A module counter bumped in a module function: React Compiler cannot compile an update of a global.
 const nextSidebarCommit = () => ++sidebarCommits;
@@ -302,7 +286,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     nowMs,
     visible,
     attentionByOwnerKey,
-    fold,
+    fold: baseFold,
     dotStateByKey,
     sectionByKey,
     priorityRows,
@@ -312,6 +296,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     threads,
     urgentKeys,
   } = partition;
+  const fold = useProjectLaunchFold(baseFold, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf);
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
   const activeRootKey = launchRootKey(fold, activeKey);
 

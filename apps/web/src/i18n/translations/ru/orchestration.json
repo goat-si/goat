@@ -41,9 +41,5 @@
   "orchestration.status.needsYou": "Ждёт вас",
   "orchestration.status.queued": "В очереди",
   "orchestration.status.running": "Выполняется",
-  "orchestration.status.unknown": "Недоступен",
-  "orchestration.top.add": "Добавить в раздел",
-  "orchestration.top.delete": "Удалить раздел «{title}»? Все ветки сохранятся.",
-  "orchestration.top.hide": "Скрыть ветки из разделов в списках проектов",
-  "orchestration.top.save": "Сохранить"
+  "orchestration.status.unknown": "Недоступен"
 }

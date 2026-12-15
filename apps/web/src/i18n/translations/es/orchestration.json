@@ -41,9 +41,5 @@
   "orchestration.status.needsYou": "Te necesita",
   "orchestration.status.queued": "En cola",
   "orchestration.status.running": "En curso",
-  "orchestration.status.unknown": "No disponible",
-  "orchestration.top.add": "Añadir a una sección",
-  "orchestration.top.delete": "¿Eliminar «{title}»? Se conservarán todos los hilos.",
-  "orchestration.top.hide": "Ocultar los hilos de las secciones en las listas de proyectos",
-  "orchestration.top.save": "Guardar"
+  "orchestration.status.unknown": "No disponible"
 }

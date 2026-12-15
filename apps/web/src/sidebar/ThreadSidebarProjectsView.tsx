@@ -3,7 +3,7 @@
 // needs-you threads even when collapsed or beyond previewCount), a single folded "Snoozed · N" row,
 // per-project "+" new-thread and overflow actions, a "Projects" row whose one button collapses or expands every
 // visible project at once (shown from two projects up), and an "Add project" CTA.
-import { useEffect, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
@@ -42,7 +42,7 @@ import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { ThreadGroup } from "@goat2/contracts-rs";
 import { projectSections } from "../features/orchestration/index.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { readTopSections, subscribeTopSections } from "./topSections.ts";
+import { useTopSections } from "./topSections.ts";
 import type { ShortcutActions } from "./TopSectionList.tsx";
 import { DeferredTopSectionList, DeferredThreadGroupSections } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
@@ -325,7 +325,7 @@ export function ThreadSidebarProjectsView({
   onOpenBoard,
 }: ThreadSidebarProjectsViewProps) {
   const webT = useWebT();
-  const top = useSyncExternalStore(subscribeTopSections, readTopSections, readTopSections);
+  const top = useTopSections();
   const topList = <DeferredTopSectionList state={top} threads={shortcutThreads ?? roots} keyOf={keyOf}
     cardByKey={cardByKey} actions={shortcuts} active={activeThreadId} />;
   const hiddenKeys = top.hideInProjects ? new Set(top.sections.flatMap(section => section.members)) : null;
@@ -567,17 +567,17 @@ export function ThreadSidebarProjectsView({
       <div
         data-goat2-thread-list=""
         data-sidebar-view="projects"
-        className="flex flex-1 flex-col items-center justify-center gap-3 px-3 py-8 text-center"
+        className="flex flex-1 flex-col items-center gap-3 text-center"
       >
         <ul className="w-full text-left">{topList}</ul>
-        <p role="status" className="text-xs text-sidebar-muted-foreground">
+        <p role="status" className="mt-auto px-3 text-xs text-sidebar-muted-foreground">
           {webT("sidebar.projects.empty")}
         </p>
         <button
           type="button"
           data-projects-empty-add=""
           onClick={handleAddProject}
-          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          className="mb-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
           <FolderPlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
           <span>{webT("sidebar.projects.addProject")}</span>

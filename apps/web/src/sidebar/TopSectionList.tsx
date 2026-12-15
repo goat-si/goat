@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ContextMenuItem } from "@goat2/contracts";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";
@@ -9,8 +9,8 @@ import { Dialog, DialogAction, DialogFooter, DialogHeader, DialogPopup, DialogTi
 import { Input } from "../components/ui/input.tsx";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
-import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
-import { cardsSettled } from "../host/store.ts";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -26,12 +26,13 @@ export interface TopSectionDialogProps {
 export function TopSectionDialog({ member, section, close }: TopSectionDialogProps) {
   const t = useWebT();
   const [title, setTitle] = useState(section?.title ?? "");
+  const imeForm = useImeSafeFormProps();
   const input = useRef<HTMLInputElement>(null);
-  const label = section ? t("orchestration.section.rename") : t("orchestration.section.newWithThread");
+  const label = section ? t("orchestration.section.rename") : t("sidebar.sections.new");
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
       <DialogPopup initialFocus={input} className="max-w-sm">
-        <form onSubmit={event => {
+        <form {...imeForm} onSubmit={event => {
           event.preventDefault();
           if (!title.trim()) return;
           changeTopSections(section ? { type: "rename", id: section.id, title } : { type: "create", title, member });
@@ -44,7 +45,7 @@ export function TopSectionDialog({ member, section, close }: TopSectionDialogPro
           </DialogHeader>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={close}>{t("confirmDialog.cancel")}</Button>
-            <DialogAction type="submit" disabled={!title.trim()}>{t("orchestration.top.save")}</DialogAction>
+            <DialogAction type="submit" disabled={!title.trim()}>{t("sidebar.sections.save")}</DialogAction>
           </DialogFooter>
         </form>
       </DialogPopup>
@@ -72,16 +73,6 @@ const iconButton = "flex size-6 shrink-0 cursor-pointer items-center justify-cen
 export function TopSectionList({ state, threads, keyOf, cardByKey, actions, active }: Props) {
   const t = useWebT();
   const [editing, setEditing] = useState<TopSection | null | undefined>(undefined);
-  const client = useOptionalHostClient();
-  const subscription = useOptionalHostSelector(client, s =>
-    s.connection === "open" && cardsSettled(s.state) ? s.state.cardsSubId : null, null);
-  const partial = client?.projectPages?.partial;
-  // ratchet-allow react-effect-hooks -- restore saved shortcuts outside the synchronized project windows after reconnect
-  useEffect(() => {
-    if (!client || !subscription || !partial || !state.sections.length) return;
-    void client.lookupProjectCards(state.sections.flatMap(section => section.members));
-  }, [client, subscription, partial, state.sections]);
-
   const rows = new Map<string, { card: Goat2SidebarCard; thread: EnvironmentThreadShell }>();
   if (state.sections.length) {
     const wanted = new Set(state.sections.flatMap(section => section.members));
@@ -104,7 +95,7 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
     const id = section.id;
     if (picked === "rename") setEditing(section);
     if (picked === "up" || picked === "down") changeTopSections({ type: "move", id, delta: picked === "up" ? -1 : 1 });
-    if (picked === "delete" && await confirmWithDialogFallback(t("orchestration.top.delete", { title: section.title }), { variant: "destructive" })) {
+    if (picked === "delete" && await confirmWithDialogFallback(t("sidebar.sections.delete", { title: section.title }), { variant: "destructive" })) {
       changeTopSections({ type: "delete", id });
     }
   }
@@ -141,18 +132,21 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
       </li>
     );
   }
-  const visibility = t("orchestration.top.hide");
+  const visibility = t("sidebar.sections.hide");
   return (
     <>
       <li className="mx-0.5 flex h-8 list-none items-center justify-between pr-1">
         <button type="button" data-top-new="" onClick={() => setEditing(null)}
           className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground">
-          <PlusIcon className="size-3.5 shrink-0" /><span className="truncate">{t("orchestration.section.newWithThread")}</span>
+          <PlusIcon className="size-3.5 shrink-0" /><span className="truncate">{t("sidebar.sections.new")}</span>
         </button>
-        {state.sections.length > 0 ? <button type="button" data-top-visibility="" aria-label={visibility} title={visibility}
-          className={iconButton} aria-pressed={state.hideInProjects} onClick={() => changeTopSections({ type: "visibility" })}>
-          {state.hideInProjects ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
-        </button> : null}
+        {state.sections.length > 0 ? <Tooltip>
+          <TooltipTrigger render={<button type="button" data-top-visibility="" aria-label={visibility}
+            className={iconButton} aria-pressed={state.hideInProjects} onClick={() => changeTopSections({ type: "visibility" })}>
+            {state.hideInProjects ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
+          </button>} />
+          <TooltipPopup side="right">{visibility}</TooltipPopup>
+        </Tooltip> : null}
       </li>
       {state.sections.map((section, index) => {
         const members = section.members.filter(id => rows.has(id));
