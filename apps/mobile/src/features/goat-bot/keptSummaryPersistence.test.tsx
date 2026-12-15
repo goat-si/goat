@@ -1,3 +1,5 @@
+import { retireResumeCache } from "../../connection/resumeCacheRetirement";
+import { clearClientCaches } from "../../state/client-cache-state";
 import * as conversation from "../../connection/conversation-cache";
 import * as hotShell from "../../persistence/hot-shell-store";
 import { mobilePoolObserver } from "./mobilePoolOwner";
@@ -50,7 +52,11 @@ vi.mock("../../connection/conversation-cache", async (importOriginal) => ({
   ...await importOriginal<typeof conversation>(),
   resolveConversationCacheNative: async () => null,
 }));
-vi.mock("../../lib/runtime", () => ({
+vi.mock("../../lib/projectFaviconDatabaseCache", () => ({
+  projectFaviconDatabaseCache: { clearEnvironment: async () => {} },
+}));
+vi.mock("../../lib/runtime", async () => ({
+  layer: (await import("effect/Layer")).empty,
   runtime: { runPromise: fixture.runDatabase, runPromiseExit: async () => ({ _tag: "Success" }) },
 }));
 vi.mock("../../connection/runtime", async () => {
@@ -358,6 +364,7 @@ function phone() {
   let failMarkers = false;
   let failAccountRead = false;
   let failReceipt = false;
+  let beforeInsert: (() => Promise<void>) | undefined;
   let didFailDelete = Promise.withResolvers<void>();
   let nextSweep: PromiseWithResolvers<void> | undefined;
   let readTime = now;
@@ -378,6 +385,8 @@ function phone() {
       const native = {
         execAsync: async (sql: string) => sqlite.exec(sql),
         runAsync: async (sql: string, ...args: (string | number)[]) => {
+          if (beforeInsert && /INSERT INTO client_cache/.test(sql) && String(args[2]).startsWith("goat-bot-summary:bots:"))
+            await beforeInsert();
           if (failReceipt && args[3] === 3 && /INSERT INTO client_cache/.test(sql))
             throw new Error("receipt failed");
           if (
@@ -501,6 +510,7 @@ function phone() {
     allowDelete: () => {
       failDeletes = false;
     },
+    holdInsert: (before: () => Promise<void>) => { beforeInsert = before; },
     failReceipt: () => { failReceipt = true; },
     failMarkers: () => {
       failMarkers = true;
@@ -1611,4 +1621,91 @@ it("compares SQL transfer sizes and first verified roster delivery with the link
   expect(linked.native.loadBaseline).toHaveBeenCalledTimes(23);
   expect(linked.open).toHaveBeenCalledTimes(23);
   console.info("Roster fixture (SQLite, synthetic native bridge)", { legacy, sealed });
+});
+
+it("retires the previous roster when a marker probe fails during an empty replacement", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  {
+    await using app = device.open();
+    app.pair("first");
+    await app.save("Retired");
+    const [scope] = await app.liveScopes();
+    using _marker = vi.spyOn(secureStore, "getItem").mockRejectedValueOnce(new Error("locked"));
+    const store = app.persistence.store;
+    await expect(store.keep(store.lease(env), "bots", scope!, now, { bots: [] })).rejects.toThrow("locked");
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect(await app.restore()).toBeNull();
+  expect(linked.rows.size).toBe(0);
+});
+
+it("still deletes the native publication if both marks and SQL deletion fail", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  {
+    await using app = device.open();
+    app.pair("first");
+    await app.save("Revoked");
+    device.failMarkers();
+    void device.failDelete();
+    using _mark = vi.spyOn(secureStore, "setItem").mockRejectedValue(new Error("locked"));
+    await expect(app.purge(env)).rejects.toThrow("delete-bot-summary-cache");
+    expect(keptRows(device)).toHaveLength(1);
+    expect(linked.rows.size).toBe(0);
+    device.allowDelete();
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect(await app.restore()).toBeNull();
+});
+
+it("drains an admitted legacy write before Settings finishes retiring that environment", async () => {
+  using device = phone();
+  {
+    await using app = device.open();
+    app.pair("first");
+    let retirement: Promise<void> | undefined;
+    const stop = installDisplayCache(app.registry, app.persistence, connectionRefusedAtom, id => {
+      retirement = retireResumeCache(id, () =>
+        device.run(Effect.flatMap(MobileDatabase, db => db.clearEnvironmentCache(id))));
+    });
+    using _native = vi.spyOn(conversation, "clearConversationCache").mockResolvedValue(undefined);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    device.holdInsert(async () => { started.resolve(); await release.promise; });
+    const saving = app.save("Old");
+    try {
+      await started.promise;
+      await device.run(clearClientCaches({ type: "environment", environmentId: env }));
+      expect(retirement).toBeDefined();
+    } finally {
+      release.resolve();
+      await Promise.all([saving, retirement]);
+      stop();
+    }
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect(await app.restore()).toBeNull();
+});
+
+it("rejects a delayed older v2 answer after the native module becomes unavailable", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  {
+    await using app = device.open();
+    app.pair("first");
+    await app.save("New");
+  }
+  linked.resolve.mockResolvedValueOnce(null);
+  {
+    await using old = device.open();
+    old.pair("first");
+    await old.save("Stale", now - 1);
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect((await app.restore())?.data[0]?.name).toBe("New");
 });

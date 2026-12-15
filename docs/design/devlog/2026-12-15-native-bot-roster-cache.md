@@ -42,3 +42,7 @@ This is a client display check (E7 review of the implementation). A call directl
 The coordinator granted B after A, requiring sealing before the native boundary. On the unmodified base the five named mobile files passed 105 tests, and `pnpm check:ratchets` exited 0 after offline dependency installation.
 
 NOT RUN: Candidate builds, tests, timing, device and CI checks.
+
+## C · first implementation review
+
+The independent Astra review at `a115705309` blocked on three P1s. All accepted. The failure boundary in `keptSummaryStore.ts:320-333` starts after marker reads, so a failed probe can leave the old publication. Move the probe inside replacement failure handling. Cleanup at lines 137–140 waits on SQL before removing ciphertext. Attempt both independently and wait for both results before releasing the queue. The v2 fallback in `keptSummaryPersistence.ts:145-151` escapes both drain tracking and persisted ordering. Apply the same retirement tracking and timestamp floor to it. The ordering issue was separately rated P2. These changes preserve distinct per-account, per-pairing and per-environment boundaries.
