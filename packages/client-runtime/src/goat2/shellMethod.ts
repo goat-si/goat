@@ -1121,7 +1121,10 @@ export function subscribeGoat2Shell(
             }
           });
 
-        yield* Stream.runForEach(signals, handleSignal).pipe(
+        const applySignal = (signal: Signal) => signal.source === "cards"
+          ? handleSignal(signal).pipe(Effect.ensuring(Effect.sync(() => roster.answer.consumed())))
+          : handleSignal(signal);
+        yield* Stream.runForEach(signals, applySignal).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
               if (closed) return;

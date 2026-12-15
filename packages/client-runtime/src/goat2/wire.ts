@@ -118,6 +118,8 @@ export class CardsBotAnswer {
   // The catch-up carried no profile frame and none has followed it.
   emptyCatchUp = false;
   private profiled = false;
+  // Cards frames received at ingress that the shell consumer has not finished applying.
+  unapplied = 0;
   pending = 0;
   live = false;
   closed = false;
@@ -142,6 +144,7 @@ export class CardsBotAnswer {
   readonly cards = (frame: HostFrame | null) => {
     if (this.closed) return;
     if (!frame || frame.type === "error") return this.close();
+    this.unapplied++;
     if (frame.type === "bot_changed" || frame.type === "bot_removed") {
       this.profiled = true;
       this.emptyCatchUp = false;
@@ -190,6 +193,11 @@ export class CardsBotAnswer {
   // The consumer applied a catch-up, so what it can resume from may have changed.
   appliedCatchUp() {
     this.changed?.(this);
+  }
+
+  // The consumer finished applying one cards frame.
+  consumed() {
+    if (this.unapplied > 0 && --this.unapplied === 0) this.changed?.(this);
   }
 
   close() {

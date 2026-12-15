@@ -140,7 +140,7 @@ class HubRoster {
   // reset, partial and since-changed shells keep the live wait.
   emptyResume(wire: Goat2Wire, expected: ExpectedPoolOwner) {
     const shell = wire.botWriteRevision === null ? undefined : this.settledShell(expected, true);
-    return !!shell?.emptyCatchUp && shell.rows.size === 0;
+    return !!shell?.emptyCatchUp && !shell.unapplied && shell.rows.size === 0;
   }
 
   cursorOf(shell: CardsBotAnswer, early: boolean) {
