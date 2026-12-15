@@ -26,7 +26,7 @@
   "onboardingDiag.interrupted_or_missing_cli.title": "Setup was interrupted or a required CLI is missing",
   "onboardingDiag.local_network_denied.guidance": "Allow Local Network access for GOAT in system settings so it can find and pair with nearby computers.",
   "onboardingDiag.local_network_denied.title": "Local Network permission is off",
-  "onboardingDiag.machine_unlisted.guidance": "This computer no longer lists this phone. Pair this phone again from Settings › Machines › Devices.",
+  "onboardingDiag.machine_unlisted.guidance": "This computer no longer lists this phone. Pair this phone again from Settings › Machines › Devices that can connect › Pair a device.",
   "onboardingDiag.machine_unlisted.title": "Removed from machine",
   "onboardingDiag.non_solo_mesh_conflict.guidance": "This machine is already part of a different GOAT fleet. Leave the existing mesh in Settings > Machines before joining a new one.",
   "onboardingDiag.non_solo_mesh_conflict.title": "Machine already belongs to another mesh",

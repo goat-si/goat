@@ -32,7 +32,7 @@ impl CursorFactory {
         let data_dir = Arc::clone(&flavor.data_dir);
         Self {
             inner: AcpEngineFactory::new(Arc::new(flavor)),
-            auth: crate::auth::CursorAuth::new(),
+            auth: crate::auth::CursorAuth::new().with_shared_data_dir(Arc::clone(&data_dir)),
             binary,
             data_dir,
         }

@@ -26,7 +26,7 @@
   "onboardingDiag.interrupted_or_missing_cli.title": "Настройка прервана или отсутствует CLI",
   "onboardingDiag.local_network_denied.guidance": "Разрешите GOAT доступ к локальной сети в системных настройках для поиска компьютеров поблизости.",
   "onboardingDiag.local_network_denied.title": "Доступ к локальной сети отключён",
-  "onboardingDiag.machine_unlisted.guidance": "Этот компьютер больше не распознаёт этот телефон. Выполните сопряжение снова в Settings › Machines › Devices.",
+  "onboardingDiag.machine_unlisted.guidance": "Этот компьютер больше не распознаёт этот телефон. Выполните сопряжение снова в Настройки › Компьютеры › Устройства, которые могут подключаться › Выполнить сопряжение устройства.",
   "onboardingDiag.machine_unlisted.title": "Удалено с компьютера",
   "onboardingDiag.non_solo_mesh_conflict.guidance": "Сначала выйдите из текущей сети в Настройки > Машины, прежде чем подключаться к новой.",
   "onboardingDiag.non_solo_mesh_conflict.title": "Устройство уже входит в другую сеть mesh",

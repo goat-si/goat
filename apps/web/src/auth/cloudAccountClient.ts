@@ -267,7 +267,8 @@ function emitAuthenticatedStatus(data: CloudAccountStatusPayload): void {
     !isBlockingMeshJoinState(data.meshJoin?.state);
   if (isBlockingMeshJoinState(data.meshJoin?.state)) syncMeshJoinPolling(data.meshJoin);
   else clearMeshJoinPollTimer();
-  const keepLocal = wasSkippedLocal && isBlockingMeshJoinState(data.meshJoin?.state) && state.pendingLogin === null;
+  const isWaitlist = data.earlyAccess?.tier === "waitlist" && data.earlyAccess.relayAllowed === false;
+  const keepLocal = wasSkippedLocal && (isBlockingMeshJoinState(data.meshJoin?.state) || isWaitlist) && state.pendingLogin === null;
   writeSkippedLocalFlag(keepLocal);
   emit({ ...state, phase: "ready", data, error: null, pendingLogin: null, loginExpired: false, loginError: null, skippedLocal: keepLocal, meshJoinCompleted: completedJoin ? true : state.meshJoinCompleted, busyAction: null, nowMs: Date.now() });
 }
@@ -294,6 +295,7 @@ export async function refreshCloudAccountStatus(opts?: {
   const prevAuth = state.data?.authenticated ?? null;
   const prevAcctId = state.data?.account?.accountId ?? null;
   if (!opts?.silent) {
+    penRetryAttempts = 0;
     emit({
       ...state,
       phase: state.data ? state.phase : "loading",
@@ -719,11 +721,12 @@ export async function refreshCloudMeshJoinQr(): Promise<void> {
       emit({ ...state, busyAction: null, nowMs: Date.now() });
       return;
     }
+    const rotatedQrRequestId = refreshed.qrRequestId ?? refreshed.requestId;
     const nextMeshJoin: CloudAccountMeshJoinInfo = {
       ...current.meshJoin,
-      requestId: refreshed.requestId ?? current.meshJoin.requestId,
+      requestId: refreshed.qrRequestId ? (refreshed.requestId ?? current.meshJoin.requestId) : current.meshJoin.requestId,
       targetMeshId: refreshed.targetMeshId ?? current.meshJoin.targetMeshId,
-      ...(refreshed.qrRequestId ? { qrRequestId: refreshed.qrRequestId } : {}),
+      ...(rotatedQrRequestId ? { qrRequestId: rotatedQrRequestId } : {}),
       ...(refreshed.accountId ? { accountId: refreshed.accountId } : {}),
       ...(refreshed.devicePubKeyHash ? { devicePubKeyHash: refreshed.devicePubKeyHash } : {}),
       ...(refreshed.qrApproverNodeId

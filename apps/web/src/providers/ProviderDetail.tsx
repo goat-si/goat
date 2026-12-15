@@ -449,18 +449,16 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     );
   } else if (a.status === "authenticated" || (a.status === "unknown" && flow?.phase === "succeeded")) {
     const who = [a.email ? maskEmail(a.email) : null, a.label].filter(Boolean).join(" · ") || tr("providers.auth.signedIn");
-    body = (
-      <Row label={tr("providers.auth.signedInAs")} actions={<>
-        {canAuth ? <Button onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.changeAccount")}</Button> : null}
-        {a.canLogout ? <Button onClick={() => void act.run("logout", () => call("providerAuth.logout", { instanceId: e.instanceId }))} disabled={act.busy !== null}>{tr("providers.auth.signOut")}</Button> : null}
-      </>}>{who}</Row>
-    );
+    body = (<div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <Row label={tr("providers.auth.signedInAs")} actions={<>{canAuth ? <Button onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.changeAccount")}</Button> : null}{a.canLogout ? <Button onClick={() => void act.run("logout", () => call("providerAuth.logout", { instanceId: e.instanceId }))} disabled={act.busy !== null}>{tr("providers.auth.signOut")}</Button> : null}</>}>{who}</Row>
+      {act.error && canAuth && flow?.methods ? <FailedAuthAlternatives methods={flow.methods} busy={act.busy !== null} onSelect={(id) => void start(id)} /> : null}
+    </div>);
   } else if (a.action) {
     body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>{tr("providers.auth.continue")}</Button>}>{tr("providers.auth.notSignedIn")}</Row>;
   } else if (a.status === "unauthenticated") {
-    body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{tr("providers.auth.notSignedIn")}</Row>;
+    body = <div style={{ display: "flex", flexDirection: "column", gap: 6 }}><Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{tr("providers.auth.notSignedIn")}</Row>{canAuth && flow?.methods ? <FailedAuthAlternatives methods={flow.methods} busy={act.busy !== null} onSelect={(id) => void start(id)} /> : null}</div>;
   } else if (a.status === "unknown" && canAuth && e.enabled && e.probe.installed && e.probe.status !== "error" && e.probe.status !== "disabled") {
-    body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button>}>{e.probe.message ?? tr("providers.auth.notSignedIn")}</Row>;
+    body = <div style={{ display: "flex", flexDirection: "column", gap: 6 }}><Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button>}>{e.probe.message ?? tr("providers.auth.notSignedIn")}</Row>{flow?.methods ? <FailedAuthAlternatives methods={flow.methods} busy={act.busy !== null} onSelect={(id) => void start(id)} /> : null}</div>;
   } else {
     const routed = routedVia(e);
     body = <Row label={tr("providers.auth.account")}>{routed ? tr("providers.auth.routedNoSignIn", { endpoint: routed }) : e.driver === "omo" ? tr("providers.auth.usesPi") : tr("providers.auth.usesOwn")}</Row>;

@@ -296,7 +296,8 @@ pub(super) async fn post_join_qr_refresh(
         Ok(raw) => json_response(
             StatusCode::OK,
             json!({
-                "requestId": clean_str(raw.get("qrRequestId").or_else(|| raw.get("requestId")), 64),
+                "requestId": clean_str(raw.get("requestId"), 64),
+                "qrRequestId": clean_str(raw.get("qrRequestId").or_else(|| raw.get("requestId")), 64),
                 "targetMeshId": clean_str(raw.get("targetMeshId").or_else(|| raw.get("meshId")), 64),
                 "approverNodeId": clean_str(raw.get("qrApproverNodeId").or_else(|| raw.get("approverNodeId")), 128),
                 "accountId": clean_str(raw.get("accountId"), 128),
@@ -1033,6 +1034,39 @@ mod tests {
         assert!(!goat2_host_mesh::account_join::host_has_paired_phones(
             dir.path()
         ));
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn join_qr_refresh_preserves_desktop_request_id_and_returns_rotated_qr_request_id() {
+        let client = RecordingClient::new(|req| match req["op"].as_str() {
+            Some("account.join.qr.refresh") => Ok(json!({
+                "requestId": "desk_req_original",
+                "qrRequestId": "qr_req_rotated_2",
+                "targetMeshId": "mesh_1",
+                "qrApproverNodeId": "node_approver_1",
+                "accountId": "acct_1",
+                "qrPubKeyHash": "pubhash_1",
+                "qrChallenge": "challenge_rotated_2",
+                "qrExpiresAt": 1_800_000_090_000_i64,
+                "qrVerifyCode": "654321"
+            })),
+            _ => Ok(json!({})),
+        });
+        let (base, handle) = spawn_test_server(client, None, "secret-ui-token").await;
+        let http = reqwest::Client::new();
+        let resp = http
+            .post(format!("{base}/api/account/join/qr-refresh"))
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["requestId"], "desk_req_original");
+        assert_eq!(body["qrRequestId"], "qr_req_rotated_2");
+        assert_eq!(body["qrChallenge"], "challenge_rotated_2");
+        assert_eq!(body["qrVerifyCode"], "654321");
         handle.abort();
     }
 }

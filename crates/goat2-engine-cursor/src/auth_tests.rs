@@ -231,3 +231,82 @@ async fn stopping_a_flow_whose_process_just_exited_does_not_hang() {
         .await
         .expect("stopping a finished flow returns at once");
 }
+
+#[tokio::test]
+async fn browser_login_clears_legacy_stored_sign_in_after_success() {
+    let data_dir = tempfile::tempdir().unwrap();
+    let (_bin, target) = fake(
+        "if [ \"$1\" = login ]; then echo https://cursor.com/login; elif [ \"$1\" = status ]; then echo 'Logged in as new@example.com'; fi\nexit 0",
+    );
+    let stored_path = crate::stored_sign_in::path(Some(data_dir.path()), &target).unwrap();
+    std::fs::create_dir_all(stored_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &stored_path,
+        r#"{"apiKey":"old_stored_account_a_key","apiBaseUrl":"https://api2.cursor.sh"}"#,
+    )
+    .unwrap();
+    assert!(stored_path.exists());
+
+    let shared_dir = Arc::new(OnceLock::new());
+    let _ = shared_dir.set(data_dir.path().to_path_buf());
+    let auth = CursorAuth::new().with_shared_data_dir(shared_dir);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    auth.start(&target, None, tx).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Verifying);
+    assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Succeeded);
+    assert!(
+        !stored_path.exists(),
+        "successful browser sign-in must clear stale stored SDK sign-in"
+    );
+}
+
+#[tokio::test]
+async fn verify_status_times_out_when_grandchild_holds_stdout_open() {
+    let (_bin, target) = fake(
+        "if [ \"$1\" = status ]; then\n  (sleep 30) &\n  echo 'Logged in as dev@example.com'\n  exit 0\nfi\nexit 0",
+    );
+    let (_stop_tx, mut stop_rx) = oneshot::channel::<oneshot::Sender<()>>();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(8),
+        verify_cursor_status_with_timeout(
+            &target,
+            None,
+            Duration::from_secs(1),
+            Some(&mut stop_rx),
+        ),
+    )
+    .await
+    .expect("verify_cursor_status must bound stdout drain inside the timeout");
+    assert!(matches!(outcome, VerifyOutcome::Failed));
+}
+
+#[tokio::test]
+async fn cancel_during_verifying_stops_status_check_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let status_started = dir.path().join("status_started");
+    let (_bin, target) = fake(&format!(
+        "if [ \"$1\" = login ]; then\n  echo https://cursor.com/login\n  exit 0\nelif [ \"$1\" = status ]; then\n  touch '{started}'\n  exec sleep 30\nfi\nexit 0",
+        started = status_started.display()
+    ));
+    let auth = CursorAuth::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let initial = auth.start(&target, None, tx).await.unwrap();
+    let flow_id = initial.flow_id.clone().unwrap();
+    assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Verifying);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !status_started.exists() {
+            // discipline-allow: test-fixed-sleep poll interval inside a bounded wait for the child to prove its state
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("fake cursor status process started");
+
+    let cancelled = auth
+        .cancel(&target, &flow_id)
+        .await
+        .expect("cancel during Verifying must succeed");
+    assert_eq!(cancelled.phase, ProviderAuthPhase::Cancelled);
+    assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Cancelled);
+    assert!(rx.recv().await.is_none());
+}

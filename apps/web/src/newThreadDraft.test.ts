@@ -6,6 +6,7 @@ import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import {
   __resetNewThreadDraftForTests,
   chooseNewThreadEnvMode,
+  firstHealthyProviderSelection,
   GOAT2_SCRATCH_PROJECT_ID,
   LAST_USED_PROJECT_STORAGE_KEY,
   newThreadProject,
@@ -140,5 +141,40 @@ describe("newThreadDraft defaults & last-used project persistence", () => {
     targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: GOAT2_SCRATCH_PROJECT_ID });
     expect(newThreadProject().id).toBe(GOAT2_SCRATCH_PROJECT_ID);
     expect(localStorage.getItem(LAST_USED_PROJECT_STORAGE_KEY)).toBe(JSON.stringify("proj-older"));
+  });
+
+  it("never auto-selects logged-out or broken providers in firstHealthyProviderSelection (P1-AUTH-02)", () => {
+    const loggedOutPi = {
+      instanceId: "pi",
+      driver: "pi",
+      enabled: true,
+      probe: {
+        installed: true,
+        version: "1.0.0",
+        status: "warning",
+        auth: { status: "unauthenticated" },
+        checkedAt: "2026-12-16T00:00:00.000Z",
+        models: [{ slug: "default", name: "default", isCustom: false, isDefault: true, capabilities: null }],
+      },
+    } as never;
+    const readyCodex = {
+      instanceId: "codex",
+      driver: "codex",
+      enabled: true,
+      probe: {
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-16T00:00:00.000Z",
+        models: [{ slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, isDefault: true, capabilities: null }],
+      },
+    } as never;
+
+    expect(firstHealthyProviderSelection([loggedOutPi])).toBeNull();
+    expect(firstHealthyProviderSelection([loggedOutPi, readyCodex])).toEqual({
+      instanceId: "codex",
+      model: "gpt-6.3-astra",
+    });
   });
 });

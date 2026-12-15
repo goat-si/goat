@@ -1,8 +1,15 @@
 // What a new thread or bot runs, and whether it may start (split out of ModelChip.tsx, which renders the picker):
 // the selection type, explicit choice, and the send-time start check.
 import { englishWebText, webT } from "../i18n/index.ts";
-import { title } from "./view.ts";
+import { providerState, title } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
+
+/** Whether a provider instance is currently usable for starting a new thread or bot turn. */
+export function isStartableProviderEntry(entry: ServerProviderEntry): boolean {
+  if (!entry.enabled) return false;
+  const need = providerState(entry).need;
+  return need !== "sign-in" && need !== "install" && need !== "repair";
+}
 
 export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> | null }
 
@@ -43,7 +50,7 @@ export function startableSelection(selection: Selection | null, entries: Readonl
   if (entries === null) return providersRefused !== null && selection ? { ok: true, selection } : { ok: false, reason: webT("providers.modelChip.loading") };
   if (!selection) return { ok: false, reason: webT("welcome.defaults.chooseModelFirst") };
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
-  if (!entry || !entry.enabled || (entry.probe.status === "error" && !entry.probe.installed) || !findCatalogModel(entry.probe.models, selection.model)) {
+  if (!entry || !isStartableProviderEntry(entry) || !findCatalogModel(entry.probe.models, selection.model)) {
     return { ok: false, reason: entry ? webT("providers.modelChip.unavailableFrom", { model: selection.model, provider: title(entry) }) : webT("providers.modelChip.unavailable", { model: selection.model }) };
   }
   return { ok: true, selection };

@@ -227,4 +227,56 @@ describe("ProviderDetail remote & headless authentication UX", () => {
       payload: { instanceId: "claudeAgent", methodId: "setup-token" },
     });
   });
+
+  it("exposes alternative sign-in methods from idle authFlow before/after default start fails (P1-AUTH-03)", async () => {
+    const calls: Array<{ method: string; payload: unknown }> = [];
+    const port = makePort(async (method, payload) => {
+      calls.push({ method, payload });
+      if (method === "providerAuth.start" && !(payload as { methodId?: string }).methodId) {
+        throw new Error("Could not obtain the Cursor sign-in URL.");
+      }
+      return {};
+    });
+
+    const cursorEntry: ServerProviderEntry = {
+      ...claudeBase(),
+      instanceId: "cursor",
+      driver: "cursor",
+      probe: {
+        ...claudeBase().probe,
+        status: "warning",
+        auth: { ...claudeBase().probe.auth, status: "unauthenticated" },
+      },
+      authFlow: {
+        instanceId: "cursor",
+        phase: "idle",
+        flowId: null,
+        authorizationUrl: null,
+        expiresAt: null,
+        message: null,
+        methods: [
+          { id: "browser", name: "Sign in with Cursor", description: null, type: "agent" },
+          { id: "api-key", name: "Use Cursor API key", description: null, type: "credentials" },
+        ],
+        interaction: null,
+      },
+    };
+
+    const container = mountDetail(cursorEntry, port);
+    const alt = container.querySelector("[data-failed-auth-alternatives]");
+    expect(alt).not.toBeNull();
+    const apiKeyBtn = Array.from(alt!.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Use Cursor API key"),
+    )!;
+    expect(apiKeyBtn).toBeTruthy();
+
+    await act(async () => {
+      apiKeyBtn.click();
+    });
+
+    expect(calls).toContainEqual({
+      method: "providerAuth.start",
+      payload: { instanceId: "cursor", methodId: "api-key" },
+    });
+  });
 });

@@ -925,31 +925,13 @@ export function CloudAuthGate({
           ) : null}
 
           {/* Quiet local-only escape hatch (NO 4: flat borderless resting state, hidden on hosted web) */}
-          {!isWaitlistState && !isMeshJoinReady && !(snap.phase === "loading" && data === null) ? (
-            <footer
-              data-auth-gate-local-footer=""
-              style={{
-                borderTop: `1px solid ${BORDER}`,
-                paddingTop: 12,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 6,
-              }}
-            >
+          {!inviteSuccess && !isMeshJoinReady && !(snap.phase === "loading" && data === null) && (!hideLocalSkip || (snap.pendingLogin === null && activeMeshJoin === null && data !== null && !data.authenticated)) ? (
+            <footer data-auth-gate-local-footer="" style={{ borderTop: `1px solid ${BORDER}`, paddingTop: 12, display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
               {!hideLocalSkip ? (
                 <>
                   {activeMeshJoin?.state !== "waiting_for_online_member" ? (
-                    <button
-                      type="button"
-                      className="goat2-onb-btn-quiet"
-                      data-auth-gate-skip-local=""
-                      onClick={handleSkipLocal}
-                      style={QUIET_BTN}
-                    >
-                      {activeMeshJoin !== null
-                        ? tr("authGate.useWhileWaiting")
-                        : tr("authGate.continueWithoutSignIn")}
+                    <button type="button" className="goat2-onb-btn-quiet" data-auth-gate-skip-local="" onClick={handleSkipLocal} style={QUIET_BTN}>
+                      {isWaitlistState ? tr("authGate.startOnThisComputer") : activeMeshJoin !== null ? tr("authGate.useWhileWaiting") : tr("authGate.continueWithoutSignIn")}
                     </button>
                   ) : null}
                   {activeMeshJoin?.requiresSignIn !== true ? (
