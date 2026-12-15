@@ -58,3 +58,26 @@ account key's public key and ref after the delete and before the prune; delete f
 Gates: go test (goat-pen go), vp test for the touched files and the full mobile suite once, typecheck, discipline;
 Android Kotlin compile on lidge as before; iOS compile by the parent.
 
+
+## Plan review: REJECT; stopped (2026-12-15)
+
+Independent plan review (codex gpt-6.3-astra xhigh, read-only, task thr_a22f7504edf516f7de5c2d08610eb030) answered
+REJECT with P1s and no P0. The parent's brief said to stop and report the risks when the fix is not safe within the
+approved files; several P1s need files outside that scope, so nothing was built. Verified here (read-only):
+
+- media_proxy.go:233-245 dedups on node+service+path only, so two phone identities share one URL and a refresh
+  rewrites its owner (media_proxy_test.go:465-485 asserts that). Retiring by owner either breaks a self-paired
+  route or leaves an account-era URL working under the self key. Needs a dedup that includes both public keys.
+- state/assets.ts:277-300 (atom family keyed by nodeId + relativeUrl) and lib/environmentMediaUri.ts:112-138 (state
+  keyed by sourceUrl + nodeId) hand back an already resolved URL before peekPenMediaStreamUrl is consulted:
+  outside the approved files.
+- The tunnel fallback GET (penHttpTunnel.ts:577-592 -> http_tunnel.go:219-225 -> session_pool.go:328-354) can queue
+  and retry a dial with a key loaded before the retirement: outside the approved files (session_pool.go,
+  http_tunnel.go).
+- Sign-out ordering also needs penMachines.ts (prune before repopulation), outside the approved files.
+
+Reviewer's preferred direction for an expanded scope: a native process-wide account generation captured before the
+key read, tagged on routes, streams, registrations and pooled/fallback dials, rotated on a successful key delete,
+with the self-paired key separate; dedup by phone and node public keys; JS URL caches keyed by phone ref and
+generation (assets.ts, environmentMediaUri.ts); account media disabled on native builds without the retire call.
+
