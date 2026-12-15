@@ -28,6 +28,7 @@ describe("bounded card previews", () => {
     ["`foo_bar`\n```ts\nlet x = a * b;\n```\n끝", "foo_bar let x = a * b; 끝"],
     ["[**docs**](https://a/b_(1)) ![alt](img.png) [PR](https://clipped", "docs alt PR"],
     ["check || stop, build | tee log, 2 ** 3, __dirname, user__id", "check || stop, build | tee log, 2 ** 3, __dirname, user__id"],
+    ["결과:**완료**", "결과:완료"],
     ["|| stop and **/*.ts", "|| stop and **/*.ts"],
     ["__filename and __bold__ with ~~deleted~~", "__filename and bold with deleted"],
     ["2 ** 3, 2 * 3, 2*3, $10 and (*emphasis*)", "2 ** 3, 2 * 3, 2*3, $10 and (emphasis)"],

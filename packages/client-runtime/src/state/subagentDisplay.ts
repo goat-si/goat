@@ -122,8 +122,12 @@ export function subagentDetailPreview(input: {
   const terminal = isTerminalSubagentStatus(input.status);
   const preferred = terminal ? input.result : input.progress;
   const fallback = terminal ? input.progress : input.result;
-  // Preserve line boundaries until the scanner has consumed fences and list prefixes.
-  const detail = goatBotPreviewText(preferred ?? "") || goatBotPreviewText(fallback ?? "");
+  // The mobile row passes this to subagentCardDetail. Keep block boundaries until that single
+  // Markdown pass, so fenced comments cannot turn into headings on a second pass.
+  const source = previewPrefix(preferred ?? "").trim() || previewPrefix(fallback ?? "").trim();
+  const detail = /(?:^|[\r\n])[ \t]*(?:```|~~~|>|#{1,6}\s|[-*+]\s|\d+[.)]\s)/.test(source)
+    ? source
+    : source.replace(/\s+/gu, " ");
   return detail.length > 280 ? `${previewPrefix(detail, 280).trimEnd()}…` : detail || null;
 }
 

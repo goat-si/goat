@@ -61,7 +61,8 @@ for (const theme of ["light", "dark"]) {
 }
 
 
-it("opens the result below completion and dismisses the preview with Escape", async () => {
+it.each(["A three-day itinerary", "**완료** [PR](url) " + "x".repeat(2000)])(
+  "opens the full result below a bounded preview and dismisses it with Escape (case %$)", async (text) => {
   setWebLocaleForTest("en");
   const threadId = "guide";
   const runId = "run";
@@ -74,7 +75,7 @@ it("opens the result below completion and dismisses the preview with Escape", as
   try {
     const subId = threadSubId(transport);
     const answer = item(threadId, runId, "guide", at, { type: "assistant_message", messageId: "m",
-      text: "A three-day itinerary", attachments: [{ name: "Kyoto.pdf", type: "file", id: "doc", mimeType: "application/pdf", sizeBytes: 130 }], streaming: false });
+      text, attachments: [{ name: "Kyoto.pdf", type: "file", id: "doc", mimeType: "application/pdf", sizeBytes: 130 }], streaming: false });
     act(() => {
       for (const event of [
         line(1, "2026-11-30T00:00:00Z", { type: "run.started", runId, inputIds: [], generation: 1, engineRef: null }),
@@ -84,8 +85,11 @@ it("opens the result below completion and dismisses the preview with Escape", as
       transport.emit({ type: "thread_caught_up", subId, threadId, cursor: { epoch: "e1", seq: 3 } });
     });
     const card = page.getByRole("button", { name: /Kyoto.pdf/ });
+    if (text.startsWith("**")) {
+      await expect.element(card).toHaveAccessibleName(/^Kyoto\.pdf 완료 PR x{1,512}$/);
+    }
     await card.click();
-    await expect.element(page.getByRole("dialog").getByText("A three-day itinerary")).toBeVisible();
+    await expect.element(page.getByRole("dialog").getByText(text)).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await expect.element(card).toHaveFocus();

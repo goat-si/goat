@@ -137,7 +137,7 @@ function InboxSidebarCardRow({
   const t = useWebT();
   const title = row.title || t("inbox.untitledThread");
   const label = t("inbox.kind.needsYou");
-  const summary = row.summary || t("inbox.needsYouFallback");
+  const summary = goatBotPreviewText(row.summary) || t("inbox.needsYouFallback");
 
   if (row.outdated) {
     return (

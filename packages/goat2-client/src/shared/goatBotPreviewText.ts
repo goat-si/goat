@@ -1,5 +1,5 @@
 // A preview can start with an entire chat message or end halfway through a Markdown span.
-export const PREVIEW_PREFIX = 512;
+const PREVIEW_PREFIX = 512;
 
 export function previewPrefix(text: string, limit = PREVIEW_PREFIX): string {
   if (text.length <= limit) return text;
@@ -14,6 +14,16 @@ export function threadAnswerPreview(text: string): string {
 
 /** One forward scan. Only the bounded prefix is read, including for unfinished links and fences. */
 export function goatBotPreviewText(markdown: string): string {
+  return scanPreview(markdown, false);
+}
+
+/** Expandable cards retain their original line boxes unless actual markup was removed. */
+export function expandableSummary(markdown: string): string {
+  return scanPreview(markdown, true) || markdown;
+}
+
+function scanPreview(markdown: string, preservePlain: boolean): string {
+  let formatted = false;
   const text = previewPrefix(markdown);
   if (!text) return "";
   const block = /(?:>[ \t]*|#{1,6}[ \t]+|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/y;
@@ -39,6 +49,7 @@ export function goatBotPreviewText(markdown: string): string {
       continue;
     }
     if (lineStart && (text.startsWith("```", i) || text.startsWith("~~~", i)) && (!fence || fence === c)) {
+      formatted = true;
       fence = fence ? "" : c;
       while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
       continue;
@@ -46,6 +57,7 @@ export function goatBotPreviewText(markdown: string): string {
     if (!fence && !ticks && (lineStart || (space && text[i - 2] === ":" && c === "-"))) {
       rule.lastIndex = block.lastIndex = i;
       if (rule.test(text) || block.test(text)) {
+        formatted = true;
         // A quote can contain another block. Never rescan the remaining line for each list marker.
         lineStart = c === ">";
         i = rule.lastIndex || block.lastIndex;
@@ -65,16 +77,19 @@ export function goatBotPreviewText(markdown: string): string {
     const start = i++;
     if (!fence && c === "`") {
       while (text[i] === c) i++;
+      formatted = true;
       ticks = ticks === 0 ? i - start : ticks === i - start ? 0 : ticks;
       continue;
     }
     if (!fence && !ticks) {
       if (c === "|" && tableRow) {
+        formatted = true;
         space = parts.length > 0;
         continue;
       }
       const bracket = c === "]" ? brackets.pop() : undefined;
       if (bracket !== undefined && text[i] === "(") {
+        formatted = true;
         // Empty alt text must not leave a second space between the surrounding words.
         if (bracket === parts.length - 1) {
           parts.pop();
@@ -96,6 +111,7 @@ export function goatBotPreviewText(markdown: string): string {
         continue;
       }
       if (c === "<" && (text.startsWith("https://", i) || text.startsWith("http://", i))) {
+        formatted = true;
         autoLink = true;
         continue;
       }
@@ -110,16 +126,18 @@ export function goatBotPreviewText(markdown: string): string {
         const after = text.charAt(i);
         const paired = open[marker];
         if (paired !== undefined && !space && !(c === "_" && /\w/.test(after))) {
+          formatted = true;
           parts[paired] = "";
           open[marker] = undefined;
           continue;
         }
         // Require a left boundary. Keep literal math, globs and unmatched identifier prefixes.
-        if ((space || !parts.length || /[([{"'“‘]/.test(before)) && /\S/.test(after) &&
+        if ((space || !parts.length || /[([{"'“‘:：]/.test(before)) && /\S/.test(after) &&
             (c !== "~" || marker.length === 2) && marker.length <= 3) {
           open[marker] = parts.length + Number(space);
           // A bold span often runs past the end of a streamed prefix. Keep filesystem globs.
           if ((marker === "**" || marker === "***") && after !== "/") {
+            formatted = true;
             if (space) parts.push(" ");
             space = false;
             parts.push("");
@@ -135,10 +153,11 @@ export function goatBotPreviewText(markdown: string): string {
       if (c === "!") i++;
     }
     if (!fence && !ticks && c === "\\" && /[\\`*_{}[\]()#+\-.!|~>]/.test(text[i] ?? "")) {
+      formatted = true;
       parts.push(text.charAt(i++));
     } else {
       parts.push(text.slice(start, i));
     }
   }
-  return parts.join("");
+  return preservePlain && !formatted ? markdown : parts.join("");
 }
