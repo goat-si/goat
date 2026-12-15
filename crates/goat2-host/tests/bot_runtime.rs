@@ -1977,15 +1977,16 @@ async fn without_steering_a_queued_message_gets_the_queued_line_at_20s() {
 #[tokio::test]
 async fn a_cancelled_queued_message_gets_no_host_line() {
     let t = setup_steering_opts(false, |o| {
-        o.bot_guards.ack_after = Duration::from_millis(600);
-        o.bot_guards.fixed_after = Duration::from_millis(1_200);
+        o.bot_guards.ack_after = Duration::from_millis(2_000);
+        o.bot_guards.fixed_after = Duration::from_millis(3_000);
     })
     .await;
     let (_, id) = bot(&t);
     say(&t, &id, "c-1", "start the long thing").await;
     eventually("running", || running(&t, &id)).await;
-    say_default(&t, &id, "c-2", "and another thing").await;
+    // Taken before the send: the guard's own clock starts inside it, never earlier.
     let accepted = Instant::now();
+    say_default(&t, &id, "c-2", "and another thing").await;
     let queued = t
         .host
         .store()
@@ -2007,7 +2008,7 @@ async fn a_cancelled_queued_message_gets_no_host_line() {
     .await
     .unwrap();
     assert!(
-        accepted.elapsed() < Duration::from_millis(600),
+        accepted.elapsed() < Duration::from_millis(2_000),
         "the cancel must land before the 20 s line is due for the test to mean anything"
     );
     assert!(
@@ -2020,8 +2021,8 @@ async fn a_cancelled_queued_message_gets_no_host_line() {
                 if c.input_id == queued && c.cancelled == Some(true))),
         "the queued message is cancelled in the log"
     );
-    // Past both the 20 s (600 ms) and 55 s (1.2 s) lines of the cancelled message.
-    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    // Past both the 20 s (2 s) and 55 s (3 s) lines of the cancelled message.
+    tokio::time::sleep_until((accepted + Duration::from_millis(3_800)).into()).await;
     let lines: Vec<_> = notified(&t, &id)
         .into_iter()
         .filter(|n| n.run_id.is_none())
