@@ -395,7 +395,7 @@ const DEFERRED_STARTUP_PACKAGES = [
 ];
 const DEFERRED_IOS_STARTUP_PACKAGES = [
   ...DEFERRED_STARTUP_PACKAGES,
-  "@expo/ui/swift-ui",
+  "@expo/ui",
   "@legendapp/list",
   "@react-native-menu/menu",
   "expo-audio",

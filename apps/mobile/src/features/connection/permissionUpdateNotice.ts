@@ -1,6 +1,7 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { sessionHasLegacyPermissions } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
+import { AppState, Platform } from "react-native";
 import { nativeSecretStore } from "../../persistence/namespaced-secure-store";
 
 import { whenProtectedDataAvailable } from "../../lib/protectedData";
@@ -47,6 +48,7 @@ async function loadDismissedEnvironmentIds(
 export function installPermissionUpdateNotice(): () => void {
   let dismissed: Set<string> | null = null;
   let loadingDismissed = false;
+  let activation: ReturnType<typeof AppState.addEventListener> | undefined;
   const shownThisLaunch = new Set<string>();
   let showing = false;
   let disposed = false;
@@ -56,14 +58,27 @@ export function installPermissionUpdateNotice(): () => void {
       .get(legacyPermissionEnvironmentsAtom)
       .some(({ environmentId }) => !shownThisLaunch.has(environmentId));
 
+  // The startup protection promise can already be resolved when iOS locks again.
+  // Only a notice with a real subject needs a one-shot activation listener.
+  const waitForActivation = () => {
+    if (Platform.OS !== "ios" || AppState.currentState === "active") return false;
+    activation ??= AppState.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      activation?.remove();
+      activation = undefined;
+      presentNext();
+    });
+    return true;
+  };
+
   const ensureDismissedLoaded = () => {
     if (disposed || dismissed !== null || loadingDismissed || !hasCandidateTarget()) {
       return;
     }
     loadingDismissed = true;
-    void loadDismissedEnvironmentIds(() => disposed || !hasCandidateTarget()).then((ids) => {
+    void loadDismissedEnvironmentIds(() => disposed || !hasCandidateTarget() || waitForActivation()).then((ids) => {
       loadingDismissed = false;
-      if (disposed) return;
+      if (disposed || activation || (hasCandidateTarget() && waitForActivation())) return;
       if (ids !== null) {
         dismissed = ids;
       }
@@ -72,7 +87,7 @@ export function installPermissionUpdateNotice(): () => void {
   };
 
   const presentNext = () => {
-    if (disposed || showing) return;
+    if (disposed || showing || activation) return;
     if (dismissed === null) {
       ensureDismissedLoaded();
       return;
@@ -83,7 +98,7 @@ export function installPermissionUpdateNotice(): () => void {
       .find(
         ({ environmentId }) => !known.has(environmentId) && !shownThisLaunch.has(environmentId),
       );
-    if (!environment) return;
+    if (!environment || waitForActivation()) return;
     showing = true;
     shownThisLaunch.add(environment.environmentId);
     const dismiss = () => {
@@ -105,6 +120,7 @@ export function installPermissionUpdateNotice(): () => void {
   });
   return () => {
     disposed = true;
+    activation?.remove();
     unsubscribe();
   };
 }

@@ -252,6 +252,23 @@ afterEach(async () => {
 });
 
 describe("installPermissionUpdateNotice", () => {
+  it("waits for the next activation when iOS locks after startup protection cleared", async () => {
+    const harness = await setupHarness();
+    activeRegistries.push(harness.appAtomRegistry);
+    await (await import("../../lib/protectedData")).whenProtectedDataAvailable();
+    harness.emitAppState("background");
+    mocks.getItemAsync.mockResolvedValueOnce(JSON.stringify(["env-a"]));
+    activeDisposers.push(harness.installPermissionUpdateNotice());
+    harness.setEnvironment("env-a", "MacBook", AsyncResult.success(LEGACY_SESSION));
+    await flushMicrotasks();
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    harness.emitAppState("active");
+    await flushMicrotasks();
+    expect(mocks.getItemAsync).toHaveBeenCalledOnce();
+    expect(mocks.alertCalls).toHaveLength(0);
+    expect(mocks.listeners.size).toBe(0);
+  });
+
   it.each(["active", "background"] as const)(
     "defers protected-data wait and dismissal storage read when no legacy permission target exists (%s launch)",
     async (appState) => {
