@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "运行提供商命令",
   "composer.providerSkill": "{provider} 技能",
+  "composer.queued.boardWake": "看板更新",
   "composer.queued.cancelEdit": "取消",
   "composer.queued.cancelEditAria": "取消编辑排队消息",
   "composer.queued.collapseAria": "收起排队消息",

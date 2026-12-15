@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "Exécuter une commande du fournisseur",
   "composer.providerSkill": "{provider} Compétence",
+  "composer.queued.boardWake": "Mise à jour du tableau",
   "composer.queued.cancelEdit": "Annuler",
   "composer.queued.cancelEditAria": "Annuler la modification du message en file d’attente",
   "composer.queued.collapseAria": "Réduire les messages en file d’attente",

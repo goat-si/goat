@@ -7,10 +7,11 @@ import {
   showAnchoredCopyErrorToast,
 } from "../ui/anchoredCopyToast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useWebT } from "~/i18n/index.ts";
 
 export const MessageCopyButton = memo(function MessageCopyButton({
   text,
-  label = "Copy message",
+  label: labelOverride,
   icon: Icon = CopyIcon,
   extraFlavors,
   size = "xs",
@@ -25,6 +26,8 @@ export const MessageCopyButton = memo(function MessageCopyButton({
   variant?: "outline" | "ghost";
   className?: string;
 }) {
+  const t = useWebT();
+  const label = labelOverride ?? t("chat.copyMessage");
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
     onError: (error: Error) => showAnchoredCopyErrorToast(ref, error),
@@ -38,6 +41,8 @@ export const MessageCopyButton = memo(function MessageCopyButton({
         render={
           <Button
             aria-label={label}
+            // A stable hook for the message copy (the bot chat finds v1's meta row by it); the label is translated.
+            data-message-copy={labelOverride === undefined ? "" : undefined}
             disabled={isCopied}
             onClick={() => copyToClipboard(text)}
             ref={ref}

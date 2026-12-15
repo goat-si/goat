@@ -206,6 +206,29 @@ describe("J1 OnboardingHomeChoice", () => {
     expect(container.textContent).toContain("다른 기기로 참여");
     expect(container.textContent).toContain("메뉴 막대에서 GOAT 계속 실행");
   });
+
+  it("names the system tray on Windows and Linux instead of the macOS menu bar (P2-I18N-01)", () => {
+    for (const [platform, noun] of [["win32", "PC"], ["linux", "computer"]] as const) {
+      (window as { goat2Desktop?: unknown }).goat2Desktop = { platform };
+      const { container } = mount(<OnboardingHomeChoice onChooseHome={() => {}} onChooseJoin={() => {}} />);
+      expect(container.textContent).toContain("Make this " + noun + " your Home");
+      expect(container.textContent).toContain("Keep GOAT running in the system tray");
+      expect(container.textContent).toContain("Closing the window hides GOAT to the system tray");
+      expect(container.textContent).not.toContain("menu bar");
+      const notice = mount(<FirstCloseResidencyNotice ignorePersistedDismissal />).container;
+      expect(notice.textContent).toContain("GOAT is still running in the system tray");
+    }
+    setWebLocaleForTest("ko");
+    const { container } = mount(<OnboardingHomeChoice onChooseHome={() => {}} onChooseJoin={() => {}} />);
+    expect(container.textContent).toContain("시스템 트레이에서 GOAT 계속 실행");
+    expect(container.textContent).not.toContain("메뉴 막대");
+  });
+
+  it("keeps onboarding Korean in one polite register: ~해요, never ~습니다 (P2-I18N)", () => {
+    const catalog = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../i18n/translations/ko/onboarding.json"), "utf8")) as Record<string, string>;
+    const formal = Object.entries(catalog).filter(([, value]) => /(습니다|입니다)/.test(value)).map(([key]) => key);
+    expect(formal).toEqual([]);
+  });
 });
 
 describe("J2 OnboardingJoinPeer", () => {

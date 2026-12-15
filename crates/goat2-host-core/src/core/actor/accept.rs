@@ -1,6 +1,7 @@
 //! Actor methods: Accepting new input: message policy, durable acceptance and the capability ceiling.
 
 use super::*;
+use goat2_host_ports::bot::hub_files;
 
 impl Actor {
     #[inline(never)]
@@ -535,6 +536,10 @@ impl Actor {
                 Reason::NotAllowed,
                 "This thread cannot receive personal context.",
             ));
+        }
+        let hub = card.kind == ThreadKind::Bot && self.host.hub_managed();
+        if let Some(why) = hub_files::refusal(hub, input.attachments.iter().map(|f| f.size_bytes)) {
+            return Err(Refusal::passing(Reason::PayloadTooLarge, why));
         }
         let mut mode = if is_agent_or_mcp_input(&input) {
             // An explicit Followup or Collect waits as asked; no mode (child results) steers.

@@ -223,3 +223,17 @@ fn a_second_post_before_the_wake_is_confirmed_never_wakes_the_wait_again() {
     assert_eq!(owed[0].request_id, first[0].request_id);
     assert!(owed[0].wakes_waiter());
 }
+
+#[test]
+fn a_wait_merged_into_a_delivery_keeps_that_wake_at_its_deadline() {
+    let f = fixture();
+    let live = ask_while_waiting(&f).wakes(&f.board);
+    assert_eq!(live.len(), 1);
+    // The wake was not confirmed before the wait's deadline: the deadline check hands over the same
+    // merged wake (same request id), never a second one for the waiter alone.
+    f.clock.advance(120_000);
+    let (due, _) = f.store.deadline_wakes(&f.board).unwrap();
+    assert_eq!(due.len(), 1, "{due:?}");
+    assert_eq!(due[0].request_id, live[0].request_id);
+    assert!(due[0].wakes_waiter());
+}

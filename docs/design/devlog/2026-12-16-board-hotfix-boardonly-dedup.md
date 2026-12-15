@@ -50,6 +50,12 @@ results still woke it, and one post that both queued a delivery and satisfied a 
   own cause. Wire format unchanged.
 - Not changed: a local child joins its owner's board only when it uses a board tool (or through the
   remote enrolment); a child that never touches the board still wakes its parent as before.
+- Merge with #6127 (`a3a67f2abb`): answer-specific waits now get board wakes too, so the merge and
+  the woken-once rule cover every parked wait and the remote path uses `owed_wakes` (the separate
+  remote list is gone). `waiter_match` returns the first matching event within the wait's deadline
+  and feeds both `pending_wake_events` and `deadline_wakes`. A deadline wake for a timely match is
+  the same merged wake (same request id) a post or a restart hands over; a timeout wake names no
+  event and never merges; `confirm_one` closes a timeout as `expired`.
 
 ## Ratchets
 host-core production lines +0 (`crates/goat2-host-core` untouched).
@@ -93,3 +99,10 @@ On the branch working tree (final code, before commit), base `origin/goat2` `712
   `set_wake_policy` only in tests). The last round's P1 (a later post re-waking a wait woken by an
   earlier unconfirmed post) was fixed after the second code round and was not reviewed again (round cap).
 - NOT RUN: CI opt-in jobs (`ci:rust-test`, `ci:rust-full`) on the PR head; the post-merge run on macOS.
+- After merging `origin/goat2` at `a3a67f2abb` (#6127): `cargo test -p goat2-board` ok (store_basics 23,
+  store_wakes 7, including `a_wait_merged_into_a_delivery_keeps_that_wake_at_its_deadline`, red with the
+  deadline merge removed); host-ports `board::` 12; host-ws 500 (1 ignored); host-bot 305; goat2-host board
+  tests (board_actor_wake 17, board_bot_collab 11, board_cycle08 4 + 4 ignored, board_mcp 9,
+  board_mesh_hub 11, board_ws 6); clippy `-D warnings`, fmt, ratchets (host-core 91482 / 91495, this
+  branch +0), check-layers and check-discipline ok; host-mcp-dispatch `--lib` 593 passed with the same two
+  headless-browser failures as on base.

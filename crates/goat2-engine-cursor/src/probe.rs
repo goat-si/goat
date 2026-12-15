@@ -254,6 +254,42 @@ pub async fn probe_with(
         .into_result(checked_at)
 }
 
+fn version_failure(kind: io::ErrorKind) -> Outcome {
+    match kind {
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
+            Outcome::failed(false, None, NOT_INSTALLED)
+        }
+        // A slow CLI is still installed. Reporting it missing switches off managed instances.
+        io::ErrorKind::TimedOut => {
+            let mut outcome = Outcome::failed(
+                true,
+                None,
+                "Cursor CLI was slow to respond. GOAT will check again.",
+            );
+            outcome.status = ServerProviderState::Warning;
+            // Unknown auth on a warning otherwise becomes "logged out" in the host manifest.
+            outcome.auth.login_state = Some(goat2_contracts::ProviderLoginState::Error);
+            outcome
+        }
+        _ => Outcome::failed(
+            true,
+            None,
+            "Cursor CLI (cursor-agent) could not be started.",
+        ),
+    }
+}
+
+fn scoped_status(
+    status: ServerProviderAuthStatus,
+    has_credential: bool,
+) -> ServerProviderAuthStatus {
+    if status == ServerProviderAuthStatus::Unknown && has_credential {
+        ServerProviderAuthStatus::Authenticated
+    } else {
+        status
+    }
+}
+
 async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Path>) -> Outcome {
     let scope = crate::stored_sign_in::Scope::from_env(target, data_dir);
     let command = |name: &str| instance_command(target, name);
@@ -267,7 +303,7 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         }
         _ => {
             return Outcome::failed(
-                false,
+                true,
                 None,
                 "Cursor's private config folder for this instance could not be prepared.",
             );
@@ -275,21 +311,7 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
     };
     let version_text = match run(&version_launch, VERSION_TIMEOUT).await {
         Ok((_, text)) => text,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return Outcome::failed(false, None, NOT_INSTALLED);
-        }
-        Err(_) => {
-            return Outcome::failed(
-                false,
-                None,
-                "Cursor CLI (cursor-agent) could not be started.",
-            );
-        }
+        Err(error) => return version_failure(error.kind()),
     };
     let version = parse_version(&version_text);
     if version_text.to_ascii_lowercase().contains("grok") {
@@ -301,22 +323,27 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         };
         return Outcome::failed(true, version, message);
     }
-    let (mut status, email) = match run(&status_launch, STATUS_TIMEOUT).await {
+    let (status, email) = match run(&status_launch, STATUS_TIMEOUT).await {
         Ok((_, text)) => parse_status(&text),
         Err(_) => (ServerProviderAuthStatus::Unknown, None),
     };
     let api_key = scope.api_key.is_some();
     // GOAT's stored sign-in is checked like an API key: cursor-agent gets it as CURSOR_API_KEY.
     let stored = scope.stored.as_ref();
-    if api_key || stored.is_some() {
-        status = ServerProviderAuthStatus::Authenticated;
-    }
+    let status = scoped_status(status, api_key || stored.is_some());
     let mut account = auth(status);
     if status == ServerProviderAuthStatus::Unauthenticated {
         account.can_logout = Some(false);
+        let message = if api_key {
+            "Cursor rejected the API key. Replace CURSOR_API_KEY and try again."
+        } else if stored.is_some() {
+            "Cursor rejected the saved sign-in. Sign in again."
+        } else {
+            SIGN_IN_MESSAGE
+        };
         return Outcome {
             auth: account,
-            ..Outcome::failed(true, version, SIGN_IN_MESSAGE)
+            ..Outcome::failed(true, version, message)
         };
     }
     if status == ServerProviderAuthStatus::Authenticated {
@@ -367,6 +394,35 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_timeout_keeps_cursor_installed() {
+        let probe = version_failure(io::ErrorKind::TimedOut).into_result(String::new());
+        assert!(probe.installed);
+        assert_eq!(probe.version, None);
+        assert_eq!(probe.cli, None);
+        assert_eq!(probe.status, ServerProviderState::Warning);
+        assert_eq!(
+            probe.auth.login_state,
+            Some(goat2_contracts::ProviderLoginState::Error)
+        );
+        assert!(probe.message.unwrap().contains("check again"));
+        assert!(version_failure(io::ErrorKind::Other).installed);
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+            assert!(!version_failure(kind).installed);
+        }
+    }
+
+    #[test]
+    fn credentials_only_resolve_unknown_cursor_status() {
+        use ServerProviderAuthStatus::*;
+        let status = |text, credential| scoped_status(parse_status(text).0, credential);
+        assert_eq!(status("Not logged in", true), Unauthenticated);
+        assert_eq!(status("Not logged in", false), Unauthenticated);
+        assert_eq!(status("connection failed", true), Authenticated);
+        assert_eq!(status("connection failed", false), Unknown);
+        assert_eq!(status("Logged in as user", true), Authenticated);
+    }
 
     #[test]
     fn parses_cli_variants_without_guessing_authentication() {

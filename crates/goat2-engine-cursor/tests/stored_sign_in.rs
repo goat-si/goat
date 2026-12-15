@@ -74,6 +74,32 @@ fn keys(log: &Path) -> Vec<(String, Value)> {
 }
 
 #[tokio::test]
+async fn rejected_credentials_stop_model_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    store(dir.path());
+    let factory = factory(dir.path());
+    for (key, expected, action) in [
+        ("", "stored-key", "Sign in again"),
+        ("own-key", "own-key", "Replace CURSOR_API_KEY"),
+    ] {
+        let log = dir.path().join(format!("requests-{expected}.jsonl"));
+        let target = target(
+            &log,
+            &[("FAKE_CURSOR_SCENARIO", "auth"), ("CURSOR_API_KEY", key)],
+        );
+        let probe = factory.probe_instance(&target).await.unwrap();
+        let sent = keys(&log);
+        assert!(
+            sent.iter()
+                .any(|(cmd, value)| cmd == "status" && value == expected)
+        );
+        assert_eq!(probe.auth.status, ServerProviderAuthStatus::Unauthenticated);
+        assert!(probe.message.unwrap().contains(action));
+        assert!(!sent.iter().any(|(cmd, _)| cmd == "--list-models"));
+    }
+}
+
+#[tokio::test]
 async fn a_stored_sign_in_serves_sessions_probes_and_is_signed_out() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

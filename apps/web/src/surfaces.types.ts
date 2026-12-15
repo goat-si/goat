@@ -739,6 +739,12 @@ export declare const V1ThreadRightPanel: ComponentType<{
   readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
   readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
+  /** Cycle 06: the thread's Board tab page (visible false while the panel is closed or closing); absent: no Board offered. */
+  readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
+  /** Cycle 06: the Board tab's needs-you count; id is the element the tab names in aria-describedby. */
+  readonly boardBadge?: ((id: string) => ReactNode) | undefined;
+  /** Cycle 06: the board's needs-you chip (opens the Board tab), shown by the panel controls while the strip has no Board tab. */
+  readonly boardChip?: ReactNode;
 }>;
 /** P3-B: the app-root host of built-in browser tabs (v1 ElectronBrowserHost's role; seam goat2/browser/
  * Goat2BrowserHost.tsx). Mount once inside a V1Boundary; renders nothing outside the desktop app. A tab's <webview>

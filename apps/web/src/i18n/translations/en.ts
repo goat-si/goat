@@ -7,6 +7,8 @@ import ns_authGate from "./en/authGate.json";
 import ns_automations from "./en/automations.json";
 import ns_backgroundWork from "./en/backgroundWork.json";
 import ns_board from "./en/board.json";
+import ns_boardSlash from "./en/boardSlash.json";
+import ns_boardTab from "./en/boardTab.json";
 import ns_botActiveWork from "./en/botActiveWork.json";
 import ns_botChat from "./en/botChat.json";
 import ns_botFace from "./en/botFace.json";
@@ -153,6 +155,8 @@ const catalog = {
   ...ns_automations,
   ...ns_backgroundWork,
   ...ns_board,
+  ...ns_boardSlash,
+  ...ns_boardTab,
   ...ns_botActiveWork,
   ...ns_botChat,
   ...ns_botFace,

@@ -1,3 +1,10 @@
+// The English fallback names this computer the way its platform does (macOS "Mac", Windows "PC", Linux "computer";
+// apps/web/src/i18n/machine.ts), and where a hidden GOAT keeps running (macOS menu bar, Windows and Linux system tray).
+// The web app imports this module for its ids, where there is no process: it then reads as macOS.
+const HOST_PLATFORM = typeof process === "undefined" ? "darwin" : process.platform;
+const THIS_MACHINE_EN = HOST_PLATFORM === "darwin" ? "this Mac" : HOST_PLATFORM === "win32" ? "this PC" : "this computer";
+const RESIDENCY_PLACE_EN = HOST_PLATFORM === "darwin" ? "the menu bar" : "the system tray";
+
 /** Native UI copy. English stays available before the renderer sends its selected catalog. */
 export const DESKTOP_TEXT_EN = {
   file: "File", edit: "Edit", view: "View", speech: "Speech",
@@ -11,9 +18,9 @@ export const DESKTOP_TEXT_EN = {
   trayPinned: "Pinned", trayStopComputerUseOne: "Stop all computer use ({count})", trayStopComputerUseOther: "Stop all computer use ({count})", trayNeedsYouOne: "Needs you {count}", trayNeedsYouOther: "Needs you {count}",
   trayBots: "Bots", trayRunningThreads: "Running threads", trayRecentThreads: "Recent threads", trayMore: "More", trayOpen: "Open",
   trayNewThread: "New Thread", trayQuit: "Quit", trayRunningOne: "{name} · {count} running", trayRunningOther: "{name} · {count} running",
-  quitCountOne: "{count} thread running on this Mac will stop", quitCountOther: "{count} threads running on this Mac will stop",
+  quitCountOne: `{count} thread running on ${THIS_MACHINE_EN} will stop`, quitCountOther: `{count} threads running on ${THIS_MACHINE_EN} will stop`,
   quitDetail: "Keep GOAT 2 running in the background to let them finish, or quit and stop them.",
-  quitUnknown: "Work running on this Mac may stop",
+  quitUnknown: `Work running on ${THIS_MACHINE_EN} may stop`,
   quitUnknownDetail: "GOAT 2 could not check whether threads are running. Keep it running in the background, or quit and stop it.",
   quitKeep: "Keep Running in Background", quitStop: "Quit and Stop", cancel: "Cancel",
   updateUnavailable: "Updates unavailable", updateUnavailableMessage: "Automatic updates are not available right now.",
@@ -47,7 +54,7 @@ export const DESKTOP_TEXT_EN = {
   installAfterWork: "Install when work finishes",
   backgroundFailure: "GOAT 2 could not keep running in the background",
   backgroundFailureDetail: "Nothing was stopped. Quit again to stop the work, or keep the app open.",
-  residencyNotice: "GOAT is still running in the menu bar · Change in Settings",
+  residencyNotice: `GOAT is still running in ${RESIDENCY_PLACE_EN} · Change in Settings`,
   residencyQuitOne: "1 run will stop",
   residencyQuitOther: "{count} runs will stop",
   residencyQuitUnknown: "Active runs may stop",
@@ -225,7 +232,7 @@ export const DESKTOP_TEXT_EN = {
   updateInstallTranslocated: "GOAT can't update itself while it runs from where it was downloaded. Move GOAT to Applications and reopen it. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
   updateInstallReadOnly: "GOAT can't update itself from a read-only disk. Move GOAT to Applications and reopen it. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
   updateInstallReadOnlyVolume: "GOAT can't update itself on a read-only volume. Move GOAT to Applications or another writable location and reopen it.",
-  updateInstallNeedsAdmin: "Your account can't write to GOAT or its folder, so installing updates needs an administrator. Servers this app connects to, including this Mac's SSH runtime, still update on their own.",
+  updateInstallNeedsAdmin: `Your account can't write to GOAT or its folder, so installing updates needs an administrator. Servers this app connects to, including ${THIS_MACHINE_EN}'s SSH runtime, still update on their own.`,
   updateInstallWindowsCustomFolder: "GOAT is installed in a folder you chose, and its updates can only replace its default folder, so it can't update itself. Uninstall it, then run the latest installer. Servers this app connects to still update on their own.",
   updateInstallLinuxFlatpak: "GOAT is installed through Flatpak, so automatic updates are managed by Flatpak. Run flatpak update to upgrade GOAT.",
   updateInstallLinuxSnap: "GOAT is installed through Snap, so automatic updates are managed by Snap. Run snap refresh to upgrade GOAT.",

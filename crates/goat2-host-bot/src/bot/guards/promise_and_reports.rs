@@ -76,10 +76,14 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
         })
     });
     let watches = host.pr_watch_count(thread);
+    // A bot's `bot.wait_until` watches for it and wakes it when the condition holds: that backs
+    // a "I'll tell you when it's done" as much as a running worker does.
+    let waits = crate::bot::registry::bot_of_thread(host, thread)
+        .map_or(0, |bot| crate::bot::active_wait_count(host, &bot.bot_id));
     let open = OpenObligations {
         running_children: children,
         open_ledger_entries: ledger,
-        active_waits: 0,
+        active_waits: waits,
         active_pr_watches: watches,
         scheduled_tasks_created_in_run: scheduled,
         open_human_asks: fold

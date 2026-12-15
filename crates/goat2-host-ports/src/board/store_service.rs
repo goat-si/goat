@@ -25,6 +25,8 @@ pub trait BoardEffects: Send + Sync + 'static {
     /// A new (not replayed) post committed: hand `outcome.deliveries` to the recipients' mailboxes, wake
     /// `outcome.woken` threads and, when `outcome.wake_owner`, the owner.
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome);
+    /// Re-arm the host timer after the journal commit, including when the RPC is cancelled.
+    fn waiter_parked(&self, _board_id: &BoardId, _expires_at_ms: u64) {}
     /// The board was tombstoned: drop queued deliveries and cancelled waiters for it.
     fn tombstoned(&self, board_id: &BoardId, outcome: &TombstoneOutcome);
 }
@@ -154,7 +156,15 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
         input: BoardWaitInput,
     ) -> BoardServiceResult<BoardWaitResult> {
         let caller = caller.clone();
-        self.run(move |store| store.wait(&caller, &input)).await
+        let effects = self.effects.clone();
+        self.run(move |store| {
+            let result = store.wait(&caller, &input)?;
+            if let BoardWaitResult::Parked { waiter } = &result {
+                effects.waiter_parked(&input.board_id, waiter.expires_at_ms);
+            }
+            Ok(result)
+        })
+        .await
     }
 
     async fn ack(

@@ -164,6 +164,8 @@ pub enum WakeConfirm {
     Delivery(DeliveryIntent),
     /// A parked `board.wait`: `close_waiter`.
     Waiter(BoardWaiterView),
+    /// No match before the deadline. Close only after the timeout input was accepted.
+    Timeout(BoardWaiterView),
 }
 
 /// One wake the host owes a thread for a board.
@@ -229,6 +231,18 @@ impl BoardWake {
         }
     }
 
+    /// No match before the deadline: a wake for no event, so it is never merged.
+    pub(crate) fn timeout(board: &BoardId, waiter: &BoardWaiterView, thread: &ThreadId) -> Self {
+        Self {
+            text: format!(
+                "{BOARD_WAKE_TEXT_PREFIX}Your board.wait on board {board} timed out after seq {}. Read it with board.read.",
+                waiter.after_seq
+            ),
+            confirm: WakeConfirm::Timeout(waiter.clone()),
+            ..Self::waiter(board, waiter, thread, None)
+        }
+    }
+
     /// Whether this wake also answers a parked `board.wait`.
     pub fn wakes_waiter(&self) -> bool {
         std::iter::once(&self.confirm)
@@ -264,17 +278,15 @@ pub fn merge_wakes(wakes: Vec<BoardWake>) -> Vec<BoardWake> {
 }
 
 impl crate::store::PostOutcome {
-    /// The wakes this post owes: each delivery, and each parked asynchronous `board.wait` it
-    /// satisfied (a synchronous wait is answered in its own call), one per thread ([merge_wakes]).
+    /// The wakes this post owes: each delivery, and each parked wait it satisfied (an answer-specific
+    /// one too, which returns before its wake), one per thread and event ([merge_wakes]).
     pub fn wakes(&self, board_id: &BoardId) -> Vec<BoardWake> {
         let deliveries = self
             .deliveries
             .iter()
             .map(|delivery| BoardWake::delivery(board_id, delivery));
         // Waiters in id order, as a restart lists them, so the merged wake keeps its request id.
-        let mut woken: Vec<_> = (self.woken.iter())
-            .filter(|(waiter, _)| waiter.until_answer_to.is_none())
-            .collect();
+        let mut woken: Vec<_> = self.woken.iter().collect();
         woken.sort_by(|a, b| a.0.waiter_id.cmp(&b.0.waiter_id));
         let event = Some(&self.result.event.event_id);
         let waiters = (woken.into_iter())

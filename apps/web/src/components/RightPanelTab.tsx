@@ -5,6 +5,7 @@ import { useWebT } from "../i18n/index";
 // Everything else verbatim; relative imports point at the
 // lifted modules. docs/PROVENANCE.md bridge table.
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
+import { BoardGlyph } from "../board/BoardGlyph.tsx";
 import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import type { SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "./pullRequestTabReference";
@@ -152,6 +153,8 @@ function SurfaceIcon({
   switch (surface.kind) {
     case "agents":
       return <UsersIcon className="size-3 shrink-0" />;
+    case "board":
+      return <BoardGlyph size={12} className="size-3 shrink-0" />;
     case "preview":
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":
@@ -379,6 +382,10 @@ export function RightPanelTab(
     tooltip?: string | undefined;
     /** GOAT 2: an answer not seen yet (a hidden Side tab): the blue #0169CC dot on the icon (PRD part3/side-chat.md section 3). */
     unread?: boolean | undefined;
+    /** GOAT 2: a count drawn after the title (the Board tab's needs-you count); it carries its own text under badgeId,
+     * which the tab names in aria-describedby. */
+    badge?: ReactNode;
+    badgeId?: string | undefined;
   },
 ) {
   const t = useWebT();
@@ -477,6 +484,7 @@ export function RightPanelTab(
           </TooltipPopup>
         </Tooltip>
       )}
+      {props.badge ?? null}
     </>
   );
   return (
@@ -518,6 +526,7 @@ export function RightPanelTab(
         id={props.tabId}
         aria-label={title}
         aria-selected={props.active}
+        aria-describedby={props.badge ? props.badgeId : undefined}
         aria-description={[props.unread ? t("rightPanel.newAnswer") : null, audio === "muted" ? t("rightPanel.audioMuted") : audio === "audible" ? t("rightPanel.audioPlaying") : null, props.sleeping ? t("rightPanel.tabSleeping") : null].filter(Boolean).join(", ") || undefined}
         aria-controls={props.active ? props.panelId : undefined}
         tabIndex={props.active ? 0 : -1}

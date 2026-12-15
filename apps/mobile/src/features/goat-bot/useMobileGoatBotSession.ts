@@ -37,6 +37,7 @@ import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { couldBeBotNoReplyPlaceholderPrefix } from "@goat2/client/bot-notify-dedup";
 import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { AuthOrchestrationReadScope, sessionGrantsScope, type AuthSessionState } from "@goat2/contracts";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -88,6 +89,8 @@ import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileTaskChips } from "./useMobileTaskChips";
 import { goatBotOutboxStore } from "./goatBotOutboxStore";
+import { goatBotSettingsOwnerId } from "./goatBotSettingsSession";
+import { useGoatBotOwnSheetCover } from "./useGoatBotOwnSheetCover";
 import {
   settleMobileGoatBotEnsure,
   goatBotSessionKey,
@@ -107,9 +110,6 @@ const NO_TASK_IDS: ReadonlyArray<string> = [];
 // A chat with no conversation to read has no history on its way.
 const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
   Atom.withLabel("goat-bot-history-status:none"),
-);
-const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
-  Atom.withLabel("goat-bot-history-error:none"),
 );
 
 interface Session {
@@ -194,7 +194,7 @@ function goat2HostShownKeys(
 }
 const NO_PERMISSION = Atom.make(false);
 const NO_CONNECTION = Atom.make(null);
-const NO_SESSION_STATE = Atom.make<AsyncResult.AsyncResult<unknown, unknown> | null>(null);
+const NO_SESSION_STATE = Atom.make<AsyncResult.AsyncResult<AuthSessionState, unknown> | null>(null);
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => {
@@ -571,6 +571,13 @@ export function useMobileGoatBotSession(
   chatThreadId: ThreadId | null = null,
   main: BotProfile | null = null,
   directRoster?: DirectRosterAccess,
+  /**
+   * The chat's route and the owner of the settings sheet straight above it (null when none). While
+   * that owner is this chat's own and the conversation stays live, the conversation stays drawn (its
+   * history, rows, activity and live status). Ensuring, sending, typing, acknowledgements and
+   * refreshes still follow visible.
+   */
+  ownSheet: { readonly routeKey: string; readonly coveringOwner: string | null } | null = null,
 ) {
   const home = useMobileGoatBotHomeMode();
   const route = home.poolRoute;
@@ -874,13 +881,17 @@ export function useMobileGoatBotSession(
       ? mapped && history.bot.threadId === main?.sessionThreadId && routeStillLive(route, route.environmentId)
       : savedBot?.environmentId === environmentId && history.savedThreadId === savedBot?.threadId);
   const bot = refused ? null : (confirmedBot ?? (waitingForConfirmation ? history.bot : savedBot));
+  // The bot's shell is also read under a sheet over the chat, so a deleted bot releases it there.
+  const sheetReadable = !!ownSheet && !!sessionStateResult && AsyncResult.isSuccess(sessionStateResult) &&
+    sessionGrantsScope(sessionStateResult.value, AuthOrchestrationReadScope);
+  const shellWatched = visible || (sheetReadable && ownSheet.coveringOwner !== null);
   const threadRef = useMemo(
-    () => (visible && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
-    [visible, bot],
+    () => (shellWatched && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
+    [shellWatched, bot],
   );
   const shell = useThreadShell(threadRef);
   const shellReadiness = useEnvironmentShellReadiness(
-    visible ? (bot?.environmentId ?? null) : null,
+    shellWatched ? (bot?.environmentId ?? null) : null,
   );
   const seenBot = useRef<string | null>(null);
   useEffect(() => {
@@ -926,30 +937,52 @@ export function useMobileGoatBotSession(
     sessionTarget === null || chatThreadId === null
       ? sessionTarget
       : { ...sessionTarget, threadId: chatThreadId };
+  // The sheet this chat presents names its route and the conversation it shows.
+  const settingsOwnerId = goatBotSettingsOwnerId(
+    ownSheet?.routeKey ?? "", target?.environmentId ?? null, target?.threadId ?? null, member?.botId,
+  );
+  // Observe the displayed member or tab as well as the main bot. These are local shell reads.
+  const watchThread = visible || (sheetReadable && ownSheet.coveringOwner === settingsOwnerId);
+  const watchedEnvironment = watchThread ? target?.environmentId ?? null : null;
+  const watchedThread = watchThread ? target?.threadId ?? null : null;
+  const watchedRef = useMemo(
+    () => watchedEnvironment !== null && watchedThread !== null
+      ? scopeThreadRef(watchedEnvironment, watchedThread) : null,
+    [watchedEnvironment, watchedThread],
+  );
+  const watchedShell = useThreadShell(watchedRef);
+  const { behindOwnSheet, historyError } = useGoatBotOwnSheetCover({
+    thread: watchedRef,
+    isRosterCurrent,
+    focused: visible,
+    ownerId: settingsOwnerId,
+    coveringOwner: ownSheet?.coveringOwner ?? null,
+    connectionKey,
+    account: home.account ?? null,
+    readable: sheetReadable && canOperate && target !== null && (member === null || memberActive) &&
+      shell?.deletedAt == null && watchedShell?.deletedAt == null,
+    hasShell: watchedShell !== null,
+    shellLive: shellReadiness.status === "live",
+  });
+  const displayed = visible || behindOwnSheet;
   // The live roster already authorized the main preview. Let that same conversation paint
   // while the separate status check runs. Never substitute it for an action or outbox target.
-  const firstRead = visible && target === null && member === null && !requestedTaskId &&
+  const firstRead = displayed && target === null && member === null && !requestedTaskId &&
     !chatThreadId && connected && canOperate && connectionKey !== null && !sessionPending &&
     (ensure.state === "idle" || ensure.state === "pending") &&
     route && main && routeStillLive(route, main.environmentId) ? main : null;
   const displayItems = useGoatBotTimelineVisibleTurnItems({
-    environmentId: visible ? (target?.environmentId ?? firstRead?.environmentId ?? null) : null,
-    threadId: visible ? (target?.threadId ?? firstRead?.sessionThreadId ?? null) : null,
+    environmentId: displayed ? (target?.environmentId ?? firstRead?.environmentId ?? null) : null,
+    threadId: displayed ? (target?.threadId ?? firstRead?.sessionThreadId ?? null) : null,
   });
   const visibleTurnItems = firstRead ? NO_ITEMS : displayItems;
   // Where the conversation's history stands: "empty" before anything arrived, "synchronizing"
   // while a snapshot loads. Read for the same thread and lifetime as the items above.
-  const historyEnvironmentId = visible ? (target?.environmentId ?? null) : null;
-  const historyThreadId = visible ? (target?.threadId ?? null) : null;
-  const historyRef = useMemo(
-    () =>
-      historyEnvironmentId === null || historyThreadId === null
-        ? null
-        : scopeThreadRef(historyEnvironmentId, historyThreadId),
-    [historyEnvironmentId, historyThreadId],
-  );
+  const historyEnvironmentId = displayed ? (target?.environmentId ?? null) : null;
+  const historyThreadId = displayed ? (target?.threadId ?? null) : null;
+  const historyRef = displayed ? watchedRef : null;
   // The shown conversation's thread: its running turn and the provider that turn runs on.
-  const chatShell = useThreadShell(historyRef);
+  const chatShell = displayed ? watchedShell : null;
   const historyProjection = useResidentThreadProjection(historyRef);
   const chatActivityRun = useMemo(
     () =>
@@ -962,10 +995,6 @@ export function useMobileGoatBotSession(
   );
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
-  );
-  // A stream that failed before anything arrived stays "empty"; its error says it will not arrive.
-  const historyError = useAtomValue(
-    historyRef === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(historyRef),
   );
   const queue = session?.queue;
   const allPending = refused ? EMPTY_PENDING : (session?.pending ?? EMPTY_PENDING);
@@ -997,15 +1026,15 @@ export function useMobileGoatBotSession(
   // The bot's work list (its home sheet and known task ids) follows its own conversation, main
   // bot and members alike; a streaming answer does not refetch it.
   const workRevision = useMemo(
-    () => (visible ? goatBotWorkRevision(visibleTurnItems) : null),
-    [visible, visibleTurnItems],
+    () => (displayed ? goatBotWorkRevision(visibleTurnItems) : null),
+    [displayed, visibleTurnItems],
   );
   const taskChips = useMobileTaskChips(visibleTurnItems, workRevision);
   const refreshThreads = threads.refresh;
   // oxlint-disable-next-line goat/react-effect-budget -- Refresh the bot's task list when its conversation's task records change.
   useEffect(() => {
-    if (workRevision !== null) refreshThreads();
-  }, [workRevision, refreshThreads]);
+    if (visible && workRevision !== null) refreshThreads();
+  }, [visible, workRevision, refreshThreads]);
   const targetThreadId = target?.threadId ?? null;
   const pendingInputs = useMemo(
     () =>
@@ -1023,7 +1052,7 @@ export function useMobileGoatBotSession(
     (item.type === "user_message" && item.attachments.length === 0 && item.channel === undefined)
   ) ? displayItems : null, [firstRead, displayItems]);
   const rowItems = preview ?? visibleTurnItems;
-  const rowPending = preview ? EMPTY_PENDING : pendingInputs;
+  const rowPending = !displayed || preview ? EMPTY_PENDING : pendingInputs;
   const rows = useMemo(
     () =>
       buildGoatBotTimeline({
@@ -1067,7 +1096,7 @@ export function useMobileGoatBotSession(
     () => new Set<string>(streamingReplySources.keys()),
     [streamingReplySources],
   );
-  const reading = useReplying(replyingSince, visible);
+  const reading = useReplying(replyingSince, displayed);
   const turnsWaiting = useMemo(() => goatBotTurnsWaiting(visibleTurnItems), [visibleTurnItems]);
   const activityTask = useMemo(
     () => goatBotActivityTask({ visibleTurnItems, readers: goatBotItemReaders }),
@@ -1077,14 +1106,14 @@ export function useMobileGoatBotSession(
   // Thread keys carry no host, so remote work is never looked up locally.
   const workerRef = useMemo(
     () =>
-      !visible || worker === undefined || worker.host !== undefined
+      !displayed || worker === undefined || worker.host !== undefined
         ? null
         : scopeThreadRef(worker.environmentId, worker.threadId),
-    [visible, worker],
+    [displayed, worker],
   );
   const workerShell = useThreadShell(workerRef);
   const workerProjection = useResidentThreadProjection(workerRef);
-  const activity = visible
+  const activity = displayed
     ? goatBotActivity({
         reading,
         task: activityTask,
@@ -1097,7 +1126,7 @@ export function useMobileGoatBotSession(
   // The tasks GOAT Bot left running, for the chat's Active Work pill; recomputed only when the list or chips change.
   const activeWork = useMemo(() => mobileBotActiveWork(keptWork, taskChips), [keptWork, taskChips]);
   const liveStatus = deriveSessionLiveStatus({
-    visible, chatShell, historyProjection, visibleTurnItems,
+    visible: displayed, chatShell, historyProjection, visibleTurnItems,
     streamingReplyCount: streamingReplyIds.size, reading,
     turnsWaitingCount: turnsWaiting.length, activeWork, activity, connected,
   });
@@ -1290,6 +1319,9 @@ export function useMobileGoatBotSession(
     taskChips,
     /** The environment of the bot whose history is shown; before a move confirms, the old one. */
     historyEnvironmentId: target?.environmentId ?? null,
+    /** The owner the chat's settings sheet presents under, and whether it keeps the chat drawn now. */
+    settingsOwnerId,
+    behindOwnSheet,
     /** The conversation shown: the member's own, else the main bot's. */
     threadId: target?.threadId ?? null,
     /** The shown conversation's thread shell (running turn, its model); null until known. */

@@ -197,7 +197,7 @@ pub(crate) async fn pass(host: &Host) -> Result<(), String> {
         let pending = host
             .board()
             .with_store(move |s| match s.summary(&key)? {
-                Some(_) => Ok(Some(s.remote_owed_wakes(&key)?)),
+                Some(_) => Ok(Some(s.owed_wakes(&key)?)),
                 None => Ok(None),
             })
             .await;
@@ -301,7 +301,7 @@ async fn send(host: &Host, outbox: &BoardWakeOutbox, entry: OutboxEntry) -> Resu
     let board = wake.board_id.clone();
     host.board()
         .with_store(move |s| {
-            let merged = (s.remote_owed_wakes(&board)?.into_iter())
+            let merged = (s.owed_wakes(&board)?.into_iter())
                 .find(|w| w.thread == wake.thread_id && is_cause(&w.confirm, &wake.cause));
             if let Some(merged) = merged {
                 s.confirm_folded(&merged)?;
@@ -324,7 +324,7 @@ async fn send(host: &Host, outbox: &BoardWakeOutbox, entry: OutboxEntry) -> Resu
 /// The push wake cause of a board wake's confirm, and when it stops being sent.
 fn cause_of(confirm: &WakeConfirm, now: u64) -> (BoardWakeCause, u64) {
     match confirm {
-        WakeConfirm::Waiter(waiter) => {
+        WakeConfirm::Waiter(waiter) | WakeConfirm::Timeout(waiter) => {
             let cause = BoardWakeCause::Waiter {
                 waiter_id: waiter.waiter_id.clone(),
                 after_seq: waiter.after_seq,
@@ -345,9 +345,10 @@ fn cause_of(confirm: &WakeConfirm, now: u64) -> (BoardWakeCause, u64) {
 /// Whether a board wake's own confirm is the one a push wake was sent for.
 fn is_cause(confirm: &WakeConfirm, cause: &BoardWakeCause) -> bool {
     match (confirm, cause) {
-        (WakeConfirm::Waiter(w), BoardWakeCause::Waiter { waiter_id, .. }) => {
-            w.waiter_id == *waiter_id
-        }
+        (
+            WakeConfirm::Waiter(w) | WakeConfirm::Timeout(w),
+            BoardWakeCause::Waiter { waiter_id, .. },
+        ) => w.waiter_id == *waiter_id,
         (
             WakeConfirm::Delivery(d),
             BoardWakeCause::Delivery {

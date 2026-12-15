@@ -5,7 +5,7 @@
 //! second store on the same folder gets [BoardError::Busy]. The wait-for graph spans every board of the
 //! store; the lock order is always board, then graph.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -84,9 +84,20 @@ impl FileBoardStore {
         let owner = board
             .owner_thread_id()
             .ok_or_else(|| BoardError::InvalidInput("invalid board id".into()))?;
-        let handle = Arc::new(Mutex::new(BoardHandle::open(layout, &owner, &self.stats)?));
+        let handle = self.reopen(layout, &owner)?;
         boards.insert(board.clone(), Arc::clone(&handle));
         Ok(Some(handle))
+    }
+
+    fn reopen(&self, layout: BoardLayout, owner: &ThreadId) -> BoardResult<Shared> {
+        let mut handle = BoardHandle::open(layout, owner, &self.stats)?;
+        let mut graph = self.graph()?;
+        if let Err(error) = handle.restore_wait_edges(&mut graph, self.clock.now_ms(), &self.stats)
+        {
+            graph.remove_board(&handle.board_id);
+            return Err(error);
+        }
+        Ok(Arc::new(Mutex::new(handle)))
     }
 
     fn with_board<T>(
@@ -225,32 +236,79 @@ impl FileBoardStore {
         Ok(owners)
     }
 
-    /// The wakes a board still owes: queued deliveries and parked asynchronous waiters with a matching
-    /// event (every waiter on a tombstoned board), one per thread and event ([crate::wake::merge_wakes], as a
-    /// post hands them over). Each stays owed until [Self::confirm_wake].
+    /// The wakes a board still owes: queued deliveries and parked waiters with a matching event
+    /// (every waiter on a tombstoned board), one per thread and event ([crate::wake::merge_wakes], as
+    /// a post hands them over). Each stays owed until [Self::confirm_wake].
     pub fn owed_wakes(&self, board: &BoardId) -> BoardResult<Vec<BoardWake>> {
-        self.merged_wakes(board, false)
+        self.with_board(board, |handle| {
+            let waiters = handle.pending_wake_events(&self.stats)?;
+            Ok(merged_wakes(board, &handle.pending_deliveries(), waiters))
+        })
     }
 
-    /// [Self::owed_wakes] for a remote member's push wakes, which also carry synchronous waiters.
-    pub fn remote_owed_wakes(&self, board: &BoardId) -> BoardResult<Vec<BoardWake>> {
-        self.merged_wakes(board, true)
+    /// The earliest parked wait on each board opened by startup reconciliation.
+    pub fn wait_deadlines(&self) -> BoardResult<Vec<(BoardId, u64)>> {
+        let handles: Vec<_> = self
+            .boards
+            .lock()
+            .map_err(poisoned)?
+            .values()
+            .cloned()
+            .collect();
+        let mut alarms = Vec::new();
+        for handle in handles {
+            let handle = handle.lock().map_err(poisoned)?;
+            if let Some(at) = handle.state.waiters.values().map(|w| w.expires_at_ms).min() {
+                alarms.push((handle.board_id.clone(), at));
+            }
+        }
+        Ok(alarms)
     }
 
-    fn merged_wakes(&self, board: &BoardId, synchronous: bool) -> BoardResult<Vec<BoardWake>> {
-        let deliveries = self.pending_deliveries(board)?;
-        let waiters = self.with_board(board, |handle| handle.pending_wake_events(&self.stats))?;
-        let waiters = (waiters.iter())
-            .filter(|(waiter, ..)| synchronous || waiter.until_answer_to.is_none())
-            .map(|(waiter, thread, event)| {
-                BoardWake::waiter(board, waiter, thread, event.as_ref())
-            });
-        Ok(crate::wake::merge_wakes(
-            (deliveries.iter())
-                .map(|delivery| BoardWake::delivery(board, delivery))
-                .chain(waiters)
-                .collect(),
-        ))
+    /// Recheck the journal under the board lock at the deadline. A superseded wait
+    /// is gone, and a timely match awaiting confirmation still owns its original wake.
+    pub fn deadline_wakes(&self, board: &BoardId) -> BoardResult<(Vec<BoardWake>, Option<u64>)> {
+        self.with_board(board, |handle| {
+            let now = self.clock.now_ms();
+            let mut next = None;
+            let (mut wakes, mut matched) = (Vec::new(), Vec::new());
+            for waiter in handle.state.waiters.values() {
+                if waiter.expires_at_ms > now {
+                    next = Some(waiter.expires_at_ms.min(next.unwrap_or(u64::MAX)));
+                    continue;
+                }
+                let Some(member) = handle.state.members.get(&waiter.member_id) else {
+                    continue;
+                };
+                if !member.active || member.membership_generation != waiter.membership_generation {
+                    continue;
+                }
+                let thread = &member.thread_key;
+                let event = match handle.state.tombstoned {
+                    true => None,
+                    false => handle.waiter_match(waiter, member, &self.stats)?,
+                };
+                if handle.state.tombstoned || event.is_some() {
+                    matched.push((waiter.clone(), thread.clone(), event));
+                } else {
+                    wakes.push(BoardWake::timeout(board, waiter, thread));
+                }
+            }
+            // A timely match keeps the wake it is owed, merged with its event's delivery as a post
+            // and a restart hand it over, so it carries a request id the thread may already hold.
+            if !matched.is_empty() {
+                matched.sort_by(|a, b| a.0.waiter_id.cmp(&b.0.waiter_id));
+                let due: HashSet<_> = matched.iter().map(|(w, ..)| w.waiter_id.clone()).collect();
+                let covers = |c: &WakeConfirm| {
+                    matches!(c, WakeConfirm::Waiter(w) if due.contains(&w.waiter_id))
+                };
+                let owed = merged_wakes(board, &handle.pending_deliveries(), matched);
+                wakes.extend(owed.into_iter().filter(|wake| {
+                    std::iter::once(&wake.confirm).chain(&wake.also).any(covers)
+                }));
+            }
+            Ok((wakes, next))
+        })
     }
 
     /// Pins `thread`'s results to wake `owner` (an explicit request to be woken by them), whether or
@@ -315,7 +373,10 @@ impl FileBoardStore {
             WakeConfirm::Delivery(d) => {
                 (self.mark_accepted(board, &d.event_id, &d.member_id)).map(|_| ())
             }
-            WakeConfirm::Waiter(w) => (self.close_waiter(board, &w.waiter_id, "woken")).map(|_| ()),
+            WakeConfirm::Timeout(w) => {
+                (self.close_waiter(board, &w.waiter_id, "expired")).map(drop)
+            }
+            WakeConfirm::Waiter(w) => (self.close_waiter(board, &w.waiter_id, "woken")).map(drop),
         }
     }
 }
@@ -334,11 +395,7 @@ impl BoardStore for FileBoardStore {
         let existing = match boards.get(&board) {
             Some(handle) => Some(Arc::clone(handle)),
             None if layout.journal.is_file() => {
-                let handle = Arc::new(Mutex::new(BoardHandle::open(
-                    layout.clone(),
-                    owner,
-                    &self.stats,
-                )?));
+                let handle = self.reopen(layout.clone(), owner)?;
                 boards.insert(board.clone(), Arc::clone(&handle));
                 Some(handle)
             }
@@ -389,10 +446,10 @@ impl BoardStore for FileBoardStore {
         input: &BoardPostInput,
         admission: &dyn AttachmentAdmission,
     ) -> BoardResult<PostOutcome> {
-        let (now, at) = self.now();
         // A satisfied synchronous wait keeps its wait-for edge until the host confirms the wake
         // (close_waiter), so a crossed wait is still refused while the thread is blocked.
         self.with_board(&input.board_id, |board| {
+            let (now, at) = self.now();
             board.post(caller, input, admission, now, at, &self.stats)
         })
     }
@@ -434,7 +491,7 @@ impl BoardStore for FileBoardStore {
             let thread = caller.thread_key().cloned();
             let (result, _) = board.leave(caller, now, at)?;
             if let Some(thread) = thread {
-                self.graph()?.remove_waiter(&thread);
+                self.graph()?.remove_on_board(&thread, &board.board_id);
             }
             Ok(result)
         })
@@ -471,7 +528,7 @@ impl BoardStore for FileBoardStore {
                 .filter(|waiter| waiter.until_answer_to.is_some())
             {
                 if let Some(member) = handle.state.members.get(&waiter.member_id) {
-                    graph.remove_waiter(&member.thread_key);
+                    graph.remove_on_board(&member.thread_key, board);
                 }
             }
             Ok(expired)
@@ -501,7 +558,7 @@ impl BoardStore for FileBoardStore {
                 });
             }
             if let Ok(mut graph) = self.graph.lock() {
-                graph.remove_waiter(caller_thread);
+                graph.remove_on_board(caller_thread, &board.board_id);
             }
         }
     }
@@ -605,7 +662,7 @@ impl BoardStore for FileBoardStore {
             let sync_thread = handle.sync_waiters.get(waiter_id).cloned();
             let closed = handle.close_waiter(waiter_id, reason)?;
             if let Some(thread) = sync_thread {
-                self.graph()?.remove_waiter(&thread);
+                self.graph()?.remove_on_board(&thread, board);
             }
             Ok(closed)
         })
@@ -618,4 +675,19 @@ impl BoardStore for FileBoardStore {
     fn stats(&self) -> StoreStats {
         self.stats.snapshot()
     }
+}
+
+/// Deliveries, then waiters with the event that satisfied each, merged one per thread and event.
+fn merged_wakes(
+    board: &BoardId,
+    deliveries: &[crate::DeliveryIntent],
+    waiters: Vec<(
+        BoardWaiterView,
+        ThreadId,
+        Option<goat2_contracts::BoardEventId>,
+    )>,
+) -> Vec<BoardWake> {
+    let deliveries = deliveries.iter().map(|d| BoardWake::delivery(board, d));
+    let waiters = (waiters.iter()).map(|(w, t, e)| BoardWake::waiter(board, w, t, e.as_ref()));
+    crate::wake::merge_wakes(deliveries.chain(waiters).collect())
 }

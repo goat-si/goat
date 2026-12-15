@@ -26,7 +26,7 @@ use goat2_contracts::{
 use goat2_engine_api::EngineEvent;
 use serde_json::{Map, Value, json};
 
-use crate::flavor::{AcpFlavor, SubagentSessionEvent, SubagentUpdate};
+use crate::flavor::{AcpFlavor, SubagentBatch, SubagentSessionEvent, SubagentUpdate};
 use crate::items::{
     ToolState, TurnProjector, content_text, now_ms, rfc3339_ms, unfinished_stop_message,
 };
@@ -248,6 +248,7 @@ struct LiveSubagentSnapshot {
 
 #[derive(Debug)]
 struct Subagent {
+    batch: Option<SubagentBatch>,
     native_task_id: String,
     owner_turn_id: String,
     child_session_id: Option<String>,
@@ -538,13 +539,20 @@ impl SubagentTracker {
                 && let Some(subagent) = flavor.extract_subagent(&normalized)
                 && is_terminal(subagent.status.clone())
             {
-                self.apply(flavor, subagent, turn, out);
+                self.apply_launch(flavor, &normalized, subagent, turn, out);
             }
             return ToolRoute::Handled;
         };
         // v1 :2519-2526: a subagent tool without its input yet is not projected.
-        if native_children && flavor.is_provisional_subagent_tool(&normalized) {
-            self.held_tools.insert(id, merged);
+        if extraction && flavor.is_provisional_subagent_tool(&normalized) {
+            // A replayed partial notification must not replace an expanded launch's input.
+            if !self.subagents.iter().any(|s| {
+                s.batch
+                    .as_ref()
+                    .is_some_and(|batch| batch.tool_call_id == id)
+            }) {
+                self.held_tools.insert(id, merged);
+            }
             return ToolRoute::Handled;
         }
         // v1 :2618-2621: a poll of a background task this turn registered resembles subagent
@@ -568,7 +576,7 @@ impl SubagentTracker {
         {
             self.launch_tools.insert(id.clone());
             self.held_tools.insert(id, merged);
-            self.apply(flavor, subagent, turn, out);
+            self.apply_launch(flavor, &normalized, subagent, turn, out);
             return ToolRoute::Handled;
         }
         if self.launch_tools.contains(&id) {
@@ -583,11 +591,39 @@ impl SubagentTracker {
         ToolRoute::Project(update.clone())
     }
 
+    fn apply_launch(
+        &mut self,
+        flavor: &dyn AcpFlavor,
+        tool: &ToolState,
+        update: SubagentUpdate,
+        turn: &mut Option<TurnRef<'_>>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        if let Some((batch, workers)) = flavor.subagent_batch(tool, &update) {
+            for worker in workers {
+                self.apply_update(flavor, worker, Some(&batch), turn, out);
+            }
+        } else {
+            self.apply(flavor, update, turn, out);
+        }
+    }
+
     /// v1 `emitSubagent` (:1790-2070).
     pub fn apply(
         &mut self,
         flavor: &dyn AcpFlavor,
         update: SubagentUpdate,
+        turn: &mut Option<TurnRef<'_>>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        self.apply_update(flavor, update, None, turn, out);
+    }
+
+    fn apply_update(
+        &mut self,
+        flavor: &dyn AcpFlavor,
+        update: SubagentUpdate,
+        batch: Option<&SubagentBatch>,
         turn: &mut Option<TurnRef<'_>>,
         out: &mut Vec<EngineEvent>,
     ) {
@@ -644,6 +680,7 @@ impl SubagentTracker {
                     });
                 }
                 self.subagents.push(Subagent {
+                    batch: None,
                     native_task_id: update.native_task_id.clone(),
                     owner_turn_id: active.turn_id.to_owned(),
                     child_session_id: None,
@@ -674,6 +711,9 @@ impl SubagentTracker {
         };
         let cleaned_model = update.model.as_deref().and_then(|m| self.clean_model(m));
         let subagent = &mut self.subagents[index];
+        if let Some(batch) = batch {
+            subagent.batch = Some(batch.clone());
+        }
         if let Some(title) = update
             .title
             .as_deref()
@@ -812,6 +852,7 @@ impl SubagentTracker {
                 && blocks_settlement(s.status.clone());
             if is_target || active_sibling {
                 siblings.push(crate::flavor::UnboundSubagent {
+                    batch: s.batch.clone(),
                     native_task_id: s.native_task_id.clone(),
                     role: s.title.clone().unwrap_or_default(),
                     prompt: s.prompt.clone(),

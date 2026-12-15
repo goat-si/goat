@@ -81,6 +81,8 @@ export interface GoatBotComposerPaneProps {
   readonly visible: boolean;
   readonly foreground?: boolean | undefined;
   readonly openerCovered: boolean;
+  /** The owner this chat's settings sheet presents under (the session's settingsOwnerId). */
+  readonly settingsOwnerId: string;
   readonly homeOpen: boolean;
   readonly member: BotProfile | null;
   readonly taskId?: ChannelTaskId | undefined;
@@ -473,7 +475,7 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
 
   const openModelSettings = useGoatBotSettingsSheet({
     menu: modelMenu,
-    ownerId: `goat-bot:${historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
+    ownerId: props.settingsOwnerId,
     editorRef: inputRef,
     prompt: text,
     onPromptChange: replacePrompt,

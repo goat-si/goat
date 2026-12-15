@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "Provider-Befehl ausführen",
   "composer.providerSkill": "{provider} Fähigkeit",
+  "composer.queued.boardWake": "Board-Aktualisierung",
   "composer.queued.cancelEdit": "Abbrechen",
   "composer.queued.cancelEditAria": "Bearbeiten der Nachricht in der Warteschlange abbrechen",
   "composer.queued.collapseAria": "Nachrichten in der Warteschlange einklappen",

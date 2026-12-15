@@ -36,6 +36,13 @@ const route = vi.hoisted(() => ({
   historyStatus: "live" as string,
   historyError: null as unknown,
   historyReads: [] as string[],
+  underOwnSheet: undefined as boolean | undefined,
+  // The root stack: this chat's route and whatever was pushed over it.
+  stack: [{ key: "bot-route", name: "GoatBot" }] as Array<{ key: string; name: string }>,
+  // Whose settings session the presented sheet shows.
+  sheetOwner: null as string | null,
+  // The stack's index when a test sets one; the top route otherwise.
+  navIndex: null as number | null,
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -59,7 +66,11 @@ vi.mock("react-native-reanimated", () => ({
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => route.focused,
   useNavigation: () => ({ canGoBack: () => false, goBack: () => {}, dispatch: () => {} }),
+  useRoute: () => ({ key: "bot-route" }),
+  useNavigationState: <T,>(select: (state: { index: number; routes: typeof route.stack }) => T) =>
+    select({ index: route.navIndex ?? route.stack.length - 1, routes: route.stack }),
 }));
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotPresentedSettingsOwner: () => route.sheetOwner }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => route.active && route.foreground,
   useAppForeground: () => route.foreground,
@@ -120,10 +131,13 @@ vi.mock("./GoatBotScreen", () => ({
     seen?: boolean;
     taskId?: string;
     member?: { botId: string } | null;
+    ownSheet?: { routeKey: string; coveringOwner: string | null };
   }) => {
     route.snapshot = props.readSnapshot;
     route.screenForeground = props.foreground;
     route.screenSeen = props.seen;
+    // The route hands the session the owner of a sheet over it that it may keep the chat drawn for.
+    route.underOwnSheet = props.ownSheet === undefined ? undefined : props.ownSheet.coveringOwner !== null;
     route.screenTask = props.taskId;
     route.screenMember = props.member === undefined ? undefined : (props.member?.botId ?? null);
     return null;
@@ -208,7 +222,118 @@ it("keeps the unread boundary across a moment of inactivity, writes no visit the
   await view.unmount();
 });
 
+const BOT = { key: "bot-route", name: "GoatBot" };
+const SHEET = { key: "sheet", name: "ThreadSettingsSheet" };
+const MODELS = { key: "models", name: "ThreadModelPicker" };
+// A settings session this route presented (goatBotSettingsOwnerId); the session checks the rest.
+const OWN = JSON.stringify(["goat-bot", "bot-route", "env", "sheet-thread", "main"]);
+
+it("keeps the visit and the chat drawn under its own model sheet, marks nothing read there, and reads what came on return", async () => {
+  Object.assign(route, { focused: true, foreground: true, active: true, threadId: "sheet-thread" });
+  route.stack = [BOT];
+  route.visit.mockClear();
+  route.shell = { lastVisitedAt: at(1) };
+  route.preview = { unread: true, at: at(2) };
+  const view = await mount();
+  const opened = route.snapshot;
+  expect(opened).toMatchObject({ readUpTo: at(1), newestAtOpen: at(2) });
+  route.shell = { lastVisitedAt: at(2) };
+  await view.show();
+  route.visit.mockClear();
+  // The Reasoning sheet is pushed over the chat, then the model list over the sheet; a reply lands.
+  route.focused = false;
+  route.stack = [BOT, SHEET];
+  route.sheetOwner = OWN;
+  await view.show();
+  expect(route.snapshot).toMatchObject({ key: opened?.key, readUpTo: at(1), newestAtOpen: at(2) });
+  expect(route.underOwnSheet).toBe(true);
+  expect(route.screenSeen).toBe(false);
+  route.stack = [BOT, SHEET, MODELS];
+  route.preview = { unread: true, at: at(5) };
+  await view.show();
+  expect(route.underOwnSheet).toBe(true);
+  expect(route.visit).not.toHaveBeenCalled();
+  expect(route.snapshot).toMatchObject({ key: opened?.key, readUpTo: at(1) });
+  // The sheet closes: the same visit and "New" boundary, the reply that came under it is new, and it is read now.
+  route.focused = true;
+  route.stack = [BOT];
+  route.sheetOwner = null;
+  await view.show();
+  expect(route.underOwnSheet).not.toBe(true);
+  expect(route.snapshot).toMatchObject({
+    key: opened?.key,
+    readUpTo: at(1),
+    newestAtOpen: at(2),
+    away: [{ after: at(2), upTo: at(5) }],
+  });
+  expect(route.visit).toHaveBeenLastCalledWith(
+    expect.objectContaining({ input: { threadId: "sheet-thread", visitedAt: at(5) } }),
+  );
+  await view.unmount();
+});
+
+it("ends the visit and lets the chat go when anything but its own sheet covers it", async () => {
+  Object.assign(route, { focused: true, foreground: true, active: true, threadId: "covered-thread" });
+  route.stack = [BOT];
+  route.visit.mockClear();
+  route.shell = { lastVisitedAt: at(1) };
+  route.preview = { unread: true, at: at(2) };
+  const view = await mount();
+  expect(route.snapshot).not.toBeNull();
+  route.focused = false;
+  route.sheetOwner = OWN;
+  const covers = [
+    // A thread opened over the chat, and a sheet that thread opened.
+    [BOT, { key: "thread", name: "Thread" }],
+    [BOT, { key: "thread", name: "Thread" }, SHEET],
+    // Another bot screen (a task) opened over this one, and its own sheet.
+    [BOT, { key: "task", name: "GoatBot" }, SHEET],
+    // Some other sheet straight over the chat.
+    [BOT, { key: "queue", name: "ThreadQueue" }],
+    // The model list alone is not the sheet this chat opens first.
+    [BOT, MODELS],
+    // A second sheet, or a second model list, is not the one the chat's control opened.
+    [BOT, SHEET, SHEET],
+    [BOT, SHEET, MODELS, MODELS],
+    [BOT, SHEET, MODELS, { key: "thread", name: "Thread" }],
+  ];
+  for (const stack of covers) {
+    route.stack = stack;
+    await view.show();
+    expect(route.underOwnSheet).not.toBe(true);
+    expect(route.snapshot).toBeNull();
+  }
+  // Its own sheet's place, but a session another route or a thread presented, or none.
+  route.stack = [BOT, SHEET];
+  const otherRoute = JSON.stringify(["goat-bot", "bot-route-2", "env", "sheet-thread", "main"]);
+  for (const owner of [otherRoute, "goat-bot:env:main", "thread:env:t1", null]) {
+    route.sheetOwner = owner;
+    await view.show();
+    expect(route.underOwnSheet).not.toBe(true);
+    expect(route.snapshot).toBeNull();
+  }
+  route.sheetOwner = OWN;
+  // The stack's index is below the routes listed over the chat (one is on its way out).
+  route.stack = [BOT, SHEET, { key: "thread", name: "Thread" }];
+  route.navIndex = 1;
+  await view.show();
+  expect(route.underOwnSheet).not.toBe(true);
+  route.navIndex = null;
+  route.stack = [BOT, SHEET];
+  // The app goes to the background under its own sheet: the visit ends there too.
+  route.foreground = false;
+  await view.show();
+  expect(route.underOwnSheet).not.toBe(true);
+  expect(route.snapshot).toBeNull();
+  expect(route.visit).toHaveBeenCalledTimes(1);
+  route.foreground = true;
+  route.stack = [BOT];
+  route.sheetOwner = null;
+  await view.unmount();
+});
+
 it("keeps its own read position for a server that does not track visits", async () => {
+  route.stack = [{ key: "bot-route", name: "GoatBot" }];
   Object.assign(route, {
     focused: true,
     foreground: true,

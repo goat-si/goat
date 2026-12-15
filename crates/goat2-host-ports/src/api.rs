@@ -771,6 +771,17 @@ pub trait WsHost: Send + Sync + 'static {
     fn board(&self) -> Option<Arc<crate::board::HostBoardRuntime>> {
         None
     }
+    /// The host resolves trust from the thread's full lineage. Without a resolver, refuse joins.
+    fn board_partition(&self, _thread: &ThreadId) -> Option<goat2_contracts::BoardTrustPartition> {
+        None
+    }
+    /// Keep a Hub-owned board write admitted through commit. Ordinary boards need no guard.
+    async fn begin_board_write(
+        &self,
+        _board: &goat2_contracts::BoardId,
+    ) -> Result<Option<Box<dyn Send + Sync>>, String> {
+        Err("board write admission unavailable".into())
+    }
     /// Whether the thread still works in its folder: a run, a run start, an open ask or resend, a
     /// worktree being prepared, or live subagents after its run ended (host-core `card_is_busy`).
     /// A host without that runtime state answers true, so a checkpoint file restore refuses.

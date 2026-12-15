@@ -943,7 +943,9 @@ fn parse_session_turn_with_meta(
 }
 
 mod child_discovery;
+mod swarm;
 pub use child_discovery::{list_subagent_sessions, resolve_subagent_children};
+pub(super) use swarm::{SwarmState, swarm_state};
 
 #[cfg(test)]
 mod tests;

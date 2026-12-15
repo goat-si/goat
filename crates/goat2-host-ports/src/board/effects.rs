@@ -16,9 +16,11 @@
 //! (a WebSocket board subscription) or an outbox nudger registers with [BoardEffectHub::register]: it
 //! hears every change but wakes nobody, so it never makes a parked waiter look wakeable.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use goat2_board::store::{PostOutcome, TombstoneOutcome};
 use goat2_contracts::BoardId;
@@ -37,6 +39,9 @@ type Listeners = Vec<(BoardEffectListenerId, bool, Arc<dyn BoardEffects>)>;
 pub struct BoardEffectHub {
     listeners: RwLock<Listeners>,
     next_id: AtomicU64,
+    // At most one timer entry per board, even when a member repeatedly replaces a wait.
+    deadlines: Mutex<HashMap<BoardId, (u64, bool)>>,
+    changed: tokio::sync::Notify,
 }
 
 impl BoardEffectHub {
@@ -75,6 +80,53 @@ impl BoardEffectHub {
         let before = listeners.len();
         listeners.retain(|(listener_id, _, _)| *listener_id != id);
         listeners.len() != before
+    }
+
+    /// A live import needs the same reconciliation as startup. Preserve that request
+    /// when an ordinary timer or retry also arrives for this board.
+    pub fn schedule_check(&self, board_id: &BoardId, at_ms: u64, recover: bool) {
+        self.deadlines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(board_id.clone())
+            .and_modify(|(at, pending)| {
+                *at = (*at).min(at_ms);
+                *pending |= recover;
+            })
+            .or_insert((at_ms, recover));
+        self.changed.notify_one();
+    }
+
+    /// Only the actor wake task consumes this queue. A concurrent park can move the
+    /// alarm earlier. A stale alarm merely causes a fresh check under the board lock.
+    pub async fn next_due_board(&self) -> (BoardId, bool) {
+        loop {
+            let delay = {
+                let mut deadlines = self
+                    .deadlines
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let now = crate::thread_rules::now_ms().max(0) as u64;
+                let first = deadlines.iter().min_by_key(|(_, (at, _))| *at);
+                match first {
+                    Some((board, &(at, recover))) if at <= now => {
+                        let board = board.clone();
+                        deadlines.remove(&board);
+                        return (board, recover);
+                    }
+                    Some((_, (at, _))) => Some(Duration::from_millis(at - now)),
+                    None => None,
+                }
+            };
+            if let Some(delay) = delay {
+                tokio::select! {
+                    _ = self.changed.notified() => {},
+                    _ = tokio::time::sleep(delay) => {},
+                }
+            } else {
+                self.changed.notified().await;
+            }
+        }
     }
 
     /// Every registered listener, wake listeners and live views alike.
@@ -130,6 +182,10 @@ impl BoardEffectHub {
 }
 
 impl BoardEffects for BoardEffectHub {
+    fn waiter_parked(&self, board_id: &BoardId, expires_at_ms: u64) {
+        self.schedule_check(board_id, expires_at_ms, false);
+    }
+
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome) {
         self.each("post", |listener| {
             listener.post_committed(board_id, outcome)

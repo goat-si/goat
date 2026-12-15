@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "Run provider command",
   "composer.providerSkill": "{provider} Skill",
+  "composer.queued.boardWake": "Board update",
   "composer.queued.cancelEdit": "Cancel",
   "composer.queued.cancelEditAria": "Cancel editing queued message",
   "composer.queued.collapseAria": "Collapse queued messages",

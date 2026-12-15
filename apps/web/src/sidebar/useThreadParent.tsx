@@ -1,6 +1,7 @@
 import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 import { lazy, Suspense, useState } from "react";
 import { loadJoinBoardOffer } from "../board/lazy.ts";
+import { openThreadBoard } from "../board/boardPanel.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { webT } from "../i18n/index.ts";
@@ -18,6 +19,8 @@ export function useThreadParent(
   rows: ReadonlyMap<string, Card>,
   localNodeId: string | null,
   onError: (message: string) => void,
+  /** Opens a thread by its sidebar key; the join toast's Open board opens the new parent this way. */
+  onOpenThread?: (threadKey: string) => void,
 ) {
   const [picking, setPicking] = useState<string | null>(null);
   const allowed = (source: Card) => client && isParentRow(source)
@@ -47,7 +50,11 @@ export function useThreadParent(
       if (target && !source.machine && !target.machine) {
         // The move succeeded either way: a failed offer (chunk load, host refusal) shows nothing.
         void loadJoinBoardOffer()
-          .then((offer) => offer({ source: client, parentThreadId: target.id, parentTitle: target.title, threadId: source.id }))
+          .then((offer) => offer({
+            source: client, parentThreadId: target.id, parentTitle: target.title, threadId: source.id,
+            // Rows are keyed by environment-scoped keys; opening a thread and its panel takes the thread's own key.
+            ...(onOpenThread ? { openBoard: () => { const parent = threadKey(target.id, target.machine); openThreadBoard(parent); onOpenThread(parent); } } : {}),
+          }))
           .catch(() => false);
       }
     } catch (error) {

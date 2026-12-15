@@ -1,7 +1,7 @@
 //! Wait-for graph across every board of one store. A synchronous wait adds edges from the waiting
 //! thread to the threads it waits on; an edge that would close a cycle (two or more threads) is refused
 //! with the request already waiting the other way, and a thread blocked on one board cannot block on
-//! another. Edges are process-local: a restart ends every synchronous wait.
+//! another. Edges are rebuilt from parked answer waits when a board reopens.
 
 use crate::{BoardError, BoardResult};
 use goat2_contracts::{BoardEventId, BoardId, ThreadId};
@@ -53,14 +53,32 @@ impl WaitGraph {
                 }
             }
         }
+        self.restore(waiter, targets, request_id, board_id);
+        Ok(())
+    }
+
+    /// Recovery replays previously admitted waits. Even a legacy cycle must not
+    /// prevent the board from opening to process its answers and deadlines.
+    pub(crate) fn restore(
+        &mut self,
+        waiter: &ThreadId,
+        targets: &[ThreadId],
+        request_id: &BoardEventId,
+        board_id: &BoardId,
+    ) {
         self.edges.extend(targets.iter().map(|target| WaitEdge {
             waiter: waiter.clone(),
             target: target.clone(),
             request_id: request_id.clone(),
             board_id: board_id.clone(),
         }));
-        Ok(())
     }
+
+    pub(crate) fn remove_on_board(&mut self, waiter: &ThreadId, board: &BoardId) {
+        self.edges
+            .retain(|e| &e.waiter != waiter || &e.board_id != board);
+    }
+
     pub fn remove_request(&mut self, id: &BoardEventId) -> usize {
         let old = self.edges.len();
         self.edges.retain(|e| &e.request_id != id);

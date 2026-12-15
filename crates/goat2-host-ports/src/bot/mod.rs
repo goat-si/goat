@@ -9,6 +9,7 @@ pub mod decisions;
 pub mod dispatch_safety;
 pub mod empty_prompt;
 pub mod fast_tier;
+pub mod hub_files;
 pub mod model_policy;
 pub mod models;
 pub mod prompts;

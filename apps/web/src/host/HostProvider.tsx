@@ -4,8 +4,8 @@
 // with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
-import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import { refreshCloudAccountStatus, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
+import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
 import type { HostClientActions, MachineOpenState } from "@goat2/client";
@@ -163,6 +163,18 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
   return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
 
+/**
+ * How a boot screen tries again: undefined (reload) on the desktop, whose preload hands the token back; elsewhere a reload
+ * would drop the token hostHttpBase.ts scrubbed from the address, so it reconnects the socket and reads the account again.
+ */
+export function bootRetry(client: HostClient): (() => void) | undefined {
+  if (typeof window !== "undefined" && window.goat2Host) return undefined;
+  return () => {
+    client.reconnectNow();
+    void refreshCloudAccountStatus();
+  };
+}
+
 // The popout does not mount Workspace. Subscribe here too, before either composer
 // can accept text or files, and keep the authenticated shell through later refreshes.
 function InitialAccount({ children, offline }: { children: ReactNode; offline: ReactNode }) {
@@ -170,7 +182,8 @@ function InitialAccount({ children, offline }: { children: ReactNode; offline: R
   const client = useClient();
   const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
   if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
-  return closed && offline ? offline : <RouteSuspenseFallback />;
+  // A desktop page reloads to retry (its preload hands the token back); a ?host= page reconnects in place.
+  return closed && offline ? offline : <BootScreen phase="starting" retry={bootRetry(client)} />;
 }
 
 export function HostProvider({ value, children, offline }: { value: HostContextValue; children: ReactNode; offline?: ReactNode }) {

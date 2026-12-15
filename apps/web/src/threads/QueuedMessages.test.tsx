@@ -124,6 +124,24 @@ it("shows a host wake as a compact notice with Steer now and Remove, and keeps a
   expect(run).toHaveBeenCalledWith({ type: "cancel_queued", threadId: "t", inputId: "wake" });
 });
 
+it("shows a queued board wake as a calm Board update notice without the machine prompt, Edit or Steer", async () => {
+  const run = vi.fn().mockResolvedValue({ ok: true });
+  const board: QueuedInput = { inputId: "board", text: "[board wake] Your board.wait on board brd_thr_abc123 has a matching event after seq 7. Read it with board.read.", mode: "followup", source: { kind: "system" }, creationSource: "server" };
+  await act(async () => { root.render(<QueuedMessages queued={[board]} threadId="t" running run={run} edit={() => {}} />); });
+  const notice = container.querySelector('[data-queued-row-kind="system"]') as HTMLElement;
+  expect(notice.textContent).toContain("Board update");
+  expect(container.textContent).not.toMatch(/\[board wake\]|brd_thr_|board\.read/);
+  expect(notice.querySelector('[aria-label="Steer now"], [aria-label="Edit queued message"]')).toBeNull();
+  await act(async () => { (notice.querySelector('[aria-label="Delete queued message"]') as HTMLElement).click(); });
+  expect(run).toHaveBeenCalledWith({ type: "cancel_queued", threadId: "t", inputId: "board" });
+  await act(async () => { setWebLocaleForTest("ko"); root.render(<QueuedMessages queued={[board]} threadId="t" running={false} run={run} edit={() => {}} />); });
+  expect(container.textContent).toContain("보드 업데이트");
+  expect(container.querySelector('[aria-label="지금 보내기 (대기열은 첫 메시지부터 다시 보내요)"]')).not.toBeNull();
+  // An agent's system send with the same text is its own message, so it keeps its full row and text.
+  await act(async () => { setWebLocaleForTest(null); root.render(<QueuedMessages queued={[{ ...board, createdBy: "agent", senderThreadId: "parent" }]} threadId="t" running run={run} edit={() => {}} />); });
+  expect(container.querySelector('[data-queued-row-kind="user"]')?.textContent).toContain("[board wake] Your board.wait");
+});
+
 it("hides Steer now on a host wake when the running turn cannot take a steer, and shows the host's refusal", async () => {
   const wake: QueuedInput = { inputId: "wake", text: "Check goat-si/goat Full CI run", mode: "followup", source: { kind: "system" } };
   await act(async () => { root.render(<QueuedMessages queued={[wake]} threadId="t" running canPromoteToSteer={false} run={vi.fn()} edit={() => {}} />); });

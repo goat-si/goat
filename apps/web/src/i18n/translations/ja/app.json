@@ -1,4 +1,9 @@
 {
+  "app.boot.connecting": "GOAT ホストに接続しています…",
+  "app.boot.hostDown": "GOAT のローカルホストが停止しました。",
+  "app.boot.retry": "再試行",
+  "app.boot.slow": "いつもより時間がかかっています。",
+  "app.boot.starting": "GOAT を起動しています…",
   "app.botChatTabs.close": "チャットを閉じる",
   "app.botChatTabs.newChat": "新しいチャット",
   "app.botChatTabs.rename": "チャット名を変更",

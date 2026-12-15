@@ -1,6 +1,7 @@
 // Menu-bar residency UI prompts: one-time dismissible first-close notice and active-run quit dialog.
 import { useId, type KeyboardEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { describedMachineKind } from "../i18n/machine.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   SANS_FONT,
@@ -77,7 +78,7 @@ export function FirstCloseResidencyNotice({
           flex: "1 1 auto",
         }}
       >
-        {webT("residency.firstCloseNotice")}
+        {webT(describedMachineKind() === "mac" ? "residency.firstCloseNotice" : "residency.firstCloseNoticeTray")}
       </p>
 
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>

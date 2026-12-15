@@ -256,7 +256,6 @@ pub(super) async fn probe(
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<(ProviderProbeResult, ProbeCatalogUpdate), EngineError> {
     let checked_at = super::events::now();
-    let auth_unknown = || ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown);
     let (status, stdout, stderr) =
         match run_version_probe(binary, env, Duration::from_secs(10)).await? {
             VersionProbeOutput::Missing => {
@@ -269,7 +268,7 @@ pub(super) async fn probe(
                     cli: Some(ServerProviderCli::Missing),
                     binary_path: trim_non_empty(&binary.display().to_string()),
                     status: ServerProviderState::Error,
-                    auth: auth_unknown(),
+                    auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown),
                     models: vec![default_model(profile)],
                     catalog_freshness: None,
                     catalog_fetched_at: None,
@@ -303,16 +302,29 @@ pub(super) async fn probe(
     let (state, inventory, commands) =
         inventory.map_err(|e| EngineError::Transport(super::session::call_reason(&e)))?;
     let parsed = parse_models(&inventory, &state)?;
+    let probe = inventory_probe(binary, profile, version, checked_at, parsed);
+    Ok((
+        probe,
+        ProbeCatalogUpdate::Listed(parse_commands(commands.as_ref())),
+    ))
+}
+
+fn inventory_probe(
+    binary: &Path,
+    profile: PiProfile,
+    version: Option<String>,
+    checked_at: String,
+    parsed: Vec<ServerProviderModel>,
+) -> ProviderProbeResult {
     let authenticated = !parsed.is_empty();
-    let mut auth = auth_unknown();
-    auth.status = if authenticated {
+    let auth = ServerProviderAuth::with_status(if authenticated {
         ServerProviderAuthStatus::Authenticated
     } else {
         ServerProviderAuthStatus::Unauthenticated
-    };
+    });
     let mut models = vec![default_model(profile)];
     models.extend(parsed);
-    let probe = ProviderProbeResult {
+    ProviderProbeResult {
         slash_commands: None,
         skills: None,
         installed: true,
@@ -330,12 +342,18 @@ pub(super) async fn probe(
         catalog_freshness: None,
         catalog_fetched_at: None,
         checked_at,
-        message: None,
-    };
-    Ok((
-        probe,
-        ProbeCatalogUpdate::Listed(parse_commands(commands.as_ref())),
-    ))
+        // v1 provider-pi/src/server/status.ts:691, with the login command for each profile.
+        message: (!authenticated).then(|| {
+            let (login, key) = match profile {
+                PiProfile::Pi => ("/login", "set ANTHROPIC_API_KEY or OPENAI_API_KEY in your environment"),
+                PiProfile::Omo => ("/login <provider>", "add a provider key to ~/.omo/agent/auth.json"),
+            };
+            format!(
+                "Run {} in a terminal and enter {login} to sign in with a subscription. To use an API key, {key}.",
+                profile.binary()
+            )
+        }),
+    }
 }
 
 fn discovery_launch(
@@ -784,6 +802,21 @@ mod tests {
         assert_eq!(version_from_streams(b"", overlong.as_bytes()), None);
         assert_eq!(version_from_streams(b"", b""), None);
         assert_eq!(version_from_streams(b" \n\t ", b"  "), None);
+    }
+
+    #[test]
+    fn empty_inventory_explains_how_to_sign_in_for_each_profile() {
+        for (profile, command) in [(PiProfile::Pi, "pi"), (PiProfile::Omo, "omo")] {
+            let probe = inventory_probe(Path::new(command), profile, None, String::new(), vec![]);
+            assert_eq!(probe.auth.status, ServerProviderAuthStatus::Unauthenticated);
+            assert_eq!(probe.status, ServerProviderState::Warning);
+            let message = probe
+                .message
+                .expect("empty inventory needs sign-in guidance");
+            assert!(message.contains(&format!("Run {command} in a terminal")));
+            assert!(message.contains("/login"));
+            assert!(message.contains("API key"));
+        }
     }
 
     #[test]

@@ -183,6 +183,11 @@ impl BoardHandle {
                     event_id: entry.event_id,
                 });
             }
+            // The request key survives a leave. Check this membership's history before
+            // fetching the event or revealing its id in a compaction error.
+            if entry.seq < caller.visible_from() {
+                return Err(BoardError::HistoryBlocked);
+            }
             if entry.seq < self.header.retained_from_seq {
                 return Err(BoardError::EventCompacted {
                     event_id: entry.event_id,
@@ -305,12 +310,10 @@ impl BoardHandle {
             event: Box::new(event.clone()),
         })?;
         let deliveries = self.deliveries_for(&event, stats);
-        let mut woken = self.ready_waiters(&event);
+        let mut woken = self.ready_waiters(&event, now_ms);
         // A parked wait is woken once, by the first post that matches it (the event a restart lists
         // it for): a later post before its wake is confirmed adds no second wake.
-        woken.retain(|(waiter, _)| {
-            waiter.until_answer_to.is_some() || self.woken_waiters.insert(waiter.waiter_id.clone())
-        });
+        woken.retain(|(waiter, _)| self.woken_waiters.insert(waiter.waiter_id.clone()));
         let wake_owner = match &self.owner_member {
             Some(owner) if !caller.is_owner => self.wake_policy().wakes_owner(&event, owner),
             _ => false,
@@ -357,13 +360,14 @@ impl BoardHandle {
 
     /// Parked waiters this event satisfies. They stay parked (and listed by [Self::pending_wakes])
     /// until the host confirms the wake with [Self::close_waiter], so a crash cannot lose a wake.
-    fn ready_waiters(&self, event: &BoardEvent) -> Vec<(BoardWaiterView, ThreadId)> {
+    fn ready_waiters(&self, event: &BoardEvent, now_ms: u64) -> Vec<(BoardWaiterView, ThreadId)> {
         self.state
             .waiters
             .values()
             .filter_map(|waiter| {
                 let member = self.state.members.get(&waiter.member_id)?;
-                (member.active
+                (now_ms < waiter.expires_at_ms
+                    && member.active
                     && member.membership_generation == waiter.membership_generation
                     && event.seq >= member.joined_at_seq
                     && matches_waiter(waiter, event, &waiter.member_id))
@@ -402,22 +406,32 @@ impl BoardHandle {
             if !member.active || member.membership_generation != waiter.membership_generation {
                 continue;
             }
-            let from = (waiter.after_seq + 1)
-                .max(member.joined_at_seq)
-                .max(self.header.retained_from_seq);
-            let found = self.events_between(from, self.state.high_water, 1, stats, |event| {
-                matches_waiter(waiter, event, &waiter.member_id)
-            })?;
-            if let Some(event) = found.into_iter().next() {
-                out.push((
-                    waiter.clone(),
-                    member.thread_key.clone(),
-                    Some(event.event_id),
-                ));
+            if let Some(event) = self.waiter_match(waiter, member, stats)? {
+                out.push((waiter.clone(), member.thread_key.clone(), Some(event)));
             }
         }
         out.sort_by(|a, b| a.0.waiter_id.cmp(&b.0.waiter_id));
         Ok(out)
+    }
+
+    /// The first event that satisfies `waiter`: the event its wake is for. Replay uses the original
+    /// event time. A late event cannot beat the timer and a timely answer stays a match even when
+    /// its confirmation crosses the deadline.
+    pub(super) fn waiter_match(
+        &self,
+        waiter: &BoardWaiterView,
+        member: &BoardMembership,
+        stats: &StatsCounters,
+    ) -> BoardResult<Option<BoardEventId>> {
+        let from = (waiter.after_seq + 1)
+            .max(member.joined_at_seq)
+            .max(self.header.retained_from_seq);
+        let found = self.events_between(from, self.state.high_water, 1, stats, |event| {
+            matches_waiter(waiter, event, &waiter.member_id)
+                && chrono::DateTime::parse_from_rfc3339(&event.created_at)
+                    .is_ok_and(|at| at.timestamp_millis() < waiter.expires_at_ms as i64)
+        })?;
+        Ok(found.into_iter().next().map(|event| event.event_id))
     }
 
     /// Deliveries not yet handed to their recipient (state queued).
@@ -634,7 +648,7 @@ impl BoardHandle {
         }
         // A thread's synchronous edges all sit on one board (nested waits are refused), so they were here.
         if had_sync && let Ok(mut graph) = graph.lock() {
-            graph.remove_waiter(&thread_key);
+            graph.remove_on_board(&thread_key, &self.board_id);
         }
         let mut added_edges = false;
         if let Some(ask_id) = &input.until_answer_to {
@@ -649,7 +663,7 @@ impl BoardHandle {
             waiter: probe.clone(),
         }) {
             if added_edges && let Ok(mut graph) = graph.lock() {
-                graph.remove_waiter(&thread_key);
+                graph.remove_on_board(&thread_key, &self.board_id);
             }
             return Err(error);
         }
@@ -660,7 +674,43 @@ impl BoardHandle {
         Ok(BoardWaitResult::Parked { waiter: probe })
     }
 
-    /// The threads an ask waits on: its recipients, every other active member for a broadcast, or the
+    /// Rebuild only live blocking edges. A departed target or compacted ask can no
+    /// longer block another thread, but the waiter still gets its answer or timeout.
+    pub(super) fn restore_wait_edges(
+        &mut self,
+        graph: &mut WaitGraph,
+        now_ms: u64,
+        stats: &StatsCounters,
+    ) -> BoardResult<()> {
+        if self.state.tombstoned {
+            return Ok(());
+        }
+        for waiter in self.state.waiters.values() {
+            if waiter.expires_at_ms <= now_ms {
+                continue;
+            }
+            let Some(ask) = &waiter.until_answer_to else {
+                continue;
+            };
+            let Some(member) = self.state.members.get(&waiter.member_id) else {
+                continue;
+            };
+            let thread = &member.thread_key;
+            let principal = AuthenticatedPrincipal::thread(thread.clone(), member.trust_partition);
+            let caller = self.resolve(&principal)?;
+            let targets = match self.ask_targets(ask, &caller, stats) {
+                Ok(targets) => targets,
+                Err(BoardError::InvalidInput(_) | BoardError::HistoryBlocked) => continue,
+                Err(error) => return Err(error),
+            };
+            graph.restore(thread, &targets, ask, &self.board_id);
+            self.sync_waiters
+                .insert(waiter.waiter_id.clone(), thread.clone());
+        }
+        Ok(())
+    }
+
+    /// The threads an ask waits on: its original recipients, or the
     /// owner when it named nobody.
     fn ask_targets(
         &self,
@@ -668,12 +718,12 @@ impl BoardHandle {
         caller: &Caller,
         stats: &StatsCounters,
     ) -> BoardResult<Vec<ThreadId>> {
-        let seq = self
+        let index = self
             .state
             .events
             .get(ask_id)
-            .map(|index| index.seq)
             .ok_or_else(|| BoardError::InvalidInput("unknown ask".into()))?;
+        let seq = index.seq;
         if seq < caller.visible_from() {
             return Err(BoardError::HistoryBlocked);
         }
@@ -686,7 +736,8 @@ impl BoardHandle {
             ));
         }
         let members: Vec<&BoardMemberId> = if ask.broadcast {
-            self.state.active_members.iter().collect()
+            // Including later joins can invent a crossed wait on recovery.
+            index.receipts.keys().collect()
         } else if ask.to.is_empty() {
             self.owner_member.iter().collect()
         } else {

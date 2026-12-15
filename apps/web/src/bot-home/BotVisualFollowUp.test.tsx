@@ -105,7 +105,10 @@ async function openVisual(cardPatch: Parameters<typeof makeBotCard>[1] = {}) {
   teardown.push(mounted.unmount);
   const reply = ["Here is the trend:", "", "```live-html", '<div class="viz-card">chart</div>', "```"].join("\n");
   act(() => emitAssistant(transport, THREAD, 1, "msg-viz", reply));
-  await flush();
+  await act(async () => {
+    // ChatMarkdown imports LiveVisualFrame on the first live-html fence.
+    await vi.dynamicImportSettled();
+  });
   const frame = mounted.host.querySelector<HTMLIFrameElement>('[data-message-id="msg-viz"] iframe');
   expect(frame).not.toBeNull();
   await act(async () => {

@@ -1,5 +1,5 @@
-// Screenshots of the composer's queue banner with a host wake (a pull request watch update) shown as a compact notice
-// row next to a person's message, in light and dark, with the app's tokens.
+// Screenshots of the composer's queue banner with a host wake (a pull request watch update) and a board wake shown as
+// compact notice rows next to a person's message, in light and dark, with the app's tokens.
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
@@ -18,6 +18,13 @@ const QUEUED: QueuedInput[] = [
     text: "Updates on 3 pull requests GOAT is watching for you, oldest first: #4301 checks passed, #4302 1 new comment, #4303 was merged",
     mode: "followup",
     source: { kind: "system" },
+  },
+  {
+    inputId: "board",
+    text: "[board wake] Your board.wait on board brd_thr_4f2a has a matching event after seq 12. Read it with board.read.",
+    mode: "followup",
+    source: { kind: "system" },
+    creationSource: "server",
   },
   { inputId: "agent", text: "Rebase onto goat2 and push again", mode: "followup", source: { kind: "system" }, createdBy: "agent", senderThreadId: "thr_parent" },
   { inputId: "person", text: "Also update the changelog when you are done", mode: "followup", source: { kind: "user" } },
@@ -40,6 +47,9 @@ for (const theme of ["light", "dark"] as const) {
       const notice = host.querySelector('[data-queued-row-kind="system"]');
       expect(notice?.textContent).toContain("Updates on 3 pull requests");
       expect(notice?.querySelector('[aria-label="Edit queued message"], [aria-label="Reorder queued message (arrow keys)"]')).toBeNull();
+      const board = host.querySelectorAll('[data-queued-row-kind="system"]')[1];
+      expect(board?.textContent).toBe("Board update");
+      expect(host.textContent).not.toContain("[board wake]");
       expect(host.querySelectorAll('[data-queued-row-kind="user"]')).toHaveLength(2);
       await page.screenshot({ element: host, path: "../../../../.vitest/queued-system-notice-" + theme + ".png" });
     } finally {
