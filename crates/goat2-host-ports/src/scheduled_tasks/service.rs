@@ -79,6 +79,27 @@ impl ScheduledTaskService {
         &self.active_runs
     }
 
+    /// Carry the Bot guard's decision past removal of the internal reply sink.
+    /// A firing registers before admission. Until it learns its run id, retain
+    /// candidate decisions by exact id, never by thread alone. Dropping the
+    /// firing also drops these marks.
+    pub fn withhold_bot_result(&self, thread: &ThreadId, run: &RunId) {
+        let mut active = self.active_runs.lock().unwrap_or_else(|p| p.into_inner());
+        for entry in active.values_mut() {
+            if &entry.thread_id == thread && entry.run_id.as_ref().is_none_or(|id| id == run) {
+                entry.withheld_runs.insert(run.clone());
+            }
+        }
+    }
+
+    pub fn bot_result_withheld(&self, firing: &str, run: &RunId) -> bool {
+        self.active_runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(firing)
+            .is_some_and(|entry| entry.withheld_runs.contains(run))
+    }
+
     /// Descendant threads spawned by scheduled runs.
     pub fn scheduled_descendants(&self) -> &Arc<Mutex<HashSet<ThreadId>>> {
         &self.scheduled_descendants
@@ -543,6 +564,27 @@ impl ScheduledTaskService {
 #[cfg(test)]
 mod memory_origin_tests {
     use super::*;
+
+    #[test]
+    fn internal_result_mark_survives_a_missed_start_and_expires_with_the_firing() {
+        let service = ScheduledTaskService::in_memory(None).unwrap();
+        let thread = ThreadId::new("thread");
+        let guard = ActiveRunGuard::register(
+            &service.active_runs,
+            "task".into(),
+            "firing".into(),
+            thread.clone(),
+            false,
+            false,
+        );
+        let run = RunId::new("internal");
+        service.withhold_bot_result(&thread, &run);
+        guard.set_run_id(&run);
+        assert!(service.bot_result_withheld("firing", &run));
+        assert!(!service.bot_result_withheld("firing", &RunId::new("next")));
+        drop(guard);
+        assert!(!service.bot_result_withheld("firing", &run));
+    }
 
     #[test]
     fn memory_webhook_origin_matches_only_the_firing_input() {

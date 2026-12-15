@@ -307,8 +307,10 @@ pub(super) async fn finish_watched_run(
     };
     let (reply_text, already_notified) = read_run_reply_and_notified(host, thread_id, run_id).await;
     let nothing_to_do = succeeded && reply_text.as_deref().is_some_and(quiet::is_silent_reply);
-    let notify =
-        should_notify_for_run(firing.notification_policy, succeeded, reply_text.as_deref());
+    let withheld =
+        bot && run_id.is_some_and(|id| host.scheduled_tasks().bot_result_withheld(firing_id, id));
+    let notify = !withheld
+        && should_notify_for_run(firing.notification_policy, succeeded, reply_text.as_deref());
     let notification_suppressed = Some(!notify);
 
     if notify && !already_notified && host.store().card(thread_id).is_some() {

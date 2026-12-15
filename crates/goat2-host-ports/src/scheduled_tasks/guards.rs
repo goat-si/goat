@@ -42,6 +42,9 @@ pub struct ActiveScheduledRun {
     pub run_id: Option<RunId>,
     pub fresh_thread: bool,
     pub webhook: bool,
+    /// Internal runs that ended before the watcher settled this firing. A
+    /// delayed watcher can still be missing its run id when the guard finishes.
+    pub(super) withheld_runs: HashSet<RunId>,
 }
 
 /// RAII guard clearing `ScheduledTaskService::running` when the ticker task exits or is aborted.
@@ -79,6 +82,7 @@ impl ActiveRunGuard {
                 run_id: None,
                 fresh_thread,
                 webhook,
+                withheld_runs: HashSet::new(),
             },
         );
         Self {

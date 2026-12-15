@@ -406,6 +406,9 @@ pub(super) fn finish_internal(host: &Host, thread: &ThreadId, run: &RunId) -> bo
         g.scheduled_runs.remove(run);
         owed
     };
+    // Still under the actor fence. No scheduler fallback may publish an
+    // internal answer after this run's sink has been removed.
+    host.scheduled_tasks().withhold_bot_result(thread, run);
     if owed.is_empty() {
         return true;
     }

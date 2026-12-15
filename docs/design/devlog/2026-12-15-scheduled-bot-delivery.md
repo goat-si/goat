@@ -59,3 +59,13 @@ and refusal separately, and leaves an unresolved input unsettled.
 `cargo test --locked -p goat2-host-scheduler --lib missed_start_recovers` passed with
 known and missed starts, an unrelated later failure, an unknown input and a queued
 cancellation after a success. The retry guard test passed in the 288-test Bot suite.
+
+## Internal handoff
+
+Review of `d8d73d0f17` confirmed the catch-up correction but identified a separate
+delivery risk. `cargo test --locked -p goat2-host --test board_bot_collab an_internal_steer_withholds`
+reproduced a board handoff steering into a running routine and the scheduler
+posting its withheld answer. The Bot guard now marks the internal run on the
+active firing under the thread fence. The watcher checks that exact run ID
+before any fallback. Dropping the firing clears the decision. The marker stays
+in memory and changes no persisted or wire format.
