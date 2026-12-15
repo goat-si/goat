@@ -528,6 +528,57 @@ it("checks only new text for rich content across streaming and task updates", as
   expect(byTestId("rn-feed")).not.toBeNull();
 });
 
+it("does no row work when a long chat renders again with nothing its rows read", async () => {
+  let reads = 0;
+  const watched = { ...bot("past", "Earlier reply"), get id() { reads += 1; return "past"; } };
+  const earlier = Array.from({ length: 1500 }, (_, i) => [user("u" + i, "Question " + i), bot("b" + i, "Done " + i)]).flat();
+  const onOpenEvent = () => undefined;
+  const streaming = new Set(["tail"]);
+  const idle = new Set<string>();
+  const captions = new Map<string, string>();
+  // As GoatBotScreen renders it: a new paging object, source map and inline callbacks each time, same contents.
+  const frame = (items: ReadonlyArray<GoatBotChatItem>, live: boolean) => props(items, {
+    onOpenEvent,
+    captions,
+    history: { hasMoreHistory: true, loading: false, error: null, cursor: "c1", onLoadEarlier: vi.fn(), onLoadThrough: vi.fn(async () => true) },
+    streaming: live ? streaming : idle,
+    streamingSources: live ? new Map([["tail", "source"]]) : new Map(),
+  });
+  const tailParses = () => vi.mocked(splitGoatBotReply).mock.calls.filter(([text]) => text.startsWith("Tail |")).length;
+
+  const items = [watched, ...earlier, bot("tail", "")];
+  live.text.set("tail", "Tail | one");
+  await show(frame(items, true));
+  expect(rows()).toHaveLength(items.length);
+  const sent = feed.batches.length;
+  vi.mocked(splitGoatBotReply).mockClear();
+  commits.mockClear();
+  reads = 0;
+  for (let i = 0; i < 3; i += 1) await show(frame(items, true));
+  expect(commits.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(tailParses()).toBe(0);
+  expect(reads).toBe(0);
+  expect(feed.batches).toHaveLength(sent);
+
+  live.text.set("tail", "Tail | one two");
+  await show(frame(items, true));
+  expect(tailParses()).toBe(1);
+  expect(feed.batches.slice(sent).flatMap((batch) => (batch as RowBatch).ops)).toEqual([
+    { op: "appendText", id: "tail", lane: "text", offset: "Tail | one".length, text: " two", base: 0 },
+  ]);
+
+  const done = [watched, ...earlier, bot("tail", "Tail | one two")];
+  await show(frame(done, false));
+  expect(rows().at(-1)).toMatchObject({ id: "tail", text: { value: "Tail | one two" } });
+  expect(rows().at(-1)).not.toHaveProperty("streaming");
+  const settled = feed.batches.length;
+  reads = 0;
+  for (let i = 0; i < 3; i += 1) await show(frame(done, false));
+  expect(reads).toBe(0);
+  expect(feed.batches).toHaveLength(settled);
+  expect(byTestId("native-feed")).not.toBeNull();
+});
+
 it("prepares before paging, guards loading and retry, and refreshes only after the last prepend", async () => {
   const earlier = vi.fn();
   const refresh = vi.fn();

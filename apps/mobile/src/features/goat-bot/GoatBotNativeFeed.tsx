@@ -49,6 +49,8 @@ const RETRY_DELAY_MS = 16;
 const APPLY_TIMEOUT_MS = 5_000;
 /** The strip of RN rows under the list never takes more than this share of the feed. */
 const DOCK_MAX_HEIGHT = "45%";
+/** What a chat on the RN feed maps: one array, so the mapper keeps its result across renders. */
+const NO_ITEMS: ReadonlyArray<GoatBotChatItem> = [];
 
 function isTerminalBackendUnavailableError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
@@ -558,7 +560,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const liveText = new Map([...heldLiveText].filter(([itemId]) => streamingSources.has(itemId)));
   const theme = goatBotNativeFeedTheme(themeVariables, appearance.baseFontSize);
   const mapped = mapChat({
-    items: mode === "rn" ? [] : items,
+    items: mode === "rn" ? NO_ITEMS : items,
     liveText,
     streaming,
     captions,

@@ -129,6 +129,31 @@ describe("mapGoatBotNativeRows", () => {
     }
   });
 
+  it("returns the previous window itself when a render brings no new row input", () => {
+    const project = createNativeChatMapper();
+    const items = [user("u", "Hello"), event("e", "Paused Daily brief", { subject: routine }), bot("b", "")];
+    const stable = input(items, { streaming: new Set(["b"]), opensEvent: () => false });
+    const first = project({ ...stable, liveText: new Map([["b", "Hi"]]) });
+    // A rebuilt live text map and label object with the same contents, as each feed render makes them.
+    const same = project({ ...stable, liveText: new Map([["b", "Hi"]]), labels: { ...labels } });
+    expect(same).toBe(first);
+    const grown = project({ ...stable, liveText: new Map([["b", "Hi there"]]) });
+    expect(grown).not.toBe(first);
+    expect(grown.rows.at(-1)?.text?.value).toBe("Hi there");
+    expect(grown.rows[0]).toBe(first.rows[0]);
+    // Every input the rows read still remaps: whether an event opens, a settled proposal, captions and labels.
+    const opens = project({ ...stable, liveText: new Map([["b", "Hi there"]]), opensEvent: () => true });
+    expect(opens.rows[1]).toMatchObject({ kind: "botActivity", id: "e" });
+    const captioned = project({ ...stable, liveText: new Map([["b", "Hi there"]]), opensEvent: () => true, captions: new Map([["b", "Model B"]]) });
+    expect(captioned.rows.at(-1)).toMatchObject({ model: "Model B" });
+    const relabeled = project({ ...stable, items: [bot("n", "x"), { kind: "unread", id: "unread-divider", count: 1 }], labels: { ...labels, newMessages: "Neu" } });
+    expect(relabeled.rows.at(-1)).toMatchObject({ kind: "separator", label: "Neu" });
+    const idle = input(items);
+    const settled = project(idle);
+    expect(project({ ...idle, liveText: new Map() })).toBe(settled);
+    expect(project({ ...idle, settledProposals: new Set(["prop_1"]) })).not.toBe(settled);
+  });
+
   it("uses source ids for live overrides even when two different render keys share an id", () => {
     const project = createNativeChatMapper();
     const items = [bot("shared", "", { renderKey: "r:0" }), bot("shared", "", { renderKey: "r:1" })];
