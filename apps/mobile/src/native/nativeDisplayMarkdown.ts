@@ -1,5 +1,5 @@
 import { findSafeSettledPrefixEnd } from "../lib/markdownDocument";
-import { nativeDollarTextMarkdown, nativeMathMarkdown } from "./nativeMathMarkdown";
+import { nativeDollarTextMarkdown, nativeMathMarkdown, nativeMathSettles } from "./nativeMathMarkdown";
 
 type SettledDisplay = { readonly math: boolean; readonly source: string; readonly output: string };
 
@@ -8,9 +8,10 @@ const settled: SettledDisplay[] = [];
 
 /**
  * The copy MD4C draws: with math on, typeset formulas; with math off, every dollar as text. Both
- * passes start over at a blank line outside code, so a streamed reply transforms only what follows
- * its settled prefix (the boundaries the native stream cache treats as safe). A copy that keeps its
- * own repaired source (notes) gets formulas only, as the caller verifies taps against that source.
+ * passes start over at a block boundary the native stream cache treats as safe, once the math scan
+ * has no code span or fence open there, so a streamed reply transforms only what follows its settled
+ * prefix. A copy that keeps its own repaired source (notes) gets formulas only, as the caller
+ * verifies taps against that source.
  */
 export function nativeDisplayMarkdown(
   markdown: string,
@@ -30,11 +31,13 @@ export function nativeDisplayMarkdown(
   const end = findSafeSettledPrefixEnd(markdown, from);
   // A reference definition (or another whole-document construct) can change any earlier block.
   if (end < from) return transform(markdown);
-  if (end > from) {
+  // The math scan can carry an open code span across a blank line; settle only where it closed.
+  const piece = markdown.slice(from, end);
+  if (end > from && (!mathRenderingEnabled || nativeMathSettles(piece))) {
     entry = {
       math: mathRenderingEnabled,
       source: markdown.slice(0, end),
-      output: (entry?.output ?? "") + transform(markdown.slice(from, end)),
+      output: (entry?.output ?? "") + transform(piece),
     };
   }
   if (!entry) return transform(markdown);

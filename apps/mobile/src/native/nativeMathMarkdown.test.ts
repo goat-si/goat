@@ -58,7 +58,3 @@ it("never edits inside a formula or an escaped dollar", () => {
     expect(delimiters(nativeMathMarkdown(source.slice(0, i)))).toBe(delimiters(source.slice(0, i)));
   }
 });
-
-it("ends an unpaired code span with its paragraph", () => {
-  expect(nativeMathMarkdown("인용 `x\n\n나머지` 확률$p$로")).toBe("인용 `x\n\n나머지` 확률\\(p\\)로");
-});

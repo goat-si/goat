@@ -429,6 +429,9 @@ it.each([true, false])("refuses a code-hidden task whose drawn label matches a l
     "    a\n  2. [ ] **가격 $5(세금 포함)**를 확인\n\n- [ ] 가격 $5(세금 포함)를 확인",
     "    a\n  2. [ ] 가격 $5(세금 포함)를 ||확인||\n\n- [ ] **가격 $5(세금 포함)**를 확인",
     settled + "\n[r]: https://example.org",
+    // goat2 refuses this tap with math on. With math off goat2 already accepts it: the note view
+    // draws the source unchanged there, so that case predates this display pass.
+    ...(math ? ["intro `\n\n    a\n  2. [ ] ||$HOME$||\n\n- [ ] $HOME$"] : []),
   ]) {
     drawnNote(settled, math);
     const labels = nativeTaskTexts(drawnNote(body, math), math);

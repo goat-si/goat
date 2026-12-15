@@ -24,6 +24,15 @@ it("streams the same display copy as one pass over the whole reply", () => {
   }
 });
 
+it("keeps a code span that the scan closes after an escaped backtick", () => {
+  const reply = "Use `\\`\n\nEscape `\\` in `echo $HOME`\n\nend\n";
+  for (let i = 1; i <= reply.length; i++) {
+    const prefix = reply.slice(0, i);
+    expect(nativeDisplayMarkdown(prefix, true)).toBe(nativeMathMarkdown(prefix));
+  }
+  expect(nativeDisplayMarkdown(reply, true)).toContain("`echo $HOME`");
+});
+
 it("gives a copy that keeps its own source (notes) formulas only", () => {
   expect(nativeDisplayMarkdown("**확률 $p$**로 확률$p$로", true, true)).toBe("**확률 $p$**로 확률\\(p\\)로");
   expect(nativeDisplayMarkdown("**확률 $p$**로", false, true)).toBe("**확률 $p$**로");
