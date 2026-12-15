@@ -49,5 +49,18 @@ rebuild a cell, even when a restored styled entry has new owners.
 
 ## Verification
 
-Baseline dependency install and disk preflight passed. Implementation awaits independent design review.
+Observed on the mobile branch goat/9c756da6 (2026-12-15). Disk preflight and frozen install passed.
+Gate D-1 failed at a584ce60cf (one P1) and passed at 5a05476210 (zero P0/P1).
+RED at 3f2925fea1 produced 174/183 Kotlin fixture checks, two failing JUnit cases,
+a split bracket display, a missing Bot preference and a missing viewer module.
+443098d007 adds the native runs, worker queues, theme setting, viewer guards and tests.
+During implementation the focused mobile run passed 83 tests, the Kotlin harness passed
+183/183, the Gradle release compile and 26 debug tests passed, and the installed C
+parser probe reproduced the corrected text. The Android reuse test explicitly lays
+out its attached wrap-content view before comparing heights. The exact-head reruns
+and final review are recorded in the PR. The code preserves raw row selection through
+apps/mobile/modules/goat-thread-feed/ios/FeedTextSelection.swift:5–27 and Android
+spanned text. The pixel cache uses the allocated formula slot as the width constraint.
+The Swift harness exercises parsing and slots without the CocoaPods binary.
+NOT RUN: Apple SDK build, Catalyst tests and real 60/120 Hz frame measurements on Linux.
 NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430).
