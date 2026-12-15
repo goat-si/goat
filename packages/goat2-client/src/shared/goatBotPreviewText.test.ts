@@ -19,3 +19,27 @@ describe("goatBotPreviewText reads a message as one plain line", () => {
     expect(goatBotPreviewText(markdown)).toBe(plain);
   });
 });
+
+describe("bounded card previews", () => {
+  it.each([
+    ["**`20261215.1` 머지**했습니다: - **PR #6063** (모바일 `아이린` 봇 ...", "20261215.1 머지했습니다: PR #6063 (모바일 아이린 봇 ..."],
+    ["> ## 확인\r\n- [X] __merged__  *now*\n1. _ok_ ~~old~~", "확인 merged now ok old"],
+    ["goat_thread_send user__id _private $10 2*3 a - b 1.5 #42", "goat_thread_send user__id _private $10 2*3 a - b 1.5 #42"],
+    ["`foo_bar`\n```ts\nlet x = a * b;\n```\n끝", "foo_bar let x = a * b; 끝"],
+    ["[**docs**](https://a/b_(1)) ![alt](img.png) [PR](https://clipped", "docs alt PR"],
+    ["**streaming `partial", "streaming partial"],
+    ["[ordinary] text and (parentheses)", "[ordinary] text and (parentheses)"],
+    ["x".repeat(511) + "🚀more", "x".repeat(511)],
+  ])("formats %s", (input, expected) => {
+    expect(goatBotPreviewText(input)).toBe(expected);
+  });
+
+  it("formats 1,500 streaming prefixes in a DOM-free process and ignores the unbounded tail", () => {
+    expect(typeof document).toBe("undefined");
+    const tail = " ".repeat(512) + "unread".repeat(10_000);
+    const results = Array.from({ length: 1500 }, (_, i) =>
+      goatBotPreviewText(`- [x] **완료 ${i}** [task](url) \`goat_thread_send\`${tail}`),
+    );
+    expect(results).toEqual(Array.from({ length: 1500 }, (_, i) => `완료 ${i} task goat_thread_send`));
+  });
+});
