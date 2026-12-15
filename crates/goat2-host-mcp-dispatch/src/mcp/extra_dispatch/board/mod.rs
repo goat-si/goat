@@ -138,14 +138,28 @@ async fn run(
                 access.ensure_tree_membership(host).await?;
             }
             // A bot's post is a hand-off of this run: the wakes it causes are checked against the
-            // run's bot-to-bot flow, so the host records the run before the post commits.
-            if let (BoardTool::Post, Some(key)) =
-                (tool, args.get("clientRequestId").and_then(Value::as_str))
-            {
-                let (thread, run) = (&caller.thread_id, &caller.run_id);
-                goat2_host_bot::bot::board_collab::note_post(host, &access.board, key, thread, run);
+            // run's bot-to-bot flow, so the host records the run before the post commits, and takes
+            // the record back when the post committed nothing new.
+            let key = (tool == BoardTool::Post)
+                .then(|| args.get("clientRequestId").and_then(Value::as_str))
+                .flatten()
+                .map(str::to_owned);
+            let (thread, run) = (&caller.thread_id, &caller.run_id);
+            let noted = key.as_deref().is_some_and(|key| {
+                goat2_host_bot::bot::board_collab::note_post(host, &access.board, key, thread, run)
+            });
+            let done = dispatch_tool(service.as_ref(), &access.principal, tool, args).await;
+            let committed = done.as_ref().is_ok_and(|v| v["replayed"] != true);
+            if let (true, false, Some(key)) = (noted, committed, key.as_deref()) {
+                goat2_host_bot::bot::board_collab::forget_post(
+                    host,
+                    &access.board,
+                    key,
+                    thread,
+                    run,
+                );
             }
-            dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
+            done?
         }
     };
     if tool == BoardTool::Post {

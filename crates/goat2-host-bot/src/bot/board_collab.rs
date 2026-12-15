@@ -548,59 +548,108 @@ pub struct Flows {
     runs: HashMap<RunId, Cursor>,
     /// Reports of internal workers not yet taken by a run ([bound] marks that run internal).
     reports: std::collections::HashSet<InputId>,
-    /// The run that wrote each recent bot post, by board and request key ([note_post]).
-    posts: std::collections::VecDeque<(goat2_contracts::BoardId, String, ThreadId, RunId)>,
+    /// The run that wrote each recent bot post and where it stood then ([note_post]).
+    posts: std::collections::VecDeque<PostedBy>,
+}
+
+/// Who wrote a bot's board post: its board, request key and thread, the run, and the run's standing
+/// (flow place, internal work) when it posted.
+#[derive(Debug, Clone)]
+struct PostedBy {
+    board: goat2_contracts::BoardId,
+    key: String,
+    thread: ThreadId,
+    run: RunId,
+    standing: (Option<Cursor>, bool),
+}
+
+impl PostedBy {
+    fn is(&self, board: &goat2_contracts::BoardId, key: &str, thread: &ThreadId) -> bool {
+        self.board == *board && self.key == key && self.thread == *thread
+    }
 }
 
 /// Bot posts whose writing run the host keeps (the oldest go first).
 pub const POSTS_MAX: usize = 4096;
 
-/// Before a bot's run posts on a board (`board.post` keyed `request`): remember which run writes it,
-/// so a wake the post causes is checked as that run's hand-off even when the run has ended by the
-/// time the wake is handed over.
+/// Before a bot's run posts on a board (`board.post` keyed `request`): remember which run writes it
+/// and where that run stands now (its flow place, whether it is internal work), so a wake the post
+/// causes is checked as that run's hand-off even after the run ended. A post already on record is
+/// kept (a replay of the same key commits nothing new). True when this call recorded it: the caller
+/// takes it back with [forget_post] when the post committed no new event.
 pub fn note_post(
     host: &Host,
     board: &goat2_contracts::BoardId,
     request: &str,
     thread: &ThreadId,
     run: &RunId,
-) {
+) -> bool {
     if !is_bot_conversation(host, thread) {
-        return;
+        return false;
     }
+    let standing = run_standing(host, run);
     with_flows(host, |f| {
-        f.posts
-            .retain(|(b, key, t, _)| !(b == board && key == request && t == thread));
-        f.posts.push_back((
-            board.clone(),
-            request.to_owned(),
-            thread.clone(),
-            run.clone(),
-        ));
+        if f.posts.iter().any(|p| p.is(board, request, thread)) {
+            return (false, false);
+        }
+        f.posts.push_back(PostedBy {
+            board: board.clone(),
+            key: request.to_owned(),
+            thread: thread.clone(),
+            run: run.clone(),
+            standing,
+        });
         while f.posts.len() > POSTS_MAX {
             f.posts.pop_front();
         }
+        (false, true)
+    })
+    .0
+}
+
+/// Takes back the record [note_post] made for `run` when its post committed no new event (a refusal
+/// or a replay).
+pub fn forget_post(
+    host: &Host,
+    board: &goat2_contracts::BoardId,
+    request: &str,
+    thread: &ThreadId,
+    run: &RunId,
+) {
+    with_flows(host, |f| {
+        f.posts
+            .retain(|p| !(p.is(board, request, thread) && p.run == *run));
         (false, ())
     });
 }
 
-/// The run that wrote `thread`'s post keyed `request` on `board`, when the host recorded it.
-fn posting_run(
+/// The run that wrote `thread`'s post keyed `request` on `board` and its standing then, when the
+/// host recorded it.
+fn posted_by(
+    host: &Host,
+    board: &goat2_contracts::BoardId,
+    request: &str,
+    thread: &ThreadId,
+) -> Option<(RunId, (Option<Cursor>, bool))> {
+    with_flows(host, |f| {
+        let found = f
+            .posts
+            .iter()
+            .find(|p| p.is(board, request, thread))
+            .map(|p| (p.run.clone(), p.standing.clone()));
+        (false, found)
+    })
+    .0
+}
+
+/// The run on record for `thread`'s post keyed `request` on `board` (tests).
+pub fn posting_run(
     host: &Host,
     board: &goat2_contracts::BoardId,
     request: &str,
     thread: &ThreadId,
 ) -> Option<RunId> {
-    with_flows(host, |f| {
-        let found = f
-            .posts
-            .iter()
-            .rev()
-            .find(|(b, key, t, _)| b == board && key == request && t == thread)
-            .map(|(_, _, _, run)| run.clone());
-        (false, found)
-    })
-    .0
+    posted_by(host, board, request, thread).map(|(run, _)| run)
 }
 
 /// Run `f` on the flows and write the ledger when it says it changed (or an earlier write
@@ -751,6 +800,35 @@ pub fn prepare(
     delivery: &str,
     board: bool,
 ) -> Result<Option<Prepared>, Refusal> {
+    let standing = run_standing(host, from_run);
+    prepare_from(
+        host,
+        from_thread,
+        from_run,
+        to_thread,
+        delivery,
+        board,
+        standing,
+    )
+}
+
+/// Where `run` stands now: its place in a flow and whether it is internal work.
+fn run_standing(host: &Host, run: &RunId) -> (Option<Cursor>, bool) {
+    let internal = reply_sink::run_sink(host, run) == ReplySink::InternalBoard;
+    (run_cursor(host, run), internal)
+}
+
+/// [prepare] with the sending run's standing given: a board post's wake uses the standing the run
+/// had when it posted ([note_post]), which outlives the run.
+fn prepare_from(
+    host: &Host,
+    from_thread: &ThreadId,
+    from_run: &RunId,
+    to_thread: &ThreadId,
+    delivery: &str,
+    board: bool,
+    (cursor, internal): (Option<Cursor>, bool),
+) -> Result<Option<Prepared>, Refusal> {
     if !super::runtime::installed(host) {
         return Ok(None);
     }
@@ -760,8 +838,6 @@ pub fn prepare(
     ) else {
         return Ok(None);
     };
-    let cursor = run_cursor(host, from_run);
-    let internal = reply_sink::run_sink(host, from_run) == ReplySink::InternalBoard;
     if from.bot_id == to.bot_id {
         // Internal work never moves into another conversation of its own bot.
         return match (internal || cursor.is_some()) && from_thread != to_thread {
@@ -1209,8 +1285,11 @@ pub(crate) async fn admit_board_wake(
     let result = match author {
         Author::Unknown => Err(Refusal::FlowUnknown),
         Author::Thread(thread, key) if conversation_bot(host, &thread).is_some() => {
-            match key.and_then(|key| posting_run(host, &wake.board_id, &key, &thread)) {
-                Some(run) => prepare(host, &thread, &run, &wake.thread, &wake.request_id, true),
+            match key.and_then(|key| posted_by(host, &wake.board_id, &key, &thread)) {
+                Some((run, standing)) => {
+                    let (to, request) = (&wake.thread, &wake.request_id);
+                    prepare_from(host, &thread, &run, to, request, true, standing)
+                }
                 None => Err(Refusal::FlowUnknown),
             }
         }
