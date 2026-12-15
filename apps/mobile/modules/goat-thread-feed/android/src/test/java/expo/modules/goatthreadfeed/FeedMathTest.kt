@@ -20,7 +20,7 @@ class FeedMathTest {
   }
 
   @Test fun literalsCannotStealAFollowingFormula() {
-    for (literal in listOf("\$5 ~ \$10", "\$loop \$cxc-loop \$goat:release \$HOME", "\\\$x\\\$", "`\$12\\mu\$`", "\$5-\$10", "\$HOME/\$PATH")) {
+    for (literal in listOf("\$5 ~ \$10", "\$loop \$cxc-loop \$goat:release \$HOME", "\\\$x\\\$", "`\$12\\mu\$`", "\$5-\$10", "\$HOME/\$PATH", "\$5 `code`")) {
       assertEquals(emptyList<String>(), math(literal))
       assertEquals(listOf("\$1/B\$"), math("$literal \$1/B\$"))
     }

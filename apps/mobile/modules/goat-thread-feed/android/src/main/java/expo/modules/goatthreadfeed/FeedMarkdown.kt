@@ -4,7 +4,7 @@ data class MarkdownRun(
   val kind: Kind, val text: String, val url: String? = null,
   val bold: Boolean = false, val italic: Boolean = false, val strike: Boolean = false,
 ) {
-  enum class Kind(val wire: String) { TEXT("text"), CODE("code"), LINK("link"), IMAGE("image") }
+  enum class Kind(val wire: String) { TEXT("text"), CODE("code"), LINK("link"), IMAGE("image"), MATH("math") }
 }
 
 sealed class MarkdownBlock {
@@ -430,10 +430,23 @@ object FeedMarkdown {
     val start: Int, val end: Int, val run: MarkdownRun? = null, val marker: String = "", var delta: Int = 0,
   )
 
+  private val sigil by lazy { Regex("""(?:loop|cxc-loop|goat:[\w-]+|[A-Z_][A-Z0-9_]+)(?:\s+[a-zA-Z]+)*""") }
+
+  private fun formula(text: String, start: Int, end: Int, width: Int): Boolean {
+    if (end - start !in (2 * width + 1)..(4096 + 2 * width)) return false
+    val body = text.substring(start + width, end - width)
+    if (body.isBlank() || body.contains('`') || body.startsWith("**") || body.startsWith("__") || body.startsWith("~~")) return false
+    if (width == 2) return true
+    val after = text.getOrNull(end)
+    return !body.first().isWhitespace() && !body.last().isWhitespace() && '\n' !in body &&
+      !(after != null && (after in 'a'..'z' || after in 'A'..'Z' || after in '0'..'9' || after == '_')) &&
+      !sigil.matches(body)
+  }
+
   fun inline(text: String): List<MarkdownRun> {
     if (text.isEmpty()) return emptyList()
     val mask = scanInlineMask(text)
-    if ((mask and (MASK_EMPH or MASK_TICK or MASK_BRACKET)) == 0) {
+    if ((mask and (MASK_EMPH or MASK_TICK or MASK_BRACKET or MASK_DOLLAR or MASK_BACKSLASH)) == 0) {
       return listOf(MarkdownRun(MarkdownRun.Kind.TEXT, text))
     }
     val ends = if ((mask and MASK_ANY_END) != 0) inlineEnds(text, mask) else emptyMap()
@@ -485,7 +498,14 @@ object FeedMarkdown {
       val c = text[at]
       if (c == '\\' && at + 1 < len) {
         val close = ends[at]
-        if (close != null) { at = close + 1; continue }
+        if (close != null) {
+          if (formula(text, at, close + 1, 2)) {
+            val list = tokens ?: ArrayList<Token>().also { tokens = it }
+            list.add(Token(at, close + 1, MarkdownRun(MarkdownRun.Kind.MATH, text.substring(at, close + 1))))
+          }
+          at = close + 1
+          continue
+        }
         val next = text[at + 1]
         at = if (next == '*' || next == '_' || next == '~' || next == '`') runEnd(text, at + 1) else at + 2
         continue
@@ -502,6 +522,14 @@ object FeedMarkdown {
         if (c == '`') {
           val tokList = tokens ?: ArrayList<Token>().also { tokens = it }
           tokList.add(Token(at, next, MarkdownRun(MarkdownRun.Kind.CODE, text.substring(end, close))))
+        } else if (end - at <= 2 && formula(text, at, next, end - at)) {
+          val list = tokens ?: ArrayList<Token>().also { tokens = it }
+          list.add(Token(at, next, MarkdownRun(MarkdownRun.Kind.MATH, text.substring(at, next))))
+        } else if (text[close - 1].isWhitespace() || (!text.startsWith("**", end) && !text.startsWith("__", end) &&
+          !text.startsWith("~~", end) && !text.substring(end, close).contains('`'))) {
+          // A price or skill before a real opener must not consume that opener.
+          at = end
+          continue
         }
         at = next
         continue

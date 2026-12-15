@@ -194,6 +194,7 @@ class FeedManualCell: FeedCell {
     guard let host else { return }
     let parsed = host.markdownSplit(rowId: row.id, text: row.text?.value ?? "")
     let key = ExactRowID(row.id)
+    view.boundRow = key
     let sameRow = renderedRowId == key
     if sameRow {
       view.renderSplit(

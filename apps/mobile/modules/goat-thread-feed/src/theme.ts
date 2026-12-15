@@ -53,6 +53,7 @@ export interface FeedTypography {
 }
 
 export interface GoatThreadFeedTheme {
+  readonly mathRenderingEnabled?: boolean;
   readonly scheme: "light" | "dark";
   readonly colors: Readonly<Record<FeedColorRole, string>> & {
     readonly statusRunning: string;

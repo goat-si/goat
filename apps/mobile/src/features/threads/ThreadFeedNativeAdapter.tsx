@@ -233,7 +233,7 @@ export function ThreadFeedNativeAdapter({
   const openLinkedThread = useOpenLinkedThread();
   const openPullRequest = useOpenPullRequest();
   const uniwindTheme = useUniwindTheme();
-  const { appearance } = useAppearancePreferences();
+  const { appearance, mathRenderingEnabled } = useAppearancePreferences();
   const formatMessageTime = useMessageTimeFormatter();
   const workflowOpening = useWorkflowOpening(props.detailRef);
   const guestShare = useThreadGuestShare(props.detailRef);
@@ -654,7 +654,7 @@ export function ThreadFeedNativeAdapter({
         <GoatThreadFeedView
           ref={view}
           style={{ flex: 1 }}
-          theme={themeResult.theme}
+          theme={{ ...themeResult.theme, mathRenderingEnabled }}
           contentInsetTop={top + (reserveControl ? controlHeight : 0)}
           {...(canPage ? {
             historyMode: paging ? "earlier" : refresh ? (refresh.refreshing ? "refreshing" : "refresh") : "none",

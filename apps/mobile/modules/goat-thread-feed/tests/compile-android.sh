@@ -14,7 +14,7 @@ fetch_aar() { # path/name/version/name-version
   local name
   name=$(basename "$1")
   [ -f "$deps/$name.jar" ] && return
-  curl -sSfL -o "$out/$name.aar" "https://dl.google.com/android/maven2/$1.aar"
+  curl -sSfL -o "$out/$name.aar" "${2:-https://dl.google.com/android/maven2}/$1.aar"
   unzip -q -o "$out/$name.aar" classes.jar -d "$out/$name"
   mv "$out/$name/classes.jar" "$deps/$name.jar"
 }
@@ -22,6 +22,7 @@ if [ ! -f "$deps/android.jar" ]; then
   curl -sSfL -o "$out/platform.zip" https://dl.google.com/android/repository/platform-35_r02.zip
   unzip -q -j "$out/platform.zip" '*/android.jar' -d "$deps"
 fi
+fetch_aar io/github/erweixin/ratex-android/0.1.15/ratex-android-0.1.15 https://repo.maven.apache.org/maven2
 fetch_aar androidx/recyclerview/recyclerview/1.3.2/recyclerview-1.3.2
 fetch_aar androidx/webkit/webkit/1.11.0/webkit-1.11.0
 fetch_aar androidx/core/core/1.13.1/core-1.13.1

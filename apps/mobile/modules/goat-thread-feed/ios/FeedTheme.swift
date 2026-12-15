@@ -163,6 +163,7 @@ struct FeedTheme {
   var small: (size: CGFloat, line: CGFloat)
   var headings: [CGFloat]
   var code: (size: CGFloat, line: CGFloat)
+  var mathRenderingEnabled = true
   let styles: FeedThemeStyles
 
   init(
@@ -224,8 +225,10 @@ struct FeedTheme {
     }
     guard let body = style("body"), let small = style("small"), let code = style("code"),
           let headings = typography["headings"]?.array?.compactMap(\.number), headings.count == 6 else { return nil }
-    return FeedTheme(dark: root["scheme"]?.string == "dark", colors: colors, body: body, small: small,
+    var theme = FeedTheme(dark: root["scheme"]?.string == "dark", colors: colors, body: body, small: small,
                      headings: headings.map { CGFloat($0) }, code: code)
+    theme.mathRenderingEnabled = root["mathRenderingEnabled"]?.bool != false
+    return theme
   }
 
   static let requiredRoles = [

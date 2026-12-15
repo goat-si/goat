@@ -26,7 +26,7 @@ const recent: Array<{ readonly prefix: string; readonly result: StreamingMarkdow
 let scannedChars = 0;
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-const MATH_FENCE = /^ {0,3}\$\$/;
+const MATH_FENCE = /^ {0,3}(\$\$|\\\[)/;
 const LIST_ITEM = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
 const RAW_HTML_OPEN = /^ {0,3}<(?:(pre|script|style|textarea)\b|(!--))/i;
 const DETAILS_OPEN = /<details\b/gi;
@@ -50,7 +50,7 @@ function isBlank(line: string): boolean {
 function scan(markdown: string, start: number, settled: string[]): number {
   scannedChars += markdown.length - start;
   let fence: { readonly char: string; readonly length: number } | null = null;
-  let math = false;
+  let math: string | null = null;
   let rawHtmlEnd: string | null = null;
   let detailsDepth = 0;
   let directiveDepth = 0;
@@ -97,7 +97,7 @@ function scan(markdown: string, start: number, settled: string[]): number {
       continue;
     }
     if (math) {
-      if (MATH_FENCE.test(line)) math = false;
+      if (line.includes(math)) math = null;
       continue;
     }
     if (rawHtmlEnd !== null) {
@@ -109,9 +109,10 @@ function scan(markdown: string, start: number, settled: string[]): number {
       fence = { char: open[1]![0]!, length: open[1]!.length };
       continue;
     }
-    if (MATH_FENCE.test(line)) {
-      // `$$ x $$` on one line closes itself.
-      if (!/\$\$.*\$\$/.test(line.trim())) math = true;
+    const display = MATH_FENCE.exec(line);
+    if (display) {
+      const close = display[1] === "$$" ? "$$" : "\\]";
+      if (!line.includes(close, display[0].length)) math = close;
       continue;
     }
     const html = RAW_HTML_OPEN.exec(line);

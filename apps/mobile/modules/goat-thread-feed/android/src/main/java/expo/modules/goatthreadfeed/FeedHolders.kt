@@ -45,11 +45,14 @@ interface FeedHolderHost {
 class MarkdownBlockViewPool(private val touchSlop: Int) {
   private val textViews = ArrayList<FeedLinkTextView>(16)
   private val codeViews = ArrayList<HorizontalScrollView>(4)
+  private val formulas = ArrayList<FeedFormulaView>()
   private val ruleViews = ArrayList<View>(4)
 
   internal fun acquireText(context: Context): FeedLinkTextView =
     if (textViews.isNotEmpty()) textViews.removeAt(textViews.lastIndex)
     else FeedLinkTextView(context, touchSlop).apply { tag = TextBlockState() }
+
+  internal fun acquireFormula(context: Context) = formulas.removeLastOrNull() ?: FeedFormulaView(context)
 
   internal fun acquireCode(): HorizontalScrollView? =
     if (codeViews.isNotEmpty()) codeViews.removeAt(codeViews.lastIndex) else null
@@ -60,6 +63,7 @@ class MarkdownBlockViewPool(private val touchSlop: Int) {
 
   internal fun recycle(view: View) {
     when {
+      view is FeedFormulaView -> if (formulas.size < 4) formulas.add(view)
       view is FeedLinkTextView -> {
         if (textViews.size >= 24) return
         view.resetForPool()
@@ -88,6 +92,7 @@ class MarkdownBlockViewPool(private val touchSlop: Int) {
   }
 
   fun clear() {
+    formulas.clear()
     textViews.clear()
     codeViews.clear()
     ruleViews.clear()
@@ -172,6 +177,9 @@ private class RuleBlockState(var color: Int = 0, var initialized: Boolean = fals
 
 /** Renders markdown blocks; a streaming append restyles only the blocks that changed. */
 class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
+  internal var boundRow: String? = null
+  private var mathEnabled = true
+  private var hasFormula = false
   private var rendered: List<MarkdownBlock> = emptyList()
   private val dp8 = context.dp(8f)
   private val dp10 = context.dp(10f)
@@ -198,6 +206,7 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
     cacheTail: Boolean,
   ) {
     lastTouched = 0
+    mathEnabled = theme.mathRenderingEnabled
     val pool = host?.blockViewPool()
     val skip = if (force) 0 else minOf(unchangedPrefix, rendered.size, childCount, blocks.size)
     val lastIdx = blocks.size - 1
@@ -217,12 +226,15 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
   }
 
   private fun viewFor(index: Int, block: MarkdownBlock, pool: MarkdownBlockViewPool?): View {
+    val formula = if (mathEnabled && block is MarkdownBlock.Paragraph) block.runs.singleOrNull() else null
+    val standalone = formula?.kind == MarkdownRun.Kind.MATH && formula.text.isDisplayMath()
     val wantsCode = block is MarkdownBlock.Code
     val wantsRule = block === MarkdownBlock.Rule
     if (index < childCount) {
       val existing = getChildAt(index)
       val fits = when {
-        wantsCode -> existing is HorizontalScrollView
+        standalone -> existing is FeedFormulaView
+        wantsCode -> existing is HorizontalScrollView && existing !is FeedFormulaView
         wantsRule -> existing.tag is RuleBlockState
         else -> existing is TextView
       }
@@ -231,6 +243,7 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
       pool?.recycle(existing)
     }
     val view: View = when {
+      standalone -> pool?.acquireFormula(context) ?: FeedFormulaView(context)
       wantsCode -> {
         val reused = pool?.acquireCode()
         if (reused != null) {
@@ -263,7 +276,7 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
     return view
   }
 
-  private fun runs(runs: List<MarkdownRun>, palette: MarkdownPalette, out: SpannableStringBuilder, heading: Boolean = false) {
+  private fun runs(owner: TextView, runs: List<MarkdownRun>, palette: MarkdownPalette, out: SpannableStringBuilder, heading: Boolean = false) {
     for (run in runs) {
       val start = out.length
       val codeLabel = run.kind == MarkdownRun.Kind.LINK && run.text.length > 2 && run.text.startsWith("\u0060") && run.text.endsWith("\u0060")
@@ -284,6 +297,10 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
       if (run.italic) out.setSpan(StyleSpan(Typeface.ITALIC), start, end, flags)
       if (run.strike) out.setSpan(StrikethroughSpan(), start, end, flags)
       when (run.kind) {
+        MarkdownRun.Kind.MATH -> if (mathEnabled) {
+          hasFormula = true
+          out.setSpan(FeedMathSpan(run.text, owner, this, false), start, end, flags)
+        }
         MarkdownRun.Kind.TEXT -> if (run.bold) out.setSpan(ForegroundColorSpan(palette.strong), start, end, flags)
         MarkdownRun.Kind.CODE -> {
           out.setSpan(ForegroundColorSpan(palette.codeText), start, end, flags)
@@ -298,7 +315,7 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
     }
   }
 
-  private fun buildBlockCharSequence(block: MarkdownBlock, palette: MarkdownPalette, freeze: Boolean): CharSequence {
+  private fun buildBlockCharSequence(owner: TextView, block: MarkdownBlock, palette: MarkdownPalette, freeze: Boolean): CharSequence {
     // Plain unstyled 1-run fast path: skip SpannableStringBuilder and span allocations entirely.
     when (block) {
       is MarkdownBlock.Paragraph -> {
@@ -322,14 +339,14 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
 
     val out = SpannableStringBuilder()
     when (block) {
-      is MarkdownBlock.Paragraph -> runs(block.runs, palette, out)
-      is MarkdownBlock.Heading -> runs(block.runs, palette, out, heading = true)
-      is MarkdownBlock.Quote -> runs(block.runs, palette, out)
+      is MarkdownBlock.Paragraph -> runs(owner, block.runs, palette, out)
+      is MarkdownBlock.Heading -> runs(owner, block.runs, palette, out, heading = true)
+      is MarkdownBlock.Quote -> runs(owner, block.runs, palette, out)
       is MarkdownBlock.ListBlock -> {
         val items = block.items
         for (index in items.indices) {
           out.append(if (block.ordered) (block.start + index).toString() + ".  " else "•  ")
-          runs(items[index], palette, out)
+          runs(owner, items[index], palette, out)
           if (index < items.size - 1) out.append("\n")
         }
       }
@@ -340,6 +357,10 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
   }
 
   private fun style(view: View, block: MarkdownBlock, theme: FeedTheme, palette: MarkdownPalette, cacheHost: FeedHolderHost?) {
+    if (view is FeedFormulaView && block is MarkdownBlock.Paragraph) {
+      view.bind(block.runs.single().text, theme, palette, this)
+      return
+    }
     if (block is MarkdownBlock.Code && view is HorizontalScrollView) {
       val code = view.getChildAt(0) as TextView
       val state = (view.tag as? CodeBlockState) ?: CodeBlockState().also { view.tag = it }
@@ -401,16 +422,18 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
       }
     }
 
+    text.applyText(theme, size, line, palette.body)
+    hasFormula = false
     val content: CharSequence = if (cacheHost != null) {
       val key = BlockRenderKey(block, palette)
-      cacheHost.cachedBlockText(key) ?: buildBlockCharSequence(block, palette, freeze = true).also {
-        cacheHost.putCachedBlockText(key, it)
+      cacheHost.cachedBlockText(key) ?: buildBlockCharSequence(text, block, palette, freeze = true).also {
+        // View-bound spans cannot enter the styled text cache. Pixels are shared independently.
+        if (!hasFormula) cacheHost.putCachedBlockText(key, it)
       }
     } else {
-      buildBlockCharSequence(block, palette, freeze = false)
+      buildBlockCharSequence(text, block, palette, freeze = false)
     }
 
-    text.applyText(theme, size, line, palette.body)
     text.text = content
   }
 }
@@ -576,6 +599,7 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
     }
     val (blocks, prefix) = host.markdown(row.id, row.text?.value ?: "")
     val same = !full && renderedRowId == row.id
+    body.boundRow = row.id
     body.render(blocks, currentTheme, palette, if (same) prefix else 0, force = !same, host = host, cacheTail = !same)
     renderedRowId = row.id
     if (kind == FeedKind.USER || kind == FeedKind.ASSISTANT) renderFooter(row, same, currentTheme)
