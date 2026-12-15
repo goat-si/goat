@@ -147,3 +147,40 @@ Known limits to document: Go machine sockets (penSocket, outside scope) are not 
 received by a dial that finished before the retirement may still start Go's background hint ask (direct.go,
 outside scope; the hints branch fences what it stores).
 
+
+## Plan review round 2: REJECT; plan v3 (2026-12-15)
+
+Round 2 (same reviewer) answered REJECT for 41c711bb60, no P0. It confirmed the owner generations, distinct keys,
+pre-semaphore enrollment, JS epochs, cache identity and retirement ordering, and left five P1s. v3 answers each inside
+the approved files:
+
+1. **Commit retirement synchronously, sweep later.** A 2 s bound on an async retire could release the identity queue
+   before the native generation moved. v3: on a successful key delete, still inside the identity queue, JS raises its
+   epoch and calls a synchronous native Function commitPenOwnerRetirement(ref) (Go: one atomic increment, no I/O,
+   returns the new generation) before the queue is released. Only then does it start, without awaiting, the async
+   sweep sweepPenOwner(ref, belowGen), which cancels and removes only work of generations below the committed one
+   (ops, pool dials and sessions, routes, streams), plus the JS cancelOpen and unregister of that ref's tracked
+   requests and URLs. A new key's requests capture the committed generation, so a late sweep cannot touch them.
+2. **Older natives.** Their proxy dedups across keys, so unregistering an account URL could kill a self-paired
+   route. v3: without the owner APIs, a retirable ref (the account ref, registered by mobileCloudSession) never
+   uses the loopback proxy; its videos take the download path, which JS cancels per ref. Self-paired refs keep the
+   proxy unchanged.
+3. **Atomic generations under the data locks.** Each owner has a stable *atomic generation (taken from the owner map
+   once, never nested). Route insert/refresh and stream enrollment read it under the proxy mutex; pool waiter enqueue,
+   dial start, dial completion and hand-over read it under the pool mutex. The pool key gains owner and generation
+   (unowned callers use ""), so sessions of different owners or generations never mix; a stale waiter is failed,
+   a late dial success for a stale generation is closed, and nothing global is evicted. DialAttempt.Close only cancels
+   setup, so a stale completed session is closed explicitly.
+4. **Op tag lifecycle.** Native tags the op immediately before it calls the Go method; FetchToSink, FetchToSinkResume,
+   UploadFile and UploadBytes defer the untag at entry (covering early validation and stat failures). The tag table
+   is bounded, refuses a new tag when full (the request fails closed) and never evicts a live tag.
+5. **Prune order without penPairing.ts.** v3 drops the cutoff fence: the prune runs inside the identity queue right
+   after the delete and the commit, independent of the room stop, so a new session's key write, and with it any
+   repopulation under the same ref, starts only after the prune finished. Its own forget is already bounded
+   (FORGET_DIRECT_ADDRS_WAIT_MS).
+
+P2s folded in: resume invalidation (resetPenHttpAfterResume) and retirement tracking use separate structures;
+in-flight and staging state is partitioned by ref and epoch (penHttpTunnel.ts:271, :1052-1092). Swift/Kotlin reject
+a partial owner pair and propagate Go errors. Documented exclusions accepted by the reviewer: Go machine sockets, and
+a background hint ask from a dial that completed before the retirement.
+
