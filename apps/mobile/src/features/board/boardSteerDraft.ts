@@ -18,8 +18,11 @@ export interface BoardSteerState {
   readonly drafts: Readonly<Record<string, string>>;
   readonly held: boolean;
   readonly pending: BoardSteerAttempt | null;
-  /** The last send that did not get a clear answer, kept for a retry with the same id. */
-  readonly failed: BoardSteerAttempt | null;
+  /**
+   * Per member, the last send that did not get a clear answer, kept for a retry with the same id. It stays while
+   * the person sends to someone else, so going back to that member cannot post the same text twice.
+   */
+  readonly failed: Readonly<Record<string, BoardSteerAttempt>>;
 }
 
 export const EMPTY_BOARD_STEER: BoardSteerState = {
@@ -27,7 +30,7 @@ export const EMPTY_BOARD_STEER: BoardSteerState = {
   drafts: {},
   held: false,
   pending: null,
-  failed: null,
+  failed: {},
 };
 
 export type BoardSteerRecipient =
@@ -89,27 +92,29 @@ export function nextSteerAttempt(
 ): BoardSteerAttempt | null {
   const text = draft.trim();
   if (state.pending !== null || text === "") return null;
-  const failed = state.failed;
+  const failed = state.failed[memberId];
   const clientRequestId =
-    failed !== null && failed.memberId === memberId && failed.text === text
-      ? failed.clientRequestId
-      : newRequestId();
+    failed !== undefined && failed.text === text ? failed.clientRequestId : newRequestId();
   return { memberId, draft, text, clientRequestId };
 }
 
 export function beginSteerSend(state: BoardSteerState, attempt: BoardSteerAttempt): BoardSteerState {
-  return { ...state, pending: attempt, failed: null };
+  return { ...state, pending: attempt };
 }
 
-/** Applies the answer to its own attempt only: text typed after the send stays. */
+/**
+ * Applies the answer to its own attempt only: text typed after the send stays. A failure is kept for that member;
+ * a success forgets the member's failure, since what the person sends there now replaces it.
+ */
 export function finishSteerSend(
   state: BoardSteerState,
   attempt: BoardSteerAttempt,
   ok: boolean,
 ): BoardSteerState {
   const pending = state.pending?.clientRequestId === attempt.clientRequestId ? null : state.pending;
-  if (!ok) return { ...state, pending, failed: attempt };
-  const failed = state.failed?.clientRequestId === attempt.clientRequestId ? null : state.failed;
+  if (!ok) return { ...state, pending, failed: { ...state.failed, [attempt.memberId]: attempt } };
+  const failed = { ...state.failed };
+  delete failed[attempt.memberId];
   if (state.drafts[attempt.memberId] !== attempt.draft) return { ...state, pending, failed };
   const drafts = { ...state.drafts };
   delete drafts[attempt.memberId];

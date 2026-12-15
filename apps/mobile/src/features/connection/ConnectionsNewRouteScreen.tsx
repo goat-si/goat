@@ -472,7 +472,7 @@ export function ConnectionsNewRouteScreen({
           const saveError = await selectPairedPenHub({
             outcome,
             machineNodeId: finalView.machineNodeId,
-            machines,
+            machines, refresh: refreshPenMachines,
             complete: (environmentId) => completeHubPairing(environmentId, isCurrent),
             fallbackError: gt("Couldn't save the new hub."),
             isCurrent,

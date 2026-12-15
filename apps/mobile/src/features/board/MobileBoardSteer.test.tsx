@@ -236,6 +236,29 @@ describe("Quick steer drafts", () => {
     view.unmount();
   });
 
+  it("keeps a member's retry id while the person sends to someone else", async () => {
+    mock.members = [member("m-a", "thread-a"), member("m-b", "thread-b")];
+    const results: PostResult[] = [{ ok: false, code: "timeout", message: "timed out" }, { ok: true }, { ok: true }];
+    const post = vi.fn(async (_input: PostInput) => results.shift()!);
+    mock.post = post;
+    const view = mount();
+    await view.press("Open board");
+    await view.press("Alpha");
+    view.type("restart the job");
+    await view.press("Send");
+    await view.press("Beta");
+    view.type("restart the job");
+    await view.press("Send");
+    await view.press("Alpha");
+    expect(view.input().value).toBe("restart the job");
+    await view.press("Try again");
+    const ids = post.mock.calls.map(([input]) => [input.to?.[0], input.clientRequestId]);
+    expect(ids[2]).toEqual(["m-a", ids[0]![1]]);
+    expect(ids[1]![1]).not.toBe(ids[0]![1]);
+    expect(view.input().value).toBe("");
+    view.unmount();
+  });
+
   it("keeps text typed after a send when that send succeeds late", async () => {
     mock.members = [member("m-a", "thread-a")];
     let answer: ((result: PostResult) => void) | undefined;

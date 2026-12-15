@@ -7,6 +7,14 @@ export type MobileBotSettingsPage =
   | "SettingsGoatBot"
   | "SettingsChannels";
 
+/**
+ * Route params for a page Home opens. Pairing from Home always adds a computer: without an intent the pairing
+ * screen treats a phone with one saved machine as Change machine and offers removing it after the new one connects.
+ */
+export function mobileBotSettingsParams(page: MobileBotSettingsPage) {
+  return page === "SettingsEnvironmentNew" ? { intent: "add-server" as const } : undefined;
+}
+
 export type MobileBotSuggestionId = "pair-computer" | "new-routine" | "customize";
 
 export interface MobileBotSuggestion {

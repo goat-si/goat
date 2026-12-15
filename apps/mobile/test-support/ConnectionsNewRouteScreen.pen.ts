@@ -352,7 +352,8 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
       environmentId: "env-1",
       label: "Studio Mac",
     };
-    harness.penMachinesList.mockResolvedValueOnce([machine]);
+    // The stored list keeps the machine for every later read (the hub change reads it again).
+    harness.penMachinesList.mockResolvedValue([machine]);
     await act(async () => {
       identifiedDeferred.resolve("completed");
       await identifiedDeferred.promise;

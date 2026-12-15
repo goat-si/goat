@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 
 import { fallbackTranslate } from "../../i18n/safeGT";
-import { mobileBotSuggestions, type MobileBotSuggestionId } from "./mobileBotSuggestions";
+import { mobileBotSettingsParams, mobileBotSuggestions, type MobileBotSuggestionId } from "./mobileBotSuggestions";
 
 const base: Parameters<typeof mobileBotSuggestions>[0] = {
   botName: "Scout",
@@ -45,4 +45,10 @@ it("names what each button starts, never a finished result", () => {
   expect(main.map((item) => [item.title, item.action])).toEqual([
     ["Customize Scout", "Open settings"],
   ]);
+});
+
+it("pairs from Home as another computer, never as a change of the current one", () => {
+  expect(mobileBotSettingsParams("SettingsEnvironmentNew")).toEqual({ intent: "add-server" });
+  expect(mobileBotSettingsParams("SettingsEnvironments")).toBeUndefined();
+  expect(mobileBotSettingsParams("SettingsGoatBot")).toBeUndefined();
 });

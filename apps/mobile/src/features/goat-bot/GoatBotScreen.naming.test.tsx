@@ -152,7 +152,8 @@ it("opens a Settings page from the home sheet over this chat once the sheet has 
   await act(async () => screenSession.homeGone?.());
   // Pushed over the chat, never a reset to the Settings tab: Back lands on this bot again.
   expect(navigation.dispatch).toHaveBeenCalledTimes(1);
-  expect(navigation.dispatch).toHaveBeenCalledWith({ name: "SettingsEnvironmentNew" });
+  // Pairing from Home adds a computer; it must never replace the current one (Change machine).
+  expect(navigation.dispatch).toHaveBeenCalledWith({ name: "SettingsEnvironmentNew", params: { intent: "add-server" } });
   // A dismissal reported again goes nowhere.
   await act(async () => screenSession.homeGone?.());
   expect(navigation.dispatch).toHaveBeenCalledTimes(1);

@@ -146,7 +146,7 @@ export function MobileBoardSteer({
           </Text>
         </View>
       ) : null}
-      {state.failed !== null && !sending && state.failed.memberId === selectedId ? (
+      {selectedId !== null && state.failed[selectedId] !== undefined && !sending ? (
         <Pressable
           accessibilityRole="button"
           className="min-h-11 min-w-11 justify-center"

@@ -24,17 +24,13 @@ export async function verifyPenRoute(
   }
   let nodeId = resumeNodeId;
   if (!nodeId) {
-    const compiledRelays = await loadPenRelays();
-    try {
-      const qr = decodeMobilePenPairQr(payload, {
-        compiledRelays,
-        nowSeconds: Math.floor(Date.now() / 1000),
-      });
-      qr.secret.fill(0);
-      nodeId = qr.nodeId;
-    } catch {
-      throw new Error(gt("Invalid pairing link. Scan the QR code again."));
-    }
+    // A QR that does not decode throws its own PenPairingDecodeError, which the screen explains (expired, version...).
+    const qr = decodeMobilePenPairQr(payload, {
+      compiledRelays: await loadPenRelays(),
+      nowSeconds: Math.floor(Date.now() / 1000),
+    });
+    qr.secret.fill(0);
+    nodeId = qr.nodeId;
   }
   if (nodeId !== expected.nodeId) {
     throw new Error(gt("This QR code is for a different machine. Scan the code shown on {machine}.", {
@@ -73,12 +69,16 @@ export async function selectPairedPenHub(input: {
   readonly complete: (environmentId: EnvironmentId) => Promise<boolean>;
   readonly fallbackError: string;
   readonly isCurrent: () => boolean;
+  /** Reads the machine list again, so a removed old hub leaves the screen. */
+  readonly refresh: () => Promise<unknown>;
 }): Promise<string | null> {
   if (input.outcome !== "completed" || !input.machineNodeId) return null;
-  const paired = input.machines?.find((machine) => machine.nodeId === input.machineNodeId);
-  if (!paired?.environmentId || paired.refusedAt !== undefined) return null;
   try {
-    await input.complete(EnvironmentId.make(paired.environmentId));
+    // The screen's refresh returns undefined when it failed; read the stored machines directly then.
+    const machines = input.machines ?? (await (await getMobilePenMachines()).list());
+    const paired = machines.find((machine) => machine.nodeId === input.machineNodeId);
+    if (!paired?.environmentId || paired.refusedAt !== undefined) return null;
+    if (await input.complete(EnvironmentId.make(paired.environmentId))) void input.refresh();
     return null;
   } catch (error) {
     if (!input.isCurrent()) return null;
