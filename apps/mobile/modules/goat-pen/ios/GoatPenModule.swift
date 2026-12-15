@@ -202,10 +202,7 @@ public class GoatPenModule: Module {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onLanCandidateResolved")
     OnCreate {
-      // Caches is not backed up and may be purged by the system: the entries are only hints.
-      if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
-        PenbridgeSetDirectAddrCacheFile(caches.appendingPathComponent("goat-pen-direct-addrs.json").path)
-      }
+      GoatPenDirectHints.useCacheFile()
       // A new direct address for a node: JS runs that machine's upgrade probe (debounced in PenLANDiscovery).
       self.lanDiscovery.onCandidate = { [weak self] nodeId in
         self?.emitAccountRoomEvent("onLanCandidateResolved", payload: ["nodeId": nodeId])
@@ -267,6 +264,9 @@ public class GoatPenModule: Module {
     }.runOnQueue(self.ioQueue)
     AsyncFunction("clearDirectAddrs") { () in
       PenbridgeClearDirectAddrs()
+    }.runOnQueue(self.ioQueue)
+    AsyncFunction("forgetDirectAddrsStoredBefore") { (nodeId: String, atMs: Double) in
+      GoatPenDirectHints.forgetStoredBefore(nodeId: nodeId, atMs: Int64(atMs))
     }.runOnQueue(self.ioQueue)
     AsyncFunction("newIdentity") { () throws -> [String: String] in
       var error: NSError?

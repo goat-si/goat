@@ -70,7 +70,9 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
       throw PenTransportError.ShutDown
     }
     if let manager { return manager }
-    let created = try PenTransportManager(config: config)
+    // The direct candidates and relay hints stay in the Go-owned cache (GoatPenDirectHintStore); installed once, here,
+    // before the manager is published.
+    let created = try PenTransportManager.newWithDirectHintStore(config: config, store: GoatPenDirectHintStore())
     manager = created
     return created
   }

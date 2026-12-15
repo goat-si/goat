@@ -673,10 +673,9 @@ const makeAvailable = Effect.gen(function* () {
 
           const isProtectedRow = (row: (typeof allRows)[number]): boolean => {
             if (
-              row.environmentId === botSummaryLocalId &&
-              (row.cacheKey === botSummaryCloudAccountKey ||
-                row.cacheKey === botSummaryPurgeKey ||
-                row.cacheKey === botSummaryGlobalPurgeKey)
+              (row.kind === "shell" && row.cacheKey === botSummaryPurgeKey) ||
+              (row.environmentId === botSummaryLocalId &&
+                (row.cacheKey === botSummaryCloudAccountKey || row.cacheKey === botSummaryGlobalPurgeKey))
             ) {
               return true;
             }

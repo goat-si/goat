@@ -3,7 +3,9 @@ import type { ConnectionCatalogEntry } from "@goat2/client-runtime/connection";
 import type { EnvironmentId } from "@goat2/contracts";
 import * as Equal from "effect/Equal";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { useDisplayGenerations } from "../../persistence/pairedDisplayCache";
+import { poolOwnerSnapshot, subscribePoolOwners } from "./mobilePoolOwner";
 
 import { samePairings } from "./keptAnswerWrites";
 import { environmentCatalog } from "../../connection/catalog";
@@ -61,6 +63,7 @@ const NO_CATALOG_ENTRY = Atom.make<CatalogEntrySnapshot>({ isReady: false, entry
 const NO_RESTART = Atom.make(null);
 const NO_ACCOUNT = Atom.make<string | null>(null);
 const NO_REVISION = Atom.make(0);
+const standalone = (id: EnvironmentId) => poolOwnerSnapshot().get(id)?.value === undefined;
 
 export interface OfflineBotSummary {
   readonly environmentId: EnvironmentId;
@@ -130,8 +133,6 @@ export function useKeptBotSummary(
   const routeAtom = activeSelected ? persistence?.pairingAtom?.(environmentId) : undefined;
   const route = useAtomValue(routeAtom ?? NO_ACCOUNT);
   const switching = live && !!route && restart?.route === route;
-  const readableNow =
-    useComputerReadable(activeId, switching) && (restart === null || switching);
   const catalog = useAtomValue(
     visible && !selected ? environmentCatalog.catalogValueAtom : NO_CATALOG,
   );
@@ -140,6 +141,14 @@ export function useKeptBotSummary(
   );
   const catalogReady = selected ? selectedCatalog.isReady : catalog.isReady;
   const currentEntry = selected ? selectedCatalog.entry : undefined;
+  const candidates = activeId === null ? [...catalog.entries.keys()] : [activeId];
+  const generation = useDisplayGenerations(candidates);
+  const pooled = useSyncExternalStore(subscribePoolOwners, () =>
+    JSON.stringify(candidates.filter((id) => !standalone(id))),
+  );
+  const blocked = activeId !== null && !standalone(activeId);
+  const readableNow =
+    useComputerReadable(blocked ? null : activeId, switching) && (restart === null || switching);
   const revision = useAtomValue(visible ? keptSummaryChangeAtom : NO_REVISION);
   const active = useAppActive();
   const [held, setHeld] = useState<{
@@ -147,6 +156,7 @@ export function useKeptBotSummary(
     readonly catalog: typeof catalog | null;
     readonly entry: ConnectionCatalogEntry | undefined;
     readonly revision: number;
+    readonly generation: string;
     readonly route: string | null;
     readonly valid: () => boolean;
     readonly selected: EnvironmentId | null;
@@ -159,12 +169,15 @@ export function useKeptBotSummary(
   // and on A -> B -> unprepared so A is never resurrected while B's verification is pending.
   if (
     held !== undefined &&
-    (!visible || (held !== null && selected && (!sameRoute || held.selected !== environmentId)))
+    (!visible || (held !== null && (held.generation !== generation ||
+      !standalone(held.summary.environmentId) || (selected && (!sameRoute || held.selected !== environmentId)))))
   )
     setHeld(undefined);
   const allowed =
     visible &&
     held != null &&
+    held.generation === generation &&
+    standalone(held.summary.environmentId) &&
     held.valid() &&
     (selected ? readableNow : !connectedSet.has(held.summary.environmentId)) &&
     sameRoute &&
@@ -193,6 +206,7 @@ export function useKeptBotSummary(
     const readable = (id: EnvironmentId) => {
       const presentation = registry.get(environmentPresentations.presentationsAtom).get(id);
       return (
+        standalone(id) &&
         isComputerReadable(registry, id, switching) &&
         registry.get(staleAtom("bots", id)) === (switching ? restart : null) &&
         presentation?.serverConfig?.environment.capabilities.goatBotProfiles !== false &&
@@ -206,6 +220,7 @@ export function useKeptBotSummary(
     ) => {
       if (
         !current ||
+        (latest !== null && (!valid() || !standalone(latest.environmentId))) ||
         registry.get(keptSummaryChangeAtom) !== revision ||
         (routeAtom && registry.get(routeAtom) !== route) ||
         registry.get(accountAtom) !== account ||
@@ -236,6 +251,7 @@ export function useKeptBotSummary(
           catalog: selected ? null : catalog,
           entry: currentEntry,
           revision,
+          generation,
           route,
           valid,
           selected: environmentId,
@@ -247,6 +263,8 @@ export function useKeptBotSummary(
     if (selected) {
       const dedupeKey = JSON.stringify([
         environmentId,
+        generation,
+        pooled,
         live,
         route,
         account,
@@ -392,6 +410,8 @@ export function useKeptBotSummary(
     accountAtom,
     account,
     revision,
+    generation,
+    pooled,
     expiredAt,
     readableNow,
     restart,

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { StalePenMachineAnswerError, createPenMachines, type PenMachine } from "./penMachines";
+import { FORGET_DIRECT_ADDRS_WAIT_MS, StalePenMachineAnswerError, createPenMachines, type PenMachine } from "./penMachines";
 
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const machine: PenMachine = { nodeId, noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "goat.pen.key.old", pairedAt: 1 };
@@ -36,6 +36,7 @@ describe("Pen machines", () => {
     await held.waiting;
     const completed = machines.completeMachineIdentity(nodeId, { environmentId: "env-1", label: "Mac" });
     // Let the identity call run as far as it can while the replacing write is held (in-memory storage: microtasks only).
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
     await new Promise((resolve) => setTimeout(resolve, 0));
     held.release();
     await replaced;
@@ -153,5 +154,161 @@ describe("Pen machines", () => {
     await machines.put({ ...machine, phoneKeyRef: "goat.pen.key.b" });
     await expect(machines.markRefused(nodeId, 12, "goat.pen.key.a")).resolves.toBe(false);
     expect((await machines.load(nodeId))?.refusedAt).toBeUndefined();
+  });
+});
+
+describe("Pen machines on sign-out: the account machines' direct addresses", () => {
+  const accountKey = "goat.mobile.cloud.noiseKey.v1";
+  const otherAccountKey = "goat.mobile.cloud.noiseKey.v2";
+  const ownKey = "goat.pen.key.own";
+  const nodeB = "bbbbbbbbbbbbbbbbbbbbbbbbbe";
+  const nodeC = "cccccccccccccccccccccccccq";
+
+  it("forgets them inside the queued step, so a re-pair of the same node keeps what it learns", async () => {
+    const s = gatedStorage();
+    const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+    await machines.put({ ...machine, phoneKeyRef: accountKey });
+    await machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: ownKey });
+    const hints = new Map([[nodeId, "account era"], [nodeB, "unrelated"]]);
+    const log: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const forget = vi.fn(async (ids: readonly string[], _storedBeforeMs: number) => {
+      await held;
+      for (const id of ids) hints.delete(id);
+      log.push(`forget ${ids.join(",")}`);
+    });
+
+    const removal = machines.removeByPhoneKeyRef(accountKey, forget);
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
+    await Promise.race([removal, new Promise((resolve) => setTimeout(resolve, 0))]);
+    expect(forget).toHaveBeenCalledWith([nodeId], expect.any(Number));
+    // The person pairs the same machine again while the forget runs; the pairing learns addresses once it is stored.
+    const repair = machines.put({ ...machine, phoneKeyRef: "goat.pen.key.new" }).then(() => {
+      log.push("re-pair");
+      hints.set(nodeId, "new pairing");
+    });
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(log).toEqual([]);
+    release();
+    await Promise.all([removal, repair]);
+
+    expect(log).toEqual([`forget ${nodeId}`, "re-pair"]);
+    expect(hints.get(nodeId)).toBe("new pairing");
+    expect(hints.get(nodeB)).toBe("unrelated");
+    expect(await machines.load(nodeId)).toMatchObject({ phoneKeyRef: "goat.pen.key.new" });
+    expect(await removal).toMatchObject({ hintsForgotten: true });
+  });
+
+  it("covers restored machines and touches no other account's or self-paired machine (account change)", async () => {
+    const s = gatedStorage();
+    const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+    await machines.put({ ...machine, phoneKeyRef: accountKey });
+    await machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: otherAccountKey });
+    // Paired with its own key first, then approved through the account: signing out gives its own key back.
+    await machines.put({ ...machine, nodeId: nodeC, phoneKeyRef: ownKey, environmentId: "env-c", label: "Mini" });
+    await machines.putCompletedMachine({ ...machine, nodeId: nodeC, phoneKeyRef: accountKey, pairedAt: 2 }, { environmentId: "env-c", label: "Mini" });
+    const forget = vi.fn(async (_ids: readonly string[], _storedBeforeMs: number) => undefined);
+
+    const first = await machines.removeByPhoneKeyRef(accountKey, forget);
+    expect(forget.mock.calls.map(([ids]) => ids)).toEqual([[nodeId, nodeC]]);
+    expect(first.removed.map((m) => m.nodeId)).toEqual([nodeId]);
+    expect(first.restored.map((m) => m.nodeId)).toEqual([nodeC]);
+
+    const second = await machines.removeByPhoneKeyRef(otherAccountKey, forget);
+    expect(forget.mock.calls[1]?.[0]).toEqual([nodeB]);
+    expect(second.removed.map((m) => m.nodeId)).toEqual([nodeB]);
+    expect(await machines.load(nodeC)).toMatchObject({ phoneKeyRef: ownKey });
+  });
+
+  it("lets the records go and reports it when the forget fails", async () => {
+    const s = gatedStorage();
+    const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+    await machines.put({ ...machine, phoneKeyRef: accountKey });
+    const outcome = await machines.removeByPhoneKeyRef(accountKey, async () => { throw new Error("native down"); });
+    expect(outcome).toMatchObject({ hintsForgotten: false });
+    expect(outcome.removed.map((m) => m.nodeId)).toEqual([nodeId]);
+    expect(await machines.load(nodeId)).toBeUndefined();
+  });
+
+  it("holds the write queue no longer than its bound when the forget hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = gatedStorage();
+      const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+      await machines.put({ ...machine, phoneKeyRef: accountKey });
+      const removal = machines.removeByPhoneKeyRef(accountKey, () => new Promise<void>(() => undefined));
+      const later = machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: ownKey });
+      await vi.advanceTimersByTimeAsync(FORGET_DIRECT_ADDRS_WAIT_MS);
+      expect(await removal).toMatchObject({ hintsForgotten: false });
+      await later;
+      expect(await machines.load(nodeB)).toMatchObject({ phoneKeyRef: ownKey });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("passes the queued step's start, so a forget that completes after the bound leaves a later pairing's hints", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const s = gatedStorage();
+      const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+      await machines.put({ ...machine, phoneKeyRef: accountKey });
+      // Hints with the time they were learned; the native forget drops only those learned up to its fence.
+      const hints = new Map<string, number>([[nodeId, Date.now()]]);
+      let finish!: () => void;
+      const late = new Promise<void>((resolve) => { finish = resolve; });
+      const accountEra = hints.get(nodeId) ?? 0;
+      let fence: unknown;
+      const removal = machines.removeByPhoneKeyRef(accountKey, async (ids, storedBeforeMs) => {
+        fence = storedBeforeMs;
+        await late;
+        for (const id of ids) if ((hints.get(id) ?? Infinity) <= storedBeforeMs) hints.delete(id);
+      });
+      await vi.advanceTimersByTimeAsync(FORGET_DIRECT_ADDRS_WAIT_MS);
+      expect(await removal).toMatchObject({ hintsForgotten: false });
+      await machines.put({ ...machine, phoneKeyRef: "goat.pen.key.new" });
+      await vi.advanceTimersByTimeAsync(1000);
+      hints.set(nodeId, Date.now()); // the new pairing learns
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      // The fence is the queued step's start: it covers the account era and not the new pairing.
+      expect(typeof fence).toBe("number");
+      expect(fence as number).toBeGreaterThanOrEqual(accountEra);
+      expect(fence as number).toBeLessThan(hints.get(nodeId) ?? 0);
+      expect(hints.has(nodeId)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes the cutoff after reading the records, right before the forget", async () => {
+    vi.useFakeTimers({ now: 5_000_000 });
+    try {
+      const s = gatedStorage();
+      const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+      await machines.put({ ...machine, phoneKeyRef: accountKey });
+      await machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: accountKey });
+      // Every storage read takes 50 ms of wall time.
+      const read = s.storage.getItem;
+      let lastReadAt = 0;
+      let forgetting = false;
+      s.storage.getItem = async (key: string) => {
+        vi.setSystemTime(Date.now() + 50);
+        const value = await read(key);
+        if (!forgetting) lastReadAt = Date.now();
+        return value;
+      };
+      let fence = 0;
+      await machines.removeByPhoneKeyRef(accountKey, async (_ids, storedBeforeMs) => {
+        forgetting = true;
+        fence = storedBeforeMs;
+      });
+      expect(lastReadAt).toBeGreaterThan(5_000_000);
+      expect(fence).toBeGreaterThanOrEqual(lastReadAt);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
