@@ -59,7 +59,15 @@ vi.mock("../../components/motion/PerceivedLatencySkeleton", () => ({
 vi.mock("./MobileBotTemplateRetry", () => ({ MobileBotTemplateRetry: () => null }));
 vi.mock("./mobileGoatBotAlertRoute", () => ({ MobileGoatBotAlertTask: () => null }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
-vi.mock("../../state/threads", () => ({ decisionInbox: { itemsAtom: null }, threadEnvironment: { visit: "visit", interruptTurn: "stop" } }));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const settled = { status: Atom.make("live"), error: Atom.make(null) };
+  return {
+    decisionInbox: { itemsAtom: null },
+    threadEnvironment: { visit: "visit", interruptTurn: "stop" },
+    environmentThreadDetails: { statusAtom: () => settled.status, errorAtom: () => settled.error },
+  };
+});
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => visit }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => shell, useBotRowShell: () => shell }));

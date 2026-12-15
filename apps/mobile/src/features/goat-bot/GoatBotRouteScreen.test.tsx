@@ -114,6 +114,7 @@ vi.mock("./GoatBotScreen", () => ({
 
 import { GoatBotRouteScreen } from "./GoatBotRouteScreen";
 import {
+  holdRoutePreloads,
   resetDetailRoutePreloadsForTests,
   scheduleDetailRouteGroupPreload,
 } from "../../deferred-route-screens";
@@ -121,7 +122,8 @@ import { OPENING_CHAT_PRELOAD_HOLD_MAX_MS } from "./GoatBotRouteScreen";
 
 const at = (minute: number) => `2026-11-11T10:${String(minute).padStart(2, "0")}:00.000Z`;
 type RouteProps = Parameters<typeof GoatBotRouteScreen>[0];
-const props = { route: { params: {} } } as unknown as RouteProps;
+// The shell hands the route its warmup hold (deferred-route-screens, covered in instantRoute.test).
+const props = { route: { params: {} }, holdRouteWarmups: holdRoutePreloads } as unknown as RouteProps;
 
 async function mount() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

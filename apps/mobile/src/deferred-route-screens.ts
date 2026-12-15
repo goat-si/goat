@@ -447,12 +447,17 @@ export const SettingsNotificationsRouteScreen = pageScreen(
 
 const loadGoatBotRouteScreen = () =>
   require("./features/goat-bot/GoatBotRouteScreen") as typeof import("./features/goat-bot/GoatBotRouteScreen");
-// Compose the two features here so the bot screen never imports Inbox or its navigation tree.
+// Compose the two features here so the bot screen never imports Inbox or its navigation tree, and
+// hand it the route warmup hold so it never imports this shell module.
 const BotQuestions = deferredScreen(() => loadDecisionsRouteScreen().MobileBotQuestions);
 type BotRouteProps = ComponentProps<ReturnType<typeof loadGoatBotRouteScreen>["GoatBotRouteScreen"]>;
 const BotPage = deferredScreen(() => loadGoatBotRouteScreen().GoatBotRouteScreen);
-export function GoatBotRouteScreen(props: Omit<BotRouteProps, "questionCards">) {
-  return createElement(BotPage, { ...props, questionCards: BotQuestions });
+export function GoatBotRouteScreen(props: Omit<BotRouteProps, "questionCards" | "holdRouteWarmups">) {
+  return createElement(BotPage, {
+    ...props,
+    questionCards: BotQuestions,
+    holdRouteWarmups: holdRoutePreloads,
+  });
 }
 
 /** The routes a workspace list row opens, which run their modules ahead of the first tap. */
@@ -487,6 +492,33 @@ export function preloadDetailRouteGroup(group: DetailRouteGroup): void {
 
 type IdleRequest = (run: () => void) => unknown;
 
+// Idle warmups evaluate whole route module graphs on the JS thread; one that starts runs to the
+// end. Screens that need that thread first (Bot Home waiting for its roster, a chat whose history
+// is still arriving) hold them. Navigation and a route's own first render never wait here.
+let routePreloadHolds = 0;
+const parkedRoutePreloads = new Set<() => void>();
+
+/** Parks idle route warmups until every hold is released; releasing twice does nothing. */
+export function holdRoutePreloads(): () => void {
+  routePreloadHolds++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--routePreloadHolds !== 0) return;
+    const resume = [...parkedRoutePreloads];
+    parkedRoutePreloads.clear();
+    for (const schedule of resume) schedule();
+  };
+}
+
+/** Keeps `schedule` for the last release while a hold is active; false when it may run now. */
+export function parkWhileRoutePreloadsHeld(schedule: () => void): boolean {
+  if (routePreloadHolds === 0) return false;
+  parkedRoutePreloads.add(schedule);
+  return true;
+}
+
 const preloadedDetailGroups = new Set<DetailRouteGroup>();
 const scheduledDetailGroups = new Set<DetailRouteGroup>();
 
@@ -504,7 +536,8 @@ export function scheduleDetailRouteGroupPreload(
   if (requestIdle === null) return;
   if (preloadedDetailGroups.has(group) || scheduledDetailGroups.has(group)) return;
   scheduledDetailGroups.add(group);
-  requestIdle(() => {
+  const schedule = () => requestIdle(() => {
+    if (parkWhileRoutePreloadsHeld(schedule)) return;
     scheduledDetailGroups.delete(group);
     if (preloadedDetailGroups.has(group)) return;
     preloadedDetailGroups.add(group);
@@ -515,12 +548,15 @@ export function scheduleDetailRouteGroupPreload(
       // throwing inside an idle callback would crash the app.
     }
   });
+  if (!parkWhileRoutePreloadsHeld(schedule)) schedule();
 }
 
-/** Test seam: clears scheduled and completed detail preload groups. */
+/** Test seam: clears scheduled and completed detail preload groups and every route preload hold. */
 export function resetDetailRoutePreloadsForTests(): void {
   preloadedDetailGroups.clear();
   scheduledDetailGroups.clear();
+  routePreloadHolds = 0;
+  parkedRoutePreloads.clear();
 }
 
 const loadSettingsRouteScreen = () =>
