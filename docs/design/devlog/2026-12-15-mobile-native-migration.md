@@ -1,6 +1,6 @@
 # Mobile native migration verification
 
-GOAT 2 now opens the Bot Home grid and member rows through UIKit and Android views on linked builds. React Native still owns navigation, the composer, permissions and unsupported content. The Rust cache contains sealed display summaries. Those summaries cannot grant a history read or a send. Pool membership requires a current owner and live profiles.
+GOAT 2 now opens the Bot Home grid and member rows through UIKit and Android views on linked builds. React Native coordinates navigation, the composer, permission checks in the UI and rendering of unsupported content. The host enforces authorization. The Rust cache contains sealed display summaries. Those summaries cannot grant a history read or a send. Pool membership requires a current owner and live profiles.
 
 The default for a linked machine WebSocket is Rust when durable recovery is available. Two consecutive unconfirmed foreground activations trigger Go recovery on the next launch. An existing rollback stays in effect. Pairing, HTTP, discovery and shared route persistence still use Go. The temporary transport control and its nine sets of translation entries are gone.
 
