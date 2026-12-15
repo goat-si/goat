@@ -1,0 +1,59 @@
+{
+  "$defs": {
+    "BoardEpoch": {
+      "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
+      "type": "string"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`board.read`: events after a cursor; the newest window when `afterSeq` is absent.",
+  "properties": {
+    "afterSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "epoch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardEpoch"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The epoch the cursor belongs to; required with `afterSeq`."
+    },
+    "limit": {
+      "description": "At most [BOARD_READ_MAX_LIMIT].",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "query": {
+      "description": "Case-insensitive text filter within what the caller may see.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "boardId"
+  ],
+  "title": "BoardReadInput",
+  "type": "object"
+}

@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    },
+    "BoardMembership": {
+      "description": "One thread's membership on a board.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "joinedAtSeq": {
+          "description": "First sequence this membership may see.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastReadSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "membershipGeneration": {
+          "description": "Bumped on every join of the same thread; a stale generation cannot act.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/BoardMembershipOrigin"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "trustPartition": {
+          "$ref": "#/$defs/BoardTrustPartition"
+        }
+      },
+      "required": [
+        "memberId",
+        "threadKey",
+        "origin",
+        "membershipGeneration",
+        "joinedAtSeq",
+        "active",
+        "lastReadSeq",
+        "trustPartition"
+      ],
+      "type": "object"
+    },
+    "BoardMembershipOrigin": {
+      "description": "How a thread became a member.",
+      "oneOf": [
+        {
+          "const": "owner",
+          "description": "The thread that owns the board.",
+          "type": "string"
+        },
+        {
+          "const": "implicit_child",
+          "description": "A child the owner started; sees the board from its first event.",
+          "type": "string"
+        },
+        {
+          "const": "explicit_join",
+          "description": "A thread that joined later; sees nothing before `joinedAtSeq`.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardTrustPartition": {
+      "description": "Which trust partition a membership belongs to. External members (channels, remote peers) never mix\nauthority with personal ones.",
+      "enum": [
+        "personal",
+        "external"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/$defs/BoardMembership"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "boardId",
+    "members"
+  ],
+  "title": "BoardMembersResult",
+  "type": "object"
+}

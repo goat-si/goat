@@ -1,0 +1,68 @@
+use super::*;
+
+#[tokio::test]
+async fn many_children_keep_recent_journal_and_all_open_work() {
+    use goat2_contracts::{ItemId, ParentRef, RunStarted};
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let bot = host.bots_snapshot()[0].clone();
+    let engine = host.store().card(&bot.session_thread_id).unwrap().engine;
+    let mut running = Vec::new();
+    for i in 0..213 {
+        let card = crate::core::commands::create_thread(
+            &host,
+            None,
+            crate::core::commands::NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                title: format!("worker-{i:03}"),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: bot.session_thread_id.clone(),
+                    by_item_id: ItemId::new(format!("item-{i}")),
+                    wake_policy: Default::default(),
+                }),
+                launched_by: None,
+                bot_work_kind: None,
+                side_chat_of: None,
+                engine: engine.clone(),
+            },
+        )
+        .unwrap();
+        if i < 3 {
+            host.store()
+                .append(
+                    &card.id,
+                    vec![LogEvent::RunStarted(RunStarted {
+                        run_id: format!("run-{i}").into(),
+                        input_ids: vec![],
+                        generation: 1,
+                        engine_ref: None,
+                    })],
+                )
+                .unwrap();
+            running.push(card.id);
+        }
+    }
+    let mut all: Vec<_> = host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|c| {
+            c.parent
+                .as_ref()
+                .is_some_and(|p| p.thread_id == bot.session_thread_id)
+                && c.kind == ThreadKind::Worker
+        })
+        .collect();
+    all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let (brief, _) = build(&host, &bot, "hello", &[]);
+    let expected_journal = journal(&all[..15]);
+    assert_eq!(expected_journal.lines().count(), 15);
+    assert!(brief.contains(&section(SESSION_PREFIX_HEADINGS[2], &expected_journal)));
+    for id in running {
+        assert!(brief.contains(&format!("- {id}:")));
+    }
+    assert_eq!(open_work(&all).len(), 3);
+    host.shutdown().await;
+}

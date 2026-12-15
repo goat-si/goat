@@ -25,15 +25,6 @@ pub(super) fn first_report<T: PartialEq>(last: &mut Option<T>, now: T) -> bool {
     true
 }
 
-/// A one-reply model override runs alone: the batch is that input alone when it comes first, or
-/// stops before it (as a continuation does).
-pub(super) fn alone_with_override(mut batch: Vec<QueuedInput>) -> Vec<QueuedInput> {
-    if let Some(at) = batch.iter().position(|q| q.model_override.is_some()) {
-        batch.truncate(at.max(1));
-    }
-    batch
-}
-
 pub(super) struct MemorySendGate {
     /// Weak: a provider session keeps its gate, and must not keep a shut-down host (and its
     /// store) alive through it.

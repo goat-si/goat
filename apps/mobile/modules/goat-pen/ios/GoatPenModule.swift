@@ -246,6 +246,7 @@ public class GoatPenModule: Module {
     AsyncFunction("networkPathSummary") { () -> String? in
       self.networkPath.current()
     }.runOnQueue(self.ioQueue)
+    Function("peekAllowedRelays") { () -> [String]? in peekPenRelays() }
     // What LAN discovery knows of a node (Local Network permission, browse, resolution) for the Direct connection view.
     Function("lanCandidates") { (nodeId: String) -> String in
       self.lanDiscovery.start()
@@ -268,8 +269,8 @@ public class GoatPenModule: Module {
       return socket?.path() ?? ""
     }
     AsyncFunction("allowedRelays") { () -> [String] in
-      MobileAllowedRelays().split(separator: "\n").map(String.init)
-    }
+      penRelayStartup.read()
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("forgetDirectAddrs") { (nodeId: String) in
       PenbridgeForgetDirectAddrs(nodeId)
     }.runOnQueue(self.ioQueue)

@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@goat2/contracts";
+import { EnvironmentId, ProjectId, ProviderDriverKind, ProviderInstanceId, RunId, ThreadId } from "@goat2/contracts";
 import * as Exit from "effect/Exit";
 import { AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
@@ -208,10 +208,14 @@ vi.mock("../../components/ui/AppText", () => ({
     <span className={props.className}>{props.children}</span>
   ),
 }));
-vi.mock("../../components/ProjectFavicon", () => ({ ProjectFavicon: () => null }));
+vi.mock("../../components/ProjectFavicon", () => ({
+  ProjectFavicon: (props: { projectTitle: string; workspaceRoot?: string; faviconPath?: string }) => (
+    <span data-project={props.projectTitle} data-root={props.workspaceRoot} data-icon={props.faviconPath} />
+  ),
+}));
 vi.mock("../../components/ProviderIcon", () => ({
   ProviderIcon: () => null,
-  ProviderInstanceIcon: () => null,
+  ProviderInstanceIcon: () => <span data-provider />,
 }));
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => null,
@@ -242,7 +246,7 @@ vi.mock("../../i18n/safeGT", () => ({
 vi.mock("./CustomSnoozeSheet", () => ({ CustomSnoozeSheet: () => null }));
 
 import { ThreadListV2LaunchGroupRow } from "./thread-list-v2-group-rows";
-import { ThreadListV2Row } from "./thread-list-v2-items";
+import { ThreadListV2PendingRow, ThreadListV2Row } from "./thread-list-v2-items";
 import { ThreadListV2PriorityHeader } from "./thread-list-v2-priority-header";
 import { DONE_STATUS_LABEL, STATUS_LABEL_BY_STATUS } from "./thread-list-v2-row-meta";
 import { buildThreadListV2Items, buildThreadListV2ListItems } from "./threadListV2";
@@ -315,6 +319,83 @@ afterEach(() => {
   }
   container?.remove();
   container = null;
+});
+
+describe("Thread list project metadata", () => {
+  const project = {
+    environmentId: ENV_ID, id: ProjectId.make("project"), title: "Project", workspaceRoot: "/work/folder",
+    faviconPath: "mark.svg", repositoryIdentity: null, defaultModelSelection: null, scripts: [],
+    createdAt: NOW, updatedAt: NOW,
+  };
+
+  function expectMetadata(view: HTMLElement, label: string) {
+    const icons = view.querySelectorAll('[data-project="Project"]');
+    expect(icons).toHaveLength(1);
+    const icon = icons[0]!;
+    expect(icon.getAttribute("data-root")).toBe(project.workspaceRoot);
+    expect(icon.getAttribute("data-icon")).toBe(project.faviconPath);
+    expect(icon.parentElement?.firstElementChild).toBe(icon);
+    expect(icon.nextElementSibling?.textContent).toContain(label);
+    expect(icon.parentElement?.textContent).not.toContain("Task title");
+    const title = Array.from(view.querySelectorAll("span")).find((el) => el.textContent === "Task title");
+    expect(title?.compareDocumentPosition(icon)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  it.each(["card", "slim"] as const)("leads the %s metadata even on a worktree search hit", (variant) => {
+    const thread = makeThreadShellFixture({
+      environmentId: ENV_ID, id: ThreadId.make("hit"), projectId: project.id,
+      title: "Task title", worktreePath: "/work/branch",
+      runtime: {
+        status: "failed", activeRunId: null, providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex", lastError: "Run failed", updatedAt: NOW,
+      },
+    });
+    const view = mount(
+      <ThreadListV2Row
+        thread={thread} variant={variant} wokeAt={null} timeLabel="5m" snoozePresetMinute=""
+        project={project} providers={undefined} environmentLabel={null}
+        providerInstance={{ driverKind: ProviderDriverKind.make("codex"), displayName: "Codex", showBadge: false }}
+        searchMatch={{ environmentId: ENV_ID, threadId: thread.id, projectId: project.id,
+          source: "user", snippet: "Matched text", messageCreatedAt: NOW }}
+        {...noopRowCallbacks}
+      />,
+    );
+    expectMetadata(view, "folder");
+    expect(view.querySelector("[data-provider]")?.parentElement?.parentElement?.textContent)
+      .toContain("Task title");
+    expect(view.textContent).toContain("Matched text");
+    expect(view.querySelector('[data-symbol="arrow.triangle.branch"]')).not.toBeNull();
+  });
+
+  it("keeps the folder beside its mark when a history notice is present", () => {
+    const base = makeThreadShellFixture({ environmentId: ENV_ID, title: "Task title", projectId: project.id });
+    const view = mount(
+      <ThreadListV2Row
+        thread={{ ...base, source: { ...base.source, historyArchive: "archived" } }}
+        variant="slim" pane="sidebar" selected wokeAt={null} timeLabel="5m" snoozePresetMinute=""
+        project={project} providers={undefined} providerInstance={null} environmentLabel={null}
+        {...noopRowCallbacks}
+      />,
+    );
+    expectMetadata(view, "folder");
+    expect(view.textContent).toContain("Archived, restores on open");
+  });
+
+  it("puts the draft title and status before the project", () => {
+    const view = mount(
+      <ThreadListV2PendingRow
+        pendingTask={{ kind: "draft", key: "draft", environmentId: ENV_ID, projectId: project.id,
+          projectTitle: undefined, projectCwd: undefined, branch: null, title: "Task title",
+          createdAt: NOW, draftKey: "draft", draft: { text: "Draft", attachments: [] } }}
+        project={project} environmentLabel="Studio" showPendingDivider={false}
+        onSelectPendingTask={() => {}} onDeletePendingTask={() => {}}
+        onSwipeableWillOpen={() => {}} onSwipeableClose={() => {}}
+      />,
+    );
+    expectMetadata(view, "Project");
+    expect(view.textContent).toContain("Draft");
+    expect(view.textContent).toContain("Studio");
+  });
 });
 
 describe("M2 mobile Priority list, remote fold, and remote mark-read", () => {

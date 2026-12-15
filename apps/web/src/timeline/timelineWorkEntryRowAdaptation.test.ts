@@ -7,6 +7,9 @@ import { describe, expect, it } from "vitest";
 // that the remainder is still the v1 lift byte for byte.
 const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
 const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
+  // #6056 bounds long failure messages while preserving the full text on expansion.
+  ['import { CardPreview } from "../../CardPreview.tsx";\n', ""],
+  ["<CardPreview text={failureItem.failure.message} />", "{failureItem.failure.message}"],
   ["import { useWebT } from \"../../i18n/index\";\n", ""],
   ["  const decoration = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? \"\");\n  const screenMeta = decoration?.screenRun;\n  const tr = useWebT();\n  const audit = decoration?.autoReview;\n  const auditLabel = audit ? tr(`timeline.autoReview.${audit}`) : null;\n", "  const screenMeta = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? \"\")?.screenRun;\n"],
   ["auditLabel || answerPreview || lineCounts || toolSummary", "answerPreview || lineCounts || toolSummary"],

@@ -16,6 +16,19 @@ pub mod rate_limit;
 mod tests;
 #[cfg(test)]
 mod tests_http;
+/// A poller belongs to one credential installation, even when the ID is reused.
+/// Routing-only edits replace the history window but keep the active poller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InboundOrigin {
+    Managed,
+    Poll(uuid::Uuid),
+}
+
+pub mod tools;
+mod tools_scope;
+#[cfg(test)]
+mod tools_tests;
+mod tools_transport;
 
 use std::sync::LazyLock;
 use std::time::Duration;

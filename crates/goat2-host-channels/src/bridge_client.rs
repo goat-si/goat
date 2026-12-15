@@ -478,6 +478,7 @@ pub enum RedeemedOAuthGrant {
         connection_id: String,
         guild_id: String,
         guild_name: Option<String>,
+        bot_handle: Option<String>,
         bot_user_id: Option<String>,
         authed_user_id: Option<String>,
         authed_username: Option<String>,
@@ -709,6 +710,7 @@ impl BridgeHttpClient {
                 connection_id: conn,
                 guild_id: jreq(h, "guildId")?,
                 guild_name: jstr(h, "guildName"),
+                bot_handle: jstr(h, "botHandle"),
                 bot_user_id: jstr(h, "botUserId"),
                 authed_user_id: jstr(h, "authedUserId"),
                 authed_username: jstr(h, "authedUsername"),
@@ -794,6 +796,47 @@ impl BridgeHttpClient {
         .await
         .map(|_| ())
     }
+    pub(crate) async fn managed_tool(
+        &self,
+        jwt: &str,
+        node: &str,
+        connection: &goat2_contracts::ChannelConnectionConfig,
+        operation: &str,
+        args: Value,
+    ) -> Result<Value, BridgeError> {
+        let path = match connection.platform {
+            ChannelPlatform::Discord => "/v1/channels/discord/tools",
+            ChannelPlatform::Telegram => "/v1/channels/telegram/tools",
+            ChannelPlatform::Slack => {
+                return Err(BridgeError::InvalidRequest("Wrong platform".into()));
+            }
+        };
+        let scope = connection
+            .external_scope_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| BridgeError::InvalidRequest("Missing managed scope".into()))?;
+        if !connection.enabled
+            || connection.mode != goat2_contracts::ChannelConnectionMode::OAuthManaged
+        {
+            return Err(BridgeError::InvalidRequest(
+                "Inactive managed connection".into(),
+            ));
+        }
+        let body = json!({"connectionId":connection.connection_id,"externalScopeId":scope,"operation":operation,"args":args});
+        let mut response = self.post(path, jwt, node, body).await?;
+        let result = response
+            .get_mut("result")
+            .map(Value::take)
+            .unwrap_or(Value::Null);
+        if result.is_null() || (operation == "verify" && result != true) {
+            return Err(BridgeError::InvalidResponse(
+                "Missing channel tool result".into(),
+            ));
+        }
+        Ok(result)
+    }
+
     pub async fn send_managed_outbound(
         &self,
         jwt: &str,

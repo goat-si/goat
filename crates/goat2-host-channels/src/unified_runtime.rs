@@ -275,6 +275,15 @@ pub struct UnifiedChannelSupervisor {
 }
 
 impl UnifiedChannelSupervisor {
+    #[cfg(test)]
+    pub(crate) async fn test_telegram_frame(
+        &self,
+        sink: &Arc<dyn UnifiedChannelInboundSink>,
+        frame: Value,
+    ) -> Result<(), String> {
+        handle_bridge_frame(&self.deps, sink, BridgeInboundFrame::TelegramUpdate(frame)).await
+    }
+
     #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit dependency injection from UnifiedBotChannelsManager
     pub fn new(
         slack: Arc<SlackChannelManager>,
@@ -1106,6 +1115,13 @@ async fn process_discord_inbound(
                 false
             };
 
+            let config = deps.discord.store().get_connection(&cid).ok().flatten();
+            let identity = serde_json::json!({
+                "platform":"discord","connectionId":cid,"guildId":guild_id,
+                "channelId":channel_id,"threadId":d_tid,
+                "guildName":config.as_ref().filter(|c|guild_id.is_some() && c.guild_id==guild_id).and_then(|c|c.guild_name.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
+                "botHandle":config.as_ref().and_then(|c|c.bot_handle.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
+            });
             let msg = UnifiedInboundMessage {
                 platform: ChannelPlatform::Discord,
                 connection_id: acc.connection_id.clone(),
@@ -1115,7 +1131,7 @@ async fn process_discord_inbound(
                 input_source: acc.input_source.clone(),
                 sender_id,
                 linked: acc.linked,
-                text: acc.text.clone(),
+                text: crate::channel_tools::with_identity(&acc.text, identity),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
                 target_bot_id: acc.target_bot_id.clone(),
                 client_request_id: format!("discord:{cid}:{msg_key}"),
@@ -1342,6 +1358,7 @@ fn spawn_telegram_byob_worker(
     sink: Arc<dyn UnifiedChannelInboundSink>,
     cid: String,
 ) -> Option<SupervisedTask> {
+    let origin = deps.telegram.poll_origin(&cid)?;
     let (lease_seq, token) = (
         ensure_telegram_lease(&deps, &cid)?,
         deps.telegram.load_bot_token(&cid).ok()??,
@@ -1358,7 +1375,7 @@ fn spawn_telegram_byob_worker(
     let h_poll = tokio::spawn(async move {
         let (mut offset, mut backoff) = (initial_offset, Duration::from_millis(250));
         loop {
-            if *rx_p.borrow() {
+            if *rx_p.borrow() || d_p.telegram.poll_origin(&c_p) != Some(origin) {
                 return;
             }
             let api = d_p.telegram.api().clone();
@@ -1372,6 +1389,9 @@ fn spawn_telegram_byob_worker(
                         let (d, s, c, tok) =
                             (d_p.clone(), sink.clone(), c_p.clone(), token.clone());
                         async move {
+                            if d.telegram.poll_origin(&c) != Some(origin) {
+                                return Ok(());
+                            }
                             let managed_bot_info = upd
                                 .managed_bot
                                 .as_ref()
@@ -1460,12 +1480,15 @@ fn spawn_telegram_byob_worker(
                             if let Some(ev) =
                                 telegram_update_to_event(&c, &d.holder_id, lease_seq, upd)
                             {
-                                process_telegram_inbound(&d, &s, lease_seq, ev).await?;
+                                process_telegram_inbound(&d, &s, lease_seq, ev, origin).await?;
                             }
                             Ok::<(), String>(())
                         }
                     },
                     |next| {
+                        if d_p.telegram.poll_origin(&c_p) != Some(origin) {
+                            return Err("Telegram poller replaced".to_owned());
+                        }
                         d_p.telegram
                             .store()
                             .commit_polling_offset(&c_p, next)
@@ -1889,6 +1912,7 @@ async fn process_telegram_inbound(
     sink: &Arc<dyn UnifiedChannelInboundSink>,
     lease_seq: u64,
     event: TelegramInboundEvent,
+    origin: crate::telegram::InboundOrigin,
 ) -> Result<(), String> {
     let (
         now,
@@ -1913,9 +1937,10 @@ async fn process_telegram_inbound(
         .map(|u| u.to_string())
         .or_else(|| callback_query_id.clone())
         .unwrap_or_else(|| event.message_id.clone());
+    let chat_title = event.chat_title.clone();
     let outcome = deps
         .telegram
-        .admit_event(event, now)
+        .admit_from_transport(event, now, Some(origin))
         .map_err(|e| e.to_string())?;
     if let Some(ref cb_id) = callback_query_id
         && !matches!(
@@ -1950,6 +1975,19 @@ async fn process_telegram_inbound(
                 )
             });
             let (attachments, text) = resolve_telegram_attachments(deps, &cid, &acc).await;
+            let config = deps.telegram.store().get_connection(&cid).ok().flatten();
+            let title = chat_title.as_deref().or_else(|| {
+                config
+                    .as_ref()
+                    .filter(|c| c.chat_id.as_ref() == Some(&chat_id))
+                    .and_then(|c| c.chat_title.as_deref())
+            });
+            let identity = serde_json::json!({
+                "platform":"telegram","connectionId":cid,"chatId":chat_id,
+                "chatTitle":title.map(|s|goat2_contracts::text::clamp_chars(s,128)),
+                "messageThreadId":acc.normalized_message_thread_id,
+                "botHandle":config.as_ref().and_then(|c|c.bot_username.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
+            });
             let msg = UnifiedInboundMessage {
                 platform: ChannelPlatform::Telegram,
                 connection_id: acc.connection_id.clone(),
@@ -1959,7 +1997,7 @@ async fn process_telegram_inbound(
                 input_source: acc.input_source.clone(),
                 sender_id,
                 linked: acc.linked,
-                text,
+                text: crate::channel_tools::with_identity(&text, identity),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
                 target_bot_id: acc.bound_bot_id.clone(),
                 client_request_id: format!("telegram:{cid}:{msg_key}"),
@@ -1969,18 +2007,21 @@ async fn process_telegram_inbound(
             let tid = deps.deliver(sink.as_ref(), msg).await?;
             let conv = TelegramConversation {
                 connection_id: cid,
-                conversation_key: acc.conversation_key,
+                conversation_key: acc.conversation_key.clone(),
                 thread_id: tid.as_str().to_owned(),
-                pinned_bot_id: acc.bound_bot_id,
+                pinned_bot_id: acc.bound_bot_id.clone(),
                 chat_id,
                 message_thread_id: acc.normalized_message_thread_id,
                 notified_seq: 0,
                 created_at_ms: now,
             };
-            let _ = deps.telegram.store().insert_or_get_conversation(&conv);
+            let mapped = deps.telegram.store().insert_or_get_conversation(&conv);
             deps.telegram
                 .commit_admitted(&acc.dedup_keys, now_ms())
                 .map_err(|e| e.to_string())?;
+            if mapped.is_ok_and(|row| row.thread_id == conv.thread_id) {
+                deps.telegram.record_tool_input(&acc);
+            }
         }
         TelegramIngestOutcome::AccountLinked {
             reply_chat_id,
@@ -2186,6 +2227,30 @@ impl BridgeJwtProvider for RuntimeJwtProvider {
             })
     }
 }
+#[async_trait]
+impl crate::channel_tools::ManagedTools for UnifiedChannelSupervisor {
+    async fn call(
+        &self,
+        connection: &goat2_contracts::ChannelConnectionConfig,
+        operation: &str,
+        args: Value,
+    ) -> Result<Value, crate::bridge_client::BridgeError> {
+        let sink = self.state.lock().ok().and_then(|state| state.sink.clone());
+        let (jwt, node) = sink
+            .as_deref()
+            .and_then(|s| resolve_runtime_creds(&self.deps, s))
+            .ok_or_else(|| {
+                crate::bridge_client::BridgeError::InvalidRequest(
+                    "Channel bridge unavailable".into(),
+                )
+            })?;
+        self.deps
+            .bridge_http
+            .managed_tool(&jwt, &node, connection, operation, args)
+            .await
+    }
+}
+
 fn resolve_runtime_creds(
     deps: &RuntimeDeps,
     sink: &dyn UnifiedChannelInboundSink,
@@ -2475,6 +2540,13 @@ async fn handle_bridge_frame(
                 .or_else(|| id_str(&v, "chatId"))
                 .or_else(|| id_str(&v, "channelId"))
                 .unwrap_or_default();
+            if parse_chat_id(&chat_id).is_err()
+                || ["chatId", "channelId"].iter().any(|field| {
+                    v.get(field).is_some() && id_str(&v, field).as_ref() != Some(&chat_id)
+                })
+            {
+                return Ok(());
+            }
             if v.get("kind").and_then(Value::as_str) == Some("managed_bot_created") {
                 let Some(parent_cid) =
                     resolve_managed_telegram_cid(deps, jstr(&v, "connectionId"), &chat_id)
@@ -2486,7 +2558,11 @@ async fn handle_bridge_frame(
                     .get_connection(&parent_cid)
                     .ok()
                     .flatten()
-                    .is_some_and(|(cfg, _)| cfg.enabled);
+                    .is_some_and(|(cfg, _)| {
+                        cfg.enabled
+                            && cfg.mode == ChannelConnectionMode::OAuthManaged
+                            && cfg.external_scope_id.as_deref() == Some(&chat_id)
+                    });
                 let Some(owner_uid) = id_str(&v, "senderId").or_else(|| id_str(&v, "userId"))
                 else {
                     return Ok(());
@@ -2643,7 +2719,14 @@ async fn handle_bridge_frame(
                 attachments,
                 active_bot_ids: None,
             };
-            process_telegram_inbound(deps, sink, lease_seq, ev).await
+            process_telegram_inbound(
+                deps,
+                sink,
+                lease_seq,
+                ev,
+                crate::telegram::InboundOrigin::Managed,
+            )
+            .await
         }
         BridgeInboundFrame::SlackEvent(v) => process_managed_slack_frame(deps, sink, &v).await,
     }
@@ -3174,17 +3257,19 @@ fn resolve_managed_telegram_cid(
     hint: Option<String>,
     chat_id: &str,
 ) -> Option<String> {
-    if let Some(cid) = hint
-        && deps.telegram.get_connection(&cid).ok().flatten().is_some()
-    {
-        return Some(cid);
-    }
-    deps.telegram
-        .list_connections()
-        .ok()?
-        .into_iter()
-        .find(|c| c.enabled && c.external_scope_id.as_deref() == Some(chat_id))
-        .map(|c| c.connection_id)
+    // The Worker stores the one-click placeholder. Resolve it before *any*
+    // local lookup, even if a BYOB connection happens to use that name.
+    let hint = hint?;
+    let cid = if hint == "telegram-managed" {
+        format!("telegram-{chat_id}")
+    } else {
+        hint
+    };
+    let (c, _) = deps.telegram.get_connection(&cid).ok()??;
+    (c.enabled
+        && c.mode == ChannelConnectionMode::OAuthManaged
+        && c.external_scope_id.as_deref() == Some(chat_id))
+    .then_some(cid)
 }
 fn resolve_managed_slack_cid(
     deps: &RuntimeDeps,

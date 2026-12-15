@@ -1,0 +1,17 @@
+{
+  "status": "parked",
+  "waiter": {
+    "afterSeq": 14,
+    "expiresAtMs": 1765780000000,
+    "filter": {
+      "addressedToMe": true,
+      "kinds": [
+        "ask",
+        "instruction"
+      ]
+    },
+    "memberId": "bmb_worker_1",
+    "membershipGeneration": 2,
+    "waiterId": "bwt_1"
+  }
+}

@@ -1,5 +1,6 @@
 use super::*;
 
+mod channel_tools;
 mod code_mode;
 mod host_parity;
 mod operation;
@@ -75,6 +76,12 @@ struct Fake {
     discord_gate: std::sync::Mutex<goat2_contracts::DiscordToolGate>,
     /// `discord.*` paths that reached the host.
     discord_calls: std::sync::Mutex<Vec<String>>,
+    channel_selection: AtomicUsize,
+    deny_channel_action: std::sync::atomic::AtomicBool,
+    /// What the host's Telegram connections turn on (default: none connected).
+    telegram_gate: std::sync::Mutex<goat2_contracts::TelegramToolGate>,
+    /// `telegram.*` paths that reached the host.
+    telegram_calls: std::sync::Mutex<Vec<String>>,
     /// Computer use, agent browser access and agent device access are all off on this host.
     screen_surfaces_off: std::sync::atomic::AtomicBool,
 }

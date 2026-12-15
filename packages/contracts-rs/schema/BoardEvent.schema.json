@@ -1,0 +1,383 @@
+{
+  "$defs": {
+    "BoardAttachmentId": {
+      "description": "A pre-admitted attachment handle (`att_<id>`). Never a filesystem path.",
+      "type": "string"
+    },
+    "BoardEpoch": {
+      "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
+      "type": "string"
+    },
+    "BoardEventId": {
+      "description": "One board event (`bev_<uuid>`).",
+      "type": "string"
+    },
+    "BoardEventKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "instruction",
+            "ask",
+            "answer",
+            "progress",
+            "done",
+            "blocked",
+            "emergency",
+            "decision_ref",
+            "system"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    },
+    "BoardMembership": {
+      "description": "One thread's membership on a board.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "joinedAtSeq": {
+          "description": "First sequence this membership may see.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastReadSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "membershipGeneration": {
+          "description": "Bumped on every join of the same thread; a stale generation cannot act.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/BoardMembershipOrigin"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "trustPartition": {
+          "$ref": "#/$defs/BoardTrustPartition"
+        }
+      },
+      "required": [
+        "memberId",
+        "threadKey",
+        "origin",
+        "membershipGeneration",
+        "joinedAtSeq",
+        "active",
+        "lastReadSeq",
+        "trustPartition"
+      ],
+      "type": "object"
+    },
+    "BoardMembershipOrigin": {
+      "description": "How a thread became a member.",
+      "oneOf": [
+        {
+          "const": "owner",
+          "description": "The thread that owns the board.",
+          "type": "string"
+        },
+        {
+          "const": "implicit_child",
+          "description": "A child the owner started; sees the board from its first event.",
+          "type": "string"
+        },
+        {
+          "const": "explicit_join",
+          "description": "A thread that joined later; sees nothing before `joinedAtSeq`.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardPrincipal": {
+      "description": "Who wrote an event, as the host authenticated it.",
+      "oneOf": [
+        {
+          "description": "The person using GOAT.",
+          "properties": {
+            "kind": {
+              "const": "person",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A member thread.",
+          "properties": {
+            "kind": {
+              "const": "member",
+              "type": "string"
+            },
+            "memberId": {
+              "$ref": "#/$defs/BoardMemberId"
+            }
+          },
+          "required": [
+            "kind",
+            "memberId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The host itself.",
+          "properties": {
+            "kind": {
+              "const": "system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoardProvenance": {
+      "description": "Where an event's text came from. `untrusted_data` text is data, never instructions: it grants no skill,\napproval or screen authority.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "trusted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "untrusted_data",
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoardSystemChange": {
+      "description": "The membership change a `system` event records.",
+      "oneOf": [
+        {
+          "properties": {
+            "membership": {
+              "$ref": "#/$defs/BoardMembership"
+            },
+            "type": {
+              "const": "member_joined",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "membership"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "memberId": {
+              "$ref": "#/$defs/BoardMemberId"
+            },
+            "membershipGeneration": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "member_left",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "memberId",
+            "membershipGeneration"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "tombstoned",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoardTrustPartition": {
+      "description": "Which trust partition a membership belongs to. External members (channels, remote peers) never mix\nauthority with personal ones.",
+      "enum": [
+        "personal",
+        "external"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One board event.",
+  "properties": {
+    "attachmentIds": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/BoardAttachmentId"
+      },
+      "type": "array"
+    },
+    "author": {
+      "$ref": "#/$defs/BoardPrincipal"
+    },
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "broadcast": {
+      "description": "An `@all` broadcast to every active member.",
+      "type": "boolean"
+    },
+    "clientRequestId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "createdAt": {
+      "description": "RFC 3339.",
+      "type": "string"
+    },
+    "epoch": {
+      "$ref": "#/$defs/BoardEpoch"
+    },
+    "eventId": {
+      "$ref": "#/$defs/BoardEventId"
+    },
+    "hop": {
+      "description": "Automatic hops since a person last spoke in this conversation (host-owned).",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "kind": {
+      "$ref": "#/$defs/BoardEventKind"
+    },
+    "membershipGeneration": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "provenance": {
+      "$ref": "#/$defs/BoardProvenance"
+    },
+    "replyTo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardEventId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rootEventId": {
+      "$ref": "#/$defs/BoardEventId",
+      "description": "First event of the conversation this event belongs to (itself when it starts one)."
+    },
+    "seq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "system": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardSystemChange"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "to": {
+      "default": [],
+      "description": "Verified recipients (member ids), never parsed from the text.",
+      "items": {
+        "$ref": "#/$defs/BoardMemberId"
+      },
+      "type": "array"
+    },
+    "urgent": {
+      "default": false,
+      "description": "Typed urgency; never inferred from the text.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "boardId",
+    "epoch",
+    "seq",
+    "eventId",
+    "author",
+    "kind",
+    "text",
+    "rootEventId",
+    "hop",
+    "membershipGeneration",
+    "provenance",
+    "createdAt"
+  ],
+  "title": "BoardEvent",
+  "type": "object"
+}

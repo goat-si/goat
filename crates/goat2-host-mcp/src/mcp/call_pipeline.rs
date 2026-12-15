@@ -462,6 +462,26 @@ impl Service {
         {
             return result;
         }
+        // Cached receipts skip dispatch. Recheck authority and bind an implicit selection
+        // to the key, so a changed default cannot replay another connection's receipt.
+        let mut args = args;
+        if e["idempotency"] == "key"
+            && (goat2_contracts::is_discord_tool_path(path)
+                || goat2_contracts::is_telegram_tool_path(path))
+        {
+            let connection = match self
+                .host
+                .authorize_channel_action(&caller, path, &args)
+                .await
+            {
+                Ok(connection) => connection,
+                Err(refusal) => return refusal,
+            };
+            let Some(fields) = args.as_object_mut() else {
+                return invalid(e, "Expected channel arguments.".into());
+            };
+            fields.insert("connectionId".into(), Value::String(connection));
+        }
         // A wait's key lives with its active row, and becomes reusable after it fires or is
         // cancelled. Generic MCP receipts outlive that row and would replay a stale wait.
         if path != "bot.wait_until"

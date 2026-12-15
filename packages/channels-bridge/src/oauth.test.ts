@@ -691,7 +691,11 @@ describe("OAuth callback state checks before provider errors (#5554) and the sta
         );
       }
       if (url === "https://discord.com/api/v10/users/@me") {
-        capturedMeAuth = new Headers(init?.headers).get("authorization") ?? "";
+        const authorization = new Headers(init?.headers).get("authorization");
+        if (authorization === `Bot ${ctx.env.DISCORD_BOT_TOKEN}` && init?.redirect === "manual") {
+          return Response.json({ id: ctx.env.DISCORD_CLIENT_ID, username: "goat_bot", bot: true });
+        }
+        capturedMeAuth = authorization ?? "";
         return new Response(
           JSON.stringify({ id: "U_INSTALLER_42", username: "jun_dev", global_name: "Jun" }),
           { status: 200 },
@@ -769,8 +773,9 @@ describe("OAuth callback state checks before provider errors (#5554) and the sta
     expect(redeemText).not.toContain("discord-user-secret-access-token");
     expect(redeemText).not.toContain(ctx.env.DISCORD_BOT_TOKEN ?? "NEVER");
     const redeemJson = JSON.parse(redeemText) as {
-      handoff: { authedUserId?: string; authedUsername?: string; commandsRegistered?: boolean };
+      handoff: { authedUserId?: string; authedUsername?: string; commandsRegistered?: boolean; botHandle?: string };
     };
+    expect(redeemJson.handoff.botHandle).toBe("goat_bot");
     expect(redeemJson.handoff.authedUserId).toBe("U_INSTALLER_42");
     expect(redeemJson.handoff.authedUsername).toBe("Jun");
     expect(redeemJson.handoff.commandsRegistered).toBe(true);
@@ -854,9 +859,10 @@ describe("OAuth callback state checks before provider errors (#5554) and the sta
 
     const tokOther = await ctx.mintHostToken({ accountId: "acct_other", sub: "acct_other", nodeId: "node_other" });
     let meCalls = 0;
+    let botCalls = 0;
     let cmdCalls = 0;
     let tokenGuildId = "G_TAKEN";
-    ctx.setFetchMock(async (input) => {
+    ctx.setFetchMock(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "https://discord.com/api/v10/oauth2/token") {
         return new Response(
@@ -865,6 +871,10 @@ describe("OAuth callback state checks before provider errors (#5554) and the sta
         );
       }
       if (url === "https://discord.com/api/v10/users/@me") {
+        if (new Headers(init?.headers).get("authorization") === `Bot ${ctx.env.DISCORD_BOT_TOKEN}`) {
+          botCalls += 1;
+          return Response.json({ id: "other", bot: true, username: "wrong_bot" });
+        }
         meCalls += 1;
         return new Response(JSON.stringify({ id: "U_SHARED", username: "shared" }), { status: 200 });
       }
@@ -898,6 +908,7 @@ describe("OAuth callback state checks before provider errors (#5554) and the sta
     // 1. Guild 409 conflict must not call /users/@me, register commands, or touch user:U_SHARED
     const conflictRes = await runDiscordOAuth("state-conflict-0001");
     expect(conflictRes.status).toBe(409);
+    expect(botCalls).toBe(0);
     expect(meCalls).toBe(0);
     expect(cmdCalls).toBe(0);
     expect(ctx.db.channelBindings.get("discord\u0000user:U_SHARED")?.account_id).toBe("acct_orig");
@@ -906,6 +917,11 @@ describe("OAuth callback state checks before provider errors (#5554) and the sta
     tokenGuildId = "G_OTHER_NEW";
     const okRes = await runDiscordOAuth("state-other-ok-0001");
     expect(okRes.status).toBe(200);
+    expect(botCalls).toBe(1);
+    const handoffCode = /<code>([^<]+)<\/code>/.exec(await okRes.text())?.[1] ?? "";
+    const payload = ctx.db.pendingOAuth.get(handoffCode)?.payload_json;
+    expect(payload).toBeDefined();
+    expect(JSON.parse(payload ?? "{}")).not.toHaveProperty("botHandle");
     expect(meCalls).toBe(1);
     expect(cmdCalls).toBe(1);
     expect(ctx.db.channelBindings.get("discord\u0000G_OTHER_NEW")?.account_id).toBe("acct_other");

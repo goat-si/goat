@@ -1,0 +1,31 @@
+{
+  "event": {
+    "attachmentIds": [
+      "att_report_1"
+    ],
+    "author": {
+      "kind": "member",
+      "memberId": "bmb_worker_1"
+    },
+    "boardId": "brd_thr_owner_1",
+    "clientRequestId": "req-1",
+    "createdAt": "2026-12-15T06:00:00Z",
+    "epoch": "7f0c2a8e-1c1e-4b7a-9a52-0d6c2b1f9e10",
+    "eventId": "bev_2",
+    "hop": 1,
+    "kind": "answer",
+    "membershipGeneration": 2,
+    "provenance": {
+      "kind": "trusted"
+    },
+    "replyTo": "bev_1",
+    "rootEventId": "bev_1",
+    "seq": 14,
+    "text": "Tests pass on the branch.",
+    "to": [
+      "bmb_owner"
+    ],
+    "urgent": false
+  },
+  "type": "event"
+}

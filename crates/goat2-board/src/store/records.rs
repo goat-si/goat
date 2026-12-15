@@ -1,0 +1,104 @@
+//! Journal record and snapshot shapes. board.jsonl is authoritative; state.json and plan.json are derived
+//! and rebuilt from it.
+
+use std::collections::HashMap;
+
+use goat2_contracts::{
+    BoardDeliveryReceipt, BoardEpoch, BoardEvent, BoardEventId, BoardMemberId, BoardPlan,
+    BoardTrustPartition, BoardWaiterId, BoardWaiterView, ThreadId,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::broadcast::BroadcastGuard;
+use crate::loop_guard::LoopGuard;
+use crate::state::BoardState;
+use crate::wake::BoardEffectiveWakePolicy;
+
+/// Current record and snapshot format.
+pub const FORMAT_VERSION: u64 = 1;
+/// A snapshot is written after this many committed records.
+pub const SNAPSHOT_EVERY: u64 = 256;
+/// One sparse seq -> byte offset entry every this many events.
+pub const OFFSET_STRIDE: u64 = 64;
+
+/// One journal line after the header.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub v: u64,
+    pub pos: u64,
+    #[serde(flatten)]
+    pub body: RecordBody,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecordBody {
+    /// A board event. Membership changes and the tombstone are host-written system events.
+    Event {
+        seq: u64,
+        at_ms: u64,
+        principal_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload_hash: Option<String>,
+        event: Box<BoardEvent>,
+    },
+    /// A delivery moved forward.
+    Receipt { receipt: BoardDeliveryReceipt },
+    /// A waiter parked.
+    WaiterParked { waiter: BoardWaiterView },
+    /// A waiter ended (ready, expired, left, restart).
+    WaiterClosed {
+        waiter_id: BoardWaiterId,
+        reason: String,
+    },
+    /// The plan's new revision, in full.
+    Plan { plan: BoardPlan },
+}
+
+/// What a client request id already produced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdempotencyEntry {
+    pub payload_hash: String,
+    pub event_id: BoardEventId,
+    pub seq: u64,
+    pub at_ms: u64,
+}
+
+/// state.json: everything derived from the journal up to [Snapshot::applied_pos].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub v: u64,
+    pub journal_id: String,
+    pub epoch: BoardEpoch,
+    pub applied_pos: u64,
+    pub applied_offset: u64,
+    pub retained_from_seq: u64,
+    pub partition: BoardTrustPartition,
+    pub wake: BoardEffectiveWakePolicy,
+    pub owner_member: Option<BoardMemberId>,
+    pub state: BoardState,
+    pub plan: BoardPlan,
+    pub thread_generations: HashMap<ThreadId, u64>,
+    pub idempotency: Vec<(String, String, IdempotencyEntry)>,
+    pub loop_guard: LoopGuard,
+    pub broadcast: BroadcastGuard,
+    pub offsets: Vec<(u64, u64)>,
+    pub last_event_at: Option<String>,
+}
+
+/// plan.json: the current plan, for readers that do not open the journal.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanFile {
+    pub v: u64,
+    pub plan: BoardPlan,
+}

@@ -1,0 +1,27 @@
+{
+  "$defs": {
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cancelledWaiters": {
+      "description": "Parked waiters of this membership that were cancelled.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "memberId": {
+      "$ref": "#/$defs/BoardMemberId"
+    }
+  },
+  "required": [
+    "memberId",
+    "cancelledWaiters"
+  ],
+  "title": "BoardLeaveResult",
+  "type": "object"
+}
