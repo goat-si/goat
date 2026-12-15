@@ -74,7 +74,9 @@ const sessionSetup = Effect.gen(function* () {
 
 const expectUnavailable = (read: Fiber.Fiber<unknown, unknown>) =>
   Effect.gen(function* () {
-    yield* TestClock.adjust("3 seconds");
+    yield* TestClock.adjust("2990 millis");
+    expect(read.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("10 millis");
     expect(read.pollUnsafe()?._tag).toBe("Failure");
     expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
   });
