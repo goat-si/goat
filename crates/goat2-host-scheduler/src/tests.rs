@@ -1208,7 +1208,7 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
     use crate::store::LaneAStore;
     use goat2_contracts::{ClientFrame, LogEvent, ThreadKind};
 
-    let run_case = |policy: StoredNotificationPolicy, reply: &'static str, fail: bool| async move {
+    let run_case = async |policy: StoredNotificationPolicy, reply: &str, fail: bool| {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = LaneAStore::open(dir.path()).unwrap();
         let fake = FakeEngine::new(FakeScript {
@@ -1303,10 +1303,23 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
         };
 
         let lines = host.store().read_after(&bound_tid, 0).unwrap();
-        let notified_count = lines
+        let notifications: Vec<_> = lines
             .iter()
-            .filter(|l| matches!(l.event, LogEvent::UserNotified(_)))
-            .count();
+            .filter_map(|line| match &line.event {
+                LogEvent::UserNotified(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let notified_count = notifications.len();
+        if !fail && notified_count == 1 {
+            let result = notifications[0];
+            assert_eq!(result.kind, goat2_contracts::NotifyKind::Result);
+            assert_eq!(
+                result.source,
+                Some(goat2_contracts::NotificationSource::Fallback)
+            );
+            assert_eq!(result.text, reply.chars().take(400).collect::<String>());
+        }
         let suppressed = settled
             .last_run
             .as_ref()
@@ -1317,7 +1330,12 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
 
     // 1. AllRuns + normal reply -> notified!
     assert_eq!(
-        run_case(StoredNotificationPolicy::AllRuns, "Status changed", false).await,
+        run_case(
+            StoredNotificationPolicy::AllRuns,
+            "Status changed. ".repeat(30).as_str(),
+            false
+        )
+        .await,
         (1, Some(false))
     );
     // 2. AllRuns + [SILENT] -> suppressed: a silent run tells no one under any policy.

@@ -6709,3 +6709,121 @@ async fn a_completed_run_with_no_reply_and_no_work_says_so() {
         ]
     );
 }
+
+async fn scheduled_bot_result(answer: Option<&str>, explicit: Option<&str>) -> Vec<UserNotified> {
+    use goat2_host::scheduled_tasks::{
+        CreateTaskRequest, LastRunStatus, StoredNotificationPolicy, StoredSchedule,
+    };
+
+    let t = setup_opts(|opts| {
+        quiet(opts);
+        opts.scheduler_runner = Some(Arc::new(goat2_host_scheduler::SchedulerDispatch));
+    })
+    .await;
+    let (_, id) = bot(&t);
+    let task = t
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Report".into(),
+            prompt: "Report progress".into(),
+            enabled: true,
+            bound_thread_id: Some(id.to_string()),
+            schedule: StoredSchedule::Interval {
+                every_ms: 3_600_000,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            ..Default::default()
+        })
+        .unwrap();
+    let task_id = task.scheduled_task_id;
+    let firing = t.host.run_scheduled_task_now(&task_id, None).await.unwrap();
+    assert_eq!(firing.dispatch_status, "accepted");
+    eventually("scheduled turn", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    if let Some(text) = explicit {
+        assert!(
+            send_to_user(&t, &me, NotifyKind::Result, text)
+                .await
+                .is_ok()
+        );
+    }
+    match answer {
+        Some(text) => assert!(t.fake.finish_turn(&id, text)),
+        None => assert!(t.fake.crash(&id, "test failure")),
+    }
+    let view = || {
+        t.host
+            .scheduled_tasks()
+            .get_task_view(&task_id)
+            .unwrap()
+            .unwrap()
+    };
+    eventually("watcher settlement", || {
+        !matches!(
+            view().last_run_status,
+            LastRunStatus::Never | LastRunStatus::Running
+        )
+    })
+    .await;
+    // Wait for both writers, even if the watcher settled first.
+    let guard = t.host.fence_lock(&id).lock_owned().await;
+    let sent = notified(&t, &id);
+    drop(guard);
+    let settled = view().last_run.unwrap();
+    assert_eq!(settled.run_id.as_deref(), Some(me.run_id.as_str()));
+    assert_eq!(
+        settled.notification_suppressed,
+        Some(answer.is_some_and(goat2_host_kit::push::silence::is_silent_reply))
+    );
+    for n in &sent {
+        assert_eq!(n.run_id.as_ref(), Some(&me.run_id));
+        assert_eq!(n.kind, NotifyKind::Result);
+    }
+    t.host.shutdown().await;
+    sent
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduled_bot_delivers_one_complete_table() {
+    let text = format!(
+        "| Task | Status |\n|---|---|\n{}End of report.",
+        "| 점검 | Completed |\n".repeat(100)
+    );
+    let sent = scheduled_bot_result(Some(&text), None).await;
+    let lengths: Vec<_> = sent
+        .iter()
+        .map(|n| (&n.source, n.text.chars().count()))
+        .collect();
+    assert_eq!(sent.len(), 1, "{lengths:?}");
+    assert_eq!(sent[0].text, text);
+    assert_eq!(
+        sent[0].source,
+        Some(goat2_contracts::NotificationSource::Session)
+    );
+}
+
+#[tokio::test]
+async fn scheduled_bot_explicit_result_wins_over_final_answer() {
+    let sent = scheduled_bot_result(Some("Closing commentary"), Some("Published")).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, "Published");
+}
+
+#[tokio::test]
+async fn scheduled_bot_failed_and_empty_runs_still_report_once() {
+    let failed = scheduled_bot_result(None, None).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].text, goat2_host::bot::guards::SESSION_FAILED);
+    let empty = scheduled_bot_result(Some(""), None).await;
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0].text, "Scheduled task 'Report' completed.");
+}
+
+#[tokio::test]
+async fn scheduled_bot_quiet_endings_stay_silent() {
+    for marker in ["NO_REPLY", "nothing_to_do", "[SILENT] unchanged"] {
+        assert!(scheduled_bot_result(Some(marker), None).await.is_empty());
+    }
+}
