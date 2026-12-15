@@ -314,7 +314,12 @@ fn run_indexer(
             .map_or(INDEXER_TICK, |wait| wait.min(INDEXER_TICK));
         let job = match queue.recv_timeout(wait) {
             Ok(job) => job,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !stopped() {
+                    index.merge_if_idle();
+                }
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
         if stopped() {

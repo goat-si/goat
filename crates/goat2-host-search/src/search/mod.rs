@@ -59,6 +59,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::store::{Appended, ThreadStore};
 pub use backfill::{LoadPressure, Pressure, Step};
+pub use sqlite::SearchStorageCompaction;
 #[cfg(test)]
 use sqlite::is_trigram_table;
 use sqlite::{
@@ -130,6 +131,10 @@ CREATE INDEX IF NOT EXISTS messages_thread_time ON messages (thread_id, rowid);
 pub enum SearchError {
     #[error("search index: {0}")]
     Sql(#[from] rusqlite::Error),
+    #[error("search index: storage compaction already in progress")]
+    CompactionInProgress,
+    #[error("search index: WAL size: {0}")]
+    WalSize(#[from] std::io::Error),
     #[error("search index: thread store: {0}")]
     Store(String),
     #[error("search index: schema {0} is not {SCHEMA_VERSION}")]
@@ -327,6 +332,8 @@ pub struct SyncReport {
 pub struct SearchIndex {
     path: PathBuf,
     pub write: Mutex<Connection>,
+    /// Serializes explicit requests across individual writer lock acquisitions.
+    compaction: Mutex<()>,
     /// Searches read on their own connection, so an append never waits behind a query (WAL).
     read: Mutex<Connection>,
     /// Mirrors meta `complete`.
@@ -348,6 +355,8 @@ pub struct SearchIndex {
     peer_search: std::sync::OnceLock<Arc<dyn federated::PeerSearchClient>>,
     /// Counts mutating index operations between best-effort incremental vacuum + WAL checkpoints.
     writes_since_maintenance: AtomicU64,
+    /// One flag per FTS table. The idle indexer stops probing a table after a no-op.
+    merge_pending: [AtomicBool; 2],
     /// True when a pre-existing DB opened with `auto_vacuum != INCREMENTAL` and has not yet had
     /// a one-time background migration attempt recorded in `meta`.
     needs_auto_vacuum_migration: AtomicBool,
@@ -490,6 +499,47 @@ fn write_row(
     Ok(())
 }
 
+fn migrate_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
+    let mode: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if mode == 2
+        || conn
+            .prepare("SELECT 1 FROM meta WHERE key = ?1")?
+            .exists([META_AUTO_VACUUM_MIGRATION_ATTEMPTED])?
+    {
+        return Ok(());
+    }
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let db_bytes = page_count.saturating_mul(page_size);
+    let too_large = db_bytes > AUTO_VACUUM_MIGRATION_MAX_BYTES;
+    if too_large {
+        tracing::info!(
+            db_bytes,
+            max_bytes = AUTO_VACUUM_MIGRATION_MAX_BYTES,
+            "skipping search index auto_vacuum VACUUM migration above size cap"
+        );
+    }
+    let result = if too_large {
+        Ok(())
+    } else {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .and_then(|()| conn.execute_batch("VACUUM;"))
+    };
+    // A caller's time limit must not consume the one background attempt.
+    if !matches!(&result, Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted))
+    {
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [
+                META_AUTO_VACUUM_MIGRATION_ATTEMPTED,
+                if too_large { "skipped_size" } else { "1" },
+            ],
+        )?;
+    }
+    result
+}
+
 impl SearchIndex {
     /// Open `<data_dir>/search.sqlite`; an unreadable file or another schema is recreated empty
     /// (a cache), which leaves it incomplete until the backfill fills it.
@@ -617,6 +667,7 @@ impl SearchIndex {
         Ok(Self {
             path: path.to_owned(),
             write: Mutex::new(write),
+            compaction: Mutex::new(()),
             read: Mutex::new(read),
             complete: AtomicBool::new(complete.as_deref() == Some("1")),
             pairs_complete: AtomicBool::new(pairs_complete),
@@ -627,6 +678,7 @@ impl SearchIndex {
             generation: AtomicU64::new(0),
             pass: Mutex::new(()),
             writes_since_maintenance: AtomicU64::new(0),
+            merge_pending: std::array::from_fn(|_| AtomicBool::new(existing)),
             needs_auto_vacuum_migration: AtomicBool::new(needs_auto_vacuum_migration),
             handoff: Handoff::default(),
             peer_search: std::sync::OnceLock::new(),
@@ -653,82 +705,27 @@ impl SearchIndex {
     /// and skips databases larger than 256 MiB.
     pub fn migrate_auto_vacuum_if_needed(&self) {
         let conn = lock(&self.write);
-        let current: i64 = match conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0)) {
-            Ok(v) => v,
-            Err(why) => {
-                tracing::warn!(%why, "search index auto_vacuum check failed");
-                self.needs_auto_vacuum_migration
-                    .store(false, Ordering::SeqCst);
-                return;
-            }
-        };
-        if current == 2 {
+        if let Err(why) = self.migrate_auto_vacuum_locked(&conn) {
+            tracing::warn!(%why, "search index auto_vacuum migration failed");
+        }
+    }
+
+    fn migrate_auto_vacuum_locked(&self, conn: &Connection) -> rusqlite::Result<()> {
+        let result = migrate_auto_vacuum(conn);
+        if !matches!(&result, Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted))
+        {
             self.needs_auto_vacuum_migration
                 .store(false, Ordering::SeqCst);
-            return;
         }
-        let attempted: Option<String> = conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap_or(None);
-        if attempted.is_some() {
-            self.needs_auto_vacuum_migration
-                .store(false, Ordering::SeqCst);
-            return;
-        }
-        let page_count: i64 = conn
-            .pragma_query_value(None, "page_count", |r| r.get(0))
-            .unwrap_or(0);
-        let page_size: i64 = conn
-            .pragma_query_value(None, "page_size", |r| r.get(0))
-            .unwrap_or(4096);
-        let db_bytes = page_count.saturating_mul(page_size);
-        if db_bytes > AUTO_VACUUM_MIGRATION_MAX_BYTES {
-            tracing::info!(
-                db_bytes,
-                max_bytes = AUTO_VACUUM_MIGRATION_MAX_BYTES,
-                "skipping search index auto_vacuum VACUUM migration above size cap"
-            );
-            let _ = conn.execute(
-                "INSERT INTO meta (key, value) VALUES (?1, 'skipped_size')
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                [META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
-            );
-            self.needs_auto_vacuum_migration
-                .store(false, Ordering::SeqCst);
-            return;
-        }
-        if let Err(why) = conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, '1')
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
-        ) {
-            tracing::warn!(%why, "failed to record search index auto_vacuum migration attempt");
-            self.needs_auto_vacuum_migration
-                .store(false, Ordering::SeqCst);
-            return;
-        }
-        if let Err(why) = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL") {
-            tracing::warn!(%why, "failed to set search index auto_vacuum = INCREMENTAL");
-            self.needs_auto_vacuum_migration
-                .store(false, Ordering::SeqCst);
-            return;
-        }
-        if let Err(why) = conn.execute_batch("VACUUM;") {
-            tracing::warn!(%why, "search index one-time auto_vacuum VACUUM failed");
-        }
-        self.needs_auto_vacuum_migration
-            .store(false, Ordering::SeqCst);
+        result
     }
 
     /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
     /// Never fails callers or blocks concurrent readers.
     pub fn maintain(&self, truncate: bool) {
         let conn = lock(&self.write);
+        self.schedule_merges();
+        self.merge_step(&conn);
         maintain_sqlite(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
         self.writes_since_maintenance.store(0, Ordering::Relaxed);
     }
@@ -739,6 +736,8 @@ impl SearchIndex {
             .fetch_add(1, Ordering::Relaxed);
         if prev + 1 >= SEARCH_MAINTENANCE_WRITE_INTERVAL {
             self.writes_since_maintenance.store(0, Ordering::Relaxed);
+            // The indexer runs the FTS work only once its queue goes quiet.
+            self.schedule_merges();
             maintain_sqlite(conn, SQLITE_INCREMENTAL_VACUUM_PAGES, false);
         }
     }
