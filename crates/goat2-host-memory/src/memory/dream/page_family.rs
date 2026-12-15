@@ -413,6 +413,11 @@ impl PageFamily {
         today: &str,
     ) -> Result<Vec<FamilyOutput>, String> {
         let mut outputs = self.split_content(consolidated, today)?;
+        // A family is gated against the consolidated, pre-layout text. A single
+        // page is gated against its output directly, so name it after that gate.
+        if !self.has_members() && outputs.iter().all(|out| out.path == self.main) {
+            return Ok(outputs);
+        }
         for out in &mut outputs {
             goat2_memory::labels::name_project_page(
                 &out.path,

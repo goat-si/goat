@@ -712,3 +712,34 @@ async fn project_rollover_names_new_members_before_commit() {
         }
     }
 }
+
+#[tokio::test]
+async fn single_legacy_project_accepts_new_claim_and_renamed_metadata() {
+    let (dir, svc) = open().await;
+    let id = "38ad751d-d84f-a82d-eabc-111111111111";
+    let path = format!("projects/{id}.md");
+    write(&svc, &path, &format!("---\nkind: project\ntitle: {id}\ncustom: keep\n---\n\n## Current\n- Preserve this note.\n")).await;
+    svc.set_label_resolver(std::sync::Arc::new(crate::memory::labels::tests::Fixed));
+    episodic(
+        &svc,
+        "2026-12-05",
+        &format!(
+            "## 10:00 UTC · thread:t1 · project:{id}\n{}",
+            user_entry(
+                "01JE9A00000000000000000001",
+                "2026-12-05",
+                &relay_claim(40, 9100)
+            )
+        ),
+    );
+    dream(&svc).await;
+    drop(svc);
+    let reopened = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    let content = read(&reopened, &path).await.unwrap();
+    assert!(content.contains(&relay_claim(40, 9100)), "{content}");
+    assert!(content.contains("Preserve this note."));
+    let fields = goat2_memory::io::parse_frontmatter(&content).fields;
+    assert_eq!(fields["custom"], "keep");
+    assert_eq!(fields["projectname"], "goat2");
+    assert_eq!(fields["title"], "goat2");
+}

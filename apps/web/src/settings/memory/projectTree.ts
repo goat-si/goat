@@ -2,7 +2,7 @@ import type { MemoryFileEntry } from "../../host/memory";
 import { webT } from "../../i18n/index.ts";
 import { formatRelativeMemoryTime } from "./memoryViewModel";
 
-const opaque = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i;
+const opaque = /project_[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i;
 const readable = (value?: string | null) => (value && !opaque.test(value) ? value.trim() : "");
 
 export function projectTree(files: readonly MemoryFileEntry[]) {

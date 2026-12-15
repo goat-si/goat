@@ -16,3 +16,9 @@ Base 4f6ac622f7ff220a2d9c3f48b9fdc251c012f131. C3, no wire or path changes.
 - Focused cargo test --locked -p goat2-host-memory --lib project_ passed 7/7. Chromium verified keyboard expansion, selection, filtering and parent/child remount behavior in light and dark. pnpm check:i18n reported zero missing keys in nine catalogs.
 - Initial full Rust run failed the unrelated recall prewarm timing assertion under concurrent typecheck. First ratchet run identified the unused folderPrefixForPath export. Removed it after a repository-wide search.
 - Use the installed macOS 26.5 SDK for local Rust checks. The default 27 SDK linker rejected libm.tbd. No toolchain or budget change.
+
+## Review corrections
+
+- Review of e49b32ed19 found a P1 in the unsplit dream path. The claim gate correctly rejected removal of the generated title line. The single_legacy_project regression failed with no new claim after reopening. Naming single pages after the gates and before preview and journal hashing made the same test pass (1/1). Family gates still compare the consolidated pages. No gate exemption.
+- Added project_ plus 32 hex digits to the old-host display cases. Updated the refresh and removal integration tests to open the now-collapsed category explicitly. MemorySettingsPage.test.tsx passed 15/15.
+- The full run passed 320 host tests, including recall, then hit the external source fixture on macOS. Test the system-directory denial on canonical /etc and independently require the symlink error when /etc is a link. No validation code changed.

@@ -22,11 +22,19 @@ import { cleanups, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.t
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  localStorage.removeItem("goat2.memory.folders.v1.local");
   setWebLocaleForTest(null);
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
+
+function openProjects(container: HTMLElement) {
+  const toggle = container.querySelector<HTMLButtonElement>('[data-memory-folder-toggle="projects/"]');
+  expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+  act(() => toggle!.click());
+  expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+}
 
 async function flush(ms = 35): Promise<void> {
   await act(async () => {
@@ -213,6 +221,8 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await flush(45);
 
     expect(fake.received.filter((frame) => frame.type === "memory_list_files").length).toBeGreaterThan(listCallsBefore);
+    expect(container.textContent).not.toContain("External Added");
+    openProjects(container);
     expect(container.textContent).toContain("External Added");
   });
 
@@ -638,6 +648,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
 
+    openProjects(container);
     // Revertible Remove sends memory_remove_file (distinct from Permanent Forget)
     await act(async () => {
       findButtonContaining(container, "goat2.md")?.click();
