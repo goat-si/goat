@@ -1,0 +1,19 @@
+// The host client surface the board UI needs beyond board calls (Cycle 06): member thread cards for names and live runs,
+// and the stop commands LiveRescueMenu sends. Kept narrow so component tests pass a plain object.
+import { useSyncExternalStore } from "react";
+import type { OrchestrationRequest } from "@goat2/contracts-rs";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import type { BoardSource } from "./boardSource.ts";
+
+export interface BoardHostClient extends BoardSource {
+  readonly subscribe: (cb: () => void) => () => void;
+  readonly getSnapshot: () => { readonly connection?: string | undefined; readonly state: { readonly cards: Readonly<Record<string, ThreadCard>> } };
+  readonly command: (body: { readonly type: "stop_thread"; readonly threadId: string }) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } | undefined }>;
+  readonly changeOrchestration: (request: OrchestrationRequest) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } | undefined; readonly value?: { readonly forceStop?: { readonly status: string } } | undefined }>;
+}
+
+/** One member thread's card (a board's members live on its host, so the key is the raw thread id). */
+export function useMemberCard(client: BoardHostClient, threadKey: string): ThreadCard | undefined {
+  return useSyncExternalStore(client.subscribe, () => client.getSnapshot().state.cards[threadKey], () => undefined);
+}
+
