@@ -310,6 +310,17 @@ impl TelegramChannelManager {
         event: TelegramInboundEvent,
         now_ms: u64,
     ) -> Result<TelegramIngestOutcome, TelegramManagerError> {
+        self.admit_from_transport(event, now_ms, None)
+    }
+
+    /// Runtime origin is host-provided. Check it on the very snapshot whose
+    /// generation accompanies the accepted input, before link codes or dedup.
+    pub(crate) fn admit_from_transport(
+        &self,
+        event: TelegramInboundEvent,
+        now_ms: u64,
+        origin: Option<ChannelConnectionMode>,
+    ) -> Result<TelegramIngestOutcome, TelegramManagerError> {
         let stored = self
             .connections
             .lock()
@@ -317,6 +328,17 @@ impl TelegramChannelManager {
             .get(&event.connection_id)
             .cloned()
             .ok_or_else(|| TelegramManagerError::ConnectionNotFound(event.connection_id.clone()))?;
+
+        if origin.is_some_and(|mode| mode != stored.persisted.mode)
+            || (origin == Some(ChannelConnectionMode::OAuthManaged)
+                && stored.persisted.chat_id.as_ref() != Some(&event.chat_id))
+        {
+            return Ok(TelegramIngestOutcome::Denied {
+                reason: TelegramAuthDenyReason::ChatNotAllowed {
+                    chat_id: event.chat_id,
+                },
+            });
+        }
 
         if let Err(error) = self.leases.verify_fence(
             &event.connection_id,

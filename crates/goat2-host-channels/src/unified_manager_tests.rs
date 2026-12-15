@@ -4453,3 +4453,97 @@ async fn channel_tools_route_managed_reads_and_writes_through_the_authenticated_
     assert_eq!(reply["messageId"], 43);
     mgr.shutdown().await;
 }
+
+#[tokio::test]
+async fn managed_telegram_frames_never_authorize_a_byob_bot_with_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = spawn_router(Router::new().fallback(get(|| async {
+        Json(json!({"ok":true,"result":{"id":71,"is_bot":true,"username":"local","first_name":"Test"}}))
+    }))).await;
+    let mgr = build_mgr(
+        dir.path(),
+        RecordingDiscordApi::new("").0,
+        Some(api),
+        "http://127.0.0.1:1",
+    );
+    let byob = |id: &str| crate::telegram::TelegramConfigureByobRequest {
+        connection_id: Some(id.to_owned()),
+        enabled: true,
+        auth_mode: Some(ChannelAuthMode::Workspace),
+        credentials: Some(ChannelCredentialsInput {
+            bot_token: Some(SecretPlaintext::new("71:fake")),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    mgr.telegram()
+        .configure_byob(byob("telegram-managed"))
+        .await
+        .unwrap();
+    mgr.telegram()
+        .complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
+            connection_id: Some("telegram--42".into()),
+            chat_id: "-42".into(),
+            chat_title: Some("Team".into()),
+            bot_id: None,
+            bot_username: None,
+            target_bot_id: None,
+            linked_external_user_id: Some("7".into()),
+            linked_goat_account_id: Some("owner".into()),
+            now_ms: 1,
+        })
+        .unwrap();
+    let (sink, mut inbox) = MockSink::new(None);
+    let sink: Arc<dyn UnifiedChannelInboundSink> = sink;
+    let frame = |id: &str, chat: &str, n: i64| {
+        json!({"connectionId":id,"externalScopeId":chat,"channelId":chat,
+        "senderId":"7","messageId":n.to_string(),"updateId":n,"text":"managed only"})
+    };
+    let supervisor = mgr.supervisor();
+    supervisor
+        .test_telegram_frame(&sink, frame("telegram-managed", "-42", 1))
+        .await
+        .unwrap();
+    let delivered = inbox.try_recv().unwrap();
+    assert_eq!(delivered.connection_id, "telegram--42");
+    assert_eq!(channel_body(&delivered), "managed only");
+    for (id, chat) in [("telegram--42", "-43"), ("unknown", "-42")] {
+        supervisor
+            .test_telegram_frame(&sink, frame(id, chat, 2))
+            .await
+            .unwrap();
+        assert!(inbox.try_recv().is_err());
+    }
+    // Replacing the real binding must also fence delayed frames using its former ID.
+    mgr.telegram()
+        .configure_byob(byob("telegram--42"))
+        .await
+        .unwrap();
+    for id in ["telegram-managed", "telegram--42"] {
+        supervisor
+            .test_telegram_frame(&sink, frame(id, "-42", 3))
+            .await
+            .unwrap();
+        assert!(inbox.try_recv().is_err());
+        let tools = mgr.telegram_tools();
+        for (path, args) in [
+            (
+                "telegram.history",
+                json!({"connectionId":id,"chatId":"-42"}),
+            ),
+            (
+                "telegram.send",
+                json!({"connectionId":id,"chatId":"-42","text":"no","clientRequestId":"k"}),
+            ),
+            (
+                "telegram.upload",
+                json!({"connectionId":id,"chatId":"-42","path":"must-not-read","clientRequestId":"u"}),
+            ),
+        ] {
+            assert_eq!(
+                tools.run(true, path, args).await.unwrap_err().code,
+                "telegram_not_in_scope"
+            );
+        }
+    }
+}

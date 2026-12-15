@@ -1459,7 +1459,7 @@ fn spawn_telegram_byob_worker(
                             if let Some(ev) =
                                 telegram_update_to_event(&c, &d.holder_id, lease_seq, upd)
                             {
-                                process_telegram_inbound(&d, &s, lease_seq, ev).await?;
+                                process_telegram_inbound(&d, &s, lease_seq, ev, ChannelConnectionMode::Byob).await?;
                             }
                             Ok::<(), String>(())
                         }
@@ -1888,6 +1888,7 @@ async fn process_telegram_inbound(
     sink: &Arc<dyn UnifiedChannelInboundSink>,
     lease_seq: u64,
     event: TelegramInboundEvent,
+    origin: ChannelConnectionMode,
 ) -> Result<(), String> {
     let (
         now,
@@ -1915,7 +1916,7 @@ async fn process_telegram_inbound(
     let chat_title = event.chat_title.clone();
     let outcome = deps
         .telegram
-        .admit_event(event, now)
+        .admit_from_transport(event, now, Some(origin))
         .map_err(|e| e.to_string())?;
     if let Some(ref cb_id) = callback_query_id
         && !matches!(
@@ -2515,6 +2516,13 @@ async fn handle_bridge_frame(
                 .or_else(|| id_str(&v, "chatId"))
                 .or_else(|| id_str(&v, "channelId"))
                 .unwrap_or_default();
+            if parse_chat_id(&chat_id).is_err()
+                || ["chatId", "channelId"].iter().any(|field| {
+                    v.get(field).is_some() && id_str(&v, field).as_ref() != Some(&chat_id)
+                })
+            {
+                return Ok(());
+            }
             if v.get("kind").and_then(Value::as_str) == Some("managed_bot_created") {
                 let Some(parent_cid) =
                     resolve_managed_telegram_cid(deps, jstr(&v, "connectionId"), &chat_id)
@@ -2526,7 +2534,11 @@ async fn handle_bridge_frame(
                     .get_connection(&parent_cid)
                     .ok()
                     .flatten()
-                    .is_some_and(|(cfg, _)| cfg.enabled);
+                    .is_some_and(|(cfg, _)| {
+                        cfg.enabled
+                            && cfg.mode == ChannelConnectionMode::OAuthManaged
+                            && cfg.external_scope_id.as_deref() == Some(&chat_id)
+                    });
                 let Some(owner_uid) = id_str(&v, "senderId").or_else(|| id_str(&v, "userId"))
                 else {
                     return Ok(());
@@ -2683,7 +2695,14 @@ async fn handle_bridge_frame(
                 attachments,
                 active_bot_ids: None,
             };
-            process_telegram_inbound(deps, sink, lease_seq, ev).await
+            process_telegram_inbound(
+                deps,
+                sink,
+                lease_seq,
+                ev,
+                ChannelConnectionMode::OAuthManaged,
+            )
+            .await
         }
         BridgeInboundFrame::SlackEvent(v) => process_managed_slack_frame(deps, sink, &v).await,
     }
@@ -3181,17 +3200,19 @@ fn resolve_managed_telegram_cid(
     hint: Option<String>,
     chat_id: &str,
 ) -> Option<String> {
-    if let Some(cid) = hint
-        && deps.telegram.get_connection(&cid).ok().flatten().is_some()
-    {
-        return Some(cid);
-    }
-    deps.telegram
-        .list_connections()
-        .ok()?
-        .into_iter()
-        .find(|c| c.enabled && c.external_scope_id.as_deref() == Some(chat_id))
-        .map(|c| c.connection_id)
+    // The Worker stores the one-click placeholder. Resolve it before *any*
+    // local lookup, even if a BYOB connection happens to use that name.
+    let hint = hint?;
+    let cid = if hint == "telegram-managed" {
+        format!("telegram-{chat_id}")
+    } else {
+        hint
+    };
+    let (c, _) = deps.telegram.get_connection(&cid).ok()??;
+    (c.enabled
+        && c.mode == ChannelConnectionMode::OAuthManaged
+        && c.external_scope_id.as_deref() == Some(chat_id))
+    .then_some(cid)
 }
 fn resolve_managed_slack_cid(
     deps: &RuntimeDeps,
@@ -3314,5 +3335,16 @@ mod flusher_adaptive_tests {
         );
         let _ = shutdown_tx.send(true);
         let _ = task.await;
+    }
+}
+
+#[cfg(test)]
+impl UnifiedChannelSupervisor {
+    pub(crate) async fn test_telegram_frame(
+        &self,
+        sink: &Arc<dyn UnifiedChannelInboundSink>,
+        frame: Value,
+    ) -> Result<(), String> {
+        handle_bridge_frame(&self.deps, sink, BridgeInboundFrame::TelegramUpdate(frame)).await
     }
 }

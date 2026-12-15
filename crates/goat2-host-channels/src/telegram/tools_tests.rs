@@ -583,3 +583,62 @@ async fn stale_or_nonaffirmative_bridge_verification_never_releases_data() {
         );
     }
 }
+
+#[tokio::test]
+async fn admission_rechecks_the_transport_after_resolving_a_managed_binding() {
+    let (m, _dir) = manager(spawn_mock_telegram(mock_api()).await);
+    bind(&m, "a");
+    route(&m, false);
+    let (_, lease) = m.reconnect("a", "mac-1", 200).unwrap();
+    let event = sample_event("a", lease.lease_seq, "-42", "42", "managed only");
+    let origin = Some(goat2_contracts::ChannelConnectionMode::OAuthManaged);
+    let wrong_chat = TelegramInboundEvent {
+        chat_id: "-43".into(),
+        ..event.clone()
+    };
+    assert!(matches!(
+        m.admit_from_transport(wrong_chat, 201, origin).unwrap(),
+        TelegramIngestOutcome::Denied {
+            reason: TelegramAuthDenyReason::ChatNotAllowed { .. }
+        }
+    ));
+    m.configure_byob(byob_request("a", "71:fake"))
+        .await
+        .unwrap();
+    route(&m, false);
+    assert!(matches!(
+        m.admit_from_transport(event, 202, origin).unwrap(),
+        TelegramIngestOutcome::Denied {
+            reason: TelegramAuthDenyReason::ChatNotAllowed { .. }
+        }
+    ));
+}
+
+#[tokio::test]
+async fn telegram_tools_accept_the_full_configured_connection_id_length() {
+    let (m, _dir) = manager(spawn_mock_telegram(mock_api()).await);
+    let id = "a".repeat(128);
+    m.configure_byob(byob_request(&id, "71:fake"))
+        .await
+        .unwrap();
+    let bridge = Bridge::default();
+    let runtime = TelegramToolRuntime::new(&m, &bridge);
+    assert!(
+        runtime
+            .run(true, "telegram.chats_list", json!({"connectionId":id}))
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        runtime
+            .run(
+                true,
+                "telegram.chats_list",
+                json!({"connectionId":"a".repeat(129)})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+}

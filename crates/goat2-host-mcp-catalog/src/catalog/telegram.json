@@ -14,7 +14,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         }
       },
@@ -49,7 +49,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {
@@ -92,7 +92,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {
@@ -135,7 +135,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {
@@ -178,7 +178,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {
@@ -236,7 +236,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {
@@ -302,7 +302,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {
@@ -375,7 +375,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {
@@ -451,7 +451,7 @@
         "connectionId": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64,
+          "maxLength": 128,
           "description": "Choose a connection when multiple are enabled."
         },
         "chatId": {

@@ -131,7 +131,7 @@ fn validate<'a>(path: &'a str, args: &Value) -> ToolResult<&'a str> {
         return Err(invalid());
     }
     if let Some(id) = args.get("connectionId")
-        && string(id)?.chars().count() > 64
+        && string(id)?.len() > 128
     {
         return Err(invalid());
     }
