@@ -147,6 +147,8 @@ pub enum Msg {
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
     Wake(NewInput, Reply<InputAck>),
+    /// A trusted automatic board wake (P0-02, [board_wake]); the flag is the typed fast path.
+    BoardWake(NewInput, bool, Reply<InputAck>),
     CancelWatchWakes(Vec<String>, Reply<()>),
     OpenTui((u16, u16), Reply<TerminalInfo>),
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
@@ -424,6 +426,7 @@ impl std::fmt::Debug for Msg {
             }
             Msg::Ceiling(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
             Msg::Wake(..) => "wake",
+            Msg::BoardWake(..) => "board_wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",

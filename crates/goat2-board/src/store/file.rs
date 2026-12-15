@@ -23,7 +23,9 @@ use crate::deadlock::WaitGraph;
 use crate::error::{BoardError, BoardResult};
 use crate::principal::AuthenticatedPrincipal;
 use crate::validate::AttachmentAdmission;
-use crate::wake::BoardEffectiveWakePolicy;
+use crate::wake::{BoardEffectiveWakePolicy, BoardWake, ChildResult, WakeConfirm};
+
+use super::records::RecordBody;
 
 use super::handle::BoardHandle;
 use super::layout::BoardLayout;
@@ -114,6 +116,130 @@ impl FileBoardStore {
             handle.lock().map_err(poisoned)?.write_snapshot()?;
         }
         Ok(())
+    }
+
+    /// The board's effective wake policy; None when the owner never created a board (nothing is
+    /// created).
+    pub fn wake_policy(&self, board: &BoardId) -> BoardResult<Option<BoardEffectiveWakePolicy>> {
+        let Some(handle) = self.handle(board)? else {
+            return Ok(None);
+        };
+        let policy = handle.lock().map_err(poisoned)?.wake_policy();
+        Ok(Some(policy))
+    }
+
+    /// Changes the board's wake policy or, with `thread`, pins the policy that member thread's
+    /// results follow (an explicit request to be woken by them pins [BoardEffectiveWakePolicy::Always]).
+    pub fn set_wake_policy(
+        &self,
+        board: &BoardId,
+        policy: BoardEffectiveWakePolicy,
+        thread: Option<&ThreadId>,
+    ) -> BoardResult<()> {
+        self.with_board(board, |handle| {
+            handle.ensure_writable()?;
+            let thread_key = thread.cloned();
+            handle
+                .commit(RecordBody::WakePolicy { policy, thread_key })
+                .map(|_| ())
+        })
+    }
+
+    /// The post recording a child's result on its owner's board, with the child membership that
+    /// writes it, when the result goes to the board instead of waking the owner: the board exists and
+    /// is writable, the child is an active member and the policy that applies to it routes the status
+    /// ([BoardEffectiveWakePolicy::routes_child_result]). None otherwise; nothing is created.
+    pub fn child_result_route(
+        &self,
+        result: &ChildResult,
+    ) -> BoardResult<Option<(AuthenticatedPrincipal, BoardPostInput)>> {
+        let (child, status) = (&result.child, &result.status);
+        let board = BoardId::for_owner(&result.owner);
+        let Some(handle) = self.handle(&board)? else {
+            return Ok(None);
+        };
+        let handle = handle.lock().map_err(poisoned)?;
+        let member = (handle.state.thread_members.get(child))
+            .and_then(|id| handle.state.members.get(id))
+            .filter(|member| member.active);
+        let (Some(member), Ok(())) = (member, handle.ensure_writable()) else {
+            return Ok(None);
+        };
+        let policy =
+            (handle.thread_wake.get(child).copied()).unwrap_or_else(|| handle.wake_policy());
+        Ok(policy.routes_child_result(status).then(|| {
+            (
+                AuthenticatedPrincipal::thread(child.clone(), member.trust_partition),
+                crate::wake::child_result_post(&board, status, &result.summary, &result.key()),
+            )
+        }))
+    }
+
+    /// Owners of every board under the threads folder, for the host's startup reconciliation. Reads
+    /// folder entries only; opens and creates nothing.
+    pub fn board_owners(&self) -> BoardResult<Vec<ThreadId>> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut owners = Vec::new();
+        for entry in entries {
+            let Some(owner) = entry?.file_name().to_str().map(ThreadId::new) else {
+                continue;
+            };
+            if BoardLayout::for_owner(&self.root, &owner).is_ok_and(|l| l.journal.is_file()) {
+                owners.push(owner);
+            }
+        }
+        owners.sort();
+        Ok(owners)
+    }
+
+    /// The wakes a board still owes: queued deliveries and parked asynchronous waiters with a matching
+    /// event (every waiter on a tombstoned board). Each stays owed until [Self::confirm_wake].
+    pub fn owed_wakes(&self, board: &BoardId) -> BoardResult<Vec<BoardWake>> {
+        let deliveries = self.pending_deliveries(board)?;
+        let waiters = self.pending_wakes(board)?;
+        let waiters = (waiters.iter())
+            .filter(|(waiter, _)| waiter.until_answer_to.is_none())
+            .map(|(waiter, thread)| BoardWake::waiter(board, waiter, thread));
+        Ok((deliveries.iter())
+            .map(|delivery| BoardWake::delivery(board, delivery))
+            .chain(waiters)
+            .collect())
+    }
+
+    /// Pins `thread`'s results to wake `owner` (an explicit request to be woken by them), when the
+    /// owner has a board; creates nothing.
+    pub fn pin_wake(&self, owner: &ThreadId, thread: &ThreadId) -> BoardResult<()> {
+        let board = BoardId::for_owner(owner);
+        match self.wake_policy(&board)? {
+            Some(_) => self.set_wake_policy(&board, BoardEffectiveWakePolicy::Always, Some(thread)),
+            None => Ok(()),
+        }
+    }
+
+    /// Every wake the boards under the threads folder still owe (startup reconciliation). A board that
+    /// cannot be read is skipped; it is tried again at the next start.
+    pub fn all_owed_wakes(&self) -> BoardResult<Vec<BoardWake>> {
+        let owners = self.board_owners()?;
+        let owed = owners
+            .iter()
+            .map(|owner| self.owed_wakes(&BoardId::for_owner(owner)));
+        Ok(owed.filter_map(Result::ok).flatten().collect())
+    }
+
+    /// Confirms a wake whose input is durably in its thread's log.
+    pub fn confirm_wake(&self, wake: &BoardWake) -> BoardResult<()> {
+        match &wake.confirm {
+            WakeConfirm::Delivery(d) => {
+                (self.mark_accepted(&wake.board_id, &d.event_id, &d.member_id)).map(|_| ())
+            }
+            WakeConfirm::Waiter(w) => {
+                (self.close_waiter(&wake.board_id, &w.waiter_id, "woken")).map(|_| ())
+            }
+        }
     }
 }
 

@@ -68,7 +68,7 @@ impl BoardState {
             .entry(event.event_id.clone())
             .or_insert_with(|| EventIndex {
                 seq: event.seq,
-                urgent: event.urgent,
+                urgent: crate::wake::fast_path(&event),
                 receipts: HashMap::new(),
             });
         self.recent_events.push_back(event);

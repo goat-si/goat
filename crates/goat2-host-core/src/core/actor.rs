@@ -880,6 +880,7 @@ pub use turn_prep::*;
 // The rest of the actor's methods, by topic: one more impl Actor block in each module.
 mod accept;
 mod begin_run;
+pub(crate) mod board_wake;
 mod clear_session;
 mod engine_events;
 mod finish;

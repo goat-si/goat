@@ -542,6 +542,9 @@ impl Actor {
                     };
                     let _ = reply.send(result);
                 }
+                Msg::BoardWake(input, urgent, reply) => {
+                    drop(reply.send(self.board_wake(input, urgent).await))
+                }
                 Msg::ApprovedInput(delivery, reply) => {
                     let result = self.accept_approved(delivery).await;
                     let _ = reply.send(result);
@@ -550,34 +553,8 @@ impl Actor {
                     let automatic = input.client_request_id.starts_with("pr-watch:");
                     let is_progress_wake =
                         input.client_request_id.starts_with("pr-watch:progress:");
-                    // Concurrent sweeps can both find the same persisted pending wake. The actor
-                    // serializes this check with admission, so replay never appends it twice.
                     let prior = if automatic {
-                        let store = self.host.store().clone();
-                        let thread = self.id.clone();
-                        let request = input.client_request_id.clone();
-                        tokio::task::spawn_blocking(move || {
-                            store.read_after(&thread, 0).map(|lines| {
-                                lines.into_iter().find_map(|line| match line.event {
-                                    LogEvent::InputAccepted(accepted)
-                                        if accepted.client_request_id == request =>
-                                    {
-                                        Some(InputAck {
-                                            input_id: accepted.input_id,
-                                            run_id: None,
-                                        })
-                                    }
-                                    _ => None,
-                                })
-                            })
-                        })
-                        .await
-                        .map_err(|_| Refusal::new(Reason::Internal, "failed to check watch wake"))
-                        .and_then(|result| {
-                            result.map_err(|_| {
-                                Refusal::new(Reason::Internal, "failed to read watch wake")
-                            })
-                        })
+                        self.prior_wake(&input.client_request_id).await
                     } else {
                         Ok(None)
                     };
