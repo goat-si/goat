@@ -386,7 +386,7 @@ impl RemoteMcpDispatcher {
                         Some("surface.describe") => match self.service.host.caller(&grant).await {
                             Ok(caller) => {
                                 let switches = crate::mcp::describe::Switches::resolve(
-                                    self.service.host.as_ref(),
+                                    self.service.host.as_ref(), Some(&caller),
                                 )
                                 .await;
                                 Ok((

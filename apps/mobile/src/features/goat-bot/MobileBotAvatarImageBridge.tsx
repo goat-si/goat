@@ -10,8 +10,9 @@ import { useMobileBotAvatarUri } from "./useMobileBotAvatarUri";
 export function MobileBotAvatarImageBridge(props: {
   readonly environmentId: EnvironmentId;
   readonly avatarImageUrl: string;
+  readonly sessionThreadId?: string | null | undefined;
   readonly render: (resolvedUri: string | null) => ReactNode;
 }) {
-  const resolvedUri = useMobileBotAvatarUri(props.environmentId, props.avatarImageUrl);
+  const resolvedUri = useMobileBotAvatarUri(props.environmentId, props.avatarImageUrl, props.sessionThreadId);
   return props.render(resolvedUri);
 }

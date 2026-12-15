@@ -1,3 +1,4 @@
+import { sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
 import {
   BotId,
   BotProfile,
@@ -20,6 +21,10 @@ const RosterRow = Schema.Struct({
   role: BotProfile.fields.role,
   name: BotProfile.fields.name,
   avatar: BotProfile.fields.avatar,
+  avatarImageUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(
+    Schema.makeFilter((path) => sanitizeBotAvatarPath(path) === path),
+  ))),
+  avatarCrop: BotProfile.fields.avatarCrop,
   color: BotProfile.fields.color,
 });
 const AskRow = Schema.Struct({
@@ -90,13 +95,15 @@ export const summarize: { [K in KeptKind]: (answer: Answers[K]) => Contents[K] }
   bots: ({ bots }: Answers["bots"]) =>
     bots
       .filter((bot) => bot.hidden !== true && bot.state !== "deleted")
-      .map(({ botId, role, name, avatar, color }) => ({
-        botId,
-        role,
-        name,
-        avatar,
-        ...(color === undefined ? {} : { color }),
-      })),
+      .map(({ botId, role, name, avatar, color, avatarImageUrl, avatarCrop }) => {
+        const path = sanitizeBotAvatarPath(avatarImageUrl);
+        return {
+          botId, role, name, avatar,
+          ...(color === undefined ? {} : { color }),
+          ...(path ? { avatarImageUrl: path } : {}),
+          ...(path && avatarCrop ? { avatarCrop } : {}),
+        };
+      }),
   asks: ({ asks, total, truncated }: Answers["asks"]) => ({
     asks: asks.map(({ botId, kind, taskId, askedAt }) => ({ botId, kind, taskId, askedAt })),
     total,

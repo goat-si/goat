@@ -398,7 +398,7 @@ fn normalized_path(value: &str) -> Result<String, &'static str> {
 /// `~` or `~/...` under the person's home (v1's settings accept both); other values as is.
 pub fn expand_home(value: &str) -> Option<PathBuf> {
     if value == "~" || value.starts_with("~/") {
-        let mut path = PathBuf::from(std::env::var_os("HOME")?);
+        let mut path = goat2_engine_api::home::home_dir()?;
         let rest = value[1..].trim_start_matches('/');
         if !rest.is_empty() {
             path.push(rest);

@@ -244,14 +244,12 @@ impl MemoryService {
                     .or_else(|| Some("model_failure:dream_failed".to_owned()));
             }
             let reason = r.fallback_reason.as_deref()?;
-            if r.executed_tier.as_deref() != Some("agentic")
-                && !matches!(
-                    reason,
-                    "policy_deterministic_only"
-                        | "pressure_dream_tier0_only"
-                        | "no_clean_episodic_signal"
-                )
-            {
+            if !matches!(
+                reason,
+                "policy_deterministic_only"
+                    | "pressure_dream_tier0_only"
+                    | "no_clean_episodic_signal"
+            ) {
                 Some(reason.to_owned())
             } else {
                 None
@@ -280,7 +278,7 @@ impl MemoryService {
         snap.dream_model = Some(dream_model);
         snap.dream_resolved_model = resolved_model;
         snap.dream_resolved_mode = Some(resolved_mode.to_owned());
-        snap.dream_fallback_reason = resolved.fallback_reason.or(last_run_fallback_reason);
+        snap.dream_fallback_reason = last_run_fallback_reason.or(resolved.fallback_reason);
         snap.dream_last_run_tier = dream_last_run_tier;
         snap.dream_last_run_model = last_finished
             .as_ref()

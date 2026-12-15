@@ -502,11 +502,8 @@ impl Actor {
                         "Could not prepare the provider instance's terminal UI.",
                     ),
                 })?;
-        let home = self.host.inner.opts.skills_home_dir.clone().or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from)
-        });
+        let configured = self.host.inner.opts.skills_home_dir.clone();
+        let home = configured.or_else(goat2_engine_api::home::home_dir);
         let tui_cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
             .await
             .map_err(|err| Refusal::new(Reason::NotAvailable, err.to_string()))?;

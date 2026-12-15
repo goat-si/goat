@@ -3,6 +3,7 @@ import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LINE, MUTED, Section, Toggle, text } from "../providers/ui.tsx";
+import type { SlackHostPort } from "./slackHostAdapter.ts";
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { ChannelByobConnectionsList, ChannelDisclosure } from "./ChannelCommonParts.tsx";
 import { AccountLinkingPanel } from "./SlackAccountLinkingPanel.tsx";
@@ -71,6 +72,7 @@ function SlackLoadingSkeleton() {
 
 export interface SlackSettingsPageExtendedProps extends SlackSettingsPageProps {
   readonly botChannelPort?: BotChannelHostPort | null | undefined;
+  readonly workspaceToolsPort?: SlackHostPort | null | undefined;
   readonly workspaces?: readonly ChannelConnectionConfig[] | undefined;
   readonly onUpsertWorkspace?: ((connection: ChannelConnectionConfig) => void) | undefined;
   readonly onRemoveWorkspace?: ((connectionId: string) => void) | undefined;
@@ -80,7 +82,7 @@ export interface SlackSettingsPageExtendedProps extends SlackSettingsPageProps {
 export function SlackSettingsPage({
   config, loading = false, loadError = null, availableBots, availableChannels, onListChannels, linkedUsers,
   onSave, onTestPing, onReconnect, onDisconnect, onGenerateLinkCode, onUnlinkUser, onSaveToolOptIns, onSaveUserToken, onRetryLoad,
-  botChannelPort, workspaces, onUpsertWorkspace, onRemoveWorkspace, onReloadWorkspaces,
+  botChannelPort, workspaceToolsPort, workspaces, onUpsertWorkspace, onRemoveWorkspace, onReloadWorkspaces,
 }: SlackSettingsPageExtendedProps): ReactNode {
   const t = useWebT();
   const idPrefix = useId();
@@ -121,6 +123,13 @@ export function SlackSettingsPage({
     ? slackByobConnections.find((w) => w.connectionId === editingByobId) ?? null
     : null;
 
+  // A legacy singleton must never edit a different BYOB row, or duplicate a team-bound editor.
+  const showLegacyTools = !botChannelPort || (
+    !addingNewByob && (!editingByobId || editingByobId === config?.connectionId) &&
+    !workspaces?.some((w) => w.slackToolOptIns !== undefined)
+  );
+
+  const manifestWorkspace = activeSlackByob ?? slackByobConnections.find((w) => w.connectionId === config?.connectionId);
   const nextConnectionId = config?.connectionId ?? null;
   const nextSettingsKey = settingsKeyFromConfig(config);
 
@@ -800,15 +809,15 @@ export function SlackSettingsPage({
                     <div data-slack-agent-view-note="" role="note" style={{ ...boxStyle(BORDER_STRONG), ...text(12, INK) }}>
                       {t("settings.slack.setupManifest.agentViewNote")}
                     </div>
-                    <SlackManifestPanel idPrefix={idPrefix + "-configured"} toolOptIns={config?.toolOptIns} />
+                    <SlackManifestPanel idPrefix={idPrefix + "-configured"} toolOptIns={addingNewByob ? undefined : manifestWorkspace?.slackToolOptIns ?? config?.toolOptIns} />
                   </div>
                 ) : null}
               </div>
             )}
 
-            {showWizard || config === null ? null : (
+            {showWizard || config === null || !showLegacyTools ? null : (
               <SlackToolOptInsPanel
-                key={JSON.stringify(config.toolOptIns ?? null) + String(config.hasUserToken === true)} config={config} channels={channelOptions}
+                key={JSON.stringify([config.connectionId, config.teamId, config.toolOptIns, config.hasUserToken])} config={config} channels={channelOptions}
                 idPrefix={idPrefix} onSaveToolOptIns={onSaveToolOptIns} onSaveUserToken={onSaveUserToken}
               />
             )}
@@ -854,6 +863,7 @@ export function SlackSettingsPage({
         {botChannelPort ? (
           <SlackWorkspacesPanel
             port={botChannelPort}
+            toolsPort={workspaceToolsPort}
             workspaces={workspaces ?? []}
             availableBots={availableBots}
             onUpsertWorkspace={onUpsertWorkspace ?? (() => {})}

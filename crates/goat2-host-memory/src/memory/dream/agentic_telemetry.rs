@@ -113,6 +113,12 @@ pub fn format_dream_history_summary(outcome: &TransactionalDreamResult) -> Strin
         if let Some(ref model) = outcome.resolved_model {
             head_parts.push(model.clone());
         }
+        if let Some(ref reason) = outcome.fallback_reason {
+            head_parts.push(format!(
+                "Fallback ({})",
+                sanitize_summary_fragment(reason, 120)
+            ));
+        }
         if let Some(ref usage) = outcome.usage_summary {
             head_parts.push(usage.clone());
         }
@@ -325,32 +331,8 @@ pub fn build_agentic_dream_turn_prompt(req: &AgenticDreamRequest) -> String {
         req.rules_l1_chars,
         MEMORY_RULES_L1_MAX_CHARS,
     );
-    let mut used_chars = 0usize;
-    const MAX_BATCH_CHARS: usize = 24_000;
-    for entry in &req.entries {
-        let mut block = format!(
-            "### entry:{} date:{} src:{} scope:{}",
-            entry.entry_id, entry.observed_date, entry.provenance, entry.scope
-        );
-        if let Some(ref tid) = entry.thread_id {
-            block.push_str(&format!(" thread:{tid}"));
-        }
-        if let Some(ref proj) = entry.project_key {
-            block.push_str(&format!(" project:{proj}"));
-        }
-        block.push('\n');
-        for b in &entry.bullets {
-            let safe = b.replace('<', "&lt;").replace('>', "&gt;");
-            block.push_str(&format!("- {safe}\n"));
-        }
-        block.push('\n');
-        let block_chars = block.chars().count();
-        if used_chars + block_chars > MAX_BATCH_CHARS && used_chars > 0 {
-            prompt.push_str("<!-- batch truncated at 24000 chars -->\n");
-            break;
-        }
-        used_chars += block_chars;
-        prompt.push_str(&block);
+    for entry in req.entries.iter().take(agentic_batch_len(&req.entries)) {
+        prompt.push_str(&agentic_block(entry));
     }
     prompt.push_str("</episodic_batch>\n");
     if req.cleanup_migration_mode {
@@ -371,4 +353,94 @@ pub fn build_agentic_dream_turn_prompt(req: &AgenticDreamRequest) -> String {
         }
     }
     prompt
+}
+
+/// Classify vendor failures without persisting arbitrary CLI output in status or history.
+pub(super) fn agentic_failure_code(error: &DreamSemanticError) -> String {
+    let DreamSemanticError::ModelFailure { reason } = error else {
+        return "policy_violation:agentic".into();
+    };
+    let lower = reason.to_ascii_lowercase();
+    let code = if lower.contains("429")
+        || lower.contains("quota")
+        || lower.contains("usage_limited")
+        || lower.contains("rate limit")
+    {
+        "quota_or_rate_limit"
+    } else if lower.contains("auth") || lower.contains("401") || lower.contains("403") {
+        "authentication"
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        "timeout"
+    } else if lower.contains("model") {
+        "invalid_model"
+    } else if lower == "empty_output" {
+        "empty_output"
+    } else {
+        "provider_error"
+    };
+    format!("model_failure:{code}")
+}
+
+fn agentic_block(entry: &AgenticEpisodicDigest) -> String {
+    let mut block = format!(
+        "### entry:{} date:{} src:{} scope:{}",
+        entry.entry_id, entry.observed_date, entry.provenance, entry.scope
+    );
+    if let Some(ref tid) = entry.thread_id {
+        block.push_str(&format!(" thread:{tid}"));
+    }
+    if let Some(ref proj) = entry.project_key {
+        block.push_str(&format!(" project:{proj}"));
+    }
+    block.push('\n');
+    for b in &entry.bullets {
+        let safe = b.replace('<', "&lt;").replace('>', "&gt;");
+        block.push_str(&format!("- {safe}\n"));
+    }
+    block.push('\n');
+    block
+}
+
+pub(super) fn agentic_batch_len(entries: &[AgenticEpisodicDigest]) -> usize {
+    let mut used = 0;
+    for (i, entry) in entries.iter().enumerate() {
+        used += agentic_block(entry).chars().count();
+        if i > 0 && used > 24_000 {
+            return i;
+        }
+    }
+    entries.len()
+}
+
+/// Estimates `(facts_added, facts_moved_to_history)` for one Agentic Dreaming staged edit.
+pub(super) fn count_agentic_fact_deltas(before: &str, after: &str) -> (u32, u32) {
+    let old_sections = parse_topic_sections(before);
+    let new_sections = parse_topic_sections(after);
+    let old_hist: BTreeSet<&str> = old_sections
+        .history_lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let moved_to_history = new_sections
+        .history_lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !old_hist.contains(l))
+        .count();
+    let old_lines: BTreeSet<&str> = before
+        .lines()
+        .map(str::trim)
+        .filter(|l| is_bullet_line(l))
+        .collect();
+    let added = after
+        .lines()
+        .map(str::trim)
+        .filter(|l| is_bullet_line(l) && !old_lines.contains(l))
+        .count()
+        .saturating_sub(moved_to_history);
+    (
+        u32::try_from(added).unwrap_or(u32::MAX),
+        u32::try_from(moved_to_history).unwrap_or(u32::MAX),
+    )
 }

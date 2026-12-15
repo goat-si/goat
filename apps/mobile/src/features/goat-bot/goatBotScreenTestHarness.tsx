@@ -294,6 +294,8 @@ vi.mock("./GoatBotFace", () => ({
   // Android's chip face beside Home.
   GoatBotChipFace: () => null,
   GoatBotHeaderFace: (props: {
+    avatarImageUrl?: string | null;
+    imageCrop?: string | null;
     title: string;
     onPress?: () => void;
     onNewChat?: () => void;
@@ -302,7 +304,7 @@ vi.mock("./GoatBotFace", () => ({
     list.headerRender();
     return props.onPress ? (
       <>
-        <button aria-label={`Chip ${props.title}`} onClick={props.onPress}>
+        <button aria-label={`Chip ${props.title}`} data-photo={props.avatarImageUrl} data-crop={props.imageCrop} onClick={props.onPress}>
           {props.title}
         </button>
         {props.onNewChat ? (
@@ -320,12 +322,14 @@ vi.mock("./GoatBotFace", () => ({
     <i data-face={`${props.state}:${props.inView}`} />
   ),
   GoatBotFaceAvatar: (props: {
+    avatarImageUrl?: string | null;
     state: string;
     emoji?: string | null;
     accent?: { background: string } | null;
   }) => (
     <i
       data-avatar={props.state}
+      data-photo={props.avatarImageUrl}
       data-avatar-emoji={props.emoji}
       data-avatar-accent={props.accent?.background}
     />

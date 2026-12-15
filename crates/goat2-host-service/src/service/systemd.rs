@@ -35,7 +35,7 @@ pub fn parse_args(mut args: Vec<String>) -> Result<(ServiceCommand, PathBuf), St
         return Err("service needs install, status, restart or uninstall".into());
     }
     let verb = args.remove(0);
-    let mut dir = std::env::var_os("GOAT2_DATA_DIR").map(PathBuf::from);
+    let mut dir = None;
     let (mut no_start, mut allow_dev) = (false, false);
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -56,11 +56,7 @@ pub fn parse_args(mut args: Vec<String>) -> Result<(ServiceCommand, PathBuf), St
         "uninstall" => ServiceCommand::Uninstall,
         _ => return Err(format!("unknown service command {verb}")),
     };
-    let dir = dir
-        .or_else(|| super::home().map(|h| h.join(".goat2")))
-        .ok_or("no HOME for data directory")?;
-    let dir = std::path::absolute(&dir).map_err(|e| format!("data dir: {e}"))?;
-    Ok((command, dir))
+    Ok((command, crate::config::resolve_data_dir(dir)?))
 }
 
 #[derive(Debug)]

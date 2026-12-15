@@ -67,6 +67,7 @@ import {
 import { enforcePackagedCookieEncryptionPolicy } from "./electron/cookieEncryptionPolicy.ts";
 import {
   desktopChannelIdentity,
+  desktopHome,
   resolveDesktopBuildChannel,
   resolveDesktopDataDir,
   resolveDesktopHostPort,
@@ -220,7 +221,7 @@ configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 const crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); // #5631, after userData
 // Perf-R1/P14-7: Node's compile cache is on (and seeded from a shipped prepared cache) before the first lazy chunk loads.
-const compileCache = startMainCompileCache({ platform: process.platform, homeDir: homedir(), bundleId: CHANNEL.bundleId,
+const compileCache = startMainCompileCache({ platform: process.platform, homeDir: desktopHome(process.env, homedir()), bundleId: CHANNEL.bundleId,
   userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env,
   resourcesDir: app.isPackaged ? process.resourcesPath : null, distDir: HERE, skip: dataDirProblem && "the data folder cannot be used" });
 const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
@@ -371,7 +372,7 @@ function syncCliShimsOnce(_readyState?: HostState): void {
       platform: process.platform,
       channel: CHANNEL.channel,
       resourcesPath: process.resourcesPath,
-      homeDir: homedir(),
+      homeDir: desktopHome(process.env, homedir()),
       expectedVersion: expectedHostVersion,
       // Read when the sync runs (after its background version reads): the host may have been replaced or stopped
       // since it was first ready.

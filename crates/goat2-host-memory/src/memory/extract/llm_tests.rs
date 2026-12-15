@@ -283,6 +283,14 @@ impl EngineFactory for StubTextGenFactory {
         .expect("capabilities")
     }
 
+    async fn generate_text_isolated(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        self.generate_text(target, request).await
+    }
+
     async fn generate_text(
         &self,
         _target: &ProviderTarget,
@@ -822,4 +830,220 @@ async fn cjk_and_korean_user_facts_ground_reliably_while_ungrounded_and_pem_bodi
         "translated ungrounded LLM summary must fall back to deterministic extraction"
     );
     assert!(out_xlang.entries[0].bullets[0].contains("도쿄"));
+}
+
+#[test]
+fn live_fallback_rejects_unknown_auth_missing_and_cached_models() {
+    let mut entries = providers(&[
+        ("unknown", "claudeAgent", &["claude-haiku-5-5"]),
+        ("cached", "antigravity", &["gemini-4-hydrogen"]),
+        ("empty", "codex", &[]),
+        ("ready", "claudeAgent", &["live-chat-v42"]),
+    ]);
+    entries[0].probe.auth.status = ServerProviderAuthStatus::Unknown;
+    entries[1].probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Cached);
+    let routes = resolve_stage1_extraction_routes(
+        Some(&model_sel("empty", "phantom")),
+        None,
+        &entries,
+        &Default::default(),
+        None,
+        |_| true,
+        |_| (None, None),
+    );
+    assert_eq!(
+        routes.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
+        ["live-chat-v42"]
+    );
+    let pool = crate::memory::dream::dream_candidates_from_provider_entries(&entries);
+    assert!(!pool[0].authenticated);
+    assert!(!pool[1].ready);
+}
+
+async fn extract_live(
+    entries: Vec<ServerProviderEntry>,
+    session: Option<ModelSelection>,
+) -> Vec<String> {
+    let dir = tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let factory: Arc<dyn EngineFactory> = Arc::new(StubTextGenFactory {
+        responses: Mutex::new(HashMap::from([
+            (
+                "claude-haiku-5-5".into(),
+                Ok(serde_json::json!({"userFacts":[],"assistantDecisions":[]})),
+            ),
+            (
+                "gemini-4-hydrogen".into(),
+                Ok(serde_json::json!({"malformed":true})),
+            ),
+        ])),
+        calls: calls.clone(),
+    });
+    let lookup = Arc::new(StubLookup {
+        factories: entries
+            .iter()
+            .map(|p| (p.instance_id.as_str().to_owned(), factory.clone()))
+            .collect(),
+        entries,
+        configured_hint: None,
+    });
+    let mut digest = sample_digest();
+    digest.session_model = session;
+    digest.user_messages = vec!["Always run cargo test before pushing a pull request.".to_owned()];
+    let result = extract_digest_with_llm_async(
+        Stage1ExtractContext {
+            memory_root: dir.path().to_owned(),
+            device_id: "hub".into(),
+            memory_enabled: true,
+            llm: Some(Arc::new(BridgedEpisodicLlmExtractor::new(lookup))),
+            shard_write_lock: Arc::default(),
+            cancel: Arc::default(),
+            cancel_notify: Arc::default(),
+        },
+        digest,
+    )
+    .await
+    .unwrap();
+    assert!(result.appended);
+    assert!(result.entries[0].bullets[0].contains("cargo test"));
+    calls.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn live_fallback_codex_extraction_is_local() {
+    let calls = extract_live(
+        providers(&[("codex", "codex", &["gpt-6-luna"])]),
+        Some(model_sel("codex", "gpt-6-luna")),
+    )
+    .await;
+    assert!(calls.is_empty());
+}
+
+#[tokio::test]
+async fn live_fallback_empty_then_malformed_extracts_locally() {
+    let calls = extract_live(
+        providers(&[
+            ("claudeAgent", "claudeAgent", &["claude-haiku-5-5"]),
+            ("antigravity", "antigravity", &["gemini-4-hydrogen"]),
+            ("extra", "claudeAgent", &["other-mini"]),
+        ]),
+        None,
+    )
+    .await;
+    assert_eq!(calls, ["claude-haiku-5-5", "gemini-4-hydrogen"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_fallback_append_wakes_automatic_dream_before_hourly_tick() {
+    let dir = tempdir().unwrap();
+    let svc =
+        crate::memory::service::MemoryService::open(dir.path().to_path_buf(), "hub", true, false)
+            .unwrap();
+    let mut digest = sample_digest();
+    digest.user_messages = vec!["Always run cargo test before pushing a pull request.".to_owned()];
+    let mut rx = svc.subscribe_sync_triggers();
+    let mut running = svc.dream_engine().watch_running();
+    let handle = svc.start_transactional_dream_scheduler(Duration::from_secs(3600));
+    assert!(svc.on_session_run_completed(digest));
+    rx.recv().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), running.changed())
+        .await
+        .expect("must wake on append")
+        .unwrap();
+    running.wait_for(|active| !*active).await.unwrap();
+    assert_eq!(
+        handle.last_report().unwrap().status,
+        goat2_contracts::MemoryDreamStatus::Completed
+    );
+    assert!(
+        !svc.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .consumed_entry_ids
+            .is_empty()
+    );
+    svc.shutdown();
+}
+
+#[tokio::test]
+async fn live_fallback_single_isolated_provider_tries_sibling_on_failure() {
+    for driver in ["claudeAgent", "antigravity"] {
+        let calls = extract_live(
+            providers(&[(driver, driver, &["live-chat-mini", "live-chat-pro"])]),
+            None,
+        )
+        .await;
+        assert_eq!(calls, ["live-chat-mini", "live-chat-pro"]);
+    }
+}
+
+#[tokio::test]
+async fn live_fallback_hydrated_policy_blocks_egress_without_sidecar() {
+    verify_live_withdrawal(false).await;
+}
+
+#[tokio::test]
+async fn live_fallback_disable_during_refresh_blocks_egress() {
+    verify_live_withdrawal(true).await;
+}
+
+async fn verify_live_withdrawal(disable: bool) {
+    use crate::memory::{MemoryService, dream::DreamFactoryLookup};
+    struct Lookup(StubLookup, std::sync::Weak<MemoryService>, bool);
+    #[async_trait]
+    impl DreamFactoryLookup for Lookup {
+        async fn refresh_for_memory(&self) {
+            if self.2 {
+                self.1.upgrade().unwrap().update_settings(false, false);
+            }
+        }
+        fn factory_for_start(&self, id: &str) -> Option<(Arc<dyn EngineFactory>, ProviderTarget)> {
+            self.0.factory_for_start(id)
+        }
+        fn list_provider_statuses(&self) -> Vec<ServerProviderEntry> {
+            self.0.list_provider_statuses()
+        }
+        fn model_price_and_context(&self, _: &str) -> (Option<f64>, Option<u64>) {
+            (None, None)
+        }
+        fn validate_schema(&self, _: &Value, _: &Value) -> bool {
+            false
+        }
+    }
+    let dir = tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub", true, false).unwrap();
+    if !disable {
+        svc.hydrate_dream_model_from_settings(goat2_contracts::MemoryDreamModelConfig {
+            mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+            selection: None,
+        });
+    }
+    let calls = Arc::new(Mutex::default());
+    let factory: Arc<dyn EngineFactory> = Arc::new(StubTextGenFactory {
+        responses: Mutex::default(),
+        calls: calls.clone(),
+    });
+    let lookup = StubLookup {
+        entries: providers(&[("claudeAgent", "claudeAgent", &["claude-haiku-5-5"])]),
+        factories: HashMap::from([("claudeAgent".into(), factory)]),
+        configured_hint: None,
+    };
+    crate::memory::install_memory_llm_bridge(
+        &svc,
+        Arc::new(Lookup(lookup, Arc::downgrade(&svc), disable)),
+    );
+    let result = svc
+        .installed_extractor()
+        .extract_turn(
+            svc.memory_root(),
+            &sample_digest(),
+            "test",
+            &stage1_extraction_output_schema(),
+            &AtomicBool::new(false),
+            &Notify::new(),
+        )
+        .await;
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(!matches!(result, Ok(Some(_))));
 }

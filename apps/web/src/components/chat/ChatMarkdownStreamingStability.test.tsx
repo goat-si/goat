@@ -134,3 +134,25 @@ describe("RENDER-STABILITY-01: streaming markdown block stability & zero opacity
     expect(preparing.container.firstElementChild?.className).toContain("min-h-[28px]");
   });
 });
+
+it.each(["$12\\mu", "$$\\lambda = ..."])("leaves %s literal until closed without remounting earlier math", (partial) => {
+  const delimiter = partial.startsWith("$$") ? "$$" : "$";
+  const message = (tail: string, isStreaming: boolean) => createElement(ChatMarkdown, {
+    text: "First $1/B$.\n\nNext " + tail,
+    cwd: undefined,
+    isStreaming,
+    streamingId: "math-stream",
+  });
+  const { container, rerender } = mount(message(partial, true));
+  const first = container.querySelector("[data-markdown-math]");
+  expect(first).not.toBeNull();
+  expect(container.textContent).toContain("Next " + partial);
+  expect(container.querySelectorAll("[data-markdown-math]")).toHaveLength(1);
+  for (const streaming of [true, false]) {
+    rerender(message(partial + delimiter, streaming));
+    const formulas = container.querySelectorAll("[data-markdown-math]");
+    expect(formulas).toHaveLength(2);
+    expect(formulas[0]).toBe(first);
+    expect(formulas[1]?.getAttribute("data-markdown-math")).toBe(delimiter === "$" ? "inline" : "display");
+  }
+});

@@ -187,6 +187,10 @@ pub struct ChannelConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub remote_revoke_warning: Option<String>,
+    /// The saved Slack tool permissions. Other platforms and older hosts omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub slack_tool_opt_ins: Option<crate::SlackToolOptIns>,
     /// Slack only: the bot token's scopes against what GOAT uses ([crate::SlackScopeReport]);
     /// absent while unknown and on other platforms.
     #[serde(default, skip_serializing_if = "Option::is_none")]

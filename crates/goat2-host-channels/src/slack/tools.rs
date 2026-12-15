@@ -6,10 +6,10 @@
 //!   conversation the caller's thread answers.
 //! - The workspace tools (list conversations, send, join, read any thread or channel, members,
 //!   user lookup) run for an owner caller: the host's lineage walk found no external boundary and
-//!   only Slack users linked to the owner in it ([SlackCaller]).
+//!   only direct messages from users linked to the owner ([SlackCaller]).
 //! - An external caller keeps the old opt-ins for member lookup and history (history only for
 //!   allowlisted channels, and only when everyone in the conversation that sees the answer can
-//!   already read the channel); every other workspace tool is refused.
+//!   already read the channel). Listing returns just the current conversation.
 //! - `slack.search` runs with the owner's user token only where results cannot reach a shared
 //!   channel ([SlackCaller::search_ok]).
 //!
@@ -111,11 +111,11 @@ impl SlackToolError {
         }
     }
 
-    pub(super) fn refused(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn refused(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(SlackToolErrorKind::Refused, code, message)
     }
 
-    pub(super) fn invalid(message: impl Into<String>) -> Self {
+    pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(
             SlackToolErrorKind::InvalidArguments,
             "invalid_arguments",
@@ -162,7 +162,7 @@ impl SlackToolError {
                 Self::refused(
                     "slack_missing_scope",
                     format!(
-                        "The Slack app lacks the {needed} permission for {path}. Add it under OAuth & Permissions > Bot Token Scopes in the Slack app settings (or update the app from the manifest in Settings > Channels > Slack), then reinstall the app to the workspace."
+                        "The Slack app lacks the {needed} permission for {path}. In Settings > Channels > Slack, re-authorize the managed workspace. For Socket Mode, add the scope in Slack and reinstall the app."
                     ),
                 )
             }
@@ -255,7 +255,7 @@ impl SlackLineage {
     /// The caller, given whether the walk found the owner (no external boundary).
     pub fn caller(self, owner: bool) -> SlackCaller {
         SlackCaller {
-            owner,
+            owner: owner && !self.shared,
             search_ok: owner && !self.shared,
             lineage_connections: self.connections,
             bot_name: None,
@@ -281,6 +281,7 @@ pub fn lineage_sender_ok(
 /// One tool call on one connection with what the host knows about the caller.
 pub struct SlackToolCall<'a> {
     pub connection_id: &'a str,
+    pub team_id: &'a str,
     pub lease_seq: u64,
     /// The Slack conversation the caller's thread answers on this connection; None elsewhere.
     pub target: Option<&'a Target>,
@@ -358,6 +359,15 @@ impl<'a> SlackToolRuntime<'a> {
             .fold(SlackToolGate::default(), SlackToolGate::union)
     }
 
+    pub fn gate_for(&self, target: &Target) -> SlackToolGate {
+        let id = &target.connection_id;
+        let running = self.running.iter().any(|c| c.connection_id == *id);
+        if !running || !self.manager.allows_tool_source(target) {
+            return SlackToolGate::default();
+        }
+        self.manager.tool_gate(id, true)
+    }
+
     /// The default connection when its bridge runs (the connection the proactive sweep reads).
     pub fn default_running(&self) -> Option<&RunningConnection> {
         let id = crate::slack_oauth::DEFAULT_SLACK_CONNECTION_ID;
@@ -381,19 +391,21 @@ impl<'a> SlackToolRuntime<'a> {
         thread_id: &str,
         caller: &SlackCaller,
         path: &str,
-        mut args: Value,
+        args: Value,
     ) -> Result<Value, SlackToolError> {
-        let requested = match args.as_object_mut().and_then(|a| a.remove("connectionId")) {
-            None | Some(Value::Null) => None,
-            Some(Value::String(id)) if !id.trim().is_empty() && id.len() <= 64 => {
-                Some(id.trim().to_owned())
-            }
-            Some(_) => {
-                return Err(SlackToolError::invalid(
-                    "connectionId must be a connection id",
-                ));
-            }
-        };
+        self.run_bound(thread_id, caller, path, args, None).await
+    }
+
+    /// A durable accepted input also supplies a target after a restart and for a child.
+    pub async fn run_bound(
+        &self,
+        thread_id: &str,
+        caller: &SlackCaller,
+        path: &str,
+        mut args: Value,
+        bound: Option<&Target>,
+    ) -> Result<Value, SlackToolError> {
+        let requested = take_connection(&mut args)?;
         let (target, thread_bot_name, no_customize) = {
             let inner = self.agent.lock();
             let state = inner.threads.get(thread_id);
@@ -401,6 +413,17 @@ impl<'a> SlackToolRuntime<'a> {
             let no_customize = inner.no_customize.clone();
             (target, state.and_then(|s| s.bot_name.clone()), no_customize)
         };
+        if let (Some(live), Some(saved)) = (&target, bound)
+            && (live.connection_id != saved.connection_id
+                || live.team_id != saved.team_id
+                || live.channel_id != saved.channel_id)
+        {
+            return Err(workspace_mismatch());
+        }
+        let target = bound.cloned().or(target);
+        if target.is_none() && !caller.owner {
+            return Err(SlackToolError::owner_only());
+        }
         let own = target.as_ref().map(|t| t.connection_id.as_str());
         let chosen = pick_connections(
             &self.running,
@@ -414,8 +437,29 @@ impl<'a> SlackToolRuntime<'a> {
         let mut results = Vec::new();
         for conn in &chosen {
             let id = conn.connection_id.as_str();
+            let team = self
+                .manager
+                .tool_team(id)
+                .ok_or_else(SlackToolError::not_connected)?;
+            if target.as_ref().is_some_and(|t| t.team_id != team) {
+                return Err(workspace_mismatch());
+            }
+            if !self.manager.tool_gate(id, true).connected {
+                return Err(SlackToolError::not_connected());
+            }
+            if target
+                .as_ref()
+                .is_some_and(|t| !self.manager.allows_tool_source(t))
+            {
+                return Err(source_denied());
+            }
             let facts = self.manager.tool_connection(id);
-            let user_token = if path == "slack.search" {
+            let user_token = if path == "slack.search"
+                && caller.search_ok
+                && caller.owner
+                && target.as_ref().is_none_or(|t| t.is_dm)
+                && facts.opt_ins.search
+            {
                 self.manager.user_token(id).map_err(|err| {
                     SlackToolError::new(
                         SlackToolErrorKind::Failed,
@@ -428,6 +472,7 @@ impl<'a> SlackToolRuntime<'a> {
             };
             let call = SlackToolCall {
                 connection_id: id,
+                team_id: &team,
                 lease_seq: conn.lease_seq,
                 target: target.as_ref().filter(|t| t.connection_id == id),
                 bot_name: bot_name.as_deref(),
@@ -435,8 +480,10 @@ impl<'a> SlackToolRuntime<'a> {
                 opt_ins: &facts.opt_ins,
                 scope_listed: facts.channel_scope == SlackChannelScope::Listed,
                 allowed_channel_ids: &facts.allowed_channel_ids,
-                owner: caller.owner,
-                search_ok: caller.search_ok,
+                owner: caller.owner && target.as_ref().is_none_or(|t| t.is_dm),
+                search_ok: caller.search_ok
+                    && caller.owner
+                    && target.as_ref().is_none_or(|t| t.is_dm),
                 user_token: user_token.as_deref(),
             };
             let out = run(self.slot, &call, path, args.clone()).await?;
@@ -449,10 +496,27 @@ impl<'a> SlackToolRuntime<'a> {
     }
 }
 
-/// The connections `path` runs on: the one asked for, else the caller's own conversation's, else
-/// the nearest Slack conversation's in its lineage, else the only one running. With two or more
-/// and no hint, `slack.channels_list` runs on all of them and every other tool refuses with the
-/// candidates, so nothing is ever sent to a workspace the agent did not name.
+pub fn take_connection(args: &mut Value) -> Result<Option<String>, SlackToolError> {
+    match args.as_object_mut().and_then(|a| a.remove("connectionId")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if !id.trim().is_empty() && id.len() <= 64 => {
+            Ok(Some(id.trim().to_owned()))
+        }
+        Some(_) => Err(SlackToolError::invalid(
+            "connectionId must be a connection id",
+        )),
+    }
+}
+
+pub fn workspace_mismatch() -> SlackToolError {
+    SlackToolError::refused(
+        "slack_workspace_mismatch",
+        "This Slack conversation can use only its connected workspace.",
+    )
+}
+
+/// A conversation is pinned even if its workspace goes offline. Only an unbound
+/// owner may select a workspace or list all running connections.
 pub fn pick_connections<'r>(
     running: &'r [RunningConnection],
     path: &str,
@@ -462,26 +526,26 @@ pub fn pick_connections<'r>(
     candidates: impl Fn() -> String,
 ) -> Result<Vec<&'r RunningConnection>, SlackToolError> {
     let find = |id: &str| running.iter().find(|c| c.connection_id == id);
+    if let Some(known) = own.or(lineage.first().map(String::as_str)) {
+        if requested.is_some_and(|id| id != known) || lineage.iter().any(|id| id != known) {
+            return Err(workspace_mismatch());
+        }
+        return find(known).map(|c| vec![c]).ok_or_else(|| {
+            SlackToolError::new(
+                SlackToolErrorKind::Unavailable,
+                "slack_connection_unavailable",
+                format!(
+                    "The Slack connection {known} this conversation belongs to is not running."
+                ),
+            )
+        });
+    }
     if let Some(id) = requested {
         return find(id).map(|c| vec![c]).ok_or_else(|| {
             SlackToolError::refused(
                 "slack_connection_unknown",
                 format!(
                     "No running Slack connection is called {id}. Running: {}.",
-                    candidates()
-                ),
-            )
-        });
-    }
-    // The nearest known workspace is the one meant; when it is down nothing switches workspace
-    // silently, so a child of one workspace never posts through another.
-    if let Some(known) = own.or(lineage.first().map(String::as_str)) {
-        return find(known).map(|c| vec![c]).ok_or_else(|| {
-            SlackToolError::new(
-                SlackToolErrorKind::Unavailable,
-                "slack_connection_unavailable",
-                format!(
-                    "The Slack connection {known} this conversation belongs to is not running. Pass connectionId to use another one: {}.",
                     candidates()
                 ),
             )
@@ -499,5 +563,81 @@ pub fn pick_connections<'r>(
                 candidates()
             ),
         )),
+    }
+}
+
+/// Rebuild the target after a host restart and for managed events, which never
+/// open a Socket Mode bridge.
+pub fn accepted_target(source: &goat2_contracts::InputSource) -> Option<Target> {
+    let goat2_contracts::InputSource::Slack {
+        connection_id,
+        team_id,
+        channel_id,
+        user_id,
+        message_ts,
+        thread_ts,
+        reply_address,
+    } = source
+    else {
+        return None;
+    };
+    Some(Target {
+        connection_id: connection_id.clone(),
+        team_id: team_id.clone(),
+        channel_id: channel_id.clone(),
+        user_id: user_id.clone(),
+        message_ts: message_ts.clone(),
+        inbound_thread_ts: thread_ts.clone(),
+        // Before canonical reply addresses, top-level mentions persisted no
+        // thread_ts. Never turn that absence into permission to read history.
+        conversation_thread_ts: thread_ts
+            .as_ref()
+            .or(reply_address.thread_ts.as_ref())
+            .or(Some(message_ts))
+            .filter(|ts| {
+                !channel_id.starts_with('D') && crate::slack_native::validate::is_slack_ts(ts)
+            })
+            .cloned(),
+        is_dm: channel_id.starts_with('D'),
+    })
+}
+
+pub(crate) fn source_denied() -> SlackToolError {
+    SlackToolError::refused(
+        "slack_source_denied",
+        "This Slack sender or channel is no longer allowed. Review workspace access in Settings > Channels > Slack.",
+    )
+}
+
+impl SlackChannelManager {
+    /// Recheck the accepted message against today's routing and live account
+    /// links. An existing conversation or a child does not preserve access.
+    pub fn allows_tool_source(&self, target: &Target) -> bool {
+        let Ok(Some(cfg)) =
+            self.get_connection(&target.connection_id, crate::unified_manager::now_ms())
+        else {
+            return false;
+        };
+        self.authorizes_tool_target(&cfg, target)
+    }
+
+    pub(crate) fn authorizes_tool_target(
+        &self,
+        cfg: &goat2_contracts::SlackConnectionConfig,
+        target: &Target,
+    ) -> bool {
+        let req = super::auth::SlackAuthRequest {
+            team_id: &target.team_id,
+            channel_id: &target.channel_id,
+            slack_user_id: &target.user_id,
+            is_direct_message: target.is_dm,
+            requested_runtime_mode: None,
+        };
+        cfg.connection_id == target.connection_id
+            && target.is_dm == target.channel_id.starts_with('D')
+            && matches!(
+                self.auth().authorize(cfg, &req),
+                Ok(super::auth::SlackAuthDecision::Allowed { .. })
+            )
     }
 }

@@ -38,11 +38,8 @@ pub(crate) fn playwright_chromium_in_env() -> Option<PathBuf> {
             if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
                 cache_dirs.push(PathBuf::from(local).join("ms-playwright"));
             }
-            if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-                let fallback = PathBuf::from(profile)
-                    .join("AppData")
-                    .join("Local")
-                    .join("ms-playwright");
+            if let Some(profile) = goat2_engine_api::home::home_dir() {
+                let fallback = profile.join("AppData").join("Local").join("ms-playwright");
                 if !cache_dirs.contains(&fallback) {
                     cache_dirs.push(fallback);
                 }

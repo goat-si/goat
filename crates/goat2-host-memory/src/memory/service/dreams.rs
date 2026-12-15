@@ -3,6 +3,30 @@
 use super::*;
 
 impl MemoryService {
+    /// Revalidate the exact target after a potentially slow strict session startup.
+    pub(crate) fn may_send_dream(&self, selection: &goat2_contracts::ModelSelection) -> bool {
+        use crate::memory::dream::DreamModelPolicy;
+        let id = selection.instance_id.as_str();
+        self.is_enabled()
+            && DreamModelPolicy::from_contract(&self.dream_model_config())
+                != DreamModelPolicy::DeterministicOnly
+            && self.dream.current_consent().is_ok_and(|c| {
+                c.policy != DreamModelPolicy::DeterministicOnly && c.is_provider_authorized(id)
+            })
+            && self
+                .dream
+                .provider_pool()
+                .list_candidates()
+                .iter()
+                .any(|p| {
+                    p.provider_instance_id == id
+                        && p.ready
+                        && p.authenticated
+                        && p.supports_agentic_sandbox
+                        && p.models.iter().any(|m| m.id == selection.model)
+                })
+    }
+
     /// Current live stage of an active transactional dream run, if any.
     pub fn current_dream_stage(&self) -> Option<DreamStage> {
         self.dream.current_stage()
@@ -104,7 +128,11 @@ impl MemoryService {
         now: DateTime<Utc>,
     ) -> Result<TransactionalDreamResult, MemoryError> {
         let outcome = self.dream.run_transactional_dream(self, now, &opts).await?;
-        if !opts.dry_run && !outcome.cancelled {
+        if !opts.dry_run
+            && !outcome.cancelled
+            && self.is_enabled()
+            && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
+        {
             // Memory v3: resolved tasks move to History, and external folders catch up once per
             // cycle (the only periodic pass they get; there is no watcher or timer of their own).
             if let Err(e) = self.archive_resolved_task_pages().await {

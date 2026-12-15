@@ -13,7 +13,7 @@ import { useEnvironments } from "../../state/environments";
 import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
-import { MobileBotProfileSheet } from "../goat-bot/MobileBotProfileSheet";
+import { botProfileRow, MobileBotProfileSheet } from "../goat-bot/MobileBotProfile";
 import { useMobileBotAvatarActions } from "../goat-bot/useMobileBotAvatarActions";
 import { useMobileGoatBotColorEditable } from "../goat-bot/useMobileGoatBotMemberModel";
 import {
@@ -368,8 +368,7 @@ function GoatBotProfileSection({
     <>
       <SettingsSection title={gt("Profile")}>
         <SettingsRow
-          icon="person.crop.circle"
-          label={main === undefined ? "GOAT Bot" : [main.avatar, main.name].filter(Boolean).join(" ")}
+          {...(main ? botProfileRow(main, "person.crop.circle") : { icon: "person.crop.circle" as const, label: "GOAT Bot" })}
           value={
             loadFailed
               ? gt("Couldn't load")
@@ -437,8 +436,7 @@ function GoatBotProfileSection({
           {activeMembers.map((bot) => (
             <SettingsRow
               key={bot.botId}
-              icon="archivebox"
-              label={botLabel(bot)}
+              {...botProfileRow(bot, "archivebox")}
               value={memberValue(bot, gt("Archive"))}
               disabled={busyBotId !== null || !manage.canManage}
               onPress={() => onPressArchive(bot)}
@@ -460,8 +458,7 @@ function GoatBotProfileSection({
               {archivedMembers.map((bot) => (
                 <SettingsRow
                   key={bot.botId}
-                  icon="arrow.uturn.backward"
-                  label={botLabel(bot)}
+                  {...botProfileRow(bot, "arrow.uturn.backward")}
                   value={memberValue(bot, gt("Restore"))}
                   disabled={busyBotId !== null || !manage.canManage}
                   onPress={() => void runMemberLifecycle(bot, "restore")}
@@ -478,10 +475,6 @@ function GoatBotProfileSection({
       ) : null}
     </>
   );
-}
-
-function botLabel(bot: BotProfile) {
-  return [bot.avatar, bot.name].filter(Boolean).join(" ");
 }
 
 function BotResetSection({

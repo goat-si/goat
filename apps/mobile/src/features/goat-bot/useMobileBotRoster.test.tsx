@@ -17,6 +17,7 @@ const answerOf = (bots: ReadonlyArray<Record<string, unknown>>) => {
 const state = vi.hoisted(() => ({
   capabilities: {} as Record<string, boolean>,
   calls: [] as string[],
+  refresh: vi.fn(),
   bots: [] as ReadonlyArray<Record<string, unknown>>,
   connected: true,
   poolRoute: undefined as unknown,
@@ -29,7 +30,6 @@ const state = vi.hoisted(() => ({
   // The bot list was read again (a removal refreshes it): its answer shows marked waiting.
   refreshed: false,
   failed: false,
-  refresh: vi.fn(),
 }));
 vi.mock("./useMobileGoatBotHomeMode", () => ({
   useMobileGoatBotHomeMode: () => ({
@@ -137,7 +137,7 @@ afterEach(async () => {
   state.slack = null;
   state.refreshed = false;
   state.failed = false;
-  state.refresh.mockClear();
+  state.refresh.mockReset();
   resetKeptPerComputerForTests();
 });
 
@@ -602,6 +602,96 @@ it("rechecks a main-only answer through a secondary without declaring the mapped
     expect(memberNames()).toEqual(["member"]);
     expect(value.canRetryBots).toBe(false);
     expect(value.waitingForRoster).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("rereads photo-only changes through a secondary and cancels a previous owner timer", async () => {
+  vi.useFakeTimers();
+  try {
+    state.refresh.mockReset();
+    state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+    const route = (nodeId: string) => ({
+      environmentId: "env", sourceId: "env", mainId: "main",
+      owner: { clusterId: "c", nodeId, generation: "1", rosterRevision: "1", roster: { root: "main" } },
+    });
+    state.poolRoute = route("hub");
+    const main = { botId: "main", role: "main", name: "Main", state: "active",
+      environmentId: "env", sessionThreadId: "goat2-remote:hub:bot" };
+    state.bots = [main];
+    const photo = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+    state.refresh.mockImplementation(() => {
+      state.bots = [{ ...main, avatarImageUrl: photo }];
+      root?.render(<Probe />);
+    });
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Probe />));
+    expect(value.groups.main?.avatarImageUrl).toBeUndefined();
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+    expect(value.groups.main?.avatarImageUrl).toBe(photo);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    state.poolRoute = route("other");
+    await act(async () => root?.render(<Probe />));
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+    state.poolRoute = undefined;
+    await act(async () => root?.render(<Probe />));
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the member composer mounted while polling the same Hub, then drops it on cutover or denial", async () => {
+  vi.useFakeTimers();
+  try {
+    state.refresh.mockReset();
+    state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+    const route = (generation: string) => ({
+      environmentId: "env", sourceId: "env", mainId: "main",
+      owner: { clusterId: "c", nodeId: "hub", generation, rosterRevision: "1",
+        roster: { root: "main", reviewer: "member" } },
+    });
+    state.poolRoute = route("1");
+    state.bots = ["main", "member"].map((role) => ({
+      botId: role, role, name: role, state: "active", environmentId: "env",
+      sessionThreadId: "goat2-remote:hub:" + role,
+    }));
+    function Chat() {
+      const { member } = useMobileGoatBotMember("member", "env");
+      return member ? <input aria-label={member.name} /> : null;
+    }
+    const host = document.createElement("div");
+    root = createRoot(host);
+    const draw = () => act(async () => root?.render(<Chat />));
+    state.refresh.mockImplementation(() => {
+      state.refreshed = true;
+      root?.render(<Chat />);
+    });
+    await draw();
+    const composer = host.querySelector("input")!;
+    composer.value = "unsent draft";
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+    expect(host.querySelector("input")).toBe(composer);
+    expect(composer.value).toBe("unsent draft");
+    state.refreshed = false;
+    state.bots = state.bots.map((profile) => ({ ...profile, name: "Updated" }));
+    await draw();
+    expect(host.querySelector('[aria-label="Updated"]')).toBe(composer);
+    state.refreshed = true;
+    state.poolRoute = route("2");
+    await draw();
+    expect(host.querySelector("input")).toBeNull();
+    state.refreshed = false;
+    await draw();
+    expect(host.querySelector("input")).not.toBeNull();
+    state.cause = { code: "permission_denied" };
+    await draw();
+    expect(host.querySelector("input")).toBeNull();
   } finally {
     vi.useRealTimers();
   }

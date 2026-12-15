@@ -57,7 +57,7 @@ impl SlackChannelManager {
                 status: report.status,
                 message: report.message,
                 team_id: config.and_then(|c| c.team_id.clone()),
-                team_name: None,
+                team_name: self.tool_team_name(connection_id),
                 bot_user_id: config.and_then(|c| c.bot_user_id.clone()),
                 lease_seq: report.lease_seq,
                 latency_ms: Some(latency_ms),
@@ -84,6 +84,18 @@ impl SlackChannelManager {
         opt_ins: SlackToolOptIns,
         now_ms: u64,
     ) -> Result<SlackChannelResult, SlackManagerError> {
+        self.save_team_tool_opt_ins(connection_id, None, None, opt_ins, now_ms)
+    }
+
+    /// Check the displayed workspace and commit under the same lock as identity changes.
+    pub fn save_team_tool_opt_ins(
+        &self,
+        connection_id: &str,
+        team_id: Option<&str>,
+        expected: Option<&SlackToolOptIns>,
+        opt_ins: SlackToolOptIns,
+        now_ms: u64,
+    ) -> Result<SlackChannelResult, SlackManagerError> {
         let opt_ins = super::manager_tools::normalized_opt_ins(opt_ins)?;
         {
             let mut map = self
@@ -93,9 +105,47 @@ impl SlackChannelManager {
             let conn = map
                 .get_mut(connection_id)
                 .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+            match (team_id,expected) {
+                (None,None) => {} // Legacy token-free settings operation.
+                (Some(team),Some(prior)) if prior == &conn.tool_opt_ins => conn.check_team(team)?,
+                _ => return Err(SlackManagerError::InvalidToolOptIns(
+                    "Slack tool settings changed or the workspace check is incomplete. Reload the workspace before saving.".into()
+                )),
+            }
+            if let Some(store) = &self.config_store {
+                store.set_tool_opt_ins(connection_id, &opt_ins)?;
+            }
             conn.tool_opt_ins = opt_ins;
         }
-        self.persist_tool_opt_ins(connection_id)?;
+        self.settings_result(connection_id, now_ms)
+    }
+
+    /// Save or remove the search credential without changing routing, opt-ins or bridge state.
+    pub fn save_search_token(
+        &self,
+        connection_id: &str,
+        team_id: &str,
+        user_token: Option<&str>,
+        now_ms: u64,
+    ) -> Result<SlackChannelResult, SlackManagerError> {
+        let token = user_token
+            .map(super::manager_tools::checked_user_token)
+            .transpose()?;
+        {
+            let mut map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
+            let conn = map
+                .get_mut(connection_id)
+                .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+            conn.check_team(team_id)?;
+            let name = super::user_token_secret_name(connection_id);
+            let consume_lock = self.secret_store.consume_lock();
+            let _guard = consume_lock.lock().unwrap_or_else(|p| p.into_inner());
+            match token {
+                Some(value) => self.secret_store.set(&name, value.as_bytes())?,
+                None => self.secret_store.remove(&name)?,
+            }
+            conn.has_user_token = token.is_some();
+        }
         self.settings_result(connection_id, now_ms)
     }
 
@@ -276,6 +326,7 @@ pub fn slack_to_unified_config(
         },
         last_error: cfg.last_error,
         remote_revoke_warning: None,
+        slack_tool_opt_ins: Some(cfg.tool_opt_ins),
         scope_report,
     }
 }

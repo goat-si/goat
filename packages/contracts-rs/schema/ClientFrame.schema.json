@@ -7085,9 +7085,27 @@
                 "null"
               ]
             },
+            "expectedToolOptIns": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlackToolOptIns"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last committed values seen by the card, absent on legacy clients."
+            },
             "op": {
               "const": "set_tool_opt_ins",
               "type": "string"
+            },
+            "teamId": {
+              "description": "The workspace shown on the settings card. Older clients omit this guard.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "toolOptIns": {
               "$ref": "#/$defs/SlackToolOptIns"
@@ -7096,6 +7114,37 @@
           "required": [
             "op",
             "toolOptIns"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Save the write-only search user token without touching the bridge. Omit it to clear.",
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "op": {
+              "const": "set_search_token",
+              "type": "string"
+            },
+            "teamId": {
+              "type": "string"
+            },
+            "userToken": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SecretPlaintext"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "connectionId",
+            "teamId"
           ],
           "type": "object"
         },

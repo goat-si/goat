@@ -6,7 +6,7 @@ use super::*;
 /// goat2-pen there: the server archive root, the desktop's resources/bin, the macOS app's Contents/Resources/bin),
 /// then PATH, then `~/.local/bin`. On Windows the file is `goat2-pen.exe` (pen/install/install.ps1 puts a
 /// standalone one in %LOCALAPPDATA%\Programs\goat2-pen, on PATH) and HOME is usually unset, so the name carries
-/// EXE_SUFFIX and the home comes from home_dir (HOME, else USERPROFILE).
+/// EXE_SUFFIX and the home comes from the native profile.
 pub fn pen_binary(channel: PenChannel) -> Option<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
@@ -49,13 +49,9 @@ pub(super) fn resolve_pen_binary(
     })
 }
 
-/// The person's home: `HOME`, else `USERPROFILE` (Windows, where HOME is usually unset). Same rule as
-/// `goat2_host_service::config::home_dir`, kept here so this crate does not depend on goat2-host-service.
+/// The same native profile as the host service.
 pub(super) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
-        .map(PathBuf::from)
+    goat2_engine_api::home::host_home()
 }
 
 /// Transport opening one authenticated Pen 2 service stream to a mesh member.

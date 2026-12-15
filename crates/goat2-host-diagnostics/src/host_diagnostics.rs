@@ -583,9 +583,7 @@ impl HostDiagnostics {
 }
 
 fn device_storage_audit() -> Option<crate::device_audit::DeviceStorageAudit> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)?;
+    let home = goat2_engine_api::home::host_home()?;
     let avd_root = std::env::var_os("ANDROID_AVD_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".android").join("avd"));

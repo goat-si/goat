@@ -423,11 +423,27 @@ pub fn verify_xml_owned(
     account: &str,
     sid: &str,
 ) -> Result<(), String> {
+    verify_named_task(
+        xml,
+        spec,
+        account,
+        sid,
+        &super::windows_task_name(&spec.data_dir),
+    )
+}
+
+pub(super) fn verify_named_task(
+    xml: &str,
+    spec: &super::Spec,
+    account: &str,
+    sid: &str,
+    name: &str,
+) -> Result<(), String> {
     if sid.is_empty() {
         return Err("missing account SID".into());
     }
     let mut actual = parse_xml(xml)?;
-    let mut expected = parse_xml(&super::render_task(spec, account)?)?;
+    let mut expected = parse_xml(&super::render_named_task(spec, account, name)?)?;
     plain_task_commands(&mut actual);
     plain_task_commands(&mut expected);
     let principal = expected

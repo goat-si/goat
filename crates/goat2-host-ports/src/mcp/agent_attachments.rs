@@ -47,11 +47,8 @@ fn refusal(
 }
 
 fn home(host: &impl AttachmentHost) -> Option<PathBuf> {
-    host.attachment_home().or_else(|| {
-        std::env::var_os("HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    })
+    host.attachment_home()
+        .or_else(goat2_engine_api::home::home_dir)
 }
 
 /// The calling thread's roots: its workspace (resolved cwd), its thread folder (with `blobs/` and

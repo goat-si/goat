@@ -93,7 +93,7 @@ export async function handleSlackOAuthInit(
   authUrl.searchParams.set("client_id", clientId);
   authUrl.searchParams.set(
     "scope",
-    "app_mentions:read,channels:history,channels:read,chat:write,commands,files:read,files:write,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,reactions:write,users:read",
+    "app_mentions:read,channels:history,channels:join,channels:read,chat:write,commands,files:read,files:write,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,reactions:write,users:read,users:read.email",
   );
   authUrl.searchParams.set("redirect_uri", redirectUri);
   authUrl.searchParams.set("state", outerState);
@@ -182,13 +182,19 @@ export async function handleSlackOAuthCallback(
     throw new BridgeError(502, "slack_oauth_exchange_failed", "Slack response missing team.id or access_token");
   }
 
+  // The first authorization has no team until Slack verifies it. Store the same
+  // per-team connection ID the host uses for both events and the OAuth handoff.
+  const connectionId = state.connectionId === "slack-oauth" ? `slack-${teamId}` : state.connectionId;
+  if (/^slack-T[A-Z0-9]+$/.test(connectionId) && connectionId !== `slack-${teamId}`) {
+    throw new BridgeError(409, "workspace_mismatch", "Re-authorize the original Slack workspace or add a new connection");
+  }
   const binding = await claimChannelBinding(
     env.DB,
     "slack",
     teamId,
     state.accountId,
     state.hostNodeId,
-    state.connectionId,
+    connectionId,
     nowSec,
   );
 
@@ -196,7 +202,7 @@ export async function handleSlackOAuthCallback(
   const handoffExp = nowSec + OAUTH_HANDOFF_TTL_SECS;
   const handoffPayload = {
     platform: "slack",
-    connectionId: state.connectionId,
+    connectionId,
     teamId,
     teamName,
     botUserId,
@@ -216,7 +222,7 @@ export async function handleSlackOAuthCallback(
       handoffCode,
       state.accountId,
       state.hostNodeId,
-      state.connectionId,
+      connectionId,
       state.hostStateHash,
       teamId,
       JSON.stringify(handoffPayload),

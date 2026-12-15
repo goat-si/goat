@@ -19,7 +19,7 @@ export interface PoolMain {
 
 /** null is standalone. While waiting, even a live local main is ineligible. */
 export type PoolSnapshot = PoolMain | "waiting" | null;
-type PoolClient = Pick<HostClient, "watchHostStatus" | "command"> & Partial<Pick<HostClient, "getSnapshot">>;
+type PoolClient = Pick<HostClient, "watchHostStatus" | "command"> & Partial<Pick<HostClient, "getSnapshot" | "subscribe">>;
 type Route = {
   machine: MachineRef;
   local: boolean;
@@ -74,6 +74,7 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
   let epoch = 0;
   let pooled = false;
   let inFlight = false;
+  let changedDuringRead = false;
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stop: (() => void) | null = null;
@@ -89,16 +90,23 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
     epoch++;
     route = null;
     inFlight = false;
+    changedDuringRead = false;
     failures = 0;
   };
   const read = () => {
     if (!route || inFlight || !listeners.size) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
     const current = route;
     const request = epoch;
     inFlight = true;
     const settle = (next: PoolMain | null) => {
       if (epoch !== request) return;
       inFlight = false;
+      if (changedDuringRead) {
+        changedDuringRead = false;
+        if (next) return read();
+      }
       if (!next) epoch++;
       failures = next ? 0 : failures + 1;
       const delay = next ? POOL_MAIN_REFRESH_MS : Math.min(POOL_MAIN_RETRY_MS * 2 ** (failures - 1), POOL_MAIN_REFRESH_MS);
@@ -132,7 +140,21 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
   return {
     subscribe: (onChange) => {
       listeners.add(onChange);
-      if (listeners.size === 1) stop = client.watchHostStatus(onStatus);
+      if (listeners.size === 1) {
+        const stopStatus = client.watchHostStatus(onStatus);
+        let bots = client.getSnapshot?.().state.bots;
+        // A local change invalidates the Hub read. Only a fresh owner-filtered list
+        // can replace it, never a same-id bot from the secondary's cards stream.
+        const stopBots = client.subscribe?.(() => {
+          const next = client.getSnapshot?.().state.bots;
+          if (next === bots) return;
+          bots = next;
+          if (!route?.local) return;
+          if (inFlight) changedDuringRead = true;
+          else read();
+        });
+        stop = () => { stopBots?.(); stopStatus(); };
+      }
       return () => {
         listeners.delete(onChange);
         if (listeners.size === 0) {
@@ -186,6 +208,7 @@ export function poolMainRows(cards: Cards, pool: Exclude<PoolSnapshot, null>): B
       threadId: card?.id ?? null, card, state: botStateOf(card),
       updatedAt: card?.updatedAt ?? null, line: card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "",
       poolProfile: profile,
+      ...(!pool.local ? { avatarMachineId: pool.machine.nodeId } : {}),
       ...(logicalId ? { logicalId } : {}),
       ...(pool.key ? { poolKey: pool.key } : {}),
       ...(pool.fence ? { expectedPoolOwner: pool.fence } : {}),

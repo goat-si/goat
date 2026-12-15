@@ -1,4 +1,5 @@
 //! Native Slack conversations checked against helper transcripts recorded on the EH-2 base.
+//! The tools transcript adds the mandatory user-token team check before search.
 //! Volatile fields and the test temporary directory are normalized.
 
 use std::sync::Arc;
@@ -374,7 +375,7 @@ async fn parity_of_tool_methods_and_files() {
             s.call("slack/user_lookup", leased(json!({ "email": "a@b.c" }))).await;
             s.call("slack/user_lookup", leased(json!({}))).await;
             s.mock.answer("search.messages", Answer::json(json!({ "ok": true, "messages": { "matches": [{ "ts": "1.1", "text": "t" }] } })));
-            s.call("slack/search", leased(json!({ "query": "  deploy  ", "count": 3, "userToken": USER_TOKEN }))).await;
+            s.call("slack/search", leased(json!({ "query": "  deploy  ", "count": 3, "teamId":"T0123", "userToken": USER_TOKEN }))).await;
             s.call("slack/tool_post", leased(json!({ "channelId": "C0OPEN", "text": "hi", "username": "Bot", "iconUrl": "https://i.io/x.png" }))).await;
             s.call("slack/delete_message", leased(json!({ "channelId": "C0OPEN", "ts": "1.000002" }))).await;
             s.mock.answer("files.getUploadURLExternal", Answer::json(json!({ "ok": true,

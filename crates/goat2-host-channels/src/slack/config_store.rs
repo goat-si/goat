@@ -21,6 +21,7 @@ pub struct PersistedSlackConnection {
     pub connection_id: String,
     pub enabled: bool,
     pub team_id: Option<String>,
+    pub team_name: Option<String>,
     pub bot_user_id: Option<String>,
     pub auth_mode: SlackAuthMode,
     pub unlinked_runtime_mode_ceiling: RuntimeMode,
@@ -97,10 +98,18 @@ impl SlackConfigStore {
         }
     }
 
-    /// Inserts or updates a connection's non-secret configuration metadata. The Slack tool opt-ins
-    /// are left alone: only [SlackConfigStore::set_tool_opt_ins] writes them, so a save that holds
-    /// an older snapshot of the connection can never bring a revoked opt-in back.
+    /// Metadata writes keep the current opt-ins so a stale status update cannot restore a grant.
     pub fn upsert(&self, record: &PersistedSlackConnection) -> Result<(), SlackConfigStoreError> {
+        self.upsert_settings(record, None)
+    }
+
+    /// Only an explicit settings change replaces the opt-ins. Commit both in one statement.
+    pub(super) fn upsert_settings(
+        &self,
+        record: &PersistedSlackConnection,
+        opt_ins: Option<&SlackToolOptIns>,
+    ) -> Result<(), SlackConfigStoreError> {
+        let opt_ins_json = opt_ins.map(serde_json::to_string).transpose()?;
         let auth_mode_json = serde_json::to_string(&record.auth_mode)?;
         let ceiling_json = serde_json::to_string(&record.unlinked_runtime_mode_ceiling)?;
         let scope_json = serde_json::to_string(&record.channel_scope)?;
@@ -121,8 +130,8 @@ impl SlackConfigStore {
                 connection_id, enabled, team_id, bot_user_id, auth_mode,
                 unlinked_runtime_mode_ceiling, channel_scope,
                 allowed_channel_ids_json, bot_bindings_json,
-                last_error, last_delivery_error_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                last_error, last_delivery_error_json, team_name, tool_opt_ins_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(connection_id) DO UPDATE SET
                 enabled = excluded.enabled, team_id = excluded.team_id,
                 bot_user_id = excluded.bot_user_id, auth_mode = excluded.auth_mode,
@@ -131,7 +140,9 @@ impl SlackConfigStore {
                 allowed_channel_ids_json = excluded.allowed_channel_ids_json,
                 bot_bindings_json = excluded.bot_bindings_json,
                 last_error = excluded.last_error,
-                last_delivery_error_json = excluded.last_delivery_error_json",
+                last_delivery_error_json = excluded.last_delivery_error_json,
+                team_name = excluded.team_name,
+                tool_opt_ins_json = COALESCE(excluded.tool_opt_ins_json, slack_connections.tool_opt_ins_json)",
             params![
                 record.connection_id,
                 i64::from(record.enabled),
@@ -144,6 +155,8 @@ impl SlackConfigStore {
                 bindings_json,
                 record.last_error,
                 delivery_error_json,
+                record.team_name,
+                opt_ins_json,
             ],
         )?;
         self.maybe_maintain_locked(&conn);
@@ -161,10 +174,13 @@ impl SlackConfigStore {
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        conn.execute(
+        let updated = conn.execute(
             "UPDATE slack_connections SET tool_opt_ins_json = ?2 WHERE connection_id = ?1",
             params![connection_id, json],
         )?;
+        if updated != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
         self.maybe_maintain_locked(&conn);
         Ok(())
     }
@@ -179,7 +195,7 @@ impl SlackConfigStore {
             "SELECT connection_id, enabled, team_id, bot_user_id, auth_mode,
                     unlinked_runtime_mode_ceiling, channel_scope,
                     allowed_channel_ids_json, bot_bindings_json,
-                    last_error, last_delivery_error_json, tool_opt_ins_json
+                    last_error, last_delivery_error_json, tool_opt_ins_json, team_name
              FROM slack_connections
              ORDER BY connection_id ASC",
         )?;
@@ -212,6 +228,7 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             connection_id TEXT PRIMARY KEY,
             enabled INTEGER NOT NULL,
             team_id TEXT,
+            team_name TEXT,
             bot_user_id TEXT,
             auth_mode TEXT NOT NULL,
             unlinked_runtime_mode_ceiling TEXT NOT NULL,
@@ -222,6 +239,12 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             last_delivery_error_json TEXT
         );",
     )?;
+    if !conn
+        .prepare("SELECT 1 FROM pragma_table_info('slack_connections') WHERE name = 'team_name'")?
+        .exists([])?
+    {
+        conn.execute_batch("ALTER TABLE slack_connections ADD COLUMN team_name TEXT;")?;
+    }
     // Added with the Slack tool opt-ins; an older table gets the column, its rows read all off.
     let has_opt_ins = conn
         .prepare(
@@ -264,6 +287,7 @@ fn row_to_record(row: &Row<'_>) -> Result<PersistedSlackConnection, SlackConfigS
         connection_id: row.get(0)?,
         enabled: enabled_int != 0,
         team_id: row.get(2)?,
+        team_name: row.get(12)?,
         bot_user_id: row.get(3)?,
         auth_mode,
         unlinked_runtime_mode_ceiling,

@@ -104,7 +104,7 @@ import {
   confirmResetMobileBotMemory,
   resetMobileBotMemory,
 } from "../../lib/goat2SessionActions";
-import { GoatBotChipFace, GoatBotHeaderFace } from "./GoatBotFace";
+import { GoatBotChipFace, GoatBotFaceAvatar, GoatBotHeaderFace } from "./GoatBotFace";
 import { GoatBotHeroFace } from "./GoatBotHeroFace";
 import { GoatBotActivityLine } from "./GoatBotMessageParts";
 import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
@@ -206,6 +206,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const botEmoji = member ? (member.avatar ?? mobileGoatBotMemberPicture(member)) : props.main?.avatar;
   const activeBotProfile = member ?? props.main ?? null;
   const botAvatarEnvironmentId = activeBotProfile?.environmentId ?? session.historyEnvironmentId;
+  const botAvatarSession = activeBotProfile?.sessionThreadId;
   const botAvatarImageUrl = activeBotProfile?.avatarImageUrl ?? null;
   const botAvatarCrop = activeBotProfile?.avatarCrop ?? null;
   // A member bot's color says who speaks: its faces and the avatar beside its updates. The person's
@@ -567,9 +568,22 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
   const { canSend, sendGeneration } = session;
+  // The virtualized list must invalidate existing update labels on a profile-only edit.
+  const profilePhoto = useMemo(() => botAvatarImageUrl ? (
+    <GoatBotFaceAvatar
+      state="idle"
+      size={20}
+      emoji={botEmoji}
+      accent={accent}
+      avatarImageUrl={botAvatarImageUrl}
+      avatarEnvironmentId={botAvatarEnvironmentId}
+      avatarSessionThreadId={botAvatarSession}
+      imageCrop={botAvatarCrop}
+    />
+  ) : null, [accent, botAvatarCrop, botAvatarEnvironmentId, botAvatarImageUrl, botAvatarSession, botEmoji]);
   const listExtraData = useMemo(
-    () => ({ accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot }),
-    [accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot],
+    () => ({ accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot, title, botEmoji, profilePhoto }),
+    [accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot, title, botEmoji, profilePhoto],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -594,6 +608,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           workspaceRoot={workspaceRoot}
           botName={title}
           botEmoji={botEmoji}
+          profilePhoto={profilePhoto}
           accent={accent}
           streaming={streaming.has(item.id)}
           liveSourceThreadId={session.streamingReplySources.get(item.id) ?? null}
@@ -620,6 +635,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       workspaceRoot,
       title,
       botEmoji,
+      profilePhoto,
       accent,
       streaming,
       session.streamingReplySources,
@@ -776,6 +792,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             size={56}
             emoji={botEmoji}
             avatarImageUrl={botAvatarImageUrl}
+            avatarSessionThreadId={botAvatarSession}
             avatarEnvironmentId={botAvatarEnvironmentId}
             imageCrop={botAvatarCrop}
             accent={accent}
@@ -785,7 +802,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
         onSelectStarter={session.canSend ? draft : undefined}
       />
     ),
-    [accent, botAvatarCrop, botAvatarEnvironmentId, botAvatarImageUrl, botEmoji, conversation, draft, member, session.availability, session.canSend, session.historyFailed, session.historyLoading, session.refusedBy, taskId, title],
+    [accent, botAvatarCrop, botAvatarEnvironmentId, botAvatarImageUrl, botAvatarSession, botEmoji, conversation, draft, member, session.availability, session.canSend, session.historyFailed, session.historyLoading, session.refusedBy, taskId, title],
   );
   const listFooterComponent = useMemo(
     () =>
@@ -796,6 +813,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             <GoatBotActivityLine
               activity={session.activity}
               botName={title}
+              profilePhoto={profilePhoto}
               emoji={botEmoji}
               accent={accent}
               inView={footerInView}
@@ -803,7 +821,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           </View>
         </View>
       ) : null,
-    [accent, botEmoji, footerInView, handleFooterLayout, session.activity, session.homeConnected, session.liveStatus, taskId, title],
+    [accent, botEmoji, profilePhoto, footerInView, handleFooterLayout, session.activity, session.homeConnected, session.liveStatus, taskId, title],
   );
   const renderEarlier = (load: () => void) => historyControls ? (
     <ThreadFeedLoadEarlierControl {...historyControls} onLoadEarlier={load} />
@@ -859,6 +877,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             title={title}
             emoji={botEmoji}
             avatarImageUrl={botAvatarImageUrl}
+            avatarSessionThreadId={botAvatarSession}
             avatarEnvironmentId={botAvatarEnvironmentId}
             imageCrop={botAvatarCrop}
             accent={accent}
@@ -883,6 +902,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 activity={session.activity ?? null}
                 emoji={botEmoji}
                 avatarImageUrl={botAvatarImageUrl}
+                avatarSessionThreadId={botAvatarSession}
                 avatarEnvironmentId={botAvatarEnvironmentId}
                 imageCrop={botAvatarCrop}
                 accent={accent}
@@ -895,6 +915,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                   activity={session.activity ?? null}
                   emoji={botEmoji}
                   avatarImageUrl={botAvatarImageUrl}
+                  avatarSessionThreadId={botAvatarSession}
                   avatarEnvironmentId={botAvatarEnvironmentId}
                   imageCrop={botAvatarCrop}
                   accent={accent}

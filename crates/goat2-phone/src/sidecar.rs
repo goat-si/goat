@@ -855,14 +855,11 @@ fn target_params(target: &CommandTarget) -> Value {
 }
 
 fn default_data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("GOAT2_DATA_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = goat2_engine_api::home::data_dir_env() {
         return PathBuf::from(dir);
     }
-    if let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home).join(".goat2");
+    if let Some(home) = goat2_engine_api::home::host_home() {
+        return home.join(".goat2");
     }
     std::env::temp_dir().join("goat2")
 }

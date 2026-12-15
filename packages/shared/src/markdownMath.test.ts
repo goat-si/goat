@@ -473,3 +473,15 @@ describe("math in GFM tables", () => {
     ]);
   });
 });
+
+it("isolates Korean TeX from prices, skill sigils, environment variables and code", () => {
+  const prose = "$10, $5 ~ $10, $100 to $200, $loop, $cxc-loop, $goat:release, $HOME, $PATH";
+  const inline = String.raw`48 \times 0.25 = \mathbf{12\text{건}}`;
+  const source = [prose, "$" + inline + "$", "`$12\\mu$`", "```text\n$12\\mu$\n```"].join("\n\n");
+  expect(formulas(source)).toEqual([["inline", inline]]);
+  expect(text(source)).toContain(prose);
+  for (const partial of ["$12\\mu", "$$\\lambda = ..."]) {
+    expect(formulas(partial)).toEqual([]);
+    expect(text(partial)).toBe(partial);
+  }
+});

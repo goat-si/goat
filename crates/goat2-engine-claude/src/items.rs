@@ -585,6 +585,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "slack.channels_list",
     "slack.history",
     "slack.members_list",
+    "slack.read",
     "slack.search",
     "slack.thread_read",
     "slack.user_lookup",

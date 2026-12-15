@@ -367,6 +367,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_slack_join",
     "goat_slack_members_list",
     "goat_slack_react",
+    "goat_slack_read",
     "goat_slack_reply",
     "goat_slack_search",
     "goat_slack_send",

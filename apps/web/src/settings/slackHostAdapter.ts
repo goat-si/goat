@@ -1,5 +1,5 @@
 // Host adapter for Settings › Channels › Slack: the `slack_channel` command (one tagged op per
-// call) behind the `host_status.slackChannel` capability. Tokens go out only on `configure` and
+// call) behind the `host_status.slackChannel` capability. Tokens go out only on credential writes and
 // never come back; every answer carries the connection without them.
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
@@ -104,7 +104,9 @@ export interface SlackHostPort {
   generateLinkCode(connectionId: string): Promise<{ readonly code: SlackLinkCodeResult; readonly snapshot: SlackHostSnapshot }>;
   unlinkUser(connectionId: string, slackUserId: string): Promise<SlackHostSnapshot>;
   /** The token-free `set_tool_opt_ins` op: only the Slack tool opt-ins change, nothing restarts. */
-  saveToolOptIns(connectionId: string, toolOptIns: SlackToolOptIns): Promise<SlackHostSnapshot>;
+  saveToolOptIns(connectionId: string, toolOptIns: SlackToolOptIns, teamId?: string, expectedToolOptIns?: SlackToolOptIns): Promise<SlackHostSnapshot>;
+  /** Team-bound write on a unified card. Never resubmit bot credentials or routing. */
+  saveSearchToken(connectionId: string, teamId: string, token: string | null): Promise<SlackHostSnapshot>;
   /** Saves (a token) or removes (null) the search user token through `configure`, keeping `config`'s settings. */
   saveUserToken(config: SlackConnectionConfig, token: string | null): Promise<SlackHostSnapshot>;
   /** The `list_channels` op. Never rejects: any failure answers `unavailable`, so the page keeps manual entry. */
@@ -153,8 +155,15 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
         }),
       );
     },
-    async saveToolOptIns(connectionId, toolOptIns) {
-      return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns }));
+    async saveToolOptIns(connectionId, toolOptIns, teamId, expectedToolOptIns) {
+      if (teamId === undefined && expectedToolOptIns === undefined) {
+        return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns }));
+      }
+      if (!teamId || !expectedToolOptIns) throw new Error(webT("settings.channels.host.unexpectedReply"));
+      return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, teamId, expectedToolOptIns, toolOptIns }));
+    },
+    async saveSearchToken(connectionId, teamId, token) {
+      return snapshotOf(await send({ op: "set_search_token", connectionId, teamId, ...(token === null ? {} : { userToken: token }) }));
     },
     async saveUserToken(config, token) {
       return snapshotOf(

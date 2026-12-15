@@ -14,11 +14,13 @@ import {
   openSafeChannelUrl,
 } from "./ChannelCommonParts.tsx";
 import { CARD_STYLE } from "./projects/styles.tsx";
+import type { SlackHostPort } from "./slackHostAdapter.ts";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
 import { colGap, rowBetween } from "./slackSettingsStyles.ts";
 
 export interface SlackWorkspacesPanelProps {
   readonly port: BotChannelHostPort;
+  readonly toolsPort?: SlackHostPort | null | undefined;
   readonly workspaces: readonly ChannelConnectionConfig[];
   readonly availableBots?: readonly SlackBotOption[] | undefined;
   readonly onUpsertWorkspace: (connection: ChannelConnectionConfig) => void;
@@ -28,6 +30,7 @@ export interface SlackWorkspacesPanelProps {
 
 export function SlackWorkspacesPanel({
   port,
+  toolsPort,
   workspaces,
   availableBots,
   onUpsertWorkspace,
@@ -149,7 +152,8 @@ export function SlackWorkspacesPanel({
           <div style={colGap(12)}>
             {workspaces.map((workspace) => (
               <ChannelConnectionCard
-                key={workspace.connectionId}
+                key={JSON.stringify([workspace.connectionId, workspace.externalScopeId, workspace.mode])}
+                slackPort={toolsPort}
                 connection={workspace}
                 port={port}
                 availableBots={availableBots}

@@ -753,15 +753,10 @@ impl MemoryService {
     /// Persists the person-configured list of provider instances authorized for Tier 1 / Tier 2
     /// dreaming semantic consolidation into `<memory_root>/.dream/model_policy.json`.
     pub fn sync_dream_authorized_providers(&self, providers: &[String]) {
-        if let Err(err) = self
-            .dream
-            .model_consent_store()
-            .set_authorized_providers(providers.iter().cloned())
-        {
+        if let Err(err) = self.dream.sync_egress(providers) {
             tracing::warn!(%err, "failed to persist dream authorized providers");
-        } else {
-            self.mark_status_dirty();
         }
+        self.mark_status_dirty();
     }
 }
 

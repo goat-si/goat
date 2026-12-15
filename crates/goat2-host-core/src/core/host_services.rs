@@ -488,25 +488,53 @@ impl Host {
     }
 
     pub(crate) fn start_memory_v2_subsystems(&self) {
-        struct HostDreamLookup {
-            providers: Arc<crate::providers::Providers>,
-            settings: Arc<crate::settings::SettingsStore>,
-        }
+        use crate::memory::dream::{
+            DreamActiveProviderHint, await_memory_inventory, memory_inventory,
+            memory_probes_current,
+        };
+        use goat2_engine_api::{ProbeOptions, ProviderTarget};
+        use tokio::time::{Duration, Instant};
+        struct HostDreamLookup(std::sync::Weak<Inner>, tokio::sync::Mutex<Option<Instant>>);
+        #[async_trait::async_trait]
         impl crate::memory::dream::DreamFactoryLookup for HostDreamLookup {
+            async fn refresh_for_memory(&self) {
+                let Some(inner) = self.0.upgrade() else {
+                    return;
+                };
+                let mut last = self.1.lock().await;
+                if last.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+                    return;
+                }
+                let host = Host { inner };
+                let providers = &host.inner.providers;
+                if providers
+                    .current()
+                    .is_some_and(|rows| memory_probes_current(&rows))
+                {
+                    return;
+                }
+                *last = Some(Instant::now());
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let probe = ProbeOptions::default().with_refresh_models(true);
+                if providers
+                    .refresh_for_command(&host, None, probe, deadline, deadline)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Memory provider refresh unavailable");
+                }
+                await_memory_inventory(providers.subscribe()).await;
+            }
             fn list_provider_statuses(&self) -> Vec<goat2_contracts::ServerProviderEntry> {
-                self.providers.current().unwrap_or_default()
+                memory_inventory(self.0.upgrade().and_then(|h| h.providers.current()))
             }
             fn factory_for_start(
                 &self,
                 pid: &str,
-            ) -> Option<(
-                Arc<dyn goat2_engine_api::EngineFactory>,
-                goat2_engine_api::ProviderTarget,
-            )> {
-                self.providers
-                    .factory_for_start(pid)
-                    .ok()
-                    .map(|(f, t, _)| (f, t))
+            ) -> Option<(Arc<dyn EngineFactory>, ProviderTarget)> {
+                let (factory, target, _) =
+                    self.0.upgrade()?.providers.factory_for_start(pid).ok()?;
+                Some((factory, target))
             }
             fn model_price_and_context(&self, model: &str) -> (Option<f64>, Option<u64>) {
                 crate::providers::model_price_and_context(model)
@@ -518,29 +546,14 @@ impl Host {
             ) -> bool {
                 jsonschema::validator_for(schema).is_ok_and(|v| v.is_valid(value))
             }
-            fn active_provider_hint(
-                &self,
-            ) -> Option<crate::memory::dream::DreamActiveProviderHint> {
-                let sel = self.settings.get().text_generation_model_selection;
-                let instance_id = sel.instance_id.as_str().trim();
-                if instance_id.is_empty() {
-                    return None;
-                }
-                let model_id = (!sel.model.trim().is_empty()).then(|| sel.model.clone());
-                Some(crate::memory::dream::DreamActiveProviderHint {
-                    provider_instance_id: instance_id.to_owned(),
-                    model_id,
-                })
+            fn active_provider_hint(&self) -> Option<DreamActiveProviderHint> {
+                let settings = self.0.upgrade()?.settings.get();
+                DreamActiveProviderHint::from_selection(settings.text_generation_model_selection)
             }
         }
         let memory = self.inner.secrets.memory().clone();
-        crate::memory::install_memory_llm_bridge(
-            &memory,
-            Arc::new(HostDreamLookup {
-                providers: Arc::clone(&self.inner.providers),
-                settings: Arc::clone(&self.inner.settings),
-            }),
-        );
+        let lookup = HostDreamLookup(Arc::downgrade(&self.inner), Default::default());
+        crate::memory::install_memory_llm_bridge(&memory, Arc::new(lookup));
         let mem_for_providers = memory.clone();
         let mut providers_rx = self.inner.providers.subscribe();
         let provider_watch_task = tokio::spawn(async move {
@@ -611,7 +624,7 @@ mod dream_tier_wiring_tests {
                     { "slug": "claude-haiku-4-5", "name": "Claude Haiku", "isCustom": false, "supportsTextGeneration": true },
                     { "slug": "claude-sonnet-4-5", "name": "Claude Sonnet", "isCustom": false, "supportsTextGeneration": true }
                 ],
-                "checkedAt": "2026-12-09T00:00:00Z"
+                "checkedAt": chrono::Utc::now().to_rfc3339()
             }))
             .unwrap())
         }

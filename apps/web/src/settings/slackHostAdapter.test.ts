@@ -54,6 +54,29 @@ describe("createSlackHostPort", () => {
     expect(JSON.stringify(sent[2])).not.toContain("xoxp");
   });
 
+  it("binds card operations to the displayed team and clears a token by omitting the secret", async () => {
+    const { client, sent } = fakeClient({
+      slackChannel: true,
+      reply: () => ({ ok: true, value: { slackChannel: { config: CONFIG, linkedUsers: [] } } }),
+    });
+    const port = createSlackHostPort(client);
+    const connectionId = "slack-studio";
+    const teamId = "T02STUDIO01";
+    const toolOptIns = { members: true, history: false, historyChannelIds: [], search: true };
+    const userToken = ["xoxp", "1", "2", "test"].join("-");
+    const expectedToolOptIns = { ...toolOptIns, members: false };
+    await expect(port.saveToolOptIns(connectionId, toolOptIns, teamId)).rejects.toThrow();
+    expect(sent).toHaveLength(0);
+    await port.saveToolOptIns(connectionId, toolOptIns, teamId, expectedToolOptIns);
+    await port.saveSearchToken(connectionId, teamId, userToken);
+    await port.saveSearchToken(connectionId, teamId, null);
+    expect(sent).toStrictEqual([
+      { type: "slack_channel", request: { op: "set_tool_opt_ins", connectionId, teamId, toolOptIns, expectedToolOptIns } },
+      { type: "slack_channel", request: { op: "set_search_token", connectionId, teamId, userToken } },
+      { type: "slack_channel", request: { op: "set_search_token", connectionId, teamId } },
+    ]);
+  });
+
   it("never sends slack_channel to a host without host_status.slackChannel", async () => {
     const { client, sent } = fakeClient({});
     expect(await createSlackHostPort(client).load()).toEqual({ kind: "unavailable" });

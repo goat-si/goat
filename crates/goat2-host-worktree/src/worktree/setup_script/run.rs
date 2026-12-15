@@ -47,9 +47,7 @@ pub async fn run_setup_script(
     worktree: &Path,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> std::io::Result<SetupCompletion> {
-    let home = std::env::var_os("HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
+    let home = goat2_engine_api::home::home_dir();
     let scratch_dir = home.as_deref().and_then(|h| {
         crate::worktree::directory::resolve_worktree_scratch_dir(Some(h), worktree, worktree).ok()
     });

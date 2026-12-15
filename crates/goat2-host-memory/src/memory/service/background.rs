@@ -68,6 +68,12 @@ impl MemoryService {
                 if let Err(err) = res {
                     tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to index/record extracted episodic entries");
                 }
+                if shard_path.starts_with("episodic/") {
+                    if let Err(err) = svc.dream.cursor_store().record_completed_session() {
+                        tracing::warn!(%err, "failed to record completed episodic extraction");
+                    }
+                    svc.dream.request_auto_check();
+                }
                 svc.mark_status_dirty();
                 let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
             }
@@ -84,8 +90,7 @@ impl MemoryService {
     }
 
     /// Non-blocking post-session hook called on `RunOutcome::Completed`.
-    /// Increments the non-incognito completed session counter for automatic dreaming and enqueues
-    /// the structured turn digest into the async episodic extractor.
+    /// Queue the digest. The completion hook counts only durable appends, after the shard exists.
     pub fn on_session_run_completed(self: &Arc<Self>, digest: TurnDigest) -> bool {
         let policy = crate::memory::access::SessionMemoryPolicy::from_ceiling(
             self.is_enabled(),
@@ -95,8 +100,6 @@ impl MemoryService {
         if !policy.allows_extraction() {
             return false;
         }
-        let _ = self.dream.cursor_store().record_completed_session();
-        self.mark_status_dirty();
         self.maybe_trigger_pressure_dream();
         self.ensure_extractor_started();
         let guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());

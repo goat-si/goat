@@ -2795,6 +2795,17 @@
           ],
           "description": "Slack only: the bot token's scopes against what GOAT uses ([crate::SlackScopeReport]);\nabsent while unknown and on other platforms."
         },
+        "slackToolOptIns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackToolOptIns"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The saved Slack tool permissions. Other platforms and older hosts omit this field."
+        },
         "status": {
           "$ref": "#/$defs/ChannelConnectionStatus",
           "default": "disabled"

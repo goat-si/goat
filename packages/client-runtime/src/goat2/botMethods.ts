@@ -183,6 +183,7 @@ interface BotStoreState {
   readonly hub: HubRoster;
   readonly bots: Map<string, Goat2BotProfile>;
   revision: number;
+  rosterRevision: number;
   readonly listeners: Set<(revision: number) => void>;
   snapshotReady: boolean;
   shellSubscribers: number;
@@ -198,6 +199,7 @@ function botStoreFor(wire: Goat2Wire): BotStoreState {
       hub: new HubRoster(),
       bots: new Map(),
       revision: 0,
+      rosterRevision: 0,
       listeners: new Set(),
       snapshotReady: false,
       shellSubscribers: 0,
@@ -216,7 +218,8 @@ function wakeSnapshotWaiters(store: BotStoreState): void {
   store.snapshotWaiters.clear();
 }
 
-function notifyBotListeners(store: BotStoreState): void {
+function notifyBotListeners(store: BotStoreState, rosterChanged = true): void {
+  if (rosterChanged) store.rosterRevision += 1;
   store.revision += 1;
   const rev = store.revision;
   for (const listener of [...store.listeners]) {
@@ -284,7 +287,7 @@ export function clearGoat2Bots(wire: Goat2Wire): void {
 export function notifyGoat2BotTaskChange(wire: Goat2Wire): void {
   const store = wireBotStores.get(wire);
   if (store === undefined || store.listeners.size === 0) return;
-  notifyBotListeners(store);
+  notifyBotListeners(store, false);
 }
 
 export function getGoat2CachedBots(wire: Goat2Wire): ReadonlyArray<Goat2BotProfile> {
@@ -365,7 +368,7 @@ function toGoat2Face(input: {
   return {
     shape,
     color,
-    goat: input.existing?.goat ?? false,
+    goat: input.avatar === undefined ? (input.existing?.goat ?? false) : shape === "goat",
     ...(imageUrl !== undefined ? { imageUrl } : {}),
     ...(imageCrop !== undefined ? { imageCrop } : {}),
   };
@@ -938,10 +941,12 @@ export function subscribeGoat2BotTaskChanges(
       Effect.gen(function* () {
         yield* wire.hello.pipe(Effect.mapError(mapBotError));
         const store = botStoreFor(wire);
-        Queue.offerUnsafe(queue, { revision: store.revision });
+        // Local adapter metadata only. A task card can change many times without a profile edit.
         const listener = (revision: number) => {
-          Queue.offerUnsafe(queue, { revision });
+          const event = { revision, rosterRevision: store.rosterRevision };
+          Queue.offerUnsafe(queue, event);
         };
+        listener(store.revision);
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             store.listeners.add(listener);

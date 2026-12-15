@@ -14,7 +14,9 @@ use super::{RecallScopeTag, RecalledChunk};
 pub(super) const MAX_EXTERNAL_RECALL: usize = 2;
 /// Most characters of an external source label in a rendered tag.
 const LABEL_TAG_MAX_CHARS: usize = 40;
-const ENTITY_MENTION_BOOST: i64 = 3_000;
+// A named page can have one fewer search lane when a short secondary
+// probe exhausts its budget. Offset one rank-one RRF contribution (1/61).
+const ENTITY_MENTION_BOOST: i64 = 20_000;
 const WORK_MENTION_BOOST: i64 = 1_500;
 const PLAYBOOK_ACTION_BOOST: i64 = 1_500;
 const OPEN_TASK_BOOST: i64 = 1_500;

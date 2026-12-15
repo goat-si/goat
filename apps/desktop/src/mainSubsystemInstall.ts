@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
+import { desktopHome } from "./app/desktopChannel.ts";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import {
@@ -194,14 +195,14 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
   });
   const shellEnvironment = new DesktopShellEnvironment(process.env, {
     platform: process.platform,
-    homeDirectory: homedir(),
+    homeDirectory: desktopHome(process.env, homedir()),
     cacheFile: join(app.getPath("userData"), "shell-environment-cache.json"),
     log,
   });
   const externalLauncher = createExternalLauncher({
     platform: process.platform,
     getEnv: () => hostEnv,
-    homeDirectory: homedir(),
+    homeDirectory: desktopHome(process.env, homedir()),
     showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
     openPath: (filePath) => shell.openPath(filePath),
   });

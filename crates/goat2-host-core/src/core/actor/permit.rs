@@ -555,11 +555,8 @@ impl Actor {
                         .store
                         .card(&spec.thread_id)
                         .and_then(|card| card.workspace);
-                    let scratch_home = host.inner.opts.skills_home_dir.clone().or_else(|| {
-                        std::env::var_os("HOME")
-                            .filter(|s| !s.is_empty())
-                            .map(std::path::PathBuf::from)
-                    });
+                    let configured = host.inner.opts.skills_home_dir.clone();
+                    let scratch_home = configured.or_else(goat2_engine_api::home::home_dir);
                     inject_engine_workspace_env(
                         &mut target,
                         card_workspace.as_ref(),
@@ -790,6 +787,11 @@ impl Actor {
                                 .as_ref()
                                 .map(|rt| rt.tools()),
                             host.bot_channels().as_deref(),
+                            goat2_host_ports::core::slack_origin::resolve(
+                                host.store().as_ref(),
+                                &spec.thread_id,
+                            )
+                            .source(),
                         ),
                         artifacts: session_skills
                             .built_in_skills

@@ -173,13 +173,7 @@ struct Settings {
 const SETTINGS_TTL: Duration = Duration::from_secs(10);
 
 fn home() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let var = "USERPROFILE";
-    #[cfg(not(windows))]
-    let var = "HOME";
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    goat2_engine_api::home::home_dir()
 }
 
 fn query_settings(workdir: &Path) -> Option<Settings> {

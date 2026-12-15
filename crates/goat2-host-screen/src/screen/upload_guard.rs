@@ -498,11 +498,19 @@ pub fn resolve_safe_upload_roots(
         .collect();
 
     let mut out: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    let legacy = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     for candidate in candidates {
         let Some(canonical) = verify_non_symlink_dir(&candidate.path) else {
             continue;
         };
         let check_personal = matches!(candidate.kind, UploadRootKind::Workspace);
+        #[cfg(windows)]
+        if is_too_broad_root(&canonical, legacy.as_deref(), check_personal) {
+            continue;
+        }
         if is_too_broad_root(&canonical, policy.home.as_deref(), check_personal)
             || is_sensitive_upload_path(&canonical)
         {
@@ -535,12 +543,9 @@ pub fn resolve_safe_upload_roots(
 
 /// Resolves the host home directory from an explicit override or `HOME` / `USERPROFILE`.
 pub fn resolve_host_home(explicit: Option<&Path>) -> Option<PathBuf> {
-    explicit.map(Path::to_path_buf).or_else(|| {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    })
+    explicit
+        .map(Path::to_path_buf)
+        .or_else(goat2_engine_api::home::host_home)
 }
 
 /// Convenience wrapper for host entrypoints (`screen.run`, REPL) that resolves workspace,
@@ -576,7 +581,14 @@ pub fn resolve_for_thread(
 pub fn resolve_thread_upload_roots(input: ThreadUploadRootInput<'_>) -> Vec<PathBuf> {
     let mut data_dirs = vec![input.data_dir.to_path_buf()];
     let mut managed_worktrees = vec![input.data_dir.join("worktrees")];
-    if let Some(home) = input.home {
+    let homes = input.home.into_iter();
+    #[cfg(windows)]
+    let legacy = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    #[cfg(windows)]
+    let homes = homes.chain(legacy.as_deref());
+    for home in homes {
         for name in [".goat", ".goat2", ".goat2-dev", ".goat2-release"] {
             let dir = home.join(name);
             managed_worktrees.push(dir.join("worktrees"));

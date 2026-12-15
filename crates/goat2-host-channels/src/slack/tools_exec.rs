@@ -352,6 +352,12 @@ impl Exec<'_, '_> {
                 (channel, ts)
             }
         };
+        if !self.call.owner && !channel.starts_with('D') && thread_ts.is_none() {
+            return Err(SlackToolError::refused(
+                "slack_thread_required",
+                "This command has no Slack thread. Use slack.history for an allowed channel.",
+            ));
+        }
         let mut params = json!({"channelId": channel, "limit": limit});
         if let Some(ts) = thread_ts {
             params["threadTs"] = json!(ts);
@@ -455,7 +461,55 @@ impl Exec<'_, '_> {
     }
 
     async fn channels_list(&self, args: ChannelsArgs) -> Result<Value, SlackToolError> {
-        self.owner_only()?;
+        if !self.call.owner {
+            let target = self.target()?;
+            let mut channel = self
+                .ask(
+                    "slack/channel_info",
+                    json!({"channelId":target.channel_id}),
+                    READ_TIMEOUT,
+                )
+                .await?;
+            if channel["id"] != target.channel_id {
+                return Err(super::tools::workspace_mismatch());
+            }
+            channel["teamId"] = json!(target.team_id);
+            let types = conversation_types(args.types)?;
+            bounded(args.limit, 200, 1000)?;
+            let kind = if target.is_dm {
+                "im"
+            } else if channel["isMpim"] == true {
+                "mpim"
+            } else if channel["isPrivate"] == true {
+                "private_channel"
+            } else {
+                "public_channel"
+            };
+            channel["kind"] = json!(match kind {
+                "im" => "dm",
+                "mpim" => "group_dm",
+                "private_channel" => "private",
+                _ => "public",
+            });
+            let query = args
+                .query
+                .map(|q| non_empty("query", &q, 100))
+                .transpose()?
+                .unwrap_or_default()
+                .to_lowercase();
+            let matches = types.split(',').any(|ty| ty == kind)
+                && (channel["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(&query)
+                    || target.channel_id.to_lowercase().contains(&query));
+            let channels: Vec<_> = matches.then_some(channel).into_iter().collect();
+            return Ok(untrusted(
+                "slack.channels_list",
+                &json!({"connectionId":target.connection_id,"channels":channels,"truncated":false,"currentConversationOnly":true}),
+            ));
+        }
         let mut params = json!({
             "types": conversation_types(args.types)?,
             "limit": bounded(args.limit, 200, 1000)?,
@@ -616,6 +670,7 @@ impl Exec<'_, '_> {
         };
         let params = json!({
             "userToken": token,
+            "teamId": self.call.team_id,
             "query": non_empty("query", &args.query, 500)?,
             "count": bounded(args.count, 20, 50)?,
         });
@@ -672,6 +727,20 @@ impl Exec<'_, '_> {
             return Err(SlackToolError::refused(
                 "slack_disclosure_refused",
                 "Some people in this conversation are not members of that channel, so the answer would show it to them.",
+            ));
+        }
+        // Public channels can have readers beyond the enumerated members.
+        let info = self
+            .ask(
+                "slack/channel_info",
+                json!({"channelId":source.channel_id}),
+                READ_TIMEOUT,
+            )
+            .await?;
+        if info["id"] != source.channel_id || info["isPrivate"] != true {
+            return Err(SlackToolError::refused(
+                "slack_disclosure_refused",
+                "A shared channel must be private to show information from another channel.",
             ));
         }
         Ok(())

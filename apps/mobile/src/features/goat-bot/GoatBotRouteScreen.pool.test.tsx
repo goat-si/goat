@@ -41,7 +41,7 @@ vi.mock("../settings/settings-navigation", () => ({ openSettings: vi.fn() }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 vi.mock("./MobileBotSvgChips", () => ({ MobileBotSvgIcon: () => null }));
-vi.mock("./GoatBotFace", () => ({ GoatBotFace: () => null }));
+vi.mock("./MobileBotProfileAvatar", () => ({ MobileBotProfileAvatar: () => null }));
 vi.mock("./mobileBotPinned", () => ({ useMobileBotPinnedIds: () => null }));
 vi.mock("./useMobileGoatBotFace", () => ({ useMobileGoatBotFace: () => ({ state: "idle" }) }));
 vi.mock("../../state/use-visible-minute-clock", () => ({ useVisibleNowMinuteMs: () => 0 }));

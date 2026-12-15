@@ -306,11 +306,7 @@ fn account_homes() -> &'static [Vec<String>] {
     static HOMES: std::sync::OnceLock<Vec<Vec<String>>> = std::sync::OnceLock::new();
     HOMES.get_or_init(|| {
         let mut homes = Vec::new();
-        for name in ["HOME", "USERPROFILE"] {
-            let Some(raw) = std::env::var_os(name) else {
-                continue;
-            };
-            let home = std::path::PathBuf::from(raw);
+        for home in goat2_engine_api::home::protected_homes() {
             if !home.is_absolute() {
                 continue;
             }

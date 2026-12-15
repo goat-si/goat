@@ -200,6 +200,7 @@ function SlackChannelPage({
         {...(botChannelsReady && botChannels.port
           ? {
               botChannelPort: botChannels.port,
+              workspaceToolsPort: state?.kind === "ready" ? port : null,
               workspaces: slackWorkspaces,
               onUpsertWorkspace: (connection) => {
                 botChannels.upsertConnection(connection);

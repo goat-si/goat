@@ -81,7 +81,7 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     expect((await dupDiscord.json() as { error: string }).error).toBe("duplicate_query_param");
   });
 
-  it("completes Slack OAuth v2 flow, hands xoxb- once with 0 tokens at rest, and rejects state/handoff replay (409)", async () => {
+  it.each(["slack-acme", "slack-oauth"])("completes Slack OAuth v2 flow for %s, hands xoxb- once with 0 tokens at rest, and rejects state/handoff replay (409)", async (connectionId) => {
     const ctx = await createBridgeTestContext();
     const tok = await ctx.mintHostToken({ accountId: "acct_slack", sub: "acct_slack", nodeId: "node_s1" });
     const hostState = "host-state-random-256bit-value-0001";
@@ -110,7 +110,7 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
         method: "POST",
         headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
         body: JSON.stringify({
-          connectionId: "slack-acme",
+          connectionId,
           hostState,
           callbackTarget: "http://127.0.0.1:45555/api/channels/oauth/callback",
         }),
@@ -122,6 +122,8 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     const { authorizeUrl } = (await initRes.json()) as { authorizeUrl: string };
     const authParsed = new URL(authorizeUrl);
     const scopes = (authParsed.searchParams.get("scope") ?? "").split(",");
+    expect(scopes).toEqual(expect.arrayContaining(["channels:join", "users:read.email", "files:write", "reactions:write"]));
+    expect(authParsed.searchParams.has("user_scope")).toBe(false);
     expect(scopes).toContain("commands");
     const outerState = authParsed.searchParams.get("state") ?? "";
     expect(outerState.length).toBeGreaterThan(20);
@@ -165,6 +167,7 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     const redeemed = (await redeemRes.json()) as {
       ok: boolean;
       handoff: {
+        connectionId: string;
         botToken: string;
         refreshToken: string;
         teamId: string;
@@ -173,6 +176,7 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
       };
     };
     expect(redeemed.handoff.teamId).toBe("T_VERIFIED_1");
+    expect(redeemed.handoff.connectionId).toBe(connectionId === "slack-oauth" ? "slack-T_VERIFIED_1" : connectionId);
     expect(redeemed.handoff.authedUserId).toBe("U_INSTALLER_1");
     expect(JSON.stringify(redeemed.handoff)).not.toContain("xoxp-never-forward");
     expect(redeemed.handoff.botToken).toBe("xoxb-workspace-secret-token-999");

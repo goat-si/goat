@@ -127,6 +127,16 @@ pub struct DreamActiveProviderHint {
     pub model_id: Option<String>,
 }
 
+impl DreamActiveProviderHint {
+    pub fn from_selection(sel: goat2_contracts::ModelSelection) -> Option<Self> {
+        let instance = sel.instance_id.as_str().trim();
+        (!instance.is_empty()).then(|| Self {
+            provider_instance_id: instance.to_owned(),
+            model_id: (!sel.model.trim().is_empty()).then_some(sel.model),
+        })
+    }
+}
+
 /// Persistent memory-egress consent and model policy stored at
 /// `<memory_root>/.dream/model_policy.json`.
 ///
@@ -158,6 +168,67 @@ impl Default for DreamModelConsentConfig {
 }
 
 impl DreamModelConsentConfig {
+    pub(super) fn from_providers<I, S>(providers: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let tokens: Vec<String> = providers
+            .into_iter()
+            .map(Into::into)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let has_opt_out_syntax = tokens.iter().any(|t| t.starts_with('!'));
+        let mut authorized = BTreeSet::new();
+        let mut revoked = BTreeSet::new();
+        if tokens.is_empty() {
+            // Default-ON opt-out mode: no providers revoked.
+        } else if !has_opt_out_syntax {
+            // Preserve legacy positive-only allowlist semantics.
+            revoked.insert("*".to_owned());
+            for tok in tokens {
+                authorized.insert(tok);
+            }
+        } else {
+            for tok in tokens {
+                if let Some(neg) = tok.strip_prefix('!') {
+                    let target = neg.trim();
+                    if !target.is_empty() {
+                        revoked.insert(target.to_owned());
+                    }
+                } else {
+                    authorized.insert(tok);
+                }
+            }
+            // Explicit per-provider opt-out always wins over a conflicting positive entry.
+            for id in &revoked {
+                if id != "*" {
+                    authorized.remove(id);
+                }
+            }
+        }
+        Self {
+            authorized_providers: authorized,
+            revoked_providers: revoked,
+            ..Self::default()
+        }
+    }
+
+    /// Both the live settings and the durable policy must authorize an instance.
+    pub(super) fn restrict_to(&mut self, live: &Self) {
+        if live.revoked_providers.contains("*") {
+            self.authorized_providers = live
+                .authorized_providers
+                .iter()
+                .filter(|id| self.is_provider_authorized(id))
+                .cloned()
+                .collect();
+        }
+        self.revoked_providers
+            .extend(live.revoked_providers.iter().cloned());
+    }
+
     pub fn is_provider_authorized(&self, provider_instance_id: &str) -> bool {
         let trimmed = provider_instance_id.trim();
         if trimmed.is_empty() {
@@ -197,9 +268,7 @@ impl DreamModelConsentStore {
             }
             Err(e) => return Err(MemoryError::Io(e)),
         };
-        if raw.trim().is_empty() {
-            return Ok(DreamModelConsentConfig::default());
-        }
+        // Only an absent file is a fresh install. Blank or torn writes must fail closed.
         let mut parsed: DreamModelConsentConfig = serde_json::from_str(&raw)?;
         if parsed.version > MODEL_POLICY_SCHEMA_VERSION {
             return Err(MemoryError::InvalidRequest(format!(
@@ -272,43 +341,9 @@ impl DreamModelConsentStore {
     {
         let mut cfg = self.load()?;
         cfg.version = MODEL_POLICY_SCHEMA_VERSION;
-        let tokens: Vec<String> = providers
-            .into_iter()
-            .map(Into::into)
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let has_opt_out_syntax = tokens.iter().any(|t| t.starts_with('!'));
-        let mut authorized = BTreeSet::new();
-        let mut revoked = BTreeSet::new();
-        if tokens.is_empty() {
-            // Default-ON opt-out mode: no providers revoked.
-        } else if !has_opt_out_syntax {
-            // Preserve legacy positive-only allowlist semantics.
-            revoked.insert("*".to_owned());
-            for tok in tokens {
-                authorized.insert(tok);
-            }
-        } else {
-            for tok in tokens {
-                if let Some(neg) = tok.strip_prefix('!') {
-                    let target = neg.trim();
-                    if !target.is_empty() {
-                        revoked.insert(target.to_owned());
-                    }
-                } else {
-                    authorized.insert(tok);
-                }
-            }
-            // Explicit per-provider opt-out always wins over a conflicting positive entry.
-            for id in &revoked {
-                if id != "*" {
-                    authorized.remove(id);
-                }
-            }
-        }
-        cfg.authorized_providers = authorized;
-        cfg.revoked_providers = revoked;
+        let rules = DreamModelConsentConfig::from_providers(providers);
+        cfg.authorized_providers = rules.authorized_providers;
+        cfg.revoked_providers = rules.revoked_providers;
         self.save(&cfg)?;
         Ok(cfg)
     }
@@ -326,7 +361,10 @@ impl DreamModelConsentStore {
 }
 
 /// Host provider inventory queried during model-unpinned Dreaming resolution.
+#[async_trait]
 pub trait DreamProviderPool: Send + Sync {
+    async fn refresh_for_memory(&self) {}
+
     fn list_candidates(&self) -> Vec<DreamProviderCandidate>;
 
     fn active_provider_hint(&self) -> Option<DreamActiveProviderHint> {
@@ -376,6 +414,105 @@ pub fn driver_supports_agentic_dream_sandbox(driver: &str) -> bool {
     matches!(driver, "codex" | "claudeAgent" | "antigravity")
 }
 
+/// A cached or bundled catalog is useful for display, never for automatic egress.
+pub(crate) fn ready_for_memory(entry: &goat2_contracts::ServerProviderEntry) -> bool {
+    use goat2_contracts::{CatalogFreshness, ServerProviderAuthStatus, ServerProviderState};
+    entry.enabled
+        && entry.probe.installed
+        && entry.probe.status == ServerProviderState::Ready
+        && entry.probe.auth.status == ServerProviderAuthStatus::Authenticated
+        && matches!(
+            entry.probe.catalog_freshness,
+            None | Some(CatalogFreshness::Live)
+        )
+}
+
+/// Claude's picker includes unreported manifest choices. Only a model confirmed
+/// during initialization is a generation candidate for this account.
+pub fn memory_inventory(
+    rows: Option<Vec<goat2_contracts::ServerProviderEntry>>,
+) -> Vec<goat2_contracts::ServerProviderEntry> {
+    rows.unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut row| {
+            if row.driver == "claudeAgent" {
+                row.probe
+                    .models
+                    .retain(|m| m.supports_text_generation == Some(true));
+            }
+            fresh_memory_probe(&row).then_some(row)
+        })
+        .collect()
+}
+
+/// Antigravity returns before its disposable catalog check ends. Wait on the
+/// existing publications, without polling or blocking when another route is live.
+pub async fn await_memory_inventory(
+    mut rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
+) {
+    let settled = |snapshot: &Option<Vec<goat2_contracts::ServerProviderEntry>>| {
+        let rows = snapshot.as_deref().unwrap_or_default();
+        rows.iter().any(fresh_memory_probe)
+            || !rows.iter().any(|r| {
+                r.driver == "antigravity"
+                    && r.enabled
+                    && r.probe.installed
+                    && r.probe.auth.status
+                        != goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+                    && (r.probe.status == goat2_contracts::ServerProviderState::Warning
+                        || r.probe.catalog_freshness
+                            == Some(goat2_contracts::CatalogFreshness::Cached))
+            })
+    };
+    if tokio::time::timeout(Duration::from_secs(20), rx.wait_for(settled))
+        .await
+        .is_err()
+    {
+        tracing::warn!("Antigravity catalog still unavailable for Memory");
+    }
+}
+
+pub fn memory_probes_current(rows: &[goat2_contracts::ServerProviderEntry]) -> bool {
+    rows.iter().any(fresh_memory_probe)
+        && rows
+            .iter()
+            .filter(|p| {
+                p.enabled
+                    && p.probe.installed
+                    && p.probe.status == goat2_contracts::ServerProviderState::Ready
+            })
+            .all(fresh_memory_probe)
+}
+
+/// The host stamps successful inventory fetches. A busy refresh may return the old rows.
+pub fn fresh_memory_probe(entry: &goat2_contracts::ServerProviderEntry) -> bool {
+    let now = Utc::now();
+    let recent = |stamp: &str| {
+        DateTime::parse_from_rfc3339(stamp).is_ok_and(|at| {
+            let age = now.signed_duration_since(at);
+            age >= chrono::Duration::zero() && age < chrono::Duration::minutes(15)
+        })
+    };
+    recent(&entry.probe.checked_at)
+        && entry
+            .probe
+            .catalog_fetched_at
+            .as_deref()
+            .is_some_and(recent)
+        && ready_for_memory(entry)
+        && entry.probe.models.iter().any(|m| {
+            usable_memory_model(m)
+                && is_chat_model_id(&m.slug)
+                && (entry.driver != "claudeAgent" || m.supports_text_generation == Some(true))
+        })
+}
+
+pub(crate) fn usable_memory_model(m: &goat2_contracts::ServerProviderModel) -> bool {
+    !m.slug.trim().is_empty()
+        && !m.is_legacy.unwrap_or(false)
+        && m.supports_text_generation != Some(false)
+}
+
 /// Maps live host [`goat2_contracts::ServerProviderEntry`] probes into [`DreamProviderCandidate`]
 /// rows. Excludes legacy models and models with `supports_text_generation == Some(false)`, and sets
 /// `supports_tool_disabled_isolation = true` strictly for drivers verified to run isolated
@@ -396,19 +533,16 @@ pub fn dream_candidates_with_metadata(
     entries
         .iter()
         .map(|entry| {
-            let installed_enabled = entry.enabled && entry.probe.installed;
-            let ready = installed_enabled
-                && entry.probe.status == goat2_contracts::ServerProviderState::Ready;
-            let authenticated = installed_enabled
+            let ready = ready_for_memory(entry);
+            let authenticated = entry.enabled
+                && entry.probe.installed
                 && entry.probe.auth.status
-                    != goat2_contracts::ServerProviderAuthStatus::Unauthenticated;
+                    == goat2_contracts::ServerProviderAuthStatus::Authenticated;
             let models: Vec<DreamModelDescriptor> = entry
                 .probe
                 .models
                 .iter()
-                .filter(|m| {
-                    !m.is_legacy.unwrap_or(false) && m.supports_text_generation != Some(false)
-                })
+                .filter(|m| usable_memory_model(m))
                 .map(|m| {
                     let (input_usd_per_mtok, context_window_tokens) = metadata(&m.slug);
                     DreamModelDescriptor {
@@ -488,7 +622,7 @@ pub fn resolve_dream_model(
                 };
             }
             let model_known =
-                cand.models.is_empty() || cand.models.iter().any(|m| m.id == *model_id);
+                is_chat_model_id(model_id) && cand.models.iter().any(|m| m.id == *model_id);
             if !model_known || model_id.trim().is_empty() {
                 return DreamModelResolution {
                     tier: DreamExecutionTier::Tier0Deterministic,
@@ -546,7 +680,7 @@ pub fn resolve_dream_model(
                 let active_eligible = hint.model_id.as_deref().filter(|active| {
                     match cand.models.iter().find(|m| m.id == *active) {
                         Some(m) => is_tier1_eligible_model(m),
-                        None => cand.models.is_empty() && is_chat_model_id(active),
+                        None => false,
                     }
                 });
                 let chosen = match (pick_best_model(&cand.models), active_eligible) {
@@ -627,129 +761,155 @@ pub fn resolve_agentic_dream_model(
     consent: &DreamModelConsentConfig,
     candidates: &[DreamProviderCandidate],
 ) -> DreamModelResolution {
-    match policy {
-        DreamModelPolicy::DeterministicOnly => DreamModelResolution {
+    if matches!(policy, DreamModelPolicy::DeterministicOnly) {
+        return DreamModelResolution {
             tier: DreamExecutionTier::Tier0Deterministic,
-            fallback_reason: Some("policy_deterministic_only".to_owned()),
-        },
-        DreamModelPolicy::Pinned {
-            provider_instance_id,
-            model_id,
-        } => {
-            let Some(cand) = candidates
-                .iter()
-                .find(|c| c.provider_instance_id == *provider_instance_id)
-            else {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some("pinned_provider_unavailable".to_owned()),
-                };
-            };
-            if !cand.authenticated || !cand.ready {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some(
-                        "pinned_provider_not_ready_or_unauthenticated".to_owned(),
-                    ),
-                };
-            }
-            if !cand.supports_agentic_sandbox {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some("pinned_provider_lacks_agentic_sandbox".to_owned()),
-                };
-            }
-            if !consent.is_provider_authorized(provider_instance_id) {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some("pinned_provider_egress_not_authorized".to_owned()),
-                };
-            }
-            let model_known =
-                cand.models.is_empty() || cand.models.iter().any(|m| m.id == *model_id);
-            if !model_known || model_id.trim().is_empty() {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some("pinned_model_unavailable".to_owned()),
-                };
-            }
-            DreamModelResolution {
+            fallback_reason: Some("policy_deterministic_only".into()),
+        };
+    }
+    let DreamModelPolicy::Pinned {
+        provider_instance_id,
+        model_id,
+    } = policy
+    else {
+        return auto_agentic(consent, candidates);
+    };
+    let reason = match candidates
+        .iter()
+        .find(|c| c.provider_instance_id == *provider_instance_id)
+    {
+        None => "pinned_provider_unavailable",
+        Some(c) if !c.ready || !c.authenticated => "pinned_provider_not_ready_or_unauthenticated",
+        Some(c) if !c.supports_agentic_sandbox => "pinned_provider_lacks_agentic_sandbox",
+        Some(_) if !consent.is_provider_authorized(provider_instance_id) => {
+            "pinned_provider_egress_not_authorized"
+        }
+        Some(c)
+            if model_id.trim().is_empty()
+                || !is_chat_model_id(model_id)
+                || !c.models.iter().any(|m| m.id == *model_id) =>
+        {
+            "pinned_model_unavailable"
+        }
+        Some(_) => {
+            return DreamModelResolution {
                 tier: DreamExecutionTier::Tier2PinnedOverride {
                     provider_instance_id: provider_instance_id.clone(),
                     model_id: model_id.clone(),
                 },
                 fallback_reason: None,
-            }
+            };
         }
-        DreamModelPolicy::Auto => {
-            let ready_auth: Vec<&DreamProviderCandidate> = candidates
-                .iter()
-                .filter(|c| c.authenticated && c.ready)
-                .collect();
-            if ready_auth.is_empty() {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some("no_authenticated_ready_provider".to_owned()),
-                };
-            }
-            let sandboxed: Vec<&DreamProviderCandidate> = ready_auth
-                .into_iter()
-                .filter(|c| c.supports_agentic_sandbox)
-                .collect();
-            if sandboxed.is_empty() {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some("no_agentic_sandbox_provider".to_owned()),
-                };
-            }
-            let authorized: Vec<_> = sandboxed
-                .into_iter()
-                .filter(|c| consent.is_provider_authorized(&c.provider_instance_id))
-                .collect();
-            if authorized.is_empty() {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier0Deterministic,
-                    fallback_reason: Some("no_authorized_memory_egress_provider".to_owned()),
-                };
-            }
+    };
+    let mut fallback = auto_agentic(consent, candidates);
+    fallback.fallback_reason = Some(reason.into());
+    fallback
+}
 
-            // The shared Auto ranker (goat2-host-kit lightweight_model) over every eligible model:
-            // the chain (gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen), then the lowest-tier
-            // model (lowest input price -> lightweight -> cost rank -> id); ties keep the pool order.
-            let pool: Vec<(&DreamProviderCandidate, &DreamModelDescriptor)> = authorized
-                .iter()
-                .flat_map(|cand| {
-                    cand.models
-                        .iter()
-                        .filter(|m| is_tier1_eligible_model(m))
-                        .map(move |m| (*cand, m))
-                })
-                .collect();
-            let ranked: Vec<_> = pool.iter().map(|(c, m)| auto_candidate(c, m)).collect();
-            if let Some((at, choice)) = pick_auto(&ranked)
-                && let Some((cand, model)) = pool.get(at)
-            {
-                let selection_reason = match choice {
-                    AutoChoice::Chain { index, step } => step.reason(index),
-                    AutoChoice::LowestTier => ranked_reason("t3_submodel", model),
-                };
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier1AutoProvider {
-                        provider_instance_id: cand.provider_instance_id.clone(),
-                        driver_kind: cand.driver_kind.clone(),
-                        model_id: model.id.clone(),
-                        selection_reason,
-                    },
-                    fallback_reason: None,
-                };
-            }
-
-            DreamModelResolution {
-                tier: DreamExecutionTier::Tier0Deterministic,
-                fallback_reason: Some("no_eligible_model_in_provider_pool".to_owned()),
-            }
-        }
+fn auto_agentic(
+    consent: &DreamModelConsentConfig,
+    candidates: &[DreamProviderCandidate],
+) -> DreamModelResolution {
+    let ready_auth: Vec<&DreamProviderCandidate> = candidates
+        .iter()
+        .filter(|c| c.authenticated && c.ready)
+        .collect();
+    if ready_auth.is_empty() {
+        return DreamModelResolution {
+            tier: DreamExecutionTier::Tier0Deterministic,
+            fallback_reason: Some("no_authenticated_ready_provider".to_owned()),
+        };
     }
+    let sandboxed: Vec<&DreamProviderCandidate> = ready_auth
+        .into_iter()
+        .filter(|c| c.supports_agentic_sandbox)
+        .collect();
+    if sandboxed.is_empty() {
+        return DreamModelResolution {
+            tier: DreamExecutionTier::Tier0Deterministic,
+            fallback_reason: Some("no_agentic_sandbox_provider".to_owned()),
+        };
+    }
+    let authorized: Vec<_> = sandboxed
+        .into_iter()
+        .filter(|c| consent.is_provider_authorized(&c.provider_instance_id))
+        .collect();
+    if authorized.is_empty() {
+        return DreamModelResolution {
+            tier: DreamExecutionTier::Tier0Deterministic,
+            fallback_reason: Some("no_authorized_memory_egress_provider".to_owned()),
+        };
+    }
+
+    // The shared Auto ranker (goat2-host-kit lightweight_model) over every eligible model:
+    // the chain (gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen), then the lowest-tier
+    // model (lowest input price -> lightweight -> cost rank -> id); ties keep the pool order.
+    let pool: Vec<(&DreamProviderCandidate, &DreamModelDescriptor)> = authorized
+        .iter()
+        .flat_map(|cand| {
+            cand.models
+                .iter()
+                .filter(|m| is_tier1_eligible_model(m))
+                .map(move |m| (*cand, m))
+        })
+        .collect();
+    let ranked: Vec<_> = pool.iter().map(|(c, m)| auto_candidate(c, m)).collect();
+    if let Some((at, choice)) = pick_auto(&ranked)
+        && let Some((cand, model)) = pool.get(at)
+    {
+        let selection_reason = match choice {
+            AutoChoice::Chain { index, step } => step.reason(index),
+            AutoChoice::LowestTier => ranked_reason("t3_submodel", model),
+        };
+        return DreamModelResolution {
+            tier: DreamExecutionTier::Tier1AutoProvider {
+                provider_instance_id: cand.provider_instance_id.clone(),
+                driver_kind: cand.driver_kind.clone(),
+                model_id: model.id.clone(),
+                selection_reason,
+            },
+            fallback_reason: None,
+        };
+    }
+
+    DreamModelResolution {
+        tier: DreamExecutionTier::Tier0Deterministic,
+        fallback_reason: Some("no_eligible_model_in_provider_pool".to_owned()),
+    }
+}
+
+/// Re-rank a fresh snapshot. Prefer a different account when the first may be out of quota.
+pub(super) fn retry_agentic(
+    consent: &DreamModelConsentConfig,
+    mut candidates: Vec<DreamProviderCandidate>,
+    failed: &DreamExecutionTier,
+) -> DreamModelResolution {
+    let (pid, model) = match failed {
+        DreamExecutionTier::Tier1AutoProvider {
+            provider_instance_id,
+            model_id,
+            ..
+        }
+        | DreamExecutionTier::Tier2PinnedOverride {
+            provider_instance_id,
+            model_id,
+        } => (provider_instance_id, model_id),
+        DreamExecutionTier::Tier0Deterministic => return auto_agentic(consent, &[]),
+    };
+    let mut sibling = None;
+    if let Some(at) = candidates
+        .iter()
+        .position(|c| c.provider_instance_id == *pid)
+    {
+        let mut previous = candidates.remove(at);
+        previous.models.retain(|m| m.id != *model);
+        sibling = Some(previous);
+    }
+    let other = auto_agentic(consent, &candidates);
+    if matches!(other.tier, DreamExecutionTier::Tier0Deterministic) {
+        return auto_agentic(consent, sibling.as_slice());
+    }
+    other
 }
 
 /// Hard execution bounds enforced on every Tier 1 / Tier 2 semantic consolidation request.

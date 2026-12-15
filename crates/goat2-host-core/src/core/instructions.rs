@@ -655,6 +655,8 @@ pub fn compose_session_instructions(
             append_guide(&mut browser_section, &compressed_paths, "browser");
             sections.push(browser_section);
         }
+    } else if let Some(rule) = &ctx.channel_tools {
+        sections.push(rule.clone());
     }
     sections.push(runtime_info_text_with_paths(
         ctx,

@@ -55,7 +55,7 @@ impl Context<'_> {
             exe: command.clone(),
             ..self.spec.clone()
         };
-        task::verify_xml_owned(xml, &spec, &self.account, &self.sid)?;
+        task::verify_named_task(xml, &spec, &self.account, &self.sid, &self.name)?;
         Ok(command)
     }
     /// The managed version executable `path` starts: the stable path through its junction.
@@ -291,7 +291,7 @@ impl Context<'_> {
                     self.runner.point_junction(link, source)?;
                     pointed = true;
                 }
-                let xml = crate::service::render_task(&self.spec, &self.account)?;
+                let xml = crate::service::render_named_task(&self.spec, &self.account, &self.name)?;
                 let temp = TempXml::create(self.dir, &crate::service::task_xml_utf16(&xml))?;
                 if self.xml()? != original {
                     return Err("task changed before creation".into());

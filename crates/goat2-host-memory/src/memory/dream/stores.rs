@@ -130,8 +130,7 @@ pub(super) fn ensure_dir_no_symlinks(root: &Path, rel_dir: &Path) -> Result<Path
 // Memory v2 Home-Leader Transactional Dreaming
 // ---------------------------------------------------------------------------
 
-/// Maximum consecutive stalled backlog runs before automatic backlog drain pauses until the
-/// normal 24h + min_sessions cadence.
+/// Pause after this many full sweeps without progress, until new input or a manual run.
 pub const DREAM_MAX_CONSECUTIVE_STALLED_RUNS: u32 = 3;
 /// Short cooldown (5 minutes) between automatic backlog-drain batches when forward progress is made.
 pub const DREAM_BACKLOG_DRAIN_COOLDOWN_SECS: i64 = 5 * 60;
@@ -214,6 +213,13 @@ impl Default for DreamCursor {
 }
 
 impl DreamCursor {
+    fn resume_after_append(&mut self) {
+        if self.consecutive_stalled_sweeps >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
+            self.consecutive_stalled_sweeps = 0;
+            self.backlog_remaining = true;
+        }
+    }
+
     /// Returns `true` when the automatic dreaming gate is satisfied:
     /// - Either active backlog drain (`backlog_remaining && consecutive_stalled_runs < 3`) has
     ///   passed its durable `next_eligible_at` cooldown/backoff, OR
@@ -226,7 +232,7 @@ impl DreamCursor {
         interval_secs: u64,
         min_sessions: u32,
     ) -> bool {
-        if !dream_enabled {
+        if !dream_enabled || self.consecutive_stalled_sweeps >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
             return false;
         }
         if let Some(ref eligible_str) = self.next_eligible_at
@@ -235,9 +241,7 @@ impl DreamCursor {
         {
             return false;
         }
-        if self.backlog_remaining
-            && self.consecutive_stalled_sweeps < DREAM_MAX_CONSECUTIVE_STALLED_RUNS
-        {
+        if self.backlog_remaining {
             return true;
         }
         if self.completed_sessions_since_dream < min_sessions {
@@ -301,7 +305,7 @@ impl DreamCursor {
             if self.consecutive_stalled_sweeps >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
                 // Halt automatic retry loops only after 3 full sweeps across the entire backlog
                 // produced zero progress (so a long prefix of failing entries cannot starve tail
-                // entries); resumes on normal cadence after backoff.
+                // entries); new input re-arms draining after backoff.
                 self.backlog_remaining = false;
             } else {
                 self.backlog_remaining = true;
@@ -360,6 +364,7 @@ impl DreamCursorStore {
     /// Increments the non-incognito completed session counter persisted in `.dream/cursor.json`.
     pub fn record_completed_session(&self) -> Result<u32, MemoryError> {
         let cursor = self.update(|c| {
+            c.resume_after_append();
             c.completed_sessions_since_dream = c.completed_sessions_since_dream.saturating_add(1);
         })?;
         Ok(cursor.completed_sessions_since_dream)
@@ -418,6 +423,9 @@ pub(super) fn commit_cursor_snapshot(
         fresh.completed_sessions_since_dream = run_cursor
             .completed_sessions_since_dream
             .saturating_add(settled_during_run);
+        if settled_during_run > 0 {
+            fresh.resume_after_append();
+        }
         fresh.last_pressure_dream_at = pressure_stamp;
         fresh.dream_epoch = epoch;
     })

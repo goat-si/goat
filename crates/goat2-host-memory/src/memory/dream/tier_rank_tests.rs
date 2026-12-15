@@ -373,3 +373,52 @@ fn host_metadata_reaches_candidates_and_isolation_stays_driver_gated() {
     );
     assert_eq!(chosen(&res).1, "claude-haiku-4-5");
 }
+
+#[tokio::test(start_paused = true)]
+async fn live_fallback_awaits_antigravity_publication_and_ignores_manifest_only_claude_models() {
+    use goat2_contracts::{CatalogFreshness, ServerProviderEntry, ServerProviderState};
+    let mut agy: ServerProviderEntry =
+        serde_json::from_value(entry_json("antigravity", "antigravity", &["account-model"]))
+            .unwrap();
+    agy.probe.status = ServerProviderState::Warning;
+    let (tx, rx) = watch::channel(Some(vec![agy.clone()]));
+    let mut pending = Box::pin(await_memory_inventory(rx));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    agy.probe.status = ServerProviderState::Ready;
+    agy.probe.checked_at = Utc::now().to_rfc3339();
+    agy.probe.catalog_fetched_at = Some(agy.probe.checked_at.clone());
+    agy.probe.catalog_freshness = Some(CatalogFreshness::Cached);
+    tx.send_replace(Some(vec![agy.clone()]));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    agy.probe.catalog_freshness = Some(CatalogFreshness::Live);
+    tx.send_replace(Some(vec![agy]));
+    assert!(futures_util::poll!(&mut pending).is_ready());
+    let mut claude: ServerProviderEntry = serde_json::from_value(entry_json(
+        "claudeAgent",
+        "claudeAgent",
+        &["claude-haiku-5-5", "live-chat"],
+    ))
+    .unwrap();
+    claude.probe.checked_at = Utc::now().to_rfc3339();
+    claude.probe.catalog_fetched_at = Some(claude.probe.checked_at.clone());
+    claude.probe.models[1].supports_text_generation = Some(true);
+    let rows = memory_inventory(Some(vec![claude]));
+    assert_eq!(rows[0].probe.models.len(), 1);
+    assert_eq!(rows[0].probe.models[0].slug, "live-chat");
+}
+
+#[test]
+fn live_fallback_concurrent_append_rearms_third_stall() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = DreamCursorStore::new(dir.path().to_owned());
+    let mut cursor = DreamCursor::default();
+    for _ in 0..2 {
+        cursor.record_run_progress(Utc::now(), 0, true, true, None, None);
+    }
+    store.save(&cursor).unwrap();
+    store.record_completed_session().unwrap();
+    cursor.record_run_progress(Utc::now(), 0, true, true, None, None);
+    let committed = commit_cursor_snapshot(&store, &cursor, 0).unwrap();
+    assert!(committed.backlog_remaining);
+    assert!(committed.should_auto_dream(Utc::now() + chrono::Duration::days(2), true, 86400, 5));
+}
