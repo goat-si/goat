@@ -24,10 +24,11 @@ Inspected card, project, checkout and workspace fields, path splitting, basename
 
 ## Verification
 
-Code commit `0cecc992ba25983917c58dc88ff6904eddf1c79a` on `goat/b6663606`. The PR records the final head including this log and its exact-head checks.
+Initial code commit `0cecc992ba25983917c58dc88ff6904eddf1c79a` on `goat/b6663606`. The PR records the final head including this log and its exact-head checks.
 
 - Observed red on the baseline for the header, tooltip, worktree indicator, palette, archive, project bucket, mobile row and shell projection. Also reproduced the independent Inbox and Fleet failures before changing those components. Chromium ran against the repository's fake host. The screenshots use seeded data.
 - Gate D-1 independent review reported zero P0 and zero P1. Added failing cases for its three P2 findings and fixed the Nightly directory, stale generated title and missing-root PR error. The targeted recheck passed 13 Web and 21 PR tests.
+- The review of `f24afefdd48640e7f81123deba12d4deec099ea3` identified a machine-selection collision and inconsistent snapshot and live titles. A failing mobile test confirmed the first worktree could win over the intended checkout. Keep original titles in both shell streams and normalize at `packages/client-runtime/src/state/models.ts` in `scopeProject`. The machine picker and destination matcher use the preserved source title. A regression checks both destination and machine availability.
 - The mobile Inbox DOM suite failed to load Expo Crypto even with the baseline mobile and package trees. The fixture now supplies an empty bot roster. All 68 Inbox assertions ran and passed.
 - Observed the host checkout test pass. Ratchets measured 91,483 host-core lines against 91,495. No ratchet or asset budget changed.
 - NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430). The originating team will attach the paired device capture from the pushed head.
