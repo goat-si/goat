@@ -1207,6 +1207,23 @@ async function waitUntil(what: string, cond: () => boolean): Promise<void> {
 }
 
 describe("retiring a signed-out account key's media", () => {
+  it("never gives a restored self pairing an unscoped file from before the upgrade", async () => {
+    // 7e055265714 used the same hash of nodeId:path for both account and self pairings.
+    const legacy = "file:///cache/goat-pen-media-cache/f93460c6434d594b.png";
+    mocks.files.set(legacy, new Uint8Array([1]));
+    const input = { target: penTarget, relativeUrl: "/api/assets/upgrade.png" };
+    mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([2]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 1 };
+    });
+    const current = await fetchPenAssetToCache(input);
+    expect(current).not.toBe(legacy);
+    expect(mocks.files.get(current)).toEqual(new Uint8Array([2]));
+    resetPenMediaCacheForTests();
+    expect(await fetchPenAssetToCache(input)).toBe(current);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+  });
+
   it("binds disk hits after restart to the account key and the machine key", async () => {
     const input = { target: accountTarget, relativeUrl: "/api/assets/shared-path.png" };
     mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {

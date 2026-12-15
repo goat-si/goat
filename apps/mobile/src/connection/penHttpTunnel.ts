@@ -924,7 +924,7 @@ export function promotePenAssetFetch(
   try {
     const path = extractPenRequestPath(relativeUrl);
     const fence = ownerFence(target);
-    const flightKey = assetFlightKey(fence, assetCacheKey(fence, target.nodeId, canonicalAssetCachePath(path)));
+    const flightKey = assetFlightKey(fence, mediaRouteKey(fence, target.nodeId, canonicalAssetCachePath(path)));
     const existing = inFlightAssetFetches.get(flightKey);
     if (existing === undefined) return;
     if (PEN_HTTP_PRIORITY_RANK[priority] > PEN_HTTP_PRIORITY_RANK[existing.priority]) {
@@ -985,20 +985,9 @@ function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): stri
   return `${fence.ref}\u0000${fence.epoch}\u0000${fence.machineKey}\u0000${nodeId}:${path}`;
 }
 
-/**
- * The media cache key of a file: node and path, and for a retirable phone key also the reference and its epoch. A
- * retirable key's downloads (their files, staging files and cache entries) are its epoch's own, so a retired download
- * that fails never deletes a file another key or a newer epoch downloaded.
- */
-function assetCacheKey(fence: PenOwnerFence, nodeId: string, canonicalPath: string): string {
-  return fence.retirable
-    ? mediaRouteKey(fence, nodeId, canonicalPath)
-    : `${nodeId}:${canonicalPath}`;
-}
-
-// The in-memory epoch restarts at zero. A different account can later use the same
-// storage reference, so derive the disk name from both identities before any file hit.
-async function accountAssetDigest(fence: PenOwnerFence, nodeId: string, path: string): Promise<string> {
+// Older builds shared filenames between accounts and self pairings. Neither can trust
+// those files after an upgrade. Bind both to their actual keys, even after a restart.
+async function assetDigest(fence: PenOwnerFence, nodeId: string, path: string): Promise<string> {
   const [{ secretStore }, crypto] = await Promise.all([loadPenNativeModules(), loadCrypto()]);
   assertOwnerCurrent(fence);
   const key = await secretStore.getItemAsync(fence.ref);
@@ -1006,7 +995,7 @@ async function accountAssetDigest(fence: PenOwnerFence, nodeId: string, path: st
   if (!key) throw new Error("This device's connection key is unavailable.");
   return crypto.digestStringAsync(
     crypto.CryptoDigestAlgorithm.SHA256,
-    JSON.stringify(["pen-media-v1", fence.ref, key, nodeId, fence.machineKey, path]),
+    JSON.stringify(["pen-media-v2", fence.ref, key, nodeId, fence.machineKey, path]),
   );
 }
 
@@ -1106,7 +1095,7 @@ export function peekPenAssetCache(
 ): string | null {
   try {
     const path = extractPenRequestPath(relativeUrl);
-    const cacheKey = assetCacheKey(ownerFence(target), target.nodeId, canonicalAssetCachePath(path));
+    const cacheKey = mediaRouteKey(ownerFence(target), target.nodeId, canonicalAssetCachePath(path));
     const primary = mediaCachePoolForKind(classifyPenMediaKind(path, mimeType));
     const hit = peekPoolCacheEntry(primary, cacheKey);
     if (hit !== null) return hit;
@@ -1269,7 +1258,7 @@ export async function fetchPenAssetToCache(input: {
   const lane: PenHttpLane = kind === "video" ? "video" : "default";
   const initialPriority: PenHttpPriority = input.priority ?? "normal";
   const canonicalPath = canonicalAssetCachePath(path);
-  const cacheKey = assetCacheKey(fence, input.target.nodeId, canonicalPath);
+  const cacheKey = mediaRouteKey(fence, input.target.nodeId, canonicalPath);
   const flightKey = assetFlightKey(fence, cacheKey);
   const existing = inFlightAssetFetches.get(flightKey);
   if (existing !== undefined) {
@@ -1290,7 +1279,7 @@ export async function fetchPenAssetToCache(input: {
   const task = (async () => {
     const [{ Directory, File, Paths }, digest] = await Promise.all([
       loadExpoFileSystem(),
-      fence.retirable ? accountAssetDigest(fence, input.target.nodeId, canonicalPath) : stableHashHex(cacheKey),
+      assetDigest(fence, input.target.nodeId, canonicalPath),
     ]);
     assertOwnerCurrent(fence);
     const cacheRoot = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
