@@ -781,12 +781,40 @@ fn forget_inputs(guards: &mut Guards, run: &RunId, inputs: &[InputId]) {
     }
 }
 
+/// Scheduled system turns have one result slot. A tool may run before the
+/// watcher has seen RunStarted, so also match the active input in that window.
+fn is_firing(host: &Host, run: &RunId) -> bool {
+    let pending: Vec<_> = {
+        let active = host
+            .scheduled_tasks()
+            .active_runs()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active
+            .values()
+            .any(|firing| firing.run_id.as_ref() == Some(run))
+        {
+            return true;
+        }
+        active
+            .values()
+            .filter(|firing| firing.run_id.is_none())
+            .filter_map(|firing| Some((firing.thread_id.clone(), firing.input_id.clone()?)))
+            .collect()
+    };
+    pending.into_iter().any(|(thread, input)| {
+        host.store().fold(&thread).is_some_and(|fold| {
+            fold.active_run_id.as_ref() == Some(run) && fold.active_run_input_ids.contains(&input)
+        })
+    })
+}
+
 /// Whether `goat_send_to_user` may send `kind` for a bot run now (under the fence). A bot run
 /// can carry several messages (steered in), so the Part 1 "once per run per kind" becomes once
 /// per message: an ack while a message of the run has no receipt. A result answers a message
 /// that has none yet; once every message has one, a further result is another bubble of the
 /// newest answered message, up to [MAX_RESULT_BUBBLES] each. A run with no person's message (a
-/// worker's wake) sends one ack and up to [MAX_RESULT_BUBBLES] results.
+/// worker's wake) sends one ack and up to [MAX_RESULT_BUBBLES] results, or one result for a routine.
 pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
     let guards = host
         .bot_services()
@@ -799,9 +827,12 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
     }
     let state = guards.runs.get(run).cloned().unwrap_or_default();
     if state.inputs.is_empty() {
+        drop(guards);
         return match kind {
             NotifyKind::Ack => state.acks == 0,
-            NotifyKind::Result => state.results < MAX_RESULT_BUBBLES,
+            NotifyKind::Result => {
+                state.results == 0 || (state.results < MAX_RESULT_BUBBLES && !is_firing(host, run))
+            }
             // A kind this host does not know is never sent (never grants a line); a notice is the
             // host's own (the watchdog), never a session's.
             NotifyKind::Notice | NotifyKind::Unknown(_) => false,
@@ -1018,13 +1049,16 @@ fn run_lines(
         // The run's only remaining obligation: tried again a few times, then given up loudly.
         tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "bot result not written; retrying");
         let (host, thread, run) = (host.clone(), thread.clone(), run.clone());
+        // A scheduled fallback can settle this result before the retry. Only count
+        // deliveries since this attempt: earlier bubbles may answer other inputs.
+        let after = host.store().last_seq(&thread).unwrap_or_default();
         let tracker = host.clone();
         let task = tokio::spawn(async move {
             let every = host.options().bot_guards.check_every;
             for _ in 0..RESULT_RETRIES {
                 tokio::time::sleep(every).await;
-                match host.append(&thread, vec![event.clone()]) {
-                    Ok(_) => {
+                match retry_line(&host, &thread, &run, after, &event).await {
+                    Ok(()) => {
                         if session_answer {
                             child_reports_stopped(&host, &run);
                         }
@@ -1054,6 +1088,24 @@ fn run_lines(
     } else {
         sent(&state)
     }
+}
+
+/// Race a late result only under the same fence as the scheduler. If the log
+/// cannot be checked, retry later instead of assuming the result is absent.
+async fn retry_line(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    after: u64,
+    event: &LogEvent,
+) -> goat2_host_core::store::StoreResult<()> {
+    let _fenced = host.fence_lock(thread).lock_owned().await;
+    if matches!(event, LogEvent::UserNotified(n) if n.kind == NotifyKind::Result)
+        && reply_sink::result_in_log(host, thread, run, after)?
+    {
+        return Ok(());
+    }
+    host.append(thread, vec![event.clone()]).map(|_| ())
 }
 
 /// How often a bot run's final line is tried again after a failed write.

@@ -728,3 +728,41 @@ fn an_empty_needs_input_footer_is_dropped_from_the_answer() {
     let asks = "Ready.\nNEEDS INPUT: which branch?";
     assert_eq!(answer_text(None, asks), asks);
 }
+
+#[tokio::test]
+async fn retry_respects_a_scheduled_fallback_but_not_an_earlier_bubble() {
+    let (_dir, host) = test_host();
+    let thread = ThreadId::new("retry");
+    host.store()
+        .create(&thread, crate::test_store::created())
+        .unwrap();
+    let run = RunId::new("routine");
+    let line = |source| {
+        LogEvent::UserNotified(UserNotified {
+            stall: None,
+            run_id: Some(run.clone()),
+            kind: NotifyKind::Result,
+            text: "Report".into(),
+            source: Some(source),
+        })
+    };
+    let event = line(NotificationSource::Session);
+    let after = host.store().last_seq(&thread).unwrap();
+    host.append(&thread, vec![line(NotificationSource::Fallback)])
+        .unwrap();
+    retry_line(&host, &thread, &run, after, &event)
+        .await
+        .unwrap();
+    let lines = host.store().read_after(&thread, after).unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].event, line(NotificationSource::Fallback));
+
+    // A separate result owed to a later input can still be retried.
+    let next = lines[0].seq;
+    retry_line(&host, &thread, &run, next, &event)
+        .await
+        .unwrap();
+    let later = host.store().read_after(&thread, next).unwrap();
+    assert_eq!(later.len(), 1);
+    assert_eq!(later[0].event, event);
+}

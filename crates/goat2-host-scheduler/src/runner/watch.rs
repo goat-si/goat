@@ -22,25 +22,45 @@ impl Runner {
         let handle = tokio::spawn(async move {
             let active_guard = active_run_guard;
             let mut tracked_run_id = initial_run_id;
-            let mut seen_started = tracked_run_id.is_some();
 
-            // Check immediately in case the run already settled before this task was polled.
-            if let Some((succeeded, error)) = check_already_settled(
-                watch_host.store().as_ref(),
-                &thread_id,
-                &input_id,
-                tracked_run_id.as_ref(),
-            ) {
+            // A Followup can finish before its RunStarted reaches us. Never use a
+            // thread-wide outcome with no run id for a firing that actually ran.
+            let settle_from_store = async |tracked: Option<&RunId>| {
+                let Some((mut succeeded, mut error)) = check_already_settled(
+                    watch_host.store().as_ref(),
+                    &thread_id,
+                    &input_id,
+                    tracked,
+                ) else {
+                    return false;
+                };
+                let mut run_id = tracked.cloned();
+                if run_id.is_none() {
+                    let log = watch_host.store().clone();
+                    let thread = thread_id.clone();
+                    let input = input_id.clone();
+                    if let Ok(Some(finished)) = tokio::task::spawn_blocking(move || {
+                        finished_input(log.as_ref(), &thread, &input)
+                    })
+                    .await
+                    {
+                        (succeeded, error) = finish_outcome(&finished);
+                        run_id = Some(finished.run_id);
+                    }
+                }
                 finish_watched_run(
                     &watch_host,
                     &store,
                     &clock,
                     &firing,
-                    tracked_run_id.as_ref(),
+                    run_id.as_ref(),
                     succeeded,
                     error,
                 )
                 .await;
+                true
+            };
+            if settle_from_store(tracked_run_id.as_ref()).await {
                 return;
             }
 
@@ -60,7 +80,6 @@ impl Runner {
                                     {
                                         active_guard.set_run_id(&rs.run_id);
                                         tracked_run_id = Some(rs.run_id.clone());
-                                        seen_started = true;
                                     }
                                     LogEvent::InputDelivered(delivered)
                                         if delivered.input_id == input_id =>
@@ -68,7 +87,6 @@ impl Runner {
                                         if tracked_run_id.is_none() {
                                             active_guard.set_run_id(&delivered.run_id);
                                             tracked_run_id = Some(delivered.run_id.clone());
-                                            seen_started = true;
                                         }
                                         if delivered.outcome == DeliveryOutcome::Refused {
                                             finish_watched_run(
@@ -106,17 +124,7 @@ impl Runner {
                                     LogEvent::RunFinished(finished)
                                         if tracked_run_id.as_ref() == Some(&finished.run_id) =>
                                     {
-                                        let succeeded = finished.outcome == RunOutcome::Completed;
-                                        let error = if succeeded {
-                                            None
-                                        } else {
-                                            Some(finished.reason.clone().unwrap_or_else(|| {
-                                                format!(
-                                                    "run ended with outcome {}",
-                                                    finished.outcome.as_str()
-                                                )
-                                            }))
-                                        };
+                                        let (succeeded, error) = finish_outcome(finished);
                                         finish_watched_run(
                                             &watch_host,
                                             &store,
@@ -134,44 +142,12 @@ impl Runner {
                             }
                             Ok(_) => {}
                             Err(broadcast::error::RecvError::Lagged(_)) => {
-                                if let Some((succeeded, error)) = check_already_settled(
-                                    watch_host.store().as_ref(),
-                                    &thread_id,
-                                    &input_id,
-                                    tracked_run_id.as_ref(),
-                                ) {
-                                    finish_watched_run(
-                                        &watch_host,
-                                        &store,
-                                        &clock,
-                                        &firing,
-                                        tracked_run_id.as_ref(),
-                                        succeeded,
-                                        error,
-                                    )
-                                    .await;
+                                if settle_from_store(tracked_run_id.as_ref()).await {
                                     return;
                                 }
                             }
                             Err(broadcast::error::RecvError::Closed) => {
-                                // Thread live channel closed; fall back to card/store inspection.
-                                if let Some((succeeded, error)) = check_already_settled(
-                                    watch_host.store().as_ref(),
-                                    &thread_id,
-                                    &input_id,
-                                    tracked_run_id.as_ref(),
-                                ) {
-                                    finish_watched_run(
-                                        &watch_host,
-                                        &store,
-                                        &clock,
-                                        &firing,
-                                        tracked_run_id.as_ref(),
-                                        succeeded,
-                                        error,
-                                    )
-                                    .await;
-                                }
+                                settle_from_store(tracked_run_id.as_ref()).await;
                                 return;
                             }
                         }
@@ -205,26 +181,17 @@ impl Runner {
                                         active_guard.set_run_id(rid);
                                     }
                                     tracked_run_id = fold.active_run_id;
-                                    seen_started = true;
                                 }
-                                if seen_started
-                                    && card.active_run_id.is_none()
+                                // Lag can hide RunStarted. An idle card also triggers
+                                // recovery by input when the run id is still unknown.
+                                if card.active_run_id.is_none()
                                     && !matches!(
                                         card.status,
                                         ThreadStatus::Running | ThreadStatus::Queued
                                     )
+                                    // A queued card update can predate the run we just saw.
+                                    && settle_from_store(tracked_run_id.as_ref()).await
                                 {
-                                    let (succeeded, error) = outcome_from_card(&card);
-                                    finish_watched_run(
-                                        &watch_host,
-                                        &store,
-                                        &clock,
-                                        &firing,
-                                        tracked_run_id.as_ref(),
-                                        succeeded,
-                                        error,
-                                    )
-                                    .await;
                                     return;
                                 }
                             }
@@ -236,6 +203,46 @@ impl Runner {
             }
         });
         host.track(&handle);
+    }
+}
+
+fn finish_outcome(finished: &goat2_contracts::RunFinished) -> (bool, Option<String>) {
+    let succeeded = finished.outcome == RunOutcome::Completed;
+    let error = (!succeeded).then(|| {
+        finished
+            .reason
+            .clone()
+            .unwrap_or_else(|| format!("run ended with outcome {}", finished.outcome.as_str()))
+    });
+    (succeeded, error)
+}
+
+/// Match a missed start to its own finish, even if a later run has changed the card.
+/// Read backwards only to the firing's input. Runs on one thread do not overlap.
+fn finished_input(
+    store: &dyn goat2_host_store::ThreadStore,
+    thread: &ThreadId,
+    input: &InputId,
+) -> Option<goat2_contracts::RunFinished> {
+    use goat2_host_ports::scheduled_tasks::run_log::RUN_READ_PAGE;
+    let mut before = store.last_seq(thread)?.saturating_add(1);
+    let mut finished = None;
+    loop {
+        let (lines, more, first) = store.read_page_cursor(thread, before, RUN_READ_PAGE).ok()?;
+        for line in lines.into_iter().rev() {
+            let run = match line.event {
+                LogEvent::RunFinished(end) => {
+                    finished = Some(end);
+                    continue;
+                }
+                LogEvent::RunStarted(start) if start.input_ids.contains(input) => start.run_id,
+                LogEvent::InputDelivered(d) if &d.input_id == input => d.run_id,
+                LogEvent::InputAccepted(a) if &a.input_id == input => return None,
+                _ => continue,
+            };
+            return finished.filter(|end| end.run_id == run);
+        }
+        before = first.filter(|seq| more && *seq < before)?;
     }
 }
 
@@ -251,6 +258,15 @@ pub(super) async fn finish_watched_run(
     let thread_id = &firing.thread_id;
     let task_id = firing.task_id.as_str();
     let firing_id = firing.firing_id.as_str();
+    // The actor publishes RunFinished while still holding this fence. Let the Bot guard
+    // deliver its result first, then keep the check and fallback together (including
+    // when several firings shared one run). Never hold the fence over schedule storage.
+    let bot = host.is_bot_conversation(thread_id);
+    let fence = if bot {
+        Some(host.fence_lock(thread_id).lock_owned().await)
+    } else {
+        None
+    };
     let (reply_text, already_notified) = read_run_reply_and_notified(host, thread_id, run_id).await;
     let nothing_to_do = succeeded && reply_text.as_deref().is_some_and(quiet::is_silent_reply);
     let notify =
@@ -263,7 +279,13 @@ pub(super) async fn finish_watched_run(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| clamp_chars(s, 400))
+                .map(|s| {
+                    if bot {
+                        s.to_owned()
+                    } else {
+                        clamp_chars(s, 400)
+                    }
+                })
                 .unwrap_or_else(|| format!("Scheduled task '{}' completed.", firing.task_title))
         } else {
             let reason = error.as_deref().unwrap_or("run failed");
@@ -289,6 +311,7 @@ pub(super) async fn finish_watched_run(
             );
         }
     }
+    drop(fence);
     if nothing_to_do {
         quiet::keep_read_after_silent_run(host, thread_id, firing_id, run_id).await;
     }
@@ -328,4 +351,56 @@ pub(super) async fn read_run_reply_and_notified(
     tokio::task::spawn_blocking(move || run_reply_and_notified(thread_store.as_ref(), &tid, &rid))
         .await
         .unwrap_or((None, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::ThreadStore;
+    use crate::test_store::{Counting, created, filler};
+    use goat2_contracts::{RunFinished, RunStarted};
+
+    #[test]
+    fn missed_start_recovers_the_firing_even_after_a_later_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Counting::open(dir.path());
+        let thread = ThreadId::new("thread");
+        store.create(&thread, created()).unwrap();
+        let start = |name: &str| {
+            LogEvent::RunStarted(RunStarted {
+                run_id: RunId::new(name),
+                input_ids: vec![InputId::new(name)],
+                generation: 1,
+                engine_ref: None,
+            })
+        };
+        let finish = |name: &str, outcome| {
+            LogEvent::RunFinished(RunFinished {
+                run_id: RunId::new(name),
+                outcome,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            })
+        };
+        store.append(&thread, vec![start("routine")]).unwrap();
+        for chunk in filler(300).chunks(100) {
+            store.append(&thread, chunk.to_vec()).unwrap();
+        }
+        store
+            .append(
+                &thread,
+                vec![
+                    finish("routine", RunOutcome::Completed),
+                    start("later"),
+                    finish("later", RunOutcome::Failed),
+                ],
+            )
+            .unwrap();
+        let recovered = finished_input(&store, &thread, &InputId::new("routine")).unwrap();
+        assert_eq!(recovered.run_id, RunId::new("routine"));
+        assert_eq!(recovered.outcome, RunOutcome::Completed);
+        assert!(finished_input(&store, &thread, &InputId::new("other")).is_none());
+    }
 }

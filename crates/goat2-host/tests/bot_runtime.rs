@@ -6748,6 +6748,10 @@ async fn scheduled_bot_result(answer: Option<&str>, explicit: Option<&str>) -> V
                 .await
                 .is_ok()
         );
+        let again = send_to_user(&t, &me, NotifyKind::Result, "Duplicate").await;
+        assert!(
+            matches!(again, SurfaceResult::Error { ref error } if error.reason == "already_sent")
+        );
     }
     match answer {
         Some(text) => assert!(t.fake.finish_turn(&id, text)),

@@ -33,9 +33,7 @@ use goat2_host_ports::scheduled_tasks::guards::{
     next_tick_backoff,
 };
 pub(crate) use goat2_host_ports::scheduled_tasks::run_log::run_reply_and_notified;
-use goat2_host_ports::scheduled_tasks::run_log::{
-    WatchedFiring, check_already_settled, outcome_from_card,
-};
+use goat2_host_ports::scheduled_tasks::run_log::{WatchedFiring, check_already_settled};
 use goat2_host_ports::scheduled_tasks::{RunNowOutcome, ScheduledTaskService};
 
 /// Interval between periodic non-blocking SQLite vacuum + WAL checkpoint passes.
