@@ -65,7 +65,7 @@ import {
   ConnectionTransientError,
   type PreparedConnection,
 } from "../connection/model.ts";
-import { registerGoat2BotMethods } from "./botMethods.ts";
+import { goat2HubRoster, registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2BotChannelMethods } from "./botChannelMethods.ts";
 import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
 import { registerGoat2PoolBrainMethods } from "./poolBrainMethods.ts";
@@ -1056,7 +1056,7 @@ export const makeGoat2RpcSession = (
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteSideChatForkCapability(hello.environmentId, wire)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteThreadCommandsCapability(hello.environmentId, wire)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearPoolBrainStatus(hello.environmentId, wire)));
-          yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
+          yield* wire.subscribe({ type: "subscribe_host_status" }, goat2HubRoster(wire).status).pipe(
             Stream.runForEach((frame) => Effect.sync(() => {
               if (frame.type !== "host_status") return;
               setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
@@ -1076,7 +1076,7 @@ export const makeGoat2RpcSession = (
     // reading too; a second one doubled every host_status frame on the phone's socket.
     if (options.recordIdentity === false) {
       yield* getHello.pipe(
-        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }, goat2HubRoster(wire).status).pipe(Stream.runDrain)),
         Effect.catch(() => Effect.void),
         Effect.forkIn(sessionScope),
       );

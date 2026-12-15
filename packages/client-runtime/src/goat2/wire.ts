@@ -437,17 +437,24 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
         });
       }),
     );
-  const subscribe = (body: SubscribeBody) => Stream.callback<HostFrame, Failure | Goat2SubscriptionError>(queue => Effect.gen(function*() {
+  // Optional synchronous observer for ordering across independent subscription queues.
+  const subscribe = (body: SubscribeBody, observe?: (frame: HostFrame | null) => void) => Stream.callback<HostFrame, Failure | Goat2SubscriptionError>(queue => Effect.gen(function*() {
     yield* hello;
     const scoped = scopeRemoteThreadCommand(body, self ?? undefined);
     if (scoped instanceof Goat2CommandError) return yield* Effect.fail(new Goat2SubscriptionError({ code: scoped.reason, message: scoped.message }));
     const subId = newId();
     yield* Effect.acquireRelease(Effect.sync(() => {
       subscriptions.set(subId, { receive: frame => {
+        observe?.(frame);
         if (frame.type === "error" && !(body.type === "subscribe_thread" && frame.code === "owner_stream_lagged")) { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
         else Queue.offerUnsafe(queue, frame);
-      }, close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
-    }), () => Effect.sync(() => { pendingSubscriptions.delete(subId); subscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); }));
+      }, close: e => { observe?.(null); Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
+    }), () => Effect.sync(() => {
+      observe?.(null);
+      pendingSubscriptions.delete(subId);
+      subscriptions.delete(subId);
+      if (!closedError) sendNow({ type: "unsubscribe", subId });
+    }));
     pendingSubscriptions.add(subId);
     const e = sendNow({ ...scoped, subId } as ClientFrame);
     if (e) { pendingSubscriptions.delete(subId); return yield* Effect.fail(e); }

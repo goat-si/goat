@@ -27,6 +27,8 @@ import {
 } from "@goat2/contracts";
 import type {
   BotFace,
+  HostFrame,
+  PoolOwner,
   BotProfile as Goat2BotProfile,
   ChannelBotNote as Goat2ChannelBotNote,
   ModelSelection as Goat2ModelSelection,
@@ -36,7 +38,8 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
+import { readyPoolOwner } from "@goat2/client";
+import { encodeRemoteMachineThreadId, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ThreadOpenAsks,
   getGoat2ThreadProjectId,
@@ -56,7 +59,150 @@ const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const DEFAULT_BOTS_SNAPSHOT_WAIT_MS = 3_000;
 
+type ExpectedPoolOwner = NonNullable<ChannelListBotsInput["expectedPoolOwner"]>;
+const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
+  a.clusterId === b.clusterId && a.nodeId === b.nodeId &&
+  a.generation === b.generation && a.rosterRevision === b.rosterRevision;
+
+const localThread = (id: string) =>
+  typeof id === "string" && id.length > 0 && id.trim() === id && !id.startsWith(REMOTE_MACHINE_ID_PREFIX);
+
+// Only provenance for the current shell answer. Profile data stays in the existing bot store.
+class HubRoster {
+  private owner: PoolOwner | undefined;
+  private lastReady: PoolOwner | undefined;
+  private pooled = false;
+  private legacy = false;
+  private ids: string[] = [];
+  private fresh = new WeakSet<Goat2BotProfile>();
+  private early = this.fresh;
+  private seen = new Set<string>();
+  private pending = 0;
+  private catchup: HostFrame | undefined;
+  private active = false;
+  live = false;
+  epoch = 0;
+  readonly waiters = new Set<() => void>();
+
+  private reset() {
+    this.seen.clear();
+    this.fresh = this.early = new WeakSet();
+    this.pending = 0;
+    this.catchup = undefined;
+  }
+
+  readonly status = (frame: HostFrame | null) => {
+    const status = frame?.type === "host_status" ? frame : undefined;
+    this.pooled ||= !!status && ("poolOwner" in status || "poolMain" in status);
+    this.legacy = !!status && !this.pooled;
+    const value = status && !("poolMain" in status) && readyPoolOwner(status);
+    const next = value && value !== "waiting" ? value : undefined;
+    const previous = this.lastReady;
+    const ids = next ? Object.values(next.roster) : [];
+    if (this.owner && next && sameOwner(this.owner, next) && this.ids.length === ids.length &&
+      Object.entries(next.roster).every(([key, id]) => this.owner?.roster[key] === id)) return;
+
+    // Status does not replay cards. Invalidate early evidence across an owner change,
+    // but retain this shell's complete answer for recovery once the same IDs are ready.
+    if (previous || !next) this.early = new WeakSet();
+    if (previous && next) {
+      for (const [key, id] of Object.entries(previous.roster)) {
+        // An unmap or remap can overtake bot_removed, even across a preparing phase.
+        if (next.roster[key] !== id) this.seen.delete(id);
+      }
+    }
+    if (next) this.lastReady = next;
+    this.owner = next;
+    this.ids = ids;
+    this.notify();
+  };
+
+  begin() {
+    this.reset();
+    this.active = true;
+    this.live = false;
+  }
+
+  end() {
+    if (!this.active) return;
+    this.epoch++;
+    this.active = false;
+    this.reset();
+    this.live = false;
+    this.notify();
+  }
+
+  // Observe on receipt. A later invalidation must beat profiles queued in the shell fiber.
+  readonly cards = (frame: HostFrame | null) => {
+    if (!frame || frame.type === "error") return this.end();
+    if (!this.active) return;
+    if (frame.type === "cards_reset" && !frame.machine) {
+      this.live = false;
+      this.reset();
+    } else if (frame.type === "cards_caught_up" && !this.live) {
+      this.catchup ??= frame;
+    } else if (frame.type === "bot_removed") {
+      this.seen.delete(frame.botId);
+      this.notify();
+    } else if (frame.type === "bot_changed") {
+      const bot = frame.bot;
+      if (!bot || typeof bot.botId !== "string" || bot.botId.length > 256 ||
+        (!this.seen.has(bot.botId) && this.seen.size >= 1024)) return this.end();
+      this.fresh.add(bot);
+      if (!this.live && this.early !== this.fresh) this.early.add(bot);
+      this.pending++;
+      if (bot.archivedAt !== undefined) this.seen.delete(bot.botId);
+      else this.seen.add(bot.botId);
+    }
+  };
+
+  applied(bot: Goat2BotProfile) {
+    if (!this.fresh.has(bot)) return;
+    this.pending--;
+    this.notify();
+  }
+
+  caughtUp(frame: HostFrame) {
+    if (frame !== this.catchup) return;
+    this.catchup = undefined;
+    this.live = true;
+    for (const wake of this.waiters) wake();
+  }
+
+  private notify() {
+    if (!this.active || (!this.pending && this.seen.size === this.ids.length)) {
+      for (const wake of this.waiters) wake();
+    }
+  }
+
+  read(expected: ExpectedPoolOwner, bots: ReadonlyMap<string, Goat2BotProfile>) {
+    if (!this.active || this.pending) return;
+    // A legacy status can only use the ordinary complete answer. Once this wire
+    // advertised a pool, a missing owner is status loss, never a legacy fallback.
+    const legacy = this.live && this.legacy;
+    if (!legacy && (!this.owner || !sameOwner(this.owner, expected) ||
+      this.seen.size !== this.ids.length)) return;
+    const proof = this.live ? this.fresh : this.early;
+    const result: Goat2BotProfile[] = [];
+    const sessions = new Set<string>();
+    let mains = 0;
+    for (const id of legacy ? this.seen : this.ids) {
+      const bot = bots.get(id);
+      // Contract decoding trims identifiers. It must never change the validated set.
+      if (!bot || id.trim() !== id || !this.seen.has(id) || !proof.has(bot) || bot.archivedAt !== undefined ||
+        !localThread(bot.sessionThreadId) || sessions.has(bot.sessionThreadId) ||
+        (bot.chatTabs !== undefined && (!Array.isArray(bot.chatTabs) || bot.chatTabs.some(t => !t || !localThread(t.threadId))))) return;
+      if (bot.role === "main") mains++;
+      else if (bot.role !== "member") return;
+      sessions.add(bot.sessionThreadId);
+      result.push(bot);
+    }
+    return mains === 1 ? result : undefined;
+  }
+}
+
 interface BotStoreState {
+  readonly hub: HubRoster;
   readonly bots: Map<string, Goat2BotProfile>;
   revision: number;
   readonly listeners: Set<(revision: number) => void>;
@@ -72,6 +218,7 @@ function botStoreFor(wire: Goat2Wire): BotStoreState {
   let store = wireBotStores.get(wire);
   if (store === undefined) {
     store = {
+      hub: new HubRoster(),
       bots: new Map(),
       revision: 0,
       listeners: new Set(),
@@ -101,9 +248,13 @@ function notifyBotListeners(store: BotStoreState): void {
   }
 }
 
+export const goat2HubRoster = (wire: Goat2Wire) => botStoreFor(wire).hub;
+
 export function beginGoat2BotsSync(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
   store.shellSubscribers += 1;
+  if (store.shellSubscribers === 1) store.hub.begin();
+  else store.hub.end();
 }
 
 export function endGoat2BotsSync(wire: Goat2Wire): void {
@@ -111,6 +262,7 @@ export function endGoat2BotsSync(wire: Goat2Wire): void {
   if (store === undefined) return;
   store.shellSubscribers = Math.max(0, store.shellSubscribers - 1);
   if (store.shellSubscribers === 0) {
+    store.hub.end();
     wakeSnapshotWaiters(store);
   }
 }
@@ -434,6 +586,44 @@ export function readGoat2BotRoster(
   });
 }
 
+// This wait belongs to the owner-keyed list alone. Status and sends still wait for cards.
+function directHubList(
+  wire: Goat2Wire,
+  owner: ExpectedPoolOwner,
+  timeoutMs = DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
+) {
+  const { hub, bots } = botStoreFor(wire);
+  const epoch = hub.epoch;
+  const read = () => {
+    if (epoch !== hub.epoch) return;
+    const profiles = hub.read(owner, bots);
+    if (!profiles) return;
+    try {
+      return profiles.map(bot => toV1BotProfile(bot, owner.nodeId));
+    } catch {
+      // A single failed projection makes the whole initial answer unusable.
+      return undefined;
+    }
+  };
+  const ready = Effect.callback<void>(resume => {
+    const wake = () => {
+      if (hub.epoch === epoch && !hub.live && !read()) return;
+      hub.waiters.delete(wake);
+      resume(Effect.void);
+    };
+    hub.waiters.add(wake);
+    wake();
+    return Effect.sync(() => { hub.waiters.delete(wake); });
+  });
+  return Effect.gen(function* () {
+    yield* Effect.raceFirst(Effect.raceFirst(ready, Effect.sleep(`${timeoutMs} millis`)), wire.closed);
+    // The final frame can be followed by a reset, owner change or close before this fiber runs.
+    const result = read();
+    if (!result) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+    return { bots: sortBotsMainFirst(result) };
+  });
+}
+
 export function listGoat2Bots(
   wire: Goat2Wire,
   input: ChannelListBotsInput,
@@ -441,6 +631,9 @@ export function listGoat2Bots(
 ): Effect.Effect<ChannelListBotsResult, ChannelGatewayError> {
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
+    if (input.expectedPoolOwner?.nodeId === hello.environmentId) {
+      return yield* directHubList(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
+    }
     const bots = yield* readGoat2BotRoster(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
     const projected: Array<V1BotProfile> = [];
     for (const bot of bots) {

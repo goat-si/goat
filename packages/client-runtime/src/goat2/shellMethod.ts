@@ -28,6 +28,7 @@ import {
   applyGoat2BotChanged,
   applyGoat2BotRemoved,
   beginGoat2BotsSync,
+  goat2HubRoster,
   clearGoat2Bots,
   endGoat2BotsSync,
   markGoat2BotsSnapshotReady,
@@ -810,7 +811,7 @@ export function subscribeGoat2Shell(
               .subscribe({
                 type: "subscribe_cards", after: subscribeAfter, includeRemote,
                 ...(subscribeAfter === null ? { projectPage: { kind: "initial" as const, sort: "settled" } } : {}),
-              })
+              }, goat2HubRoster(wire).cards)
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),
             Stream.fromQueue(completions).pipe(Stream.map((done): Signal => ({ source: "page-end", done }))),
             optional("projects"),
@@ -1014,6 +1015,7 @@ export function subscribeGoat2Shell(
                 return;
               } else if (f.type === "bot_changed") {
                 applyGoat2BotChanged(wire, f.bot);
+                goat2HubRoster(wire).applied(f.bot);
                 return;
               } else if (f.type === "bot_removed") {
                 applyGoat2BotRemoved(wire, f.botId);
@@ -1021,6 +1023,7 @@ export function subscribeGoat2Shell(
               } else if (f.type === "cards_caught_up") {
                 pages.caughtUp();
                 markGoat2BotsSnapshotReady(wire);
+                goat2HubRoster(wire).caughtUp(f);
                 const cursor = applyCardCursorCaughtUp(lastCursor, f.cursor, f.delta);
                 if (live) {
                   lastCursor = cursor;
