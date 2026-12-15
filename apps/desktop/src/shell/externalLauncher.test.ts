@@ -512,6 +512,18 @@ describe("externalLauncher discovery & launch", () => {
     );
   });
 
+  it("expands Windows tilde paths from the profile when HOME belongs to another tool", async () => {
+    const revealed: string[] = [];
+    const launcher = createExternalLauncher({
+      platform: "win32",
+      getEnv: () => ({ HOME: "C:\\other-tool", USERPROFILE: "C:\\Users\\alice" }),
+      fs: makeFakeFs({ files: ["C:\\Users\\alice\\document.txt"], dirs: [] }),
+      showItemInFolder: async (path) => { revealed.push(path); },
+    });
+    await launcher.revealInFinder("~\\document.txt");
+    assert.deepEqual(revealed, ["C:\\Users\\alice\\document.txt"]);
+  });
+
   it("normalizes forward slashes to backslashes for Windows explorer.exe (explorer-forward-slash-switch)", async () => {
     const spawned: SpawnDetachedRequest[] = [];
     const fs = makeFakeFs({

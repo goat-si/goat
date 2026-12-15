@@ -1,5 +1,6 @@
 use super::*;
 use crate::service::windows_data_dir::Registration;
+use std::{cell::RefCell, collections::VecDeque};
 
 fn update_with(
     runner: &dyn Manager,
@@ -30,7 +31,6 @@ fn status_for_update_with(
 ) -> Result<Value, String> {
     update::status_for_update_with(runner, &Registration::new(dir), prefix, account, sid)
 }
-use std::{cell::RefCell, collections::VecDeque};
 
 #[derive(Default)]
 struct State {

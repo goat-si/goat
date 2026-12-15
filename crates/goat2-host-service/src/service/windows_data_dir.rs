@@ -1,4 +1,6 @@
-//! The spelling of a data dir that a Windows service task was registered with (#4763).
+//! Registered data directory spelling (#4763) and task identity. A change of default profile
+//! can turn the old default into a custom directory or vice versa. Keep its existing unit name
+//! for both the scheduled task and the stable junction, even across a profile change.
 //!
 //! A task's name and stable-path junction come from a hash of the data dir text
 //! ([super::unit_base]), and Windows paths ignore case: `c:\\users\\alice\\.goat2` and

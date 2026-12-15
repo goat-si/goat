@@ -555,12 +555,8 @@ impl Actor {
                         .store
                         .card(&spec.thread_id)
                         .and_then(|card| card.workspace);
-                    let scratch_home = host
-                        .inner
-                        .opts
-                        .skills_home_dir
-                        .clone()
-                        .or_else(goat2_engine_api::home::home_dir);
+                    let configured = host.inner.opts.skills_home_dir.clone();
+                    let scratch_home = configured.or_else(goat2_engine_api::home::home_dir);
                     inject_engine_workspace_env(
                         &mut target,
                         card_workspace.as_ref(),
