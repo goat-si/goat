@@ -10113,3 +10113,192 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         "branched fresh replay must disable settled turn folding: {caught}"
     );
 }
+
+#[tokio::test]
+async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_compact_byte_caps() {
+    use goat2_contracts::{
+        Actor, BranchExecutionMode, BranchSwitched, CreationSource, EngineConfig, FollowUpMode,
+        InputAccepted, InputId, InputMode, InputSource, ItemCompleted, ItemId, ModelSelection,
+        ProviderInstanceId, RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCreated,
+        ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+    };
+    let (_dir, host, url) = setup().await;
+    let id = ThreadId::from("thr_branch_big");
+    let created = ThreadCreated {
+        capability_ceiling: None,
+        kind: ThreadKind::User,
+        title: "Huge Branched Replay".into(),
+        project_id: None,
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine: EngineConfig {
+            provider_instance_id: ProviderInstanceId::new("codex"),
+            model_selection: ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            cwd: "/tmp".into(),
+            runtime_mode: RuntimeMode::FullAccess,
+            interaction_mode: None,
+        },
+        follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
+    };
+    host.store.create(&id, created).unwrap();
+    let append_turn = |run: &str, input: &str, text: &str, reply: &str| {
+        let ts = "2026-12-16T00:00:00Z".to_owned();
+        host.store
+            .append(
+                &id,
+                vec![
+                    LogEvent::InputAccepted(InputAccepted {
+                        input_id: InputId::new(input),
+                        from: InputSource::User,
+                        mode: InputMode::Steer,
+                        text: text.into(),
+                        attachments: vec![],
+                        context_records: vec![],
+                        client_request_id: format!("cr-{input}"),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: true,
+                        created_by: Some(Actor::User),
+                        sender_thread_id: None,
+                        creation_source: Some(CreationSource::Web),
+                        model_override: None,
+                    }),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: RunId::new(run),
+                        input_ids: vec![InputId::new(input)],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                        run_id: RunId::new(run),
+                        item: TurnItem {
+                            id: ItemId::new(format!("msg-{run}")),
+                            thread_id: id.clone(),
+                            run_id: Some(RunId::new(run)),
+                            provider_thread_id: None,
+                            provider_turn_id: None,
+                            native_item_ref: None,
+                            parent_item_id: None,
+                            ordinal: 1,
+                            status: TurnItemStatus::Completed,
+                            title: None,
+                            started_at: Some(ts.clone()),
+                            completed_at: Some(ts.clone()),
+                            updated_at: ts,
+                            body: TurnItemBody::AssistantMessage {
+                                message_id: format!("msg-{run}").into(),
+                                text: reply.into(),
+                                streaming: false,
+                                phase: None,
+                                delivery: None,
+                                attachments: None,
+                            },
+                        },
+                        engine_locator: None,
+                        blob: None,
+                    })),
+                    LogEvent::RunFinished(RunFinished {
+                        run_id: RunId::new(run),
+                        outcome: RunOutcome::Completed,
+                        reason: None,
+                        stopped_by: None,
+                        token_usage: None,
+                        model_unavailable: None,
+                    }),
+                ],
+            )
+            .unwrap();
+    };
+
+    append_turn("r1", "in1", "Branch A prompt", "Branch A reply");
+    host.store
+        .append(
+            &id,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: None,
+                previous_head_run_id: Some(RunId::new("r1")),
+                rewound_before_run_id: Some(RunId::new("r1")),
+                execution_mode: BranchExecutionMode::FreshRoot,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+    // Append 26 x 50 KB turns (~1.3 MiB) on Branch B, exceeding BOTH 1 MiB desktop & 128 KiB compact caps.
+    let big_reply = "B".repeat(50_000);
+    for i in 2..=27 {
+        append_turn(
+            &format!("r{i}"),
+            &format!("in{i}"),
+            &format!("Branch B turn {i}"),
+            &big_reply,
+        );
+    }
+    host.store
+        .append(
+            &id,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: Some(RunId::new("r1")),
+                previous_head_run_id: Some(RunId::new("r27")),
+                rewound_before_run_id: None,
+                execution_mode: BranchExecutionMode::ContextCarryover,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+
+    for (sub_id, compact) in [("sub_desktop", false), ("sub_compact", true)] {
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":sub_id,"threadId":id,"compact":compact}),
+        )
+        .await;
+        let (mut saw_in1, mut saw_r1, mut saw_r1_reply, mut saw_sibling_r2) =
+            (false, false, false, false);
+        loop {
+            let f = read(&mut ws).await;
+            let mut inspect = |line: &Value| {
+                if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+                    saw_in1 = true;
+                }
+                if line["type"] == "run.started" && line["runId"] == "r1" {
+                    saw_r1 = true;
+                }
+                if line["type"] == "item.completed" && line["runId"] == "r1" {
+                    saw_r1_reply = true;
+                }
+                if line["type"] == "run.started" && line["runId"] == "r2" {
+                    saw_sibling_r2 = true;
+                }
+            };
+            if f["type"] == "thread_event" {
+                inspect(&f["line"]);
+            } else if f["type"] == "thread_event_batch" {
+                for line in f["lines"].as_array().into_iter().flatten() {
+                    inspect(line);
+                }
+            } else if f["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert!(
+            saw_in1 && saw_r1 && saw_r1_reply && saw_sibling_r2,
+            "compact={compact}: expected r1 input/run/reply + sibling r2 marker, got in1={saw_in1} r1={saw_r1} reply={saw_r1_reply} r2={saw_sibling_r2}"
+        );
+    }
+}

@@ -1,6 +1,7 @@
 // GOAT 2 seam: In-thread conversation rewind & branch switching actions + timeline controller.
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadBranchProjection } from "@goat2/client";
+import { useLatestRef } from "../lib/useLatest.ts";
 
 const NO_SUBSCRIBE = () => () => {};
 import type { TurnCheckpoint } from "@goat2/contracts-rs";
@@ -131,12 +132,32 @@ export async function executeRewindBranch(input: {
   }
 }
 
+export type ComposedHistoryRuns = ReadonlyMap<string, { readonly sourceThreadId: string; readonly originalRunId: string }>;
+
+/**
+ * Unwraps a projected row `runId` back to its raw host `runId` when it belongs to `threadId`.
+ * Returns `null` for inherited parent-thread rows inside a forked thread so rewind and `< 1 / 2 >`
+ * controls never target parent runs or send fork-qualified JSON keys to the host.
+ */
+export function resolveLocalBranchRunId(
+  threadId: string,
+  projectedRunId: string | null | undefined,
+  composedRuns: ComposedHistoryRuns | null | undefined,
+): string | null {
+  if (!projectedRunId) return null;
+  if (!composedRuns) return projectedRunId;
+  const entry = composedRuns.get(projectedRunId);
+  return entry && entry.sourceThreadId === threadId ? entry.originalRunId : null;
+}
+
 export function useTimelineBranchController(input: {
   readonly client: HostClient | null;
   readonly threadId: string;
   readonly isRemoteThread: boolean;
   readonly stopped: boolean;
   readonly isWorking: boolean;
+  readonly isRevertingCheckpoint?: boolean | undefined;
+  readonly composedRuns?: ComposedHistoryRuns | null | undefined;
   readonly branches: ThreadBranchProjection;
   readonly runs: ReadonlyArray<Goat2RunSummary>;
   readonly readyHostTurns: ReadonlyArray<TurnCheckpoint>;
@@ -151,6 +172,8 @@ export function useTimelineBranchController(input: {
     isRemoteThread,
     stopped,
     isWorking,
+    isRevertingCheckpoint = false,
+    composedRuns = null,
     branches,
     runs,
     readyHostTurns,
@@ -162,6 +185,7 @@ export function useTimelineBranchController(input: {
   const [dialog, setDialog] = useState<RewindBranchDialogRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlightRef = useRef(false);
+  const currentThreadIdRef = useLatestRef(threadId);
 
   const activeDialog = dialog?.threadId === threadId ? dialog : null;
   const branchingSupported = useSyncExternalStore(
@@ -170,11 +194,12 @@ export function useTimelineBranchController(input: {
     () => false,
   );
   const enabled = !stopped && !isRemoteThread && branchingSupported;
+  const resolveLocalRunId = (projectedRunId: string) => resolveLocalBranchRunId(threadId, projectedRunId, composedRuns);
 
   const canPairFiles = supportsConversationRollback && checkpointPlanSupported(client, threadId);
 
   const openRewind = (target: { readonly runId: string; readonly messageText: string }) => {
-    if (!enabled || isWorking || inFlightRef.current) return;
+    if (!enabled || isWorking || isRevertingCheckpoint || inFlightRef.current) return;
     const checkpointTurn = resolveRewindCheckpointTurn({
       targetRunId: target.runId,
       runs,
@@ -191,7 +216,7 @@ export function useTimelineBranchController(input: {
   };
 
   const switchBranch = (targetRunId: string) => {
-    if (!enabled || !client || isWorking || inFlightRef.current) return;
+    if (!enabled || !client || isWorking || isRevertingCheckpoint || inFlightRef.current) return;
     inFlightRef.current = true;
     setBusy(true);
     void executeSwitchBranch({ client, threadId, targetRunId }).finally(() => {
@@ -206,12 +231,13 @@ export function useTimelineBranchController(input: {
     readonly restoreCheckpointTurn?: number | undefined;
     readonly expectedPlanHash?: string | undefined;
   }): Promise<{ readonly stale?: boolean } | void> => {
-    if (!activeDialog || !client || isWorking || inFlightRef.current) return Promise.resolve();
+    if (!activeDialog || !client || isWorking || isRevertingCheckpoint || inFlightRef.current) return Promise.resolve();
+    const requestThreadId = activeDialog.threadId;
     inFlightRef.current = true;
     setBusy(true);
     return executeRewindBranch({
       client,
-      threadId: activeDialog.threadId,
+      threadId: requestThreadId,
       targetRunId: activeDialog.targetRunId,
       newText: params.newText,
       restoreCheckpointTurn: params.restoreCheckpointTurn,
@@ -223,7 +249,11 @@ export function useTimelineBranchController(input: {
         setBusy(false);
         if (outcome.ok) {
           setDialog(null);
-          if (params.newText === undefined && params.draftText !== undefined) {
+          if (
+            params.newText === undefined &&
+            params.draftText !== undefined &&
+            currentThreadIdRef.current === requestThreadId
+          ) {
             applyMessageToComposer(params.draftText);
           }
           return;
@@ -238,7 +268,7 @@ export function useTimelineBranchController(input: {
   };
 
   const contextValue: TimelineBranchContextValue | null = enabled
-    ? { branches, switching: busy, onSwitchBranch: switchBranch, onOpenRewind: openRewind }
+    ? { branches, switching: busy || isRevertingCheckpoint, resolveLocalRunId, onSwitchBranch: switchBranch, onOpenRewind: openRewind }
     : null;
 
   return {

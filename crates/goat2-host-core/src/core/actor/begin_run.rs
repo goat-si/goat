@@ -275,7 +275,7 @@ impl Actor {
             && portable.is_ok()
             && !native_compact
             && !crate::core::handoff::is_deferred_slash_command(&batch);
-        let (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt) = self
+        let (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt, carryover_error) = self
             .prepare_turn_handoff(handoff_eligible, &card, &run_id, &input_ids, &mut inputs)
             .await;
         let personal_memory_allowed =
@@ -485,6 +485,8 @@ impl Actor {
             TurnStartResult::Declined {
                 reason: crate::engine::SEND_REFUSED_MEMORY_WITHDRAWN.to_owned(),
             }
+        } else if let Some(reason) = carryover_error {
+            TurnStartResult::Declined { reason }
         } else {
             match portable {
                 Err(reason) => TurnStartResult::Declined { reason },

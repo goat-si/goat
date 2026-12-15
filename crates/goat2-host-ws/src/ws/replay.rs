@@ -603,53 +603,6 @@ pub(super) fn scan_fresh_tail(
     Ok(rev_lines)
 }
 
-/// Branch-aware fresh replay scan (A-Gate P1 #7): walks backwards up to `budget.max_bytes`
-/// without stopping early at a chronological `max_turns` count so switching back to an older
-/// sibling branch never drops its active-branch turns.
-fn scan_branched_fresh_tail(
-    store: &dyn ThreadStore,
-    id: &ThreadId,
-    last: u64,
-    budget: TailBudget,
-) -> Result<Vec<(LogLine, usize)>, StoreError> {
-    if last == 0 {
-        return Ok(Vec::new());
-    }
-    let page_size = if budget.compact { 64 } else { 256 };
-    let mut before = last.saturating_add(1);
-    let mut rev_lines: Vec<(LogLine, usize)> = Vec::new();
-    let mut total_bytes = 0usize;
-    let mut stopped_by_budget = false;
-    loop {
-        let (lines, more, first) = store.read_page_sized(id, before, page_size)?;
-        for (line, line_bytes) in lines.into_iter().rev() {
-            if line.seq > last {
-                continue;
-            }
-            if !rev_lines.is_empty() && total_bytes + line_bytes > budget.max_bytes {
-                stopped_by_budget = true;
-                break;
-            }
-            total_bytes += line_bytes;
-            rev_lines.push((line, line_bytes));
-        }
-        if stopped_by_budget {
-            break;
-        }
-        match first {
-            Some(first) if more && first < before => {
-                if last.saturating_sub(first) > TURN_SCAN_MAX_LINES {
-                    break;
-                }
-                before = first;
-            }
-            _ => break,
-        }
-    }
-    rev_lines.reverse();
-    Ok(rev_lines)
-}
-
 pub(super) fn replay(
     store: &dyn ThreadStore,
     id: &ThreadId,
@@ -737,7 +690,7 @@ pub(super) fn replay_once(
         .as_ref()
         .is_some_and(|(_, fold)| fold.branch_state.is_some());
     let lines = if is_branched {
-        scan_branched_fresh_tail(store, id, last, budget)?
+        super::replay_branch::scan_branched_fresh_tail(store, id, last, budget)?
     } else {
         scan_fresh_tail(store, id, last, budget)?
     };

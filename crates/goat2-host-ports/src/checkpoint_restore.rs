@@ -298,6 +298,59 @@ pub async fn apply_rewind_checkpoint(
     Ok((ans, redo_id))
 }
 
+/// Reconciles a failed durable log append after workspace files were restored:
+/// - Confirmed store refusal (`is_refused_write`): runs compensating `checkpoint_redo` and checks
+///   its answer, returning `(fence, passing, message)` so the caller always learns `redoId` if
+///   compensation was refused or failed.
+/// - Uncertain store error (I/O / fsync / poisoned): does NOT blindly redo files (the log line may
+///   have landed on disk), trips the fence, and surfaces `redoId` for manual recovery.
+pub async fn compensate_rewind_write_failure(
+    host: Arc<dyn WsHost>,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    redo_id: &str,
+    store_err: &goat2_host_store::StoreError,
+) -> (bool, bool, String) {
+    if !store_err.is_refused_write() {
+        return (
+            true,
+            false,
+            format!(
+                "branch write outcome is uncertain ({store_err}); workspace files were restored (redoId={redo_id}) and left unchanged for manual recovery"
+            ),
+        );
+    }
+    match serve_checkpoint_redo(host, svc, thread_id, redo_id).await {
+        Ok(CheckpointRestoreAnswer::Restored { .. }) => (
+            false,
+            true,
+            format!("branch write refused ({store_err}); workspace files were restored back"),
+        ),
+        Ok(CheckpointRestoreAnswer::Refused { refusal, .. }) => (
+            true,
+            false,
+            format!(
+                "branch write refused ({store_err}) and automatic file undo was refused ({}); manual recovery redoId={redo_id}",
+                refusal.message
+            ),
+        ),
+        Ok(CheckpointRestoreAnswer::Planned { .. }) => (
+            true,
+            false,
+            format!(
+                "branch write refused ({store_err}) and automatic file undo returned an unexpected plan; manual recovery redoId={redo_id}"
+            ),
+        ),
+        Err((_, msg)) => (
+            true,
+            false,
+            format!(
+                "branch write refused ({store_err}) and automatic file undo failed ({msg}); manual recovery redoId={redo_id}"
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

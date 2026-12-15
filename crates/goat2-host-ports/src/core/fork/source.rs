@@ -75,13 +75,27 @@ pub fn resolve_source_point(
     lines: &[LogLine],
     requested: Option<&RunId>,
 ) -> ForkResult<SourcePoint> {
+    let active_branch_runs = if requested.is_none()
+        && lines
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::BranchSwitched(_)))
+    {
+        let tree = crate::core::branch::BranchTree::from_lines(lines, None);
+        Some(tree.ancestor_set(tree.active_head.as_ref()))
+    } else {
+        None
+    };
     let selected = lines.iter().enumerate().rev().find_map(|(index, line)| {
         let LogEvent::RunFinished(finished) = &line.event else {
             return None;
         };
         match requested {
             Some(run_id) if &finished.run_id == run_id => Some((index, line.seq, finished)),
-            None if finished.outcome == RunOutcome::Completed => {
+            None if finished.outcome == RunOutcome::Completed
+                && active_branch_runs
+                    .as_ref()
+                    .is_none_or(|active| active.contains(&finished.run_id)) =>
+            {
                 let next = lines.get(index + 1)?;
                 matches!(&next.event, LogEvent::Checkpoint(_))
                     .then_some((index, next.seq, finished))

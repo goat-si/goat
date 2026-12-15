@@ -922,11 +922,15 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
         newest_first.push(said);
         true
     };
-    // Branched threads isolate the active branch so replaced turns never leak into the brief.
-    if store.fold(thread).and_then(|f| f.branch_state).is_some()
-        && let Ok(all) =
+    // Branched threads isolate the active branch and fail closed if reconstruction fails so
+    // inactive sibling turns never leak into a bot session brief.
+    if store.fold(thread).and_then(|f| f.branch_state).is_some() {
+        let Ok(all) =
             goat2_host_ports::core::fork::source::read_source_lines(store.as_ref(), thread)
-    {
+        else {
+            tracing::warn!(%thread, "cannot read branched thread history for bot brief; failing closed");
+            return Vec::new();
+        };
         for line in goat2_host_ports::core::branch::active_branch_lines_at(&all, None, Some(last))
             .into_iter()
             .rev()

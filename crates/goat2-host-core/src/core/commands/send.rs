@@ -277,6 +277,79 @@ pub(super) async fn send_input(
 /// the host recorded it, and is recorded as sent before the input line is written, so the upload
 /// sweep never removes a blob a log line names. With `caller_run` (an agent run sending to its own
 /// thread) the input is the system's, and the thread's actor admits it only while that run is
+pub(super) fn finish_upload_binding(
+    host: &Host,
+    thread_id: &ThreadId,
+    bound: &(Vec<String>, u64),
+    marked: &(Vec<String>, u64),
+    client_request_id: &str,
+    ok: bool,
+    passing_err: bool,
+) {
+    if !bound.0.is_empty() {
+        settle_binding(host, thread_id, bound, client_request_id, ok);
+    }
+    if !marked.0.is_empty() && !ok && passing_err {
+        host.inner
+            .files
+            .uploads()
+            .undo_sent(thread_id, &marked.0, client_request_id, marked.1);
+    }
+}
+
+/// Shared pre-admission checks for user sends and edit-and-rewind turns before any upload binding
+/// or irreversible side effect: context records, archived bot, worktree cwd, and raw text cap.
+pub(super) async fn prevalidate_user_send(
+    host: &Host,
+    thread_id: &ThreadId,
+    text: &str,
+    context_records: &[goat2_contracts::ComposerContextRecord],
+) -> Result<(), Refused> {
+    if let Err(msg) = goat2_contracts::validate_composer_context_records(context_records) {
+        return Err(command_error(Reason::InvalidRequest, msg).into());
+    }
+    if crate::bot::registry::bot_of_thread(host, thread_id).is_some_and(|b| b.archived_at.is_some())
+    {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "this bot is archived; restore it before sending messages",
+        )
+        .into());
+    }
+    if let Some(card) = host.inner.store.card(thread_id)
+        && card.workspace.as_ref().is_some_and(|w| {
+            matches!(
+                w.preparation,
+                None | Some(goat2_contracts::WorktreePreparation::Ready)
+            )
+        })
+        && let Err(err) = crate::worktree::wiring::resolve_thread_cwd(&card).await
+    {
+        use crate::worktree::wiring::WorktreeCwdError as E;
+        match err {
+            E::WorktreePreparing => {}
+            E::NotResponding(e) => {
+                return Err(Refused::passing_error(
+                    goat2_host_ports::ws::remote_panel::validate::fs_gate_error(e),
+                ));
+            }
+            E::WorktreeMissing { .. } | E::WorktreeUnreadable { .. } => {
+                return Err(Refused::passing_error(CommandError {
+                    code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                    reason: "worktree_missing".to_owned(),
+                    message: err.to_string(),
+                    retryable: false,
+                    details: None,
+                }));
+            }
+        }
+    }
+    if text.len() > BLOB_THRESHOLD_BYTES {
+        return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
+    }
+    Ok(())
+}
+
 /// still its running run: the MCP caller cannot hold its run fence across this send, because that
 /// actor takes the fence to end the run (MB-FENCE).
 #[allow(clippy::too_many_arguments)] // reason: long argument list kept as is, moved unchanged from core/commands.rs
@@ -292,51 +365,7 @@ pub(super) async fn send_with_attachments(
     model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
     ui: Option<crate::core::actor::UiSend>,
 ) -> Executed {
-    // Validate structured composer context records before persisting, binding, or enqueueing.
-    if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
-        return Err(command_error(Reason::InvalidRequest, msg).into());
-    }
-    // Before anything is marked sent: refuse writes onto an archived bot's session thread.
-    if crate::bot::registry::bot_of_thread(host, &thread_id)
-        .is_some_and(|b| b.archived_at.is_some())
-    {
-        return Err(command_error(
-            Reason::NotAllowed,
-            "this bot is archived; restore it before sending messages",
-        )
-        .into());
-    }
-    // Before anything is marked sent: refuse sends to a ready/legacy worktree thread whose folder
-    // is missing or unreadable on disk instead of accepting a turn that fails mid-flight with
-    // "cwd unavailable". Preparing and Failed workspaces keep their setup/retry paths.
-    if let Some(card) = host.inner.store.card(&thread_id)
-        && card.workspace.as_ref().is_some_and(|w| {
-            matches!(
-                w.preparation,
-                None | Some(goat2_contracts::WorktreePreparation::Ready)
-            )
-        })
-        && let Err(err) = crate::worktree::wiring::resolve_thread_cwd(&card).await
-    {
-        match err {
-            crate::worktree::wiring::WorktreeCwdError::WorktreePreparing => {}
-            crate::worktree::wiring::WorktreeCwdError::NotResponding(err) => {
-                return Err(Refused::passing_error(
-                    goat2_host_ports::ws::remote_panel::validate::fs_gate_error(err),
-                ));
-            }
-            crate::worktree::wiring::WorktreeCwdError::WorktreeMissing { .. }
-            | crate::worktree::wiring::WorktreeCwdError::WorktreeUnreadable { .. } => {
-                return Err(Refused::passing_error(CommandError {
-                    code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
-                    reason: "worktree_missing".to_owned(),
-                    message: err.to_string(),
-                    retryable: false,
-                    details: None,
-                }));
-            }
-        }
-    }
+    prevalidate_user_send(host, &thread_id, &text, &context_records).await?;
     // Before anything is marked sent: a run that already ended, was stopped, fenced or belongs to
     // an earlier engine process writes nothing (the actor's check below is the one that holds;
     // this one keeps such a run from marking uploads sent at all). The same published-runtime
@@ -348,10 +377,6 @@ pub(super) async fn send_with_attachments(
             Reason::NoActiveRun,
             "the calling run is no longer active, so nothing was written",
         ));
-    }
-    // send_input's own size check, before anything is marked sent.
-    if text.len() > BLOB_THRESHOLD_BYTES {
-        return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
     }
     let mut attachments = attachments;
     let mut bound = (Vec::new(), 0);
@@ -366,8 +391,6 @@ pub(super) async fn send_with_attachments(
     ) {
         return Err(*refused);
     }
-    let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
-    let mark_key = (!marked.0.is_empty()).then(|| client_request_id.clone());
     let (from, created_by, sender_thread_id, creation_source) = match &caller_run {
         Some(cr) => (
             InputSource::System,
@@ -394,28 +417,21 @@ pub(super) async fn send_with_attachments(
             attachments,
             context_records,
             mode: Some(mode),
-            client_request_id,
+            client_request_id: client_request_id.clone(),
             model_override,
         },
         ui,
     )
     .await;
-    // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
-    if let Some(key) = key {
-        settle_binding(host, &thread_id, &bound, &key, reply.is_ok());
-    }
-    // Own uploads this call marked sent are pending again when the input was refused before its
-    // line was written: only a passing refusal proves that ([Refused::passing]; the caller check,
-    // the terminal UI hold). Any other refusal (unknown outcome, a failed or fenced write) keeps
-    // them marked, as does a mark another input shares (AttachmentUploads::undo_sent).
-    if let (Some(key), Err(refused)) = (mark_key, &reply)
-        && refused.passing
-    {
-        host.inner
-            .files
-            .uploads()
-            .undo_sent(&thread_id, &marked.0, &key, marked.1);
-    }
+    finish_upload_binding(
+        host,
+        &thread_id,
+        &bound,
+        &marked,
+        &client_request_id,
+        reply.is_ok(),
+        reply.as_ref().err().is_some_and(|r| r.passing),
+    );
     reply
 }
 

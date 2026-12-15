@@ -3,9 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::ModelSelection;
 use goat2_engine_api::TextGenerationRequest;
-use goat2_host_worktree::text_generation_route::resolve_text_generation_route;
+pub(crate) use goat2_host_ports::core::git_text_context::{providers_ready, text_generation_route};
 use serde_json::Value;
 
 use crate::forge::git_actions::{GitActionError, text_generation::GitTextGenerator};
@@ -35,30 +34,6 @@ pub(crate) fn ready(host: &crate::core::Host) -> bool {
     providers_ready(&host.inner.providers, &host.inner.settings)
 }
 
-/// The readiness behind HostStatus.gitTextGeneration and EngineGitTextGenerator::available: some
-/// model can run, the saved one or a fallback ([text_generation_route], #4245).
-fn providers_ready(
-    providers: &crate::providers::Providers,
-    settings: &crate::settings::SettingsStore,
-) -> bool {
-    providers.current().is_some() && text_generation_route(providers, settings).is_some()
-}
-
-/// The background model this host runs now. Before the first provider list exists the saved choice runs when its
-/// provider can start (as before this route existed); after it, [resolve_text_generation_route]
-/// (goat2_host_worktree::text_generation_route).
-pub(crate) fn text_generation_route(
-    providers: &crate::providers::Providers,
-    settings: &crate::settings::SettingsStore,
-) -> Option<ModelSelection> {
-    let saved = settings.get().text_generation_model_selection;
-    let startable = |id: &str| providers.factory_for_start(id).is_ok();
-    match providers.current() {
-        Some(list) => resolve_text_generation_route(&saved, &list, startable),
-        None => startable(saved.instance_id.as_str()).then_some(saved),
-    }
-}
-
 /// Collect bounded, historical thread messages away from the async executor.
 pub(crate) async fn thread_context(
     host: &crate::core::Host,
@@ -76,123 +51,14 @@ pub(crate) async fn thread_context(
     .flatten()
 }
 
-/// The bounded, redacted thread history for PR text (must run on a blocking thread). Every piece
-/// of thread text (title, delivered inputs, items) passes the same redaction as provider handoff
-/// (core/handoff.rs: live P3-V approval values, then the shared credential/token/private-home
-/// rules) before selection, and the rendered context passes it once more, so neither a live
-/// secret nor a credential-shaped value reaches the text generation provider.
+/// The bounded, redacted active-branch thread history for PR text (must run on a blocking thread).
 pub(crate) fn thread_context_from_store(
     store: &dyn crate::store::ThreadStore,
     thread: &goat2_contracts::ThreadId,
     card: &goat2_contracts::ThreadCard,
     values: &crate::secrets::approval_values::ApprovalValues,
 ) -> Option<String> {
-    let redact = |text: &str| crate::core::handoff::redact_handoff_text(values, text);
-    let title = redact(&card.title.to_string());
-    let end = card.applied_seq + 1;
-    {
-        use crate::git_text_history::Message;
-        use goat2_contracts::{DeliveryOutcome, InputId, InputSource, LogEvent};
-        use std::collections::HashMap;
-        let mut delivered: HashMap<InputId, (u64, String)> = HashMap::new();
-        let mut edits: HashMap<InputId, String> = HashMap::new();
-        let mut found = Vec::new();
-        let mut text_bytes = 0usize;
-        let mut before = end;
-        'pages: for _ in 0..400 {
-            let (lines, more) = store.read_page(thread, before, 512).ok()?;
-            let Some(first) = lines.first() else {
-                break;
-            };
-            before = first.seq;
-            for line in lines.into_iter().rev() {
-                match line.event {
-                    LogEvent::InputDelivered(d) if d.outcome == DeliveryOutcome::Accepted => {
-                        delivered
-                            .entry(d.input_id)
-                            .or_insert((line.seq, d.run_id.to_string()));
-                    }
-                    LogEvent::InputChanged(change) if delivered.contains_key(&change.input_id) => {
-                        if let Some(text) = change.text {
-                            edits.entry(change.input_id).or_insert(text);
-                        }
-                    }
-                    LogEvent::InputAccepted(input)
-                        if !matches!(input.from, InputSource::System) =>
-                    {
-                        if let Some((seq, run)) = delivered.remove(&input.input_id) {
-                            let text = edits.remove(&input.input_id).unwrap_or(input.text);
-                            let sender = crate::core::instructions::MessageSender {
-                                raw_text: &text,
-                                created_by: input.created_by.as_ref(),
-                                creation_source: input.creation_source.as_ref(),
-                                sender_thread_id: input.sender_thread_id.as_ref(),
-                                ..Default::default()
-                            };
-                            let text =
-                                redact(&crate::core::instructions::with_message_sender_note(
-                                    &sender, &text,
-                                ));
-                            text_bytes = text_bytes.saturating_add(text.len());
-                            found.push((
-                                seq,
-                                Message {
-                                    role: "user",
-                                    kind: "user_message",
-                                    thread: thread.to_string(),
-                                    run: Some(run),
-                                    id: input.input_id.to_string(),
-                                    provider_thread: None,
-                                    status: "completed".into(),
-                                    text,
-                                },
-                            ));
-                        }
-                    }
-                    LogEvent::ItemCompleted(done) => {
-                        let uses_blob = matches!(
-                            &done.item.body,
-                            goat2_contracts::TurnItemBody::AssistantMessage { .. }
-                                | goat2_contracts::TurnItemBody::ProposedPlan { .. }
-                                | goat2_contracts::TurnItemBody::CommandExecution { .. }
-                        );
-                        let blob = if uses_blob {
-                            match &done.blob {
-                                Some(blob) => Some(
-                                    String::from_utf8(store.read_blob(thread, blob).ok()?).ok()?,
-                                ),
-                                None => None,
-                            }
-                        } else {
-                            None
-                        };
-                        if let Some(mut message) =
-                            crate::git_text_history::from_item(&done.item, blob.as_deref(), &redact)
-                        {
-                            message.text = redact(&message.text);
-                            text_bytes = text_bytes.saturating_add(message.text.len());
-                            found.push((line.seq, message));
-                        }
-                    }
-                    _ => {}
-                }
-                if text_bytes > 16 * 1024 * 1024 {
-                    break 'pages;
-                }
-            }
-            if !more {
-                break;
-            }
-        }
-        found.sort_by_key(|(seq, _)| *seq);
-        let messages: Vec<_> = found.into_iter().map(|(_, message)| message).collect();
-        let prefix = format!("Thread: {title}\n\n");
-        let history = crate::git_text_history::select_with_budget(
-            &messages,
-            16_000usize.saturating_sub(prefix.len()),
-        )?;
-        Some(redact(&format!("{prefix}{history}")))
-    }
+    goat2_host_ports::core::git_text_context::thread_context_from_store(store, thread, card, values)
 }
 
 #[async_trait]

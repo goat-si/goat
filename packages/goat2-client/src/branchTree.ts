@@ -137,18 +137,6 @@ export function projectThreadBranches(lines: ReadonlyArray<LogLine>): ThreadBran
   let rewoundBeforeRunId: string | null = null;
   let nextOrder = 0;
 
-  const stampAncestors = (start: string, seq: number) => {
-    let cur: string | null = start;
-    const seen = new Set<string>();
-    while (cur !== null && !seen.has(cur)) {
-      seen.add(cur);
-      const node = nodes.get(cur);
-      if (!node) break;
-      if (seq > node.lastActiveSeq) node.lastActiveSeq = seq;
-      cur = node.parentRunId;
-    }
-  };
-
   for (const line of lines) {
     ownerHeadBySeq.set(line.seq, activeHead);
     switch (line.type) {
@@ -161,7 +149,10 @@ export function projectThreadBranches(lines: ReadonlyArray<LogLine>): ThreadBran
       case "branch.switched": {
         activeHead = line.activeHeadRunId;
         rewoundBeforeRunId = line.rewoundBeforeRunId ?? null;
-        if (activeHead !== null) stampAncestors(activeHead, line.seq);
+        if (activeHead !== null) {
+          const headNode = nodes.get(activeHead);
+          if (headNode && line.seq > headNode.lastActiveSeq) headNode.lastActiveSeq = line.seq;
+        }
         break;
       }
       case "run.started": {
@@ -169,7 +160,10 @@ export function projectThreadBranches(lines: ReadonlyArray<LogLine>): ThreadBran
         for (const inputId of line.inputIds) {
           inputRunById.set(inputId, line.runId);
         }
-        if (!nodes.has(line.runId)) {
+        const existing = nodes.get(line.runId);
+        if (existing) {
+          if (line.seq > existing.lastActiveSeq) existing.lastActiveSeq = line.seq;
+        } else {
           const node: RunNode = {
             runId: line.runId,
             parentRunId: parent,
@@ -184,7 +178,6 @@ export function projectThreadBranches(lines: ReadonlyArray<LogLine>): ThreadBran
         }
         activeHead = line.runId;
         rewoundBeforeRunId = null;
-        stampAncestors(line.runId, line.seq);
         break;
       }
       case "input.delivered": {
@@ -194,11 +187,22 @@ export function projectThreadBranches(lines: ReadonlyArray<LogLine>): ThreadBran
         break;
       }
       case "run.finished": {
-        stampAncestors(line.runId, line.seq);
+        const finishedNode = nodes.get(line.runId);
+        if (finishedNode && line.seq > finishedNode.lastActiveSeq) finishedNode.lastActiveSeq = line.seq;
         break;
       }
       default:
         break;
+    }
+  }
+
+  // Single O(N) bottom-up pass (reverse creation order): propagate child MRU activity to parents.
+  const byReverseOrder = [...nodes.values()].sort((a, b) => b.creationOrder - a.creationOrder);
+  for (const node of byReverseOrder) {
+    if (node.parentRunId === null) continue;
+    const parent = nodes.get(node.parentRunId);
+    if (parent && node.lastActiveSeq > parent.lastActiveSeq) {
+      parent.lastActiveSeq = node.lastActiveSeq;
     }
   }
 

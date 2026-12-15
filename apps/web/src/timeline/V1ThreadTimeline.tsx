@@ -81,7 +81,7 @@ import { EditFromHereMenu, type EditFromHereMenuState } from "./EditFromHereMenu
 import type { CheckpointRollbackDialogRequest } from "./CheckpointRollbackDialog.tsx";
 import { RewoundBranchBanner } from "./BranchSwitcher.tsx";
 import { DeferredCheckpointRollbackDialog, DeferredRewindBranchDialog } from "./deferredRewindBranchDialog.ts";
-import { useTimelineBranchController } from "./branchActions.ts";
+import { resolveLocalBranchRunId, useTimelineBranchController } from "./branchActions.ts";
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
 import { applyCheckpointPlan, redoCheckpointRestore } from "../state/checkpointPlanRestore.ts";
 import { checkpointLoadErrorBanner, currentThreadUndoMarker, executeCheckpointRollback, isUndoStateValidForThread, resolveCheckpointItemRollbackTarget, useCheckpointRollbackStore, useCheckpointPending, useThreadCheckpoints } from "../state/checkpointRollback.ts";
@@ -656,10 +656,14 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const handleRevertToTurnCount = (targetTurnCount: number, messageId: MessageId) => {
     if (!supportsConversationRollback) return;
     let messageText = "";
+    let rewindRunId: string | null = null;
     for (const projectedItem of projected.visibleTurnItems) {
       const item = projectedItem.item;
       if (item.type === "user_message" && (item.messageId === messageId || String(item.id) === String(messageId))) {
         messageText = collapseCapabilityContextForDraft(item.text);
+        if (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") {
+          rewindRunId = resolveLocalBranchRunId(threadId, item.runId, composed?.runs ?? null);
+        }
         break;
       }
     }
@@ -694,6 +698,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       request,
       anchor,
       canFork: defaultForkEnabled && resolvedRunId !== null,
+      rewindRunId,
     });
   };
 
@@ -798,7 +803,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const statusLine = useThreadStatusLineNode({ card, client, onUnsnooze, onUnsettle });
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
   const branchCtrl = useTimelineBranchController({
-    client, threadId, isRemoteThread, stopped, isWorking, branches: projectedLines.branches, runs: projectedLines.runs,
+    client, threadId, isRemoteThread, stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
     readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, applyMessageToComposer,
   });
 
@@ -955,7 +960,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             <EditFromHereMenu
               state={editFromHereMenu}
               busy={forking || isWorking || isRevertingCheckpoint}
-              onRewindAndEdit={branchCtrl.enabled && editFromHereMenu.request.runId ? () => { const r = editFromHereMenu.request; setEditFromHereMenu(null); if (r.runId) branchCtrl.openRewind({ runId: r.runId, messageText: r.messageText ?? "" }); } : undefined}
+              onRewindAndEdit={branchCtrl.enabled && editFromHereMenu.rewindRunId ? () => { const runId = editFromHereMenu.rewindRunId; const messageText = editFromHereMenu.request.messageText ?? ""; setEditFromHereMenu(null); if (runId) branchCtrl.openRewind({ runId, messageText }); } : undefined}
               onForkAndEdit={handleEditFromHereFork}
               onRestoreFiles={handleEditFromHereRestore}
               checkpointPending={checkpointPending} onRetry={retryCheckpoints}

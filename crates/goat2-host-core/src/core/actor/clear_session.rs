@@ -5,35 +5,37 @@ pub(crate) use bp::{RewindBranchOut, RewindBranchReq};
 use goat2_contracts::{
     BranchExecutionMode as Mode, BranchSwitchedResult, CheckpointRestoreAnswer, Fold,
 };
-use goat2_host_ports::checkpoint_restore::{apply_rewind_checkpoint, serve_checkpoint_redo};
+use goat2_host_ports::checkpoint_restore::{
+    apply_rewind_checkpoint, compensate_rewind_write_failure,
+};
 use goat2_host_ports::core::branch as bp;
 
 impl Actor {
     pub(super) fn reset_preflight_blocker(&self, fold: &Fold, action: &str) -> Option<Refusal> {
-        if !self.fork_holds.is_empty() {
-            return Some(Refusal::new(
+        let msg = if !self.fork_holds.is_empty() {
+            (
                 Reason::ThreadRunning,
                 format!("The thread is being forked; retry {action} once the fork is made."),
-            ));
-        }
-        if !fold.held_inputs.is_empty()
+            )
+        } else if !fold.held_inputs.is_empty()
             || fold
                 .open_requests
                 .iter()
                 .any(|r| r.kind == RequestKind::Resend)
         {
-            return Some(Refusal::new(
+            (
                 Reason::InvalidRequest,
                 format!("Resend or drop the unconfirmed message before {action}."),
-            ));
-        }
-        if !fold.pending_steers.is_empty() {
-            return Some(Refusal::new(
+            )
+        } else if !fold.pending_steers.is_empty() {
+            (
                 Reason::ThreadRunning,
                 format!("A steer is currently in flight; retry {action} once it settles."),
-            ));
-        }
-        None
+            )
+        } else {
+            return None;
+        };
+        Some(Refusal::passing(msg.0, msg.1))
     }
 
     pub(super) async fn stop_for_reset(
@@ -171,13 +173,20 @@ impl Actor {
         })
     }
 
+    fn bot_ref_invalidated(&self, card: &ThreadCard, ref_id: &str) -> bool {
+        let dir = &self.host.options().data_dir;
+        resolve_owning_bot(&self.host, card).is_some_and(|b| {
+            goat2_host_ports::core::bot_reset_fence::invalidates_ref(dir, b.bot_id.as_str(), ref_id)
+        })
+    }
+
     #[inline(never)]
     pub(super) fn switch_branch(
         &mut self,
         target_run_id: RunId,
     ) -> BoxFuture<'_, Result<BranchSwitchedResult, Refusal>> {
         Box::pin(async move {
-            let (card, _) = self.branch_preflight("switching branches")?;
+            let (card, fold) = self.branch_preflight("switching branches")?;
             let tree = self.load_branch_tree().await?;
             let leaf = tree.resolve_leaf(&target_run_id).ok_or_else(|| {
                 Refusal::new(
@@ -186,35 +195,49 @@ impl Actor {
                 )
             })?;
             if tree.active_head.as_ref() == Some(&leaf) {
+                let pending = fold
+                    .branch_state
+                    .as_ref()
+                    .and_then(|b| b.pending_carryover.as_ref())
+                    .is_some();
+                let mode = if pending {
+                    Mode::ContextCarryover
+                } else {
+                    Mode::NativeResume
+                };
                 return Ok(bp::branch_result(
                     self.id.clone(),
                     card.applied_seq,
                     Some(leaf),
-                    Mode::NativeResume,
+                    mode,
                     false,
                     None,
                     None,
                 ));
             }
+            let live_resumable = self.session.as_ref().map(|s| s.session.is_resumable());
+            let can_resume = self
+                .host
+                .inner
+                .providers
+                .factory_for_start(card.engine.provider_instance_id.as_str())
+                .is_ok_and(|(f, _, _)| {
+                    bp::provider_supports_native_resume(&f.capabilities(), live_resumable)
+                });
             self.retire_for_branch(&card, "branch switched").await;
-            let bot_id = resolve_owning_bot(&self.host, &card).map(|b| b.bot_id);
-            let data_dir = self.host.options().data_dir.clone();
             let (mode, engine_ref) = bp::plan_branch_switch_execution(
                 &tree,
                 Some(&leaf),
                 &card.engine.provider_instance_id,
-                |r| {
-                    bot_id.as_ref().is_some_and(|b| {
-                        goat2_host_ports::core::bot_reset_fence::invalidates_ref(
-                            &data_dir,
-                            b.as_str(),
-                            r,
-                        )
-                    })
-                },
+                can_resume,
+                |r| self.bot_ref_invalidated(&card, r),
             );
-            let ev = bp::build_switch_event(leaf.clone(), tree.active_head, mode, engine_ref);
-            let appended = self.write_durable(vec![ev])?;
+            let appended = self.write_durable(vec![bp::build_switch_event(
+                leaf.clone(),
+                tree.active_head,
+                mode,
+                engine_ref,
+            )])?;
             let seq = appended
                 .lines
                 .last()
@@ -237,9 +260,9 @@ impl Actor {
             .inner
             .store
             .card_and_fold(&self.id)
-            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+            .ok_or_else(|| Refusal::passing(Reason::ThreadNotFound, "thread not found"))?;
         if !matches!(self.phase, Phase::Idle) {
-            return Err(Refusal::new(
+            return Err(Refusal::passing(
                 Reason::ThreadRunning,
                 format!("Stop the current turn before {action}."),
             ));
@@ -259,17 +282,26 @@ impl Actor {
             let (card, _) = self.branch_preflight("rewinding the conversation")?;
             let tree = self.load_branch_tree().await?;
             let parent = tree.parent_of(&req.target_run_id).ok_or_else(|| {
-                Refusal::new(
+                Refusal::passing(
                     Reason::InvalidRequest,
                     "target run not found in this thread",
                 )
             })?;
+            bp::validate_rewind_request_input_size(&req)
+                .map_err(|msg| Refusal::passing(Reason::PayloadTooLarge, msg))?;
+            self.retire_for_branch(&card, "branch rewound").await;
+            let (mode, engine_ref) = match parent.as_ref() {
+                None => (Mode::FreshRoot, None),
+                Some(p) => {
+                    self.resolve_rewind_execution(&card, &tree, p, &req.client_request_id)
+                        .await?
+                }
+            };
             let (mut checkpoint_restore, mut redo_id) = (None, None);
             if let Some(turn) = req.restore_checkpoint_turn {
                 let svc = self.host.inner.forge.checkpoints().clone();
-                let ws_host: Arc<dyn crate::api::WsHost> = Arc::new(self.host.clone());
                 let (ans, rid) = apply_rewind_checkpoint(
-                    ws_host,
+                    Arc::new(self.host.clone()),
                     &svc,
                     &self.id,
                     card.resolved_cwd(),
@@ -279,12 +311,14 @@ impl Actor {
                 )
                 .await
                 .map_err(|(c, m)| {
-                    let code = if c == "invalid_request" {
-                        Reason::InvalidRequest
-                    } else {
-                        Reason::NotAvailable
-                    };
-                    Refusal::new(code, m)
+                    Refusal::passing(
+                        if c == "invalid_request" {
+                            Reason::InvalidRequest
+                        } else {
+                            Reason::NotAvailable
+                        },
+                        m,
+                    )
                 })?;
                 if matches!(ans, CheckpointRestoreAnswer::Refused { .. }) {
                     return Ok(RewindBranchOut {
@@ -294,14 +328,6 @@ impl Actor {
                 }
                 (checkpoint_restore, redo_id) = (Some(ans), rid);
             }
-            self.retire_for_branch(&card, "branch rewound").await;
-            let (mode, engine_ref) = match parent.as_ref() {
-                None => (Mode::FreshRoot, None),
-                Some(p) => {
-                    self.resolve_rewind_execution(&card, &tree, p, &req.client_request_id)
-                        .await
-                }
-            };
             let restored = req.restore_checkpoint_turn;
             let (events, input_id) = bp::build_rewind_events(
                 parent.clone(),
@@ -311,19 +337,31 @@ impl Actor {
                 engine_ref,
                 || InputId::new(new_id("in")),
             );
-            let appended = match self.write_durable(events) {
+            if self.is_fenced() {
+                return Err(fenced_refusal());
+            }
+            let appended = match self.host.append_durable(&self.id, events) {
                 Ok(a) => a,
-                Err(err) => {
+                Err(store_err) => {
                     if let Some(rid) = redo_id {
-                        let _ = serve_checkpoint_redo(
+                        let (fence, passing, msg) = compensate_rewind_write_failure(
                             Arc::new(self.host.clone()),
                             self.host.inner.forge.checkpoints(),
                             &self.id,
                             &rid,
+                            &store_err,
                         )
                         .await;
+                        if fence {
+                            self.trip_fence();
+                        }
+                        return Err(if passing {
+                            Refusal::passing(Reason::InvalidRequest, msg)
+                        } else {
+                            Refusal::new(Reason::UnknownOutcome, msg)
+                        });
                     }
-                    return Err(err);
+                    return Err(self.write_failed(&store_err, OnRefused::Refuse));
                 }
             };
             let seq = appended
@@ -331,12 +369,19 @@ impl Actor {
                 .first()
                 .map_or(appended.card.applied_seq, |l| l.seq);
             if input_id.is_some() {
+                self.set_held(false);
                 self.maybe_start();
             }
-            let switched =
-                bp::branch_result(self.id.clone(), seq, parent, mode, true, restored, input_id);
             Ok(RewindBranchOut {
-                branch_switched: Some(switched),
+                branch_switched: Some(bp::branch_result(
+                    self.id.clone(),
+                    seq,
+                    parent,
+                    mode,
+                    true,
+                    restored,
+                    input_id,
+                )),
                 checkpoint_restore,
             })
         })
@@ -348,23 +393,25 @@ impl Actor {
         tree: &bp::BranchTree,
         parent: &RunId,
         request_id: &str,
-    ) -> (Mode, Option<goat2_contracts::EngineRef>) {
+    ) -> Result<(Mode, Option<goat2_contracts::EngineRef>), Refusal> {
         let Ok((factory, target_instance, _)) = self
             .host
             .inner
             .providers
             .factory_for_start(card.engine.provider_instance_id.as_str())
         else {
-            return (Mode::ContextCarryover, None);
+            return Ok((Mode::ContextCarryover, None));
         };
-        let caps = factory.capabilities();
-        let Some((source, source_turn)) = (caps.threads.can_fork_thread
-            && caps.threads.can_fork_from_turn)
-            .then(|| tree.native_fork_source(parent, &card.engine.provider_instance_id))
-            .flatten()
+        let Some((source, source_turn)) =
+            bp::provider_supports_native_turn_fork(&factory.capabilities())
+                .then(|| tree.native_fork_source(parent, &card.engine.provider_instance_id))
+                .flatten()
         else {
-            return (Mode::ContextCarryover, None);
+            return Ok((Mode::ContextCarryover, None));
         };
+        if self.bot_ref_invalidated(card, &source.id) {
+            return Ok((Mode::ContextCarryover, None));
+        }
         let mut target_engine = card.engine.clone();
         target_engine.model_selection = target_engine.model_selection.without_persistence();
         let spec = crate::engine::NativeForkSpec {
@@ -375,11 +422,10 @@ impl Actor {
             target_engine,
             target_instance,
         };
-        match tokio::time::timeout(std::time::Duration::from_secs(20), factory.fork(spec)).await {
-            Ok(Ok(r)) if r.driver == source.driver && !r.id.trim().is_empty() => {
-                (Mode::NativeFork, Some(r))
-            }
-            _ => (Mode::ContextCarryover, None),
-        }
+        let res = tokio::time::timeout(std::time::Duration::from_secs(20), factory.fork(spec))
+            .await
+            .map_err(|_| ());
+        bp::classify_rewind_fork_result(&source.driver, res)
+            .map_err(|msg| Refusal::new(Reason::UnknownOutcome, msg))
     }
 }

@@ -6,7 +6,9 @@ import { userEvent } from "vitest/browser";
 import type { BranchSiblingInfo } from "@goat2/client";
 import { BranchSwitcher, RewoundBranchBanner } from "./BranchSwitcher.tsx";
 import { RewindBranchDialog } from "./RewindBranchDialog.tsx";
-import { projectGoat2Lines } from "./projectThread.ts";
+import { EditFromHereMenu } from "./EditFromHereMenu.tsx";
+import { resolveLocalBranchRunId } from "./branchActions.ts";
+import { projectGoat2Lines, qualifyHistoryId } from "./projectThread.ts";
 import { loadWebLocale, setWebLocaleForTest, t } from "../i18n/index.ts";
 import type { LogLine } from "../host/wire.ts";
 
@@ -186,4 +188,56 @@ it("projects only active-branch items in projectGoat2Lines and exposes sibling m
     prevRunId: "r2",
     nextRunId: null,
   });
+});
+
+it("unwraps fork-qualified runIds for current thread and rejects inherited parent rows", () => {
+  const composedRuns = new Map([
+    [qualifyHistoryId("parent_t", "r_parent"), { sourceThreadId: "parent_t", originalRunId: "r_parent" }],
+    [qualifyHistoryId("child_t", "r_child"), { sourceThreadId: "child_t", originalRunId: "r_child" }],
+  ]);
+  expect(resolveLocalBranchRunId("child_t", qualifyHistoryId("parent_t", "r_parent"), composedRuns)).toBeNull();
+  expect(resolveLocalBranchRunId("child_t", qualifyHistoryId("child_t", "r_child"), composedRuns)).toBe("r_child");
+  expect(resolveLocalBranchRunId("child_t", "r_plain", null)).toBe("r_plain");
+});
+
+it("passes message's own rewindRunId (not previous checkpoint runId) from EditFromHereMenu", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onRewind = vi.fn();
+  const state = {
+    request: {
+      threadId: "t1",
+      turn: 1,
+      runId: "r1",
+      source: "user-message" as const,
+      messageText: "Turn 2 prompt",
+      filesSummary: null,
+      restoreSafety: null,
+    },
+    anchor: { x: 40, y: 40 },
+    canFork: true,
+    rewindRunId: "r2",
+  };
+  try {
+    root.render(
+      <EditFromHereMenu
+        state={state}
+        busy={false}
+        onRewindAndEdit={() => onRewind(state.rewindRunId)}
+        onForkAndEdit={() => undefined}
+        onRestoreFiles={() => undefined}
+        onCopyPrompt={() => undefined}
+        checkpointPending={null}
+        onRetry={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="rewind"]')).not.toBeNull());
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="rewind"]')!);
+    expect(onRewind).toHaveBeenCalledWith("r2");
+  } finally {
+    root.unmount();
+    host.remove();
+  }
 });

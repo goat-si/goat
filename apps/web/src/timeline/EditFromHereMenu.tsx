@@ -10,6 +10,8 @@ export interface EditFromHereMenuState {
   readonly request: CheckpointRollbackDialogRequest;
   readonly anchor: { readonly x: number; readonly y: number };
   readonly canFork: boolean;
+  /** Current-thread raw runId of the clicked message itself (for in-thread Rewind & Edit); null for inherited/steer rows. */
+  readonly rewindRunId?: string | null | undefined;
 }
 
 export interface EditFromHereMenuProps {

@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// A prepared handoff: its completed item, the bot brief's handoff context, the fallback prompt.
+/// A prepared handoff: completed item, bot brief handoff ctx, fallback prompt, carryover error.
 pub(super) type TurnHandoff = (
     Option<ItemCompleted>,
     Option<crate::bot::brief::HandoffContext>,
+    Option<String>,
     Option<String>,
 );
 
@@ -150,6 +151,7 @@ impl Actor {
             && crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
         let mut bot_handoff_ctx: Option<crate::bot::brief::HandoffContext> = None;
         let mut fallback_handoff_prompt: Option<String> = None;
+        let mut carryover_error: Option<String> = None;
         let handoff_completed = if let Some(pending) = pending_handoff {
             let now = crate::util::now_rfc3339();
             self.host.item_started(
@@ -257,7 +259,7 @@ impl Actor {
                     self.host.inner.secrets.approval_values().clone(),
                     self.host.inner.providers.redaction_values(),
                 );
-                if let Ok(Ok(Some(ctx))) = tokio::task::spawn_blocking(move || {
+                match tokio::task::spawn_blocking(move || {
                     goat2_host_ports::core::branch::prepare_branch_carryover(
                         store.as_ref(),
                         &thread_id,
@@ -270,12 +272,26 @@ impl Actor {
                 })
                 .await
                 {
-                    crate::core::handoff::prepend_handoff_context(&ctx, inputs);
+                    Ok(Ok(Some(ctx))) => {
+                        crate::core::handoff::prepend_handoff_context(&ctx, inputs);
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) => {
+                        carryover_error = Some(format!("cannot prepare branch carryover: {err}"));
+                    }
+                    Err(err) => {
+                        carryover_error = Some(format!("cannot prepare branch carryover: {err}"));
+                    }
                 }
             }
             None
         };
-        (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt)
+        (
+            handoff_completed,
+            bot_handoff_ctx,
+            fallback_handoff_prompt,
+            carryover_error,
+        )
     }
 
     /// The capability mask to commit once this turn is accepted, after prepending any

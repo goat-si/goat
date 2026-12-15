@@ -78,7 +78,7 @@ pub(super) async fn execute_8(
             thread_id,
             target_run_id,
             new_text,
-            attachments,
+            mut attachments,
             context_records,
             restore_checkpoint_turn,
             expected_plan_hash,
@@ -92,9 +92,31 @@ pub(super) async fn execute_8(
                 )
                 .into());
             }
-            let out = ask(host, &thread_id, |reply| Msg::RewindBranch {
+            let has_send =
+                new_text.is_some() || !attachments.is_empty() || !context_records.is_empty();
+            let (mut bound, mut marked) = ((Vec::new(), 0), (Vec::new(), 0));
+            if has_send {
+                super::send::prevalidate_user_send(
+                    host,
+                    &thread_id,
+                    new_text.as_deref().unwrap_or(""),
+                    &context_records,
+                )
+                .await?;
+                if let Some(refused) = super::send::resolve_attachments_in_place(
+                    host,
+                    &thread_id,
+                    &mut attachments,
+                    &mut bound,
+                    &mut marked,
+                    &client_request_id,
+                ) {
+                    return Err(*refused);
+                }
+            }
+            let reply = ask(host, &thread_id, |reply| Msg::RewindBranch {
                 req: goat2_host_ports::core::branch::RewindBranchReq {
-                    client_request_id,
+                    client_request_id: client_request_id.clone(),
                     target_run_id,
                     new_text,
                     attachments,
@@ -104,7 +126,17 @@ pub(super) async fn execute_8(
                 },
                 reply,
             })
-            .await?;
+            .await;
+            super::send::finish_upload_binding(
+                host,
+                &thread_id,
+                &bound,
+                &marked,
+                &client_request_id,
+                reply.is_ok(),
+                reply.as_ref().err().is_some_and(|r| r.passing),
+            );
+            let out = reply?;
             Ok(CommandValue {
                 thread_id: Some(thread_id),
                 branch_switched: out.branch_switched.map(Box::new),

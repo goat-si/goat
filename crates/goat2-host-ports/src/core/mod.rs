@@ -18,6 +18,8 @@ pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
 pub mod fork;
+/// Redacted, branch-isolated thread history renderer for PR text generation.
+pub mod git_text_context;
 /// Engine-agnostic goal control helpers (`USER_STOP` auto-pause).
 pub mod goal_control;
 /// The GOAT 1 thread history import command, host free (#5518).

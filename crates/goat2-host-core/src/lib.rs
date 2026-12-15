@@ -32,6 +32,7 @@ pub mod forge;
 pub mod gate_log;
 pub mod gateway;
 mod git_text;
+#[cfg(test)]
 use goat2_host_worktree::git_text_history;
 pub mod grants;
 pub mod html_render;

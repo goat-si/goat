@@ -118,4 +118,73 @@ describe("projectThreadBranches", () => {
     expect(rewound.rejoinRunId).toBe("run_4");
     expect(rewound.rewoundBeforeRunId).toBe("run_4");
   });
+
+  it("handles rewind to root, accepted steer delivery, and nested MRU selection", () => {
+    const lines: LogLine[] = [
+      ...makeTurn(2, "r1", "in1", "First root prompt"),
+      {
+        v: 1,
+        seq: 6,
+        at: TS,
+        type: "input.accepted",
+        inputId: "in1_steer",
+        from: { kind: "user" },
+        mode: "steer",
+        text: "Mid-run steer",
+        clientRequestId: "c-steer",
+      },
+      {
+        v: 1,
+        seq: 7,
+        at: TS,
+        type: "input.delivered",
+        inputId: "in1_steer",
+        runId: "r1",
+        as: "steer",
+        outcome: "accepted",
+      },
+      {
+        v: 5,
+        seq: 8,
+        at: TS,
+        type: "branch.switched",
+        activeHeadRunId: null,
+        previousHeadRunId: "r1",
+        rewoundBeforeRunId: "r1",
+        executionMode: "fresh_root",
+      },
+    ];
+    const atRoot = projectThreadBranches(lines);
+    expect(atRoot.hasBranches).toBe(true);
+    expect(atRoot.activeHeadRunId).toBeNull();
+    expect(atRoot.activeRunIds.size).toBe(0);
+    expect(atRoot.rejoinRunId).toBe("r1");
+
+    const withBranch2: LogLine[] = [
+      ...lines,
+      ...makeTurn(9, "r2", "in2", "Second root prompt"),
+      ...makeTurn(13, "r3", "in3", "Follow-up on root 2"),
+      {
+        v: 5,
+        seq: 17,
+        at: TS,
+        type: "branch.switched",
+        activeHeadRunId: "r1",
+        previousHeadRunId: "r3",
+        executionMode: "context_carryover",
+      },
+    ];
+    const backToR1 = projectThreadBranches(withBranch2);
+    expect(backToR1.activeHeadRunId).toBe("r1");
+    expect(backToR1.activeRunIds).toEqual(new Set(["r1"]));
+    expect(backToR1.visibleLineSeqs?.has(6)).toBe(true);
+    expect(backToR1.siblingsByRunId.get("r1")).toEqual({
+      runId: "r1",
+      index: 1,
+      total: 2,
+      siblings: ["r1", "r2"],
+      prevRunId: null,
+      nextRunId: "r2",
+    });
+  });
 });

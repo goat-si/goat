@@ -10,6 +10,8 @@ import type { ConversationSubagentCandidate } from "./conversationLinks.ts";
 export interface TimelineBranchContextValue {
   readonly branches: ThreadBranchProjection;
   readonly switching: boolean;
+  /** Maps a projected row `runId` (which may be fork-qualified) back to a current-thread raw runId, or null if inherited. */
+  readonly resolveLocalRunId: (projectedRunId: string) => string | null;
   readonly onSwitchBranch: (targetRunId: string) => void;
   readonly onOpenRewind: (target: { readonly runId: string; readonly messageText: string }) => void;
 }

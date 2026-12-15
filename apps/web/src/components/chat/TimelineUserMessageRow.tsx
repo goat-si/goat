@@ -507,7 +507,8 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     );
   };
 
-  const runId = row.projectedItem?.item.runId ?? null;
+  const isSteerRow = row.message.inputIntent === "steer" || row.message.inputIntent === "promoted_queued_to_steer";
+  const runId = !isSteerRow && branchCtx && row.projectedItem?.item.runId ? branchCtx.resolveLocalRunId(row.projectedItem.item.runId) : null;
   const siblingInfo = runId ? (branchCtx?.branches.siblingsByRunId.get(runId) ?? null) : null;
   const canRewindThisRow = branchCtx !== null && runId !== null && !folded && userMessage.attribution !== "t3code" && userMessage.attribution !== "guest";
   const branchDisabled = activity.isWorking || (branchCtx?.switching ?? false);
