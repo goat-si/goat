@@ -259,6 +259,9 @@
       "client:codex_hooks": {
         "mobile": "na: the host refuses hook trust/enable writes and remote or cwd probes on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs): approving unsandboxed Codex hooks stays on the local desktop/web UI; mobile fails safe without running untrusted hooks"
       },
+      "client:compact_storage": {
+        "mobile": "na: the host refuses storage compaction on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone_policy.rs). Compact storage runs from the local Settings > Storage page."
+      },
       "client:create_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },

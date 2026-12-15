@@ -479,7 +479,7 @@ fn a_run_started_during_the_seal_stops_the_pack() {
 /// needs no writable log.
 #[test]
 fn a_held_read_waits_for_the_seal_and_sees_one_layout() {
-    use std::sync::{Arc, Barrier};
+    use std::sync::{Arc, Barrier, mpsc};
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(open_with(dir.path(), Faults::default()));
     let t = tid("t");
@@ -495,11 +495,14 @@ fn a_held_read_waits_for_the_seal_and_sees_one_layout() {
     };
     reached.wait();
     goat2_thread_store::testing::pause_compactions(&store, None);
+    let (signal, events) = mpsc::channel();
     let reader = {
         let (store, t) = (store.clone(), t.clone());
         std::thread::spawn(move || {
+            signal.send(()).unwrap();
             store
                 .with_thread_held(&t, |dir| {
+                    signal.send(()).unwrap();
                     (
                         segments(dir.parent().unwrap().parent().unwrap()),
                         loose_txt(dir.parent().unwrap().parent().unwrap()),
@@ -508,12 +511,21 @@ fn a_held_read_waits_for_the_seal_and_sees_one_layout() {
                 .unwrap()
         })
     };
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(!reader.is_finished(), "the held read waits for the seal");
+    // Start the observation window only once the reader is about to request the lock.
+    events
+        .recv_timeout(Duration::from_secs(10))
+        .expect("reader started");
+    let entered = events.recv_timeout(Duration::from_millis(100));
     release.wait();
     cold.join().unwrap().unwrap();
     // Sealed and packed before the read, or neither: here the seal finished first.
     let (segs, _) = reader.join().unwrap();
+    assert_eq!(
+        entered,
+        Err(mpsc::RecvTimeoutError::Timeout),
+        "the held read waits for the seal"
+    );
+    events.try_recv().expect("reader entered after the seal");
     assert_eq!(segs, 1);
     assert!(matches!(
         store.with_thread_held(&tid("absent"), |_| ()),
