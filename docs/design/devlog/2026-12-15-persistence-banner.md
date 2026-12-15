@@ -75,3 +75,18 @@ action records and a component boundary. The same production build measured 2,95
 the size limit nor when the controls are available changed. The 15 bundle checks, 99 web tests and
 three browser scenarios passed. Both light-theme running screenshots were byte-identical to the prior
 render. The separate mobile file sharing case passed in isolation and with the banner tests.
+
+## CI follow-up
+
+The web shard on `2a177a7a335` finished 2,849 tests, then an unmounted Bot copy button called
+React after the test window had closed. The same job also covers message and table copy. GOAT 1
+`bd37d35b333` cleans up a successful copy in `apps/web/src/hooks/useCopyToClipboard.ts:288–294`.
+In GOAT 2 a pending clipboard operation can finish after cleanup. The feedback now uses the same
+subscription-scoped deadline as the composer, with the latest copy taking precedence.
+
+Three new checks reproduced a leftover timer, a timer created after unmount and an obsolete failure
+replacing a newer success. A fourth checks denial followed by retry. The remote mention test also
+reproduced a missing menu item at its fixed 30 ms sample. It now waits for the exact machine and
+thread row to appear before clicking. All 20 targeted tests passed with the original wire, ownership
+and chip assertions. The final production first frame including a terminal drawer was 2,958,969 bytes
+gzipped.

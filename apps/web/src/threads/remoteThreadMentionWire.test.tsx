@@ -229,6 +229,16 @@ function appendTextToEditor(textbox: HTMLElement, text: string): void {
   });
 }
 
+// Wait for the specific row to be committed, including when the picker needs a host search.
+function waitForThreadOption(id: string) {
+  return vi.waitFor(async () => {
+    await act(async () => {});
+    const row = document.querySelector<HTMLButtonElement>(`[data-composer-item-id="thread:${id}"]`);
+    if (!row) throw new Error(`Mention picker is missing thread ${id}`);
+    return row;
+  });
+}
+
 describe("remote @thread mention wire flow through ThreadColumn", () => {
   it("picks a real remote card row from @ picker, persists machine across draft reload, and emits send_input with machine", async () => {
     const transport = new TestTransport();
@@ -266,19 +276,12 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
     expect(textbox).not.toBeNull();
     appendTextToEditor(textbox!, "@Probe");
 
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr-shared-1"]`,
-    );
-    expect(remoteOption).not.toBeNull();
-    expect(remoteOption!.textContent).toContain("Probe Air Code Word Recall");
-    expect(remoteOption!.textContent).toContain("macbookair");
+    const remoteOption = await waitForThreadOption(`${remoteMachine.nodeId}:thr-shared-1`);
+    expect(remoteOption.textContent).toContain("Probe Air Code Word Recall");
+    expect(remoteOption.textContent).toContain("macbookair");
 
     act(() => {
-      remoteOption!.click();
+      remoteOption.click();
     });
 
     await act(async () => {
@@ -360,15 +363,9 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
 
     // 1. Pick local thread first
     appendTextToEditor(textbox, "@Decoy");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const localOption = document.querySelector<HTMLButtonElement>(
-      '[data-composer-item-id="thread:thr-same"]',
-    );
-    expect(localOption).not.toBeNull();
+    const localOption = await waitForThreadOption("thr-same");
     act(() => {
-      localOption!.click();
+      localOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -376,15 +373,9 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
 
     // 2. Pick remote thread with identical threadId
     appendTextToEditor(textbox, "@Probe");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr-same"]`,
-    );
-    expect(remoteOption).not.toBeNull();
+    const remoteOption = await waitForThreadOption(`${remoteMachine.nodeId}:thr-same`);
     act(() => {
-      remoteOption!.click();
+      remoteOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -479,17 +470,9 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
     const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
     appendTextToEditor(textbox, "@Probe");
 
-    // Wait for search_threads debounce (180ms default) + render.
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 260));
-    });
-
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      '[data-composer-item-id="thread:dev-air-search:thr-air-old"]',
-    );
-    expect(remoteOption).not.toBeNull();
+    const remoteOption = await waitForThreadOption("dev-air-search:thr-air-old");
     act(() => {
-      remoteOption!.click();
+      remoteOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -582,21 +565,14 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
 
     // 1. Type "@probe air"
     appendTextToEditor(textbox, "@probe air");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-
     // 2. Mouse-click the macbookair row (pointerdown -> mousedown -> click)
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr_22d6ecb1"]`,
-    );
-    expect(remoteOption).not.toBeNull();
-    expect(remoteOption!.textContent).toContain("Probe Air Code Word Recall");
-    expect(remoteOption!.textContent).toContain("macbookair");
+    const remoteOption = await waitForThreadOption(`${remoteMachine.nodeId}:thr_22d6ecb1`);
+    expect(remoteOption.textContent).toContain("Probe Air Code Word Recall");
+    expect(remoteOption.textContent).toContain("macbookair");
     act(() => {
-      remoteOption!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
-      remoteOption!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-      remoteOption!.click();
+      remoteOption.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+      remoteOption.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      remoteOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -692,30 +668,18 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
 
     const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
     appendTextToEditor(textbox, "/side @Local Architecture");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const localOption = document.querySelector<HTMLButtonElement>(
-      '[data-composer-item-id="thread:thr-local-ref"]',
-    );
-    expect(localOption).not.toBeNull();
+    const localOption = await waitForThreadOption("thr-local-ref");
     act(() => {
-      localOption!.click();
+      localOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
 
     appendTextToEditor(textbox, "@Probe Air");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr-air-ref"]`,
-    );
-    expect(remoteOption).not.toBeNull();
+    const remoteOption = await waitForThreadOption(`${remoteMachine.nodeId}:thr-air-ref`);
     act(() => {
-      remoteOption!.click();
+      remoteOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -786,15 +750,9 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
 
     // 1. Local @thread mention is still allowed when host_status omits remoteThreadContext.
     appendTextToEditor(textbox, "@Local Allowed");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const localOption = document.querySelector<HTMLButtonElement>(
-      '[data-composer-item-id="thread:thr-local-ref-old"]',
-    );
-    expect(localOption).not.toBeNull();
+    const localOption = await waitForThreadOption("thr-local-ref-old");
     act(() => {
-      localOption!.click();
+      localOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -806,15 +764,9 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
 
     // 2. Remote @thread mention is refused with a visible notice instead of silently stripping machine.
     appendTextToEditor(textbox, "@Probe Air");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr-air-old-host"]`,
-    );
-    expect(remoteOption).not.toBeNull();
+    const remoteOption = await waitForThreadOption(`${remoteMachine.nodeId}:thr-air-old-host`);
     act(() => {
-      remoteOption!.click();
+      remoteOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -930,15 +882,9 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
     expect(editors).toHaveLength(2);
     const sideEditor = editors[1]!;
     appendTextToEditor(sideEditor, "@Probe Air");
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr-air-legacy-2"]`,
-    );
-    expect(remoteOption).not.toBeNull();
+    const remoteOption = await waitForThreadOption(`${remoteMachine.nodeId}:thr-air-legacy-2`);
     act(() => {
-      remoteOption!.click();
+      remoteOption.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
