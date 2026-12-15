@@ -10,6 +10,7 @@ import { useProviderEntries } from "../providers/context.tsx";
 import { renderProviderGlyph } from "../components/chat/ProviderInstanceIcon";
 import { XIcon } from "../components/solar";
 import { formatElapsedDurationLabel, formatRelativeTimeLabel } from "../timestampFormat";
+import { machineLoadPercent } from "./hostMetrics";
 import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
@@ -213,10 +214,6 @@ function connectionStatusKey(
   }
 }
 
-function sampleLoadPercent(sample: HostSample): number | null {
-  return sample.loadPerCore === null ? null : Math.min(100, Math.round(sample.loadPerCore * 100));
-}
-
 function sampleMemPercent(sample: HostSample): number | null {
   return sample.memoryTotalBytes > 0
     ? Math.min(100, Math.max(0, Math.round((sample.memoryUsedBytes / sample.memoryTotalBytes) * 100)))
@@ -343,7 +340,6 @@ export function FleetMachineSessionsPanel(props: FleetMachineSessionsPanelProps)
   const sessions = isOffline ? [] : selectMachineSessions(cards, machine.id, view.currentMachineId);
   const providersById = buildProviderDriverMap(providers);
 
-  const loadPct = sample ? sampleLoadPercent(sample) : null;
   const memPct = sample ? sampleMemPercent(sample) : null;
   const openState = useMachineOpenState(machine.id === view.currentMachineId ? null : machine.id);
   const openError = openState.status === "error";
@@ -367,8 +363,12 @@ export function FleetMachineSessionsPanel(props: FleetMachineSessionsPanelProps)
       accent: true,
     });
   }
-  if (!isOffline && loadPct !== null) {
-    headerMetrics.push({ key: "load", label: webT("fleet.sessions.loadMetric", { value: loadPct }) });
+  if (!isOffline && sample) {
+    const value = Math.min(100, machineLoadPercent(sample));
+    const label = sample.loadPerCore == null
+      ? `${webT("fleet.analysis.colCpu")} ${value}%`
+      : webT("fleet.sessions.loadMetric", { value });
+    headerMetrics.push({ key: "load", label });
   }
   if (!isOffline && memPct !== null) {
     headerMetrics.push({ key: "mem", label: webT("fleet.sessions.memMetric", { value: memPct }) });

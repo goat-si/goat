@@ -1,6 +1,6 @@
 //! Tests of [super] (the composed GOAT session instructions), moved out of instructions.rs.
 
-use super::catalog_index::MCP_CATALOG_GROUPS;
+use super::catalog_index::groups::MCP_CATALOG_GROUPS;
 use super::framing::*;
 use super::*;
 use crate::skills::builtin::code_mode_skill_pointer;

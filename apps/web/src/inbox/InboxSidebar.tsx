@@ -1,5 +1,6 @@
 // Unified Inbox left sidebar: flat inline search, Waiting (N) header with compact category filter,
 // and strict 2-line selectable rows (blue needs-you dot, title, relative age, kind tag, 1-line summary).
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useRef } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { orderDecisionQueue, type DecisionItem } from "../lib/decisionInboxAtoms";
@@ -83,7 +84,7 @@ function InboxSidebarItemRow({
   const parentTitle = parentShell?.title || item.routing.parentTitle;
   const title = shell?.title || item.routing.threadTitle || t("inbox.untitledThread");
   const label = itemKindLabel(item, t);
-  const summary = itemSummary(item, t);
+  const summary = goatBotPreviewText(itemSummary(item, t)) || label;
   const machineLabel = meta.machine ? t("inbox.onMachine", { machine: meta.machine.name || meta.machine.nodeId }) : null;
   const secondaryText = machineLabel
     ? `${machineLabel} · ${summary}`
@@ -136,7 +137,7 @@ function InboxSidebarCardRow({
   const t = useWebT();
   const title = row.title || t("inbox.untitledThread");
   const label = t("inbox.kind.needsYou");
-  const summary = row.summary || t("inbox.needsYouFallback");
+  const summary = goatBotPreviewText(row.summary) || t("inbox.needsYouFallback");
 
   if (row.outdated) {
     return (
@@ -209,12 +210,16 @@ export function InboxSidebar({
       ? selectedKey
       : (entries.find((entry) => entry.kind === "item" || !entry.row.outdated)?.key ?? null);
 
-  const filters: ReadonlyArray<{ readonly id: InboxFilter; readonly label: string }> = [
-    { id: "all", label: t("inbox.filter.all") },
-    { id: "decisions", label: t("inbox.filter.decisions") },
-    { id: "approvals", label: t("inbox.filter.approvals") },
-    { id: "questions", label: t("inbox.filter.questions") },
-  ];
+  const filterPairs = [
+    [
+      { id: "all", label: t("inbox.filter.all") },
+      { id: "decisions", label: t("inbox.filter.decisions") },
+    ],
+    [
+      { id: "approvals", label: t("inbox.filter.approvals") },
+      { id: "questions", label: t("inbox.filter.questions") },
+    ],
+  ] as const;
 
   const hasActiveFilter = filter !== "all" || query.trim().length > 0;
   const totalUnfiltered = items.length + cardRows.length;
@@ -279,17 +284,22 @@ export function InboxSidebar({
           data-inbox-filters=""
           className="goat2-inbox-filters"
         >
-          {filters.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              data-inbox-filter={option.id}
-              aria-pressed={filter === option.id}
-              onClick={() => onFilterChange(option.id)}
-              className="goat2-inbox-filter-btn"
-            >
-              {option.label}
-            </button>
+          {/* Keep the last filter from wrapping onto a row by itself. */}
+          {filterPairs.map((pair) => (
+            <div key={pair[0].id} className="goat2-inbox-filter-pair">
+              {pair.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-inbox-filter={option.id}
+                  aria-pressed={filter === option.id}
+                  onClick={() => onFilterChange(option.id)}
+                  className="goat2-inbox-filter-btn"
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
       </div>
@@ -319,9 +329,8 @@ export function InboxSidebar({
             )}
           </ul>
         ) : !snapshot.isLoading && hasActiveFilter && totalUnfiltered > 0 ? (
-          <div className="flex flex-col items-start gap-2 px-2.5 py-4 text-xs text-muted-foreground">
+          <div className="flex flex-col items-start gap-2 px-2 py-4 text-xs">
             <p className="m-0 font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
-            <p className="m-0">{t("inbox.filteredEmptyDescription")}</p>
             <button
               type="button"
               data-inbox-clear-filters=""
@@ -329,16 +338,13 @@ export function InboxSidebar({
                 onQueryChange("");
                 onFilterChange("all");
               }}
-              className="mt-1 cursor-pointer rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+              className="cursor-pointer rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
             >
               {t("inbox.clearFilters")}
             </button>
           </div>
         ) : !snapshot.isLoading ? (
-          <div className="flex flex-col gap-1 px-2.5 py-4 text-xs text-muted-foreground">
-            <p className="m-0 font-medium text-foreground">{t("inbox.emptyTitle")}</p>
-            <p className="m-0 leading-relaxed">{t("inbox.emptyDescription")}</p>
-          </div>
+          <p className="m-0 px-2 py-4 text-xs font-medium text-foreground">{t("inbox.emptyTitle")}</p>
         ) : null}
       </div>
     </aside>

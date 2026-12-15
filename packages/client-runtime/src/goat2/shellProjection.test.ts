@@ -29,6 +29,15 @@ const valid = (snapshot: ReturnType<typeof projectShellSnapshot>) => {
 const iso = (date: DateTime.Utc | null | undefined) => date ? DateTime.formatIso(date) : null;
 
 describe("GOAT 2 shell projection", () => {
+  it("presents plain card text to mobile without changing the host card", () => {
+    const raw = "**머지** [PR](https://example.com) `goat_thread_send`";
+    const source = card("child", { latestAnswerExcerpt: raw });
+    const snapshot = projectShellSnapshot([source], [], "host");
+    valid(snapshot);
+    expect(presentThreadShell(EnvironmentId.make("env"), snapshot.threads[0]!).source.latestAnswerExcerpt)
+      .toBe("머지 PR goat_thread_send");
+    expect(source.latestAnswerExcerpt).toBe(raw);
+  });
   it("carries GOAT 2 bot identity into the presented source", () => {
     const cards = [card("thr_abc123", { kind: "bot", botId: "main" }), card("thr_def456", { kind: "bot", botId: "member" })];
     const snapshot = projectShellSnapshot(cards, [], "host");

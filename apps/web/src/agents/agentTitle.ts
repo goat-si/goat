@@ -7,6 +7,7 @@ function formatSubagentDisplayTitle(title: string): string {
   return name.replace(/(^|\s)\S/gu, letter => letter.toUpperCase()) || displayTitle
 }
 
+import { goatBotPreviewText, previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import type { AgentEntry } from './model'
 
 const nicknames = ['Galileo', 'Kepler', 'Noether', 'Hopper', 'Curie', 'Turing', 'Lovelace', 'Faraday']
@@ -19,14 +20,14 @@ export function agentName(agent: AgentEntry, _index: number): string {
 }
 
 export function agentTask(task: string | null): string {
-  let text = task?.trim() ?? ''
+  let text = previewPrefix(task ?? '').trim()
   const tag = /^(?:\s*\[[A-Z0-9_-]+\][^\n]*\n?)+/u.exec(text)
   if (tag) {
     const rest = text.slice(tag[0].length).trim()
     if (rest) text = rest
     else text = text.replace(/^\s*\[[A-Z0-9_-]+\]\s*/u, '')
   }
-  text = text.replace(/\s+/gu, ' ').trim()
+  text = goatBotPreviewText(text)
   if (text.length <= 80) return text
   let end = 77
   const previous = text.charCodeAt(end - 1), next = text.charCodeAt(end)

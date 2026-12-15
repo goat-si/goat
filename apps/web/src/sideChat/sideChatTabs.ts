@@ -2,6 +2,7 @@
 // shows as tabs, in what order, and what the next one is called. GOAT 2 code beside the verbatim v1 sideChat.logic.ts:
 // listSideChatThreads is v1 findSideChatThread's filter (same environment, sideChatOf the parent, not archived or deleted)
 // returning every live side chat instead of the newest one. Listed in docs/PROVENANCE.md (P3-T side chat).
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
@@ -102,13 +103,13 @@ export function sideChatAutoSummary(
     for (const line of lines) {
       if (line.type !== "input.accepted") continue;
       if (line.from?.kind !== undefined && line.from.kind !== "user") continue;
-      if (typeof line.text === "string" && line.text.trim().length > 0) {
-        const truncated = truncateSideChatSummary(line.text, maxChars);
+      if (typeof line.text === "string" && line.text.length > 0) {
+        const truncated = truncateSideChatSummary(goatBotPreviewText(line.text), maxChars);
         if (truncated.length > 0) return truncated;
       }
     }
   }
-  const excerpt = card?.latestAnswerExcerpt?.trim() ?? "";
+  const excerpt = goatBotPreviewText(card?.latestAnswerExcerpt ?? "");
   if (excerpt.length > 0) {
     const truncated = truncateSideChatSummary(excerpt, maxChars);
     if (truncated.length > 0) return truncated;

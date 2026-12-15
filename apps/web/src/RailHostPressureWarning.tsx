@@ -9,6 +9,7 @@ import { TriangleAlertIcon } from "./components/solar";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./components/ui/popover";
 import { formatBytes } from "./lib/formatBytes";
 import { HintTooltip } from "./HintTooltip.tsx";
+import { railFooterButton, railFooterIconSize } from "./shell/railFooter.ts";
 import { type StrainKind, type StrainedMachine, strainedMachines, useFleetLoad } from "./hostLoad";
 
 type WebT = ReturnType<typeof useWebT>;
@@ -32,11 +33,13 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
               type="button"
               aria-label={title}
               data-host-pressure={strained.map((entry) => entry.nodeId).join(" ")}
-              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-control-surface text-warning outline-hidden ring-ring transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset"
+              {...railFooterButton}
+              className="relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--goat2-muted)] data-popup-open:bg-accent"
             />
           }
         >
-          <TriangleAlertIcon className="size-4" aria-hidden />
+          <TriangleAlertIcon size={railFooterIconSize} aria-hidden />
+          <span aria-hidden className="absolute top-0.5 right-0.5 size-1/5 rounded-full bg-[var(--goat2-status-warn)]" />
         </PopoverTrigger>
       </HintTooltip>
       <PopoverPopup side="right" align="end">

@@ -1,3 +1,4 @@
+import { threadAnswerPreview } from "@goat2/client/goat-bot-preview-text";
 import {
   OrchestrationV2ProviderGoal,
   OrchestrationV2ShellSnapshot,
@@ -362,7 +363,7 @@ function shell(
     ...(card.workspace?.mode ? { workspaceMode: card.workspace.mode } : {}),
     lineage: { parentThreadId: parent, relationshipToParent: card.parent ? "subagent" : card.forkedFrom ? "fork" : null, rootThreadId: root },
     ...(launchedBy !== undefined ? { launchedBy } : {}),
-    createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160),
+    createdBy: attribution.createdBy, creationSource: attribution.creationSource, latestAnswerExcerpt: threadAnswerPreview(card.latestAnswerExcerpt),
     sideChatOf: card.sideChatOf ?? null, forkedFrom: fork, activeProviderThreadId,
     // P0 "A turn waits forever when the model never answers": the run's wait on its model.
     ...(card.providerWait && !card.fenced ? { providerWait: card.providerWait } : {}),

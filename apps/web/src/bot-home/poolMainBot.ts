@@ -4,7 +4,7 @@ import type { BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { readyPoolOwner, type HostStatus, type PoolFence, type PoolOwner } from "../host/hostStatus.ts";
 import { cardRevision } from "../host/cardRevisions.ts";
-import { botSessionCard, botStateOf, type BotRowData } from "../host/cardSelectors.ts";
+import { botPreviewLine, botSessionCard, botStateOf, type BotRowData } from "../host/cardSelectors.ts";
 import type { OutboxTarget } from "../host/outbox.ts";
 
 export interface PoolMain {
@@ -206,7 +206,7 @@ export function poolMainRows(cards: Cards, pool: Exclude<PoolSnapshot, null>): B
     return {
       botId: profile.botId, name: profile.name, role: profile.role, purpose: profile.purpose, face: profile.face,
       threadId: card?.id ?? null, card, state: botStateOf(card),
-      updatedAt: card?.updatedAt ?? null, line: card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "",
+      updatedAt: card?.updatedAt ?? null, line: botPreviewLine(card),
       poolProfile: profile,
       ...(!pool.local ? { avatarMachineId: pool.machine.nodeId } : {}),
       ...(logicalId ? { logicalId } : {}),

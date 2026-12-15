@@ -12,6 +12,7 @@ import { CircleArrowUpIcon } from "./solar";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { cn } from "../lib/utils";
+import { railCountStyle, railFooterButton, railFooterIconSize, wideRailCountStyle } from "../shell/railFooter.ts";
 import { AutoUpdateDesktopSync } from "../updates/AutoUpdateParts.tsx";
 import type { UpdateEverythingDialogProps } from "../updates/UpdateEverythingDialog.tsx";
 import { countFleetUpdateMachines, type FleetUpdateTab } from "../updates/updateEverything.logic.ts";
@@ -32,7 +33,7 @@ const prefetchDialog = () => {
 };
 
 export interface ProviderUpdatesActionProps {
-  /** Visual variant: compact button (default), sidebar pill, Machines settings button, or About settings row. */
+  /** Visual variant: compact button (default), rail icon, Machines settings button, or About settings row. */
   readonly variant?: "button" | "sidebar" | "machines" | "settingsRow";
   /** When true (default), probes `fleet_update_check` whenever the host connection opens to confirm capability and populate counts. */
   readonly autoCheck?: boolean;
@@ -181,14 +182,23 @@ function ProviderUpdatesTrigger({
           <TooltipTrigger render={<button
             type="button"
             aria-label={label}
-            className={cn("inline-flex items-center justify-center outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset size-10 shrink-0 rounded-lg cursor-pointer bg-sidebar-control-surface text-sidebar-foreground hover:bg-accent gap-1 text-xs font-medium tabular-nums", className)}
+            {...railFooterButton}
+            className={cn("relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--goat2-muted)]", className)}
             onClick={() => handleOpenChange(true)}
             onPointerEnter={prefetchDialog}
             onFocus={prefetchDialog}
             data-fleet-update-trigger="sidebar"
           />}>
-            <CircleArrowUpIcon className="size-4" aria-hidden />
-            {totalCount ? <span aria-hidden="true">{totalCount}</span> : null}
+            <CircleArrowUpIcon size={railFooterIconSize} aria-hidden />
+            {totalCount ? (
+              <span
+                aria-hidden
+                className="absolute flex items-center justify-center rounded-full bg-[var(--goat2-status-info)] px-0.5 leading-none font-medium text-[var(--goat2-primary-ink)] tabular-nums"
+                style={totalCount > 9 ? wideRailCountStyle : railCountStyle}
+              >
+                {totalCount > 99 ? "99+" : totalCount}
+              </span>
+            ) : null}
           </TooltipTrigger>
           <TooltipPopup side="right">{label}</TooltipPopup>
         </Tooltip></TooltipProvider>

@@ -1,3 +1,4 @@
+import { SummaryPreview } from "./CardPreview";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -143,6 +144,29 @@ for (const theme of ["light", "dark"]) {
     await verifyPreview(host, prompt);
   });
 }
+
+it("retains literal lines and offers the source of a short Markdown link", async () => {
+  const literal = "check || stop\n2 ** 3\n__dirname\ngoat_thread_send";
+  const link = "[보고서](https://example.org/report)";
+  const host = await mount(<><SummaryPreview text={literal} /><SummaryPreview text={link} /></>);
+  const [lines, report] = host.querySelectorAll("[data-card-preview]");
+  expect(lines?.textContent).toBe(literal);
+  expect(report?.textContent).toBe("보고서");
+  await act(async () => userEvent.click(host.querySelector<HTMLButtonElement>(`button[aria-controls="${report?.id}"]`)!));
+  expect(report?.textContent).toBe(link);
+});
+
+it("keeps a long Markdown summary readable beyond the preview prefix", async () => {
+  const source = "**확인** [PR](url) " + token;
+  const host = await mount(<SummaryPreview text={source} />);
+  const body = host.querySelector("[data-card-preview]")!;
+  expect(body.textContent).toMatch(/^확인 PR x+/);
+  const toggle = host.querySelector("button")!;
+  await act(async () => userEvent.click(toggle));
+  expect(body.textContent).toBe(source);
+  await act(async () => userEvent.click(toggle));
+  expect(body.textContent).toMatch(/^확인 PR x+/);
+});
 
 it("wraps unbroken text in a creation card and hosted thread preview without nested buttons", async () => {
   const host = await mount(<>

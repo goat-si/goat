@@ -1,3 +1,4 @@
+import { previewPrefix, threadAnswerPreview } from "@goat2/client/goat-bot-preview-text";
 import {
   ChatAttachment,
   isGoatBotSessionThreadId,
@@ -387,7 +388,7 @@ const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string)
   meta.interactionMode = (c.interactionMode ?? c.engine.interactionMode) === "plan" ? "plan" : "default";
   meta.branch = optNull(c.workspace?.branch); meta.worktreePath = optNull(c.workspace?.worktreePath);
   applyLineageMeta(meta, threadId, c.parent, c.forkedFrom); meta.sideChatOf = optNull(c.sideChatOf);
-  meta.latestAnswerExcerpt = c.latestAnswerExcerpt.slice(0, 160);
+  meta.latestAnswerExcerpt = c.latestAnswerExcerpt;
   if (meta.createdAt === null) meta.createdAt = parseDate(c.createdAt);
   meta.updatedAt = parseDate(c.updatedAt) ?? meta.updatedAt;
   meta.archivedAt = parseDate(c.archivedAt);
@@ -448,7 +449,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       meta.goal = null;
       break;
     case "item.completed":
-      if (isKnownTurnItem(line.item) && line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
+      if (isKnownTurnItem(line.item) && line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = previewPrefix(line.item.text);
       break;
   }
   return at;
@@ -1122,7 +1123,7 @@ export function projectGoat2Thread(
           postResultCompletedKeys.add(key);
         }
         if (isKnownTurnItem(line.item)) {
-          if (line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
+          if (line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = previewPrefix(line.item.text);
           if (line.item.type === "user_message") {
             const matchedInput = inputs.get(line.item.messageId);
             if (!matchedInput?.isChildWake) {
@@ -1896,7 +1897,7 @@ export function projectGoat2Thread(
       runtimeMode: meta.runtimeMode, interactionMode: GOAT2_PLAN_MODE_ENABLED ? (meta.interactionMode ?? "default") : "default", branch: meta.branch, worktreePath: meta.worktreePath,
       activeProviderThreadId, launchedBy,
       lineage: { parentThreadId, relationshipToParent: meta.relationshipToParent, rootThreadId: parentThreadId ?? threadId },
-      latestAnswerExcerpt: meta.latestAnswerExcerpt, sideChatOf: scopeRelated(meta.sideChatOf), forkedFrom: meta.forkedFrom && { ...meta.forkedFrom, threadId: scopeRelated(meta.forkedFrom.threadId) },
+      latestAnswerExcerpt: threadAnswerPreview(meta.latestAnswerExcerpt), sideChatOf: scopeRelated(meta.sideChatOf), forkedFrom: meta.forkedFrom && { ...meta.forkedFrom, threadId: scopeRelated(meta.forkedFrom.threadId) },
       createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, archivedAt: meta.archivedAt,
       settledOverride: meta.settledOverride, settledAt: meta.settledAt, unsettledAt: meta.unsettledAt,
       snoozedUntil: meta.snoozedUntil, snoozedAt: meta.snoozedAt, lastSnoozeWakeAt: meta.lastSnoozeWakeAt,

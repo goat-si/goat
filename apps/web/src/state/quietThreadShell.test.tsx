@@ -183,6 +183,59 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     });
   }
 
+  it("holds the visible preview across 1,500 streamed excerpts, then publishes the final answer", async () => {
+    const initial = makeCard("preview", "Child", { status: "running", latestAnswerExcerpt: "Starting" });
+    const { client, emit } = createManualHost([initial]);
+    const subId = client.getSnapshot().state.cardsSubId!;
+    const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(initial.id));
+    const renders: (string | undefined)[] = [];
+    function Preview() {
+      const excerpt = useQuietThreadShell(ref)?.source.latestAnswerExcerpt;
+      renders.push(excerpt);
+      return createElement("span", null, excerpt);
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      cleanup = null;
+    };
+    act(() => root.render(
+      <HostProvider value={{ client, now: () => new Date(initial.updatedAt), desktop: false, build: null }}>
+        <Preview />
+      </HostProvider>,
+    ));
+    const mutated = vi.fn();
+    const observer = new MutationObserver(mutated);
+    observer.observe(container, { subtree: true, characterData: true, childList: true });
+    for (let batch = 0; batch < 3; batch++) {
+      await act(async () => {
+        const published = nextPublish(client);
+        for (let i = 0; i < 500; i++) {
+          const seq = 2 + batch * 500 + i;
+          emit({ type: "card_changed", subId, card: {
+            ...initial, appliedSeq: seq, cardSeq: seq, latestAnswerExcerpt: `**진행** ${seq}`,
+          } });
+        }
+        await published;
+      });
+    }
+    expect(client.getSnapshot().state.cards[initial.id]?.cardSeq).toBe(1501);
+    expect(renders).toEqual(["Starting"]);
+    expect(container.textContent).toBe("Starting");
+    observer.disconnect();
+    expect(mutated).not.toHaveBeenCalled();
+    await act(async () => {
+      const published = nextPublish(client);
+      emit({ type: "card_changed", subId, card: {
+        ...initial, status: "idle", appliedSeq: 1502, cardSeq: 1502, latestAnswerExcerpt: "**최종** 답변",
+      } });
+      await published;
+    });
+    expect(renders).toEqual(["Starting", "최종 답변"]);
+  });
+
   it("does NOT re-render useQuietThreadShell on noisy card/streaming updates, and DOES re-render on quiet field changes", async () => {
     const initial = makeCard("t-quiet", "Initial title", {
       status: "running",
