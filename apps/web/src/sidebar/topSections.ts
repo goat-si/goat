@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { newId } from "../host/client.ts";
 import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
@@ -135,7 +135,7 @@ export function useTopSections() {
   const subscription = useOptionalHostSelector(client, s =>
     s.connection === "open" && cardsSettled(s.state) ? s.state.cardsSubId : null, null);
   const partial = client?.projectPages?.partial;
-  const subscribe = useCallback((changed: () => void) => {
+  const subscribe = (changed: () => void) => {
     const restore = () => {
       if (!client || !subscription || !partial) return;
       const keys = readTopSections().sections.flatMap(section => section.members);
@@ -143,6 +143,6 @@ export function useTopSections() {
     };
     restore();
     return subscribeTopSections(() => { restore(); changed(); });
-  }, [client, subscription, partial]);
+  };
   return useSyncExternalStore(subscribe, readTopSections, readTopSections);
 }
