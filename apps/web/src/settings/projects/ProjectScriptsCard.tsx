@@ -1,3 +1,4 @@
+import { CardPreview } from "../../CardPreview.tsx";
 import { useState } from "react";
 import type { Project, ProjectScript, ProjectScriptIcon } from "@goat2/contracts-rs";
 import { useWebT } from "../../i18n/index.ts";
@@ -182,9 +183,9 @@ export function ProjectScriptsCard({
                     </span>
                     <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
                       <div style={text(13, INK, 500)}>{script.name}</div>
-                      <code style={{ ...text(12, MUTED), ...MONO_TEXT }}>{script.command}</code>
+                      <code style={{ ...text(12, MUTED), ...MONO_TEXT }}><CardPreview text={script.command} /></code>
                       {script.previewUrl && (
-                        <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>{webT("settings.projects.scripts.previewLine", { url: script.previewUrl })}</span>
+                        <span style={{ ...text(12, MUTED), ...MONO_TEXT }}><CardPreview text={webT("settings.projects.scripts.previewLine", { url: script.previewUrl })} /></span>
                       )}
                     </div>
                   </div>

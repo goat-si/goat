@@ -1,0 +1,42 @@
+.card-preview {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.card-preview > [data-expanded="false"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  max-height: 3lh;
+  overflow: hidden;
+}
+
+.card-preview > [data-expanded="true"] {
+  display: block;
+  max-height: min(16lh, 45vh);
+  overflow: auto;
+}
+
+.card-preview > button {
+  display: block;
+  appearance: none;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  color: var(--fg-primary);
+  font: 500 1em/1.5 var(--font-sans);
+  padding: .25em 0;
+}
+
+.card-preview > button:hover {
+  text-decoration: underline;
+}
+
+.card-preview > :focus-visible {
+  outline: thin solid var(--signal-needs);
+  outline-offset: .125em;
+}

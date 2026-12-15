@@ -1,0 +1,9 @@
+.lite-thread-select::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+[data-hosted-mobile-chat] .card-preview > :is(button, [data-expanded="true"]) {
+  position: relative;
+}

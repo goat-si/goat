@@ -1,6 +1,8 @@
 // M6 Mobile (<768px) Opt-In Lite Emergency Workspace — Recessed Precision / Layered Neutral (#364 §3, #443).
+import { CardPreview } from "../CardPreview.tsx";
 import { useState, type CSSProperties, type FormEvent } from "react";
 import "../auth/recessedOnboarding.css";
+import "./mobileLiteThread.css";
 import { confirmDialog } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import {
@@ -228,12 +230,8 @@ export function MobileLiteWorkspace({
                 {threads.map((thread) => {
                   const isSelected = thread.threadId === effectiveThreadId;
                   return (
-                    <button
+                    <div
                       key={thread.threadId}
-                      type="button"
-                      data-hosted-mobile-thread={thread.threadId}
-                      aria-pressed={isSelected}
-                      onClick={() => setSelectedThreadId(thread.threadId)}
                       style={{
                         width: "100%",
                         minHeight: 56,
@@ -242,7 +240,7 @@ export function MobileLiteWorkspace({
                         border: `1px solid ${isSelected ? INK : BORDER}`,
                         backgroundColor: isSelected ? SURFACE_SUBTLE : SURFACE,
                         textAlign: "left",
-                        cursor: "pointer",
+                        position: "relative",
                         display: "flex",
                         flexDirection: "column",
                         gap: 4,
@@ -250,12 +248,19 @@ export function MobileLiteWorkspace({
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <span style={{ fontSize: 13, fontWeight: 600, color: INK }}>{thread.title}</span>
+                        <button
+                          type="button"
+                          className="lite-thread-select"
+                          data-hosted-mobile-thread={thread.threadId}
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedThreadId(thread.threadId)}
+                          style={{ fontSize: 13, fontWeight: 600, color: INK, cursor: "pointer", padding: 0, background: "none", border: 0, textAlign: "left" }}
+                        >{thread.title}</button>
                         <span style={{ fontSize: 12, color: MUTED, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                           {thread.updatedLabel}
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: MUTED, lineHeight: "17px" }}>{thread.preview}</div>
+                      <div style={{ fontSize: 12, color: MUTED, lineHeight: "17px" }}><CardPreview text={thread.preview} /></div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: MUTED }}>
                         <span>{thread.hostName}</span>
                         <span
@@ -287,7 +292,7 @@ export function MobileLiteWorkspace({
                           </span>
                         </span>
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

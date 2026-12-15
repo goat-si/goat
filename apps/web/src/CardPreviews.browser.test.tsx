@@ -18,6 +18,7 @@ import { PullRequestReviewContext } from "./components/pullRequest/PullRequestRe
 import { PullRequestReviewForm } from "./components/pullRequest/PullRequestReviewForm";
 import { PullRequestStaleReviewComments } from "./components/pullRequest/PullRequestStaleReviewComments";
 import { V1I18n } from "./i18n";
+import { RoutinesMode } from "./settings/routines/RoutinesMode";
 import "./app.css";
 import "./lift-entry.css";
 
@@ -88,12 +89,12 @@ async function verifyPreview(host: ParentNode, content: string, expanded?: () =>
   expect(body.clientHeight).toBeGreaterThan(height);
   body.scrollTop = body.scrollHeight;
   expect(body.scrollHeight - body.scrollTop).toBeLessThanOrEqual(body.clientHeight + 1);
-  body.scrollTop = 0;
   expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth + 1);
-  await expanded?.();
+  if (expanded) { body.scrollTop = 0; await expanded(); }
   await act(async () => userEvent.click(button));
   expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(body.clientHeight).toBe(height);
+  expect(body.scrollTop).toBe(0);
 }
 
 for (const theme of ["light", "dark"]) {
@@ -152,11 +153,13 @@ it("wraps unbroken text in a creation card and hosted thread preview without nes
   await verifyPreview(host, token);
   await verifyPreview(host, prompt);
   expect(host.querySelector("button button")).toBeNull();
+  const selection = host.querySelector("[data-hosted-mobile-thread]");
+  expect(selection?.getAttribute("aria-pressed")).toBe("true");
 });
 
 it("bounds webhook metadata and errors independently of the prompt", async () => {
   const url = "https://example.invalid/" + token;
-  const entry: RoutineEntry = { ...routine, schedule: {type: "webhook", webhookUrl: url, signatureHeader: token}, lastRunStatus: "failed", lastRunError: prompt + " failed" };
+  const entry: RoutineEntry = { ...routine, title: "Title " + token, projectTitle: "Project " + token, schedule: {type: "webhook", webhookUrl: url, signatureHeader: token}, lastRunStatus: "failed", lastRunError: prompt + " failed" };
   const store: RoutinesStorePort = {
     listRoutines: async () => ({ok: true, routines: [entry, {...entry, id: "offline", schedule: {type: "webhook", webhookUrlUnavailableReason: token + " missing"}}]}),
     createRoutine: vi.fn(), updateRoutine: vi.fn(), setRoutineEnabled: vi.fn(),
@@ -164,7 +167,7 @@ it("bounds webhook metadata and errors independently of the prompt", async () =>
   };
   const host = await mount(<RoutinesSettingsMain store={store} />, "light", 480);
   const first = host.querySelector<HTMLElement>("[data-routine-row=morning]")!;
-  for (const value of [url, prompt + " failed", token]) await verifyPreview(first, value);
+  for (const value of [url, prompt + " failed", token, "Title " + token, "Project " + token]) await verifyPreview(first, value);
   await verifyPreview(host, token + " missing");
   expect(first.scrollWidth).toBe(first.clientWidth);
 });
@@ -246,4 +249,46 @@ it("keeps review recovery actions outside independent draft disclosures", async 
   </div></V1I18n>);
   for (const suffix of ["", " working", " stale", " summary", " move"]) await verifyPreview(host, prompt + suffix);
   await verifyPreview(host, token);
+});
+
+it("keeps the sidebar and segments in sync after pausing the last active detail", async () => {
+  const setRoutineEnabled = vi.fn(async (_id: string, enabled: boolean) =>
+    ({ok: true as const, routine: {...routine, enabled}}));
+  const store: RoutinesStorePort = {
+    listRoutines: async () => ({ok: true, routines: [routine]}),
+    createRoutine: vi.fn(), updateRoutine: vi.fn(), setRoutineEnabled,
+    runRoutineNow: vi.fn(), deleteRoutine: vi.fn(),
+  };
+  const host = await mount(<RoutinesMode top={null} rail={null} store={store} />, "dark", 768);
+  const click = (selector: string) => act(async () =>
+    userEvent.click(host.querySelector<HTMLButtonElement>(selector)!));
+  await page.screenshot({element: host, path: "../../../.vitest/routines-rail.png"});
+  await click("[data-routine-sidebar-item]");
+  expect(host.querySelector("[data-routines-detail-view]")).not.toBeNull();
+  await click('[role="switch"]');
+  expect(setRoutineEnabled).toHaveBeenCalledWith("morning", false);
+  expect(host.querySelector("[data-routines-detail-view]")).toBeNull();
+  await page.screenshot({element: host, path: "../../../.vitest/routines-empty-active.png"});
+  await click("[data-view-paused]");
+  expect(host.querySelector('[data-routines-sidebar-filter="paused"]')?.getAttribute("aria-selected")).toBe("true");
+  expect(host.querySelector("[data-routine-row]")).not.toBeNull();
+  expect(host.querySelector("[data-routines-detail-view]")).toBeNull();
+  await click("[data-routine-sidebar-item]");
+  await click("[data-routines-back-to-all]");
+  expect(host.querySelector('[data-routine-filter="all"]')?.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("remeasures wrapped text when resizing and collapsing", async () => {
+  const initial = "Daily handoff and review. ".repeat(6);
+  const host = await mount(<RoutineCreationCard routine={{...routine, prompt: initial}} />);
+  const card = host.querySelector<HTMLElement>("[data-routine-creation-card]")!;
+  const toggle = () => card.querySelector<HTMLButtonElement>("button[aria-controls]");
+  expect(toggle()).toBeNull();
+  await page.viewport(320, 700);
+  await expect.poll(toggle).not.toBeNull();
+  await act(async () => userEvent.click(toggle()!));
+  expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+  await page.viewport(960, 700);
+  await act(async () => userEvent.click(toggle()!));
+  await expect.poll(toggle).toBeNull();
 });

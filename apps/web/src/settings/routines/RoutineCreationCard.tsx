@@ -1,3 +1,4 @@
+import { CardPreview } from "../../CardPreview.tsx";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useRef, useState, type CSSProperties } from "react";
 import { useWebLocale } from "../../i18n/index.ts";
@@ -161,7 +162,7 @@ export function RoutineCreationCard({
         ) : null}
       </div>
 
-      <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{routine.prompt}</p>
+      <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}><CardPreview text={routine.prompt} /></p>
 
       <div style={META_GRID}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>

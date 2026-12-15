@@ -1,3 +1,4 @@
+import { CardPreview } from "./CardPreview.tsx";
 import "./i18n/groups/settings.ts";
 import { HostErrorText } from "./i18n/HostErrorText";
 // Settings › Skills & MCP page (/settings/integrations):
@@ -371,11 +372,9 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                         {server.transport === "stdio"
                           ? t("settings.skillsMcp.dialog.transportStdio")
                           : t("settings.skillsMcp.dialog.transportHttp")}{" "}
-                        ·{" "}
-                        {server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)}
-                        {secretSummary ? ` · ${secretSummary}` : ""}
+                        {secretSummary ? `· ${secretSummary}` : ""}
                       </span>
-                      <br />
+                      <CardPreview text={server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)} />
                       <span>
                         {t("settings.skillsMcp.agentsSeeAs", {
                           providerName: goatMcpProviderName(name),
@@ -881,7 +880,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
             <SettingsRow
               key={skill.name}
               title={skill.displayName ? `${skill.displayName} (${skill.name})` : skill.name}
-              description={skill.description ?? skill.path}
+              description={<CardPreview text={skill.description ?? skill.path} />}
               control={
                 <div className="flex items-center gap-2">
                   <Switch

@@ -12,7 +12,7 @@ import {
 } from "./types.ts";
 import "./routines.css";
 
-const STATUS_FILTERS: readonly RoutineStatusFilter[] = ["all", "active", "paused", "failed"];
+const STATUS_FILTERS: readonly RoutineStatusFilter[] = ["active", "paused", "all", "failed"];
 
 export interface RoutinesSidebarProps {
   readonly routines: readonly RoutineEntry[];
@@ -186,6 +186,7 @@ export function RoutinesSidebar({
     failed: summary.failed,
   };
 
+  const noActive = statusFilter === "active" && summary.active === 0 && !searchQuery.trim();
   const errorMessage =
     loadState.kind === "disconnected"
       ? loadState.message ?? copy.disconnectedTitle
@@ -298,7 +299,7 @@ export function RoutinesSidebar({
               type="button"
               className="rt-sb-section-action"
               data-routines-sidebar-show-all=""
-              onClick={() => onSelectRoutine(null)}
+              onClick={onClearFilters}
             >
               {webT("routines.sidebar.allRoutines")}
             </button>
@@ -346,14 +347,14 @@ export function RoutinesSidebar({
             </div>
           ) : filteredRoutines.length === 0 ? (
             <div data-routines-sidebar-filtered-empty="" className="rt-sb-state-box">
-              <p className="rt-sb-state-text">{webT("routines.sidebar.filteredEmptyTitle")}</p>
+              <p className="rt-sb-state-text">{noActive ? webT("settings.routines.noActive") : webT("routines.sidebar.filteredEmptyTitle")}</p>
               <button
                 type="button"
                 className="rt-sb-state-btn"
                 data-routines-sidebar-clear-filters=""
-                onClick={onClearFilters}
+                onClick={noActive ? () => onStatusFilterChange("paused") : onClearFilters}
               >
-                {copy.clearFiltersButton}
+                {noActive ? webT("settings.routines.viewPaused", { count: summary.paused }) : copy.clearFiltersButton}
               </button>
             </div>
           ) : (

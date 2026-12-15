@@ -1,6 +1,7 @@
 // Quiet monochrome Proactive Briefing & Contextual Nudge card mounted above the composer in BotChat.
 // Renders only when the active main bot has an unread briefing. Pure neutral controls with chromatic
 // --signal-needs strictly reserved for the live unread dot and external links (DESIGN.md FE-COLOR-RESTRAINT-01).
+import { CardPreview } from "../CardPreview.tsx";
 import { useEffect, useState, type ReactNode } from "react";
 import type {
   ProactiveBriefing,
@@ -282,7 +283,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                 lineHeight: "16px",
               }}
             >
-              {briefing.summary}
+              <CardPreview text={briefing.summary} />
             </div>
           </div>
 
@@ -407,7 +408,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                       lineHeight: "17px",
                     }}
                   >
-                    {item.summary}
+                    <CardPreview text={item.summary} />
                   </div>
                 </div>
 

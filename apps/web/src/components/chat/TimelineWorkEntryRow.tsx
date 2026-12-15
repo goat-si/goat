@@ -1,3 +1,4 @@
+import { CardPreview } from "../../CardPreview.tsx";
 import { useWebT } from "../../i18n/index";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../timeline/screenCellRow";
@@ -332,7 +333,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       >
         {!warning ? (
           <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            {failureItem.failure.message}
+            <CardPreview text={failureItem.failure.message} />
           </p>
         ) : null}
         {failureItem.failure.log ? (
