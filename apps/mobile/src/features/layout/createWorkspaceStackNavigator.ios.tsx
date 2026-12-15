@@ -681,7 +681,6 @@ function WorkspaceStackNavigator({
     screenLayout,
     UNSTABLE_router,
   });
-  if (!nativeWorkspaceColumnsReady) return null;
   const isOverlayRoute = useCallback(
     (route: (typeof state.routes)[number]) => {
       const presentation = descriptors[route.key]?.options.presentation;
@@ -689,6 +688,7 @@ function WorkspaceStackNavigator({
     },
     [descriptors],
   );
+  if (!nativeWorkspaceColumnsReady) return null;
   const settingsOpen = settingsOpenIn(
     state.routes.slice(0, state.index + 1).filter((route) => !isOverlayRoute(route)),
   );

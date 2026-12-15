@@ -74,6 +74,12 @@ function isWorkspaceDetailName(name: string): name is WorkspaceDetail["name"] {
   return name === "GoatBot" || name === "Thread" || name === "PullRequest";
 }
 
+/** Identity-only key for conversation preparation so inspector-only param updates do not re-prepare. */
+export function workspaceDetailPrepKey(detail: WorkspaceDetail): string {
+  const params = detail.params as Readonly<Record<string, unknown>> | undefined;
+  return JSON.stringify([detail.name, IDENTITY[detail.name].map((key) => params?.[key] ?? null)]);
+}
+
 /** Deterministic key for a workspace detail destination and its link/alert parameters. */
 export function workspaceDetailSignature(detail: WorkspaceDetail): string {
   const params = detail.params as Readonly<Record<string, unknown>> | undefined;
@@ -116,7 +122,9 @@ export function initialWorkspaceTabForState(
 
 export interface SyncedWorkspaceDetail {
   readonly token: string;
+  readonly prepToken: string;
   readonly signature: string;
+  readonly prepKey: string;
   readonly tab: WorkspaceTab;
   readonly detail: WorkspaceDetail;
 }
@@ -129,9 +137,12 @@ export function syncedWorkspaceDetailForState(
   const base = baseWorkspaceDetailOf(state, isOverlay);
   if (!base) return null;
   const signature = workspaceDetailSignature(base.detail);
+  const prepKey = workspaceDetailPrepKey(base.detail);
   return {
     token: `${base.key}\u0000${signature}`,
+    prepToken: `${base.key}\u0000${prepKey}`,
     signature,
+    prepKey,
     tab: workspaceTabOf(base.detail.name),
     detail: base.detail,
   };

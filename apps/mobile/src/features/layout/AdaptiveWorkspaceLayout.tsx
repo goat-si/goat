@@ -46,7 +46,7 @@ import { AndroidWorkspaceSidebar } from "../workspace/AndroidWorkspaceSidebar";
 import {
   noteCommittedDetailPrep,
   selectWorkspaceDetail,
-  workspaceDetailSignature,
+  workspaceDetailPrepKey,
   type WorkspaceDetail,
   type WorkspaceDetailSheet,
 } from "../workspace/workspace-detail-selection";
@@ -488,9 +488,9 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
           }
           if (
             typeof noteCommittedDetailPrep === "function" &&
-            typeof workspaceDetailSignature === "function"
+            typeof workspaceDetailPrepKey === "function"
           ) {
-            noteCommittedDetailPrep(workspaceDetailSignature(detail));
+            noteCommittedDetailPrep(workspaceDetailPrepKey(detail));
           }
           startOpeningDetail(detail);
           current.navigation.dispatch(selectWorkspaceDetail(detail, sheet));

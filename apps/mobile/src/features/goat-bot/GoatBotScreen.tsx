@@ -749,10 +749,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // tap anywhere on the chat puts the keyboard away, as in a coding thread, while a scroll (a move
   // past GOAT_BOT_TAP_SLOP) leaves it up. A row whose press put the caret in the box during the
   // same touch (Something else, a starter) keeps it: its press may run before or after this end.
-  const feedTouch = useRef<{ pageX: number; pageY: number; focus: number } | null>(null);
+  const feedTouch = useRef<{ id: number; pageX: number; pageY: number; focus: number } | null>(null);
+  const touchSeq = useRef(0);
+  const dismissedTouchId = useRef(0);
   const onFeedTouchStart = (event: GestureResponderEvent) => {
     const { pageX, pageY } = event.nativeEvent;
-    feedTouch.current = { pageX, pageY, focus: focusRequests.current };
+    const id = (touchSeq.current += 1);
+    feedTouch.current = { id, pageX, pageY, focus: focusRequests.current };
   };
   const onFeedTouchMove = (event: GestureResponderEvent) => {
     const start = feedTouch.current;
@@ -765,17 +768,23 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const onFeedTouchEnd = () => {
     const start = feedTouch.current;
     feedTouch.current = null;
-    if (start && start.focus === focusRequests.current) composerPaneRef.current?.dismiss();
+    if (start && start.focus === focusRequests.current && dismissedTouchId.current !== start.id) {
+      dismissedTouchId.current = start.id;
+      composerPaneRef.current?.dismiss();
+    }
   };
   const onFeedTouchCancel = () => {
     feedTouch.current = null;
   };
-  // Native empty-space tap dismisses the keyboard once and cancels outer touch-end dismissal so a
-  // single tap never dismisses twice or overrides a row press that requested composer focus.
+  // Native empty-space tap dismisses the keyboard once per touch sequence regardless of whether
+  // onFeedTouchEnd or onBackgroundTap fires first, while respecting composer focus requests.
   const onNativeBackgroundTap = useCallback(() => {
     const start = feedTouch.current;
     feedTouch.current = null;
     if (start !== null && start.focus !== focusRequests.current) return;
+    const id = start?.id ?? touchSeq.current;
+    if (id !== 0 && dismissedTouchId.current === id) return;
+    if (id !== 0) dismissedTouchId.current = id;
     composerPaneRef.current?.dismiss();
   }, []);
   const onUnreadViewable = unread.onViewable;

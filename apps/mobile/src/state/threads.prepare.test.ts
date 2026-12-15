@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
   poolRoute: undefined as unknown,
   homeEnvId: null as EnvironmentId | null,
   mainBotRef: null as { environmentId: EnvironmentId; threadId: ThreadId } | null,
+  presentationsEvaluations: 0,
   routeLive: true,
 };
 });
@@ -58,9 +59,10 @@ vi.mock("./pending-thread-creation", () => ({
 }));
 vi.mock("../connection/catalog", async () => {
   const { Atom: EffAtom, AsyncResult: EffAsync } = await import("effect/reactivity");
+  const catalogValueAtom = EffAtom.make(() => ({ isReady: true, entries: mocks.catalogEntries }));
   return {
     environmentCatalog: {
-      catalogValueAtom: EffAtom.make(() => ({ isReady: true, entries: mocks.catalogEntries })),
+      catalogValueAtom,
       stateAtom: (envId: EnvironmentId) =>
         getOrCreateAtom(mocks.catalogStateByEnv, envId, () =>
           EffAtom.make(EffAsync.initial<unknown, unknown>(false)),
@@ -72,7 +74,10 @@ vi.mock("./presentation", async () => {
   const { Atom: EffAtom } = await import("effect/reactivity");
   return {
     environmentPresentations: {
-      presentationsAtom: EffAtom.make(() => mocks.presentations),
+      presentationsAtom: EffAtom.make(() => {
+        mocks.presentationsEvaluations += 1;
+        return mocks.presentations;
+      }),
     },
   };
 });
@@ -112,25 +117,51 @@ vi.mock("./channels", async () => {
   };
 });
 vi.mock("./goatBotHomeEnvironment", async () => {
-  const { Atom: EffAtom } = await import("effect/reactivity");
+  const { AsyncResult: EffAsync, Atom: EffAtom } = await import("effect/reactivity");
   return {
+    mobilePreferencesAtom: EffAtom.make(EffAsync.initial()),
     mobileGoatBotSelectionAtom: EffAtom.make(() => ({ botRef: mocks.mainBotRef, pickedEnvironmentId: null })),
     mobileGoatBotHomeEnvironmentIdAtom: EffAtom.make(() => mocks.homeEnvId),
     mobileGoatBotPoolRouteAtom: EffAtom.make(() => mocks.poolRoute),
+    loadedMobileGoatBotSelection: () => undefined,
     expectedPoolOwner: (owner: { clusterId: string; generation: number; rosterRevision: number; nodeId: string }) => ({
       clusterId: owner.clusterId,
       generation: owner.generation,
       rosterRevision: owner.rosterRevision,
       nodeId: owner.nodeId,
     }),
+    pickMobileGoatBotHomeEnvironment: () => null,
+    poolOwnerSnapshot: () => ({}),
     poolProfiles: (_route: unknown, bots: ReadonlyArray<BotProfile>) => bots,
+    resolveMobileGoatBotPoolRoute: () => undefined,
     routeStillLive: () => mocks.routeLive,
+    toMobileGoatBotEnvironmentInputs: () => [],
   };
 });
 
+import { environmentCatalog } from "../connection/catalog";
 import { connectionRefusedAtom, keptAtom } from "../features/goat-bot/keptPerComputerStore";
+import {
+  mobileGoatBotHomeEnvironmentIdAtom,
+  mobileGoatBotPoolRouteAtom,
+  mobileGoatBotSelectionAtom,
+} from "./goatBotHomeEnvironment";
+import { environmentPresentations } from "./presentation";
 import { goatBotConversation } from "./prepare-conversation";
 import { createAppGoatBotReads, readValidObservedAtom } from "./threads";
+
+function mountLiveShellAtoms(registry: AtomRegistry.AtomRegistry): () => void {
+  const stops = [
+    registry.subscribe(environmentCatalog.catalogValueAtom, () => {}),
+    registry.subscribe(environmentPresentations.presentationsAtom, () => {}),
+    registry.subscribe(mobileGoatBotSelectionAtom, () => {}),
+    registry.subscribe(mobileGoatBotHomeEnvironmentIdAtom, () => {}),
+    registry.subscribe(mobileGoatBotPoolRouteAtom, () => {}),
+  ];
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
 
 const hub = EnvironmentId.make("hub");
 const computerA = EnvironmentId.make("comp-a");
@@ -163,6 +194,7 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     mocks.poolRoute = undefined;
     mocks.homeEnvId = null;
     mocks.mainBotRef = null;
+    mocks.presentationsEvaluations = 0;
     mocks.routeLive = true;
   });
 
@@ -170,23 +202,35 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     registry.dispose();
   });
 
-  it("rejects stale Success(waiting=false) after an upstream signal advances while unobserved", () => {
+  it("rejects stale Success(waiting=false) and valid-but-unobserved parent atoms after derived child unsubscribes", () => {
     const signal = Atom.make(1);
-    const derived = Atom.make((get) =>
+    const parent = Atom.make((get) =>
       AsyncResult.success({ gen: get(signal) }, { waiting: false }),
     );
+    const derived = Atom.make((get) => get(parent));
     const unsub = registry.subscribe(derived, () => {});
-    const live = readValidObservedAtom(registry, derived);
+    const live = readValidObservedAtom(registry, parent);
     expect(Option.isSome(live)).toBe(true);
     expect(Option.getOrNull(live)).toMatchObject({ _tag: "Success", value: { gen: 1 }, waiting: false });
 
-    // Unmount observer and advance upstream signal: node holds stale Success(gen=1) with currentState() === "stale".
+    // Unsubscribe derived child: parent STILL has currentState()==="valid" and children.size===1,
+    // but zero active listener path -> MUST return None!
     unsub();
+    expect(Option.isNone(readValidObservedAtom(registry, parent))).toBe(true);
+
+    // Advancing signal marks stale as well -> None.
     registry.set(signal, 2);
-    expect(Option.isNone(readValidObservedAtom(registry, derived))).toBe(true);
+    expect(Option.isNone(readValidObservedAtom(registry, parent))).toBe(true);
   });
 
-  it("fails closed on pooled fleet when listBots is unmounted, waiting, or permissions are missing; succeeds with zero speculative RPCs when valid & settled", () => {
+  it("fails closed on a cold registry without evaluating presentationsAtom", () => {
+    const reads = createAppGoatBotReads(registry);
+    expect(goatBotConversation({}, reads)).toBeNull();
+    expect(mocks.presentationsEvaluations).toBe(0);
+    expect(mocks.listBotsMountedCalls).toEqual([]);
+  });
+
+  it("fails closed on pooled fleet when listBots is unmounted, waiting, catalog is waiting, or permissions are missing; succeeds with zero speculative RPCs when valid & settled", () => {
     const owner = {
       clusterId: "cluster-1",
       nodeId: hub,
@@ -199,6 +243,7 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
       serverConfig: { environment: { capabilities: { goatBotProfiles: true, goatBotMembers: true } } },
     });
     mocks.poolRoute = { environmentId: hub, sourceId: hub, owner };
+    const unsubShell = mountLiveShellAtoms(registry);
 
     const reads = createAppGoatBotReads(registry);
     // Nothing mounted yet -> fails closed with ZERO speculative listBots RPCs and ZERO keptAtom writes.
@@ -206,8 +251,9 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     expect(mocks.listBotsMountedCalls).toEqual([]);
     expect(registry.get(keptAtom("bots", hub))).toBeNull();
 
-    // Mount catalog state, settled session, positive permissions, and non-waiting Success listBots.
-    const catAtom = Atom.make(AsyncResult.success({ generation: 1 }));
+    // Mount catalog state (initially waiting), settled session, positive permissions, and non-waiting Success listBots.
+    const catWaiting = Atom.make(true);
+    const catAtom = Atom.make((get) => AsyncResult.success({ generation: 1 }, { waiting: get(catWaiting) }));
     const sessAtom = Atom.make(AsyncResult.success({ scopes: ["all"] }));
     const mainBot = makeBot({ botId: BotId.make("hub-main"), role: "main", environmentId: hub });
     const scoutBot = makeBot({ botId: BotId.make("scout"), role: "member", environmentId: hub });
@@ -229,11 +275,15 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     const unsubSess = registry.subscribe(sessAtom, () => {});
     const unsubList = registry.subscribe(listAtom, () => {});
     try {
-      // Waiting Success -> still fails closed!
+      // Waiting listBots -> fails closed!
       expect(goatBotConversation({}, reads)).toBeNull();
 
-      // Settled non-waiting Success -> prepares tapped main and member cleanly without touching keptAtom.
+      // Settled listBots, but waiting catalog Success -> STILL fails closed!
       registry.set(waitingFlag, false);
+      expect(goatBotConversation({}, reads)).toBeNull();
+
+      // Settled non-waiting catalog + listBots -> prepares tapped main and member cleanly without touching keptAtom.
+      registry.set(catWaiting, false);
       expect(goatBotConversation({}, reads)).toEqual({
         destination: "bot",
         environmentId: hub,
@@ -254,6 +304,7 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
       unsubCat();
       unsubSess();
       unsubList();
+      unsubShell();
     }
   });
 
@@ -284,6 +335,7 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     ]);
     mocks.listBotsAtoms.set(keyWithoutIncludeDeleted, listAtom);
 
+    const u0 = mountLiveShellAtoms(registry);
     const u1 = registry.subscribe(catAtom, () => {});
     const u2 = registry.subscribe(sessAtom, () => {});
     const u3 = registry.subscribe(listAtom, () => {});
@@ -298,6 +350,7 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
       u1();
       u2();
       u3();
+      u0();
     }
   });
 
@@ -313,31 +366,36 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     mocks.homeEnvId = computerA;
     const memberOnB = makeBot({ botId: BotId.make("researcher"), role: "member", environmentId: computerB });
     registry.set(keptAtom("bots", computerA), { bots: [memberOnB] });
+    const u0 = mountLiveShellAtoms(registry);
     const reads = createAppGoatBotReads(registry);
 
-    // Readable when both A and B are healthy.
-    expect(goatBotConversation({ botId: "researcher" }, reads)).toEqual({
-      destination: "bot",
-      environmentId: computerB,
-      botId: "researcher",
-      chatThreadId: memberOnB.sessionThreadId,
-    });
-
-    // Connection refused on destination B blocks mount of B.
-    registry.set(connectionRefusedAtom(computerB), true);
-    expect(goatBotConversation({ botId: "researcher" }, reads)).toBeNull();
-    registry.set(connectionRefusedAtom(computerB), false);
-
-    // Live listBots permission denial on B blocks mount of B even before effect writes connectionRefusedAtom.
-    const deniedAtom = Atom.make(
-      AsyncResult.fail({ _tag: "EnvironmentAuthorizationError", message: "forbidden" }),
-    );
-    mocks.listBotsAtoms.set(JSON.stringify([computerB, { includeDeleted: true }]), deniedAtom);
-    const unsub = registry.subscribe(deniedAtom, () => {});
     try {
+      // Readable when both A and B are healthy.
+      expect(goatBotConversation({ botId: "researcher" }, reads)).toEqual({
+        destination: "bot",
+        environmentId: computerB,
+        botId: "researcher",
+        chatThreadId: memberOnB.sessionThreadId,
+      });
+
+      // Connection refused on destination B blocks mount of B.
+      registry.set(connectionRefusedAtom(computerB), true);
       expect(goatBotConversation({ botId: "researcher" }, reads)).toBeNull();
+      registry.set(connectionRefusedAtom(computerB), false);
+
+      // Live listBots permission denial on B blocks mount of B even before effect writes connectionRefusedAtom.
+      const deniedAtom = Atom.make(
+        AsyncResult.fail({ _tag: "EnvironmentAuthorizationError", message: "forbidden" }),
+      );
+      mocks.listBotsAtoms.set(JSON.stringify([computerB, { includeDeleted: true }]), deniedAtom);
+      const unsub = registry.subscribe(deniedAtom, () => {});
+      try {
+        expect(goatBotConversation({ botId: "researcher" }, reads)).toBeNull();
+      } finally {
+        unsub();
+      }
     } finally {
-      unsub();
+      u0();
     }
   });
 });

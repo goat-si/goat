@@ -709,6 +709,48 @@ it("activates native feed on unread entry with visibleRangeRevision=1 and matche
   expect(calls.viewable).toHaveBeenCalledWith([1, 2, 3]);
 });
 
+it("never lets an older in-flight no-divider batch ack clear the barrier for a newer queued unread divider", async () => {
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // Hold rev 1 (no divider) in flight.
+  const ack1 = Promise.withResolvers<void>();
+  feed.ack = ack1.promise;
+  await show(
+    props([user("u1", "hi"), bot("b1", "news")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  // While rev 1 is still in flight, unread divider arrives (queued for rev 2).
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "news")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  // Rev 1 range arrives before rev 1 ack, then rev 1 acks while rev 2 is held.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b1", revision: 1 });
+  const ack2 = Promise.withResolvers<void>();
+  feed.ack = ack2.promise;
+  await act(async () => {
+    ack1.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  // Rev 1 ack + rev 1 range (both before AND after rev 1 ack) must NOT settle rev 2's unseen divider.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+
+  // Only once rev 2 acks and native emits rev 2 range does it deliver.
+  feed.ack = null;
+  await act(async () => {
+    ack2.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 2 });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+});
+
 it("falls back to RN when a late unread divider arrives on an older binary without visibleRangeRevision", async () => {
   await show(props([user("u1", "hi"), bot("b1", "earlier")]));
   expect(byTestId("native-feed")).not.toBeNull();

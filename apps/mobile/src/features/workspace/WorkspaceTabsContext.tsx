@@ -83,18 +83,18 @@ export function WorkspaceTabsProvider(props: {
   if (selected && selected !== state.selectedTab) dispatch({ type: "select", tab: selected });
 
   const preparedTokenRef = useRef<string | null>(null);
-  // oxlint-disable-next-line goat/react-effect-budget -- Prepare cold/warm deep-linked conversations once without duplicating committed tap preps.
+  // oxlint-disable-next-line goat/react-effect-budget -- Prepare cold/warm deep-linked conversations once without duplicating committed tap preps or re-preparing inspector-only updates.
   useEffect(() => {
     if (syncedDetail === null) {
       preparedTokenRef.current = null;
       if (typeof clearCommittedDetailPrep === "function") clearCommittedDetailPrep();
       return;
     }
-    if (preparedTokenRef.current === syncedDetail.token) return;
-    preparedTokenRef.current = syncedDetail.token;
+    if (preparedTokenRef.current === syncedDetail.prepToken) return;
+    preparedTokenRef.current = syncedDetail.prepToken;
     if (
       typeof consumeCommittedDetailPrep === "function" &&
-      consumeCommittedDetailPrep(syncedDetail.signature)
+      consumeCommittedDetailPrep(syncedDetail.prepKey)
     ) {
       return;
     }

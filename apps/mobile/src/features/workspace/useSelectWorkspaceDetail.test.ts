@@ -10,33 +10,24 @@ const mocks = vi.hoisted(() => ({
   catalogReady: true,
   catalogEntries: new Set(["env-a", "env-b"]),
   refusedEnvs: new Set<string>(),
+  resolvedDestEnv: null as string | null,
 }));
 
-vi.mock("../../connection/catalog", () => ({
-  environmentCatalog: {
-    catalogValueAtom: "catalogValueAtom",
-  },
-}));
-vi.mock("../../state/atom-registry", () => ({
-  appAtomRegistry: {
-    get: (atom: unknown) => {
-      if (atom === "catalogValueAtom") {
-        return { isReady: mocks.catalogReady, entries: mocks.catalogEntries };
-      }
-      if (atom === "homeEnvAtom") return mocks.homeEnvId;
-      if (atom === "poolRouteAtom") return mocks.poolRoute;
-      return null;
-    },
-  },
-}));
 vi.mock("../../state/goatBotHomeEnvironment", () => ({
-  mobileGoatBotHomeEnvironmentIdAtom: "homeEnvAtom",
-  mobileGoatBotPoolRouteAtom: "poolRouteAtom",
   expectedPoolOwner: (o: unknown) => o,
 }));
 vi.mock("../../state/threads", () => ({
   isEnvironmentConnectionRefused: (envId: string) => mocks.refusedEnvs.has(envId),
   prepareGoatBotConversation: mocks.prepareGoatBotConversation,
+  readPassiveGoatBotTargetContext: () => ({
+    homeEnvironmentId: mocks.homeEnvId,
+    poolRoute: mocks.poolRoute,
+    catalog: {
+      isReady: mocks.catalogReady,
+      entries: new Map([...mocks.catalogEntries].map((id) => [id, true])),
+    },
+  }),
+  resolvePassiveBotDestinationEnvironment: () => mocks.resolvedDestEnv,
   startOpeningEnvironmentThread: mocks.startOpeningEnvironmentThread,
 }));
 vi.mock("../../deferred-route-screens", () => ({
@@ -61,18 +52,28 @@ beforeEach(() => {
   mocks.catalogReady = true;
   mocks.catalogEntries = new Set(["env-a", "env-b"]);
   mocks.refusedEnvs = new Set();
+  mocks.resolvedDestEnv = null;
   resetConversationRoutePreloadsForTests();
 });
 
 describe("delayed tap revalidation", () => {
-  it("invalidates normal bot taps without rosterEnvironmentId if home computer or pool route drifts or refuses before execution", () => {
+  it("invalidates normal, explicit-roster, and cross-computer member taps when home/owner drifts or destination refuses before execution", () => {
     const tap = { name: "GoatBot", params: { botId: "scout" } } as never;
+    mocks.resolvedDestEnv = "env-b";
     const snap = captureWorkspaceDetailTapSnapshot(tap);
     expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(true);
 
-    // Home environment drifts while deferred.
+    // Cross-computer destination member B becomes refused before execution.
+    mocks.refusedEnvs.add("env-b");
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    mocks.refusedEnvs.delete("env-b");
+
+    // Home environment drifts while deferred (affects both normal and explicit-roster taps).
+    const explicitTap = { name: "GoatBot", params: { botId: "scout", rosterEnvironmentId: "env-a" } } as never;
+    const explicitSnap = captureWorkspaceDetailTapSnapshot(explicitTap);
     mocks.homeEnvId = "env-b";
     expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+    expect(isWorkspaceDetailTapStillValid(explicitTap, explicitSnap)).toBe(false);
 
     // Restored home but refused before delayed execution.
     mocks.homeEnvId = "env-a";

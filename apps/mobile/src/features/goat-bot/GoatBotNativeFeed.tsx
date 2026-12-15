@@ -128,8 +128,8 @@ class GoatBotNativeRangeTracker {
   viewInstance = 0;
   acceptedRevision = 0;
   requiredDividerRevision = 0;
-  awaitingDividerBatch = false;
-  prevHasUnread = false;
+  currentHasUnread = false;
+  currentDividerIndex = -1;
   items: ReadonlyArray<GoatBotChatItem> = [];
   onViewable: ((indexes: ReadonlyArray<number>) => void) | undefined = undefined;
   showing = false;
@@ -147,32 +147,35 @@ class GoatBotNativeRangeTracker {
     showing: boolean,
     hasUnread: boolean,
   ): void {
+    const dividerIndex = hasUnread ? items.findIndex((item) => item.kind === "unread") : -1;
+    const barrierChanged =
+      hasUnread && (!this.currentHasUnread || dividerIndex !== this.currentDividerIndex);
     this.items = items;
     this.onViewable = onViewable;
     this.showing = showing;
-    if (hasUnread && !this.prevHasUnread) {
-      this.awaitingDividerBatch = true;
+    this.currentHasUnread = hasUnread;
+    this.currentDividerIndex = dividerIndex;
+    if (barrierChanged) {
+      // Wait for a batch dispatched with this unread divider; never let an older in-flight
+      // no-divider batch clear this barrier when its ack arrives.
       this.requiredDividerRevision = Number.POSITIVE_INFINITY;
-    } else if (!hasUnread && this.prevHasUnread) {
-      this.awaitingDividerBatch = false;
+    } else if (!hasUnread) {
       this.requiredDividerRevision = 0;
     }
-    this.prevHasUnread = hasUnread;
   }
 
   onBatchDispatched(revision: number, hasUnread: boolean): void {
-    if (hasUnread && this.awaitingDividerBatch) {
+    if (
+      this.currentHasUnread &&
+      hasUnread &&
+      this.requiredDividerRevision === Number.POSITIVE_INFINITY
+    ) {
       this.requiredDividerRevision = revision;
-      this.awaitingDividerBatch = false;
     }
   }
 
-  onBatchAccepted(revision: number, hasUnread: boolean): void {
-    this.acceptedRevision = revision;
-    if (!hasUnread) {
-      this.requiredDividerRevision = 0;
-      this.awaitingDividerBatch = false;
-    }
+  onBatchAccepted(revision: number): void {
+    if (revision > this.acceptedRevision) this.acceptedRevision = revision;
     this.deliver();
   }
 
@@ -195,13 +198,8 @@ class GoatBotNativeRangeTracker {
     this.viewInstance += 1;
     this.acceptedRevision = 0;
     this.latest = null;
-    if (hasUnread) {
-      this.awaitingDividerBatch = true;
-      this.requiredDividerRevision = Number.POSITIVE_INFINITY;
-    } else {
-      this.awaitingDividerBatch = false;
-      this.requiredDividerRevision = 0;
-    }
+    this.currentHasUnread = hasUnread;
+    this.requiredDividerRevision = hasUnread ? Number.POSITIVE_INFINITY : 0;
   }
 
   deliver(): void {
@@ -210,9 +208,9 @@ class GoatBotNativeRangeTracker {
     const event = this.latest;
     if (!onViewable || !event || event.delivered) return;
     if (event.viewInstance !== this.viewInstance) return;
-    if (this.awaitingDividerBatch) return;
     const required = this.requiredDividerRevision;
     const accepted = this.acceptedRevision;
+    if (this.currentHasUnread && required === Number.POSITIVE_INFINITY) return;
     if (accepted < required) return;
     if (event.revision < required || event.revision > accepted) return;
     const indexes = nativeVisibleItemIndexes(this.items, event.firstRowId, event.lastRowId);
@@ -409,7 +407,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
         () => setFailed(true),
         setHeldFirst,
         (revision, hasUnread) => rangeTracker.onBatchDispatched(revision, hasUnread),
-        (revision, hasUnread) => rangeTracker.onBatchAccepted(revision, hasUnread),
+        (revision) => rangeTracker.onBatchAccepted(revision),
       ),
   );
   const [atStart, setAtStart] = useState(false);

@@ -2,21 +2,16 @@ import { setFocusedEstablishmentEnvironment } from "@goat2/client-runtime/connec
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect } from "react";
-import { environmentCatalog } from "../../connection/catalog";
 import {
   preloadConversationRouteScreen,
   type ConversationRouteName,
 } from "../../deferred-route-screens";
-import { appAtomRegistry } from "../../state/atom-registry";
-import {
-  expectedPoolOwner,
-  mobileGoatBotHomeEnvironmentIdAtom,
-  mobileGoatBotPoolRouteAtom,
-  type MobilePoolRoute,
-} from "../../state/goatBotHomeEnvironment";
+import { expectedPoolOwner, type MobilePoolRoute } from "../../state/goatBotHomeEnvironment";
 import {
   isEnvironmentConnectionRefused,
   prepareGoatBotConversation,
+  readPassiveGoatBotTargetContext,
+  resolvePassiveBotDestinationEnvironment,
   startOpeningEnvironmentThread,
 } from "../../state/threads";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
@@ -24,7 +19,7 @@ import {
   noteCommittedDetailPrep,
   registerWorkspaceDetailPreloader,
   selectWorkspaceDetail,
-  workspaceDetailSignature,
+  workspaceDetailPrepKey,
   type WorkspaceDetail,
   type WorkspaceDetailSheet,
 } from "./workspace-detail-selection";
@@ -42,24 +37,34 @@ export interface WorkspaceDetailTapSnapshot {
   readonly homeEnvironmentId: EnvironmentId | null;
   readonly poolRouteKey: string;
   readonly explicitRosterEnvironmentId: string | null;
+  readonly resolvedBotEnvironmentId: EnvironmentId | null;
   readonly threadEnvironmentId: string | null;
 }
 
 /**
  * Captures the resolved target identity at tap time (including normal main/member taps without
- * `rosterEnvironmentId`) so delayed navigation can verify the target has not drifted or been refused.
+ * `rosterEnvironmentId` and cross-computer standalone member destinations) so delayed navigation
+ * can verify the target has not drifted or been refused.
  */
 export function captureWorkspaceDetailTapSnapshot(
   detail: WorkspaceDetail,
 ): WorkspaceDetailTapSnapshot {
   if (detail.name === "GoatBot") {
     const params = detail.params as
-      | { readonly rosterEnvironmentId?: string }
+      | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
       | undefined;
+    const context =
+      typeof readPassiveGoatBotTargetContext === "function"
+        ? readPassiveGoatBotTargetContext()
+        : { homeEnvironmentId: null, poolRoute: undefined, catalog: null };
     return {
-      homeEnvironmentId: appAtomRegistry.get(mobileGoatBotHomeEnvironmentIdAtom),
-      poolRouteKey: poolRouteKeyOf(appAtomRegistry.get(mobileGoatBotPoolRouteAtom)),
+      homeEnvironmentId: context.homeEnvironmentId,
+      poolRouteKey: poolRouteKeyOf(context.poolRoute),
       explicitRosterEnvironmentId: params?.rosterEnvironmentId ?? null,
+      resolvedBotEnvironmentId:
+        typeof resolvePassiveBotDestinationEnvironment === "function"
+          ? resolvePassiveBotDestinationEnvironment(params)
+          : null,
       threadEnvironmentId: null,
     };
   }
@@ -68,6 +73,7 @@ export function captureWorkspaceDetailTapSnapshot(
       homeEnvironmentId: null,
       poolRouteKey: "thread",
       explicitRosterEnvironmentId: null,
+      resolvedBotEnvironmentId: null,
       threadEnvironmentId: first(detail.params?.environmentId) ?? null,
     };
   }
@@ -75,6 +81,7 @@ export function captureWorkspaceDetailTapSnapshot(
     homeEnvironmentId: null,
     poolRouteKey: "other",
     explicitRosterEnvironmentId: null,
+    resolvedBotEnvironmentId: null,
     threadEnvironmentId: null,
   };
 }
@@ -84,32 +91,41 @@ export function isWorkspaceDetailTapStillValid(
   detail: WorkspaceDetail,
   snapshot: WorkspaceDetailTapSnapshot,
 ): boolean {
-  const catalog = appAtomRegistry.get(environmentCatalog.catalogValueAtom);
+  const context =
+    typeof readPassiveGoatBotTargetContext === "function"
+      ? readPassiveGoatBotTargetContext()
+      : { homeEnvironmentId: null, poolRoute: undefined, catalog: null };
+  const catalog = context.catalog;
   if (detail.name === "Thread") {
     const env = snapshot.threadEnvironmentId;
     if (!env) return true;
     const envId = EnvironmentId.make(env);
-    if (catalog.isReady && !catalog.entries.has(envId)) return false;
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(envId)) return false;
     return !isEnvironmentConnectionRefused(envId);
   }
   if (detail.name !== "GoatBot") return true;
-  const nowPoolRoute = appAtomRegistry.get(mobileGoatBotPoolRouteAtom);
+  const nowPoolRoute = context.poolRoute;
   const nowPoolKey = poolRouteKeyOf(nowPoolRoute);
-  const nowHome = appAtomRegistry.get(mobileGoatBotHomeEnvironmentIdAtom);
+  const nowHome = context.homeEnvironmentId;
+  // Both explicit roster taps and normal taps must abort if home computer or Pool owner drifted.
+  if (nowPoolKey !== snapshot.poolRouteKey || nowHome !== snapshot.homeEnvironmentId) {
+    return false;
+  }
   if (snapshot.explicitRosterEnvironmentId !== null) {
     const envId = EnvironmentId.make(snapshot.explicitRosterEnvironmentId);
-    if (catalog.isReady && !catalog.entries.has(envId)) return false;
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(envId)) return false;
     if (isEnvironmentConnectionRefused(envId)) return false;
     if (nowPoolRoute !== undefined && (nowPoolRoute === null || nowPoolRoute.environmentId !== envId)) {
       return false;
     }
-    return true;
-  }
-  // Normal taps without rosterEnvironmentId must not silently open a drifted computer or refused Pool route.
-  if (nowPoolKey !== snapshot.poolRouteKey || nowHome !== snapshot.homeEnvironmentId) {
-    return false;
   }
   if (nowHome !== null && isEnvironmentConnectionRefused(nowHome)) return false;
+  if (snapshot.resolvedBotEnvironmentId !== null) {
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(snapshot.resolvedBotEnvironmentId)) {
+      return false;
+    }
+    if (isEnvironmentConnectionRefused(snapshot.resolvedBotEnvironmentId)) return false;
+  }
   return true;
 }
 
@@ -198,8 +214,8 @@ export function useSelectWorkspaceDetail(preferred?: ConversationRouteName) {
   return (
     selectDetail ??
     ((detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
-      if (typeof noteCommittedDetailPrep === "function" && typeof workspaceDetailSignature === "function") {
-        noteCommittedDetailPrep(workspaceDetailSignature(detail));
+      if (typeof noteCommittedDetailPrep === "function" && typeof workspaceDetailPrepKey === "function") {
+        noteCommittedDetailPrep(workspaceDetailPrepKey(detail));
       }
       startOpeningDetail(detail);
       navigation.dispatch(selectWorkspaceDetail(detail, sheet));

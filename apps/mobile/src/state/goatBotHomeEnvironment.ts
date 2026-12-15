@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import {
@@ -15,7 +16,37 @@ import { mobileGoatBotEnvironmentInput } from "../features/goat-bot/mobileGoatBo
 import { mobilePreferencesAtom } from "./preferences";
 import { environmentPresentations } from "./presentation";
 
-export { expectedPoolOwner, poolProfiles, routeStillLive, type MobilePoolRoute };
+export {
+  expectedPoolOwner,
+  loadedMobileGoatBotSelection,
+  mobilePreferencesAtom,
+  pickMobileGoatBotHomeEnvironment,
+  poolOwnerSnapshot,
+  poolProfiles,
+  resolveMobileGoatBotPoolRoute,
+  routeStillLive,
+  type MobilePoolRoute,
+};
+
+export function toMobileGoatBotEnvironmentInputs(
+  presentations: ReadonlyMap<
+    EnvironmentId,
+    {
+      readonly entry: { readonly target: { readonly label: string } };
+      readonly connection: Parameters<typeof mobileGoatBotEnvironmentInput>[0]["connection"];
+      readonly serverConfig: Parameters<typeof mobileGoatBotEnvironmentInput>[0]["serverConfig"];
+    }
+  >,
+) {
+  return [...presentations].map(([environmentId, presentation]) =>
+    mobileGoatBotEnvironmentInput({
+      environmentId,
+      label: presentation.entry.target.label,
+      connection: presentation.connection,
+      serverConfig: presentation.serverConfig,
+    }),
+  );
+}
 
 /** Reactive mirror of the Pool owner snapshot so home/pool atoms update when host_status arrives. */
 export const poolOwnerSnapshotAtom = Atom.make((get) => {
