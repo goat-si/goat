@@ -18,6 +18,7 @@ use crate::core::Host;
 
 pub mod archive;
 pub(crate) mod barrier;
+pub(crate) mod board_wake;
 mod connectors;
 mod formation;
 mod rank;
@@ -583,6 +584,8 @@ async fn tick(host: &Host, previous: &mut Option<(String, u64, u64, bool, bool)>
 }
 
 pub(crate) fn start(host: &Host) {
+    // Remote board wakes run on every desktop; the Hub only decides which bot boards may wake.
+    board_wake::start(host);
     if !pool::switch(host) {
         return;
     }

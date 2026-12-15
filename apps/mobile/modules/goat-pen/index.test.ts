@@ -71,6 +71,9 @@ const mock = vi.hoisted(() => ({
     biometricProtection: "ios_keychain_biometry",
   }),
   resetApprovalSigningKey: vi.fn().mockResolvedValue(undefined),
+  penOwnerGeneration: vi.fn().mockResolvedValue(4) as unknown as ((owner: string) => Promise<number>) | undefined,
+  commitPenOwnerRetirement: vi.fn().mockResolvedValue(5) as unknown as ((owner: string) => Promise<number>) | undefined,
+  sweepPenOwner: vi.fn().mockResolvedValue(2) as unknown as ((owner: string, belowGen: number) => Promise<number>) | undefined,
   listeners: new Map<string, (event: unknown) => void>(),
   // GoatPenRs (the Rust client core): its heartbeat listeners.
   rsListeners: new Map<string, (event: unknown) => void>(),
@@ -139,6 +142,10 @@ import {
   openSleepIngressEnvelope,
   openSocket,
   pair,
+  commitPenOwnerRetirement,
+  penOwnerApisAvailable,
+  penOwnerGeneration,
+  sweepPenOwner,
   postSealedSleepEnvelope,
   provisionApprovalSigningKey,
   publishAccountRoomPresence,
@@ -247,6 +254,30 @@ describe("Pen native wrapper", () => {
       expect(mock.forgetDirectAddrs).not.toHaveBeenCalled();
     } finally {
       mock.forgetDirectAddrsStoredBefore = fenced;
+    }
+  });
+  it("tags a request with a whole owner only on a native build with all three owner calls", async () => {
+    const fetchOptions = { ...options, path: "/api/x", sinkPath: "/tmp/sink" };
+    expect(penOwnerApisAvailable()).toBe(true);
+    await expect(penOwnerGeneration("goat.mobile.cloud.noiseKey.v1")).resolves.toBe(4);
+    await expect(commitPenOwnerRetirement("goat.mobile.cloud.noiseKey.v1")).resolves.toBe(5);
+    await expect(sweepPenOwner("goat.mobile.cloud.noiseKey.v1", 5)).resolves.toBe(2);
+    await expect(penOwnerGeneration("bad name")).rejects.toThrow(TypeError);
+    await expect(sweepPenOwner("goat.mobile.cloud.noiseKey.v1", 0)).rejects.toThrow(TypeError);
+    expect(() => fetchToSink({ ...fetchOptions, requestId: "o1", owner: "goat.mobile.cloud.noiseKey.v1" })).toThrow(/go together/);
+    expect(() => upload({ ...options, path: "/api/x", requestId: "o2", ownerGen: 4 })).toThrow(/go together/);
+    expect(() => registerMediaProxyRoute({ ...options, path: "/api/x.mp4", owner: "x", ownerGen: 0 })).toThrow(/go together/);
+    await fetchToSink({ ...fetchOptions, requestId: "o3", owner: "goat.mobile.cloud.noiseKey.v1", ownerGen: 4 });
+    expect(mock.fetchToSink).toHaveBeenLastCalledWith(expect.objectContaining({ owner: "goat.mobile.cloud.noiseKey.v1", ownerGen: 4 }));
+
+    const sweep = mock.sweepPenOwner;
+    mock.sweepPenOwner = undefined;
+    try {
+      expect(penOwnerApisAvailable()).toBe(false);
+      await expect(commitPenOwnerRetirement("goat.mobile.cloud.noiseKey.v1")).rejects.toThrow(/no owner generations/);
+      expect(() => fetchToSink({ ...fetchOptions, requestId: "o4", owner: "goat.mobile.cloud.noiseKey.v1", ownerGen: 4 })).toThrow(/cannot tag/);
+    } finally {
+      mock.sweepPenOwner = sweep;
     }
   });
   it("returns the native Noise identity and derives public keys", async () => {

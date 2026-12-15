@@ -242,6 +242,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     // GOAT Artifacts P1-B: the store's request ledger commits each key with its write.
                     "artifact.create" | "artifact.update" | "artifact.delete"
                     | "artifact.promote" => Some("artifact request ledger"),
+                    // Thread boards: the board journal keeps each caller's key with its event.
+                    "board.post" => Some("board journal"),
                     _ => None,
                 };
                 let reason = e
@@ -321,6 +323,12 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             "attachment.discard" if mode.is_none() => {}
             // A screen cell may contain input: it is never replayed from a key (P3-S, v1 parity).
             "screen.run" if mode.is_none() => {}
+            // Board membership, receipts and the plan are idempotent by state (a repeat join returns
+            // the membership, receipts only move forward, the plan is a compare-and-swap on its
+            // revision); their contract inputs deny unknown fields, so they carry no key.
+            // board.wait replaces the member's one parked waiter.
+            "board.ack" | "board.join" | "board.leave" | "board.plan.update" | "board.wait"
+                if mode.is_none() => {}
             // Universal Code Mode cells replay inner steps via lineageId journal (D-2026-12-01-R).
             "code.run" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),

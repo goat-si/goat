@@ -106,7 +106,7 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
 // Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
-// Freeze the experimental mobile Pen transport selection once per launch (default "go").
+// Resolve machine-socket crash recovery before the first connection.
 penTransportLaunch();
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).

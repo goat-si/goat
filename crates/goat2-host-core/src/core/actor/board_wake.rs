@@ -1,0 +1,144 @@
+//! Board side of threads (P0-01, P0-02, P0-06): routine child and launch results go to a
+//! `board_only` parent's board; board events wake threads with [Msg::BoardWake], confirmed once logged.
+
+use std::sync::Arc;
+
+use goat2_contracts::{BoardId, CreationSource, InputMode};
+use goat2_host_ports::board::{BoardEffects, BoardService, PostOutcome, TombstoneOutcome};
+use goat2_host_ports::thread_rules::{BoardWake, ChildResult};
+
+use super::*;
+
+/// Posts a routine result to its owner's board when the board routes it (checking the journal too
+/// when `recovering`). True once it is durably there: the owner is not woken; false: wake as before.
+pub(crate) async fn route(h: &Host, result: ChildResult, recovering: bool) -> bool {
+    let owner = result.owner.clone();
+    let found = h
+        .board()
+        .with_store(move |st| st.child_result_route(&result, recovering));
+    let posted = match found.await {
+        Ok(Some((_, None))) => return true,
+        Ok(Some((caller, Some(input)))) => h.board().service().post(&caller, input).await.map(drop),
+        Ok(None) => return false,
+        Err(e) => Err(e),
+    };
+    posted
+        .inspect_err(|e| tracing::warn!(%owner, %e, "board post failed; waking"))
+        .is_ok()
+}
+
+pub(crate) async fn route_child(h: &Host, owner: &ThreadId, o: &ChildOutcome, rec: bool) -> bool {
+    let run = o.child_run_id.as_ref().map(|r| r.as_str());
+    let result = ChildResult::new(owner, &o.child_thread_id, &o.status, &o.summary, run);
+    route(h, result, rec).await
+}
+
+/// Registers the wake listener and hands over every wake the boards still owe (as recovery ends).
+pub(crate) fn start(h: &Host) {
+    (h.board().effects()).register(Arc::new(Listener(h.downgrade())));
+    let host = h.clone();
+    spawn(h.clone(), async move {
+        let owed = host.board().with_store(|st| st.all_owed_wakes()).await;
+        hand_over(&host, owed.unwrap_or_default()).await
+    });
+}
+
+fn spawn(h: Host, work: impl std::future::Future<Output = ()> + Send + 'static) {
+    h.track(&tokio::spawn(work));
+}
+
+/// A refused hand-off stays owed on the board and is handed over again at the next start.
+async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
+    for wake in wakes {
+        let input = NewInput {
+            caller_run: None,
+            from: InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: Some(CreationSource::Server),
+            text: wake.text.clone(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: None,
+            client_request_id: wake.request_id.clone(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let make = |reply| Msg::BoardWake(input, wake.urgent, reply);
+        let asked = crate::core::commands::ask(h, &wake.thread.clone(), make).await;
+        if asked.is_ok() {
+            let confirmed = h.board().with_store(move |st| st.confirm_wake(&wake)).await;
+            let _ = confirmed.inspect_err(|e| tracing::warn!(%e, "board wake unconfirmed"));
+        }
+    }
+}
+
+/// The host's listener for committed board changes; a tombstone tells every cancelled waiter.
+struct Listener(crate::core::WeakHost);
+
+impl BoardEffects for Listener {
+    fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome) {
+        if let Some(h) = self.0.upgrade() {
+            let wakes = outcome.wakes(board_id);
+            spawn(h.clone(), async move { hand_over(&h, wakes).await });
+        }
+    }
+
+    fn tombstoned(&self, board_id: &BoardId, _: &TombstoneOutcome) {
+        if let Some(h) = self.0.upgrade() {
+            let (board, host) = (board_id.clone(), h.clone());
+            spawn(h, async move {
+                let owed = host.board().with_store(move |st| st.owed_wakes(&board));
+                hand_over(&host, owed.await.unwrap_or_default()).await
+            });
+        }
+    }
+}
+
+impl Actor {
+    /// [Msg::BoardWake]: automatic, admitted once per request id, never releasing a Stop or usage-limit
+    /// hold. Only the typed fast path steers a running turn, and only with no hold or open request.
+    pub(super) async fn board_wake(
+        &mut self,
+        mut input: NewInput,
+        urgent: bool,
+    ) -> Result<InputAck, Refusal> {
+        if let Some(ack) = self.prior_wake(&input.client_request_id).await? {
+            return Ok(ack);
+        }
+        let open =
+            (self.host.inner.store.fold(&self.id)).is_none_or(|f| !f.open_requests.is_empty());
+        let steer =
+            urgent && !self.held && !self.has_open_usage_limit() && !open && self.wake_steers_now();
+        input.mode = Some(if steer {
+            InputMode::Steer
+        } else {
+            InputMode::Followup
+        });
+        self.accept_with(input, Vec::new(), true).await
+    }
+
+    /// The ack of an input already accepted under `request`: concurrent sweeps can find the same
+    /// owed wake, and the actor serializes this check with admission, so it is written once.
+    pub(super) async fn prior_wake(&self, request: &str) -> Result<Option<InputAck>, Refusal> {
+        let store = self.host.store().clone();
+        let (thread, request) = (self.id.clone(), request.to_owned());
+        let found = tokio::task::spawn_blocking(move || -> crate::store::StoreResult<_> {
+            let lines = store.read_after(&thread, 0)?;
+            Ok(lines.into_iter().find_map(|line| match line.event {
+                LogEvent::InputAccepted(i) if i.client_request_id == request => Some(i.input_id),
+                _ => None,
+            }))
+        });
+        match found.await {
+            Ok(Ok(id)) => Ok(id.map(|input_id| InputAck {
+                input_id,
+                run_id: None,
+            })),
+            _ => Err(Refusal::new(Reason::Internal, "failed to read wakes")),
+        }
+    }
+}

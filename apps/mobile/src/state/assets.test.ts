@@ -532,3 +532,29 @@ it("clears non-retryable Pen refresh errors immediately and expires standalone 4
   expect(getPenAutoResignTrackedCountForTests(registry)).toBe(0);
   state.registry = null;
 });
+
+it("keys a resolved Pen asset by the phone key reference and its epoch, so a signed-out key's URL is never reused", async () => {
+  const { PenAssetFileKey } = await import("./assets");
+  const { retirePenOwnerMedia } = await import("../connection/penHttpTunnel");
+  const { Equal, Hash } = await import("effect");
+  const base = {
+    environmentId: EnvironmentId.make("pen-env-retire"),
+    label: "Build box",
+    connectionId: "pen:aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    noisePub: "B".repeat(43),
+    relays: ["wss://relay.example"],
+  };
+  const account = new Goat2PenConnectionTarget({ ...base, phoneKeyRef: "goat.mobile.cloud.noiseKey.v1" });
+  const self = new Goat2PenConnectionTarget({ ...base, phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa" });
+  const path = "/api/assets/t/clip.mp4";
+  const before = new PenAssetFileKey(account, path, null, null);
+  expect(Equal.equals(before, new PenAssetFileKey(account, path, null, null))).toBe(true);
+  expect(Equal.equals(before, new PenAssetFileKey(self, path, null, null))).toBe(false);
+  // The epoch moves synchronously; the native part of the retirement has no module here.
+  await retirePenOwnerMedia("goat.mobile.cloud.noiseKey.v1").catch(() => undefined);
+  const after = new PenAssetFileKey(account, path, null, null);
+  expect(Equal.equals(before, after)).toBe(false);
+  expect(Hash.hash(before)).not.toBe(Hash.hash(after));
+  expect(Equal.equals(new PenAssetFileKey(self, path, null, null), new PenAssetFileKey(self, path, null, null))).toBe(true);
+});

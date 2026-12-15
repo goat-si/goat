@@ -5,8 +5,17 @@ import { schemaBinaryNative, clientWsZstdNative } from "./transportNegotiation";
 import {
   buildRustPenOpenError,
   createRustPenAdapter,
+  resolveRustPenAdapter,
+  resetRustPenAdapterCacheForTests,
+  activeRustPenAdapter,
   type RustPenNativeModule,
 } from "./penTransportBridge";
+
+const bindings = vi.hoisted(() => ({ expo: vi.fn(), pen: vi.fn() }));
+vi.mock("../native/lazyNativeModules", () => ({
+  loadExpo: bindings.expo,
+  loadPenNative: bindings.pen,
+}));
 
 function createFakeNative() {
   const listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -43,6 +52,25 @@ function createFakeNative() {
 describe("penTransportBridge", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("keeps the selected adapter when a competing lookup fails late", async () => {
+    const { native } = createFakeNative();
+    const expo = { requireOptionalNativeModule: () => native };
+    const delayed = Promise.withResolvers<never>();
+    bindings.expo.mockReturnValueOnce(delayed.promise).mockResolvedValue(expo);
+    bindings.pen.mockResolvedValue({ isMachineSocketCapEnforced: () => false });
+    try {
+      const late = resolveRustPenAdapter();
+      const first = await resolveRustPenAdapter();
+      expect(first).not.toBeNull();
+      delayed.reject(new Error("optional binding unavailable"));
+      expect(await late).toBe(first);
+      expect(activeRustPenAdapter()).toBe(first);
+      expect(await resolveRustPenAdapter()).toBe(first);
+    } finally {
+      resetRustPenAdapterCacheForTests();
+    }
   });
 
   it("invalidates native addresses and path winners together", async () => {

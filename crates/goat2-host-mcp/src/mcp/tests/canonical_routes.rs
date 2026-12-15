@@ -283,7 +283,16 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread_group.update"
                 | "thread_group.delete"
                 | "thread_group.spawn"
-                | "thread.force_stop" => {
+                | "thread.force_stop"
+                | "board.read"
+                | "board.post"
+                | "board.wait"
+                | "board.ack"
+                | "board.members"
+                | "board.join"
+                | "board.leave"
+                | "board.plan.read"
+                | "board.plan.update" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

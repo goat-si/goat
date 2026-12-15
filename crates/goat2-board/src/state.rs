@@ -18,6 +18,10 @@ pub struct EventIndex {
     pub seq: u64,
     #[serde(default)]
     pub urgent: bool,
+    /// The event may steer its recipients ([crate::wake::fast_path]). Absent in a snapshot an older
+    /// build wrote: false, so old data never gains a steer.
+    #[serde(default)]
+    pub fast_path: bool,
     pub receipts: HashMap<BoardMemberId, BoardDeliveryReceipt>,
 }
 
@@ -69,6 +73,7 @@ impl BoardState {
             .or_insert_with(|| EventIndex {
                 seq: event.seq,
                 urgent: event.urgent,
+                fast_path: crate::wake::fast_path(&event),
                 receipts: HashMap::new(),
             });
         self.recent_events.push_back(event);

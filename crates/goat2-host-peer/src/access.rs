@@ -505,6 +505,12 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // here, which can already run any command on this machine.
         | PeerRpcBody::HostDiagnostics { .. }
         | PeerRpcBody::DeliverOriginReport { .. } => PeerCapability::RemoteDispatch,
+        // Board calls of a thread this machine launched on the asker, and wakes of this machine's
+        // threads that the asker launched: the trust of agent dispatch. The handler also checks the
+        // dispatch ledger or launch binding, and the board checks its own membership.
+        PeerRpcBody::BoardCall { .. } | PeerRpcBody::BoardPushWake { .. } => {
+            PeerCapability::RemoteDispatch
+        }
         PeerRpcBody::PackHandoff { .. } => PeerCapability::RemoteThreads,
     }
 }

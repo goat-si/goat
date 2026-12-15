@@ -634,6 +634,7 @@ export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | nu
   if (cachedAdapter !== undefined) return cachedAdapter;
   try {
     const { requireOptionalNativeModule } = await loadExpo();
+    if (cachedAdapter !== undefined) return cachedAdapter;
     const mod = requireOptionalNativeModule<unknown>(NATIVE_MODULE);
     if (!isRustPenNative(mod)) {
       cachedAdapter = null;
@@ -647,8 +648,10 @@ export async function resolveRustPenAdapter(): Promise<RustPenSocketAdapter | nu
     });
     return cachedAdapter;
   } catch {
-    cachedAdapter = null;
-    return null;
+    // The other dial may already own the native subscriptions and must keep
+    // receiving invalidations even if this lookup completed with an error.
+    if (cachedAdapter === undefined) cachedAdapter = null;
+    return cachedAdapter;
   }
 }
 

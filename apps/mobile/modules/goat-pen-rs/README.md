@@ -5,6 +5,15 @@ This folder holds the native side of the phone's Rust code. Expo autolinks it (`
 build (see "Linking" below). Linked builds use the Rust client core and conversation cache automatically.
 The modules create their engine or cache on the first `attachSocket` or `start`.
 
+## Machine connections
+
+A linked phone uses Rust for machine WebSockets when the launch recovery record is available.
+The first foreground open records a pending activation. Two consecutive unconfirmed activations
+select Go on the next launch. Pairing, HTTP tunnels and OS discovery still use GoatPen.
+A background-only open does not count as a failed start. Device permission checks, roster ownership
+and command replay policy are the same on both transports. The Dev variant emits a fixed message
+when the Rust transport opens a socket, without connection identifiers or message content.
+
 ## Client core FFI (Part 12 P12-8)
 
 `crates/goat2-client-ffi` exposes `crates/goat2-client-core` to Swift and Kotlin through UniFFI 0.33.0, so the native

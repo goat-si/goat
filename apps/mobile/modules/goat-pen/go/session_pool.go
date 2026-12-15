@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,8 +62,15 @@ type tunnelDialFunc func(attempt *mobile.DialAttempt, id *mobile.Identity, node 
 
 func defaultTunnelDial(attempt *mobile.DialAttempt, id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error) {
 	stream, err := observedDial(id, node, func() (*mobile.Stream, error) {
+		// The last check before the network: a dial of a retired owner generation never starts.
+		if attemptRetired(attempt) {
+			return nil, errOwnerRetired
+		}
 		return attempt.Dial(id, node, service, timeoutMs)
 	})
+	if errors.Is(err, errOwnerRetired) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, classifyOpen(err)
 	}
@@ -147,6 +155,11 @@ func (c *tunnelConn) startWatch() {
 
 // startRequest is called before the first byte of a request: it refuses a spoiled connection.
 func (c *tunnelConn) startRequest() error {
+	// The last check before the first byte of a request: never written for a retired owner generation.
+	if c.np != nil && c.np.retired() {
+		c.notSent = true
+		return errOwnerRetired
+	}
 	if c.spoiled.Load() {
 		c.notSent = true
 		return errSpoiled
@@ -216,7 +229,14 @@ type nodePool struct {
 	live    int // sessions open (busy or idle), not counting a dial in flight
 	dialing *mobile.DialAttempt
 	waiters []*poolWaiter
+	// The owner and generation every request of this pool was tagged with (nil: untagged). The pool key holds both, so
+	// sessions of different owners or generations never mix.
+	owner    *penOwner
+	ownerGen int64
 }
+
+// retired reports whether the pool's owner moved past its generation: nothing of it is dialed, handed over or kept.
+func (np *nodePool) retired() bool { return np.owner != nil && !np.owner.current(np.ownerGen) }
 
 type sessionPool struct {
 	dialFn      tunnelDialFunc
@@ -249,10 +269,19 @@ func tunnelPoolKey(id *mobile.Identity, node *mobile.Node, service string) strin
 	return id.NoisePub() + "|" + node.NodeID() + "|" + node.NoisePub() + "|" + service
 }
 
+// ownedPoolKey is the pool key of a request tagged with an owner generation. It starts with tunnelPoolKey, so
+// closeIdleForNode still finds its idle sessions.
+func ownedPoolKey(key string, owner *penOwner, gen int64) string {
+	if owner == nil {
+		return key
+	}
+	return key + "|" + owner.name + "|" + strconv.FormatInt(gen, 10)
+}
+
 // acquire returns a session for key: an idle one (reused), the result of a dial, or one another request released.
 // fresh skips idle sessions and may dial at once (a retry after a reused session turned out dead). stop abandons the
 // wait.
-func (p *sessionPool) acquire(key string, fresh bool, stop <-chan struct{}, dial poolDial) (*tunnelConn, bool, error) {
+func (p *sessionPool) acquire(key string, owner *penOwner, ownerGen int64, fresh bool, stop <-chan struct{}, dial poolDial) (*tunnelConn, bool, error) {
 	p.mu.Lock()
 	select {
 	case <-stop:
@@ -262,8 +291,14 @@ func (p *sessionPool) acquire(key string, fresh bool, stop <-chan struct{}, dial
 	}
 	np := p.nodes[key]
 	if np == nil {
-		np = &nodePool{key: key}
+		np = &nodePool{key: key, owner: owner, ownerGen: ownerGen}
 		p.nodes[key] = np
+	}
+	if np.retired() {
+		// The generation is read here under the pool lock: a sweep that runs after this sees the waiter below.
+		p.gcLocked(np)
+		p.mu.Unlock()
+		return nil, false, errOwnerRetired
 	}
 	if !fresh {
 		if c := p.takeIdleLocked(np); c != nil {
@@ -326,6 +361,10 @@ func (np *nodePool) removeWaiter(w *poolWaiter) {
 // maybeDialLocked starts the node's one dial when a waiter needs it: nothing is open, or a waiter waited out the busy
 // grace, and the node is below its session cap.
 func (p *sessionPool) maybeDialLocked(np *nodePool) {
+	if np.retired() {
+		p.failWaitersLocked(np, errOwnerRetired)
+		return
+	}
 	if np.dialing != nil || np.live >= p.maxLive {
 		return
 	}
@@ -345,16 +384,32 @@ func (p *sessionPool) maybeDialLocked(np *nodePool) {
 	if !need {
 		return
 	}
-	attempt := mobile.NewDialAttempt(nil)
+	attempt := newFencedDialAttempt(ownerDialFence{owner: np.owner, gen: np.ownerGen})
 	np.dialing = attempt
 	epoch := p.epoch
 	p.dials.Add(1)
 	go func() {
-		s, err := dial(attempt)
-		_ = attempt.Close()
+		var s penStream
+		var err error
+		if attemptRetired(attempt) {
+			err = errOwnerRetired
+		} else {
+			s, err = dial(attempt)
+		}
+		releaseDialAttempt(attempt)
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		np.dialing = nil
+		if np.retired() {
+			// Its owner was retired while it dialed: a session that came up anyway is closed, never handed over or kept.
+			if err == nil {
+				np.live++
+				p.dropLocked(np, newTunnelConn(s))
+			}
+			p.failWaitersLocked(np, errOwnerRetired)
+			p.gcLocked(np)
+			return
+		}
 		if epoch != p.epoch && evictedSetupError(err) {
 			// No HTTP bytes were sent. An open on the new path may already
 			// be waiting behind this one. Keep the original Op deadlines.
@@ -406,6 +461,17 @@ func evictedSetupError(err error) bool {
 	return code == 4408 || (code == 0 && errors.Is(err, context.Canceled))
 }
 
+// failWaitersLocked answers every waiting request of np with err.
+func (p *sessionPool) failWaitersLocked(np *nodePool, err error) {
+	for _, w := range np.waiters {
+		if !w.done {
+			w.done = true
+			w.ch <- poolResult{err: err}
+		}
+	}
+	np.waiters = nil
+}
+
 // handLocked gives c to the oldest waiter, if any.
 func (p *sessionPool) handLocked(np *nodePool, c *tunnelConn, reused bool) bool {
 	for len(np.waiters) > 0 {
@@ -431,7 +497,7 @@ func (p *sessionPool) release(c *tunnelConn) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !c.reusable || c.epoch != p.epoch || !c.healthy() {
+	if !c.reusable || c.epoch != p.epoch || np.retired() || !c.healthy() {
 		p.dropLocked(np, c)
 		p.maybeDialLocked(np)
 		p.gcLocked(np)
@@ -464,7 +530,7 @@ func (p *sessionPool) closed(np *nodePool) {
 }
 
 func (p *sessionPool) putIdleLocked(np *nodePool, c *tunnelConn) {
-	if c.epoch != p.epoch || len(np.idle) >= p.maxIdle {
+	if c.epoch != p.epoch || np.retired() || len(np.idle) >= p.maxIdle {
 		p.dropLocked(np, c)
 		p.gcLocked(np)
 		return
@@ -523,7 +589,7 @@ func (p *sessionPool) idleFreshLocked(c *tunnelConn) bool {
 	if wall-mono > tunnelPoolSleepGap {
 		return false
 	}
-	return c.epoch == p.epoch && c.healthy()
+	return c.epoch == p.epoch && (c.np == nil || !c.np.retired()) && c.healthy()
 }
 
 func (p *sessionPool) gcLocked(np *nodePool) {
@@ -542,6 +608,43 @@ func (p *sessionPool) evict() int {
 			// Close cancels setup only. Keep the slot until Dial returns.
 			_ = np.dialing.Close()
 		}
+		for _, c := range np.idle {
+			c.idleGen++
+			if c.idleTimer != nil {
+				c.idleTimer.Stop()
+			}
+			p.dropLocked(np, c)
+			n++
+		}
+		np.idle = nil
+		p.gcLocked(np)
+	}
+	return n
+}
+
+// sweepOwner stops the pools of owner's generations below below: it cancels their dial's setup (a session that comes up
+// anyway is closed when the dial returns), fails their waiting requests and closes their idle sessions. A busy session
+// belongs to a request op, which SweepPenOwner stops; it is closed when it comes back. Other owners and untagged pools
+// are not touched. It returns how many dials, waiters and sessions it stopped.
+func (p *sessionPool) sweepOwner(owner *penOwner, below int64) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, np := range p.nodes {
+		if np.owner != owner || np.ownerGen >= below {
+			continue
+		}
+		if np.dialing != nil {
+			// Close cancels setup only. Keep the slot until Dial returns.
+			_ = np.dialing.Close()
+			n++
+		}
+		for _, w := range np.waiters {
+			if !w.done {
+				n++
+			}
+		}
+		p.failWaitersLocked(np, errOwnerRetired)
 		for _, c := range np.idle {
 			c.idleGen++
 			if c.idleTimer != nil {
@@ -620,17 +723,30 @@ func (p *sessionPool) exchange(
 	retry func(c *tunnelConn) bool,
 	run func(c *tunnelConn) (any, error),
 ) openResult {
-	key := tunnelPoolKey(id, node, service)
+	// The owner tag is read once: the request keeps the generation it was tagged with to its end.
+	owner, ownerGen := o.ownerTag()
+	key := ownedPoolKey(tunnelPoolKey(id, node, service), owner, ownerGen)
 	dial := func(attempt *mobile.DialAttempt) (penStream, error) {
 		return p.dialFn(attempt, id, node, service, timeoutMs)
 	}
 	for attempt := 0; ; attempt++ {
-		c, reused, err := p.acquire(key, attempt > 0, o.stopped, dial)
+		// A request whose owner was retired never acquires a session, a first one or a retry.
+		if owner != nil && !owner.current(ownerGen) {
+			return openResult{err: errOwnerRetired}
+		}
+		c, reused, err := p.acquire(key, owner, ownerGen, attempt > 0, o.stopped, dial)
 		if err != nil {
 			return openResult{err: err}
 		}
 		if touch != nil {
 			touch()
+		}
+		// Checked again once the session is in hand (GOAT 1 penFetch rechecks after acquisition): a retirement
+		// committed while this request waited never gets a request written.
+		if owner != nil && !owner.current(ownerGen) {
+			c.reusable = false
+			p.release(c)
+			return openResult{err: errOwnerRetired}
 		}
 		if !o.attach(c) {
 			c.reusable = false
@@ -661,4 +777,202 @@ func (p *sessionPool) exchange(
 func (s *streamIO) idleOK() bool {
 	// s.pending belongs to the reader (the idle watch may be in Read): the stream's own state says enough.
 	return !s.stream.Ended() && !s.stream.Unread()
+}
+
+// Owner generations (devlog 2026-12-15-mobile-retired-media-routes.md). An owner is a phone key reference: the opaque
+// label JS stores a phone key under (the signed-in account's key), never key material. A request made with that key is
+// tagged with the owner's generation it read before it read the key. Signing the account out deletes the key and then
+// commits the owner's retirement (CommitPenOwnerRetirement: one atomic increment), so every check below refuses the
+// older generations from then on: a tag (Op.SetOwner), a pool acquire, dial completion or hand-over, a media route's
+// registration, lookup and stream start. SweepPenOwner then stops what already runs. Untagged work (a self-paired key
+// is never tagged) is never touched.
+const (
+	maxPenOwners       = 16  // owner names in the table (the account's key reference uses one)
+	maxPenOwnerOps     = 256 // tagged request ops of one owner; a tag beyond it is refused, never evicted
+	maxPenOwnerNameLen = 128
+)
+
+var (
+	errOwnerRetired = errors.New("penbridge: this phone key was signed out")
+	errOwnerBusy    = errors.New("penbridge: too many requests for this phone key")
+)
+
+type penOwner struct {
+	name string
+	gen  atomic.Int64
+
+	mu  sync.Mutex
+	ops map[*Op]int64 // tagged request ops and their generation; guarded by mu
+}
+
+func (po *penOwner) current(gen int64) bool { return po.gen.Load() == gen }
+
+type opOwnerTag struct {
+	owner *penOwner
+	gen   int64
+}
+
+var (
+	penOwners     sync.Map // owner name -> *penOwner; entries are never removed
+	penOwnerCount atomic.Int32
+	opOwners      sync.Map // *Op -> opOwnerTag while the op is tagged
+)
+
+func validPenOwnerName(name string) bool {
+	if name == "" || len(name) > maxPenOwnerNameLen {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; c <= ' ' || c >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func lookupPenOwner(name string, create bool) *penOwner {
+	if !validPenOwnerName(name) {
+		return nil
+	}
+	if v, ok := penOwners.Load(name); ok {
+		return v.(*penOwner)
+	}
+	if !create {
+		return nil
+	}
+	if penOwnerCount.Add(1) > maxPenOwners {
+		penOwnerCount.Add(-1)
+		return nil
+	}
+	po := &penOwner{name: name, ops: map[*Op]int64{}}
+	po.gen.Store(1)
+	v, loaded := penOwners.LoadOrStore(name, po)
+	if loaded {
+		penOwnerCount.Add(-1)
+	}
+	return v.(*penOwner)
+}
+
+// PenOwnerGeneration returns owner's current generation (1 or more), or 0 for an invalid name or a full owner table:
+// a request tagged with 0 is refused. It does no I/O and takes no lock a request holds: one map read (an insert the
+// first time an owner is seen) and one atomic load, so it may run synchronously on the JS thread.
+func PenOwnerGeneration(owner string) int64 {
+	po := lookupPenOwner(owner, true)
+	if po == nil {
+		return 0
+	}
+	return po.gen.Load()
+}
+
+// CommitPenOwnerRetirement retires owner's current generation and returns the new one (0 for an invalid name or a full
+// owner table). From its return every check refuses work tagged with an older generation; SweepPenOwner stops the work
+// that already runs. Like PenOwnerGeneration it is one map read and one atomic increment, with no I/O and no wait.
+func CommitPenOwnerRetirement(owner string) int64 {
+	po := lookupPenOwner(owner, true)
+	if po == nil {
+		return 0
+	}
+	return po.gen.Add(1)
+}
+
+// SweepPenOwner stops owner's work of generations below belowGen: tagged request ops (their session is closed and their
+// pool wait ends), pool dials, waiters and idle sessions, media routes and media streams. Work of belowGen or newer, of
+// other owners and untagged work is left alone, so a sweep that runs late never touches a newer session's requests. It
+// returns how many it stopped.
+func SweepPenOwner(owner string, belowGen int64) int {
+	po := lookupPenOwner(owner, false)
+	if po == nil {
+		return 0
+	}
+	po.mu.Lock()
+	var stop []*Op
+	for op, gen := range po.ops {
+		if gen < belowGen {
+			stop = append(stop, op)
+		}
+	}
+	po.mu.Unlock()
+	for _, op := range stop {
+		op.stop(errOwnerRetired)
+	}
+	return len(stop) + tunnelPool.sweepOwner(po, belowGen) + sweepMediaOwner(po, belowGen)
+}
+
+// SetOwner tags o with owner's generation gen, read before the request's phone key was read. The native module calls it
+// right before FetchToSink, FetchToSinkResume, UploadFile or UploadBytes, which release the tag on every exit. It is
+// refused for a generation that is not current (errOwnerRetired), for an owner whose generation was never read, for an
+// op already tagged, and when owner already has maxPenOwnerOps tags (errOwnerBusy): the request then fails closed.
+func (o *Op) SetOwner(owner string, gen int64) error {
+	po := lookupPenOwner(owner, false)
+	if po == nil || gen < 1 {
+		return errOwnerRetired
+	}
+	po.mu.Lock()
+	defer po.mu.Unlock()
+	if !po.current(gen) {
+		return errOwnerRetired
+	}
+	if len(po.ops) >= maxPenOwnerOps {
+		return errOwnerBusy
+	}
+	if _, loaded := opOwners.LoadOrStore(o, opOwnerTag{owner: po, gen: gen}); loaded {
+		return errors.New("penbridge: the request already has an owner")
+	}
+	po.ops[o] = gen
+	return nil
+}
+
+// ownerDialFence is the owner generation a dial is made for. Canceled reports its retirement: it is a
+// mobile.DialCancellation (checked at the session's confirmation, so a retired key's session is never confirmed), and
+// the dial paths check it once more right before the dial reaches the network.
+type ownerDialFence struct {
+	owner *penOwner
+	gen   int64
+}
+
+func (f ownerDialFence) Canceled() bool { return f.owner != nil && !f.owner.current(f.gen) }
+
+// dialFences maps a pool dial's attempt to its fence while the dial runs.
+var dialFences sync.Map
+
+func newFencedDialAttempt(f ownerDialFence) *mobile.DialAttempt {
+	if f.owner == nil {
+		return mobile.NewDialAttempt(nil)
+	}
+	attempt := mobile.NewDialAttempt(f)
+	dialFences.Store(attempt, f)
+	return attempt
+}
+
+// releaseDialAttempt ends a pool dial's setup handle (Close cancels setup only) and forgets its fence.
+func releaseDialAttempt(attempt *mobile.DialAttempt) {
+	dialFences.Delete(attempt)
+	_ = attempt.Close()
+}
+
+func attemptRetired(attempt *mobile.DialAttempt) bool {
+	v, ok := dialFences.Load(attempt)
+	return ok && v.(ownerDialFence).Canceled()
+}
+
+// ownerTag returns o's owner and generation (nil while untagged).
+func (o *Op) ownerTag() (*penOwner, int64) {
+	v, ok := opOwners.Load(o)
+	if !ok {
+		return nil, 0
+	}
+	tag := v.(opOwnerTag)
+	return tag.owner, tag.gen
+}
+
+// untagOwner releases o's tag; calling it again, or on an untagged op, does nothing.
+func (o *Op) untagOwner() {
+	v, ok := opOwners.LoadAndDelete(o)
+	if !ok {
+		return
+	}
+	tag := v.(opOwnerTag)
+	tag.owner.mu.Lock()
+	delete(tag.owner.ops, o)
+	tag.owner.mu.Unlock()
 }

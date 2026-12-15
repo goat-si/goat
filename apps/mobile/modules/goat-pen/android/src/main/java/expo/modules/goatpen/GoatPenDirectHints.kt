@@ -13,23 +13,19 @@ import penbridge.Penbridge
 object GoatPenDirectHints {
   private const val FILE_NAME = "goat-pen-direct-addrs.json"
 
-  @Volatile private var path: String? = null
+  private var initialized = false
 
-  /** No-backup storage: hints for this device only. Go reads the file in the background and keeps the cache when the path is unchanged. */
+  /** The Go lifecycle worker and the first Rust dial can arrive in either order. Publish only after Go accepts the path. */
+  @Synchronized
   fun useCacheFile(context: Context) {
-    val file = File(context.noBackupFilesDir, FILE_NAME).path
-    path = file
-    Penbridge.setDirectAddrCacheFile(file)
-  }
-
-  /** The file GoatPenModule named, for callers without a Context (nothing yet when the module was not created). */
-  private fun useNamedCacheFile() {
-    path?.let { Penbridge.setDirectAddrCacheFile(it) }
+    if (initialized) return
+    Penbridge.setDirectAddrCacheFile(File(context.noBackupFilesDir, FILE_NAME).path)
+    initialized = true
   }
 
   /** The node's generation as a Rust dial starts (penbridge RustDirectDialToken). */
-  fun dialToken(nodeId: String): String {
-    useNamedCacheFile()
+  fun dialToken(context: Context, nodeId: String): String {
+    useCacheFile(context)
     return Penbridge.rustDirectDialToken(nodeId)
   }
 
