@@ -134,10 +134,11 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
   async function reconcile(now?: number): Promise<void> {
     if (initialized && pending.size === 0 && now === undefined) return;
     const marks = [...pending];
-    for (const [id, writeMark] of marks) {
-      await writeMark();
-      await storage.retireRosters?.(id);
-    }
+    // SQL, keychain and the Rust cache can fail independently. Never strand
+    // a recoverable native row because a different deletion failed first.
+    await allSettledValues(marks.flatMap(([id, writeMark]) => [
+      writeMark(), storage.retireRosters?.(id) ?? Promise.resolve(),
+    ]));
     await storage.sweep(now === undefined ? undefined : now - KEPT_SUMMARY_TTL);
     for (const [id, writeMark] of marks) {
       if (pending.get(id) !== writeMark) continue;
@@ -318,11 +319,12 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       const payload = JSON.stringify({ kind, scope, readAt, data: summarize[kind](answer) });
       return serialized(async () => {
         if (!isCurrent(lease)) return;
-        await reconcile();
-        await recoverInvalidations(lease.id);
         const times = lease.writtenAt[kind];
-        if (!isCurrent(lease) || readAt < (times.get(scope) ?? 0)) return;
+        if (readAt < (times.get(scope) ?? 0)) return;
         try {
+          await reconcile();
+          await recoverInvalidations(lease.id);
+          if (!isCurrent(lease)) return;
           await storage.write(lease.id, kind, payload, scope, readAt, () => isCurrent(lease));
         } catch (error) {
           // A failed replacement (even before sealing) must not revive a removed

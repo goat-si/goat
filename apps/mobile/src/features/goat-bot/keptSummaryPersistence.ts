@@ -142,17 +142,19 @@ function openStore(readAccount: () => Promise<string | null>) {
       },
       async write(id, kind, payload, scope, readAt, current) {
         const key = summaryKey(kind, scope);
-        const legacy = () => database((db) => db.saveCache(id, cacheKind, key, 2, payload));
+        const legacy = () => runtime.runPromise(save(id, async () => {
+          if (current()) await database((db) => db.saveCache(id, cacheKind, key, 2, payload));
+        }));
         if (kind !== "bots") return legacy();
         const allowed = () => current() && poolOwnerSnapshot().get(id)?.value === undefined;
         if (!allowed()) return;
-        const native = await resolve();
-        if (!allowed()) return;
+        const [native, previous] = await Promise.all([resolve(), loadSummary(id, kind, scope)]);
+        if (!allowed() || (summaryRecord(previous)?.readAt ?? 0) > readAt) return;
         if (!native) return legacy();
         const display = displayStore;
         if (!display || !isDurableHotShellStorageAvailable()) throw new Error("Roster lease unavailable");
-        const [previous, identity] = await Promise.all([loadSummary(id, kind, scope), owner(id, scope)]);
-        if (!allowed() || (summaryRecord(previous)?.readAt ?? 0) > readAt) return;
+        const identity = await owner(id, scope);
+        if (!allowed()) return;
         const sealed = await display.rosterLease(id, identity).seal(payload, readAt);
         if (!sealed || !allowed()) return;
         const receipt = JSON.stringify({ nativeRoster: 1, readAt, digest: await fingerprint(sealed) });
