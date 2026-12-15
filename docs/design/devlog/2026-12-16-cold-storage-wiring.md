@@ -26,7 +26,7 @@ real data folder (about 270,000 files before compaction) measures Complete inste
 ## Decisions
 
 - One pass for every caller: `run_cold_pass` in crates/goat2-host-store/src/store/cold_pass.rs. The
-  background loop, the `compact_storage` handler and the offline doctor all run it, so counts and skips
+  background loop and the `compact_storage` handler (Settings, `goat2 doctor --storage`) run it, so counts and skips
   match. A thread that fails or is skipped is held back for a day by a `ColdBackoff`.
 - Background: every 15 min, at most 25 threads or 2 s per tick, `ColdPolicy::default()` (7 days, archived
   1 day). A tick waits while any CPU, memory, load, event loop or thermal pressure reason is raised; disk
@@ -37,9 +37,10 @@ real data folder (about 270,000 files before compaction) measures Complete inste
   closed decoder; `CommandValue.storageCompaction: StorageCompaction`; `host_status.storageCompact`
   (local UI windows only; phone policy LocalUiOnly beside `measure_storage`). The handler works 10 s per
   pass, single flight, and answers within 50 s; `remaining` counts idle threads it did not reach.
-- `goat2 doctor --storage [--dry-run] [--days <n>]`: offline (one unbounded pass) when no host holds the
-  data folder, the reindex route; through the running host's `compact_storage`, repeated while it makes
-  progress, when one does (the store cannot be opened then).
+- `goat2 doctor --storage [--dry-run] [--days <n>]`: through the running host's `compact_storage`,
+  repeated while it makes progress. With no host it refuses (review R1 P1: an offline `Store::open`
+  runs startup recovery, settling interrupted runs without the host that reports them to parents; the
+  first version had an offline route).
 - Settings > Storage: a Compact storage row after the GOAT folders row, shown only when
   `storageCompact` is advertised; after a pass the folders are measured again.
 - Scanner ceilings: 100,000 -> 1,000,000 entries in ws/storage_measure.rs (its 5 s deadline stays) and in

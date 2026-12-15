@@ -158,7 +158,7 @@ pub fn write(
             out.sync_all()?;
         }
         drop(out);
-        fs::rename(&partial, &path)?;
+        crate::fsutil::rename_durable(&partial, &path)?;
         if fsync {
             sync_dir(dir)?;
         }
@@ -284,7 +284,7 @@ pub fn rewrite_hot(
         }
         drop(out);
         before_rename()?;
-        fs::rename(&partial, &path)?;
+        crate::fsutil::rename_durable(&partial, &path)?;
         if fsync {
             sync_dir(dir)?;
         }

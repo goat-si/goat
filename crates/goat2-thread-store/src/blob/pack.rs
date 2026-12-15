@@ -268,7 +268,7 @@ pub(crate) fn write_pack(
 ) -> io::Result<u64> {
     let partial = blobs_dir.join(format!("{PARTIAL_PREFIX}{}{PARTIAL_SUFFIX}", random_hex(8)));
     let result = write_partial(&partial, blobs, fsync).and_then(|len| {
-        fs::rename(&partial, blobs_dir.join(PACK_FILE))?;
+        crate::fsutil::rename_durable(&partial, &blobs_dir.join(PACK_FILE))?;
         if fsync {
             sync_dir(blobs_dir)?;
         }

@@ -176,8 +176,14 @@ impl SearchIndex {
                 if started.elapsed() >= MERGE_BUDGET {
                     break;
                 }
-                if pending.swap(false, Ordering::Relaxed) && merge(conn, sql, MERGE_PAGES)? {
-                    pending.store(true, Ordering::Relaxed);
+                if pending.swap(false, Ordering::Relaxed) {
+                    // Work done, or a step stopped by its time limit or a busy writer: the next
+                    // idle tick tries this table again.
+                    let more = merge(conn, sql, MERGE_PAGES);
+                    if !matches!(more, Ok(false)) {
+                        pending.store(true, Ordering::Relaxed);
+                    }
+                    more?;
                 }
             }
             Ok(())

@@ -173,3 +173,33 @@ fn links_are_never_followed_to_or_through_a_pack() {
         Err(StoreError::InvalidBlobPath(_))
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_in_place_of_the_pack_or_a_blob_fails_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(BLOB_DIR)).unwrap();
+    for name in [PACK_FILE, "fifo-0123abcd.txt"] {
+        let path = std::ffi::CString::new(
+            dir.path()
+                .join(BLOB_DIR)
+                .join(name)
+                .to_str()
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+    // Falls back to the pack (a FIFO): refused as damage, at once.
+    assert!(matches!(
+        read_blob(dir.path(), "blobs/absent-00000000.txt"),
+        Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidData
+    ));
+    // A FIFO under a blob name is not a blob.
+    assert!(matches!(
+        read_blob(dir.path(), "blobs/fifo-0123abcd.txt"),
+        Err(StoreError::InvalidBlobPath(_))
+    ));
+}

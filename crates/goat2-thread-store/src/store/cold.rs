@@ -102,7 +102,7 @@ impl Store {
             thread_id: id.to_string(),
             ..ColdReport::default()
         };
-        let (plan, before_id) = {
+        let (plan, before_id, head) = {
             let mut slot = lock(&entry);
             if slot.is_deleted() {
                 return Err(StoreError::ThreadMissing(id.to_string()));
@@ -116,7 +116,7 @@ impl Store {
             }
             report.log_bytes_before = log_bytes(&slot.dir)?;
             let plan = self.cold_seal_plan(&mut slot, policy)?;
-            (plan, slot.log_file_id)
+            (plan, slot.log_file_id, slot.card.applied_seq)
         };
         if let Some(plan) = plan {
             self.compact(&entry, plan);
@@ -130,6 +130,14 @@ impl Store {
             return Ok(report);
         }
         report.log_sealed = before_id.is_some() && slot.log_file_id != before_id;
+        // The seal ran without the lock: the thread may have taken new lines (a run may have
+        // started) meanwhile. Then it is not cold any more and nothing is packed now.
+        let now = time::OffsetDateTime::now_utc();
+        if slot.card.applied_seq != head || cold_refusal(&slot, policy, now).is_some() {
+            report.skipped = Some("the thread changed while its history was sealed".into());
+            report.log_bytes_after = log_bytes(&slot.dir)?;
+            return Ok(report);
+        }
         // V + LH: the same gate every write into a thread folder passes.
         self.write_gate(&mut slot)?;
         self.pack_blobs_locked(&slot, &mut report)?;

@@ -430,6 +430,51 @@ fn a_thread_with_an_active_run_or_recent_change_is_left_alone() {
     assert!(store.cold_candidates(&now_policy()).is_empty());
 }
 
+/// The seal runs without the thread's lock. A run that starts meanwhile makes the thread active:
+/// the seal may finish (compaction is safe under appends) but nothing is packed.
+#[test]
+fn a_run_started_during_the_seal_stops_the_pack() {
+    use std::sync::{Arc, Barrier};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_with(dir.path(), Faults::default()));
+    let t = tid("t");
+    fill(&store, 6, 2, 1000);
+    let (reached, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    goat2_thread_store::testing::pause_compactions(
+        &store,
+        Some((reached.clone(), release.clone())),
+    );
+    let cold = {
+        let store = store.clone();
+        let t = t.clone();
+        std::thread::spawn(move || store.compact_cold_thread(&t, &now_policy()))
+    };
+    reached.wait();
+    goat2_thread_store::testing::pause_compactions(&store, None);
+    store
+        .append(
+            &t,
+            vec![input("i-live", "go"), started("r-live", &["i-live"])],
+        )
+        .unwrap();
+    release.wait();
+    let report = cold.join().unwrap().unwrap();
+    assert_eq!(
+        report.skipped.as_deref(),
+        Some("the thread changed while its history was sealed"),
+        "{report:?}"
+    );
+    assert_eq!(report.loose_files_removed, 0);
+    assert_eq!(loose_txt(dir.path()), 12);
+    assert!(!blobs_dir(dir.path()).join(PACK).exists());
+    // The thread reads whole and keeps running.
+    let after = view(&store);
+    assert_eq!(after.blobs.len(), 12);
+    store
+        .append(&t, vec![finished("r-live", RunOutcome::Completed)])
+        .unwrap();
+}
+
 #[test]
 fn a_damaged_pack_fails_closed_and_is_never_rewritten() {
     let dir = tempfile::tempdir().unwrap();

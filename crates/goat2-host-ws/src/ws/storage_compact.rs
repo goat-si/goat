@@ -1,7 +1,8 @@
 //! `compact_storage` (Settings > Storage > Compact storage, and `goat2 doctor --storage` while
 //! the host runs): one cold-storage pass over this host's idle threads, the same
-//! [run_cold_pass] the background maintenance and the offline doctor run. One pass at a time;
-//! each works for at most [MAX_WORK] and reports the idle threads it did not reach.
+//! [run_cold_pass] the background maintenance runs. One pass at a time; each works for at most
+//! [MAX_WORK] and reports the idle threads it did not reach. A pass that reached every idle
+//! thread then compacts the search index ([SEARCH_WORK]).
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 

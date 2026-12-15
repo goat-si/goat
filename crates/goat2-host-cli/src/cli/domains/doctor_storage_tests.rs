@@ -148,8 +148,10 @@ fn loose_blobs(dir: &Path) -> usize {
         .count()
 }
 
+/// With no host on the data folder the pass refuses and opens nothing: a store opened here would
+/// settle interrupted runs at startup without the host that reports them to parent threads.
 #[tokio::test]
-async fn doctor_storage_compacts_idle_threads_offline_and_reports_totals() {
+async fn doctor_storage_without_a_host_refuses_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let missing = execute(dir.path(), false, None).await;
     assert!(
@@ -163,70 +165,63 @@ async fn doctor_storage_compacts_idle_threads_offline_and_reports_totals() {
         for run in ["r1", "r2", "r3"] {
             store.append(&id, one_run(run)).unwrap();
         }
+        // A run left open, as a crash leaves it: only a host may settle it.
+        let LogEvent::RunStarted(open) = one_run("r4").remove(1) else {
+            unreachable!()
+        };
+        store
+            .append(
+                &id,
+                vec![one_run("r4").remove(0), LogEvent::RunStarted(open)],
+            )
+            .unwrap();
         store.close().unwrap();
     }
+    let log = dir.path().join("threads/t/goat.jsonl");
+    let before = std::fs::read(&log).unwrap();
+    for dry_run in [true, false] {
+        let refused = execute(dir.path(), dry_run, Some(0)).await;
+        assert!(
+            matches!(&refused, CliOutcome::Error { code, .. } if code == "host_not_running"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&log).unwrap(), before, "nothing was settled");
     assert_eq!(loose_blobs(dir.path()), 12);
+}
 
-    // The default seven days: the thread changed a moment ago, so nothing is idle.
-    let CliOutcome::Applied(none) = execute(dir.path(), false, None).await else {
-        panic!("default pass failed");
-    };
-    assert_eq!(
-        (none["candidates"].as_u64(), none["minIdleDays"].as_u64()),
-        (Some(0), Some(7))
+#[test]
+fn reports_render_for_people() {
+    let dry = report(
+        &StorageCompaction {
+            dry_run: true,
+            candidates: 1,
+            remaining: 1,
+            ..StorageCompaction::default()
+        },
+        Some(0),
+        "running_host",
     );
-    assert_eq!(none["route"], "offline");
-
-    // A dry run with --days 0 counts the thread and changes nothing.
-    let CliOutcome::Applied(dry) = execute(dir.path(), true, Some(0)).await else {
-        panic!("dry run failed");
-    };
     assert_eq!(
-        (dry["dryRun"].as_bool(), dry["candidates"].as_u64()),
-        (Some(true), Some(1))
-    );
-    assert_eq!(loose_blobs(dir.path()), 12);
-    let human = render_human(&dry).unwrap();
-    assert_eq!(
-        human,
+        render_human(&dry).unwrap(),
         "Dry run: 1 thread is idle for 0+ days and can be compacted."
     );
-
-    let CliOutcome::Applied(done) = execute(dir.path(), false, Some(0)).await else {
-        panic!("pass failed");
-    };
-    assert_eq!(done["threadsCompacted"], 1, "{done}");
-    assert_eq!(done["looseFilesRemoved"], 12, "{done}");
-    assert_eq!(done["remaining"], 0, "{done}");
-    assert_eq!(loose_blobs(dir.path()), 0);
+    let done = report(
+        &StorageCompaction {
+            candidates: 1,
+            threads_compacted: 1,
+            loose_files_removed: 12,
+            ..StorageCompaction::default()
+        },
+        None,
+        "running_host",
+    );
     let human = render_human(&done).unwrap();
     assert!(
-        human.starts_with("Compacted 1 of 1 thread idle for 0+ days.\nHistory: "),
+        human.starts_with("Compacted 1 of 1 thread idle for 7+ days.\nHistory: "),
         "{human}"
     );
     assert!(human.contains("12 files"), "{human}");
-
-    // Every tool output still reads back, from the pack.
-    let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
-    let head = store.card(&id).unwrap().unwrap().applied_seq;
-    let page = store.read_page(&id, head + 1, 512).unwrap();
-    assert!(!page.has_more);
-    let mut read = 0;
-    for line in page.lines {
-        if let LogEvent::ItemCompleted(item) = line.event
-            && let Some(blob) = item.blob
-        {
-            assert!(!store.read_blob(&id, &blob).unwrap().is_empty());
-            read += 1;
-        }
-    }
-    assert_eq!(read, 12);
-
-    // A held folder is not opened here: the pass goes to the host, and there is none to ask.
-    let held = execute(dir.path(), false, Some(0)).await;
-    assert!(matches!(held, CliOutcome::Error { .. }), "{held:?}");
-    assert_eq!(loose_blobs(dir.path()), 0);
-    store.close().unwrap();
 }
 
 #[test]

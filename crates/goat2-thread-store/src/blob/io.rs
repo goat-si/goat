@@ -196,7 +196,9 @@ pub(super) fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File
         libc::openat(
             dir_fd.as_raw_fd(),
             c_name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            // O_NONBLOCK: a FIFO planted under a blob name must not block the read (and the
+            // thread lock held around it); the caller refuses anything but a regular file.
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         )
     };
     if fd < 0 {
