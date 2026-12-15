@@ -80,3 +80,17 @@ The initial provider-isolation proposal was superseded before production
 edits. The owner requested clear source disclosure while retaining Codex
 connectors. This replaces the earlier launch-policy test with provenance
 regressions. Discord and Telegram transport changes belong to a separate lane.
+
+### Additional denial cases after the first audit
+
+- Require private source visibility before relying on audience membership
+  for cross-channel reads. A public channel with matching member sets still
+  fails. A DM keeps the requester check. Test in the common executor.
+- Reject cross-team OAuth reauthorization before replacing secrets, including
+  stale forms and same-ID races. Bind card saves to the displayed team. Test
+  that old grants, tokens and opt-ins remain tied to the original team.
+- Persist opt-ins under the settings lock before publishing. Inject storage
+  failure and verify the opt-in remains off in memory and on reopen.
+- The original design review found these three P1 issues. They apply to the
+  revised scope as well. A read-only provider audit found launch and reuse
+  paths that could carry personal connectors. They stay unchanged as directed.
