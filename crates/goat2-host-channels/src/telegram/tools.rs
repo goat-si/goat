@@ -164,34 +164,32 @@ impl<'a> TelegramToolRuntime<'a> {
     }
 
     fn connections(&self) -> Vec<StoredTelegramConnection> {
-        let map = self
+        // Read the live credential outside the manager lock. A missing or newly
+        // replaced token must not leave a stale connection in discovery or selection.
+        let mut connections = self
             .manager
             .connections
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        map.values()
-            .filter(|c| {
-                let p = &c.persisted;
-                p.enabled
-                    && match p.mode {
-                        Mode::OAuthManaged => p
-                            .chat_id
-                            .as_deref()
-                            .and_then(|s| Target::parse(s, None))
-                            .is_some(),
-                        Mode::Byob => c.has_tool_token && self.manager.api.strict_transport,
-                    }
-            })
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|c| c.persisted.enabled)
             .cloned()
-            .collect()
+            .collect::<Vec<_>>();
+        connections.retain(|c| match c.persisted.mode {
+            Mode::OAuthManaged => c
+                .persisted
+                .chat_id
+                .as_deref()
+                .and_then(|s| Target::parse(s, None))
+                .is_some(),
+            Mode::Byob => self.token(c).is_ok(),
+        });
+        connections
     }
 
     pub fn gate(&self) -> TelegramToolGate {
         TelegramToolGate {
-            connected: self
-                .connections()
-                .iter()
-                .any(|c| c.persisted.mode == Mode::OAuthManaged || self.token(c).is_ok()),
+            connected: !self.connections().is_empty(),
         }
     }
 

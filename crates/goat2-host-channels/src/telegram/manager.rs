@@ -129,7 +129,6 @@ pub(super) struct StoredTelegramConnection {
     pub(super) persisted: PersistedTelegramConnection,
     pub(super) status: ChannelConnectionStatus,
     pub(super) tools: Arc<super::tools_scope::ToolSession>,
-    pub(super) has_tool_token: bool,
 }
 
 /// Manages Telegram connections, BYOB `FileSecretStore` (`0600`) tokens, single-leader leases,
@@ -178,26 +177,12 @@ impl TelegramChannelManager {
             } else {
                 ChannelConnectionStatus::Disabled
             };
-            let has_tool_token = persisted.mode == ChannelConnectionMode::Byob
-                && secret_store
-                    .get(&telegram_bot_token_secret_name(&persisted.connection_id))
-                    .ok()
-                    .flatten()
-                    .is_some_and(|bytes| {
-                        std::str::from_utf8(&bytes).is_ok_and(|s| {
-                            super::tools_transport::usable_token(
-                                s.trim(),
-                                persisted.bot_id.as_deref(),
-                            )
-                        })
-                    });
             restored.insert(
                 persisted.connection_id.clone(),
                 StoredTelegramConnection {
                     persisted,
                     status,
                     tools: Default::default(),
-                    has_tool_token,
                 },
             );
         }
@@ -402,14 +387,10 @@ impl TelegramChannelManager {
             ChannelConnectionStatus::Disabled
         };
         self.store.upsert_connection(&persisted)?;
-        let has_tool_token = token_to_verify.as_deref().is_some_and(|token| {
-            super::tools_transport::usable_token(token, persisted.bot_id.as_deref())
-        });
         let stored = StoredTelegramConnection {
             persisted,
             status,
             tools: Default::default(),
-            has_tool_token,
         };
         self.connections
             .lock()
@@ -618,7 +599,6 @@ impl TelegramChannelManager {
             persisted,
             status: ChannelConnectionStatus::Connected,
             tools: Default::default(),
-            has_tool_token: false,
         };
         self.connections
             .lock()
