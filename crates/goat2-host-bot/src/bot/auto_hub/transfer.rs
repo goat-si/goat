@@ -368,7 +368,9 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         if (missing && v.hub.dirty.is_none()) || recover {
             // Do not invalidate a verified copy on every tick merely because
             // an older learner is online but cannot accept the roster.
-            if let Some(clean) = &v.hub.clean
+            // A revision left dirty under an old fence is always recovered.
+            if !recover
+                && let Some(clean) = &v.hub.clean
                 && reachable(host, &v, None).await?.iter().all(|peer| {
                     clean
                         .receipts
