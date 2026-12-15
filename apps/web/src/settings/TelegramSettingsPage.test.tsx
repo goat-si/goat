@@ -111,6 +111,38 @@ function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPo
 }
 
 describe("TelegramSettingsPage", () => {
+  it("shows chat identity, topic restrictions and bounded history without implying managed uploads", async () => {
+    setWebLocaleForTest("en");
+    const host = await mount(createElement(TelegramSettingsPage, {
+      port: makePort(),
+      connections: [
+        telegramConn({ displayName: "Field team", externalScopeId: "-100123", channelScope: "listed",
+          allowedScopeIds: ["-100123:topic:32"] }),
+        telegramConn({ connectionId: "custom-bot", externalScopeId: "", mode: "byob",
+          attachmentCapability: { inboundDirect: true, outboundDirect: true } }),
+      ],
+      onUpsertConnection: vi.fn(),
+      onRemoveConnection: vi.fn(),
+    }));
+    const card = host.querySelector('[data-channel-connection="tg-chat-1"]');
+    for (const value of ["Field team", "Chat ID", "-100123", "@trygoat_ai_bot", "Connection ID", "tg-chat-1", "1-Click Deep-Link"]) {
+      expect(card?.textContent).toContain(value);
+    }
+    const tools = card?.querySelector("[data-channel-owner-tools]");
+    expect(tools?.textContent).toContain("Owner only");
+    expect(tools?.textContent).toContain("Listed chats and topics only (1)");
+    expect(tools?.textContent).toContain("recent messages received");
+    expect(tools?.querySelector("button, input")).toBeNull();
+    expect(card?.textContent).toContain("@BotFather");
+    expect(card?.textContent).not.toContain("Direct inbound and outbound");
+    const custom = host.querySelector('[data-channel-connection="custom-bot"]');
+    expect(custom?.textContent).not.toContain("Chat ID");
+    expect(custom?.textContent).toContain("Known chats only");
+    expect(custom?.textContent).toContain("Direct inbound and outbound");
+    expect(custom?.textContent).toContain("Tool uploads are limited to 10 MiB per file");
+    expect(card?.textContent).not.toContain("10 MiB");
+  });
+
   it("starts 1-Click deep-link for @trygoat_ai_bot, shows capability note, and completes handoff", async () => {
     setWebLocaleForTest("en");
     const port = makePort();
