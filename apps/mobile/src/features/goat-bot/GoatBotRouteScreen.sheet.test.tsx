@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Load the real session against the host fixture before the screen harness supplies its own session.
-import { act } from "react";
+import { act, Profiler } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ProviderInstanceId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -69,18 +69,28 @@ vi.doMock("./useMobileGoatBotSession", () => ({
 }));
 
 const { GoatBotRouteScreen } = await import("./GoatBotRouteScreen");
-const { ExistingThreadSettingsRouteProvider, useExistingThreadSettingsRouteSession } =
+const { ExistingThreadSettingsRouteProvider, useExistingThreadSettingsRouteSession, useExistingThreadSettingsRoutePresentation } =
   await import("../threads/existing-thread-settings-route");
+const { useGoatBotPresentedSettingsOwner } = await import("./useGoatBotSettingsSheet");
+const ownerCommit = vi.fn();
 
 function SheetOwner() {
+  return <output>{useGoatBotPresentedSettingsOwner()}</output>;
+}
+
+function SheetEdit() {
   const active = useExistingThreadSettingsRouteSession();
-  return <output>{active?.ownerId}</output>;
+  const { present } = useExistingThreadSettingsRoutePresentation();
+  return active ? (
+    <button data-edit-prompt="" onClick={() => present({ ...active, prompt: "new prompt" })}>{active.prompt}</button>
+  ) : null;
 }
 
 const tree = () => (
   <ExistingThreadSettingsRouteProvider>
     <GoatBotRouteScreen route={{ ...chat, params: {} }} />
-    <SheetOwner />
+    <Profiler id="owner" onRender={ownerCommit}><SheetOwner /></Profiler>
+    <SheetEdit />
   </ExistingThreadSettingsRouteProvider>
 );
 
@@ -129,12 +139,17 @@ async function openSettings() {
 
 it("keeps the actual conversation under its model control without sending or marking new replies read", async () => {
   const { mounted, send } = await openSettings();
+  const messages = conversation({ environmentId: env, threadId: "worker-1" });
+  const reply = messages[1];
+  if (!reply || reply.item.type !== "assistant_message") throw new Error("Missing fixture reply");
+  harness.items = [messages[0], { ...reply, item: { ...reply.item, text: "Checking the latest result." } }];
   for (const routes of [[chat, sheet], [chat, sheet, picker]]) {
     stack = routes;
     unread = true;
     await mounted.rerender(tree());
     expect(harness.itemReads.at(-1)).toBe("bot");
     expect(mounted.container.textContent).toContain("Check the disks");
+    expect(mounted.container.textContent).toContain("Checking the latest result.");
     expect(session.canSend).toBe(false);
     expect(session.canType).toBe(false);
     expect(send("old press")).toBe(false);
@@ -146,6 +161,15 @@ it("keeps the actual conversation under its model control without sending or mar
   expect(session.canSend).toBe(true);
   expect(botChatOnScreen()).not.toBeNull();
   expect(visit).toHaveBeenCalledOnce();
+});
+
+it("receives live settings edits without notifying the owner-only reader on every keystroke", async () => {
+  const { mounted } = await openSettings();
+  const button = mounted.container.querySelector<HTMLButtonElement>("button[data-edit-prompt]");
+  ownerCommit.mockClear();
+  await act(async () => button?.click());
+  expect(button?.textContent).toBe("new prompt");
+  expect(ownerCommit).not.toHaveBeenCalled();
 });
 
 for (const reason of ["read grant", "deleted chat", "missing chat", "new connection", "account change", "new screen", "stacked picker", "background"]) {

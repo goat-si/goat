@@ -8,7 +8,7 @@ import { useStableCallback } from "../../lib/useStableCallback";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import {
   useExistingThreadSettingsRoutePresentation,
-  useExistingThreadSettingsRouteSession,
+  useExistingThreadSettingsRouteOwner,
 } from "../threads/existing-thread-settings-route";
 import { useThreadSettingsSheetPresentation } from "../threads/use-thread-settings-sheet-presentation";
 import { createGoatBotSettingsSession } from "./goatBotSettingsSession";
@@ -22,7 +22,7 @@ interface ModelOptionsCache {
 
 /** Who owns the presented settings session, or null when none is presented: read by the chat under it. */
 export function useGoatBotPresentedSettingsOwner(): string | null {
-  return useExistingThreadSettingsRouteSession()?.ownerId ?? null;
+  return useExistingThreadSettingsRouteOwner();
 }
 
 export function useGoatBotSettingsSheet(input: {

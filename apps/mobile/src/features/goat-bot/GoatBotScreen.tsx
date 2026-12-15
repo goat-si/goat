@@ -194,9 +194,6 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     props.directRoster,
     props.ownSheet ?? null,
   );
-  // The conversation is drawn while focused and behind its own model sheet; sending, presence,
-  // keyboard, voice and menus still follow props.visible.
-  const conversationShown = props.visible || session.behindOwnSheet;
   const refreshingRoster = props.directRoster?.refreshing === true;
   const onChatTab = session.onChatTab;
   useEffect(() => {
@@ -254,7 +251,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     [selectDetail, navigation],
   );
   const onSelectThread = props.onSelectThread ?? selectThread;
-  const modelPolicy = useGoatBotScreenModelPolicy({ visible: conversationShown, session, member,
+  const modelPolicy = useGoatBotScreenModelPolicy({ visible: props.visible, session, member,
     onOpenProviderSettings: (environmentId, instanceId) => navigation.navigate("SettingsProviderAccounts", { environmentId, instanceId: ProviderInstanceId.make(instanceId) }),
     onOpenBotSettings: () => navigation.dispatch(StackActions.push("SettingsGoatBot")) });
   const onSelectTask = useCallback(
@@ -742,7 +739,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     [session.rows, session.streamingReplyIds],
   );
   const QuestionCards = props.questionCards;
-  const ApprovalCards = conversationShown && session.homeConnected ? props.approvalCards : undefined;
+  const ApprovalCards = props.visible && session.homeConnected ? props.approvalCards : undefined;
   const renderApprovals = botApprovalRenderer(ApprovalCards, session, taskId, onSelectThread);
   // Active Work pill: a running task opens its worker thread, else its own screen, else Home.
   const openActiveWork = (item: MobileBotActiveWork) => {
@@ -1359,7 +1356,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
               onOpenWork={openHome}
             />
           ) : null}
-          {QuestionCards && conversationShown && !props.taskId && session.homeConnected &&
+          {QuestionCards && props.visible && !props.taskId && session.homeConnected &&
           session.historyEnvironmentId && session.threadId ? (
             <Suspense fallback={null}>
               <QuestionCards
