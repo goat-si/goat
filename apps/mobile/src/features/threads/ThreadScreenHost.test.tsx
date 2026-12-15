@@ -1,13 +1,18 @@
-import { act, type ReactNode } from "react";
+import { act, useContext, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { ThreadTopAccessoryInsetContext } from "./threadTopAccessoryInset";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 
 const screen = vi.hoisted(() => ({
   renders: 0,
   props: null as null | Record<string, unknown>,
+  mounts: 0,
+  unmounts: 0,
+  boardVisible: false,
+  inset: 0,
 }));
 
 vi.mock("react-native", () => ({
@@ -26,8 +31,27 @@ vi.mock("react-native-reanimated", () => ({
   cancelAnimation: () => {},
   runOnJS: <T extends (...args: never[]) => void>(fn: T) => fn,
 }));
+vi.mock("../board", () => ({
+  MobileBoardHost: ({
+    onTopAccessoryHeight,
+  }: {
+    onTopAccessoryHeight: (height: number) => void;
+  }) => {
+    useEffect(() => {
+      onTopAccessoryHeight(screen.boardVisible ? 44 : 0);
+    }, [onTopAccessoryHeight, screen.boardVisible]);
+    return screen.boardVisible ? <div>board</div> : null;
+  },
+}));
 vi.mock("./ThreadDetailScreen", () => ({
   ThreadDetailScreen: (props: Record<string, unknown>) => {
+    useEffect(() => {
+      screen.mounts++;
+      return () => {
+        screen.unmounts++;
+      };
+    }, []);
+    screen.inset = useContext(ThreadTopAccessoryInsetContext);
     screen.renders += 1;
     screen.props = props;
     return null;
@@ -87,6 +111,33 @@ describe("ThreadScreenHost", () => {
     expect(screen.renders).toBe(2);
     expect(screen.props?.selectedThreadFeed).not.toBe(firstFeed);
     expect(screen.props?.selectedThreadFeed).toEqual(["a", "b", "c"]);
+  });
+
+  it("keeps the same thread screen when the board slot appears and disappears", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+    const root = createRoot(document.createElement("div"));
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    screen.mounts = 0;
+    screen.unmounts = 0;
+    screen.boardVisible = false;
+    const render = (title: string) =>
+      act(() =>
+        root.render(
+          <ThreadScreenHost>
+            <Controller title={title} feed={[]} onSendMessage={() => ""} />
+          </ThreadScreenHost>,
+        ),
+      );
+    render("one");
+    expect(screen.inset).toBe(0);
+    screen.boardVisible = true;
+    render("two");
+    expect(screen.inset).toBe(44);
+    screen.boardVisible = false;
+    render("three");
+    expect(screen.mounts).toBe(1);
+    expect(screen.unmounts).toBe(0);
   });
 
   it("keeps a handler taken on one thread bound to that thread", () => {
