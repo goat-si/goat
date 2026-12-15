@@ -1,7 +1,6 @@
 //! Actor methods: Accepting new input: message policy, durable acceptance and the capability ceiling.
 
 use super::*;
-use crate::core::queue_policy;
 
 impl Actor {
     #[inline(never)]
@@ -924,12 +923,8 @@ impl Actor {
         if releases_hold {
             self.set_held(false);
         }
-        // A person's new message supersedes an idle usage-limit wait (no partial retry) unless host
-        // work waits too: then the hold lets the person run first and that run's end clears it.
-        let clears = person && self.pending().iter().all(queue_policy::is_person_message);
-        if clears && self.has_open_usage_limit() && !self.usage_limit_retry_pending() {
-            self.on_usage_limit_cleared("new message received");
-        }
+        // A person's new message supersedes an open usage limit when its run starts: until then the
+        // hold picks it before any host work, and begin_run withdraws the limit with run.started.
         self.starts_admitted |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from, &input.text);
         if card.kind == ThreadKind::Bot

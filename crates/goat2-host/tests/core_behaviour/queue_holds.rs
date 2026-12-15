@@ -358,8 +358,8 @@ async fn an_unknown_steer_stays_held_for_a_person_across_a_restart() {
     drop(keep);
 }
 
-/// Under an open usage limit a person's new message runs before a waiting host wake; the limit
-/// stays open during that run and clears when it ends, then the wake runs.
+/// Under an open usage limit a person's new message runs before a waiting host wake: the limit
+/// stays open until the person's run starts (which withdraws it), then the wake runs.
 #[tokio::test]
 async fn a_persons_message_runs_before_a_waiting_host_wake_under_a_usage_limit() {
     let t = setup(manual()).await;
@@ -388,5 +388,54 @@ async fn a_persons_message_runs_before_a_waiting_host_wake_under_a_usage_limit()
     )
     .await;
     assert_eq!(turns(&t, &id)[2], vec![wake]);
+    assert!(open_request(&t, &id, RequestKind::UsageLimit).is_none());
+}
+
+/// A person's message waiting for a run slot under an open usage limit still goes first when a
+/// child's report arrives before the slot frees: the limit stays open until the person's run
+/// starts, so the hold keeps picking the person over the report.
+#[tokio::test]
+async fn a_childs_report_arriving_later_does_not_pass_a_persons_message_under_a_usage_limit() {
+    let t = setup(manual()).await;
+    set_auto_resume(&t, "qh-cr-settings", false).await;
+    let id = start_user_thread(&t, "qh-cr", Some("delegate")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let child = child_id(
+        &t.host
+            .mcp()
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "child work".into(),
+                    ..thread_start_input("")
+                },
+            )
+            .await,
+    );
+    eventually("child running", || running(&t, &child)).await;
+    hit_usage_limit(&t, &id, in_ms(600_000));
+    eventually("limit open", || {
+        count(&t, &id, "run.finished") == 1
+            && open_request(&t, &id, RequestKind::UsageLimit).is_some()
+    })
+    .await;
+    // Every other run slot busy: the person's message has to wait for one.
+    for n in 0..3 {
+        let busy = start_user_thread(&t, &format!("qh-cr-busy-{n}"), Some("work")).await;
+        eventually("busy", || running(&t, &busy)).await;
+    }
+    let go = input_id(send(&t, &id, "qh-cr-go", "go on", InputMode::Followup).await);
+    assert_eq!(turns(&t, &id).len(), 1, "no slot yet");
+    // The child ends: its slot frees and its report reaches the thread.
+    assert!(t.fake.finish_turn(&child, "child done"));
+    eventually("the thread's next run", || turns(&t, &id).len() == 2).await;
+    assert_eq!(
+        turns(&t, &id)[1],
+        vec![go],
+        "the person's message runs before the report"
+    );
     assert!(open_request(&t, &id, RequestKind::UsageLimit).is_none());
 }
