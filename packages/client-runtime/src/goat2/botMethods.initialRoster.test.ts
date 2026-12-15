@@ -732,3 +732,110 @@ it.effect("a concurrently forked shell and owner list do not double-subscribe", 
     yield* flush;
     expect(read.pollUnsafe()?._tag).toBe("Success");
   }));
+
+it.effect("a direct read between live receipt and shell application returns the applied edit", () =>
+  Effect.gen(function* () {
+    const { status, bot, changed, caught, sync, client, host } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    bot({ ...member, name: "Applied" });
+    // Ingress is synchronous. Start the RPC before the queued shell consumer gets a turn.
+    const read = yield* client[channels.listBots]({ expectedPoolOwner: expected }).pipe(
+      Effect.match({ onFailure: e => e.reason, onSuccess: result => result.bots.map(b => b.name) }),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* changed;
+    yield* flush;
+    expect(yield* Fiber.join(read)).toEqual(["Hub", "Applied"]);
+    expect(cardsFor(host)).toHaveLength(1);
+  }));
+
+it.effect("a local reset after the status wake waits for its own complete answer", () =>
+  Effect.gen(function* () {
+    const { status, bot, changed, list, push } = yield* setup;
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    const read = yield* list();
+    yield* flush;
+    status(owner);
+    push("cards_reset", { epoch: "next" });
+    bot({ ...main, name: "New" });
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    bot({ ...member, name: "Fresh" });
+    yield* flush;
+    expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["New", "Fresh"]);
+  }));
+
+for (const first of ["status", "cards"]) {
+  it.effect("waits for both sides of a live roster revision with " + first + " first", () =>
+    Effect.gen(function* () {
+      const { status, bot, changed, caught, sync, list, host } = yield* setup;
+      status({ ...owner, rosterRevision: "6", roster: { "a/goat": "mapped" } });
+      bot(main);
+      caught();
+      yield* changed;
+      yield* Queue.take(sync);
+      if (first === "status") status(owner);
+      else bot(member);
+      const stale = yield* list({ ...expected, rosterRevision: "6" });
+      const read = yield* list();
+      yield* flush;
+      expect(read.pollUnsafe()).toBeUndefined();
+      if (first === "status") bot(member);
+      else status(owner);
+      yield* flush;
+      expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+      yield* TestClock.adjust("3 seconds");
+      expect((yield* Effect.flip(Fiber.join(stale))).reason).toBe("delivery_failed");
+      expect(cardsFor(host)).toHaveLength(1);
+    }));
+}
+
+it.effect("a completed shell can receive its first ready owner after catch-up", () =>
+  Effect.gen(function* () {
+    const { status, bot, changed, caught, sync, list } = yield* setup;
+    status({ ...owner, phase: "preparing" });
+    bot(main);
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    const read = yield* list();
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    status(owner);
+    yield* flush;
+    expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+  }));
+
+it.effect("shell takeover and an invalidated wake share the original direct read deadline", () =>
+  Effect.gen(function* () {
+    const { list, standalone, open, status, changed, host } = yield* sessionSetup;
+    const read = yield* list();
+    yield* standalone;
+    yield* TestClock.adjust("2500 millis");
+    const { bot, push } = yield* open;
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    yield* TestClock.adjust("400 millis");
+    status(owner);
+    push("cards_reset", { epoch: "new" });
+    bot(main);
+    yield* TestClock.adjust("99 millis");
+    expect(read.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust("1 millis");
+    expect(read.pollUnsafe()?._tag).toBe("Failure");
+    expect((yield* Effect.flip(Fiber.join(read))).reason).toBe("delivery_failed");
+    expect(cardsFor(host)).toHaveLength(2);
+  }));
