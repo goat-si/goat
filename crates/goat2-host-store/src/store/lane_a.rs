@@ -298,6 +298,10 @@ impl ThreadStore for LaneAStore {
         self.store.write_refusal()
     }
 
+    fn with_thread_held(&self, id: &ThreadId, read: &mut dyn FnMut(&Path)) -> StoreResult<()> {
+        self.store.with_thread_held(id, |dir| read(dir))
+    }
+
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.latest_line(id, |l| {
             matches!(l.event, LogEvent::Checkpoint(_)).then_some(l.seq)

@@ -1140,10 +1140,11 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// Copy `<data_dir>/threads/<id>` into `<snapshot_dir>/thread-files` for a soft-delete snapshot
-/// while the store holds the thread's lock, so no compaction swap or cold blob pack changes the
-/// folder halfway through the copy (a snapshot with a new hot log but without its new segment
-/// would not restore). A thread the gate refuses (a damaged or quarantined log, which no
-/// compaction touches) is copied as it is.
+/// while the store holds the thread's lock with no compaction running, so no compaction swap or
+/// cold blob pack changes the folder halfway through the copy (a snapshot with a new hot log but
+/// without its new segment would not restore). Only a folder the store does not hold (it cannot
+/// compact it either), or a store with no such lock, is copied without it; any other error fails
+/// the copy.
 pub fn copy_thread_dir_held(
     store: &dyn crate::store::ThreadStore,
     id: &ThreadId,
@@ -1159,12 +1160,20 @@ pub fn copy_thread_dir_held(
         return Ok(());
     }
     let mut copied = None;
-    let held = store.with_thread_write_gate(id, &mut |_| {
+    let held = store.with_thread_held(id, &mut |_| {
         copied = Some(copy_dir_recursive(src, dst));
     });
     match (held, copied) {
         (_, Some(result)) => result,
-        (Err(_), None) => copy_dir_recursive(src, dst),
+        (Err(crate::store::StoreError::ThreadMissing(_)), None) => copy_dir_recursive(src, dst),
+        (Err(crate::store::StoreError::Io(e)), None)
+            if e.kind() == std::io::ErrorKind::Unsupported =>
+        {
+            copy_dir_recursive(src, dst)
+        }
+        (Err(e), None) => Err(std::io::Error::other(format!(
+            "the thread folder could not be held for its snapshot: {e}"
+        ))),
         (Ok(()), None) => Ok(()),
     }
 }

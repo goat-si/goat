@@ -397,6 +397,17 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn write_refusal(&self) -> Option<String> {
         None
     }
+    /// Run `read` on the thread's folder while the store holds the thread's lock and no compaction
+    /// of it runs (lane A `Store::with_thread_held`): nothing the store does changes the folder
+    /// meanwhile, and no writable log is needed. A store without such a lock answers Unsupported
+    /// and does not call `read`. Same lock rule as [Self::with_thread_write_gate].
+    fn with_thread_held(&self, id: &ThreadId, read: &mut dyn FnMut(&Path)) -> StoreResult<()> {
+        let _ = (id, read);
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this store has no thread lock to hold",
+        )))
+    }
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Run id of the latest `run.started` line (`None` when the thread never ran).

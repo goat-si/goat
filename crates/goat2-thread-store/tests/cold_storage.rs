@@ -475,6 +475,52 @@ fn a_run_started_during_the_seal_stops_the_pack() {
         .unwrap();
 }
 
+/// A held read of the folder (soft-delete snapshots) waits for a running seal to finish, and
+/// needs no writable log.
+#[test]
+fn a_held_read_waits_for_the_seal_and_sees_one_layout() {
+    use std::sync::{Arc, Barrier};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_with(dir.path(), Faults::default()));
+    let t = tid("t");
+    fill(&store, 6, 2, 1000);
+    let (reached, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    goat2_thread_store::testing::pause_compactions(
+        &store,
+        Some((reached.clone(), release.clone())),
+    );
+    let cold = {
+        let (store, t) = (store.clone(), t.clone());
+        std::thread::spawn(move || store.compact_cold_thread(&t, &now_policy()))
+    };
+    reached.wait();
+    goat2_thread_store::testing::pause_compactions(&store, None);
+    let reader = {
+        let (store, t) = (store.clone(), t.clone());
+        std::thread::spawn(move || {
+            store
+                .with_thread_held(&t, |dir| {
+                    (
+                        segments(dir.parent().unwrap().parent().unwrap()),
+                        loose_txt(dir.parent().unwrap().parent().unwrap()),
+                    )
+                })
+                .unwrap()
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!reader.is_finished(), "the held read waits for the seal");
+    release.wait();
+    cold.join().unwrap().unwrap();
+    // Sealed and packed before the read, or neither: here the seal finished first.
+    let (segs, _) = reader.join().unwrap();
+    assert_eq!(segs, 1);
+    assert!(matches!(
+        store.with_thread_held(&tid("absent"), |_| ()),
+        Err(StoreError::ThreadMissing(_))
+    ));
+}
+
 #[test]
 fn a_damaged_pack_fails_closed_and_is_never_rewritten() {
     let dir = tempfile::tempdir().unwrap();

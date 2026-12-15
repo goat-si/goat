@@ -632,6 +632,13 @@ impl ThreadStore for SearchingStore {
     fn write_refusal(&self) -> Option<String> {
         self.inner.write_refusal()
     }
+    fn with_thread_held(
+        &self,
+        id: &ThreadId,
+        read: &mut dyn FnMut(&std::path::Path),
+    ) -> StoreResult<()> {
+        self.inner.with_thread_held(id, read)
+    }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)

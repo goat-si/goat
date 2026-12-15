@@ -35,6 +35,29 @@ impl Store {
         Ok(write(&slot.dir))
     }
 
+    /// Run `read` on the thread's folder while this store holds the thread's lock and no
+    /// compaction of it is running (it waits for one to finish, as a delete does): nothing the store
+    /// does changes the folder until `read` returns, so a copy of it is one consistent layout.
+    /// Unlike [Self::with_thread_write_gate] it needs no writable log. For soft-delete snapshots.
+    ///
+    /// Lock rule: `read` must not call into this store for the same thread.
+    pub fn with_thread_held<R>(&self, id: &ThreadId, read: impl FnOnce(&Path) -> R) -> Result<R> {
+        let entry = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let mut slot = lock(&entry);
+        // A compaction writes its segment without the thread lock (a short poll, as in delete).
+        while slot.compacting {
+            drop(slot);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            slot = lock(&entry);
+        }
+        if slot.is_deleted() {
+            return Err(StoreError::ThreadMissing(id.to_string()));
+        }
+        Ok(read(&slot.dir))
+    }
+
     /// V + LH for a write that is not an append, under the slot lock the caller holds.
     pub(super) fn write_gate(&self, slot: &mut Slot) -> Result<()> {
         self.read_only_refusal(&slot.id)?;
