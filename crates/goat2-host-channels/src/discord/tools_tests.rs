@@ -917,3 +917,41 @@ async fn direct_reply_requires_existing_message_and_blocks_role_and_mass_mention
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn revoked_while_resolving_a_channel_never_posts_or_releases_a_receipt() {
+    struct Revoke<'a>(&'a DiscordChannelManager);
+    #[async_trait]
+    impl ManagedTools for Revoke<'_> {
+        async fn call(
+            &self,
+            _: &ChannelConnectionConfig,
+            op: &str,
+            _: Value,
+        ) -> Result<Value, crate::bridge_client::BridgeError> {
+            match op {
+                "verify" => Ok(json!(true)),
+                "channel_info" => {
+                    let mut row = self.0.store().get_connection("a").unwrap().unwrap();
+                    row.enabled = false;
+                    self.0.store().upsert_connection(&row).unwrap();
+                    Ok(thread())
+                }
+                _ => panic!("must not send after revocation"),
+            }
+        }
+    }
+    for replay in [true, false] {
+        let (m, _dir) = manager(&["a"], true);
+        configure(&m, ChannelConnectionMode::OAuthManaged, Some("11"));
+        let bridge = Revoke(&m);
+        let runtime = DiscordToolRuntime::new(&m, None).with_managed(&bridge);
+        let args = json!({"channelId":"24","text":"hello","clientRequestId":"k"});
+        let err = if replay {
+            runtime.authorize("discord.send", &args).await.unwrap_err()
+        } else {
+            runtime.run(true, "discord.send", args).await.unwrap_err()
+        };
+        assert_eq!(err.kind, DiscordToolErrorKind::Refused);
+    }
+}

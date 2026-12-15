@@ -9,11 +9,41 @@ pub(super) enum Transport<'a> {
 }
 
 pub(super) struct Session<'a> {
+    pub manager: &'a DiscordChannelManager,
     pub connection: ChannelConnectionConfig,
     pub transport: Transport<'a>,
 }
 
 impl Session<'_> {
+    /// A disconnect, credential swap or scope edit may race a metadata lookup
+    /// or file read. Never reuse that earlier authorization across the await.
+    pub fn current(&self) -> ToolResult<()> {
+        let c = &self.connection;
+        let row = self
+            .manager
+            .require_connection(&c.connection_id)
+            .map_err(|_| outside())?;
+        if !row.enabled
+            || row.mode != c.mode
+            || row.guild_id != c.external_scope_id
+            || row.channel_scope != c.channel_scope
+            || row.allowed_scope_ids != c.allowed_scope_ids
+        {
+            return Err(outside());
+        }
+        if let Transport::Direct(_, token) = &self.transport {
+            let active = self
+                .manager
+                .load_bot_token(&c.connection_id)
+                .map_err(|_| unavailable())?
+                .ok_or_else(outside)?;
+            if active.expose() != token.expose() {
+                return Err(outside());
+            }
+        }
+        Ok(())
+    }
+
     pub fn managed(&self) -> bool {
         matches!(self.transport, Transport::Managed(_))
     }
@@ -135,7 +165,11 @@ impl Session<'_> {
         let chunks = crate::discord::chunk_discord_message(text, 2000);
         let mut ids = Vec::new();
         for chunk in &chunks {
-            match self.send_part(channel, chunk, reply).await {
+            let part = match self.current() {
+                Ok(()) => self.send_part(channel, chunk, reply).await,
+                Err(denied) => Err(denied),
+            };
+            match part {
                 Ok(id) => ids.push(id),
                 Err(e) if ids.is_empty() => return Err(e),
                 Err(e) => {
@@ -173,6 +207,7 @@ impl Session<'_> {
         let upload = crate::channel_tools::read_upload(path)
             .await
             .map_err(DiscordToolError::invalid)?;
+        self.current()?;
         let file = DiscordOutboundFile {
             filename: upload.filename,
             content_type: upload.content_type,

@@ -180,6 +180,7 @@ impl<'a> DiscordToolRuntime<'a> {
             }
         };
         Ok(Session {
+            manager: self.manager,
             connection,
             transport,
         })
@@ -191,6 +192,7 @@ impl<'a> DiscordToolRuntime<'a> {
         let s = self.select(self.api.map(|a| a as &dyn DiscordToolApi), path, args)?;
         s.verify().await?;
         s.resolve(self.manager, path, args).await?;
+        s.current()?;
         Ok(s.connection.connection_id)
     }
 
@@ -223,6 +225,7 @@ impl<'a> DiscordToolRuntime<'a> {
     ) -> ToolResult<Value> {
         let s = self.select(api, path, args)?;
         let target = s.resolve(self.manager, path, args).await?;
+        s.current()?;
         let data = match target {
             Target::Guilds(guilds) => {
                 json!({"connectionId":s.connection.connection_id,"guilds":guilds})
@@ -271,6 +274,7 @@ impl<'a> DiscordToolRuntime<'a> {
                 _ => return Err(DiscordToolError::invalid("Unknown Discord tool.")),
             },
         };
+        s.current()?;
         Ok(untrusted(path, &data))
     }
 }

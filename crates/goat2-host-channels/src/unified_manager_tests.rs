@@ -4084,7 +4084,7 @@ async fn managed_discord_e2e_oauth_autolink_dm_slash_interaction_outbox_notices_
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(in1.text, "hello dm");
+    assert_eq!(channel_body(&in1), "hello dm");
     assert!(in1.linked);
 
     let tid1 = ThreadId::new(in1.suggested_thread_id.clone());
@@ -4139,7 +4139,7 @@ async fn managed_discord_e2e_oauth_autolink_dm_slash_interaction_outbox_notices_
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(in2.text, "fresh topic");
+    assert_eq!(channel_body(&in2), "fresh topic");
     assert_ne!(in2.suggested_thread_id, in1.suggested_thread_id);
     assert!(in2.existing_thread_id.is_none());
 
