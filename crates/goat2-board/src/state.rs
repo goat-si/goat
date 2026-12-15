@@ -16,6 +16,8 @@ pub const RECENT_EVENTS_CAPACITY: usize = 1024;
 #[serde(rename_all = "camelCase")]
 pub struct EventIndex {
     pub seq: u64,
+    #[serde(default)]
+    pub urgent: bool,
     pub receipts: HashMap<BoardMemberId, BoardDeliveryReceipt>,
 }
 
@@ -66,6 +68,7 @@ impl BoardState {
             .entry(event.event_id.clone())
             .or_insert_with(|| EventIndex {
                 seq: event.seq,
+                urgent: event.urgent,
                 receipts: HashMap::new(),
             });
         self.recent_events.push_back(event);

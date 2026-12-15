@@ -138,5 +138,18 @@ pub trait BoardStore: Send + Sync {
         by: &AuthenticatedPrincipal,
     ) -> BoardResult<TombstoneOutcome>;
     fn compact(&self, board: &BoardId, retain_last: u64) -> BoardResult<u64>;
+    /// Deliveries not yet handed to their recipient, for the host to (re)send after a restart.
+    fn pending_deliveries(&self, board: &BoardId) -> BoardResult<Vec<DeliveryIntent>>;
+    /// Parked waiters whose wake the host has not confirmed although a matching event exists.
+    fn pending_wakes(&self, board: &BoardId) -> BoardResult<Vec<(BoardWaiterView, ThreadId)>>;
+    /// End a parked waiter once its wake was delivered (or it is no longer wanted).
+    fn close_waiter(
+        &self,
+        board: &BoardId,
+        waiter_id: &BoardWaiterId,
+        reason: &str,
+    ) -> BoardResult<Option<BoardWaiterView>>;
+    /// Whether the caller may see this board (the person, the host, or an active member thread).
+    fn authorize(&self, caller: &AuthenticatedPrincipal, board: &BoardId) -> BoardResult<()>;
     fn stats(&self) -> StoreStats;
 }

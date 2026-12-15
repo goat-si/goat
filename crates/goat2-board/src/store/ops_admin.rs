@@ -355,7 +355,10 @@ impl BoardHandle {
             now_ms,
             created_at,
         )?;
-        self.write_snapshot()?;
+        // Committed above; the snapshot is derived and a failed write is retried later.
+        if self.write_snapshot().is_err() {
+            self.snapshot_failures += 1;
+        }
         Ok(TombstoneOutcome {
             cancelled_waiters,
             cancelled_deliveries,

@@ -1,10 +1,14 @@
 //! [BoardService] served from a [BoardStore]. Store calls touch the disk (append + fsync), so each runs
-//! on the blocking pool, never on an async worker.
+//! on the blocking pool, never on an async worker. What a committed post or tombstone must cause outside
+//! the store (mailbox deliveries, waking parked waiters and the owner) goes to the host's [BoardEffects];
+//! the same work stays listed by [BoardStore::pending_deliveries] and [BoardStore::pending_wakes] until the
+//! host confirms it ([BoardStore::mark_accepted], [BoardStore::close_waiter]), so nothing is lost when a
+//! hand-off fails or the host restarts.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use goat2_board::store::BoardStore;
+use goat2_board::store::{BoardStore, PostOutcome, TombstoneOutcome};
 use goat2_board::validate::AttachmentAdmission;
 use goat2_contracts::{
     BoardAckInput, BoardAckResult, BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult,
@@ -16,15 +20,34 @@ use goat2_contracts::{
 
 use super::{BoardCaller, BoardService, BoardServiceError, BoardServiceResult};
 
-/// Serves [BoardService] from a store and the host's attachment admission.
+/// The host side of committed board changes. Called after the change is durable; a failed hand-off is
+/// recovered from the store's pending lists, so implementations need not retry inline.
+pub trait BoardEffects: Send + Sync + 'static {
+    /// A new (not replayed) post committed: hand `outcome.deliveries` to the recipients' mailboxes, wake
+    /// `outcome.woken` threads and, when `outcome.wake_owner`, the owner.
+    fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome);
+    /// The board was tombstoned: drop queued deliveries and cancelled waiters for it.
+    fn tombstoned(&self, board_id: &BoardId, outcome: &TombstoneOutcome);
+}
+
+/// Serves [BoardService] from a store, the host's attachment admission and its effects.
 pub struct StoreBoardService<S: BoardStore + 'static> {
     store: Arc<S>,
     admission: Arc<dyn AttachmentAdmission>,
+    effects: Arc<dyn BoardEffects>,
 }
 
 impl<S: BoardStore + 'static> StoreBoardService<S> {
-    pub fn new(store: Arc<S>, admission: Arc<dyn AttachmentAdmission>) -> Self {
-        Self { store, admission }
+    pub fn new(
+        store: Arc<S>,
+        admission: Arc<dyn AttachmentAdmission>,
+        effects: Arc<dyn BoardEffects>,
+    ) -> Self {
+        Self {
+            store,
+            admission,
+            effects,
+        }
     }
 
     pub fn store(&self) -> &Arc<S> {
@@ -48,11 +71,19 @@ impl<S: BoardStore + 'static> StoreBoardService<S> {
 impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
     async fn summary(
         &self,
-        _caller: &BoardCaller,
+        caller: &BoardCaller,
         board_id: &BoardId,
     ) -> BoardServiceResult<Option<BoardSummary>> {
+        let caller = caller.clone();
         let board_id = board_id.clone();
-        self.run(move |store| store.summary(&board_id)).await
+        self.run(move |store| {
+            let Some(summary) = store.summary(&board_id)? else {
+                return Ok(None);
+            };
+            store.authorize(&caller, &board_id)?;
+            Ok(Some(summary))
+        })
+        .await
     }
 
     async fn read(
@@ -71,12 +102,14 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
     ) -> BoardServiceResult<BoardPostResult> {
         let caller = caller.clone();
         let admission = Arc::clone(&self.admission);
-        self.run(move |store| {
-            store
-                .post(&caller, &input, admission.as_ref())
-                .map(|outcome| outcome.result)
-        })
-        .await
+        let board_id = input.board_id.clone();
+        let outcome = self
+            .run(move |store| store.post(&caller, &input, admission.as_ref()))
+            .await?;
+        if !outcome.result.replayed {
+            self.effects.post_committed(&board_id, &outcome);
+        }
+        Ok(outcome.result)
     }
 
     async fn wait(
@@ -146,8 +179,11 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
 
     async fn tombstone(&self, caller: &BoardCaller, board_id: &BoardId) -> BoardServiceResult<()> {
         let caller = caller.clone();
-        let board_id = board_id.clone();
-        self.run(move |store| store.tombstone(&board_id, &caller).map(|_| ()))
-            .await
+        let target = board_id.clone();
+        let outcome = self
+            .run(move |store| store.tombstone(&target, &caller))
+            .await?;
+        self.effects.tombstoned(board_id, &outcome);
+        Ok(())
     }
 }

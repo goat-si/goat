@@ -564,3 +564,67 @@ fn non_members_and_external_threads_are_kept_apart() {
     assert_eq!(members.members.len(), 2);
     let _ = NoAttachments;
 }
+
+#[test]
+fn wakes_stay_pending_across_a_restart_until_the_host_confirms_them() {
+    let mut f = fixture();
+    let (reader, _) = f.child("thr_reader");
+    let cursor = f.read_all(&reader).high_water;
+    let BoardWaitResult::Parked { waiter } =
+        f.store.wait(&reader, &wait_input(&f, cursor)).unwrap()
+    else {
+        panic!("expected parked");
+    };
+    let outcome = f
+        .post(&AuthenticatedPrincipal::Person, "news", "n1")
+        .unwrap();
+    assert_eq!(outcome.woken.len(), 1);
+    // The host crashed before delivering the wake.
+    f.reopen();
+    let pending = f.store.pending_wakes(&f.board).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0.waiter_id, waiter.waiter_id);
+    assert_eq!(pending[0].1, ThreadId::new("thr_reader"));
+    f.store
+        .close_waiter(&f.board, &waiter.waiter_id, "delivered")
+        .unwrap();
+    assert!(f.store.pending_wakes(&f.board).unwrap().is_empty());
+    // A new wait replaces the member's older waiter.
+    let first = f.store.wait(&reader, &wait_input(&f, cursor + 1)).unwrap();
+    let second = f.store.wait(&reader, &wait_input(&f, cursor + 1)).unwrap();
+    let (BoardWaitResult::Parked { waiter: a }, BoardWaitResult::Parked { waiter: b }) =
+        (first, second)
+    else {
+        panic!("expected parked twice");
+    };
+    assert_ne!(a.waiter_id, b.waiter_id);
+    let outcome = f
+        .post(&AuthenticatedPrincipal::Person, "again", "n2")
+        .unwrap();
+    assert_eq!(outcome.woken.len(), 1);
+    assert_eq!(outcome.woken[0].0.waiter_id, b.waiter_id);
+}
+
+#[test]
+fn an_escalation_is_a_durable_delivery_to_the_owner() {
+    let mut f = fixture();
+    let (worker, _) = f.child("thr_worker");
+    let mut blocked = f.input(BoardEventKind::Blocked, "need a key", "b1");
+    blocked.urgent = true;
+    let outcome = f.post_input(&worker, blocked).unwrap();
+    assert!(outcome.wake_owner);
+    assert_eq!(outcome.deliveries.len(), 1);
+    assert_eq!(outcome.deliveries[0].thread_key, f.owner);
+    f.reopen();
+    let pending = f.store.pending_deliveries(&f.board).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].thread_key, f.owner);
+    assert!(pending[0].urgent);
+    f.store
+        .mark_accepted(&f.board, &pending[0].event_id, &pending[0].member_id)
+        .unwrap();
+    assert!(f.store.pending_deliveries(&f.board).unwrap().is_empty());
+    // A routine progress note does not wake the owner.
+    let quiet = f.post(&worker, "halfway", "p1").unwrap();
+    assert!(!quiet.wake_owner && quiet.deliveries.is_empty());
+}

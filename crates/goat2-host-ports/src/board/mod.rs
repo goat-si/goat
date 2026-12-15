@@ -22,19 +22,19 @@ use goat2_contracts::{
 
 pub use dispatch::{BoardTool, dispatch_tool};
 pub use goat2_board::AuthenticatedPrincipal as BoardCaller;
-pub use store_service::StoreBoardService;
+pub use store_service::{BoardEffects, StoreBoardService};
 
 /// A refused board call, as the wire reports it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}", .body.message)]
 pub struct BoardServiceError {
-    pub body: BoardErrorBody,
+    pub body: Box<BoardErrorBody>,
 }
 
 impl BoardServiceError {
     pub fn new(code: BoardErrorCode, message: impl Into<String>) -> Self {
         Self {
-            body: BoardErrorBody::new(code, message),
+            body: Box::new(BoardErrorBody::new(code, message)),
         }
     }
 
@@ -46,7 +46,7 @@ impl BoardServiceError {
 impl From<goat2_board::BoardError> for BoardServiceError {
     fn from(error: goat2_board::BoardError) -> Self {
         Self {
-            body: error.to_body(),
+            body: Box::new(error.to_body()),
         }
     }
 }
@@ -56,7 +56,8 @@ pub type BoardServiceResult<T> = Result<T, BoardServiceError>;
 /// The board operations the host exposes (MCP `board.*` tools and WebSocket board actions).
 #[async_trait]
 pub trait BoardService: Send + Sync + 'static {
-    /// The board's summary; None when the owner never created one (nothing is created).
+    /// The board's summary; None when the owner never created one (nothing is created). A thread that
+    /// is not an active member is refused.
     async fn summary(
         &self,
         caller: &BoardCaller,

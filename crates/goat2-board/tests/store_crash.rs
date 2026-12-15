@@ -282,3 +282,73 @@ fn second_store_on_the_same_board_is_busy() {
     let other = open_store(f.dir.path(), &f.clock);
     assert_eq!(other.summary(&f.board).unwrap_err(), BoardError::Busy);
 }
+
+#[test]
+fn f09_compaction_that_fails_at_its_commit_point_leaves_the_board_unchanged() {
+    let mut f = fixture();
+    for i in 0..12 {
+        f.post(&AuthenticatedPrincipal::Person, "e", &format!("e{i}"))
+            .unwrap();
+    }
+    let before = f.read_all(&AuthenticatedPrincipal::Person);
+    // The snapshot's temporary file cannot be created: the commit point fails.
+    let blocker = board_dir(&f).join("state.json.next");
+    fs::create_dir(&blocker).unwrap();
+    assert!(f.store.compact(&f.board, 4).is_err());
+    fs::remove_dir(&blocker).unwrap();
+    assert!(!board_dir(&f).join("board.jsonl.next").exists());
+    let next = f
+        .post(&AuthenticatedPrincipal::Person, "after", "after")
+        .unwrap();
+    assert_eq!(next.result.event.seq, before.high_water + 1);
+    f.reopen();
+    let reopened = f.read_all(&AuthenticatedPrincipal::Person);
+    assert!(!f.store.summary(&f.board).unwrap().unwrap().read_only);
+    assert_eq!(reopened.retained_from_seq, 1);
+    assert_eq!(reopened.high_water, before.high_water + 1);
+    let seqs: Vec<u64> = reopened.events.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, (1..=before.high_water + 1).collect::<Vec<_>>());
+}
+
+#[test]
+fn f16_unreadable_snapshot_beside_a_pending_swap_keeps_both_journals_read_only() {
+    let mut f = fixture();
+    for i in 0..6 {
+        f.post(&AuthenticatedPrincipal::Person, "e", &format!("e{i}"))
+            .unwrap();
+    }
+    f.store.flush().unwrap();
+    drop(std::mem::replace(
+        &mut f.store,
+        open_store(&f.dir.path().join("elsewhere"), &f.clock),
+    ));
+    let dir = board_dir(&f);
+    let candidate = b"{\"v\":1,\"kind\":\"header\",\"journalId\":\"candidate\",\"epoch\":\"e\",\"basePos\":1,\"retainedFromSeq\":1}\n";
+    fs::write(dir.join("board.jsonl.next"), candidate).unwrap();
+    let snapshot = fs::read_to_string(dir.join("state.json")).unwrap();
+    fs::write(
+        dir.join("state.json"),
+        snapshot.replacen("\"v\":1", "\"v\":2", 1),
+    )
+    .unwrap();
+    let journal = fs::read(dir.join("board.jsonl")).unwrap();
+    f.store = open_store(f.dir.path(), &f.clock);
+    assert!(f.store.summary(&f.board).unwrap().unwrap().read_only);
+    assert_eq!(fs::read(dir.join("board.jsonl.next")).unwrap(), candidate);
+    assert_eq!(fs::read(dir.join("board.jsonl")).unwrap(), journal);
+    assert!(f.post(&AuthenticatedPrincipal::Person, "x", "x").is_err());
+}
+
+#[test]
+fn periodic_snapshot_failure_never_fails_a_committed_post() {
+    let mut f = fixture();
+    let blocker = board_dir(&f).join("state.json.next");
+    fs::create_dir(&blocker).unwrap();
+    for i in 0..300 {
+        f.post(&AuthenticatedPrincipal::Person, "e", &format!("e{i}"))
+            .unwrap();
+    }
+    fs::remove_dir(&blocker).unwrap();
+    f.reopen();
+    assert_eq!(f.read_all(&AuthenticatedPrincipal::Person).high_water, 301);
+}

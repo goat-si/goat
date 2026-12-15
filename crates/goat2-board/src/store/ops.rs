@@ -304,8 +304,8 @@ impl BoardHandle {
             payload_hash: Some(hash),
             event: Box::new(event.clone()),
         })?;
-        let deliveries = self.deliveries_for(&event, caller.member_id(), stats);
-        let woken = self.wake_waiters(&event)?;
+        let deliveries = self.deliveries_for(&event, stats);
+        let woken = self.ready_waiters(&event);
         let wake_owner = match &self.owner_member {
             Some(owner) if !caller.is_owner => self.wake_policy().wakes_owner(&event, owner),
             _ => false,
@@ -321,26 +321,19 @@ impl BoardHandle {
         })
     }
 
-    fn deliveries_for(
-        &self,
-        event: &BoardEvent,
-        author: Option<&BoardMemberId>,
-        stats: &StatsCounters,
-    ) -> Vec<DeliveryIntent> {
-        let recipients: Vec<&BoardMemberId> = if event.broadcast {
+    /// The deliveries an event made (its recipients, plus the owner when the wake policy wakes it).
+    fn deliveries_for(&self, event: &BoardEvent, stats: &StatsCounters) -> Vec<DeliveryIntent> {
+        if event.broadcast {
             stats
                 .members_visited
                 .fetch_add(self.state.active_members.len() as u64, Ordering::Relaxed);
-            self.state
-                .active_members
-                .iter()
-                .filter(|member| Some(*member) != author)
-                .collect()
-        } else {
-            event.to.iter().collect()
+        }
+        let Some(index) = self.state.events.get(&event.event_id) else {
+            return Vec::new();
         };
-        recipients
-            .into_iter()
+        let mut deliveries: Vec<DeliveryIntent> = index
+            .receipts
+            .keys()
             .filter_map(|member_id| {
                 let member = self.state.members.get(member_id)?;
                 Some(DeliveryIntent {
@@ -350,16 +343,15 @@ impl BoardHandle {
                     urgent: event.urgent,
                 })
             })
-            .collect()
+            .collect();
+        deliveries.sort_by(|a, b| a.member_id.cmp(&b.member_id));
+        deliveries
     }
 
-    /// Close every parked waiter the new event satisfies; the host wakes the returned threads.
-    fn wake_waiters(
-        &mut self,
-        event: &BoardEvent,
-    ) -> BoardResult<Vec<(BoardWaiterView, ThreadId)>> {
-        let ready: Vec<(BoardWaiterView, ThreadId)> = self
-            .state
+    /// Parked waiters this event satisfies. They stay parked (and listed by [Self::pending_wakes])
+    /// until the host confirms the wake with [Self::close_waiter], so a crash cannot lose a wake.
+    fn ready_waiters(&self, event: &BoardEvent) -> Vec<(BoardWaiterView, ThreadId)> {
+        self.state
             .waiters
             .values()
             .filter_map(|waiter| {
@@ -370,14 +362,84 @@ impl BoardHandle {
                     && matches_waiter(waiter, event, &waiter.member_id))
                 .then(|| (waiter.clone(), member.thread_key.clone()))
             })
-            .collect();
-        for (waiter, _) in &ready {
-            self.commit(RecordBody::WaiterClosed {
-                waiter_id: waiter.waiter_id.clone(),
-                reason: "ready".into(),
+            .collect()
+    }
+
+    /// Every parked waiter that already has a matching event: wakes the host still owes.
+    pub(super) fn pending_wakes(
+        &self,
+        stats: &StatsCounters,
+    ) -> BoardResult<Vec<(BoardWaiterView, ThreadId)>> {
+        let mut out = Vec::new();
+        for waiter in self.state.waiters.values() {
+            let Some(member) = self.state.members.get(&waiter.member_id) else {
+                continue;
+            };
+            if !member.active || member.membership_generation != waiter.membership_generation {
+                continue;
+            }
+            let from = (waiter.after_seq + 1)
+                .max(member.joined_at_seq)
+                .max(self.header.retained_from_seq);
+            let found = self.events_between(from, self.state.high_water, 1, stats, |event| {
+                matches_waiter(waiter, event, &waiter.member_id)
             })?;
+            if !found.is_empty() {
+                out.push((waiter.clone(), member.thread_key.clone()));
+            }
         }
-        Ok(ready)
+        out.sort_by(|a, b| a.0.waiter_id.cmp(&b.0.waiter_id));
+        Ok(out)
+    }
+
+    /// Deliveries not yet handed to their recipient (state queued).
+    pub(super) fn pending_deliveries(&self) -> Vec<DeliveryIntent> {
+        let mut out = Vec::new();
+        for (member_id, event_ids) in &self.state.pending_by_member {
+            let Some(member) = self.state.members.get(member_id) else {
+                continue;
+            };
+            for event_id in event_ids {
+                let Some(index) = self.state.events.get(event_id) else {
+                    continue;
+                };
+                if index.receipts.get(member_id).is_some_and(|receipt| {
+                    receipt.state == goat2_contracts::BoardDeliveryState::Queued
+                }) {
+                    out.push(DeliveryIntent {
+                        event_id: event_id.clone(),
+                        member_id: member_id.clone(),
+                        thread_key: member.thread_key.clone(),
+                        urgent: index.urgent,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| (&a.member_id, &a.event_id).cmp(&(&b.member_id, &b.event_id)));
+        out
+    }
+
+    /// End a parked waiter (the host delivered its wake, or it is no longer wanted).
+    pub(super) fn close_waiter(
+        &mut self,
+        waiter_id: &BoardWaiterId,
+        reason: &str,
+    ) -> BoardResult<Option<BoardWaiterView>> {
+        let Some(waiter) = self.state.waiters.get(waiter_id).cloned() else {
+            return Ok(None);
+        };
+        if self.read_only.is_some() {
+            return Err(BoardError::ReadOnly(
+                self.read_only
+                    .clone()
+                    .unwrap_or(crate::error::ReadOnlyReason::SnapshotCorrupt),
+            ));
+        }
+        self.commit(RecordBody::WaiterClosed {
+            waiter_id: waiter_id.clone(),
+            reason: reason.into(),
+        })?;
+        Ok(Some(waiter))
     }
 
     pub(super) fn read(
@@ -500,6 +562,25 @@ impl BoardHandle {
             });
         }
         self.ensure_writable()?;
+        // One parked waiter per member: a new wait replaces the member's earlier ones.
+        let superseded: Vec<BoardWaiterId> = self
+            .state
+            .waiters_by_member
+            .get(&member.member_id)
+            .map(|ids| ids.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut had_sync = false;
+        for waiter_id in superseded {
+            had_sync |= self.sync_waiters.contains_key(&waiter_id);
+            self.commit(RecordBody::WaiterClosed {
+                waiter_id: waiter_id.clone(),
+                reason: "superseded".into(),
+            })?;
+        }
+        // A thread's synchronous edges all sit on one board (nested waits are refused), so they were here.
+        if had_sync && let Ok(mut graph) = graph.lock() {
+            graph.remove_waiter(&thread_key);
+        }
         let mut added_edges = false;
         if let Some(ask_id) = &input.until_answer_to {
             let targets = self.ask_targets(ask_id, &caller, stats)?;

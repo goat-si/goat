@@ -142,16 +142,22 @@ impl BoardStore for FileBoardStore {
             None => None,
         };
         if let Some(handle) = existing {
-            let guard = handle.lock().map_err(poisoned)?;
+            let mut guard = handle.lock().map_err(poisoned)?;
             if guard.state.tombstoned {
                 return Err(BoardError::Tombstoned);
+            }
+            if guard.owner_member.is_none() {
+                // A crash between the header and the owner's join: finish the creation.
+                let partition = guard.partition();
+                guard.add_member(owner, BoardMembershipOrigin::Owner, partition, now, at)?;
             }
             return Ok(guard.summary());
         }
         let mut handle = BoardHandle::create(layout, owner, partition, wake)?;
         handle.add_member(owner, BoardMembershipOrigin::Owner, partition, now, at)?;
-        handle.write_plan_file()?;
-        handle.write_snapshot()?;
+        // Both files are derived from the journal and rebuilt on open when these writes fail.
+        let _ = handle.write_plan_file();
+        let _ = handle.write_snapshot();
         let summary = handle.summary();
         boards.insert(board, Arc::new(Mutex::new(handle)));
         Ok(summary)
@@ -360,7 +366,7 @@ impl BoardStore for FileBoardStore {
     }
 
     fn compact(&self, board: &BoardId, retain_last: u64) -> BoardResult<u64> {
-        self.with_board(board, |handle| {
+        let result = self.with_board(board, |handle| {
             if let Some(reason) = &handle.read_only {
                 return Err(BoardError::ReadOnly(reason.clone()));
             }
@@ -373,7 +379,45 @@ impl BoardStore for FileBoardStore {
                 handle.compact(target, &self.stats)?;
             }
             Ok(handle.header.retained_from_seq)
+        });
+        if result.is_err() {
+            // Drop the handle so the next use reopens the board and finishes or undoes the swap.
+            if let Ok(mut boards) = self.boards.lock() {
+                boards.remove(board);
+            }
+        }
+        result
+    }
+
+    fn pending_deliveries(
+        &self,
+        board: &BoardId,
+    ) -> BoardResult<Vec<crate::delivery::DeliveryIntent>> {
+        self.with_board(board, |handle| Ok(handle.pending_deliveries()))
+    }
+
+    fn pending_wakes(&self, board: &BoardId) -> BoardResult<Vec<(BoardWaiterView, ThreadId)>> {
+        self.with_board(board, |handle| handle.pending_wakes(&self.stats))
+    }
+
+    fn close_waiter(
+        &self,
+        board: &BoardId,
+        waiter_id: &goat2_contracts::BoardWaiterId,
+        reason: &str,
+    ) -> BoardResult<Option<BoardWaiterView>> {
+        self.with_board(board, |handle| {
+            let sync_thread = handle.sync_waiters.get(waiter_id).cloned();
+            let closed = handle.close_waiter(waiter_id, reason)?;
+            if let Some(thread) = sync_thread {
+                self.graph()?.remove_waiter(&thread);
+            }
+            Ok(closed)
         })
+    }
+
+    fn authorize(&self, caller: &AuthenticatedPrincipal, board: &BoardId) -> BoardResult<()> {
+        self.with_board(board, |handle| handle.resolve(caller).map(|_| ()))
     }
 
     fn stats(&self) -> StoreStats {

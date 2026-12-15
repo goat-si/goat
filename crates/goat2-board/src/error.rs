@@ -14,6 +14,8 @@ pub enum ReadOnlyReason {
     CorruptJournal { pos: u64 },
     /// state.json or plan.json failed its digest or does not parse.
     SnapshotCorrupt,
+    /// A journal swap was interrupted in this process; the board must be reopened to finish it.
+    InterruptedSwap,
 }
 
 impl std::fmt::Display for ReadOnlyReason {
@@ -22,6 +24,9 @@ impl std::fmt::Display for ReadOnlyReason {
             Self::FutureFormat => f.write_str("written by a newer GOAT build"),
             Self::CorruptJournal { pos } => write!(f, "history is damaged after record {pos}"),
             Self::SnapshotCorrupt => f.write_str("the board snapshot failed its check"),
+            Self::InterruptedSwap => {
+                f.write_str("a history rewrite was interrupted; reopen the board")
+            }
         }
     }
 }

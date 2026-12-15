@@ -50,6 +50,8 @@ pub struct BoardHandle {
     records_since_snapshot: u64,
     /// Newest event time seen (drives idempotency pruning at snapshot time).
     last_at_ms: u64,
+    /// Periodic snapshot writes that failed after their record committed (retried on later commits).
+    pub(super) snapshot_failures: u64,
     /// Process-local synchronous waiters: waiter id -> waiting thread.
     pub(super) sync_waiters: HashMap<BoardWaiterId, ThreadId>,
 }
@@ -125,6 +127,7 @@ impl BoardHandle {
             last_event_at: None,
             records_since_snapshot: 0,
             last_at_ms: 0,
+            snapshot_failures: 0,
             sync_waiters: HashMap::new(),
         })
     }
@@ -142,19 +145,35 @@ impl BoardHandle {
         } else {
             None
         };
+        // Which journal is current after an interrupted compaction: only a readable snapshot can tell.
+        // When it cannot, both files stay and the board opens read-only without any repair.
         let next = next_journal_path(&layout);
+        let mut undecided = None;
         if next.exists() {
-            let committed = matches!(&snapshot, Some(Ok(snap)) if header_id(&next).as_deref() == Some(snap.journal_id.as_str()));
-            if committed {
-                fs::rename(&next, &layout.journal)?;
-            } else {
-                fs::remove_file(&next)?;
+            match &snapshot {
+                Some(Ok(snap)) if header_id(&next).as_deref() == Some(snap.journal_id.as_str()) => {
+                    fs::rename(&next, &layout.journal)?;
+                    journal::sync_dir(&layout.dir)?;
+                }
+                Some(Ok(snap))
+                    if header_id(&layout.journal).as_deref() == Some(snap.journal_id.as_str()) =>
+                {
+                    fs::remove_file(&next)?;
+                    journal::sync_dir(&layout.dir)?;
+                }
+                Some(Err(BoardError::ReadOnly(reason))) => undecided = Some(reason.clone()),
+                _ => undecided = Some(ReadOnlyReason::SnapshotCorrupt),
             }
-            journal::sync_dir(&layout.dir)?;
         }
         let board_id = goat2_contracts::BoardId::for_owner(owner);
-        let (mut handle, recovery, snapshot_failure) = match snapshot {
-            Some(Ok(snap)) => {
+        let read_only_open = |layout: BoardLayout, lock: File, reason: ReadOnlyReason| {
+            let recovery = journal::recover_without_repair(&layout.journal)?;
+            let handle = Self::empty(layout, owner, lock, &recovery);
+            Ok::<_, BoardError>((handle, recovery, Some(reason)))
+        };
+        let (mut handle, recovery, snapshot_failure) = match (undecided, snapshot) {
+            (Some(reason), _) => read_only_open(layout, lock, reason)?,
+            (None, Some(Ok(snap))) => {
                 match journal::recover_tail(
                     &layout.journal,
                     &snap.journal_id,
@@ -165,21 +184,15 @@ impl BoardHandle {
                         let handle = Self::from_snapshot(layout, owner, lock, snap, &recovery);
                         (handle, recovery, None)
                     }
-                    Err(BoardError::ReadOnly(reason)) => {
-                        let recovery = journal::recover(&layout.journal)?;
-                        let handle = Self::empty(layout, owner, lock, &recovery);
-                        (handle, recovery, Some(reason))
-                    }
+                    Err(BoardError::ReadOnly(reason)) => read_only_open(layout, lock, reason)?,
                     Err(error) => return Err(error),
                 }
             }
-            Some(Err(BoardError::ReadOnly(reason))) => {
-                let recovery = journal::recover(&layout.journal)?;
-                let handle = Self::empty(layout, owner, lock, &recovery);
-                (handle, recovery, Some(reason))
+            (None, Some(Err(BoardError::ReadOnly(reason)))) => {
+                read_only_open(layout, lock, reason)?
             }
-            Some(Err(error)) => return Err(error),
-            None => {
+            (None, Some(Err(error))) => return Err(error),
+            (None, None) => {
                 let recovery = journal::recover(&layout.journal)?;
                 let handle = Self::empty(layout, owner, lock, &recovery);
                 (handle, recovery, None)
@@ -252,6 +265,7 @@ impl BoardHandle {
             last_event_at: None,
             records_since_snapshot: 0,
             last_at_ms: 0,
+            snapshot_failures: 0,
             sync_waiters: HashMap::new(),
         }
     }
@@ -346,7 +360,11 @@ impl BoardHandle {
         self.apply(&record, offset);
         self.records_since_snapshot += 1;
         if self.records_since_snapshot >= SNAPSHOT_EVERY {
-            self.write_snapshot()?;
+            // The record is committed; the snapshot is derived. A failed write is retried on the next
+            // commit and never reported as a failed mutation.
+            if self.write_snapshot().is_err() {
+                self.snapshot_failures += 1;
+            }
         }
         Ok(record)
     }
@@ -395,7 +413,7 @@ impl BoardHandle {
                 membership.membership_generation,
             );
         }
-        let recipients: Vec<BoardMemberId> = if event.broadcast {
+        let mut recipients: Vec<BoardMemberId> = if event.broadcast {
             self.state
                 .active_members
                 .iter()
@@ -405,6 +423,15 @@ impl BoardHandle {
         } else {
             event.to.clone()
         };
+        // A wake of the owner is a delivery to the owner, so it is durable and listed until handed over.
+        if let Some(owner) = self.owner_member.clone()
+            && event.system.is_none()
+            && author_member.as_ref() != Some(&owner)
+            && !recipients.contains(&owner)
+            && self.wake_policy().wakes_owner(event, &owner)
+        {
+            recipients.push(owner);
+        }
         let tombstone = matches!(event.system, Some(BoardSystemChange::Tombstoned));
         self.state.apply_event(event.as_ref().clone());
         for member_id in recipients {
@@ -698,54 +725,69 @@ impl BoardHandle {
             ..self.header.clone()
         };
         let next_path = next_journal_path(&self.layout);
-        let mut next = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&next_path)?;
-        let mut end = journal::append(&mut next, &header)?;
-        let mut offsets = BTreeMap::new();
-        for (index, body) in kept_bodies.into_iter().enumerate() {
-            let seq = match &body {
-                RecordBody::Event { seq, .. } => *seq,
-                _ => 0,
-            };
-            if seq == retained_from_seq || seq % OFFSET_STRIDE == 1 {
-                offsets.insert(seq, end);
+        let written = (|| -> BoardResult<(u64, u64, BTreeMap<u64, u64>)> {
+            let mut next = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&next_path)?;
+            let mut end = journal::append(&mut next, &header)?;
+            let mut offsets = BTreeMap::new();
+            let mut next_pos = 1;
+            for body in kept_bodies {
+                if let RecordBody::Event { seq, .. } = &body
+                    && (*seq == retained_from_seq || seq % OFFSET_STRIDE == 1)
+                {
+                    offsets.insert(*seq, end);
+                }
+                let record = Record {
+                    v: FORMAT_VERSION,
+                    pos: next_pos,
+                    body,
+                };
+                end = journal::append(&mut next, &record)?;
+                next_pos += 1;
             }
-            let record = Record {
-                v: FORMAT_VERSION,
-                pos: index as u64 + 1,
-                body,
-            };
-            end = journal::append(&mut next, &record)?;
-            self.next_pos = record.pos + 1;
-        }
-        if offsets.is_empty() {
-            self.next_pos = 1;
-        }
+            Ok((end, next_pos, offsets))
+        })();
+        let (end, next_pos, offsets) = match written {
+            Ok(written) => written,
+            Err(error) => {
+                let _ = fs::remove_file(&next_path);
+                return Err(error);
+            }
+        };
+        // Commit point: the snapshot that names the new journal. Until it is written nothing in memory
+        // changes; after it, the old descriptor must never be written again.
         let previous = (
-            self.header.clone(),
-            std::mem::take(&mut self.offsets),
-            self.end_offset,
+            std::mem::replace(&mut self.header, header),
+            std::mem::replace(&mut self.offsets, offsets),
+            std::mem::replace(&mut self.end_offset, end),
+            std::mem::replace(&mut self.next_pos, next_pos),
         );
-        self.header = header;
-        self.offsets = offsets;
-        self.end_offset = end;
         if let Err(error) = self.write_snapshot() {
-            (self.header, self.offsets, self.end_offset) = previous;
+            (self.header, self.offsets, self.end_offset, self.next_pos) = previous;
             let _ = fs::remove_file(&next_path);
             return Err(error);
         }
-        fs::rename(&next_path, &self.layout.journal)?;
-        journal::sync_dir(&self.layout.dir)?;
-        self.journal = Some(
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.layout.journal)?,
-        );
+        self.journal = None;
+        if let Err(error) = fs::rename(&next_path, &self.layout.journal) {
+            self.read_only = Some(ReadOnlyReason::InterruptedSwap);
+            return Err(error.into());
+        }
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.layout.journal)
+        {
+            Ok(file) => self.journal = Some(file),
+            Err(error) => {
+                self.read_only = Some(ReadOnlyReason::InterruptedSwap);
+                return Err(error.into());
+            }
+        }
+        let synced = journal::sync_dir(&self.layout.dir);
         while self
             .state
             .recent_events
@@ -754,7 +796,7 @@ impl BoardHandle {
         {
             self.state.recent_events.pop_front();
         }
-        Ok(())
+        synced
     }
 }
 

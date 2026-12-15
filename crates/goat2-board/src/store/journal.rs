@@ -79,7 +79,13 @@ pub fn sync_dir(path: &Path) -> BoardResult<()> {
 
 /// Open a journal, retaining a valid prefix and repairing only an incomplete final fragment.
 pub fn recover(path: &Path) -> BoardResult<Recovery> {
-    recover_after(path, None)
+    recover_after(path, None, true)
+}
+
+/// Read the valid prefix without changing the file: an unterminated final line is read if it is a
+/// complete record and ignored otherwise. Used when the board opens read-only.
+pub fn recover_without_repair(path: &Path) -> BoardResult<Recovery> {
+    recover_after(path, None, false)
 }
 
 /// Recover from a verified snapshot's byte offset and next journal position.
@@ -92,11 +98,15 @@ pub fn recover_tail(
     offset: u64,
     next_pos: u64,
 ) -> BoardResult<Recovery> {
-    recover_after(path, Some((journal_id, offset, next_pos)))
+    recover_after(path, Some((journal_id, offset, next_pos)), true)
 }
 
-fn recover_after(path: &Path, tail: Option<(&str, u64, u64)>) -> BoardResult<Recovery> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+fn recover_after(
+    path: &Path,
+    tail: Option<(&str, u64, u64)>,
+    repair: bool,
+) -> BoardResult<Recovery> {
+    let mut file = OpenOptions::new().read(true).write(repair).open(path)?;
     let mut reader = BufReader::new(file.try_clone()?);
     let mut line = Vec::new();
     if reader.read_until(b'\n', &mut line)? == 0 || !line.ends_with(b"\n") {
@@ -149,7 +159,14 @@ fn recover_after(path: &Path, tail: Option<(&str, u64, u64)>) -> BoardResult<Rec
         }
         let terminated = line.ends_with(b"\n");
         let parsed = parse_record(&line, expected);
-        if !terminated {
+        if !terminated && !repair {
+            if parsed.is_err() {
+                if matches!(parsed, Err(ReadOnlyReason::FutureFormat)) {
+                    read_only = Some(ReadOnlyReason::FutureFormat);
+                }
+                break;
+            }
+        } else if !terminated {
             match &parsed {
                 Ok(_) => {
                     file.seek(SeekFrom::End(0))?;

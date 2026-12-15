@@ -43,6 +43,26 @@ lanes; nothing is behind a switch because nothing calls it yet.
 - **Idempotency.** Key (board, caller, clientRequestId) + sha256 of the canonical payload; 24 h window, kept
   across compaction (a replay of a compacted event answers `event_compacted`).
 
+- **Recoverable side effects.** A post returns its deliveries (recipients, plus the owner when the wake policy
+  wakes it), the parked waiters it satisfies and whether the owner wakes. Waiters stay parked and deliveries stay
+  queued until the host confirms them (`close_waiter`, `mark_accepted`); `pending_wakes` and `pending_deliveries` list
+  what is still owed after a restart. `StoreBoardService` hands every committed post and tombstone to the host's
+  `BoardEffects`. A member has one parked waiter at a time; a new wait replaces it.
+- **Commit vs snapshot.** A periodic snapshot failure after a committed record is retried later and never reported
+  as a failed mutation. Compaction's commit point is the snapshot naming the new journal: a failure before it
+  changes nothing; after it the board goes read-only until reopened, and the reopen finishes the swap. When the
+  snapshot is unreadable next to a pending swap, both journals stay and the board opens read-only without repair.
+
+## Review
+
+- Pre-PR review round 1 (independent, high effort) on `6621c1f67e`: 5 P1 + 1 P2. Fixed: compaction metadata kept
+  local until its commit point; no `.next` deletion or journal repair when the snapshot cannot decide; wakes and
+  deliveries durable and listed until confirmed; host effects sink; periodic snapshot failure non-fatal; summary
+  checks the caller. Regression tests: `f09_compaction_that_fails_at_its_commit_point_leaves_the_board_unchanged`,
+  `f16_unreadable_snapshot_beside_a_pending_swap_keeps_both_journals_read_only`,
+  `periodic_snapshot_failure_never_fails_a_committed_post`, `wakes_stay_pending_across_a_restart_until_the_host_confirms_them`,
+  `an_escalation_is_a_durable_delivery_to_the_owner`, `committed_posts_and_tombstones_reach_the_host_effects`.
+
 ## F-matrix (tests)
 
 | F | Test |
