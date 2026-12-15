@@ -53,7 +53,9 @@ const QUEUED_INPUT_DRAG_TYPE = "application/x-goat-queued-input";
  * A wake the host made itself (a pull request watch update, a routine, a continuation): no person
  * or agent wrote it, so it shows as a compact notice like a child's report: never edited or
  * reordered, with Steer now while a steerable turn runs, Remove and, at the head of a paused
- * queue, Send now.
+ * queue, Send now. A board wake (host text "[board wake] ", goat2-board BOARD_WAKE_TEXT_PREFIX) reads
+ * as "Board update" without Steer: its text is an instruction for the model, and an urgent board
+ * event already steers by itself.
  */
 export function isSystemNotice(item: QueuedInput): boolean {
   return item.source.kind === "system" && item.createdBy === undefined && item.senderThreadId === undefined;
@@ -335,6 +337,8 @@ export function ComposerQueuedMessages({
               const waiting = hasChildWake && q.mode !== "interrupt";
               const canResumeHere = !running && index === firstHumanIndex;
               if (isSystemNotice(q)) {
+                const board = q.text.startsWith("[board wake] ");
+                const label = board ? webT("composer.queued.boardWake") : preview;
                 return (
                   <li key={q.inputId} data-queued-row-kind="system" className="relative rounded-sm">
                     <ComposerBanner.Row>
@@ -342,15 +346,15 @@ export function ComposerQueuedMessages({
                       <ComposerBanner.Content className="text-muted-foreground">
                         <Tooltip>
                           <TooltipTrigger render={<span className="min-w-0 flex-1 truncate" />}>
-                            {preview}
+                            {label}
                           </TooltipTrigger>
                           <TooltipPopup side="top" className="max-w-96 break-words">
-                            {preview}
+                            {label}
                           </TooltipPopup>
                         </Tooltip>
                       </ComposerBanner.Content>
                       <ComposerBanner.Actions>
-                        {canSteer(q) ? (
+                        {canSteer(q) && !board ? (
                           <Tooltip>
                             <TooltipTrigger render={<span className="flex shrink-0" />}>
                               <Button

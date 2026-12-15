@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "Выполнить команду провайдера",
   "composer.providerSkill": "{provider} Навык",
+  "composer.queued.boardWake": "Обновление доски",
   "composer.queued.cancelEdit": "Отмена",
   "composer.queued.cancelEditAria": "Отменить редактирование сообщения в очереди",
   "composer.queued.collapseAria": "Свернуть сообщения в очереди",
