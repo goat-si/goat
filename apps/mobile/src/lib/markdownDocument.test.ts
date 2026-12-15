@@ -384,3 +384,20 @@ describe("dollars the math scan skips", () => {
     expect(await displayed(markdown)).toBe(expected);
   });
 });
+
+describe("math syntax the masked copy no longer parses", () => {
+  it.each([true, false])("never throws on a display opener left by a bracket (math %s)", (math) => {
+    const markdown = "**확률 $p$**로\n$$\n\\[\n$$\n ";
+    for (let i = 1; i <= markdown.length; i++) {
+      const prefix = markdown.slice(0, i);
+      expect(() => (math ? nativeMathMarkdown : nativeDollarTextMarkdown)(prefix)).not.toThrow();
+    }
+  });
+
+  it.each([true, false])("leaves a fenced block after a bracket opener as authored (math %s)", (math) => {
+    const markdown = "\\[\n- ~~~sh\n  echo '__경로($HOME)__이'\n  ~~~";
+    const shown = (math ? nativeMathMarkdown : nativeDollarTextMarkdown)(markdown);
+    expect(shown).not.toContain("\u2060");
+    expect(shown).toContain("echo '__경로($HOME)__이'");
+  });
+});

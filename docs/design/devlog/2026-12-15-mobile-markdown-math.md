@@ -94,7 +94,8 @@ Decisions:
   (`commonMarkCjkEmphasisEdits(markdown, formulas)`). The repair parses a same-length masked copy: a
   one-line formula becomes an opaque `%x…x%` atom (pipes kept for table cells), a dollar the scan escaped
   is text, a dollar the scan skips (an indented list continuation, a link destination) keeps the cautious
-  formula rules, and blocks that hold a formula over several lines stay as authored.
+  formula rules, and blocks that hold a formula over several lines stay as authored. The masked copy
+  is parsed without remark-math, which reads `\[` and `$$` blocks differently from MD4C.
 - A dollar formula whose final neighbour MD4C would reject (a letter, a mark, the joiner) switches to bracket
   math, which MD4C resolves before emphasis with no flanking rule; never when the body holds the bracket
   closer (enrmrkd.c:3161).
@@ -115,9 +116,13 @@ performance and test-helper P2/P3s; round 2 on 69395a0b42 found two notes and ca
 review on 0d1014d206 found two P1s from the round-2 backtick lookahead (a notes label and a streamed code
 span), fixed by reverting it; a second final review on 02c5de3084 found the notes path still used the new
 bracket rule (𠮷$x$), fixed by restoring #6066's rule there; a third on d496309d5b found skipped dollars
-masked as text and a cached prefix reused before a list continuation. Every repro is pinned in note-markdown.test.ts, markdownDocument.test.ts or
+masked as text and a cached prefix reused before a list continuation; a fourth on 2fe0cedfe6 found remark-math
+reading the masked copy (a thrown parse, an edited code block). Every repro is pinned in note-markdown.test.ts, markdownDocument.test.ts or
 nativeDisplayMarkdown.test.ts. Fail-before: 11 of the first display tests failed on 09774ab723, and the
-final reviews' repros failed on 0d1014d206, 02c5de3084 and d496309d5b, all with assertion mismatches. The notes test
+final reviews' repros failed on 0d1014d206, 02c5de3084, d496309d5b and 2fe0cedfe6, all with assertion
+mismatches or the thrown parse. Differential fuzz against goat2 through the installed MD4C WASM (both math
+settings, 160,000 cases, 20,773 of them repaired): no throw, no changed code content, no lost formula, no
+new visible text, and every streamed prefix equal to one whole pass. The notes test
 helper now reads an inline formula as U+FFFC, as both native task taps do.
 
 Follow-ups: with math off, notes draw their source unchanged and goat2 already accepts a tap on a

@@ -83,6 +83,13 @@ const extendedParser = unified()
   .use(remarkCjkEmphasis)
   .use(remarkMath)
   .freeze();
+// A caller that names its formulas and text dollars has already decided all math. Its masked
+// copy is parsed without math syntax, which MD4C would read differently (\[ blocks, $$ flows).
+const maskedParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm, { singleTilde: false })
+  .use(remarkCjkEmphasis)
+  .freeze();
 
 type Node = Root | RootContent;
 type Mark = {
@@ -361,7 +368,11 @@ export function commonMarkCjkEmphasisEdits(
   };
   // Most replies only need the attention tokenizer. Avoid the GFM autolink and
   // table scanners on that hot path.
-  const parser = /[|$]|~~|\\[(\[]/.test(source) ? extendedParser : emphasisParser;
+  const parser = mask
+    ? maskedParser
+    : /[|$]|~~|\\[(\[]/.test(source)
+      ? extendedParser
+      : emphasisParser;
   visit(parser.parse(source));
   return edits;
 }
