@@ -88,6 +88,8 @@ import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileTaskChips } from "./useMobileTaskChips";
 import { goatBotOutboxStore } from "./goatBotOutboxStore";
+import { goatBotSettingsOwnerId } from "./goatBotSettingsSession";
+import { useGoatBotOwnSheetCover } from "./useGoatBotOwnSheetCover";
 import {
   settleMobileGoatBotEnsure,
   goatBotSessionKey,
@@ -572,13 +574,13 @@ export function useMobileGoatBotSession(
   main: BotProfile | null = null,
   directRoster?: DirectRosterAccess,
   /**
-   * Not focused, but behind the chat's own model sheet: the conversation stays drawn (its history,
-   * rows, activity and live status). Ensuring, sending, typing, acknowledgements and refreshes still
-   * follow visible.
+   * The chat's route and the owner of the settings sheet straight above it (null when none). While
+   * that owner is this chat's own and the conversation stays live, the conversation stays drawn (its
+   * history, rows, activity and live status). Ensuring, sending, typing, acknowledgements and
+   * refreshes still follow visible.
    */
-  behindOwnSheet = false,
+  ownSheet: { readonly routeKey: string; readonly coveringOwner: string | null } | null = null,
 ) {
-  const displayed = visible || behindOwnSheet;
   const home = useMobileGoatBotHomeMode();
   const route = home.poolRoute;
   const environment = route === undefined
@@ -881,9 +883,11 @@ export function useMobileGoatBotSession(
       ? mapped && history.bot.threadId === main?.sessionThreadId && routeStillLive(route, route.environmentId)
       : savedBot?.environmentId === environmentId && history.savedThreadId === savedBot?.threadId);
   const bot = refused ? null : (confirmedBot ?? (waitingForConfirmation ? history.bot : savedBot));
+  // The bot's shell is also read under a sheet over the chat, so a deleted bot releases it there.
+  const shellWatched = visible || (ownSheet?.coveringOwner ?? null) !== null;
   const threadRef = useMemo(
-    () => (visible && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
-    [visible, bot],
+    () => (shellWatched && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
+    [shellWatched, bot],
   );
   const shell = useThreadShell(threadRef);
   const shellReadiness = useEnvironmentShellReadiness(
@@ -933,6 +937,17 @@ export function useMobileGoatBotSession(
     sessionTarget === null || chatThreadId === null
       ? sessionTarget
       : { ...sessionTarget, threadId: chatThreadId };
+  // The sheet this chat presents names its route and the conversation it shows.
+  const settingsOwnerId = goatBotSettingsOwnerId(
+    ownSheet?.routeKey ?? "", target?.environmentId ?? null, target?.threadId ?? null, member?.botId,
+  );
+  const behindOwnSheet = useGoatBotOwnSheetCover(
+    !visible && ownSheet?.coveringOwner === settingsOwnerId,
+    connectionKey !== null && canOperate && target !== null && (member === null || memberActive) &&
+      shell?.deletedAt == null,
+    connectionKey,
+  );
+  const displayed = visible || behindOwnSheet;
   // The live roster already authorized the main preview. Let that same conversation paint
   // while the separate status check runs. Never substitute it for an action or outbox target.
   const firstRead = displayed && target === null && member === null && !requestedTaskId &&
@@ -1297,6 +1312,9 @@ export function useMobileGoatBotSession(
     taskChips,
     /** The environment of the bot whose history is shown; before a move confirms, the old one. */
     historyEnvironmentId: target?.environmentId ?? null,
+    /** The owner the chat's settings sheet presents under, and whether it keeps the chat drawn now. */
+    settingsOwnerId,
+    behindOwnSheet,
     /** The conversation shown: the member's own, else the main bot's. */
     threadId: target?.threadId ?? null,
     /** The shown conversation's thread shell (running turn, its model); null until known. */

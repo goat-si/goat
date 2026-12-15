@@ -54,6 +54,9 @@ const harness = vi.hoisted(() => ({
   release: vi.fn(async (_attachments: ReadonlyArray<unknown>) => {}),
   key: vi.fn(() => "request"),
   refresh: vi.fn(),
+  /** The computer's connection when a test replaces it (a new generation), and the main bot's shell. */
+  connection: null as unknown,
+  botShell: null as object | null,
 }));
 vi.mock("expo-file-system", () => ({
   File: class {
@@ -95,7 +98,7 @@ vi.mock("@effect/atom-react", () => ({
         : atom === sessionStateAtom
           ? (harness.sessionState ?? defaultSessionState)
           : atom === connectionAtom
-            ? connection
+            ? (harness.connection ?? connection)
             : atom === historyStatusAtom
               ? harness.historyStatus
               : atom === historyErrorAtom
@@ -158,6 +161,7 @@ vi.mock("../../state/use-thread-detail", async () => {
 vi.mock("../../state/entities", () => ({
   useThreadShell: (ref: { threadId: string } | null) => {
     harness.shellReads.push(ref?.threadId ?? null);
+    if (ref?.threadId === "bot" && harness.botShell !== null) return harness.botShell;
     return ref?.threadId === "worker-1" && harness.workerShell !== null
       ? { source: harness.workerShell }
       : null;
@@ -240,13 +244,13 @@ export const view = {
   directRoster: undefined as { refreshing: boolean; isCurrent: () => boolean } | undefined,
   /** A chat tab (#4246) the screen shows instead of the bot's session thread. */
   chatThreadId: null as ThreadId | null,
-  /** Whether the chat is focused, and whether only its own model sheet covers it. */
+  /** Whether the chat is focused, and its route with the owner of a sheet straight above it. */
   visible: true,
-  behindOwnSheet: false,
+  ownSheet: null as { routeKey: string; coveringOwner: string | null } | null,
 };
 function Consumer() {
   const value = useMobileGoatBotSession(
-    view.visible, view.taskId, view.member, view.chatThreadId, view.main, view.directRoster, view.behindOwnSheet,
+    view.visible, view.taskId, view.member, view.chatThreadId, view.main, view.directRoster, view.ownSheet,
   );
   // oxlint-disable-next-line goat/react-effect-budget -- Hands the committed session to the test.
   useLayoutEffect(() => {
@@ -282,7 +286,7 @@ export function setupSession() {
   harness.pickedEnvironmentId = null;
   view.chatThreadId = null;
   view.visible = true;
-  view.behindOwnSheet = false;
+  view.ownSheet = null;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   threadsAtoms.clear();
   threadsByScope.clear();
@@ -305,6 +309,8 @@ export function setupSession() {
   harness.historyError = null;
   harness.shellReads.length = 0;
   harness.workerShell = null;
+  harness.connection = null;
+  harness.botShell = null;
   harness.refresh.mockReset();
   harness.save.mockReset();
   harness.upload.mockReset();

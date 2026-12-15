@@ -41,6 +41,8 @@ const route = vi.hoisted(() => ({
   stack: [{ key: "bot-route", name: "GoatBot" }] as Array<{ key: string; name: string }>,
   // Whose settings session the presented sheet shows.
   sheetOwner: null as string | null,
+  // The stack's index when a test sets one; the top route otherwise.
+  navIndex: null as number | null,
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -66,7 +68,7 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ canGoBack: () => false, goBack: () => {}, dispatch: () => {} }),
   useRoute: () => ({ key: "bot-route" }),
   useNavigationState: <T,>(select: (state: { index: number; routes: typeof route.stack }) => T) =>
-    select({ index: route.stack.length - 1, routes: route.stack }),
+    select({ index: route.navIndex ?? route.stack.length - 1, routes: route.stack }),
 }));
 vi.mock("../threads/existing-thread-settings-route", () => ({
   useExistingThreadSettingsRouteOwner: () => route.sheetOwner,
@@ -131,12 +133,13 @@ vi.mock("./GoatBotScreen", () => ({
     seen?: boolean;
     taskId?: string;
     member?: { botId: string } | null;
-    underOwnSheet?: boolean;
+    ownSheet?: { routeKey: string; coveringOwner: string | null };
   }) => {
     route.snapshot = props.readSnapshot;
     route.screenForeground = props.foreground;
     route.screenSeen = props.seen;
-    route.underOwnSheet = props.underOwnSheet;
+    // The route hands the session the owner of a sheet over it that it may keep the chat drawn for.
+    route.underOwnSheet = props.ownSheet === undefined ? undefined : props.ownSheet.coveringOwner !== null;
     route.screenTask = props.taskId;
     route.screenMember = props.member === undefined ? undefined : (props.member?.botId ?? null);
     return null;
@@ -224,8 +227,8 @@ it("keeps the unread boundary across a moment of inactivity, writes no visit the
 const BOT = { key: "bot-route", name: "GoatBot" };
 const SHEET = { key: "sheet", name: "ThreadSettingsSheet" };
 const MODELS = { key: "models", name: "ThreadModelPicker" };
-// The main chat's own settings session on this computer (goatBotSettingsOwnerId).
-const OWN = "goat-bot:env:main";
+// A settings session this route presented (goatBotSettingsOwnerId); the session checks the rest.
+const OWN = JSON.stringify(["goat-bot", "bot-route", "env", "sheet-thread", "main"]);
 
 it("keeps the visit and the chat drawn under its own model sheet, marks nothing read there, and reads what came on return", async () => {
   Object.assign(route, { focused: true, foreground: true, active: true, threadId: "sheet-thread" });
@@ -302,15 +305,23 @@ it("ends the visit and lets the chat go when anything but its own sheet covers i
     expect(route.underOwnSheet).not.toBe(true);
     expect(route.snapshot).toBeNull();
   }
-  // Its own sheet's place, but another chat's settings session or none: not this chat's sheet.
+  // Its own sheet's place, but a session another route or a thread presented, or none.
   route.stack = [BOT, SHEET];
-  for (const owner of ["goat-bot:env:scout", "goat-bot:other-env:main", "thread:env:t1", null]) {
+  const otherRoute = JSON.stringify(["goat-bot", "bot-route-2", "env", "sheet-thread", "main"]);
+  for (const owner of [otherRoute, "goat-bot:env:main", "thread:env:t1", null]) {
     route.sheetOwner = owner;
     await view.show();
     expect(route.underOwnSheet).not.toBe(true);
     expect(route.snapshot).toBeNull();
   }
   route.sheetOwner = OWN;
+  // The stack's index is below the routes listed over the chat (one is on its way out).
+  route.stack = [BOT, SHEET, { key: "thread", name: "Thread" }];
+  route.navIndex = 1;
+  await view.show();
+  expect(route.underOwnSheet).not.toBe(true);
+  route.navIndex = null;
+  route.stack = [BOT, SHEET];
   // The app goes to the background under its own sheet: the visit ends there too.
   route.foreground = false;
   await view.show();

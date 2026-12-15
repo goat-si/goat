@@ -185,9 +185,6 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
   const chatTabRun = useRef<MobileBotChatTabRun | null>(null);
   const readChatTabRun = useCallback(() => chatTabRun.current, []);
   const chatTabs = useMobileBotChatTabs(chatBot, readChatTabRun);
-  // The conversation is drawn while focused and behind its own model sheet; sending, presence,
-  // keyboard, voice and menus still follow props.visible.
-  const conversationShown = props.visible || props.underOwnSheet === true;
   const session = useMobileGoatBotSession(
     props.visible,
     props.taskId ?? null,
@@ -195,8 +192,11 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     chatTabs?.chatThreadId ?? null,
     props.main ?? null,
     props.directRoster,
-    props.underOwnSheet === true,
+    props.ownSheet ?? null,
   );
+  // The conversation is drawn while focused and behind its own model sheet; sending, presence,
+  // keyboard, voice and menus still follow props.visible.
+  const conversationShown = props.visible || session.behindOwnSheet;
   const refreshingRoster = props.directRoster?.refreshing === true;
   const onChatTab = session.onChatTab;
   useEffect(() => {
@@ -1276,6 +1276,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
           visible={props.visible}
           foreground={props.foreground}
           openerCovered={opener.covered}
+          settingsOwnerId={session.settingsOwnerId}
           homeOpen={homeOpen}
           member={member}
           taskId={taskId}

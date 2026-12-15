@@ -49,6 +49,7 @@ beforeEach(() => {
   screenSession.taskChips = new Map();
   screenSession.shownArgs = [];
   screenSession.releasesWhenHidden = false;
+  screenSession.settingsOwnerId = "own-chat";
   touches.clear();
   keyboard.dismiss.mockClear();
   keyboard.editor.blur.mockClear();
@@ -68,7 +69,8 @@ it("keeps the conversation and the typed draft behind the chat's own model sheet
     await typeInto(view.container, "한글 입력");
     expect(botChatOnScreen()).toBe("/threads/env/bot-thread");
     // The Reasoning sheet is pushed over the chat: the route is no longer focused.
-    await view.rerender(<GoatBotScreen visible={false} underOwnSheet />);
+    const sheet = (coveringOwner: string | null) => ({ routeKey: "goat-bot", coveringOwner });
+    await view.rerender(<GoatBotScreen visible={false} ownSheet={sheet("own-chat")} />);
     expect(view.container.textContent).toContain("Could not continue");
     expect(screenSession.shownArgs.at(-1)).toBe(true);
     expect(box()?.value).toBe("한글 입력");
@@ -81,8 +83,13 @@ it("keeps the conversation and the typed draft behind the chat's own model sheet
     expect(view.container.textContent).toContain("Could not continue");
     expect(box()?.value).toBe("한글 입력");
     expect(botChatOnScreen()).toBe("/threads/env/bot-thread");
+    // A sheet presented for another chat or conversation does not keep this one drawn.
+    await view.rerender(<GoatBotScreen visible={false} ownSheet={sheet("another-chat")} />);
+    expect(screenSession.shownArgs.at(-1)).toBe(false);
+    expect(view.container.textContent).not.toContain("Could not continue");
+    await view.rerender(<GoatBotScreen visible />);
     // Leaving the chat any other way still lets the session release it.
-    await view.rerender(<GoatBotScreen visible={false} />);
+    await view.rerender(<GoatBotScreen visible={false} ownSheet={sheet(null)} />);
     expect(screenSession.shownArgs.at(-1)).toBe(false);
     expect(view.container.textContent).not.toContain("Could not continue");
     expect(botChatOnScreen()).toBeNull();
