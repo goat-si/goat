@@ -61,6 +61,13 @@ pub fn run_for(scenario_dir: &Path, provider: Option<&str>) -> Result<ObservedTr
 }
 
 fn run_in(scenario: &LoadedScenario, base: &Path) -> Result<ObservedTrace, String> {
+    // The recording covers the conversation. Memory's post-turn discovery can open a
+    // catalog session and route background suggestions to the replay agent. Configure
+    // the fresh host once, before any turn, and keep its settings across restarts.
+    let data = base.join("data");
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    goat2_host_kit::settings::SettingsStore::open(&data)
+        .update(|settings| settings.memory_enabled = false)?;
     let workspace = base.join("workspace");
     let workspace_text = workspace.to_string_lossy().into_owned();
     let stream = scenario.scenario.streams.iter().next();

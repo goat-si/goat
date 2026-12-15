@@ -4341,6 +4341,232 @@ async fn an_idle_native_subagent_completes_while_its_parent_turn_keeps_working()
     assert_eq!(busy, vec![TurnItemStatus::Interrupted], "{events:?}");
 }
 
+/// Real Antigravity ACP runs do not carry `conversationId` in `invoke_subagent`'s `tool_call_update`
+/// `rawOutput`/`content`, and in `FullAccess` mode child tools are not echoed on the wire. The idle
+/// watch must discover unbound children from `<profile>/antigravity-acp/brain/<parent>/.system_generated/subagents/*.json`
+/// (ignoring stale pre-turn descriptors with the same role), complete finished ones while the parent
+/// turn keeps working, and keep a child waiting on its own background command running.
+#[tokio::test]
+async fn an_idle_native_subagent_without_wire_conversation_id_completes_via_disk_descriptor() {
+    const SESSION_ID: &str = "7c1d5a3e-2b4f-4c6d-8e9f-0a1b2c3d4e5f";
+    const CHILD_STALE: &str = "00000001-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    const CHILD_DONE: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    const CHILD_BG_WAIT: &str = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    let profile_dir = dir.path().join("profile");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let subagents_dir = profile_dir.join(format!(
+        "antigravity-acp/brain/{SESSION_ID}/.system_generated/subagents"
+    ));
+    std::fs::create_dir_all(&subagents_dir).unwrap();
+    let transcript_of = |child: &str| {
+        let logs = profile_dir.join(format!(
+            "antigravity-acp/brain/{child}/.system_generated/logs"
+        ));
+        std::fs::create_dir_all(&logs).unwrap();
+        logs.join("transcript.jsonl")
+    };
+    let stale_transcript = transcript_of(CHILD_STALE);
+    let done_transcript = transcript_of(CHILD_DONE);
+    let bg_wait_transcript = transcript_of(CHILD_BG_WAIT);
+
+    // Pre-existing descriptor from an earlier turn with the same role ("T3 Code Auditor"), already
+    // DONE on disk BEFORE this turn starts: must NEVER be bound by the new turn.
+    std::fs::write(
+        subagents_dir.join(format!("{CHILD_STALE}.json")),
+        serde_json::to_string(&json!({
+            "conversationId": CHILD_STALE,
+            "subagentDescriptor": {"typeName": "self", "role": "T3 Code Auditor"},
+            "state": "SUBAGENT_STATE_ALIVE",
+            "spawnStepIndex": 5
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &stale_transcript,
+        format!(
+            "{}\n",
+            json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Stale prior-turn answer.", "tool_calls": []})
+        ),
+    )
+    .unwrap();
+
+    let done_desc_path = subagents_dir.join(format!("{CHILD_DONE}.json"));
+    let bg_desc_path = subagents_dir.join(format!("{CHILD_BG_WAIT}.json"));
+    let script = write_script(
+        dir.path(),
+        &[
+            // Real agy ACP wire shape: invoke_subagent completes with NO rawOutput/content/conversationId.
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_done", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+                "rawInput": {"Role": "T3 Code Auditor", "Prompt": "Audit T3 Code", "Model": "inherit", "TypeName": "self"}}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_inv_bg", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+                "rawInput": {"Role": "Slow Runner", "Prompt": "Run slow tests", "Model": "inherit", "TypeName": "self"}}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_done", "status": "completed"}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_inv_bg", "status": "completed"}}),
+            // Runtime writes both child descriptors and transcripts on disk (never echoing child tools on wire).
+            json!({"appendFile": done_desc_path.to_str().unwrap(), "lines": [
+                {"conversationId": CHILD_DONE, "subagentDescriptor": {"typeName": "self", "role": "T3 Code Auditor"}, "state": "SUBAGENT_STATE_ALIVE", "spawnStepIndex": 37}
+            ]}),
+            json!({"appendFile": bg_desc_path.to_str().unwrap(), "lines": [
+                {"conversationId": CHILD_BG_WAIT, "subagentDescriptor": {"typeName": "self", "role": "Slow Runner"}, "state": "SUBAGENT_STATE_ALIVE", "spawnStepIndex": 37}
+            ]}),
+            json!({"appendFile": bg_wait_transcript.to_str().unwrap(), "lines": [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Run slow tests"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "run_command", "args": {}}]},
+                {"step_index": 2, "type": "GENERIC", "status": "RUNNING", "content": format!("Tool is running as a background task with task id: {CHILD_BG_WAIT}/task-1")},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Waiting for tests to finish.", "tool_calls": []}
+            ]}),
+            json!({"appendFile": done_transcript.to_str().unwrap(), "lines": [
+                {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Audit T3 Code"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{SESSION_ID}\"")}}]},
+                {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Message sent"},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Completed the read-only audit and sent the full report to the parent agent.", "tool_calls": []}
+            ]}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Waiting for remaining auditors."}}}),
+            json!({"hang": true}),
+        ],
+    );
+    let factory = AcpEngineFactory::new(Arc::new(antigravity_with_profile(&profile_dir)))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_subagent_idle_watch(Some(goat2_engine_acp::SubagentIdleWatch {
+            poll_interval: Duration::from_millis(50),
+            quiet: Duration::from_millis(50),
+        }))
+        .with_idle_turn_settlement(Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_secs(600),
+            after_silence: Duration::from_secs(600),
+        }))
+        .with_transcript_settlement(None);
+    let mut handle = factory
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SESSION_ID", SESSION_ID),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .expect("start");
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(
+            input("audit all"),
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
+        )
+        .await
+    else {
+        panic!("expected accepted turn");
+    };
+
+    // Wait for the fake agent to prove it finished running the script before arming the completion deadline.
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = handle.events.recv().await.expect("event");
+            let parent_text = matches!(&event, EngineEvent::TextDelta { .. });
+            events.push(event);
+            if parent_text {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("parent text arrived");
+
+    let finished_subagent = |event: &EngineEvent| match event {
+        EngineEvent::ItemCompleted { turn_id, item, .. } => match &item.body {
+            TurnItemBody::Subagent {
+                subagent_id,
+                child_session_id,
+                model,
+                result,
+                ..
+            } => Some((
+                turn_id.clone(),
+                subagent_id.clone(),
+                item.status.clone(),
+                child_session_id.clone(),
+                model.clone(),
+                result.clone(),
+            )),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    let done = if let Some(already) = events.iter().find_map(finished_subagent) {
+        already
+    } else {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = handle.events.recv().await.expect("event");
+                assert!(
+                    !matches!(event, EngineEvent::TurnFinished { .. }),
+                    "parent turn must still be open: {events:?}"
+                );
+                let finished = finished_subagent(&event);
+                events.push(event);
+                if let Some(finished) = finished {
+                    break finished;
+                }
+            }
+        })
+        .await
+        .expect(
+            "unbound idle subagent must be discovered from disk and complete while parent turn is open",
+        )
+    };
+    assert_eq!(
+        done,
+        (
+            turn_id.clone(),
+            "call_inv_done".to_owned(),
+            TurnItemStatus::Completed,
+            Some(CHILD_DONE.to_owned()),
+            Some("gemini-4-neon-high".to_owned()),
+            Some(
+                "Completed the read-only audit and sent the full report to the parent agent."
+                    .to_owned()
+            ),
+        )
+    );
+
+    handle.session.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = handle.events.recv().await {
+            let exited = matches!(event, EngineEvent::Exited { .. });
+            events.push(event);
+            if exited {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("session exits after shutdown");
+    let bg_wait: Vec<TurnItemStatus> = events
+        .iter()
+        .filter_map(finished_subagent)
+        .filter(|(_, id, ..)| id == "call_inv_bg")
+        .map(|(_, _, status, ..)| status)
+        .collect();
+    assert_eq!(
+        bg_wait,
+        vec![TurnItemStatus::Interrupted],
+        "child waiting on its own background task must not false-complete: {events:?}"
+    );
+}
+
 /// STEER-01 with step boundaries: after the step the steer was written in ends (`usage_update`),
 /// a permission request and a tool call while that request waits never settle the steer as read;
 /// declining the permission with no reply cancels it.

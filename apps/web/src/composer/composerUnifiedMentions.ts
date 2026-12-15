@@ -1,3 +1,4 @@
+import { cardProjectLabel } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
 // Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
 // Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
@@ -510,7 +511,7 @@ export function buildUnifiedAtMentionItems(
       if (card.sideChatOf) continue;
       const title = card.title?.trim() || card.id;
       const cardCwd = effectiveThreadCwd(card);
-      const cwdBase = cardCwd ? basenameForChipPath(cardCwd) : "";
+      const cwdBase = cardProjectLabel(card);
       const threadItem: UnifiedThreadItem = {
         id: card.machine ? `thread:${card.machine.nodeId}:${card.id}` : `thread:${card.id}`,
         kind: "thread",
