@@ -65,3 +65,34 @@ it("does not render the entry until ready and then shows the attention count", a
   expect(host.querySelector("[data-board-entry]")).not.toBeNull(); expect(host.querySelector("[data-board-entry-count]")?.textContent).toBe("1");
   act(() => root.unmount()); host.remove();
 });
+
+it("can reload the competing plan after a resync read fails without losing the draft", async () => {
+  const { client, host, push } = await renderBoard();
+  const { boardStoreOfThread } = await import("../features/board/useBoard.ts");
+  const store = boardStoreOfThread(client, "owner")!;
+  const action = client.boardAction;
+  let failRead = false;
+  vi.spyOn(client, "boardAction").mockImplementation(async (input) => {
+    if (input.action === "plan_update") {
+      return { type: "command_result", reqId: "u", ok: false, error: { code: "unavailable", reason: "plan_conflict", message: "", retryable: false } };
+    }
+    if (input.action === "plan_read" && failRead) throw new Error("offline");
+    return action(input);
+  });
+  await act(async () => {
+    store.beginPlanEdit();
+    store.updatePlanDraft((draft) => ({ ...draft, goal: { title: "Keep this draft", line: "" } }));
+    await store.savePlan();
+  });
+  expect(host.querySelector("[data-board-plan-conflict]")).not.toBeNull();
+  failRead = true;
+  await act(async () => { push({ type: "resync", boardId, error: { code: "cursor_expired", message: "" } }); });
+  expect(store.getSnapshot().view.plan).toBeNull();
+  const retry = host.querySelector<HTMLButtonElement>("[data-board-retry-plan]");
+  expect(retry).not.toBeNull();
+  failRead = false;
+  await act(async () => { retry!.click(); });
+  expect(host.querySelector("[data-board-plan-conflict]")?.textContent).toContain("Ship the goal");
+  expect(store.getSnapshot().plan.draft?.goal.title).toBe("Keep this draft");
+  expect(host.querySelector<HTMLButtonElement>("[data-board-plan-save]")?.disabled).toBe(true);
+});

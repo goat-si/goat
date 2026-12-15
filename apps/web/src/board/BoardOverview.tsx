@@ -100,7 +100,12 @@ function PlanEditor({ store, readOnly }: { readonly store: BoardStore; readonly 
           </label>
         </section>
       ) : null}
-      {plan.error !== null ? <p className="board-note board-note--error" role="alert">{t("board.loadFailed")}</p> : null}
+      {plan.conflict && !current ? (
+        <div className="board-note board-note--error" role="alert">
+          <span>{t("board.loadFailed")}</span>
+          <button type="button" className="board-button board-button--quiet" data-board-retry-plan="" onClick={() => store.retry()}>{t("board.retry")}</button>
+        </div>
+      ) : plan.error !== null ? <p className="board-note board-note--error" role="alert">{t("board.loadFailed")}</p> : null}
       <label className="board-field">
         <span className="board-field__label">{t("board.goalTitle")}</span>
         <input className="board-input" value={draft.goal.title} onChange={(event) => { const title = event.target.value; store.updatePlanDraft((d) => ({ ...d, goal: { ...d.goal, title } })); }} />

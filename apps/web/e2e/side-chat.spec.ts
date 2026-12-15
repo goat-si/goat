@@ -154,10 +154,17 @@ test("/side q asks in a new tab (Side 3) and nothing reaches the main timeline; 
   await page.getByRole("button", { name: "Toggle side chat" }).click();
   await expect(page.locator(panel)).toHaveCount(0);
   await mainInput.fill("/side");
+  const menu = page.locator('[data-composer-trigger-menu="true"]');
+  await expect(menu.getByRole("option").first()).toBeVisible();
   await mainInput.press("Enter");
   // The composer's slash menu is open on "/side": Enter picks it and leaves "/side " for a question to follow, as v1
   // does (ChatComposer.tsx:1894-1900 @916b5ccc1b2); the next Enter runs plain /side.
-  await expect(mainInput).toHaveText("/side");
+  // Whitespace-normalized text alone also matches before the menu accepts the pick.
+  await expect(menu).toHaveCount(0);
+  await expect(mainInput).toHaveText(/^\/side $/);
+  // ComposerPromptEditor suppresses a second Enter within 16 ms of the pick.
+  const picked = await page.evaluate(() => performance.now());
+  await page.waitForFunction((start) => performance.now() - start >= 16, picked);
   await expect(page.locator(panel)).toHaveCount(0);
   await mainInput.press("Enter");
   await expect(mainInput).toHaveText("");
