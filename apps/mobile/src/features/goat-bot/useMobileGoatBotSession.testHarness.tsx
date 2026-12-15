@@ -240,9 +240,14 @@ export const view = {
   directRoster: undefined as { refreshing: boolean; isCurrent: () => boolean } | undefined,
   /** A chat tab (#4246) the screen shows instead of the bot's session thread. */
   chatThreadId: null as ThreadId | null,
+  /** Whether the chat is focused, and whether only its own model sheet covers it. */
+  visible: true,
+  behindOwnSheet: false,
 };
 function Consumer() {
-  const value = useMobileGoatBotSession(true, view.taskId, view.member, view.chatThreadId, view.main, view.directRoster);
+  const value = useMobileGoatBotSession(
+    view.visible, view.taskId, view.member, view.chatThreadId, view.main, view.directRoster, view.behindOwnSheet,
+  );
   // oxlint-disable-next-line goat/react-effect-budget -- Hands the committed session to the test.
   useLayoutEffect(() => {
     view.session = value;
@@ -276,6 +281,8 @@ export function setupSession() {
   harness.poolRoute = undefined;
   harness.pickedEnvironmentId = null;
   view.chatThreadId = null;
+  view.visible = true;
+  view.behindOwnSheet = false;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   threadsAtoms.clear();
   threadsByScope.clear();

@@ -185,6 +185,9 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
   const chatTabRun = useRef<MobileBotChatTabRun | null>(null);
   const readChatTabRun = useCallback(() => chatTabRun.current, []);
   const chatTabs = useMobileBotChatTabs(chatBot, readChatTabRun);
+  // The conversation is drawn while focused and behind its own model sheet; sending, presence,
+  // keyboard, voice and menus still follow props.visible.
+  const conversationShown = props.visible || props.underOwnSheet === true;
   const session = useMobileGoatBotSession(
     props.visible,
     props.taskId ?? null,
@@ -192,6 +195,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     chatTabs?.chatThreadId ?? null,
     props.main ?? null,
     props.directRoster,
+    props.underOwnSheet === true,
   );
   const refreshingRoster = props.directRoster?.refreshing === true;
   const onChatTab = session.onChatTab;
@@ -250,7 +254,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     [selectDetail, navigation],
   );
   const onSelectThread = props.onSelectThread ?? selectThread;
-  const modelPolicy = useGoatBotScreenModelPolicy({ visible: props.visible, session, member,
+  const modelPolicy = useGoatBotScreenModelPolicy({ visible: conversationShown, session, member,
     onOpenProviderSettings: (environmentId, instanceId) => navigation.navigate("SettingsProviderAccounts", { environmentId, instanceId: ProviderInstanceId.make(instanceId) }),
     onOpenBotSettings: () => navigation.dispatch(StackActions.push("SettingsGoatBot")) });
   const onSelectTask = useCallback(
@@ -738,7 +742,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     [session.rows, session.streamingReplyIds],
   );
   const QuestionCards = props.questionCards;
-  const ApprovalCards = props.visible && session.homeConnected ? props.approvalCards : undefined;
+  const ApprovalCards = conversationShown && session.homeConnected ? props.approvalCards : undefined;
   const renderApprovals = botApprovalRenderer(ApprovalCards, session, taskId, onSelectThread);
   // Active Work pill: a running task opens its worker thread, else its own screen, else Home.
   const openActiveWork = (item: MobileBotActiveWork) => {
@@ -1354,7 +1358,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
               onOpenWork={openHome}
             />
           ) : null}
-          {QuestionCards && props.visible && !props.taskId && session.homeConnected &&
+          {QuestionCards && conversationShown && !props.taskId && session.homeConnected &&
           session.historyEnvironmentId && session.threadId ? (
             <Suspense fallback={null}>
               <QuestionCards

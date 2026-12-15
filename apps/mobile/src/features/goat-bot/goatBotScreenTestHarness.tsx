@@ -84,6 +84,9 @@ const screenSession = vi.hoisted(() => ({
   homeWork: undefined as unknown,
   // The connection retry the chat's availability offers (a member's Reconnect machine).
   retryAvailability: vi.fn(),
+  // Each render's ask to keep the conversation; when set, rows go while not asked, as in the real session.
+  shownArgs: [] as boolean[],
+  releasesWhenHidden: false,
 }));
 const workspaceDetail = vi.hoisted(() => ({ select: vi.fn() }));
 const backHandlers = vi.hoisted(() => new Set<() => boolean>());
@@ -782,6 +785,8 @@ vi.mock("@react-navigation/native", () => ({
     canGoBack: navigation.canGoBack,
     goBack: navigation.goBack,
   }),
+  useRoute: () => ({ key: "goat-bot" }), // The chat alone on its stack.
+  useNavigationState: <T,>(select: (s: object) => T) => select({ routes: [{ key: "goat-bot", name: "GoatBot" }] }),
   StackActions: { push: (name: string, params: object) => ({ name, params }) },
 }));
 vi.mock("react-native-reanimated", () => {
@@ -867,10 +872,13 @@ vi.mock("./useMobileGoatBotHomeSettings", () => ({
   }),
 }));
 vi.mock("./useMobileGoatBotSession", () => ({
-  useMobileGoatBotSession: (_visible: boolean, taskId?: string | null) => {
+  useMobileGoatBotSession: (visible: boolean, taskId?: string | null, ...rest: unknown[]) => {
     screenSession.requestedTaskId = taskId;
+    const shown = visible || rest[4] === true; // behind the chat's own sheet
+    screenSession.shownArgs.push(shown);
     return {
       ...screenSession,
+      rows: shown || !screenSession.releasesWhenHidden ? screenSession.rows : [],
       canSend: composer.canSend,
       canType: composer.canType ?? composer.canSend,
       attachmentSupport: composer.support,

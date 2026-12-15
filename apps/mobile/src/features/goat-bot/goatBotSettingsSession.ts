@@ -4,6 +4,11 @@ import { groupByProvider, type ModelOption } from "../../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import type { ExistingThreadSettingsRouteSession } from "../threads/ThreadSettingsSheet";
 
+/** Whose settings sheet this is: one bot's chat on one computer (the main bot's when botId is absent). */
+export function goatBotSettingsOwnerId(environmentId: string | null, botId: string | null | undefined): string {
+  return `goat-bot:${environmentId ?? ""}:${botId ?? "main"}`;
+}
+
 export function createGoatBotSettingsSession(input: {
   readonly ownerId: string;
   readonly environmentId: EnvironmentId;

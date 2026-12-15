@@ -50,6 +50,7 @@ import type { GoatBotTriggerBot } from "./goatBotComposerTriggers";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
+import { goatBotSettingsOwnerId } from "./goatBotSettingsSession";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
 import type { useBotDraftRoute } from "./useBotDraftRecovery";
 import { useGoatBotDraftOwnerState } from "./useGoatBotDraftOwner";
@@ -473,7 +474,7 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
 
   const openModelSettings = useGoatBotSettingsSheet({
     menu: modelMenu,
-    ownerId: `goat-bot:${historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
+    ownerId: goatBotSettingsOwnerId(historyEnvironmentId, member?.botId),
     editorRef: inputRef,
     prompt: text,
     onPromptChange: replacePrompt,

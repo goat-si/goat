@@ -844,6 +844,48 @@ it("refreshes the work list per finished record or chip move (card or not), not 
   expect(counts).toEqual([0, 0, 1, 2]);
 });
 
+it("draws the conversation behind its own model sheet, with no ensure, send, typing or refresh there, and lets a blur release it", async () => {
+  harness.environments = [environment("env")];
+  harness.botRef = bot(EnvironmentId.make("env"));
+  harness.supportsTaskThreads = true;
+  const [input, ack, card] = conversation({ environmentId: "env", threadId: "worker-1" });
+  const chip = card!.item as Extract<NonNullable<typeof ack>["item"], { type: "notification" }>;
+  const moved = { ...card!, item: { ...chip, ledgerTask: { ...chip.ledgerTask!, taskVersion: 2 } } };
+  const shown = () => view.session.rows.map((row) => (row.kind === "day" ? "day" : `${row.kind}:${row.id}`));
+  harness.items = [input!, ack!, card!];
+  await render();
+  const focusedRows = shown();
+  expect(focusedRows.length).toBeGreaterThan(1);
+  expect(view.session.canSend).toBe(true);
+  const ensures = harness.run.mock.calls.length;
+  harness.refresh.mockClear();
+  // The Reasoning sheet covers the chat: the same conversation stays drawn; nothing acts for it.
+  view.visible = false;
+  view.behindOwnSheet = true;
+  await render();
+  expect(shown()).toEqual(focusedRows);
+  expect(view.session.historyEnvironmentId).toBe("env");
+  expect(view.session.canSend).toBe(false);
+  expect(view.session.canType).toBe(false);
+  // A task record moves under the sheet: drawn, but the work list waits for the chat to be in front.
+  harness.items = [input!, ack!, moved];
+  await render();
+  expect(harness.itemReads.at(-1)).toBe("bot");
+  expect(harness.refresh).not.toHaveBeenCalled();
+  expect(harness.run.mock.calls.length).toBe(ensures);
+  // The sheet closes: sending is back and the moved record refreshes the list once.
+  view.visible = true;
+  view.behindOwnSheet = false;
+  await render();
+  expect(view.session.canSend).toBe(true);
+  expect(harness.refresh).toHaveBeenCalledTimes(1);
+  // Leaving the chat any other way releases the conversation's reads (no thread is read any more).
+  view.visible = false;
+  await render();
+  expect(harness.itemReads.at(-1)).toBeNull();
+  expect(harness.shellReads.at(-1)).toBeNull();
+});
+
 it("on a host that takes no task-scoped input (GOAT 2), a task screen sends nothing rather than drop its task", async () => {
   const env = EnvironmentId.make("goat2-task");
   harness.environments = [environment(env)];

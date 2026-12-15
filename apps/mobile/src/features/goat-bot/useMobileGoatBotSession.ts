@@ -571,7 +571,14 @@ export function useMobileGoatBotSession(
   chatThreadId: ThreadId | null = null,
   main: BotProfile | null = null,
   directRoster?: DirectRosterAccess,
+  /**
+   * Not focused, but behind the chat's own model sheet: the conversation stays drawn (its history,
+   * rows, activity and live status). Ensuring, sending, typing, acknowledgements and refreshes still
+   * follow visible.
+   */
+  behindOwnSheet = false,
 ) {
+  const displayed = visible || behindOwnSheet;
   const home = useMobileGoatBotHomeMode();
   const route = home.poolRoute;
   const environment = route === undefined
@@ -928,19 +935,19 @@ export function useMobileGoatBotSession(
       : { ...sessionTarget, threadId: chatThreadId };
   // The live roster already authorized the main preview. Let that same conversation paint
   // while the separate status check runs. Never substitute it for an action or outbox target.
-  const firstRead = visible && target === null && member === null && !requestedTaskId &&
+  const firstRead = displayed && target === null && member === null && !requestedTaskId &&
     !chatThreadId && connected && canOperate && connectionKey !== null && !sessionPending &&
     (ensure.state === "idle" || ensure.state === "pending") &&
     route && main && routeStillLive(route, main.environmentId) ? main : null;
   const displayItems = useGoatBotTimelineVisibleTurnItems({
-    environmentId: visible ? (target?.environmentId ?? firstRead?.environmentId ?? null) : null,
-    threadId: visible ? (target?.threadId ?? firstRead?.sessionThreadId ?? null) : null,
+    environmentId: displayed ? (target?.environmentId ?? firstRead?.environmentId ?? null) : null,
+    threadId: displayed ? (target?.threadId ?? firstRead?.sessionThreadId ?? null) : null,
   });
   const visibleTurnItems = firstRead ? NO_ITEMS : displayItems;
   // Where the conversation's history stands: "empty" before anything arrived, "synchronizing"
   // while a snapshot loads. Read for the same thread and lifetime as the items above.
-  const historyEnvironmentId = visible ? (target?.environmentId ?? null) : null;
-  const historyThreadId = visible ? (target?.threadId ?? null) : null;
+  const historyEnvironmentId = displayed ? (target?.environmentId ?? null) : null;
+  const historyThreadId = displayed ? (target?.threadId ?? null) : null;
   const historyRef = useMemo(
     () =>
       historyEnvironmentId === null || historyThreadId === null
@@ -997,15 +1004,15 @@ export function useMobileGoatBotSession(
   // The bot's work list (its home sheet and known task ids) follows its own conversation, main
   // bot and members alike; a streaming answer does not refetch it.
   const workRevision = useMemo(
-    () => (visible ? goatBotWorkRevision(visibleTurnItems) : null),
-    [visible, visibleTurnItems],
+    () => (displayed ? goatBotWorkRevision(visibleTurnItems) : null),
+    [displayed, visibleTurnItems],
   );
   const taskChips = useMobileTaskChips(visibleTurnItems, workRevision);
   const refreshThreads = threads.refresh;
   // oxlint-disable-next-line goat/react-effect-budget -- Refresh the bot's task list when its conversation's task records change.
   useEffect(() => {
-    if (workRevision !== null) refreshThreads();
-  }, [workRevision, refreshThreads]);
+    if (visible && workRevision !== null) refreshThreads();
+  }, [visible, workRevision, refreshThreads]);
   const targetThreadId = target?.threadId ?? null;
   const pendingInputs = useMemo(
     () =>
@@ -1067,7 +1074,7 @@ export function useMobileGoatBotSession(
     () => new Set<string>(streamingReplySources.keys()),
     [streamingReplySources],
   );
-  const reading = useReplying(replyingSince, visible);
+  const reading = useReplying(replyingSince, displayed);
   const turnsWaiting = useMemo(() => goatBotTurnsWaiting(visibleTurnItems), [visibleTurnItems]);
   const activityTask = useMemo(
     () => goatBotActivityTask({ visibleTurnItems, readers: goatBotItemReaders }),
@@ -1077,14 +1084,14 @@ export function useMobileGoatBotSession(
   // Thread keys carry no host, so remote work is never looked up locally.
   const workerRef = useMemo(
     () =>
-      !visible || worker === undefined || worker.host !== undefined
+      !displayed || worker === undefined || worker.host !== undefined
         ? null
         : scopeThreadRef(worker.environmentId, worker.threadId),
-    [visible, worker],
+    [displayed, worker],
   );
   const workerShell = useThreadShell(workerRef);
   const workerProjection = useResidentThreadProjection(workerRef);
-  const activity = visible
+  const activity = displayed
     ? goatBotActivity({
         reading,
         task: activityTask,
@@ -1097,7 +1104,7 @@ export function useMobileGoatBotSession(
   // The tasks GOAT Bot left running, for the chat's Active Work pill; recomputed only when the list or chips change.
   const activeWork = useMemo(() => mobileBotActiveWork(keptWork, taskChips), [keptWork, taskChips]);
   const liveStatus = deriveSessionLiveStatus({
-    visible, chatShell, historyProjection, visibleTurnItems,
+    visible: displayed, chatShell, historyProjection, visibleTurnItems,
     streamingReplyCount: streamingReplyIds.size, reading,
     turnsWaitingCount: turnsWaiting.length, activeWork, activity, connected,
   });
