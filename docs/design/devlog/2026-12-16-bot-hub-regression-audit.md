@@ -38,6 +38,25 @@ send a person a wrong message, lose or duplicate work, or block a channel, each 
 | 225 ms relayed Raft timeout | Fixed on base: cold start picks relay timing (`goat2-host-mesh/src/control_plane/handle/config.rs:175-187`). |
 | Scheduled Bot duplicate reply | Fixed by #6108. |
 
+## Independent review
+
+Round 1 (gpt-6.3-astra high, exact head c5d36f422a4) found P0=0, P1=3. All three were reproduced and fixed with tests that fail on c5d36f422a4.
+
+1. The guard checked for a cancel before its line waited for the thread's publication order. A cancel published in between still let the line land after it. Fix: the line is decided inside `append_decided`. Test: `guards/tests.rs` `a_cancel_published_while_the_line_waits_ends_the_guard`.
+2. Only the bot session and its tabs were watched. A cancel in a channel conversation of the bot (Telegram, Slack, Discord) still got the line. Fix: every bot-kind thread is watched, matching what the guards cover. Test: `a_cancel_in_a_channel_conversation_ends_its_guard`.
+3. On a Raft leader that is not the Hub owner, an unknown board requirement counted as none. One idle tick with a 20261215.1 peer online re-reserved and dropped the clean board copy (revision 2 to 3). Fix: unknown counts as boards there. Test: `pool_tests.rs` `auto_hub_remote_leader_keeps_the_board_receipt_with_a_legacy_peer` (three fully connected voters).
+
+Round 2 (same reviewer, exact head b3b84c256a8) confirmed the three round-1 fixes and found P0=0, P1=1, caused by fix 3. A leader that is not the owner treated unknown as boards for real writes and retries too. In a board-free fleet whose other replica failed, a peer without board/1 was never used, so the write never got a clean copy. Fix: only the idle check in `transfer::tick` treats unknown as boards. Writes and retries keep such a peer as a provisional receiver, and the owner's offer check still refuses it when the sealed export carries boards. Test: `pool_tests.rs` `auto_hub_remote_leader_keeps_a_legacy_replica_without_boards` (on b3b84c256a8: "no replica certified the write"). Round 2 P2 also fixed: the publication-order race test accepts `Stale` (the observer task ended the guard first) as well as `Cancelled`, and still requires that no line is written. The rules allow two review rounds, so the round-2 fix got a scoped check of that one finding, not a third full review.
+
+Round 1 P2 follow-ups, not fixed here:
+- `goat2-host-scheduler/src/team_routines.rs:794-851`: a team step's cancel seen before its timeout is acted on only after the timeout.
+- `auto_hub/archive/boards.rs:92-105`: remapped channel references are left out of the board lookup.
+- `runner/watch.rs`: a cancelled firing is still recorded as failed, so it counts toward the next real failure's backoff.
+
+## goat2-host-core line budget
+
+The Hub file refusal and the board capability needed new host-core lines, and `host-core-src-lines` sits exactly at its max on base. Three moves keep host-core net negative without changing behavior. The Hub file limit and refusal moved to `goat2-host-ports` (`bot/hub_files.rs`). The team step purge predicate (`is_scheduled_wake_id`) moved to `goat2-host-ports`. Two pure Fleet Hub helpers (`hub_text`, `hub_reply_bounded`) moved verbatim to `goat2-host-peer`. `fleet_hub_rpc` now returns the peer's `board/1` support with the reply.
+
 ## Verification
 
 - RED to GREEN per fix as listed. Lead-run: #1 and #2 (`cargo test -p goat2-host --test bot_runtime <name>`). The workers ran the rest in their own worktrees, and the lead re-ran the crate suites on the combined branch (see the PR).

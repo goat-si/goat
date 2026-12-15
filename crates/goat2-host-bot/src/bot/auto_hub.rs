@@ -43,6 +43,9 @@ pub(crate) struct Coordinator {
     lose_reply: std::sync::Mutex<Option<&'static str>>,
     #[cfg(test)]
     legacy_archive: std::sync::atomic::AtomicBool,
+    /// Tests: this machine refuses every Hub copy it receives (a failing replica store).
+    #[cfg(test)]
+    refuse_copies: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) fn enabled(host: &Host) -> bool {

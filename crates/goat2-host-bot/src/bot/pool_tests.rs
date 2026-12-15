@@ -1378,6 +1378,16 @@ async fn auto_hub_remote_leader_keeps_the_board_receipt_with_a_legacy_peer() {
 }
 
 #[tokio::test]
+async fn auto_hub_remote_leader_keeps_a_legacy_replica_without_boards() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::remote_leader_keeps_a_legacy_replica_without_boards(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn auto_hub_oversized_attachment_cannot_poison_future_writes() {
     use crate::bot::auto_hub::tests::{clean, connect_learner, join_learners};
     let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;

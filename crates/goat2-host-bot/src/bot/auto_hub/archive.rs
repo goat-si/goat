@@ -596,6 +596,15 @@ pub(super) async fn verify_replica(host: &Host, operation: &str, bytes: &[u8]) -
     if host
         .bot_services()
         .auto_hub
+        .refuse_copies
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err("Hub replica store unavailable".into());
+    }
+    #[cfg(test)]
+    if host
+        .bot_services()
+        .auto_hub
         .legacy_archive
         .load(std::sync::atomic::Ordering::Relaxed)
         && serde_json::from_slice::<serde_json::Value>(bytes)

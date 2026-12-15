@@ -369,14 +369,21 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             // Do not invalidate a verified copy on every tick merely because
             // an older learner is online but cannot accept the roster.
             // A revision left dirty under an old fence is always recovered.
+            // A leader that is not the owner cannot read the roster journals: for
+            // this idle check it counts boards as needed, so a peer without board/1
+            // never makes it drop a clean copy ([reachable]).
+            let unknown_boards = (v.me != v.hub.owner).then_some(true);
             if !recover
                 && let Some(clean) = &v.hub.clean
-                && reachable(host, &v, None).await?.iter().all(|peer| {
-                    clean
-                        .receipts
-                        .iter()
-                        .any(|receipt| &receipt.replica == peer)
-                })
+                && reachable(host, &v, unknown_boards)
+                    .await?
+                    .iter()
+                    .all(|peer| {
+                        clean
+                            .receipts
+                            .iter()
+                            .any(|receipt| &receipt.replica == peer)
+                    })
             {
                 return Ok(());
             }

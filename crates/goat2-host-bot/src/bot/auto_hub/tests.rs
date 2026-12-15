@@ -362,10 +362,14 @@ pub(crate) async fn mixed_learners(hosts: &BTreeMap<String, Host>) {
     assert_eq!(hub.clean.unwrap().receipts, [receipt]);
 }
 
-/// Review round 1: a leader that is not the owner cannot read the roster journals, so it must
-/// not treat a peer without board/1 as a receiver. One idle tick on it keeps the board copy.
-pub(crate) async fn remote_leader_keeps_board_receipt(hosts: &BTreeMap<String, Host>) {
-    let (_locks, voters) = join_learners(hosts).await;
+/// Three voters that all reach each other, the first owning the Hub (review rounds 1 and 2).
+async fn full_mesh_voters(
+    hosts: &BTreeMap<String, Host>,
+) -> (
+    Vec<tokio::sync::MutexGuard<'_, ()>>,
+    Arc<BTreeMap<String, Host>>,
+) {
+    let (locks, voters) = join_learners(hosts).await;
     let peers = Arc::new(hosts.clone());
     for (name, host) in hosts {
         host.bot_services()
@@ -377,8 +381,7 @@ pub(crate) async fn remote_leader_keeps_board_receipt(hosts: &BTreeMap<String, H
             })
             .unwrap();
     }
-    let owner = &hosts["first"];
-    let n = node(owner).unwrap();
+    let n = node(&hosts["first"]).unwrap();
     let challenges = n.auto_begin_voters(voters).await.unwrap().unwrap();
     let mut receipts = BTreeMap::new();
     for (name, challenge) in challenges {
@@ -397,7 +400,6 @@ pub(crate) async fn remote_leader_keeps_board_receipt(hosts: &BTreeMap<String, H
     }
     n.auto_finish_voters(receipts).await.unwrap();
     assert_eq!(n.metrics_view().voters.len(), 3);
-    // Every voter reaches every other one, so the second can lead and hear the third.
     let cluster = n.lineage().id.clone();
     for (name, host) in hosts {
         for other in hosts.keys().filter(|o| *o != name && o.as_str() != "first") {
@@ -411,52 +413,88 @@ pub(crate) async fn remote_leader_keeps_board_receipt(hosts: &BTreeMap<String, H
                 });
         }
     }
-    hosts["third"]
-        .bot_services()
-        .auto_hub
-        .legacy_archive
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    let write = transfer::begin(owner).await.unwrap();
-    archive::boards::tests::busy_board(owner).await;
-    drop(write);
-    let receipt = clean(owner).await;
-    assert_eq!(receipt.replica, "second");
+    (locks, peers)
+}
+
+/// Raft leadership moves to the second voter, which confirms its quorum and hears the third.
+async fn lead_from_second(hosts: &BTreeMap<String, Host>) {
+    let n = node(&hosts["first"]).unwrap();
     let second = node(&hosts["second"]).unwrap();
     n.raft()
         .trigger()
         .transfer_leader(second.id())
         .await
         .unwrap();
-    n.raft()
-        .wait(Some(Duration::from_secs(12)))
-        .metrics(
-            |m| m.current_leader == Some(second.id()),
-            "the second desktop leads Raft",
-        )
-        .await
-        .unwrap();
     tokio::time::timeout(Duration::from_secs(12), async {
-        while !(second.metrics_view().leading && second.metrics_view().quorum_fresh) {
+        while !(second.metrics_view().leading
+            && second.metrics_view().quorum_fresh
+            && transfer::online(&hosts["second"]).await.contains("third"))
+        {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("the second desktop confirms its quorum");
-    tokio::time::timeout(Duration::from_secs(12), async {
-        while !transfer::online(&hosts["second"]).await.contains("third") {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the second desktop hears the third");
-    let before = state(&hosts["second"]).await.unwrap();
-    assert_eq!(before.revision, receipt.revision);
+    .expect("the second desktop leads, confirms its quorum and hears the third");
+}
+
+fn set(flag: &std::sync::atomic::AtomicBool) {
+    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Review round 1: a leader that is not the owner cannot read the roster journals, so on an idle
+/// tick it must not treat a peer without board/1 as a receiver: the board copy stays clean.
+pub(crate) async fn remote_leader_keeps_board_receipt(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    set(&hosts["third"].bot_services().auto_hub.legacy_archive);
+    let write = transfer::begin(owner).await.unwrap();
+    archive::boards::tests::busy_board(owner).await;
+    drop(write);
+    let receipt = clean(owner).await;
+    assert_eq!(receipt.replica, "second");
+    lead_from_second(hosts).await;
     let tick = transfer::tick(&hosts["second"]).await;
     let after = state(&hosts["second"]).await.unwrap();
     assert_eq!(
         (after.revision, after.clean.map(|c| c.receipts)),
         (receipt.revision, Some(vec![receipt])),
         "an idle tick on a leader that is not the owner keeps the board copy (tick: {tick:?})"
+    );
+}
+
+/// Review round 2: with no boards, a peer without board/1 is a full receiver. When the other
+/// replica fails, a write through a leader that is not the owner still gets its copy there.
+pub(crate) async fn remote_leader_keeps_a_legacy_replica_without_boards(
+    hosts: &BTreeMap<String, Host>,
+) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    set(&hosts["third"].bot_services().auto_hub.legacy_archive);
+    lead_from_second(hosts).await;
+    set(&hosts["second"].bot_services().auto_hub.refuse_copies);
+    let start = state(owner).await.unwrap().revision;
+    drop(transfer::begin(owner).await.unwrap());
+    let mut last = None;
+    let receipts = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            last = Some(transfer::tick(owner).await);
+            let hub = state(owner).await.unwrap();
+            if hub.revision > start
+                && let Some(clean) = hub.clean
+            {
+                return clean.receipts;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no replica certified the write (last tick: {last:?})"));
+    assert_eq!(
+        receipts
+            .iter()
+            .map(|r| r.replica.as_str())
+            .collect::<Vec<_>>(),
+        ["third"]
     );
 }
 

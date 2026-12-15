@@ -116,10 +116,10 @@ pub(super) async fn reachable(
     .await;
     let boards = match sealed_boards {
         Some(required) => required,
-        // Only the owner reads the roster journals. Elsewhere an unknown requirement is taken as
-        // boards, so a leader that is not the owner never picks a peer without board/1.
-        None if v.me != v.hub.owner => true,
-        None if peers.iter().flatten().any(|(_, f)| !f.boards) => {
+        // Only the owner reads the roster journals. Elsewhere a peer without board/1 stays a
+        // provisional receiver for a write or a retry: the owner's offer check refuses it when the
+        // sealed export carries boards, so a board-free fleet keeps every replica.
+        None if v.me == v.hub.owner && peers.iter().flatten().any(|(_, f)| !f.boards) => {
             archive::boards::required(host, &v.hub.roster).await?
         }
         None => false,

@@ -905,6 +905,12 @@ async fn a_cancel_published_while_the_line_waits_ends_the_guard() {
     std::thread::sleep(Duration::from_millis(300));
     release_tx.send(()).unwrap();
     canceller.await.unwrap();
-    assert_eq!(guard.await.unwrap(), Committed::Cancelled);
+    // Cancelled when the guard reached the order first; Stale when the observer task ended the
+    // guard first. Never a written line.
+    let result = guard.await.unwrap();
+    assert!(
+        matches!(result, Committed::Cancelled | Committed::Stale),
+        "{result:?}"
+    );
     assert!(host_lines(&host, &thread).is_empty());
 }
