@@ -28,6 +28,8 @@ final class GoatBotRosterView: ExpoView {
   private(set) var measuredHeight: CGFloat = 0
   /// Every height request, for the harness and the log.
   private(set) var heightRequests: [CGFloat] = []
+  /// The last request and the frame height it was made against: asked once per height and frame.
+  private var lastRequest: (height: CGFloat, frame: CGFloat)?
 
   private var propsAppliedAt: CFTimeInterval?
   /// A populated model arrived and its first frame is not stamped yet.
@@ -220,7 +222,10 @@ final class GoatBotRosterView: ExpoView {
     guard width > 0, let model else { return }
     let height = layoutContent(width: width, model: model)
     measuredHeight = height
-    if abs(height - bounds.height) > 0.5 {
+    // Yoga has not applied the measured height (a new model, or a request dropped before Fabric had this
+    // view's state): ask once per height and frame. A new frame or a new window asks again.
+    if abs(height - bounds.height) > 0.5, lastRequest?.height != height || lastRequest?.frame != bounds.height {
+      lastRequest = (height, bounds.height)
       heightRequests.append(height)
       setStyleSize(nil, height: NSNumber(value: Double(height)))
     }
@@ -412,6 +417,7 @@ final class GoatBotRosterView: ExpoView {
       displayLink = nil
     } else {
       // A height request sent before Fabric had this view's state was dropped: ask again.
+      lastRequest = nil
       setNeedsLayout()
     }
   }

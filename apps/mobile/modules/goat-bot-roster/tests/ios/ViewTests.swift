@@ -103,6 +103,9 @@ private func testHeightRequests() {
   view.setNeedsLayout()
   view.layoutIfNeeded()
   check(view.styleSizeRequests.count == 2, "a dropped request is sent again on the next layout")
+  view.setNeedsLayout()
+  view.layoutIfNeeded()
+  check(view.styleSizeRequests.count == 2, "the same height against the same frame is asked once")
   // Show less shrinks: the request goes down too.
   view.frame.size.height = height
   view.setModelJson(RosterFixtures.json(RosterFixtures.model(rows: [])))
