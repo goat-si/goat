@@ -13,8 +13,9 @@
 //!
 //! Measured: duplicate wakes (inputs T accepted per board event, push or local, more than one), lost
 //! events (acknowledged posts missing from the final Hub's board), dual Hub owners (samples where both
-//! desktops admitted a Hub write) and post-transfer convergence (from the move's return to: every
-//! acknowledged post on the new Hub's board and every mention of T woken on T).
+//! desktops admitted a Hub write) and post-transfer convergence (observed from the move's return,
+//! with the load still running, to: every post acknowledged before the return on the new Hub's
+//! board and its mention of T woken on T).
 
 #![cfg(unix)]
 
@@ -447,6 +448,7 @@ async fn c08_d_full() {
             }
         })
     };
+    let acked = Arc::new(std::sync::Mutex::new(vec!["c08d-warm".to_owned()]));
     let writer = {
         let (a, b, stop, bot, member_id) = (
             a.clone(),
@@ -455,21 +457,22 @@ async fn c08_d_full() {
             bot.clone(),
             member_id.clone(),
         );
+        let acked = acked.clone();
         tokio::spawn(async move {
-            let (mut acked, mut retries, mut n) = (Vec::new(), 0usize, 0usize);
+            let (mut retries, mut n) = (0usize, 0usize);
             let mut tick = interval(POST_EVERY);
             while !stop.load(Ordering::SeqCst) {
                 tick.tick().await;
                 let key = format!("c08d-{n}");
                 match hub_post([&b, &a], &bot, &member_id, &key).await {
                     Some(key) => {
-                        acked.push(key);
+                        acked.lock().unwrap().push(key);
                         n += 1;
                     }
                     None => retries += 1,
                 }
             }
-            (acked, retries)
+            retries
         })
     };
     // discipline-allow: test-fixed-sleep the load's planned duration before the move, not a wait for a result
@@ -498,34 +501,51 @@ async fn c08_d_full() {
     let moved = hub_on(&a, &b, A).await;
     let transfer_done = Instant::now();
     assert!(moved.generation > joined.generation);
-    // discipline-allow: test-fixed-sleep the load's planned duration after the move, not a wait for a result
-    tokio::time::sleep(side).await;
-    stop.store(true, Ordering::SeqCst);
-    let (acked, retries) = writer.await.unwrap();
-    sampler.await.unwrap();
-    let load_end = Instant::now();
-
-    // Convergence: every acknowledged post on the new Hub's board, every mention woken on the member.
+    // Convergence, observed from the move's return while the load keeps running: every post
+    // acknowledged before the move returned is on the new Hub's board and its mention woken.
     let renamed = bot_thread(&a.host, &bot).expect("the bot on the new Hub");
-    let mut acked_all = acked.clone();
-    acked_all.push("c08d-warm".into());
+    let before_return: Vec<String> = acked.lock().unwrap().clone();
     let converged = timeout(Duration::from_secs(60), async {
         loop {
             let keys = board_keys(&a.host, &renamed).await;
             let woken = wakes_per_event(&a.host, &member);
-            let all_on_board = acked_all.iter().all(|k| keys.contains_key(k));
-            let all_woken = acked_all
+            let on_board = before_return.iter().all(|k| keys.contains_key(k));
+            let all_woken = before_return
                 .iter()
                 .filter_map(|k| keys.get(k))
                 .all(|event| woken.contains_key(event));
-            if all_on_board && all_woken {
+            if on_board && all_woken {
                 return Instant::now();
             }
-            // discipline-allow: test-fixed-sleep bounded poll (60 s) of both boards and the member's log
+            // discipline-allow: test-fixed-sleep bounded poll (60 s) of the new Hub's board and the member's log
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await;
+    let remaining = side.saturating_sub(transfer_done.elapsed());
+    // discipline-allow: test-fixed-sleep the load's planned duration after the move, not a wait for a result
+    tokio::time::sleep(remaining).await;
+    stop.store(true, Ordering::SeqCst);
+    let retries = writer.await.unwrap();
+    sampler.await.unwrap();
+    let acked_all: Vec<String> = acked.lock().unwrap().clone();
+    // Every post of the whole run (before, during and after the move) lands and is woken.
+    timeout(Duration::from_secs(60), async {
+        loop {
+            let keys = board_keys(&a.host, &renamed).await;
+            let woken = wakes_per_event(&a.host, &member);
+            if acked_all
+                .iter()
+                .all(|k| keys.get(k).is_some_and(|e| woken.contains_key(e)))
+            {
+                return;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll (60 s) of the new Hub's board and the member's log
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .ok();
     let keys = board_keys(&a.host, &renamed).await;
     let woken = wakes_per_event(&a.host, &member);
     let lost = acked_all.iter().filter(|k| !keys.contains_key(*k)).count();
@@ -535,12 +555,8 @@ async fn c08_d_full() {
         .filter(|event| !woken.contains_key(*event))
         .count();
     let duplicate_wakes = woken.values().filter(|n| **n > 1).count();
-    // Convergence counts from the move's return; when the load outlives it, from the load's end.
     let convergence_s = converged
-        .map(|at| {
-            at.saturating_duration_since(transfer_done.max(load_end - side))
-                .as_secs_f64()
-        })
+        .map(|at| at.saturating_duration_since(transfer_done).as_secs_f64())
         .unwrap_or(f64::INFINITY);
     let dual = dual.load(Ordering::SeqCst);
     let samples = samples.load(Ordering::SeqCst);

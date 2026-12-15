@@ -200,7 +200,8 @@ async fn open_timed(path: &Path) -> (f64, f64, Host) {
 /// Startup: 21 fresh copies of the seeded data. On each copy the host opens twice: the upgrade open
 /// (the first time a board-enabled host sees the data) and a normal reopen right after. The paired
 /// delta is upgrade open minus reopen (store open through `Host::start` returning), so it shows what
-/// the first board-enabled start adds over a normal start of the same data. Alongside, the board
+/// the first board-enabled start adds over a normal start of the same data (no pre-board build runs
+/// here, so this is not a comparison against the host before boards). Alongside, the board
 /// subsystem's own startup scan (owed wakes over every board folder) is timed on each started host.
 /// Median and p95 are nearest-rank over the 21 pairs (p95 = the 20th smallest).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -261,8 +262,14 @@ async fn c08_a_full() {
             "info",
             true,
         ),
-        ("startup_delta_median", d50, "ms", "<50", d50 < 50.0),
-        ("startup_delta_p95", d95, "ms", "<50", d95 < 50.0),
+        (
+            "upgrade_vs_reopen_delta_median",
+            d50,
+            "ms",
+            "<50",
+            d50 < 50.0,
+        ),
+        ("upgrade_vs_reopen_delta_p95", d95, "ms", "<50", d95 < 50.0),
         ("board_startup_scan_median", s50, "ms", "<50", s50 < 50.0),
         ("board_startup_scan_p95", s95, "ms", "<50", s95 < 50.0),
         (
