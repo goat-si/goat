@@ -151,6 +151,7 @@ import IconSun from "@tabler/icons-react-native/IconSun";
 import IconShieldQuestion from "@tabler/icons-react-native/IconShieldQuestion";
 import IconTable from "@tabler/icons-react-native/IconTable";
 import IconTarget from "@tabler/icons-react-native/IconTarget";
+import IconInfinity from "@tabler/icons-react-native/IconInfinity";
 import IconTerminal2 from "@tabler/icons-react-native/IconTerminal2";
 import IconTextDecrease from "@tabler/icons-react-native/IconTextDecrease";
 import IconTextIncrease from "@tabler/icons-react-native/IconTextIncrease";
@@ -348,6 +349,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "stop.fill": IconPlayerStopFilled,
   tablecells: IconTable,
   target: IconTarget,
+  // Persistence mode in the composer status banners.
+  infinity: IconInfinity,
   terminal: IconTerminal2,
   // The thread header's terminal button while a terminal runs; Android marks it selected instead of filling the glyph.
   "terminal.fill": IconTerminal2,

@@ -774,6 +774,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const sendButton = toMain
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{primaryActionButton}</div>
     : primaryActionButton;
+  // Persistence status joins the composer's attached banners beside the queued messages: the stack's attached slot is always
+  // drawn, so its Pause, Resume and Stop never fold behind the peek when Goal or another notice is in front.
+  const attachedBanners = persistence.status || queuedBanner ? <>{persistence.status}{queuedBanner}</> : null;
   return (
     <div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
       {!card && !openingThread && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}
@@ -846,7 +849,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         {handoffFeedback && handoffFeedback.threadId === viewId && <div style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%" }}>
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}
-        {persistence.status}
         {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
@@ -924,10 +926,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                     return result.ok ? null : result.error?.message ?? webT("worktree.setupRefusal.failed");
                   },
                 })}
-                attachedAbove={queuedBanner}
+                attachedAbove={attachedBanners}
                 {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />
-            ) : queuedBanner
+            ) : attachedBanners
           } drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu issueSearchAvailable={triggers.issueSearchAvailable} open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}

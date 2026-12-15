@@ -1297,4 +1297,50 @@ describe("mobile composer status banners", () => {
     expect(onGoalControl).toHaveBeenCalledWith("clear", "Failed to clear goal.");
     expect(onSendGoalCommand).not.toHaveBeenCalled();
   });
+
+  it("draws persistence status beside the goal with the infinity symbol and its run controls", async () => {
+    const pause = vi.fn();
+    const stop = vi.fn();
+    const banners = (persistence: Parameters<typeof ComposerStatusBanners>[0]["persistence"], goal: OrchestrationV2ProviderGoal | null) => (
+      <ComposerStatusBanners
+        tasks={null}
+        goal={goal}
+        activeThreadBusy={true}
+        canOperateThread={true}
+        pendingBackgroundTasks={[]}
+        backgroundStopPending={false}
+        onOpenBackgroundWork={vi.fn()}
+        onStopBackgroundWork={vi.fn()}
+        onGoalControl={vi.fn()}
+        persistence={persistence}
+      />
+    );
+    await using view = await renderIntoDom(banners({
+      title: "Persistence mode",
+      state: "Running",
+      actions: [
+        { key: "pause", label: "Pause", onPress: pause },
+        { key: "stop", label: "Stop", onPress: stop },
+      ],
+    }, { objective: "Ship the release", status: "active" }));
+    const text = view.container.textContent ?? "";
+    // Goal first, then persistence: one stack in the composer dock, no second pill elsewhere.
+    expect(text.indexOf("Ship the release")).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("Persistence mode")).toBeGreaterThan(text.indexOf("Ship the release"));
+    expect(view.container.querySelectorAll('[data-symbol="infinity"]')).toHaveLength(1);
+    expect(view.container.querySelector('[aria-label="Persistence mode · Running"]')).not.toBeNull();
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!.click();
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click();
+    });
+    expect(pause).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+
+    // Persistence alone still mounts the stack; with it off nothing is drawn.
+    await using alone = await renderIntoDom(banners({ title: "Persistence mode", state: "Paused", actions: [] }, null));
+    expect(alone.container.querySelector('[aria-label="Persistence mode · Paused"]')).not.toBeNull();
+    expect(alone.container.querySelector("button")).toBeNull();
+    await using off = await renderIntoDom(banners(null, null));
+    expect(off.container.textContent).toBe("");
+  });
 });

@@ -5,7 +5,8 @@ import { buildPersistenceControlCommand, persistenceEnabled, supportsPersistence
 import type { ThreadCard } from "../../host/wire.ts";
 import { useWebT } from "../../i18n/index.ts";
 import type { Selection } from "../../providers/defaultSelection.ts";
-import { PersistenceIcon, type PersistenceChoice } from "../../providers/PersistenceToggle.tsx";
+import type { PersistenceChoice } from "../../providers/PersistenceToggle.tsx";
+import { PersistenceComposerBanner, type PersistenceBannerAction } from "../../composer/PersistenceComposerBanner.tsx";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ThreadColumnRun } from "./threadColumnHelpers.ts";
 
@@ -86,19 +87,18 @@ export function useThreadPersistence(props: PersistenceProps) {
     : card.latestRunOutcome === "stopped_by_person" ? t("agents.status.stopped")
     : card.latestRunOutcome === "completed" ? t("thread.persistence.completed")
     : t("thread.persistence.on");
+  // Same eligibility as before; the buttons keep their slots while a request is pending, so the row does not jump.
+  const actions: PersistenceBannerAction[] = [];
+  if (running && !goal && activeRunId) {
+    actions.push({ key: "pause", label: t("thread.persistence.pause"), disabled: !canPause, onClick: () => void submit("pause", activeRunId) });
+  }
+  if (running) actions.push({ key: "stop", label: t("thread.persistence.stop"), disabled: stopping || locked, onClick: stop });
+  if (paused && !goal && !hasQueue) {
+    actions.push({ key: "resume", label: t("thread.persistence.resume"), disabled: !canResume, onClick: () => void submit("resume", paused) });
+  }
   const status = (
-    <div data-persistence-status="">
-      <PersistenceIcon paused={Boolean(paused)} />
-      <span role="status">{t("thread.persistence.mode")} · {state}</span>
-      {expired && <span role="alert">{t("thread.persistence.unconfirmed")}</span>}
-      {running && !goal && activeRunId && (
-        <button type="button" disabled={!canPause} onClick={() => void submit("pause", activeRunId)}>{t("thread.persistence.pause")}</button>
-      )}
-      {running && <button type="button" disabled={stopping || locked} onClick={stop}>{t("thread.persistence.stop")}</button>}
-      {paused && !goal && !hasQueue && (
-        <button type="button" disabled={!canResume} onClick={() => void submit("resume", paused)}>{t("thread.persistence.resume")}</button>
-      )}
-    </div>
+    <PersistenceComposerBanner key={card.id} label={t("thread.persistence.mode")} state={state}
+      alert={expired ? t("thread.persistence.unconfirmed") : null} actions={actions} />
   );
   return { choice, status };
 }

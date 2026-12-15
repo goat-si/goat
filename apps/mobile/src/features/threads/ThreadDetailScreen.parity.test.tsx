@@ -266,10 +266,27 @@ vi.mock("./ComposerStatusBanners", () => ({
       failureMessage: string,
     ) => void;
     readonly hasBlockingTopDrawer?: boolean;
+    readonly persistence?: {
+      readonly title: string;
+      readonly state: string;
+      readonly actions: ReadonlyArray<{ readonly key: string; readonly label: string; readonly onPress: () => void }>;
+    } | null;
   }) => {
     mocks.onBannerGoalControl = props.onGoalControl ?? null;
     mocks.hasBlockingTopDrawer = props.hasBlockingTopDrawer;
-    return null;
+    // Persistence status lives in the composer status banners: draw its title, state and actions so the
+    // controls below are pressed through the same props the real banner receives.
+    const persistence = props.persistence;
+    return persistence
+      ? createElement(
+          "div",
+          { "data-testid": "composer-persistence-banner" },
+          `${persistence.title} · ${persistence.state}`,
+          ...persistence.actions.map((action) =>
+            createElement("button", { key: action.key, "aria-label": action.label, onClick: action.onPress }, action.label),
+          ),
+        )
+      : null;
   },
 }));
 vi.mock("./ComposerSlot", () => ({
@@ -567,6 +584,7 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       expect(view.textContent).not.toContain("Persistence mode");
       await show(persistent(null, null));
       expect(view.textContent).toContain("Persistence mode");
+      expect(view.querySelectorAll('[data-testid="composer-persistence-banner"]')).toHaveLength(1);
       expect(mocks.persistence?.enabled).toBe(true);
       expect(mocks.persistence?.disabled).toBe(false);
       await act(async () => mocks.persistence?.toggle());

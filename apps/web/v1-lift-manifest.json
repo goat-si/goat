@@ -1275,6 +1275,7 @@
   "src/composer/LargePasteStrip.i18n.test.tsx",
   "src/composer/LargePasteStrip.tsx",
   "src/composer/PastedTextViewer.tsx",
+  "src/composer/PersistenceComposerBanner.tsx",
   "src/composer/ThreadComposerBannerStack.test.tsx",
   "src/composer/ThreadComposerBannerStack.tsx",
   "src/composer/UnifiedComposerMentions.test.tsx",

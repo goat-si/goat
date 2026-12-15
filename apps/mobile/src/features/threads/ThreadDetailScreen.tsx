@@ -195,6 +195,7 @@ import { redirectDecline } from "./redirectDecline";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { useToolCallVisibility } from "../../state/toolCallVisibility";
 const USAGE_LIMITS_PANEL_GAP = 12;
+const NO_BACKGROUND_TASKS = [] as const;
 const USAGE_LIMITS_PANEL_MIN_HEIGHT = 44;
 const MemoizedThreadComposer = memo(ThreadComposer);
 // A child, so focus and app state changes do not re-render the thread body; covered stack screens stay mounted.
@@ -1261,6 +1262,7 @@ function ThreadDetailBody(
     queued: queuedCount > 0,
     stop: handleStopThread,
   });
+  const persistenceBanner = isProviderSubagent ? null : persistence.banner;
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
@@ -1680,23 +1682,24 @@ function ThreadDetailBody(
                       openLinkedThread(threadRef);
                     }}
                   />
-                  {!props.draftMode && contentPresentationKind === "ready" ? (
+                  {/* A draft shows only its persistence status; a started thread shows every banner in one stack. */}
+                  {contentPresentationKind === "ready" && (!props.draftMode || persistenceBanner !== null) ? (
                     <ComposerStatusBanners
-                      tasks={composerTasks}
-                      goal={props.selectedThread.goal}
+                      tasks={props.draftMode ? null : composerTasks}
+                      goal={props.draftMode ? null : props.selectedThread.goal}
                       activeThreadBusy={props.activeThreadBusy}
                       canOperateThread={props.canOperateThread}
                       hasBlockingTopDrawer={
                         props.activePendingApproval !== null || props.activePendingUserInput !== null
                       }
-                      pendingBackgroundTasks={cardBackgroundTasks}
+                      pendingBackgroundTasks={props.draftMode ? NO_BACKGROUND_TASKS : cardBackgroundTasks}
                       backgroundStopPending={statusPending}
                       onOpenBackgroundWork={openBackgroundWork}
                       onStopBackgroundWork={() => void runStatusAction("stop")}
                       onGoalControl={persistence.pending ? undefined : handleGoalControl}
+                      persistence={persistenceBanner}
                     />
                   ) : null}
-                  {contentPresentationKind === "ready" && !isProviderSubagent ? persistence.banner : null}
                   {props.queuedRunEdit !== null ? (
                     <Animated.View
                       className="shrink-0"

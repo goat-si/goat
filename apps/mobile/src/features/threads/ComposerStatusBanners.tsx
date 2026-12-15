@@ -285,10 +285,63 @@ function ComposerBackgroundWorkBanner(props: {
   );
 }
 
+export interface ComposerPersistenceBannerModel {
+  readonly title: string;
+  readonly state: string;
+  readonly actions: ReadonlyArray<{
+    readonly key: "pause" | "resume" | "stop";
+    readonly label: string;
+    readonly onPress: () => void;
+  }>;
+}
+
+/** Persistence mode status in the Goal banner's card: monochrome symbol, semibold title, text actions. */
+function ComposerPersistenceBanner(props: { readonly model: ComposerPersistenceBannerModel }) {
+  const { model } = props;
+  return (
+    <View
+      testID="composer-persistence-banner"
+      className="mx-4 mb-2 flex-row items-center gap-2 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5"
+    >
+      <SymbolView name="infinity" size={14} tintColorClassName="accent-foreground" type="monochrome" />
+      {/* The title gives way before the state, so a narrow phone or a long translation still shows what the mode is doing. */}
+      <View
+        accessible
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={`${model.title} · ${model.state}`}
+        className="min-w-0 flex-1 flex-row items-center"
+      >
+        <Text numberOfLines={1} className="min-w-0 shrink font-goat-semibold text-xs text-foreground">
+          {model.title}
+        </Text>
+        <Text numberOfLines={1} className="min-w-0 shrink-0 text-xs text-foreground-secondary">
+          {` · ${model.state}`}
+        </Text>
+      </View>
+      {model.actions.length > 0 ? (
+        <View className="shrink-0 flex-row items-center gap-1">
+          {model.actions.map((action) => (
+            <Pressable
+              key={action.key}
+              accessibilityRole="button"
+              accessibilityLabel={action.label}
+              onPress={action.onPress}
+              // A 44pt target that does not grow the card past the Goal banner's height.
+              className="-my-3.5 min-h-11 min-w-11 items-center justify-center px-1 active:opacity-70"
+            >
+              <Text className="font-goat-medium text-xs text-foreground">{action.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * Stacked status banners docked directly above the mobile composer:
- * plan/todo task progress, provider goal progress, and overflow pending background work
- * (normally folded into `FloatingWorkingControl` unless the phone width cannot fit it).
+ * plan/todo task progress, provider goal progress, persistence mode status, and overflow pending
+ * background work (normally folded into `FloatingWorkingControl` unless the phone width cannot fit it).
  * Shares presentation wording with desktop via `@goat2/client-runtime/state/thread-execution`.
  */
 export function ComposerStatusBanners(props: {
@@ -305,6 +358,7 @@ export function ComposerStatusBanners(props: {
     | ((action: "resume" | "pause" | "clear", failureMessage: string) => void)
     | undefined;
   readonly onSendGoalCommand?: ((text: string, failureMessage: string) => void) | undefined;
+  readonly persistence?: ComposerPersistenceBannerModel | null | undefined;
 }) {
   const goalPresentation =
     props.goal !== null ? presentProviderGoal(props.goal, props.activeThreadBusy) : null;
@@ -312,7 +366,8 @@ export function ComposerStatusBanners(props: {
   // Match Web ThreadComposerBannerStack.tsx:85-90,215,235: hide and collapse tasks while an approval or question drawer is open.
   const showTasks = props.tasks !== null && !props.hasBlockingTopDrawer;
 
-  if (!showTasks && goalPresentation === null && backgroundPresentation === null) {
+  const persistence = props.persistence ?? null;
+  if (!showTasks && goalPresentation === null && backgroundPresentation === null && persistence === null) {
     return null;
   }
 
@@ -337,6 +392,7 @@ export function ComposerStatusBanners(props: {
           onSendCommand={props.onSendGoalCommand}
         />
       ) : null}
+      {persistence !== null ? <ComposerPersistenceBanner model={persistence} /> : null}
       {props.tasks !== null ? (
         <ComposerTasksBanner snapshot={props.tasks} hidden={props.hasBlockingTopDrawer} />
       ) : null}
