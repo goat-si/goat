@@ -184,3 +184,81 @@ in-flight and staging state is partitioned by ref and epoch (penHttpTunnel.ts:27
 a partial owner pair and propagate Go errors. Documented exclusions accepted by the reviewer: Go machine sockets, and
 a background hint ask from a dial that completed before the retirement.
 
+
+## Implementation (v3, test-first; parent chose option b, 2026-12-15)
+
+Commits on goat2_native1215_media: 6e80d7b586 (Go), 29561d3c1c (native, JS). Each round-2 P1 and its regression:
+
+1. **Commit before the queue releases; late sweeps stay scoped.** mobileCloudSession.ts signOut runs delete key ->
+   retirePenOwnerMedia -> prune as one withIdentityLock step, joined before any await and independent of the room
+   stop. retirePenOwnerMedia (penHttpTunnel.ts) raises the JS epoch synchronously, cancels the reference's in-flight
+   requests, awaits the native commit (CommitPenOwnerRetirement: one atomic increment, no timeout) and starts
+   SweepPenOwner(ref, newGen) unawaited. SweepPenOwner stops only generations below the one it is given. A failed delete
+   retires nothing. Tests: mobileCloudSession.test.ts "deletes the key, retires its media and prunes its machines
+   before a newer session writes a key" (red: delete, write key-2, prune), "overlapping sign-outs", "retires nothing
+   when the key could not be deleted", "reports a retirement that native did not commit"; owner_retire_test.go
+   TestLateSweepLeavesTheNewGenerationsWork; penHttpTunnel.test.ts "commits the retirement and sweeps without waiting".
+2. **Older natives.** index.ts penOwnerApisAvailable needs all three owner calls; a tag on a build without them is
+   refused. On such a build a retirable reference (prefix goat.mobile.cloud.) never registers a loopback route (its
+   videos download) and only its in-flight requests are cancelled; self-paired keys keep the proxy. Tests:
+   penHttpTunnel.test.ts "on an older native build never proxies account video but still proxies self-paired video",
+   index.test.ts "tags a request with a whole owner only on a native build with all three owner calls".
+3. **Generations under the data locks.** session_pool.go: per owner a stable *penOwner with an atomic generation
+   (sync.Map, never nested in another lock). Pool keys add owner and generation; acquire, maybeDialLocked, dial
+   completion, release, putIdle and idle reuse check it under the pool mutex; a stale waiter fails with
+   errOwnerRetired, a late successful dial is closed, sweepOwner cancels setup and drops only that owner's older pools.
+   media_proxy.go: the dedup key holds owner, generation, phone and node public keys (each identity has its own URL);
+   registration checks the generation under the proxy mutex; lookupAndEnroll enrolls the request before it waits for
+   a stream slot and answers 410 for a retired route; the generation is checked again after the slot; proxies register
+   in mediaProxies before they are returned; defaultProxyDial rechecks the context after closeIdleForNode. Tests:
+   TestMediaProxyGivesEachPhoneIdentityItsOwnURL, TestMediaProxyPlaybackDuringReRegisterUsesConsistentRoute (red: "two
+   phone identities share one media URL"), TestRetireStopsOnlyTheAccountOwnersMediaStreams,
+   TestRetireRefusesRequestsThatHaveNotDialed, TestRetireFailsTheOwnersPoolWaitersAndClosesTheLateDial,
+   TestCommitAloneFencesTheTunnelPool.
+4. **Op tag lifecycle.** Op.SetOwner (the native module calls it right before the Go method) is refused for a stale
+   generation, an unknown owner, a second tag and a full table (256 per owner, never evicting). FetchToSink,
+   FetchToSinkResume, UploadFile and UploadBytes defer the untag at entry. Tests: TestOwnerTagIsReleasedOnEveryExit,
+   TestOwnerTagTableRefusesWhenFull, TestOwnerGenerationCommitRefusesStaleTags.
+5. **Prune order.** The prune runs inside the same identity step after the delete and the retirement (penMachines.ts
+   unchanged), so a newer session's key write and the machines it stores come after it (test in item 1).
+
+P2s: resume eviction (inFlightPenHttpFetches, resetPenHttpAfterResume) stays separate from retirement tracking
+(ownerRequests). In-flight downloads are keyed by reference and epoch, and a retirable reference's staging file
+carries its epoch. JS URL caches: registeredMediaProxyUrls, PenAssetFileKey (assets.ts) and penMediaStateKey
+(environmentMediaUri.ts) include the reference and its epoch. Stale successes and failures are refused before return,
+cache, tracking or fallback (penHttpTunnel.test.ts "rejects a stale success before it is cached and a stale failure
+before it falls back", "starts a new download for the new epoch"; assets.test.ts, environmentMediaUri.test.ts).
+
+Deviation from v3: the owner calls are AsyncFunctions on the module I/O queue (iOS ioQueue, Android
+offModuleQueue), not sync Functions. On Android the first Penbridge call can wait for Go class initialisation, which
+runs on the lifecycle executor, so a sync Function on the JS thread could block. The JS epoch is still raised
+synchronously, and sign-out awaits the native commit before its identity step ends. native-queue.test.ts is
+unchanged and passes. No freeze-guard exception was needed.
+
+Bindings (gobind on both packages, as build-pen-mobile.sh binds them): ObjC "- (BOOL)setOwner:gen:error:",
+"- (NSString*)registerOwnedRoute:node:service:reqPath:owner:gen:error:", "int64_t PenbridgePenOwnerGeneration",
+"int64_t PenbridgeCommitPenOwnerRetirement", "long PenbridgeSweepPenOwner(NSString*, int64_t)"; Java Op.setOwner(String,
+long), MediaProxy.registerOwnedRoute(..., String, long), Penbridge.penOwnerGeneration/commitPenOwnerRetirement/
+sweepPenOwner returning long. The dev-channel AAR (PEN_CHANNEL=dev build-pen-mobile.sh android) has the same shapes
+(javap).
+
+Verification at 29561d3c1c (lidge): go test -race -count=1 (goat-pen go) ok; the new and changed Go tests -race
+-count=3 all pass; vp test: penHttpTunnel 36/36, mobileCloudSession 22/22, index + native-queue 43/43, assets +
+environmentMediaUri 18/18; full apps/mobile suite: 1135 files, 10849 passed, 2 skipped, exit 0; tsc --noEmit exit 0;
+scripts/check-discipline.ts 696514abc4: 0 findings.
+
+Known limits: Go machine sockets (penSocket) are not retired here; a dial that completed before the retirement may
+still have started its background hint ask (direct.go); on an older native build an account download that is already
+dialing may finish (its result is refused in JS); files already in the media disk cache are content, not dial
+capabilities, and stay. The commit is awaited without a timeout: a native queue that never answers would hold the
+identity step (and so the next sign-in) until restart.
+
+Android on lidge (29561d3c1c): PEN_CHANNEL=dev build-pen-mobile.sh android, expo prebuild --clean android
+(APP_VARIANT=development, GOAT_MOBILE_LINK_PEN_RS=0: this change does not touch goat-pen-rs), then ./gradlew --no-daemon
+--max-workers=2 -PreactNativeArchitectures=arm64-v8a :goat-mobile-pen-native:compileDebugKotlin: BUILD SUCCESSFUL in
+29s, no errors (one warning at GoatPenModule.kt:1116, a line from an earlier commit). No daemon was stopped and no
+shared Gradle cache was touched; the run removed its own outputs (android/, the aar and sources jar, the module's
+build/).
+
+NOT RUN: iOS compile (parent owns), simulator/device, :app compile with goat-pen-rs linked, Release Hermes simulator
+proof (parent owns the PR evidence).
