@@ -271,6 +271,57 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(model.orderedThreadIds).toEqual(["reopened"]);
   });
 
+  it("reveals nested route ancestors and pages after all attention rows in shortcut order", () => {
+    const cards: Record<string, Goat2SidebarCard> = {
+      launcher: makeCard("launcher", "Launcher", 0),
+      branch: makeCard("branch", "Branch", 1, { organizedParentThreadId: "launcher" }),
+    };
+    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD; i++) {
+      cards["other-" + i] = makeCard("other-" + i, "Other " + i, i, { status: "running" });
+    }
+    for (let i = 0; i < 70; i++) {
+      const id = "leaf-" + i;
+      cards[id] = makeCard(id, "Leaf " + i, i, {
+        organizedParentThreadId: "branch",
+        ...(i < 7 ? { status: "needs_you" as const, needsYou: { kind: "approval", summary: "Review" } } : {}),
+      });
+    }
+    const opened: string[] = [];
+    const { container } = renderList({ cards, activeThreadId: "leaf-0", onOpenThread: (id) => opened.push(id) });
+    const leaves = (count: number) => Array.from({ length: count }, (_, i) => "leaf-" + i);
+    expect(visibleSidebarThreadIds(document).slice(0, 10)).toEqual(["launcher", "branch", ...leaves(7), "other-0"]);
+    const active = container.querySelector<HTMLElement>('[data-launch-depth="2"] [aria-current="page"]')!;
+    expect(active.getAttribute("data-sidebar-parent")).toBe("goat2-local:branch");
+    expect(active.closest("[data-launch-group]")).toBeNull();
+    const more = container.querySelector<HTMLButtonElement>('[data-launch-more="goat2-local:branch"]')!;
+    expect(more.textContent).toBe("+50 more");
+    act(() => more.click());
+    expect(visibleSidebarThreadIds(document).slice(0, 60)).toEqual(["launcher", "branch", ...leaves(57), "other-0"]);
+    const next = container.querySelector<HTMLElement>('[data-sidebar-row="goat2-local:leaf-1"]')!;
+    act(() => next.click());
+    expect(opened).toEqual(["leaf-1"]);
+    const toggle = container.querySelector<HTMLButtonElement>('[data-launch-group="goat2-local:branch"] > button')!;
+    act(() => toggle.click());
+    expect(visibleSidebarThreadIds(document).slice(0, 3)).toEqual(["launcher", "branch", "other-0"]);
+    act(() => toggle.click());
+    expect(visibleSidebarThreadIds(document).slice(0, 10)).toEqual(["launcher", "branch", ...leaves(7), "other-0"]);
+  });
+
+  it("keeps local and remote children with equal IDs distinct in the virtual shortcut order", () => {
+    const machine = { nodeId: "remote-node", name: "Remote" };
+    const remote = threadKey("same-id", machine);
+    const cards: Record<string, Goat2SidebarCard> = {
+      "same-id": makeCard("same-id", "Local child", 0, { status: "running" }),
+      [threadKey("remote-parent", machine)]: makeCard("remote-parent", "Remote launcher", 1, { machine, status: "running" }),
+      [remote]: makeCard("same-id", "Remote child", 2, { machine, organizedParentThreadId: "remote-parent" }),
+    };
+    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD; i++) {
+      cards["bulk-" + i] = makeCard("bulk-" + i, "Bulk " + i, i + 3, { status: "running" });
+    }
+    renderList({ cards, activeThreadId: remote });
+    expect(visibleSidebarThreadIds(document).slice(0, 3)).toEqual(["same-id", threadKey("remote-parent", machine), remote]);
+  });
+
   it("keeps an explicitly reopened thread with no priority rank out of the settled shelf", () => {
     const card = makeCard("reopened", "Reopened thread", 0, { settledOverride: "active" });
     const view = renderList({ cards: { reopened: card }, foldOpen: true });

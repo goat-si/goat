@@ -6,7 +6,7 @@
 // fold took ~15 ms per sidebar update. Equivalence with v1's full fold: launchFoldFamilies.test.ts.
 import {
   foldLaunchedThreads,
-  foldsUnderLauncherRow,
+  launchFoldParentKey,
   LAUNCH_GROUP_CHILD_LIMIT,
   type LaunchFold,
   type LaunchFoldThread,
@@ -47,11 +47,14 @@ export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: F
   const allByKey = new Map(input.all.map((thread) => [keyOf(thread), thread] as const));
   const family = new Set<string>();
   for (const thread of input.visible) {
-    const launcher = thread.source.launchedBy;
-    if (launcher === undefined || !foldsUnderLauncherRow(thread)) continue;
+    let at = launchFoldParentKey(thread);
+    if (at === null) continue;
     family.add(keyOf(thread));
-    // v1 launcherKeyOf, then the subagent-owner chain resolveRow walks (every visible row on it).
-    let at: string | null = scopedThreadKey(scopeThreadRef(launcher.environmentId ?? thread.environmentId, launcher.threadId));
+    // A manual edge targets only a visible row. Natural launches can name a hidden subagent.
+    if (thread.organizedParentThreadId !== undefined) {
+      if (visibleKeys.has(at)) family.add(at);
+      continue;
+    }
     const seen = new Set<string>();
     while (at !== null && !seen.has(at)) {
       seen.add(at);

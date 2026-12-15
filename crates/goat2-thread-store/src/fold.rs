@@ -109,6 +109,7 @@ pub fn initial(
         bot_id: created.bot_id.clone(),
         parent: created.parent.clone(),
         launched_by: created.launched_by.clone(),
+        organized_parent_thread_id: None,
         bot_work_kind: created.bot_work_kind.clone(),
         side_chat_of: created.side_chat_of.clone(),
         engine: created.engine.clone(),

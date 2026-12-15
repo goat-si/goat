@@ -4,7 +4,7 @@
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { isSideChatThread } from "@goat2/contracts";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
-import { liftedPriorityRank } from "@goat2/client-runtime/state/launch-fold";
+import { liftedPriorityRank, summarizeLaunchGroup } from "@goat2/client-runtime/state/launch-fold";
 import {
   holdThreadPriorityRank,
   resolveThreadListSection,
@@ -26,7 +26,6 @@ import {
 } from "./cardShell.ts";
 import {
   resolveLaunchDotState,
-  sortLaunchGroupChildren,
   type LaunchDotState,
 } from "./Goat2SidebarLaunchGroup.tsx";
 import { foldLaunchedThreadsByFamily, ownLaunchState } from "./launchFoldFamilies.ts";
@@ -67,7 +66,7 @@ const MAX_DELTA_SHARE = 0.25;
 
 /** A card whose shell depends on no other card: no launcher, parent or side-chat link, and no card links to it. */
 const plainCard = (card: Goat2SidebarCard, relatedIds: ReadonlySet<string>) =>
-  card.parent == null && card.launchedBy == null && card.sideChatOf == null && !relatedIds.has(card.id);
+  card.parent == null && card.launchedBy == null && card.organizedParentThreadId == null && card.sideChatOf == null && !relatedIds.has(card.id);
 
 /**
  * The cards changed in place since previous (same keys, only plain cards changed, the same machine): their shells are
@@ -140,6 +139,7 @@ export function deriveSidebarShells(
   for (const card of cardList) {
     if (card.parent) relatedIds.add(card.parent.threadId);
     if (card.launchedBy) relatedIds.add(card.launchedBy.threadId);
+    if (card.organizedParentThreadId != null) relatedIds.add(card.organizedParentThreadId);
     if (card.sideChatOf) relatedIds.add(card.sideChatOf);
   }
   for (const card of cardList) {
@@ -192,10 +192,13 @@ export interface SidebarPartitionResult {
   readonly now: string;
   readonly nowMs: number;
   readonly nextWakeMs: number;
+  /** A folded parent can have live children outside its group until its snooze ends. */
+  readonly nextFoldedWakeMs: number;
   readonly visible: readonly EnvironmentThreadShell[];
   readonly attentionByOwnerKey: ReturnType<typeof buildSidebarSubagentIndex>["attentionByOwnerKey"];
   readonly fold: ReturnType<typeof foldLaunchedThreadsByFamily<EnvironmentThreadShell>>;
   readonly dotStateByKey: ReadonlyMap<string, LaunchDotState>;
+  readonly launchSummaryByParentKey: ReadonlyMap<string, SidebarLaunchSummary>;
   readonly rankOf: ReadonlyMap<string, ThreadPriorityRank>;
   readonly sectionByKey: ReadonlyMap<string, SidebarSection>;
   readonly priorityRows: readonly EnvironmentThreadShell[];
@@ -259,7 +262,8 @@ function signatureLine(
       : (rowCard?.updatedAt ?? thread.updatedAt)
     : "";
   const launch = launcher ? `${launcher.kind}:${launcher.via ?? ""}:${launcher.environmentId ?? ""}:${launcher.threadId}` : "";
-  return `${key}${r ?? ""}${threadLastPromptAt(thread)}${thread.pinnedAt ?? ""}${thread.pinOrderKey ?? ""}${thread.settledOverride ?? ""}${isSnoozed ? "1" : "0"}${thread.snoozedUntil ?? ""}${launch}${thread.runtime?.status ?? ""}${thread.hasPendingApprovals ? "1" : "0"}${thread.hasPendingUserInput ? "1" : "0"}${isFailed ? "1" : "0"}${rowCard?.unread ? "1" : "0"}${thread.pendingBackgroundTasks.length}${ctx.attention ?? ""}${settledTs}`;
+  const organized = JSON.stringify(rowCard?.organizedParentThreadId) ?? "";
+  return `${key}${organized}${r ?? ""}${threadLastPromptAt(thread)}${thread.pinnedAt ?? ""}${thread.pinOrderKey ?? ""}${thread.settledOverride ?? ""}${isSnoozed ? "1" : "0"}${thread.snoozedUntil ?? ""}${launch}${thread.runtime?.status ?? ""}${thread.hasPendingApprovals ? "1" : "0"}${thread.hasPendingUserInput ? "1" : "0"}${isFailed ? "1" : "0"}${rowCard?.unread ? "1" : "0"}${thread.pendingBackgroundTasks.length}${ctx.attention ?? ""}${settledTs}`;
 }
 
 /** One root row's rank and section, the same for the full pass and the incremental one (holds and releases included). */
@@ -469,7 +473,7 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
     settledTimestamps = timestamps;
   }
   const urgentKeys = new Set([...rankOf.entries()].filter(([, r]) => r === 0 || r === 1).map(([k]) => k));
-  const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), Number.POSITIVE_INFINITY);
+  const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), previous.nextFoldedWakeMs);
   return {
     ...previous,
     inputsKey: { shellsData, projectScopeKey, sidebarThreadSortOrder, releaseVersion },
@@ -605,8 +609,9 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     };
   }
 
-  const rawFold = foldLaunchedThreadsByFamily(
+  const fold = foldLaunchedThreadsByFamily(
     {
+      previous: previous?.fold,
       visible,
       all: allShells,
       now,
@@ -619,19 +624,7 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     },
     keyOf,
   );
-  const dotStateByKey = new Map<string, LaunchDotState>();
-  for (const [k, baseState] of rawFold.stateByKey) {
-    const shell = shellByKey.get(k);
-    dotStateByKey.set(k, shell ? resolveLaunchDotState(shell, baseState, cardByKey.get(k)) : baseState);
-  }
-  const orderedChildrenByParentKey = new Map<string, readonly EnvironmentThreadShell[]>();
-  for (const [parentKey, children] of rawFold.childrenByParentKey) {
-    orderedChildrenByParentKey.set(parentKey, sortLaunchGroupChildren(children, dotStateByKey, keyOf));
-  }
-  const fold =
-    orderedChildrenByParentKey.size === 0
-      ? rawFold
-      : { ...rawFold, childrenByParentKey: orderedChildrenByParentKey };
+  const { dotStateByKey, launchSummaryByParentKey } = summarizeSidebarLaunches(fold, input);
 
   const rankOf = new Map<string, ThreadPriorityRank>();
   const sectionByKey = new Map<string, SidebarSection>();
@@ -665,7 +658,13 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
   sortSettledSidebarThreads(threads, cardByKey, keyOf, sidebarThreadSortOrder, settledTimestamps);
   const urgentKeys = new Set([...rankOf.entries()].filter(([, r]) => r === 0 || r === 1).map(([k]) => k));
 
-  const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), Number.POSITIVE_INFINITY);
+  let nextFoldedWakeMs = Number.POSITIVE_INFINITY;
+  for (const row of fold.folded) {
+    if (row.snoozedUntil == null) continue;
+    const card = cardByKey.get(keyOf(row));
+    if (card && cardSnoozed(card, nowMs)) nextFoldedWakeMs = Math.min(nextFoldedWakeMs, wakeMs(row));
+  }
+  const nextWakeMs = snoozedRows.reduce((earliest, row) => Math.min(earliest, wakeMs(row)), nextFoldedWakeMs);
 
   return {
     inputsKey,
@@ -673,10 +672,12 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     now,
     nowMs,
     nextWakeMs,
+    nextFoldedWakeMs,
     visible,
     attentionByOwnerKey,
     fold,
     dotStateByKey,
+    launchSummaryByParentKey,
     rankOf,
     sectionByKey,
     priorityRows,
@@ -688,4 +689,44 @@ export function deriveSidebarPartition(input: SidebarPartitionInput): SidebarPar
     settledTimestamps,
     urgentKeys,
   };
+}
+
+export type SidebarLaunchSummary = ReturnType<typeof summarizeLaunchGroup> & {
+  readonly dotStates: readonly LaunchDotState[];
+};
+
+function summarizeSidebarLaunches(fold: SidebarPartitionResult["fold"], input: SidebarPartitionInput) {
+  const { previous, keyOf, shellsData: { shellByKey, cardByKey } } = input;
+  const dotStateByKey = new Map<string, LaunchDotState>();
+  for (const [key, state] of fold.stateByKey) {
+    const shell = shellByKey.get(key);
+    dotStateByKey.set(key, shell ? resolveLaunchDotState(shell, state, cardByKey.get(key)) : state);
+  }
+  // decide() records edges bottom-up. An unread failure stays visible through closed
+  // ancestors unless a request or live work already takes precedence on that dot.
+  const changedDots = new Set<string>();
+  for (const [child, parent] of fold.parentKeyByKey) {
+    const dot = dotStateByKey.get(child);
+    if (dot === "failed" && dotStateByKey.get(parent) === "finished") dotStateByKey.set(parent, dot);
+    if (previous && dot !== previous.dotStateByKey.get(child)) changedDots.add(parent);
+  }
+  // Failed and finished share the same rank. The fold already ordered each group.
+  const launchSummaryByParentKey = new Map<string, SidebarLaunchSummary>();
+  for (const [parent, children] of fold.childrenByParentKey) {
+    const prior = previous?.launchSummaryByParentKey.get(parent);
+    const old = previous?.fold.childrenByParentKey.get(parent);
+    // A rename can refresh the shell while keeping all summary inputs identical.
+    if (prior && !changedDots.has(parent) && old?.length === children.length &&
+        (old === children || children.every((child, index) => {
+          const before = old[index];
+          return before === child || (before !== undefined && keyOf(before) === keyOf(child));
+        }))) {
+      launchSummaryByParentKey.set(parent, prior);
+      continue;
+    }
+    const states = children.map((child) => fold.stateByKey.get(keyOf(child)) ?? "finished");
+    const dotStates = children.map((child) => dotStateByKey.get(keyOf(child)) ?? "finished");
+    launchSummaryByParentKey.set(parent, { ...summarizeLaunchGroup(states), dotStates });
+  }
+  return { dotStateByKey, launchSummaryByParentKey };
 }

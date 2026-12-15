@@ -1320,7 +1320,7 @@ machine?: MachineRef, } | { "type": "regenerate_thread_title", reqId: string, cl
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, } | { "type": "set_thread_parent", reqId: string, clientRequestId: string, threadId: ThreadId, parentThreadId: ThreadId | null, machine?: MachineRef, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

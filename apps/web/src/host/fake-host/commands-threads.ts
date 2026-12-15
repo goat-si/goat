@@ -4,6 +4,7 @@ import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
 import { fakeCleanBuildArtifacts, fakeRemoveWorktree } from "../fakeWorktreeInventory.ts";
+import { canNestThread, isParentRow } from "../../sidebar/threadParent.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS,isKnownTurnItem } from "@goat2/contracts-rs";
 import { persistenceEnabled, withoutPersistence } from "@goat2/client/persistence";
 import { listFakeRefs } from "../fakeRefs.ts";
@@ -33,7 +34,7 @@ export type ThreadCommandType =
   | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
   | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session"
   | "settle_thread" | "unsettle_thread" | "snooze_thread" | "unsnooze_thread" | "set_auto_settle" | "pin_thread"
-  | "unpin_thread" | "reorder_pinned_thread";
+  | "unpin_thread" | "reorder_pinned_thread" | "set_thread_parent";
 
 export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
 
@@ -936,6 +937,23 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if ("lastSnoozeWakeAt" in patch && patch.lastSnoozeWakeAt) next.lastSnoozeWakeAt = patch.lastSnoozeWakeAt;
         t.card = next;
         this.touch(t, {});
+        return this.ok({ threadId: t.card.id });
+      }
+      case "set_thread_parent": {
+        const t = this.world.threads[frame.threadId];
+        const parent = frame.parentThreadId;
+        const lookup = (id: string) => this.world.threads[id]?.card;
+        if (!t || t.card.machine?.nodeId !== frame.machine?.nodeId) return this.fail("thread_not_found", "No such thread.");
+        if (!isParentRow(t.card)) return this.fail("not_allowed", "This thread cannot be moved.");
+        if (parent !== null) {
+          const target = lookup(parent);
+          if (!target || !canNestThread(t.card, target, lookup, this.fleetSnapshot().machines[0]?.status.machine.nodeId)) return this.fail("not_allowed", "Invalid thread parent.");
+        }
+        const alreadyRoot = parent === null && t.card.organizedParentThreadId === undefined && !t.card.launchedBy;
+        if (!alreadyRoot && t.card.organizedParentThreadId !== parent) {
+          this.append(t, { type: "thread.changed", organizedParentThreadId: parent });
+          this.touch(t, { organizedParentThreadId: parent });
+        }
         return this.ok({ threadId: t.card.id });
       }
       case "pin_thread":

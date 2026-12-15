@@ -181,22 +181,42 @@ impl McpSurface {
             Ok(None) => {}
             Err(e) => return e,
         }
-        let (id, own) = match self.organize_target(caller, &args) {
-            Ok(target) => target,
-            Err(error) => return *error,
-        };
         let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        let outside_client = outside_client_for_caller(caller);
-        if outside_client.is_some() {
-            if let Err(error) = self.organize_target(caller, &args) {
-                return *error;
-            }
-        } else if !own && let Err(error) = self.own_child_or_launch(caller, &id) {
-            return *error;
+        if let Err(denied) = self
+            .authorize_display_destination(caller, &args, false)
+            .await
+        {
+            return denied.into();
         }
+        let (id, own) = match self.organize_target(caller, &args) {
+            Ok(organize::OrganizeTarget::DisplayParent {
+                id,
+                parent,
+                ceiling,
+            }) => {
+                if self.is_caller_in_plan_mode(caller) {
+                    return crate::core::plan_mode_read_only_error("thread.organize");
+                }
+                if caller.kind == ThreadKind::Bot
+                    && let Err(why) = crate::bot::output_still_valid(self, &caller.thread_id)
+                {
+                    return err(ErrorCode::FailedPrecondition, "brain_fenced", why);
+                }
+                // Synchronous store commit, so even an own-thread move keeps the fence.
+                return self.set_thread_parent(
+                    &id,
+                    parent,
+                    Some(&ceiling),
+                    parent.map(|_| &ceiling),
+                );
+            }
+            Ok(organize::OrganizeTarget::Thread { id, own }) => (id, own),
+            Err(error) => return *error,
+        };
+        let outside_client = outside_client_for_caller(caller);
         // The caller's own actor takes this fence to end its run: waiting on that actor while
         // holding it would deadlock with a run that is ending. Its own thread's actions are
         // ordered by that actor instead (an end-of-turn settle checks the run there).

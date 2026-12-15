@@ -77,8 +77,3 @@ fn read_thread_id<'de, D: Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error>
 fn read_project_id<'de, D: Deserializer<'de>>(d: D) -> Result<ProjectId, D::Error> {
     ProjectText::deserialize(d).map(|id| ProjectId::new(id.as_str()))
 }
-fn read_nullable_thread_id<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Option<ThreadId>>, D::Error> {
-    Option::<ProjectText>::deserialize(d).map(|v| Some(v.map(|id| ThreadId::new(id.as_str()))))
-}

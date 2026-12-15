@@ -1216,6 +1216,15 @@
             "null"
           ]
         },
+        "organizedParentThreadId": {
+          "description": "Sidebar only. Absent follows launch lineage, null forces top level, an ID groups\nthis thread under another thread on the same machine. Does not confer ownership.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "parent": {
           "anyOf": [
             {

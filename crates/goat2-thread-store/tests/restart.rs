@@ -5,6 +5,35 @@ use goat2_thread_store::contract::*;
 use goat2_thread_store::{StoreError, testing};
 
 #[test]
+fn display_parent_survives_log_replay_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = tid("child");
+    let (store, _) = open(dir.path());
+    let original = store
+        .create_thread(Some(id.clone()), child_created("child", "owner"))
+        .unwrap();
+    assert_eq!(original.organized_parent_thread_id, None);
+    drop(store);
+    for destination in [Some(tid("group")), None] {
+        let (store, _) = open(dir.path());
+        let change = ThreadChanged {
+            organized_parent_thread_id: Some(destination.clone()),
+            ..Default::default()
+        };
+        let written = store
+            .append(&id, vec![LogEvent::ThreadChanged(Box::new(change))])
+            .unwrap();
+        assert_eq!(written.lines.len(), 1);
+        assert_eq!(written.card.organized_parent_thread_id, Some(destination));
+        assert_eq!(written.card.parent, original.parent);
+        assert!(same_card(&written.card, &replay(dir.path(), "child").0));
+        drop(store);
+        let (store, _) = open(dir.path());
+        assert!(same_card(&written.card, &store.card(&id).unwrap().unwrap()));
+    }
+}
+
+#[test]
 fn pin_state_survives_replay_and_restart_and_can_be_cleared() {
     let dir = tempfile::tempdir().unwrap();
     let t = tid("pin");

@@ -4,8 +4,8 @@
 
 use super::*;
 
-/// Remote `thread.organize` routed over Pen 2 ([MESH_CAP_REMOTE_ORGANIZE]): pins, snoozes,
-/// settles or archives a thread on the machine that owns it. The caller's runtime mode goes along
+/// Remote `thread.organize` routed over Pen 2 ([MESH_CAP_REMOTE_ORGANIZE]): organizes a
+/// thread on the machine that owns it. The caller's runtime mode goes along
 /// and the owning machine refuses a thread above it, atomically with the change; there a worker
 /// member reaches only the threads it launched (the rule for a remote `thread.send`). GOAT 1 had
 /// no remote organize (`thread.organize` is `hostRoutable: false`, agentSurface/entries/thread.ts:884-915
@@ -84,6 +84,15 @@ pub async fn thread_organize_remote(
     if let Err(e) = client.stamp(stamp).await {
         return e;
     }
+    let capability_fence = if matches!(input, goat2_contracts::ThreadOrganizeInput::Reparent { .. })
+    {
+        match history_fence(host, caller).await {
+            Ok(fence) => fence,
+            Err(refused) => return refused,
+        }
+    } else {
+        None
+    };
     let body = PeerRpcBody::OrganizeThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode,
@@ -91,7 +100,7 @@ pub async fn thread_organize_remote(
     };
     // A failure after sending is host_unavailable: the caller's key then stays taken and replays
     // outcome_unknown, so the same key never reaches the peer twice.
-    finish_peer_rpc_with_host(send_peer_rpc(client, body).await)
+    finish_peer_rpc_with_host(send_peer_rpc_releasing(client, body, capability_fence).await)
 }
 
 /// Remote `thread.resend` routed over Pen 2 ([MESH_CAP_REMOTE_RESEND]): answers the "The engine
@@ -164,6 +173,20 @@ pub async fn thread_resend_remote(
     finish_peer_rpc_with_host(send_peer_rpc(client, body).await)
 }
 
+async fn history_fence(
+    host: &Host,
+    caller: &Caller,
+) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>, SurfaceResult> {
+    crate::bot::capabilities::remote_cross_thread_write_fence(
+        host,
+        caller,
+        false,
+        "capability_denied",
+        "This thread cannot read other conversation history.",
+    )
+    .await
+}
+
 /// Remote `thread.read` routed over Pen 2.
 pub async fn thread_read_remote(
     host: &Host,
@@ -202,15 +225,7 @@ pub async fn thread_read_remote(
     if let Err(e) = client.stamp(BrainStamp::NotGated).await {
         return e;
     }
-    let capability_fence = match crate::bot::capabilities::remote_cross_thread_write_fence(
-        host,
-        caller,
-        false,
-        "capability_denied",
-        "This thread cannot read other conversation history.",
-    )
-    .await
-    {
+    let capability_fence = match history_fence(host, caller).await {
         Ok(fence) => fence,
         Err(refused) => return refused,
     };

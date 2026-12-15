@@ -17433,6 +17433,50 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Move a sidebar subtree on its owning machine. Explicit null moves it to top level.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "parentThreadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_thread_parent",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "parentThreadId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

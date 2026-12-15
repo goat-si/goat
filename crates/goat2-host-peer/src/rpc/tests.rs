@@ -451,6 +451,8 @@ fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
         json!({"type":"settle_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
         json!({"type":"snooze_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t", "snoozedUntil":"2026-12-05T00:00:00Z"}),
         json!({"type":"pin_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
+        json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":"p"}),
+        json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":null}),
         json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
         json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
         // ui_thread_control.more_commands/1.

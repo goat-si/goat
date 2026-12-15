@@ -4870,6 +4870,15 @@
             "null"
           ]
         },
+        "organizedParentThreadId": {
+          "description": "Sidebar only. Absent follows launch lineage, null forces top level, an ID groups\nthis thread under another thread on the same machine. Does not confer ownership.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "parent": {
           "anyOf": [
             {
@@ -5217,6 +5226,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "organizedParentThreadId": {
+          "description": "Sidebar parent override. Omit to keep the current placement, null to move to top level.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "parent": {

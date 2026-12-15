@@ -9,6 +9,7 @@ import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderInteractionMode } from "./ProviderInteractionMode.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
+import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
 import type { ThreadReport } from "./ThreadReport.ts";
 import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
@@ -19,6 +20,10 @@ import type { TitleSource } from "./TitleSource.ts";
  * `thread.changed`: only the fields that changed are present.
  */
 export type ThreadChanged = {
+/**
+ * Sidebar parent override. Omit to keep the current placement, null to move to top level.
+ */
+organizedParentThreadId?: ThreadId | null,
 /**
  * Per-round child registration metadata accompanying child.started on the parent log.
  */

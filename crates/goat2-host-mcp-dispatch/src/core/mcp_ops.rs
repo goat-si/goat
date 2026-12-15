@@ -1292,12 +1292,11 @@ impl McpHost for McpSurface {
     ) -> Result<(), crate::api::SurfaceError> {
         // A thread on another machine is authorized there (its launch binding, or a full peer),
         // as for thread.interrupt and thread.send.
-        match crate::mcp::remote_dispatch::resolve_target_host(
+        let remote = match crate::mcp::remote_dispatch::resolve_target_host(
             self,
             args.host().map(|h| h.as_str()),
         ) {
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) => {}
+            Ok(host) => host.is_some(),
             Err(SurfaceResult::Error { error }) => return Err(error),
             Err(_) => {
                 return Err(SurfaceError::new(
@@ -1307,6 +1306,11 @@ impl McpHost for McpSurface {
                     false,
                 ));
             }
+        };
+        self.authorize_display_destination(caller, args, remote)
+            .await?;
+        if remote {
+            return Ok(());
         }
         self.organize_target(caller, args)
             .map(|_| ())

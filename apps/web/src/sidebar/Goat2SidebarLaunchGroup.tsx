@@ -4,14 +4,14 @@
 // a failed child is a finished one; GOAT 2 draws it red only until the person reads it (the host's mark_read, which
 // opening it, Mark all as read and Clear read all send), then it is v1's green dot. Children keep v1's order: needs you,
 // running, then every finished child (failed ones included) newest first (launchFold.ts:261-271).
-import { memo, type ReactNode } from "react";
-import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
+import { memo, useState, type ReactNode } from "react";
+import { useLatestRef } from "../lib/useLatest.ts";
+import type { SidebarPartitionResult } from "./sidebarPartitionCache.ts";
 import {
-  summarizeLaunchGroup,
+  type summarizeLaunchGroup,
   type LaunchChildState,
   type LaunchFoldThread,
 } from "@goat2/client-runtime/state/launch-fold";
-import { threadLastPromptAt } from "@goat2/client/thread-sort";
 import { ChevronRightIcon } from "../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
@@ -30,13 +30,6 @@ const DOT_CLASS: Record<LaunchDotState, string> = {
   working: "bg-info",
   failed: "bg-destructive",
   finished: "bg-success",
-};
-
-export const LAUNCH_DOT_RANK: Record<LaunchDotState, number> = {
-  attention: 0,
-  working: 1,
-  failed: 2,
-  finished: 2,
 };
 
 /** What each dot color means, in the order the legend lists them. */
@@ -72,9 +65,6 @@ function launchGroupSummary(summary: ReturnType<typeof summarizeLaunchGroup>, t:
 const LINE_CLASS =
   "flex h-5.5 w-full min-w-0 items-center gap-1 rounded-md text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
-const defaultKeyOf = (thread: Pick<LaunchFoldThread, "environmentId" | "id">) =>
-  scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-
 /** Resolves a launched child's visual dot state: attention, working, an unread failure, or finished (a read failure too). */
 export function resolveLaunchDotState<T extends LaunchFoldThread>(
   thread: T,
@@ -90,66 +80,83 @@ export function resolveLaunchDotState<T extends LaunchFoldThread>(
   return isFailed && card?.unread === true ? "failed" : "finished";
 }
 
-/** Orders launched children in GOAT 1's status-first order (needs you, running, then finished and failed together),
- * then by threadLastPromptAt DESC (stable across streaming updatedAt), then key ASC. */
-export function sortLaunchGroupChildren<T extends LaunchFoldThread>(
-  children: readonly T[],
-  dotStateByKey: ReadonlyMap<string, LaunchDotState>,
-  keyOf: (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => string = defaultKeyOf,
-): readonly T[] {
-  if (children.length < 2) return children;
-  const rankOf = (thread: T) => LAUNCH_DOT_RANK[dotStateByKey.get(keyOf(thread)) ?? "finished"];
-  let alreadySorted = true;
-  for (let i = 1; i < children.length; i++) {
-    const prev = children[i - 1];
-    const curr = children[i];
-    if (prev === undefined || curr === undefined) continue;
-    const cmp =
-      rankOf(prev) - rankOf(curr) ||
-      threadLastPromptAt(curr) - threadLastPromptAt(prev) ||
-      keyOf(prev).localeCompare(keyOf(curr));
-    if (cmp > 0) {
-      alreadySorted = false;
-      break;
-    }
-  }
-  if (alreadySorted) return children;
-  return children.toSorted(
-    (left, right) =>
-      rankOf(left) - rankOf(right) ||
-      threadLastPromptAt(right) - threadLastPromptAt(left) ||
-      keyOf(left).localeCompare(keyOf(right)),
+type LaunchSummary = ReturnType<typeof summarizeLaunchGroup> & { readonly dotStates: readonly LaunchDotState[] };
+
+interface LaunchGroupProps {
+  readonly parentKey: string;
+  readonly summary: LaunchSummary;
+  readonly expanded: boolean;
+  readonly onToggle: (parentKey: string) => void;
+  readonly children?: ReactNode;
+}
+
+/** The partition owns one immutable summary per family. Reuse a closed
+ * control with that summary without walking child keys on every card frame. */
+export function useLaunchControls<T extends LaunchFoldThread>(
+  summaries: SidebarPartitionResult["launchSummaryByParentKey"],
+  groups: {
+    readonly shownChildren: (key: string) => readonly T[];
+    readonly isExpanded: (key: string) => boolean;
+    readonly toggle: (key: string) => void;
+    readonly showAll: (key: string) => void;
+  },
+) {
+  const current = useLatestRef(groups);
+  const [{ closed, toggle, more }] = useState(() => ({
+    closed: new WeakMap<LaunchSummary, ReactNode>(),
+    toggle: (key: string) => current.current.toggle(key),
+    more: (key: string) => current.current.showAll(key),
+  }));
+  const control = (parentKey: string, renderChild?: (child: T) => ReactNode) => {
+    const summary = summaries.get(parentKey);
+    if (!summary) return undefined;
+    const expanded = groups.isExpanded(parentKey);
+    if (!expanded && closed.has(summary)) return closed.get(summary);
+    // Only plain and grouped views nest children. LegendList places the
+    // same paging control after the last visible descendant as a flat item.
+    const shown = expanded && renderChild ? groups.shownChildren(parentKey) : null;
+    const element = (
+      <Goat2SidebarLaunchGroup parentKey={parentKey} summary={summary} expanded={expanded} onToggle={toggle}>
+        {shown && renderChild ? <>
+          {shown.map(renderChild)}
+          {summary.count > shown.length ? <LaunchGroupMore parentKey={parentKey} hidden={summary.count - shown.length} onShowAll={more} /> : null}
+        </> : null}
+      </Goat2SidebarLaunchGroup>
+    );
+    if (!expanded) closed.set(summary, element);
+    return element;
+  };
+  return { control, more };
+}
+
+export function LaunchGroupMore({ parentKey, hidden, onShowAll }: {
+  readonly parentKey: string;
+  readonly hidden: number;
+  readonly onShowAll: (parentKey: string) => void;
+}) {
+  const t = useWebT();
+  return (
+    <li onPointerDown={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        data-launch-group-control=""
+        data-launch-more={parentKey}
+        onClick={() => onShowAll(parentKey)}
+        className={cn(LINE_CLASS, "px-3")}
+      >
+        {t("sidebar.launch.more", { count: Math.min(hidden, LAUNCH_GROUP_PAGE_COUNT) })}
+      </button>
+    </li>
   );
 }
 
-export interface Goat2SidebarLaunchGroupProps<T extends LaunchFoldThread> {
-  readonly parentKey: string;
-  readonly threads: readonly T[];
-  readonly stateByKey: ReadonlyMap<string, LaunchChildState>;
-  readonly dotStateByKey: ReadonlyMap<string, LaunchDotState>;
-  readonly shownChildren: readonly T[];
-  readonly expanded: boolean;
-  readonly onToggle: (parentKey: string) => void;
-  readonly onShowAll: (parentKey: string) => void;
-  readonly renderRow: (thread: T) => ReactNode;
-  readonly keyOf?: (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => string;
-}
-
-function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
-  props: Goat2SidebarLaunchGroupProps<T>,
-) {
-  const keyOf = props.keyOf ?? defaultKeyOf;
-  const baseStates = props.threads.map((thread) => props.stateByKey.get(keyOf(thread)) ?? "finished");
+export const Goat2SidebarLaunchGroup = memo(function Goat2SidebarLaunchGroup(props: LaunchGroupProps) {
   const t = useWebT();
-  const summary = summarizeLaunchGroup(baseStates);
+  const { summary } = props;
   const text = launchGroupSummary(summary, t);
-  const allDotStates = props.threads.map((thread) => props.dotStateByKey.get(keyOf(thread)) ?? "finished");
+  const allDotStates = summary.dotStates;
   const dotStates = allDotStates.slice(0, MAX_DOTS);
   const legend = launchDotLegend(allDotStates, t);
-  const hidden = props.expanded ? props.threads.length - props.shownChildren.length : 0;
-  // "+N more" names what one press reveals (PERF-P1-05 pages of LAUNCH_GROUP_PAGE_COUNT), as the sections' "Show N more".
-  const nextPage = Math.min(hidden, LAUNCH_GROUP_PAGE_COUNT);
-
   return (
     <div data-launch-group={props.parentKey} onPointerDown={(event) => event.stopPropagation()}>
       <button
@@ -201,25 +208,11 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
           </TooltipPopup>
         </Tooltip>
       </button>
-      {props.expanded ? (
+      {props.children ? (
         <ul role="group" aria-label={t("sidebar.launch.listAria")} className="flex flex-col gap-px pl-3">
-          {props.shownChildren.map((child) => props.renderRow(child))}
-          {hidden > 0 ? (
-            <li>
-              <button
-                type="button"
-                data-launch-group-control=""
-                onClick={() => props.onShowAll(props.parentKey)}
-                className={cn(LINE_CLASS, "px-3")}
-              >
-                {t("sidebar.launch.more", { count: nextPage })}
-              </button>
-            </li>
-          ) : null}
+          {props.children}
         </ul>
       ) : null}
     </div>
   );
-}
-
-export const Goat2SidebarLaunchGroup = memo(Goat2SidebarLaunchGroupImpl) as typeof Goat2SidebarLaunchGroupImpl;
+});

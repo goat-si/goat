@@ -48,6 +48,7 @@ pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
         frame,
         ClientFrame::DeleteThread { .. }
             | ClientFrame::ArchiveThread { .. }
+            | ClientFrame::SetThreadParent { .. }
             | ClientFrame::RemoveWorktree { .. }
             | ClientFrame::ApproveWorktreeScript { .. }
     )
@@ -96,6 +97,7 @@ macro_rules! forwarded {
             | ClientFrame::SetAutoSettle { machine: $bind, .. }
             | ClientFrame::SnoozeThread { machine: $bind, .. }
             | ClientFrame::UnsnoozeThread { machine: $bind, .. }
+            | ClientFrame::SetThreadParent { machine: $bind, .. }
             | ClientFrame::PinThread { machine: $bind, .. }
             | ClientFrame::UnpinThread { machine: $bind, .. }
             | ClientFrame::GetTurnItem { machine: $bind, .. }

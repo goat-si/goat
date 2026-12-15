@@ -15,6 +15,22 @@ use crate::core::{ChildOutcome, Host};
 use goat2_host_ports::core::mcp_ops::{card_json, outside_client_for_caller};
 
 impl Host {
+    pub fn set_thread_parent(
+        &self,
+        id: &ThreadId,
+        parent: Option<&ThreadId>,
+        source_ceiling: Option<&goat2_contracts::RuntimeMode>,
+        parent_ceiling: Option<&goat2_contracts::RuntimeMode>,
+    ) -> SurfaceResult {
+        match self.commit_display_parent(id, parent, source_ceiling, parent_ceiling) {
+            Ok(sequence) => SurfaceResult::ok(json!({ "sequence": sequence })),
+            Err(r) => {
+                let e = crate::api::command_error(r.code, r.message);
+                SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+            }
+        }
+    }
+
     pub async fn wait_child(
         &self,
         caller: &Caller,
@@ -1016,180 +1032,39 @@ impl Host {
                 "restore the bot before unarchiving its session thread",
             );
         }
-        // An archive or unarchive of a main thread also changes its side chats, which are threads
-        // with their own runtime mode: each one the cascade would change must be within the ceiling
-        // too, or nothing is changed. The cascade checks each again under its own card lock.
-        if matches!(action, In::Archive { .. } | In::Unarchive { .. })
+        use crate::thread_actions::direct_organize::{Decision, denied_side};
+        let archive = matches!(action, In::Archive { .. });
+        if (archive || is_unarchive)
             && let Some(main) = self.inner.store.card(id)
-            && main.side_chat_of.is_none()
+            && let Some(error) = denied_side(&main, archive, ceiling, || self.inner.store.cards())
         {
-            let archiving = matches!(action, In::Archive { .. });
-            if let Some(side) = self.inner.store.cards().into_iter().find(|side| {
-                side.side_chat_of.as_ref() == Some(id)
-                    && if archiving {
-                        side.archived_at.is_none()
-                    } else {
-                        main.archived_at.is_some() && side.archived_at == main.archived_at
-                    }
-                    && crate::bot::routing::exceeds(ceiling, &side.engine.runtime_mode)
-            }) {
-                return SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    format!(
-                        "Side chat {} of thread {} runs in {} mode, above caller ceiling {}; nothing was changed.",
-                        side.id,
-                        id,
-                        side.engine.runtime_mode.as_str(),
-                        ceiling.as_str()
-                    ),
-                    false,
-                );
-            }
-        }
-        let mut refused: Option<SurfaceResult> = None;
-        let mut noop = false;
-        let mut archive_side_chats: Option<(bool, Option<String>)> = None;
-        let written = self.append_decided(id, |card| {
-            if crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode) {
-                refused = Some(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    format!(
-                        "Thread {} runs in {} mode, above caller ceiling {}.",
-                        card.id,
-                        card.engine.runtime_mode.as_str(),
-                        ceiling.as_str()
-                    ),
-                    false,
-                ));
-                return Vec::new();
-            }
-            match &action {
-                In::Pin { .. } => {
-                    if card.archived_at.is_some() {
-                        refused = Some(err(
-                            ErrorCode::InvalidRequest,
-                            "invalid_request",
-                            format!("Thread {} is archived.", card.id),
-                        ));
-                        return Vec::new();
-                    }
-                    match crate::thread_actions::pin_change(
-                        card,
-                        None,
-                        crate::thread_actions::now_ms(),
-                    ) {
-                        Some(change) => vec![LogEvent::ThreadChanged(Box::new(change))],
-                        None => {
-                            noop = true;
-                            Vec::new()
-                        }
-                    }
-                }
-                In::Unpin { .. } => {
-                    if card.pinned_at.is_none() && card.pin_order_key.is_none() {
-                        noop = true;
-                        return Vec::new();
-                    }
-                    vec![LogEvent::ThreadChanged(Box::new(
-                        goat2_contracts::ThreadChanged {
-                            pinned_at: Some(None),
-                            pin_order_key: Some(None),
-                            ..Default::default()
-                        },
-                    ))]
-                }
-                In::Archive { .. } | In::Unarchive { .. } => {
-                    let archived = matches!(action, In::Archive { .. });
-                    if card.archived_at.is_some() == archived {
-                        noop = true;
-                        return Vec::new();
-                    }
-                    let stamp = if archived {
-                        if card.side_chat_of.is_some() {
-                            Some(crate::util::now_rfc3339())
-                        } else {
-                            let at = chrono::Utc::now()
-                                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-                            archive_side_chats = Some((true, Some(at.clone())));
-                            Some(at)
-                        }
-                    } else {
-                        if card.side_chat_of.is_none() {
-                            archive_side_chats = Some((false, card.archived_at.clone()));
-                        }
-                        None
-                    };
-                    vec![LogEvent::ThreadChanged(Box::new(
-                        goat2_contracts::ThreadChanged {
-                            archived_at: Some(stamp),
-                            ..Default::default()
-                        },
-                    ))]
-                }
-                _ => unreachable!(
-                    "only Pin/Unpin/Archive/Unarchive reach apply_outside_client_organize"
-                ),
-            }
-        });
-        if let Some(error) = refused {
             return error;
         }
-        if let Err(error) = written {
-            return internal(error);
+        let mut decision = Decision::default();
+        let written = self.append_decided(id, |card| decision.events(&action, card, ceiling));
+        if let Some(error) = decision.refusal {
+            return error;
         }
-        // An archive closes the thread's terminals and releases its devices, as a person's archive
-        // does (commands `archive_thread`); a cascade closes its side chats' too.
-        let mut closed: Vec<ThreadId> = Vec::new();
-        if !noop && matches!(action, In::Archive { .. }) {
+        let changed = match written {
+            Ok(appended) => appended.is_some(),
+            Err(error) => return internal(error),
+        };
+        let mut closed = Vec::new();
+        if changed && archive {
             closed.push(id.clone());
         }
-        if !noop && let Some((archived, stamp)) = archive_side_chats {
-            let sides: Vec<ThreadCard> = self
+        if changed && let Some(cascade) = decision.cascade {
+            for side in self
                 .inner
                 .store
                 .cards()
                 .into_iter()
                 .filter(|side| side.side_chat_of.as_ref() == Some(id))
-                .collect();
-            if archived {
-                if let Some(at) = stamp {
-                    for side in sides {
-                        // A side chat raised above the ceiling since the check is left alone.
-                        let appended = self.append_decided(&side.id, |card| {
-                            if card.archived_at.is_some()
-                                || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
-                            {
-                                return Vec::new();
-                            }
-                            vec![LogEvent::ThreadChanged(Box::new(
-                                goat2_contracts::ThreadChanged {
-                                    archived_at: Some(Some(at.clone())),
-                                    ..Default::default()
-                                },
-                            ))]
-                        });
-                        if matches!(appended, Ok(Some(_))) {
-                            closed.push(side.id);
-                        }
-                    }
-                }
-            } else if let Some(at) = stamp {
-                for side in sides {
-                    let _ = self.append_decided(&side.id, |card| {
-                        if card.archived_at.as_ref() != Some(&at)
-                            || crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
-                        {
-                            return Vec::new();
-                        }
-                        vec![LogEvent::ThreadChanged(Box::new(
-                            goat2_contracts::ThreadChanged {
-                                archived_at: Some(None),
-                                ..Default::default()
-                            },
-                        ))]
-                    });
+            {
+                let appended =
+                    self.append_decided(&side.id, |card| cascade.side_change(card, ceiling));
+                if cascade.archive && matches!(appended, Ok(Some(_))) {
+                    closed.push(side.id);
                 }
             }
         }

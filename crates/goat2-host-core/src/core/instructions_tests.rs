@@ -344,6 +344,7 @@ fn a_rule_appears_only_when_the_surface_lists_its_paths() {
     assert!(all.contains("`host.status {placement:{}}`"));
     assert!(all.contains("`memory.search`"));
     assert!(!all.contains("`memory.recall`"));
+    assert!(all.contains("`thread.organize` (reparent/unparent)"));
     assert!(all.contains("`thread.report_result`"));
     assert!(all.contains("`origin.report`"));
     assert!(all.contains("`decision.request`"));

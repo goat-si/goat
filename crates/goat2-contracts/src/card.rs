@@ -750,6 +750,16 @@ pub struct ThreadCard {
     #[ts(optional)]
     #[schemars(with = "crate::LaunchLineage")]
     pub launched_by: Option<crate::LaunchLineage>,
+    /// Sidebar only. Absent follows launch lineage, null forces top level, an ID groups
+    /// this thread under another thread on the same machine. Does not confer ownership.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable_thread_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::ProjectText>")]
+    pub organized_parent_thread_id: Option<Option<ThreadId>>,
     /// What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by
     /// the host when the thread is created (`thread.created` `botWorkKind`) and never changed.
     /// Set only on threads a bot's thread started or launched (a registered bot's session thread,

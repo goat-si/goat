@@ -13,6 +13,7 @@ import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { memoryStorage } from "../host/outbox.ts";
+import { visibleSidebarThreadIds } from "../ui-state/sidebarJump.ts";
 import { ThreadMode } from "../threads/ThreadMode.tsx";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
 import { resetLaunchGroupSession } from "../components/sidebar/useLaunchGroups.ts";
@@ -39,7 +40,7 @@ afterEach(() => {
   currentScroller = null;
 });
 
-function launchedWorld(rootCount: number) {
+function launchedWorld(rootCount: number, childCount: number) {
   const world = demoWorld();
   for (const id of Object.keys(world.threads)) delete world.threads[id];
   const baseMs = Date.parse("2026-12-07T06:00:00.000Z");
@@ -55,7 +56,7 @@ function launchedWorld(rootCount: number) {
   };
   const parent = root("t-parent", "Launch parent", 0);
   for (let i = 1; i < rootCount; i++) root("t-root-" + i, "Sibling thread " + i, i);
-  for (let i = 1; i <= CHILD_COUNT; i++) {
+  for (let i = 1; i <= childCount; i++) {
     const id = "t-child-" + String(i).padStart(3, "0");
     const card = blankCard(id, "user", "Launched child " + i, new Date(baseMs - 600_000 - i * 1000).toISOString(), {
       botId: null,
@@ -81,9 +82,9 @@ function launchedWorld(rootCount: number) {
   return world;
 }
 
-async function mountSidebar(rootCount: number) {
+async function mountSidebar(rootCount: number, childCount = CHILD_COUNT, threadId: string | null = null) {
   await page.viewport(1280, 800);
-  const fake = new FakeHost(launchedWorld(rootCount));
+  const fake = new FakeHost(launchedWorld(rootCount, childCount));
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
   const host = document.createElement("div");
   host.style.cssText = "width:1200px;height:" + VIEWPORT_HEIGHT + "px;position:relative;";
@@ -97,7 +98,7 @@ async function mountSidebar(rootCount: number) {
   root.render(
     <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
       <ThreadMode
-        ui={{ ...DEFAULT_UI, mode: "threads", threadId: null, sidebarOpen: true }}
+        ui={{ ...DEFAULT_UI, mode: "threads", threadId, sidebarOpen: true }}
         setUi={() => {}}
         rail={null}
         lights={null}
@@ -107,7 +108,7 @@ async function mountSidebar(rootCount: number) {
       />
     </HostProvider>,
   );
-  await vi.waitFor(() => expect(host.querySelector("[data-launch-group] > button")).not.toBeNull(), { timeout: 10_000 });
+  await vi.waitFor(() => expect(host.querySelector(threadId ? "[data-sidebar-row][aria-current]" : "[data-launch-group] > button")).not.toBeNull(), { timeout: 10_000 });
   const listBoundary = host.querySelector<HTMLElement>("[data-thread-sidebar-list]")!;
   const scroller = [listBoundary, ...listBoundary.querySelectorAll("*")].find(
     (el): el is HTMLElement => el instanceof HTMLElement && ["auto", "scroll"].includes(getComputedStyle(el).overflowY),
@@ -115,28 +116,17 @@ async function mountSidebar(rootCount: number) {
   expect(scroller).toBeDefined();
   currentScroller = scroller;
   expect(host.querySelector('[data-goat2-thread-list-virtualized="true"]') !== null).toBe(
-    rootCount >= SIDEBAR_VIRTUALIZE_THRESHOLD,
+    rootCount + (threadId ? childCount : 0) >= SIDEBAR_VIRTUALIZE_THRESHOLD,
   );
   return { host, scroller };
 }
 
 const group = (host: HTMLElement) => host.querySelector<HTMLElement>("[data-launch-group]")!;
 const toggleOf = (host: HTMLElement) => group(host).querySelector<HTMLButtonElement>(":scope > button")!;
-const moreButton = (host: HTMLElement) =>
-  [...group(host).querySelectorAll<HTMLButtonElement>("ul[role=group] > li > button")].find((button) =>
-    /^\+\d+ more$/.test(button.textContent?.trim() ?? ""),
-  ) ?? null;
-const childRows = (host: HTMLElement) => [
-  ...new Set(
-    [...group(host).querySelectorAll<HTMLElement>("ul[role=group] [data-sidebar-row]")].map((el) =>
-      el.getAttribute("data-sidebar-row"),
-    ),
-  ),
-];
-const childRow = (host: HTMLElement, index: number) => {
-  const key = childRows(host)[index];
-  return key ? group(host).querySelector<HTMLElement>('ul[role=group] [data-sidebar-row="' + CSS.escape(key) + '"]') : null;
-};
+const moreButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("[data-launch-more]");
+const childRows = (host: HTMLElement) => visibleSidebarThreadIds(host).filter((id) => id.includes("t-child-"));
+const childRow = (host: HTMLElement, index: number) =>
+  host.querySelector<HTMLElement>(`[data-sidebar-row$=":t-child-${String(index + 1).padStart(3, "0")}"]`);
 const topIn = (scroller: HTMLElement, el: Element) =>
   el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 const inView = (scroller: HTMLElement, el: Element) => {
@@ -195,7 +185,7 @@ async function expectShowMoreKeepsPlace(
   await vi.waitFor(() => expect(childRows(host)).toHaveLength(AFTER_ONE_PAGE));
   await settle();
 
-  const fifthAfter = group(host).querySelector<HTMLElement>('ul[role=group] [data-sidebar-row="' + CSS.escape(fifthKey) + '"]')!;
+  const fifthAfter = host.querySelector<HTMLElement>('[data-sidebar-row="' + CSS.escape(fifthKey) + '"]')!;
   expect({ scrollDelta: Math.abs(scroller.scrollTop - beforeScroll) <= STEADY_PX ? 0 : scroller.scrollTop - beforeScroll }).toEqual({ scrollDelta: 0 });
   expect(Math.abs(topIn(scroller, fifthAfter) - beforeTop)).toBeLessThanOrEqual(STEADY_PX);
   expect(inView(scroller, fifthAfter)).toBe(true);
@@ -211,11 +201,19 @@ it("virtualized sidebar: Enter on a focused +N more keeps the view, and arrow ke
     await userEvent.keyboard("{Enter}");
   });
 
+  childRow(host, SHORT_LIST - 1)!.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(childRow(host, SHORT_LIST));
+  expect(inView(scroller, childRow(host, SHORT_LIST)!)).toBe(true);
+
   const rootRows = () =>
     [...host.querySelectorAll<HTMLElement>("[data-goat2-thread-list] [data-sidebar-row]")].filter(
       (el) => el.closest("[data-launch-group]") === null && el.getAttribute("data-sidebar-row")?.includes("t-root-"),
     );
   await scrollTo(scroller, 0);
+  await userEvent.click(toggleOf(host));
+  await vi.waitFor(() => expect(toggleOf(host).getAttribute("aria-expanded")).toBe("false"));
+  await settle();
   const first = rootRows()[0]!;
   first.focus();
   await userEvent.keyboard("{ArrowDown}");
@@ -279,3 +277,37 @@ for (const [label, rootCount] of [
   });
 }
 
+it("virtualizes one root with 1,119 children and reveals the far active route", async () => {
+  const { host, scroller } = await mountSidebar(1, 1119, "t-child-1119");
+  await settle();
+  const active = host.querySelector<HTMLElement>('[data-sidebar-row*="t-child-1119"][aria-current]')!;
+  expect(active.getAttribute("aria-current")).toBe("page");
+  expect(active.getAttribute("data-sidebar-parent")).toBe("goat2-local:t-parent");
+  expect(active.closest("[data-launch-group]")).toBeNull();
+  expect(childRows(host)).toHaveLength(1119);
+  expect(inView(scroller, active)).toBe(true);
+  expect(scroller.scrollTop).toBeGreaterThan(30_000);
+  expect(host.querySelectorAll("[data-sidebar-row]").length).toBeLessThan(80);
+});
+
+it("keeps the previous page under the pointer when paging across the virtualization threshold", async () => {
+  const { host, scroller } = await mountSidebar(1);
+  await openShortList(host);
+  for (let page = 1; page <= 3; page++) {
+    await scrollTo(scroller, scroller.scrollHeight);
+    await userEvent.click(moreButton(host)!);
+    await vi.waitFor(() => expect(childRows(host)).toHaveLength(SHORT_LIST + page * LAUNCH_GROUP_PAGE_COUNT));
+  }
+  await scrollTo(scroller, scroller.scrollHeight);
+  const last = SHORT_LIST + 3 * LAUNCH_GROUP_PAGE_COUNT - 1;
+  const before = topIn(scroller, childRow(host, last)!);
+  expect(inView(scroller, childRow(host, last)!)).toBe(true);
+  await userEvent.click(moreButton(host)!);
+  await vi.waitFor(() => expect(childRows(host)).toHaveLength(SHORT_LIST + 4 * LAUNCH_GROUP_PAGE_COUNT));
+  const next = host.querySelector<HTMLElement>('[data-goat2-thread-list-virtualized="true"] .overflow-x-hidden')!;
+  currentScroller = next;
+  await settle();
+  expect(childRow(host, last)).not.toBeNull();
+  expect(Math.abs(topIn(next, childRow(host, last)!) - before)).toBeLessThanOrEqual(STEADY_PX);
+  expect(host.querySelectorAll("[data-sidebar-row]").length).toBeLessThan(80);
+});

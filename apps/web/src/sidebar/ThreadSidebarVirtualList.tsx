@@ -6,6 +6,9 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
+import type { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
+import { LaunchGroupMore } from "./Goat2SidebarLaunchGroup.tsx";
+import { resolveSidebarRowVariant, type SidebarRowLayout } from "./sidebarRowLayout.ts";
 import { useWebT } from "../i18n/index.ts";
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { SidebarSectionHeader } from "../components/sidebar/SidebarListMarkers.tsx";
@@ -173,7 +176,18 @@ export type SidebarVirtualItem =
   | { readonly kind: "settled-controls"; readonly key: "settled-controls"; readonly controls: ReactNode }
   | { readonly kind: "settled-header"; readonly key: "settled-shelf-header"; readonly count: number; readonly expanded: boolean }
   | {
+      readonly kind: "launch-more";
+      readonly key: string;
+      readonly parentKey: string;
+      readonly depth: number;
+      readonly hidden: number;
+    }
+  | {
       readonly kind: "thread";
+      readonly depth: number;
+      readonly parentKey: string | undefined;
+      readonly parentVariant: "card" | "slim" | undefined;
+      readonly expanded: boolean;
       readonly key: string;
       readonly threadId: string;
       readonly thread: EnvironmentThreadShell;
@@ -195,6 +209,13 @@ export interface BuildSidebarVirtualItemsInput {
   readonly foldOpen: boolean;
   readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
   readonly isUnread: (key: string) => boolean;
+  readonly openKey?: (thread: EnvironmentThreadShell) => string;
+  readonly launch?: {
+    readonly layout: SidebarRowLayout;
+    readonly childrenByParentKey: ReadonlyMap<string, readonly EnvironmentThreadShell[]>;
+    readonly shownChildren: (key: string) => readonly EnvironmentThreadShell[];
+    readonly sectionOf: (child: EnvironmentThreadShell) => SidebarSection;
+  };
 }
 
 export interface SidebarVirtualModel {
@@ -206,11 +227,27 @@ export interface SidebarVirtualModel {
 export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): SidebarVirtualModel {
   const items: SidebarVirtualItem[] = [];
   const orderedThreadIds: string[] = [];
-  const pushThread = (thread: EnvironmentThreadShell, section: SidebarSection) => {
+  const { launch } = input;
+  // The fold is a cycle-free forest. Keep the toggle in its parent's row and
+  // emit each visible descendant and page control once, in display order.
+  const pushThread = (
+    thread: EnvironmentThreadShell, section: SidebarSection, depth = 0,
+    parentKey?: string, parentVariant?: "card" | "slim",
+  ) => {
     const key = input.keyOf(thread);
-    const threadId = thread.id as string;
-    items.push({ kind: "thread", key, threadId, thread, section, unread: input.isUnread(key) });
+    const threadId = input.openKey?.(thread) ?? thread.id;
+    const children = launch?.childrenByParentKey.get(key);
+    const shown = launch && children ? launch.shownChildren(key) : undefined;
+    items.push({
+      kind: "thread", key, threadId, thread, section, unread: input.isUnread(key),
+      depth, parentKey, parentVariant, expanded: Boolean(shown?.length),
+    });
     orderedThreadIds.push(threadId);
+    if (!launch || !children || !shown?.length) return;
+    const variant = resolveSidebarRowVariant(section, parentVariant, launch.layout);
+    for (const child of shown) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
+    const hidden = children.length - shown.length;
+    if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden });
   };
 
   if (input.pinnedRows.length > 0) {
@@ -230,11 +267,10 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
   });
   // Paging limits the mounted list. Shortcuts still traverse every loaded row of an open
   // shelf, and selecting one outside the current page pins it in the rendered window.
-  const settledStart = orderedThreadIds.length;
-  for (const thread of input.settledRows) pushThread(thread, "settled");
-  if (input.settledOrder) {
-    orderedThreadIds.length = settledStart;
-    for (const thread of input.settledOrder) orderedThreadIds.push(thread.id);
+  const rendered = new Set(input.settledRows);
+  for (const thread of input.settledOrder ?? input.settledRows) {
+    if (rendered.has(thread)) pushThread(thread, "settled");
+    else orderedThreadIds.push(input.openKey?.(thread) ?? thread.id);
   }
   if (input.settledControls) {
     items.push({ kind: "settled-controls", key: "settled-controls", controls: input.settledControls });
@@ -264,9 +300,16 @@ function virtualItemsAreEqual(previous: SidebarVirtualItem, next: SidebarVirtual
   if (previous.kind === "thread" && next.kind === "thread") {
     return (
       previous.thread === next.thread &&
+      previous.expanded === next.expanded &&
+      previous.depth === next.depth &&
+      previous.parentKey === next.parentKey &&
+      previous.parentVariant === next.parentVariant &&
       previous.section === next.section &&
       previous.unread === next.unread
     );
+  }
+  if (previous.kind === "launch-more" && next.kind === "launch-more") {
+    return previous.hidden === next.hidden && previous.depth === next.depth;
   }
   if (previous.kind === "settled-controls" && next.kind === "settled-controls") return previous.controls === next.controls;
   if (previous.kind === "priority-header" && next.kind === "priority-header") {
@@ -301,7 +344,9 @@ export interface ThreadSidebarVirtualListProps {
   readonly onClearRead: () => void;
   readonly onToggleSnoozed: () => void;
   readonly onToggleFold: () => void;
-  readonly renderThreadRow: (thread: EnvironmentThreadShell, section: SidebarSection) => ReactNode;
+  readonly launchAnchor: ReturnType<typeof createLaunchScrollAnchor>;
+  readonly onShowMore: (key: string) => void;
+  readonly renderThreadRow: (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim") => ReactNode;
   readonly extraData: unknown;
 }
 
@@ -309,13 +354,11 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
   const webT = useWebT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<LegendListRef | null>(null);
-  const lastScrolledActiveKeyRef = useRef<string | null>(null);
+  const [initialPosition] = useState(() => props.launchAnchor.virtualPosition(props.items));
+  const lastScrolledActiveKeyRef = useRef(initialPosition ? props.activeKey : null);
   const pendingFocusFrameRef = useRef<number | null>(null);
-  // A launch group's toggle or "+N more" grows or shrinks the one LegendList item that holds the parent row and all its
-  // children. LegendList's size-based maintainVisibleContentPosition anchors on the first item that is fully on screen,
-  // so once the parent's top has scrolled out of view it anchors on the next thread below the group and moves scrollTop
-  // by the whole change (+283 rows jumped about 17,000px to the end of the list). While a click on such a control is
-  // being laid out the list keeps scrollTop as it is, so the rows the person was looking at stay put.
+  // A toggle or paging click inserts rows below the pointer. Suppress
+  // LegendList's automatic re-anchoring until those rows have been measured.
   const [holdingScroll, setHoldingScroll] = useState(false);
   const holdTimerRef = useRef<number | null>(null);
   const releaseHoldAfter = (ms: number) => {
@@ -327,6 +370,8 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
   };
   const handleClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!(event.target instanceof Element) || event.target.closest("[data-launch-group-control]") === null) return;
+    const scroller = listRef.current?.getScrollableNode();
+    if (scroller) props.launchAnchor.capture(event.target, scroller);
     setHoldingScroll(true);
     releaseHoldAfter(LAUNCH_GROUP_HOLD_MS);
   };
@@ -453,6 +498,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
       <LegendList<SidebarVirtualItem>
         ref={listRef}
         data={props.items}
+        {...(initialPosition ? { initialScrollIndex: initialPosition } : {})}
         keyExtractor={(item) => item.key}
         getItemType={(item) => (item.kind === "thread" ? "thread" : "header")}
         itemsAreEqual={virtualItemsAreEqual}
@@ -520,14 +566,26 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
               </ul>
             );
           }
+          // Match the plain list's pl-3 per level while leaving deep titles readable.
+          const indent = item.depth === 0 ? undefined : { paddingLeft: `calc(var(--spacing) * ${Math.min(item.depth, 4) * 3})` };
+          if (item.kind === "launch-more") {
+            return (
+              <ul role="presentation" className="m-0 list-none p-0 pb-px" style={indent}>
+                <LaunchGroupMore parentKey={item.parentKey} hidden={item.hidden} onShowAll={props.onShowMore} />
+              </ul>
+            );
+          }
           return (
             <ul
-              role="presentation"
+              role={item.parentKey ? "group" : "presentation"}
+              aria-label={item.parentKey ? webT("sidebar.launch.listAria") : undefined}
+              style={indent}
+              data-launch-depth={item.depth}
               data-goat2-unread={item.unread ? "" : undefined}
               data-dragging-pin-item={item.key === props.draggingPinKey ? "" : undefined}
               className="m-0 list-none p-0 pb-px"
             >
-              {props.renderThreadRow(item.thread, item.section)}
+              {props.renderThreadRow(item.thread, item.section, item.parentKey, item.parentVariant)}
             </ul>
           );
         }}

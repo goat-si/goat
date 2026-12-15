@@ -8833,3 +8833,85 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
     );
     sender.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn display_parent_peer_checks_both_launch_bindings_before_replay() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "coordinator",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (source, _) = remote_launch_running(&a, &b, &coord, "move-source").await;
+    let (owned, _) = remote_launch_running(&a, &b, &coord, "move-owned").await;
+    let (other, _) =
+        create_active_thread(&b.host, &b.fake, "other", "Other", RuntimeMode::Auto).await;
+    let (higher, _) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "higher",
+        "Higher",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let call = async |args| a.host.mcp().thread_organize(&coord, organize(args)).await;
+    let move_to = |parent: &ThreadId, key: &str| {
+        serde_json::json!({
+            "action":"reparent", "host":"peer-b", "threadId":source, "parentThreadId":parent,
+            "clientRequestId":key
+        })
+    };
+    let clear = |id: &ThreadId, key: &str| {
+        serde_json::json!({
+            "action":"unparent", "host":"peer-b", "threadId":id, "clientRequestId":key
+        })
+    };
+    let denied = surface_error(call(move_to(&higher, "high")).await);
+    assert_eq!(denied.reason, "runtime_mode_escalation_denied");
+    let before = b.host.store().card(&source).unwrap();
+    let first = unwrap_ok(call(move_to(&other, "move")).await);
+    let moved = b.host.store().card(&source).unwrap();
+    assert_eq!(moved.organized_parent_thread_id, Some(Some(other.clone())));
+    assert_eq!(moved.launched_by, before.launched_by);
+    unwrap_ok(call(clear(&source, "clear-source")).await);
+    let replay = unwrap_ok(call(move_to(&other, "move")).await);
+    assert_eq!(replay["deduplicated"], true);
+    assert_eq!(replay["sequence"], first["sequence"]);
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(None)
+    );
+    let conflict = surface_error(call(move_to(&owned, "move")).await);
+    assert_eq!(conflict.reason, "idempotency_mismatch");
+
+    // Only the destination is outside the caller's launches. Even the receipt is now denied.
+    b.access.set_member_role("peer-a", PeerRole::Worker);
+    for args in [
+        move_to(&other, "move"),
+        move_to(&other, "fresh"),
+        clear(&other, "foreign"),
+    ] {
+        let denied = surface_error(call(args).await);
+        assert_eq!(denied.reason, "not_authorized", "{denied:?}");
+    }
+    // Give the destination a local root so tracing it never crosses machines.
+    unwrap_ok(call(clear(&owned, "clear-owned")).await);
+    unwrap_ok(call(move_to(&owned, "worker-move")).await);
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(Some(owned))
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}

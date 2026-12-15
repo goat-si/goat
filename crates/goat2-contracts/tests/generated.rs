@@ -130,6 +130,10 @@ fn typescript_output_has_the_wire_shape() {
     assert!(ts("ThreadCard").contains("archivedAt: string | null"));
     assert!(ts("ThreadCard").contains("fenced?: ThreadFence"));
     assert!(ts("ThreadCard").contains("launchedBy?: LaunchLineage"));
+    for name in ["ThreadCard", "ThreadChanged"] {
+        assert!(ts(name).contains("organizedParentThreadId?: ThreadId | null"));
+    }
+    assert!(ts("ClientFrame").contains("parentThreadId: ThreadId | null"));
     assert!(ts("ThreadCreated").contains("launchedBy?: LaunchLineage"));
     assert!(ts("InputAccepted").contains("attachments?: Array<ChatAttachment>"));
     assert!(ts("ProviderFailure").contains("resetAt?: string | null"));

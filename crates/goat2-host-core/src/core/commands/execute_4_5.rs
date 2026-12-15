@@ -280,6 +280,14 @@ pub(super) async fn execute_4(
                 ..CommandValue::default()
             })
         }
+        Command::SetThreadParent {
+            thread_id,
+            parent_thread_id,
+            ..
+        } => {
+            host.commit_display_parent(&thread_id, parent_thread_id.as_ref(), None, None)?;
+            Ok(thread_value(&thread_id))
+        }
         Command::PinThread {
             thread_id,
             order_key,

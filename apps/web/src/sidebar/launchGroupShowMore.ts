@@ -6,8 +6,7 @@
 // child kept) is what a group without "+N more" lists.
 // PERF-P1-05: each "+N more" reveals the next LAUNCH_GROUP_PAGE_COUNT launched threads instead of all of them, so a
 // launch with hundreds of finished threads never mounts them in one click. Children arrive sorted needs-you, running,
-// then finished (sortLaunchGroupChildren), and a child that needs attention is listed even when the page misses it
-// (shownLaunchChildrenWithAttention keeps the sort order), so paging holds back finished threads. GOAT 1 shows every
+// then finished (launchFold.ts). The attention prefix always stays visible. GOAT 1 shows every
 // child at once (useLaunchGroups.ts:118-119 @ 916b5ccc1b2).
 import { useSyncExternalStore } from "react";
 import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat2/client-runtime/state/launch-fold";
@@ -40,6 +39,33 @@ export function resetLaunchGroupShowMore() {
 
 export type LaunchGroupsWithShowMore<T> = Pick<LaunchGroups<T>, "isExpanded" | "toggle" | "showAll" | "shownChildren">;
 
+function launchPages<T extends LaunchFoldThread>(
+  fold: Pick<LaunchFold<T>, "childrenByParentKey">,
+  groups: LaunchGroups<T>,
+  pages: ReadonlyMap<string, number>,
+  summaries: ReadonlyMap<string, { readonly attention: number }>,
+  routeThreadKey: string | null,
+) {
+  // Subscription hints, the virtual model and the plain renderer share one
+  // page per expanded family. Never scan a collapsed group's children.
+  const ancestors = new Set(routeThreadKey === null ? [] : groups.ancestorKeys(routeThreadKey));
+  const shown = new Map<string, readonly T[]>();
+  return (parentKey: string): readonly T[] => {
+    if (!groups.isExpanded(parentKey)) return [];
+    const cached = shown.get(parentKey);
+    if (cached) return cached;
+    const children = fold.childrenByParentKey.get(parentKey) ?? [];
+    // Only route ancestors need v1's search for the child to reveal. The
+    // cached attention count covers the whole exempt prefix in display order.
+    const routeCount = ancestors.has(parentKey) ? groups.shownChildren(parentKey).length : 0;
+    const shortList = Math.max(routeCount, summaries.get(parentKey)?.attention ?? 0);
+    const limit = launchGroupPageLimit(shortList, pages.get(parentKey) ?? 0);
+    const page = limit >= children.length ? children : children.slice(0, limit);
+    shown.set(parentKey, page);
+    return page;
+  };
+}
+
 /**
  * v1 useLaunchGroups with "+N more" held here: each press adds a page that lasts while the group stays open (threads
  * that arrive meanwhile fill it), and the collapse that closes it puts it back on the short list.
@@ -47,9 +73,11 @@ export type LaunchGroupsWithShowMore<T> = Pick<LaunchGroups<T>, "isExpanded" | "
 export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
   fold: Pick<LaunchFold<T>, "childrenByParentKey" | "parentKeyByKey">,
   routeThreadKey: string | null,
+  summaries: ReadonlyMap<string, { readonly attention: number }>,
 ): LaunchGroupsWithShowMore<T> {
   const groups = useLaunchGroups(fold, routeThreadKey);
   const pages = useSyncExternalStore(subscribe, read, read);
+  const shownChildren = launchPages(fold, groups, pages, summaries, routeThreadKey);
   return {
     isExpanded: groups.isExpanded,
     toggle: (parentKey) => {
@@ -62,18 +90,10 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
     },
     showAll: (parentKey) => {
       const children = fold.childrenByParentKey.get(parentKey) ?? [];
-      const shown = launchGroupPageLimit(groups.shownChildren(parentKey).length, pagesShown.get(parentKey) ?? 0);
-      if (shown >= children.length) return;
+      if (shownChildren(parentKey).length >= children.length) return;
       setPagesShown(new Map([...pagesShown, [parentKey, (pagesShown.get(parentKey) ?? 0) + 1]]));
     },
-    shownChildren: (parentKey) => {
-      const base = groups.shownChildren(parentKey);
-      const extra = pages.get(parentKey) ?? 0;
-      if (!groups.isExpanded(parentKey) || extra === 0) return base;
-      const children = fold.childrenByParentKey.get(parentKey) ?? [];
-      const limit = launchGroupPageLimit(base.length, extra);
-      return limit >= children.length ? children : children.slice(0, limit);
-    },
+    shownChildren,
   };
 }
 

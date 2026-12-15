@@ -1,0 +1,7 @@
+{
+  "action": "reparent",
+  "threadId": "child",
+  "parentThreadId": "parent",
+  "clientRequestId": "key",
+  "host": "peer"
+}

@@ -187,6 +187,9 @@ pub fn card_json(card: &goat2_contracts::ThreadCard) -> serde_json::Value {
         "updatedAt": card.updated_at,
         "link": format!("[{}](goat-thread://v1/{})", card.title, card.id),
     });
+    if let Some(parent) = &card.organized_parent_thread_id {
+        value["organizedParentThreadId"] = serde_json::json!(parent);
+    }
     if let Some(fenced) = &card.fenced {
         value["fenced"] = serde_json::json!(fenced);
     }

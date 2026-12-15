@@ -21,6 +21,14 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+/// As with [present_nullable], but require a nonblank thread identifier when given.
+pub(crate) fn present_nullable_thread_id<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<crate::ThreadId>>, D::Error> {
+    Option::<crate::ProjectText>::deserialize(d)
+        .map(|v| Some(v.map(|id| crate::ThreadId::from(id.as_str()))))
+}
+
 /// For v1 `Schema.NullOr(T)` fields (key required, value may be `null`): with
 /// `deserialize_with` and no `default`, serde reports a missing key instead of reading `None`.
 /// Pair with `#[schemars(required)]` so the schema requires the key too.

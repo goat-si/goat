@@ -281,6 +281,13 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "snoozedUntil",
         ],
         Some("unsnooze_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("set_thread_parent") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "parentThreadId",
+        ],
         Some("pin_thread") => &["type", "reqId", "clientRequestId", "threadId", "orderKey"],
         Some("unpin_thread") => &["type", "reqId", "clientRequestId", "threadId"],
         Some("get_turn_item") => &[

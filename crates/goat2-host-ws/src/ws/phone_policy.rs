@@ -292,6 +292,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SnoozeThread { .. }
         | ClientFrame::UnsnoozeThread { .. }
         | ClientFrame::SetAutoSettle { .. }
+        | ClientFrame::SetThreadParent { .. }
         | ClientFrame::PinThread { .. }
         | ClientFrame::UnpinThread { .. }
         | ClientFrame::ReorderPinnedThread { .. }

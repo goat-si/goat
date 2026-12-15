@@ -2712,3 +2712,19 @@ fn a_creation_line_rebuilt_from_a_card_keeps_its_bot_work_kind() {
         Some(goat2_contracts::BotWorkKind::Coding)
     );
 }
+
+#[test]
+fn display_parent_preserves_absent_root_and_nested_card_states() {
+    let mut value = serde_json::to_value(card()).unwrap();
+    assert!(value.get("organizedParentThreadId").is_none());
+    for parent in [serde_json::Value::Null, serde_json::json!("outer")] {
+        value["organizedParentThreadId"] = parent.clone();
+        let decoded: ThreadCard = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded)
+                .unwrap()
+                .get("organizedParentThreadId"),
+            Some(&parent)
+        );
+    }
+}

@@ -1,6 +1,19 @@
 //! Host methods for replies, fork, organize and resend targets and outside client organize.
 
 use super::*;
+use goat2_contracts::RuntimeMode;
+
+pub(super) enum OrganizeTarget<'a> {
+    Thread {
+        id: ThreadId,
+        own: bool,
+    },
+    DisplayParent {
+        id: ThreadId,
+        parent: Option<&'a ThreadId>,
+        ceiling: RuntimeMode,
+    },
+}
 
 impl McpSurface {
     /// `thread.send {waitForReply}`: the send's result plus `reply` for its own input, or
@@ -69,58 +82,115 @@ impl McpSurface {
         Ok(())
     }
 
-    pub(super) fn organize_target(
+    /// A destination must be readable even when the caller can organize the source.
+    pub(super) async fn authorize_display_destination(
         &self,
         caller: &Caller,
         args: &goat2_contracts::ThreadOrganizeInput,
-    ) -> Result<(ThreadId, bool), Box<SurfaceResult>> {
+        remote: bool,
+    ) -> Result<(), SurfaceError> {
+        if let goat2_contracts::ThreadOrganizeInput::Reparent {
+            parent_thread_id, ..
+        } = args
+        {
+            crate::core::cross_thread_access::authorize_history_access(
+                self,
+                caller,
+                parent_thread_id,
+                remote,
+                false,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Check both endpoints before keyed replay and again under the run fence. Only the
+    /// source needs ownership. A display parent never grants control of the source.
+    pub(super) fn organize_target<'a>(
+        &self,
+        caller: &Caller,
+        args: &'a goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<OrganizeTarget<'a>, Box<SurfaceResult>> {
         use goat2_contracts::ThreadOrganizeInput as In;
-        let target = match args {
-            In::Pin { thread_id, .. }
-            | In::Unpin { thread_id, .. }
-            | In::Snooze { thread_id, .. }
-            | In::Unsnooze { thread_id, .. }
-            | In::Settle { thread_id, .. }
-            | In::Unsettle { thread_id, .. }
-            | In::Archive { thread_id, .. }
-            | In::Unarchive { thread_id, .. }
-            | In::MarkUnread { thread_id, .. } => thread_id.as_ref(),
-        };
-        if let Some(client) = outside_client_for_caller(caller) {
-            let Some(id) = target else {
+        let outside = outside_client_for_caller(caller);
+        let id = match args.thread_id() {
+            Some(id) => id,
+            None if outside.is_none() => &caller.thread_id,
+            None => {
                 return Err(Box::new(err(
                     ErrorCode::InvalidRequest,
                     "target_required",
                     "Pass threadId: this MCP client is not running inside a GOAT thread.",
                 )));
-            };
-            let card = self.readable_local_thread(id)?;
-            if client.runtime_mode_ceiling().is_none_or(|ceiling| {
-                crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode)
-            }) {
-                return Err(Box::new(SurfaceResult::err(
-                    ErrorCode::PermissionDenied,
-                    "runtime_mode_escalation_denied",
-                    format!(
-                        "Thread {} runs in {} mode, above this client token's {} mode.",
-                        card.id,
-                        card.engine.runtime_mode.as_str(),
-                        client.mode.as_str()
-                    ),
-                    false,
-                )));
             }
-            return Ok((card.id, false));
+        };
+        let own = outside.is_none() && id == &caller.thread_id;
+        let source = if own {
+            self.readable_local_thread(id)?
+        } else {
+            self.own_child_or_launch(caller, id)?
+        };
+        let outside_ceiling = if let Some(client) = outside {
+            let ceiling = client.runtime_mode_ceiling().ok_or_else(|| {
+                Box::new(err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "Read-only clients cannot organize threads.",
+                ))
+            })?;
+            Self::check_thread_ceiling(&ceiling, &source)?;
+            Some(ceiling)
+        } else {
+            None
+        };
+        let parent = match args {
+            In::Reparent {
+                parent_thread_id, ..
+            } => Some(parent_thread_id),
+            In::Unparent { .. } => None,
+            _ => return Ok(OrganizeTarget::Thread { id: source.id, own }),
+        };
+        let ceiling = match outside_ceiling {
+            Some(ceiling) => ceiling,
+            None if own => source.engine.runtime_mode,
+            None => {
+                let ceiling = self
+                    .readable_local_thread(&caller.thread_id)?
+                    .engine
+                    .runtime_mode;
+                Self::check_thread_ceiling(&ceiling, &source)?;
+                ceiling
+            }
+        };
+        if let Some(id) = parent {
+            Self::check_thread_ceiling(&ceiling, &self.readable_local_thread(id)?)?;
         }
-        match target {
-            None => Ok((caller.thread_id.clone(), true)),
-            Some(id) if *id == caller.thread_id => Ok((id.clone(), true)),
-            // Its children and the threads it launched here (thread.launch), as for
-            // thread.interrupt: a coordinator archives the lanes it launched.
-            Some(id) => self
-                .own_child_or_launch(caller, id)
-                .map(|card| (card.id, false)),
+        Ok(OrganizeTarget::DisplayParent {
+            id: source.id,
+            parent,
+            ceiling,
+        })
+    }
+
+    fn check_thread_ceiling(
+        ceiling: &RuntimeMode,
+        card: &ThreadCard,
+    ) -> Result<(), Box<SurfaceResult>> {
+        if crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode) {
+            return Err(Box::new(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                    card.id,
+                    card.engine.runtime_mode.as_str(),
+                    ceiling.as_str()
+                ),
+                false,
+            )));
         }
+        Ok(())
     }
 
     /// The thread a local `thread.resend` answers and the runtime mode it runs under: for an
@@ -161,19 +231,7 @@ impl McpSurface {
                     ))
                 })?
         };
-        if crate::bot::routing::exceeds(&ceiling, &card.engine.runtime_mode) {
-            return Err(Box::new(SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "runtime_mode_escalation_denied",
-                format!(
-                    "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
-                    card.id,
-                    card.engine.runtime_mode.as_str(),
-                    ceiling.as_str()
-                ),
-                false,
-            )));
-        }
+        Self::check_thread_ceiling(&ceiling, &card)?;
         Ok((card, ceiling))
     }
 

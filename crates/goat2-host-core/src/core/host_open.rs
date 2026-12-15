@@ -584,7 +584,7 @@ impl Host {
                 shutdown_lock: tokio::sync::Mutex::new(()),
                 #[cfg(any(test, feature = "test-support"))]
                 merge_shutdown: tokio::sync::Notify::new(),
-                publish_order: Mutex::new(HashMap::new()),
+                publish_order: Default::default(),
                 dev_import_lock: Mutex::new(()),
             }),
         };

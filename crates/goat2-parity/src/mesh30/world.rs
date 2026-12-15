@@ -227,6 +227,7 @@ impl World {
                     children: ChildCounts::default(),
                     follow_up_mode: FollowUpMode::Steer,
                     archived_at: None,
+                    organized_parent_thread_id: None,
                     pinned_at: None,
                     pin_order_key: None,
                     workspace: None,
