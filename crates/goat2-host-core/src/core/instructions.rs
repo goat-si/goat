@@ -131,14 +131,13 @@ const RULE_MEMORY_SEARCH: &str = "- Memory: `memory.search` `{query}` if loaded 
 const RULE_SECRETS: &str =
     "- Secrets: use `handoff.create`, never chat. Never dump full env (`env`/`printenv`/`set`).";
 
-const RULE_THREADS: &str =
-    "- Threads: `thread.organize` when asked; link `[title](goat-thread://v1/<threadId>)`.";
+const RULE_THREADS: &str = "- Threads: `thread.organize` (reparent/unparent) on request. `[title](goat-thread://v1/<threadId>)`.";
 const RULE_REPO_MAP: &str = "- Unfamiliar/remote repo: `repo.map` (focusFiles/focusIdents) first.";
 
 /// Owner 2026-12-04: agents were unsure whether they may message a thread they did not start.
 /// GOAT 1's rule (OrchestratorMcpService.ts:3453-3458 @9a305e95e5b): any thread, here or on another
 /// machine, within the caller's runtime mode.
-const RULE_MESSAGING: &str = "- Messaging: read/message any thread (`host` for remote) in your mode; mesh workers reach only their launches.";
+const RULE_MESSAGING: &str = "- Read/message any thread in your mode (remote `host`). Mesh workers reach only their launches.";
 
 /// The lanes rule: finish paths (`origin.report` for launched threads) and escalation paths
 /// (`decision.request`, `request.ask`), naming only the listed ones; `None` with neither.

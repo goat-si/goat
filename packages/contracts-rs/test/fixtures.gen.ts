@@ -3574,6 +3574,14 @@ export const client_frame__set_push = {
   "type": "set_push"
 } satisfies ClientFrame;
 
+export const client_frame__set_thread_parent = {
+  "clientRequestId": "key",
+  "parentThreadId": null,
+  "reqId": "r",
+  "threadId": "child",
+  "type": "set_thread_parent"
+} satisfies ClientFrame;
+
 export const client_frame__settle_thread = {
   "clientRequestId": "c",
   "expectedLatestRunId": "run",
@@ -18580,6 +18588,19 @@ export const thread_launch_mcp_result__canonical = {
 export const thread_organize_input__canonical = {
   "action": "snooze",
   "snoozedUntil": "2024-02-29T00:00:00Z"
+} satisfies ThreadOrganizeInput;
+
+export const thread_organize_input__reparent = {
+  "action": "reparent",
+  "clientRequestId": "key",
+  "host": "peer",
+  "parentThreadId": "parent",
+  "threadId": "child"
+} satisfies ThreadOrganizeInput;
+
+export const thread_organize_input__unparent = {
+  "action": "unparent",
+  "clientRequestId": "key"
 } satisfies ThreadOrganizeInput;
 
 export const thread_organize_result__canonical = {

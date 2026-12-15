@@ -12,6 +12,74 @@
       "additionalProperties": false,
       "properties": {
         "action": {
+          "const": "reparent",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "parentThreadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "parentThreadId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "unparent",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
           "const": "pin",
           "type": "string"
         },

@@ -456,6 +456,7 @@ impl Host {
         self.inner.live.lock().expect("live").remove(id);
         self.inner
             .publish_order
+            .threads
             .lock()
             .expect("publish order")
             .remove(id);

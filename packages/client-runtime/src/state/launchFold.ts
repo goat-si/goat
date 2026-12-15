@@ -11,11 +11,11 @@ import {
   staysFoldedUnderLauncher,
 } from "@goat2/shared/threadLaunchState";
 
-import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed, threadWokeAt } from "./threadSettled.ts";
 import { hasUnseenCompletion, isThreadWoke } from "./threadListPriority.ts";
-import { threadLastPromptAt } from "./threadSort.ts";
+import { sortByRankThenPrompt, threadLastPromptAt } from "./threadSort.ts";
 
 export type { LaunchAttention, LaunchChildState, LaunchLift };
 
@@ -37,6 +37,8 @@ export type LaunchFoldThread = Pick<
   | "pendingBackgroundTasks"
 > & {
   readonly source: Pick<EnvironmentThreadShell["source"], "launchedBy" | "pendingRuntimeRequest">;
+  /** Optional display edge on the thread's own machine. Null explicitly detaches the row. */
+  readonly organizedParentThreadId?: string | null | undefined;
 };
 
 export interface LaunchFold<T> {
@@ -82,8 +84,13 @@ export function foldsUnderLauncherRow(thread: LaunchRecordThread): boolean {
 const attentionOnly = (lift: LaunchLift | null): LaunchLift | null =>
   lift === "approval" || lift === "input" ? lift : null;
 
-/** The launcher row a thread folds under, when it folds under one at all. */
-function launcherKeyOf(thread: LaunchFoldThread): string | null {
+/** The candidate display parent. Organization never changes the actual launch record. */
+export function launchFoldParentKey(thread: LaunchFoldThread): string | null {
+  const override = thread.organizedParentThreadId;
+  if (override !== undefined) {
+    if (override === null || thread.pinnedAt != null || thread.lineage.relationshipToParent === "subagent") return null;
+    return scopedThreadKey(scopeThreadRef(thread.environmentId, override));
+  }
   const launcher = thread.source.launchedBy;
   if (launcher === undefined || !foldsUnderLauncherRow(thread)) return null;
   return scopedThreadKey(
@@ -123,6 +130,8 @@ const ownLiftOf = (
  */
 export function foldLaunchedThreads<T extends LaunchFoldThread>(input: {
   readonly visible: readonly T[];
+  /** Reuse the last sibling order only after resolving the current forest and lifted states. */
+  readonly previous?: Pick<LaunchFold<T>, "childrenByParentKey" | "stateByKey"> | undefined;
   /** Every thread a launcher may be, subagents included, to find the row that owns one. */
   readonly all: readonly LaunchOwnerThread[];
   readonly now: string;
@@ -169,9 +178,10 @@ export function foldLaunchedThreads<T extends LaunchFoldThread>(input: {
   const candidateParent = new Map<string, string>();
   for (const thread of input.visible) {
     const own = keyOf(thread);
-    const launcher = launcherKeyOf(thread);
+    const launcher = launchFoldParentKey(thread);
     if (launcher === null) continue;
-    const candidate = resolveRow(launcher);
+    // Hidden subagents stand in for natural launchers only. A missing display target leaves a root.
+    const candidate = thread.organizedParentThreadId === undefined ? resolveRow(launcher) : launcher;
     if (candidate === null || candidate === own) continue;
     const parent = visibleByKey.get(candidate);
     if (parent === undefined || input.sameList?.(thread, parent) === false) continue;
@@ -216,7 +226,7 @@ export function foldLaunchedThreads<T extends LaunchFoldThread>(input: {
       if (child === undefined) continue;
       // A remote task.create child is its parent's subagent: only a request lifts the parent, and
       // it leaves the parent's row only when that request would sit unseen under a snooze.
-      const remoteTask = isRemoteTaskChild(child);
+      const remoteTask = child.organizedParentThreadId === undefined && isRemoteTaskChild(child);
       const lift = remoteTask ? attentionOnly(childLift) : childLift;
       // Live work lifts a settled launcher into Priority; finished or unread work you have not
       // settled would sit in the closed settled shelf, so it keeps its row.
@@ -250,23 +260,43 @@ export function foldLaunchedThreads<T extends LaunchFoldThread>(input: {
   }
   const stateByKey = new Map<string, LaunchChildState>();
   for (const [key, lift] of subtreeLiftByKey) stateByKey.set(key, launchStateOfLift(lift));
-  const childrenByParentKey = new Map<string, T[]>();
+  const groups = new Map<string, T[]>();
   for (const [childKey, parentKey] of parentKeyByKey) {
     const child = visibleByKey.get(childKey);
     if (child === undefined) continue;
-    const siblings = childrenByParentKey.get(parentKey);
-    if (siblings === undefined) childrenByParentKey.set(parentKey, [child]);
+    const siblings = groups.get(parentKey);
+    if (siblings === undefined) groups.set(parentKey, [child]);
     else siblings.push(child);
   }
   // People first, then running work, then finished; last prompted or launched first within each.
   const rank = (thread: T) => STATE_RANK[stateByKey.get(keyOf(thread)) ?? "finished"];
-  for (const siblings of childrenByParentKey.values()) {
-    siblings.sort(
-      (left, right) =>
-        rank(left) - rank(right) ||
-        threadLastPromptAt(right) - threadLastPromptAt(left) ||
-        keyOf(left).localeCompare(keyOf(right)),
-    );
+  const childrenByParentKey = new Map<string, readonly T[]>();
+  for (const [parent, siblings] of groups) {
+    const prior = input.previous?.childrenByParentKey.get(parent);
+    // Equal size plus every old key still under this parent proves equal membership.
+    // A title or stream update only replaces shells in the existing order.
+    if (prior?.length === siblings.length) {
+      let refreshed: T[] | undefined;
+      const sameOrder = prior.every((old, index) => {
+        const key = keyOf(old);
+        const current = visibleByKey.get(key);
+        if (
+          current === undefined ||
+          parentKeyByKey.get(key) !== parent ||
+          stateByKey.get(key) !== input.previous?.stateByKey.get(key)
+        ) return false;
+        if (old === current) return true;
+        if (threadLastPromptAt(old) !== threadLastPromptAt(current)) return false;
+        refreshed ??= [...prior];
+        refreshed[index] = current;
+        return true;
+      });
+      if (sameOrder) {
+        childrenByParentKey.set(parent, refreshed ?? prior);
+        continue;
+      }
+    }
+    childrenByParentKey.set(parent, siblings.length < 2 ? siblings : sortByRankThenPrompt(siblings, rank, keyOf));
   }
   return {
     roots: input.visible.filter((thread) => !parentKeyByKey.has(keyOf(thread))),

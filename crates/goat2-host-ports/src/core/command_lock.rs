@@ -294,6 +294,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SnoozeThread { .. } => "SnoozeThread",
         crate::api::Command::UnsnoozeThread { .. } => "UnsnoozeThread",
         crate::api::Command::SetAutoSettle { .. } => "SetAutoSettle",
+        crate::api::Command::SetThreadParent { .. } => "SetThreadParent",
         crate::api::Command::PinThread { .. } => "PinThread",
         crate::api::Command::UnpinThread { .. } => "UnpinThread",
         crate::api::Command::ReorderPinnedThread { .. } => "ReorderPinnedThread",

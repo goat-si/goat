@@ -299,6 +299,19 @@ impl MemoryDreamEngine {
             }
         }
 
+        // Single pages must pass every content check with their original metadata.
+        // Apply catalog names before preview and journal hashes, never during replay.
+        for plan in &mut gated_plans {
+            if plan.family.is_none() && plan.path.starts_with("projects/") {
+                let name = service.project_page_name(&plan.path);
+                goat2_memory::labels::name_project_page(
+                    &plan.path,
+                    &mut plan.new_content,
+                    name.as_deref(),
+                );
+            }
+        }
+
         // Strict commit ordering: topic pages FIRST, L1 LAST; inside a page family, the order in
         // which every file receiving lines precedes the file losing them.
         gated_plans.sort_by_key(|p| {

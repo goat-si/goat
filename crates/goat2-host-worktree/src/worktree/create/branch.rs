@@ -1,5 +1,8 @@
 //! Branches, remotes and fetching the base commit for a new worktree.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
 use super::*;
 
 /// v1 `branchBaseConfigKey` (`gitBranchBaseKeys.ts:2`). The key is shared with v1 on the same
@@ -276,10 +279,29 @@ pub async fn remove_stale_temporary_packs(git: &Git, cwd: &Path, untouched_for: 
     removed
 }
 
+// Keep network waits independent of worktree add/remove. Owners and waiters
+// retain the mutex, and the next lookup prunes keys with neither.
+type FetchMutex = tokio::sync::Mutex<()>;
+static FETCHES: LazyLock<Mutex<HashMap<PathBuf, Weak<FetchMutex>>>> =
+    LazyLock::new(Default::default);
+
+fn fetch_mutex(key: PathBuf) -> Arc<FetchMutex> {
+    let mut active = FETCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    active.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = active.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(FetchMutex::new(()));
+    active.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
 /// `GitVcsDriverCore.ts:4621-4725`: fetch the base branch from its remote. `Ok(None)` when the
 /// remote has no such branch (a stale tracking ref is never used); any other fetch failure, such
 /// as no network, is an error. A stalled fetch is retried once after the packs it abandoned are
-/// cleared; another fetch winning the tracking-ref lock is retried once.
+/// cleared. External tracking-ref races get two brief retries across both attempts.
 pub async fn fetch_worktree_base_commit(
     git: &Git,
     cwd: &Path,
@@ -311,54 +333,71 @@ pub async fn fetch_with_stall(
         remote_name.as_str(),
         refspec.as_str(),
     ];
-    let once = || {
-        git.run(
-            "worktree.fetchBase",
-            cwd,
-            &args,
-            GitOptions {
-                env: NON_INTERACTIVE_ENV
-                    .iter()
-                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                    .collect(),
-                allow_non_zero_exit: true,
-                stall: Some(stall),
-                on_line,
-                stderr_watch: Some(&missing),
-                ..Default::default()
-            },
-        )
-    };
-    let run = || async {
-        let first = once().await?;
-        if !first.success() && is_ref_lock_failure(&first.stderr) {
-            return once().await;
-        }
-        Ok(first)
-    };
-    let result = match run().await {
-        Err(e) if e.reason == GitFailureReason::Stalled => {
-            let removed = remove_stale_temporary_packs(git, cwd, stall).await;
-            tracing::warn!(target: "goat2_host_worktree::worktree::create", cwd = %cwd.display(), removed, "worktree base fetch stalled; retrying once");
+    let mutex = fetch_mutex(crate::worktree::admin::key(git, cwd).await?);
+    let mut held = Arc::new(match mutex.clone().try_lock_owned() {
+        Ok(guard) => guard,
+        Err(_) => {
             if let Some(sink) = on_line {
-                let packs = match removed {
-                    0 => String::new(),
-                    1 => " after removing 1 abandoned temporary pack file".into(),
-                    n => format!(" after removing {n} abandoned temporary pack files"),
-                };
-                sink(&format!("{} Retrying once{packs}.", e.detail));
+                sink("Waiting for another worktree fetch in this repository.");
             }
-            run().await.map_err(|mut retry| {
-                if retry.reason == GitFailureReason::Stalled {
-                    retry.detail = format!(
-                        "{} It had already stalled once and was retried.",
-                        retry.detail
-                    );
-                }
-                retry
-            })?
+            mutex.clone().lock_owned().await
         }
-        other => other?,
+    });
+    let mut backoff = [50, 100].into_iter();
+    let mut stalled = false;
+    let result = loop {
+        let attempt = git
+            .run(
+                "worktree.fetchBase",
+                cwd,
+                &args,
+                GitOptions {
+                    env: NON_INTERACTIVE_ENV
+                        .into_iter()
+                        .chain([("LANGUAGE", "C")])
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                    allow_non_zero_exit: true,
+                    stall: Some(stall),
+                    on_line,
+                    stderr_watch: Some(&missing),
+                    hold_until_exit: Some(held.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        match attempt {
+            Ok(out)
+                if !out.success() && !out.stderr_watch_seen && is_ref_lock_failure(&out.stderr) =>
+            {
+                let Some(ms) = backoff.next() else { break out };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            Ok(out) => break out,
+            Err(mut e) if e.reason == GitFailureReason::Stalled => {
+                if stalled {
+                    e.detail
+                        .push_str(" It had already stalled once and was retried.");
+                    return Err(e);
+                }
+                stalled = true;
+                // The exit gate can still own the guard after a kill. Reacquire
+                // before inspecting packs or starting another Git process.
+                drop(held);
+                held = Arc::new(mutex.clone().lock_owned().await);
+                let removed = remove_stale_temporary_packs(git, cwd, stall).await;
+                tracing::warn!(target: "goat2_host_worktree::worktree::create", cwd = %cwd.display(), removed, "worktree base fetch stalled; retrying once");
+                if let Some(sink) = on_line {
+                    let packs = match removed {
+                        0 => String::new(),
+                        1 => " after removing 1 abandoned temporary pack file".into(),
+                        n => format!(" after removing {n} abandoned temporary pack files"),
+                    };
+                    sink(&format!("{} Retrying once{packs}.", e.detail));
+                }
+            }
+            Err(e) => return Err(e),
+        }
     };
     if !result.success() {
         if result.stderr_watch_seen {
@@ -395,8 +434,28 @@ pub async fn fetch_with_stall(
 }
 
 pub(super) fn is_ref_lock_failure(stderr: &str) -> bool {
-    let s = stderr.to_lowercase();
-    s.contains("cannot lock ref") || s.contains("unable to update local ref")
+    // v1 gitRemoteParsing.ts:108-117. Remote progress and hook messages
+    // prefixed with "remote:" must not turn other failures into retries.
+    stderr.lines().any(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        if line.starts_with("! ") && line.ends_with("(unable to update local ref)") {
+            return true;
+        }
+        let Some(message) = line
+            .strip_prefix("error: ")
+            .or_else(|| line.strip_prefix("fatal: "))
+        else {
+            return false;
+        };
+        message.starts_with("cannot lock ref ")
+            || (message.starts_with("unable to create ")
+                && (message.contains(".lock': file exists")
+                    || message.contains(".lock\": file exists")))
+            || (message.starts_with("fetching ref ")
+                && (message.ends_with("failed: incorrect old value provided")
+                    || message.ends_with("failed: reference already exists")))
+            || message.starts_with("unable to update local ref")
+    })
 }
 
 pub(super) async fn config_value(
@@ -563,4 +622,51 @@ pub async fn inspect_existing_branch(
         worktree_path,
         dirty,
     }))
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fetch_mutex_retains_waiters_and_prunes_idle_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("one");
+        let other = dir.path().join("two");
+        let owner = fetch_mutex(key.clone()).try_lock_owned().unwrap();
+        let mut waiting = Box::pin(fetch_mutex(key.clone()).lock_owned());
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        let independent = fetch_mutex(other.clone()).try_lock_owned().unwrap();
+        assert!(fetch_mutex(key.clone()).try_lock_owned().is_err());
+        drop(independent);
+        drop(owner);
+        // The queued waiter is the last strong reference. A new arrival
+        // cannot replace its mutex, even before the waiter is polled again.
+        assert!(fetch_mutex(key.clone()).try_lock_owned().is_err());
+        drop(waiting);
+        let next = fetch_mutex(key.clone()).try_lock_owned().unwrap();
+        assert!(!FETCHES.lock().unwrap().contains_key(&other));
+        drop(next);
+        let _other = fetch_mutex(other);
+        assert!(!FETCHES.lock().unwrap().contains_key(&key));
+    }
+
+    #[test]
+    fn only_local_ref_diagnostics_are_retried() {
+        for line in [
+            "error: fetching ref refs/remotes/origin/main failed: reference already exists",
+            "fatal: cannot lock ref 'refs/remotes/origin/main': is at a but expected b",
+            " ! a..b main -> origin/main (unable to update local ref)",
+            r#"fatal: Unable to create "C:\repo\refs\remotes\origin\main.lock": File exists"#,
+        ] {
+            assert!(is_ref_lock_failure(line), "{line}");
+            assert!(!is_ref_lock_failure(&format!("remote: {line}")), "{line}");
+        }
+        assert!(!is_ref_lock_failure(
+            "fatal: Unable to create 'file.lock': Permission denied"
+        ));
+        assert!(!is_ref_lock_failure(
+            "fatal: Unable to create 'file': File exists"
+        ));
+    }
 }

@@ -16,12 +16,13 @@ import { SETTINGS_GROUPS, settingsSection } from "../SettingsNav.tsx";
 import { MemorySettingsMain, type MemorySettingsTab } from "../MemorySettingsPage.tsx";
 import { markdownToEditorHtml, tiptapDocToMarkdown } from "./memoryMarkdownCodec.ts";
 import { containsForbiddenJargon } from "./memoryViewModel.ts";
-import { cleanups, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.tsx";
+import { cleanups, openProjects, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  localStorage.removeItem("goat2.memory.folders.v1.local");
   setWebLocaleForTest(null);
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
   document.body.innerHTML = "";
@@ -213,6 +214,8 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await flush(45);
 
     expect(fake.received.filter((frame) => frame.type === "memory_list_files").length).toBeGreaterThan(listCallsBefore);
+    expect(container.textContent).not.toContain("External Added");
+    openProjects(container);
     expect(container.textContent).toContain("External Added");
   });
 
@@ -638,6 +641,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
 
+    openProjects(container);
     // Revertible Remove sends memory_remove_file (distinct from Permanent Forget)
     await act(async () => {
       findButtonContaining(container, "goat2.md")?.click();

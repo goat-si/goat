@@ -25,6 +25,7 @@ pub trait MemoryLabelResolver: Send + Sync {
 ///
 /// - `projects/<slug>.md`: the project whose key sanitizes to `<slug>` (file names hold the
 ///   sanitized key). When two projects map to one slug the file stays unlabeled.
+/// - Project family members keep their topic and use the project as subtitle.
 /// - `threads/<id>.md`: the thread's title.
 /// - `bots/<id>/MEMORY.md`: the bot's name as title; other files under `bots/<id>/` get it as
 ///   subtitle and keep their own title.
@@ -34,7 +35,18 @@ pub trait MemoryLabelResolver: Send + Sync {
 pub fn apply_host_labels(entries: &mut [MemoryFileEntry], resolver: &dyn MemoryLabelResolver) {
     let mut projects: Option<BTreeMap<String, Option<String>>> = None;
     for entry in entries.iter_mut() {
-        if let Some(stem) = entry
+        if let Some(member) = goat2_memory::parts::parse_member_path(&entry.path)
+            && member.dir == "projects"
+        {
+            let by_slug = projects.get_or_insert_with(|| project_names_by_slug(resolver));
+            if let Some(Some(name)) = by_slug.get(member.stem) {
+                entry.subtitle = Some(name.clone());
+            }
+            entry.title.get_or_insert_with(|| match member.member {
+                goat2_memory::parts::FamilyMember::Part(n) => format!("Part {n}"),
+                goat2_memory::parts::FamilyMember::History => "History".to_owned(),
+            });
+        } else if let Some(stem) = entry
             .path
             .strip_prefix("projects/")
             .and_then(|rest| rest.strip_suffix(".md"))
@@ -72,7 +84,9 @@ pub fn apply_host_labels(entries: &mut [MemoryFileEntry], resolver: &dyn MemoryL
 }
 
 /// Sanitized project key -> name, `None` where two projects share a slug (ambiguous).
-fn project_names_by_slug(resolver: &dyn MemoryLabelResolver) -> BTreeMap<String, Option<String>> {
+pub(super) fn project_names_by_slug(
+    resolver: &dyn MemoryLabelResolver,
+) -> BTreeMap<String, Option<String>> {
     let mut by_slug: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (key, name) in resolver.project_names() {
         let Some(name) = non_blank(Some(name)) else {
@@ -92,16 +106,20 @@ fn non_blank(name: Option<String>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use goat2_contracts::MemoryFileKind;
 
-    struct Fixed;
+    pub(crate) struct Fixed;
 
     impl MemoryLabelResolver for Fixed {
         fn project_names(&self) -> Vec<(String, String)> {
             vec![
                 ("0b6f4c1e-1111".into(), "GOAT 2 데스크톱".into()),
+                (
+                    "38ad751d-d84f-a82d-eabc-111111111111".into(),
+                    "goat2".into(),
+                ),
                 ("dup/a".into(), "First".into()),
                 ("dup a".into(), "Second".into()),
                 ("blank".into(), "   ".into()),
@@ -238,5 +256,72 @@ mod tests {
             before.iter().map(|f| &f.path).collect::<Vec<_>>(),
             after.iter().map(|f| &f.path).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn project_shard_names_survive_legacy_reads_and_new_writes() {
+        use super::super::service::MemoryService;
+        use goat2_memory::EditRequest;
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home", true, false).unwrap();
+        let id = "38ad751d-d84f-a82d-eabc-111111111111";
+        let path = format!("projects/{id}/part-14.md");
+        let legacy = format!(
+            "---\ntitle: {id} (part 14)\ncustom: intact\n---\n# Build cache\n- Keep this.\n"
+        );
+        let write = |path: String, content: String| EditRequest {
+            path,
+            content,
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "tester".into(),
+            source: None,
+        };
+        svc.write_file(write(path.clone(), legacy.clone()))
+            .await
+            .unwrap();
+        let original = svc.read_file(path.clone(), false).await.unwrap();
+        svc.set_label_resolver(std::sync::Arc::new(Fixed));
+        let files = svc.list_files(None, true).await.unwrap();
+        let shard = files.iter().find(|f| f.path == path).unwrap();
+        assert_eq!(shard.subtitle.as_deref(), Some("goat2"));
+        assert_eq!(shard.title.as_deref(), Some("Build cache"));
+        assert_eq!(
+            original.content,
+            svc.read_file(path.clone(), false).await.unwrap().content
+        );
+        let main = format!("projects/{id}.md");
+        svc.remember(goat2_memory::RememberRequest {
+            scope: goat2_contracts::MemoryScope::Project,
+            text: "Check release notes before publishing.".into(),
+            project_key: Some(id.into()),
+            actor: "tester".into(),
+            memory_id: None,
+            thread_id: None,
+            source_id: None,
+            provenance: None,
+            taxonomy: None,
+        })
+        .await
+        .unwrap();
+        let remembered = svc.read_file(main.clone(), false).await.unwrap();
+        let fields = goat2_memory::io::parse_frontmatter(&remembered.content).fields;
+        assert_eq!(fields["projectname"], "goat2");
+        assert_eq!(fields["title"], "goat2");
+        svc.write_file(write(main.clone(), "# Release process\n".into()))
+            .await
+            .unwrap();
+        svc.write_file(write(path.clone(), legacy)).await.unwrap();
+        for (file, title) in [(main, "Release process"), (path, "Build cache")] {
+            let content = svc.read_file(file, false).await.unwrap().content;
+            let fields = goat2_memory::io::parse_frontmatter(&content).fields;
+            assert_eq!(fields["projectname"], "goat2");
+            assert_eq!(fields["title"], title);
+            if title == "Build cache" {
+                assert_eq!(fields["custom"], "intact");
+                assert!(content.ends_with("# Build cache\n- Keep this.\n"));
+            }
+        }
     }
 }

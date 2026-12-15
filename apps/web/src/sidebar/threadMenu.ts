@@ -9,6 +9,7 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // project here it shows under (remoteCardGroupOf), copies a link naming its machine, and keeps Project settings
 // disabled: Settings > Projects edits this machine's projects only (settingsScope.tsx SETTINGS_DEVICE_ONLY_PATHS).
 import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat2/contracts";
+import { hasDisplayParent } from "./threadParent.ts";
 import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import type { TimestampFormat } from "@goat2/contracts/settings";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
@@ -659,6 +660,7 @@ export function openSidebarThreadMenu(input: {
   readonly onArchive: (threadId: string) => void;
   readonly onError: (message: string) => void;
   readonly onOpenProjectSettings: (projectId: string | null) => void;
+  readonly threadParent?: { choose: () => void; top: () => void } | undefined;
   readonly onNewTopSection?: (member: string) => void;
   /** P15-6 (#5498): the host's thread groups, for "Move to section"; null when the host keeps none. */
   readonly threadSections?: { readonly groups: ReadonlyArray<ThreadGroup>; readonly port: SectionCommandPort } | null;
@@ -692,7 +694,16 @@ export function openSidebarThreadMenu(input: {
   const show = (menu: Awaited<ReturnType<typeof loadThreadSectionMenu>> | null) => void (async () => {
     const sectionItem = menu && sections ? menu.threadSectionMenuItem(card, sections.groups) : null;
     const local = input.onNewTopSection ? withSectionItem(items, topSectionItem(id)) : items;
-    const picked = await showContextMenuFallback(sectionItem ? withSectionItem(local, sectionItem) : local, position);
+    let entries: ReadonlyArray<ContextMenuItem> = sectionItem ? withSectionItem(local, sectionItem) : local;
+    if (input.threadParent) {
+      entries = withSectionItem(entries, { id: "move-under-thread", icon: "git-branch", label: webT("sidebar.move.under") });
+      if (hasDisplayParent(card)) {
+        entries = withSectionItem(entries, { id: "move-to-top-level", icon: "arrow-up-from-line", label: webT("sidebar.move.top") });
+      }
+    }
+    const picked = await showContextMenuFallback(entries, position);
+    if (picked === "move-under-thread") return input.threadParent?.choose();
+    if (picked === "move-to-top-level") return input.threadParent?.top();
     if (picked === null) return;
     if (input.onNewTopSection && runTopSectionPick(picked, id, input.onNewTopSection)) return;
     if (menu && sections && menu.runThreadSectionPick(picked, card, sections.groups, sections.port, input.onError)) return;

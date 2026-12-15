@@ -152,6 +152,7 @@ export function useThreadContextDragHandle(input: {
   readonly disabled: boolean;
   readonly refs?: ReadonlyArray<ScopedThreadRef>;
   readonly unrestricted?: boolean;
+  readonly onThreadParentDrag?: ((source: string, parent: string, drop: boolean) => boolean) | undefined;
 }): { onPointerDown: (event: ReactPointerEvent<Element>) => void } | undefined {
   const latestRef = useLatestRef(input);
   const activeSensorRef = useRef<SidebarPointerSensor | null>(null);
@@ -174,6 +175,22 @@ export function useThreadContextDragHandle(input: {
 
         activeSensorRef.current?.cancel();
         let sensor: SidebarPointerSensor | null = null;
+        const list = cur.onThreadParentDrag && event.currentTarget.closest("[data-goat2-thread-list]");
+        let marked: HTMLElement | null = null;
+        const mark = (row: HTMLElement | null) => {
+          if (marked === row) return;
+          marked?.removeAttribute("data-thread-parent-over");
+          row?.setAttribute("data-thread-parent-over", "true");
+          marked = row;
+        };
+        const overParent = (point: { x: number; y: number }, drop: boolean) => {
+          if (!list?.isConnected) return false;
+          const row = document.elementFromPoint(point.x, point.y)?.closest<HTMLElement>("[data-sidebar-row]");
+          const key = row?.dataset.sidebarRow;
+          const accepted = !!(row && key && list.contains(row) && cur.onThreadParentDrag?.(cur.threadKey, key, drop));
+          mark(accepted && row ? row : null);
+          return accepted;
+        };
         // Document-owned sensor survives row virtualization/unmount during drag (v1 CommandPalette.drag.ts:17)
         // and cleans itself up on pointerup, pointercancel, Escape, blur, pagehide, resize, or visibilitychange.
         sensor = new SidebarPointerSensor({
@@ -185,15 +202,19 @@ export function useThreadContextDragHandle(input: {
               activeSensorRef.current = attached;
             },
             onFinish: () => {
+              mark(null);
               if (activeSensorRef.current === sensor) {
                 activeSensorRef.current = null;
               }
               endThreadContextDrag();
             },
-            onDrop: (point) => dropThreadContext(point, dropRefs),
+            onDrop: (point) => overParent(point, true) || dropThreadContext(point, dropRefs),
           },
           onStart: () => {},
-          onMove: (point) => moveThreadContextDrag(point, { title: cur.title, count: dropRefs.length }),
+          onMove: (point) => {
+            overParent(point, false);
+            moveThreadContextDrag(point, { title: cur.title, count: dropRefs.length });
+          },
           onPending: () => {},
           onAbort: () => {},
           onCancel: () => {},

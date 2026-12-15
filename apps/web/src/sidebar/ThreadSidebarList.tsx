@@ -12,6 +12,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
+import { useThreadParent } from "./useThreadParent.tsx";
 import { usePinnedRowsDnd } from "./usePinnedRowsDnd.ts";
 import { DndContext, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -24,6 +25,7 @@ import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat2/c
 import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client-runtime/state/thread-list-priority";
 import { SidebarSearchResultRow, SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../components/sidebar/SidebarOpenSubagent.tsx";
+import { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
 import { useLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 import { planPinnedReorder } from "@goat2/client/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat2/client/snooze-presets";
@@ -50,8 +52,7 @@ import { SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardEnvironmentId, cardShell, effectiveWokeAt, projectFolderOf, resolveCardWokeAt, type Goat2EnvironmentThreadShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { uiStateActions, useUiStateStore } from "../uiStateStore.ts";
-import { Goat2SidebarLaunchGroup } from "./Goat2SidebarLaunchGroup.tsx";
-import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
+import { useLaunchControls } from "./Goat2SidebarLaunchGroup.tsx";
 import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
 import { resolveSidebarRowVariant, useEffectiveSidebarRows } from "./sidebarRowLayout.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
@@ -68,7 +69,7 @@ import { SidebarOrganizeRow, SidebarOrganizeUiScope } from "./SidebarOrganizePop
 import { ThreadSidebarArchivedView, ThreadSidebarFlatView, ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
 import { useStatusFleet } from "./sidebarLiveHeads.ts";
 import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
-import { SidebarRowItem, useClosedLaunchGroups } from "./SidebarRowItem.tsx";
+import { SidebarRowItem } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndoNotice.tsx";
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
 import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
@@ -204,6 +205,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const isSearching = search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
+  const threadParent = useThreadParent(hostClient, cards, cardByKey, localNodeId, props.onError);
   const pager = hostClient?.projectPages;
   const pages = useSidebarPages(pager);
   const budgets = useProjectBudgets();
@@ -298,10 +300,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   });
 
   const {
-    now, nowMs, visible, attentionByOwnerKey, fold: baseFold, dotStateByKey, sectionByKey,
+    now, nowMs, visible, attentionByOwnerKey, sectionByKey,
     priorityRows, sortedPins, snoozedRows, activeRows, threads, urgentKeys,
   } = partition;
-  const fold = useProjectLaunchFold(baseFold, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf);
+  const { fold, launchSummaryByParentKey } = useProjectLaunchFold(partition, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf);
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
   const activeRootKey = launchRootKey(fold, activeKey);
 
@@ -348,12 +350,12 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       return match ? [[matchKey, match] as const] : [];
     }),
   );
-  const searchOpenKey = (thread: EnvironmentThreadShell) => threadKey(thread.id as string, cardByKey.get(keyOf(thread))?.machine);
-  const searchResultIds = searchResults.map(searchOpenKey);
+  const openKeyOf = (thread: EnvironmentThreadShell) => threadKey(thread.id as string, cardByKey.get(keyOf(thread))?.machine);
+  const searchResultIds = searchResults.map(openKeyOf);
   const searchResultFinds = new Map(
     threadContentResults.flatMap((thread) => {
       const match = threadSearchMatchByKey.get(threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }));
-      return match ? [[searchOpenKey(thread), findForMessageMatch(match, threadSearch.query)] as const] : [];
+      return match ? [[openKeyOf(thread), findForMessageMatch(match, threadSearch.query)] as const] : [];
     }),
   );
   const searchResultsKey = `${searchResultIds.join("\n")}\0${threadSearch.query}\0${[...searchResultFinds.entries()].map(([id, f]) => `${id}:${f.query}:${f.start?.entryId ?? ""}`).join("|")}`;
@@ -385,9 +387,28 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // every row drops its sort transform.
   const [pinContextDrag, setPinContextDrag] = useState(false);
   const settledOrder = props.foldOpen ? shelf.listed : shelf.rendered;
-  const virtualized =
-    priorityRows.length + pinnedRows.length + activeRows.length + visibleSnoozed.length + settledOrder.length >=
-    SIDEBAR_VIRTUALIZE_THRESHOLD;
+  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey);
+  const shownChildrenOf = groups.shownChildren;
+  // PERF-P0-05: the launched threads folded out of sight keep the cards the list has through their routine frames.
+  usePublishFoldedOutOfSight({ roots: fold.roots, childrenByParentKey: fold.childrenByParentKey, isExpanded: groups.isExpanded, shownChildrenOf, keyOf, machineOf: (key) => cardByKey.get(key)?.machine, searching: isSearching });
+  const foldedSectionOf = (child: EnvironmentThreadShell): SidebarSection => {
+    const childCard = cardByKey.get(keyOf(child));
+    return childCard !== undefined && cardSnoozed(childCard, nowMs) ? "snoozed" : child.pinnedAt != null ? "pinned" : ownRank(child) !== null ? "priority" : "settled";
+  };
+  // Skip building even a candidate if the fully expanded forest would fit.
+  const rootCount = priorityRows.length + pinnedRows.length + activeRows.length + visibleSnoozed.length + settledOrder.length;
+  const candidate = !isSearching && !archivedOnly && !isGroupedNonActivity && rootCount + fold.folded.length >= SIDEBAR_VIRTUALIZE_THRESHOLD
+    ? buildSidebarVirtualItems({
+        priorityRows, pinnedRows, activeRows, snoozedRows, visibleSnoozed,
+        snoozedOpen: props.snoozedOpen,
+        settledRows: shelf.rendered, settledControls: shelf.controls, settledOrder,
+        settledCount: shelf.count, foldOpen: props.foldOpen, keyOf, openKey: openKeyOf,
+        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf },
+        isUnread: (key) => cardByKey.get(key)?.unread === true,
+      })
+    : null;
+  const virtualModel = candidate && candidate.orderedThreadIds.length >= SIDEBAR_VIRTUALIZE_THRESHOLD ? candidate : null;
+  const virtualized = virtualModel !== null;
   const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   // A landed drop has nothing left to hold: let it go in the render that sees it land.
@@ -448,12 +469,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     })();
   };
 
-  // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
-  // they stay open), a collapse on the open thread's path held until the route changes; "+N more" until a collapse.
-  const groups = useLaunchGroupShowMore(fold, activeKey);
-  const shownChildrenOf = (parentKey: string) => shownLaunchChildrenWithAttention(fold.childrenByParentKey.get(parentKey) ?? [], { expanded: groups.isExpanded(parentKey), baseShown: groups.shownChildren(parentKey), stateByKey: fold.stateByKey, keyOf });
-  // PERF-P0-05: the launched threads folded out of sight keep the cards the list has through their routine frames.
-  usePublishFoldedOutOfSight({ roots: fold.roots, childrenByParentKey: fold.childrenByParentKey, isExpanded: groups.isExpanded, shownChildrenOf, keyOf, machineOf: (key) => cardByKey.get(key)?.machine, searching: isSearching });
   const canStopTaskChild = (card: Goat2SidebarCard) => card.parent != null && card.fenced == null && card.workspace?.preparation !== "failed" && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
   const navigate = useNavigate();
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
@@ -507,6 +522,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     openSidebarThreadMenu({
       card, position, fromSearch, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
+      threadParent: threadParent.menu(key, card),
       onNewTopSection: setNewSectionMember,
       threadSections: threadGroups && hostClient ? { groups: threadGroups, port: hostClient } : null,
       onOpenThread: props.onOpenThread,
@@ -537,19 +553,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const handleCancelRename = () => setRenaming(null);
   const providerEntries = providerEntriesOf(props.providers);
 
-  const { toggleGroup, showAllGroup, launchGroupOf } = useClosedLaunchGroups(groups, (childKey) => (fold.stateByKey.get(childKey) ?? "finished") + "/" + (dotStateByKey.get(childKey) ?? "finished"));
-  const foldedSectionOf = (child: EnvironmentThreadShell): SidebarSection => {
-    const childCard = cardByKey.get(keyOf(child));
-    return childCard !== undefined && cardSnoozed(childCard, nowMs) ? "snoozed" : child.pinnedAt != null ? "pinned" : ownRank(child) !== null ? "priority" : "settled";
-  };
-  const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim"): ReactNode => {
+  const { control, more } = useLaunchControls(launchSummaryByParentKey, groups);
+  const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim", depth = 0): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
     const key = keyOf(thread);
     // deriveSidebarShells files every shell's card under its key; a shell without one has nothing to show.
     const card = cardByKey.get(key);
     if (card === undefined) return null;
-    const children = fold.childrenByParentKey.get(key);
-    const expanded = groups.isExpanded(key);
     const isSnoozed = cardSnoozed(card, nowMs);
     const variantAction = isSnoozed
       ? "unsnooze"
@@ -564,6 +574,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     return (
       <SidebarRowItem key={key} hoverCard={card} hoverKey={key} hoverDragging={draggingPinKey !== null} onOpenHoverThread={props.onOpenThread}
           sortableId={key}
+          onThreadParentDrag={threadParent.drag}
           sortableDisabled={!reorderablePin}
           contextDrag={pinContextDrag}
           thread={thread}
@@ -572,7 +583,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           dropPending={pinDrop !== null}
           openSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) ? openChildShell : null}
           childAttention={childAttentionOf(key)}
-          launchGroup={children === undefined ? undefined : launchGroupOf(key, children.map(keyOf), expanded, () => <Goat2SidebarLaunchGroup parentKey={key} threads={children} stateByKey={fold.stateByKey} dotStateByKey={dotStateByKey} shownChildren={shownChildrenOf(key)} expanded={expanded} onToggle={toggleGroup} onShowAll={showAllGroup} keyOf={keyOf} renderRow={(child) => renderRow(child, foldedSectionOf(child), key, rowVariant)} />)}
+          launchGroup={control(key, depth, virtualized ? undefined : (child) => renderRow(child, foldedSectionOf(child), key, rowVariant, depth + 1))}
           onOpenDelegatedChild={handleOpenThreadRef}
           onStopDelegatedChild={delegatedHandlers.stop}
           onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
@@ -624,8 +635,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...activeRows, ...shelf.rendered, ...visibleSnoozed];
   const itemsKey = renderedRoots.map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
+  const [launchAnchor] = useState(createLaunchScrollAnchor);
   const attachList = useCallback((node: HTMLUListElement | null) => {
     if (!node) return;
+    launchAnchor.restorePlain(node);
     const created = createSidebarListMotion(node);
     motion.current = created;
     created.update(false);
@@ -633,7 +646,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       created.dispose();
       if (motion.current === created) motion.current = null;
     };
-  }, []);
+  }, [launchAnchor]);
   useLayoutEffect(() => {
     motion.current?.update(true);
   }, [itemsKey]);
@@ -714,24 +727,22 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       setReleaseVersion((v) => v + 1);
     });
   };
-  // Unread is a bold title (structure/71 O-4); virtualized roots use data-goat2-unread in sidebar.css (O(1)),
+  // Unread is a bold title (structure/71 O-4); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
   // grouped views emit bounded rules only for their windowed rows, and Activity non-virtualized mode checks only drawn rows.
   const unreadRules = (() => {
-    if (archivedOnly || isGroupedNonActivity || (virtualized && fold.childrenByParentKey.size === 0)) return "";
+    if (archivedOnly || isGroupedNonActivity || virtualized) return "";
     const unreadKeys: string[] = [];
     const seen = new Set<string>();
-    const visit = (thread: EnvironmentThreadShell, includeSelf: boolean) => {
+    const visit = (thread: EnvironmentThreadShell) => {
       const key = keyOf(thread);
-      if (includeSelf) {
-        if (seen.has(key)) return;
-        seen.add(key);
-        if (cardByKey.get(key)?.unread === true) unreadKeys.push(key);
-      }
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (cardByKey.get(key)?.unread === true) unreadKeys.push(key);
       if (fold.childrenByParentKey.has(key) && groups.isExpanded(key)) {
-        for (const child of shownChildrenOf(key)) visit(child, true);
+        for (const child of shownChildrenOf(key)) visit(child);
       }
     };
-    for (const root of renderedRoots) visit(root, !virtualized);
+    for (const root of renderedRoots) visit(root);
     if (unreadKeys.length === 0) return "";
     return unreadKeys
       .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
@@ -766,22 +777,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       </Fragment>
     );
   };
-  const virtualModel = !isSearching && virtualized
-    ? buildSidebarVirtualItems({
-        priorityRows,
-        pinnedRows,
-        activeRows,
-        snoozedRows,
-        visibleSnoozed,
-        snoozedOpen: props.snoozedOpen,
-        settledRows: shelf.rendered,
-        settledControls: shelf.controls, settledOrder,
-        settledCount: shelf.count,
-        foldOpen: props.foldOpen,
-        keyOf,
-        isUnread: (key) => cardByKey.get(key)?.unread === true,
-      })
-    : null;
   const usesOwnScroller = isSearching
     ? searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD
     : !archivedOnly && !isGroupedNonActivity && virtualModel !== null;
@@ -892,7 +887,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             rowLayout={rowLayout}
             items={virtualModel.items}
             orderedThreadIds={virtualModel.orderedThreadIds}
-            activeKey={activeRootKey}
+            activeKey={activeKey}
             draggingPinKey={draggingPinKey}
             renamingKey={renaming?.key ?? null}
             canMarkAllRead={canMarkAllRead}
@@ -901,8 +896,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onClearRead={() => runRead(clearPlan())}
             onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
             onToggleFold={() => props.onFoldOpenChange(!props.foldOpen)}
-            renderThreadRow={(thread, section) => renderRow(thread, section)}
-            extraData={{ rowLayout, detailLine, launchGroups: [...fold.childrenByParentKey.keys()].map((key) => [key, groups.isExpanded(key), shownChildrenOf(key).map(keyOf)]), activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            renderThreadRow={renderRow}
+            launchAnchor={launchAnchor}
+            onShowMore={more}
+            extraData={{ rowLayout, detailLine, launchSummaryByParentKey, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
@@ -977,6 +974,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ) : (
         <div
           data-thread-sidebar-scroll=""
+          onClickCapture={(event) => launchAnchor.capture(event.target, event.currentTarget)}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"
         >
           {listContent}
@@ -986,6 +984,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />
+    {threadParent.picker}
     {newSectionMember !== null && <DeferredTopSectionDialog member={newSectionMember} close={() => setNewSectionMember(null)} />}
     <OrchestrationBoardHost client={hostClient} onOpenThread={props.onOpenThread} onError={props.onError} />
     </InThreadSidebar>

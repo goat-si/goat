@@ -70,6 +70,38 @@ describe("foldLaunchedThreads", () => {
     expect(launchAncestorKeys(result, key("grandchild"))).toEqual([key("child"), key("root")]);
   });
 
+  it("only the natural launcher follows a hidden subagent to its owner", () => {
+    const owner = thread("owner");
+    const helper = thread("helper", { subagentOf: "owner" });
+    const launched = thread("launched", { launchedBy: "helper" });
+    const moved = { ...thread("moved", { launchedBy: "owner" }), organizedParentThreadId: "helper" };
+    const pinned = { ...thread("pinned", { pinned: true }), organizedParentThreadId: "owner" };
+    const result = fold([owner, launched, moved, pinned], [helper]);
+    expect(ids(result.roots)).toEqual(["owner", "moved", "pinned"]);
+    expect(ids(result.childrenByParentKey.get(key("owner")) ?? [])).toEqual(["launched"]);
+  });
+
+  it("rechecks equal-size sibling swaps and refreshes shells without mutating old groups", () => {
+    const left = thread("left");
+    const right = thread("right");
+    const a = { ...thread("a"), organizedParentThreadId: "left" };
+    const b = { ...thread("b"), organizedParentThreadId: "right" };
+    const c = thread("c", { launchedBy: "right" });
+    const previous = fold([left, right, a, b, c]);
+    const aMoved = { ...a, organizedParentThreadId: "right" };
+    const bMoved = { ...b, organizedParentThreadId: "left" };
+    const visible = [left, right, aMoved, bMoved, c];
+    const moved = foldLaunchedThreads({ previous, visible, all: visible, now: NOW });
+    expect(ids(moved.childrenByParentKey.get(key("left")) ?? [])).toEqual(["b"]);
+    expect(ids(moved.childrenByParentKey.get(key("right")) ?? [])).toEqual(["a", "c"]);
+    const refreshed = { ...aMoved };
+    const updated = [left, right, c, refreshed, bMoved];
+    const next = foldLaunchedThreads({ previous: moved, visible: updated, all: updated, now: NOW });
+    expect(next.childrenByParentKey.get(key("right"))?.[0]).toBe(refreshed);
+    expect(moved.childrenByParentKey.get(key("right"))?.[0]).toBe(aMoved);
+    expect(next.childrenByParentKey.get(key("left"))).toBe(moved.childrenByParentKey.get(key("left")));
+  });
+
   it("folds across machines only when the launcher's environment is loaded here", () => {
     const remote = thread("remote-lane", {
       environmentId: OTHER,

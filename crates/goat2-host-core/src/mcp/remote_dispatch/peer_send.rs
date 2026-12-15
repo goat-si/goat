@@ -36,14 +36,19 @@ pub(super) async fn handle_remote_organize(
             false,
         );
     };
-    let (card, ceiling, _launcher) = match remote_write_target(
-        host,
-        peer,
-        &caller_thread_id,
-        Some(caller_runtime_mode),
-        &thread_id,
-        access,
-    ) {
+    // Resolve each endpoint independently. Workers need both launch bindings, which
+    // may have different ceilings. Check before looking up even a completed receipt.
+    let target = |id: &ThreadId| {
+        remote_write_target(
+            host,
+            peer,
+            &caller_thread_id,
+            Some(caller_runtime_mode.clone()),
+            id,
+            access,
+        )
+    };
+    let (card, ceiling, _) = match target(&thread_id) {
         Ok(target) => target,
         Err(e) => return *e,
     };
@@ -62,10 +67,18 @@ pub(super) async fn handle_remote_organize(
     // mark_unread changes nothing here, so it needs no key.
     enum Act {
         Op(OrganizeOp),
+        DisplayParent(Option<(ThreadId, RuntimeMode)>),
         Direct(goat2_contracts::ThreadOrganizeInput),
     }
     let archiving = matches!(input, In::Archive { .. });
     let act = match input {
+        In::Reparent {
+            parent_thread_id, ..
+        } => match target(&parent_thread_id) {
+            Ok((parent, limit, _)) => Act::DisplayParent(Some((parent.id, limit))),
+            Err(e) => return *e,
+        },
+        In::Unparent { .. } => Act::DisplayParent(None),
         In::Settle { .. } => Act::Op(OrganizeOp::Settle {
             settled_at: None,
             expected_latest_run_id: None,
@@ -90,6 +103,12 @@ pub(super) async fn handle_remote_organize(
         Err(answer) => return *answer,
     };
     let result = match act {
+        Act::DisplayParent(parent) => host.set_thread_parent(
+            &card.id,
+            parent.as_ref().map(|(id, _)| id),
+            Some(&ceiling),
+            parent.as_ref().map(|(_, limit)| limit),
+        ),
         Act::Direct(action) => host.apply_outside_client_organize(&card.id, action, &ceiling),
         Act::Op(op) => match host
             .organize_with_ceiling(&card.id, op, ceiling.clone())

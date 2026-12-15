@@ -1,7 +1,6 @@
 // GOAT 2 seam (PERF-P0-05, lane goat2_perf_renderer): one thread sidebar row, v1's SortableThreadRow inside the GOAT 2
 // hover preview, as ThreadSidebarList draws it.
-import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { useLatestRef } from "../lib/useLatest.ts";
+import { memo, type ComponentProps } from "react";
 import { persistenceEnabled } from "@goat2/client/persistence";
 import { SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
 import type { HostClient } from "../host/client.ts";
@@ -42,35 +41,3 @@ export const SidebarRowItem = memo(function SidebarRowItem({ hoverCard, hoverKey
     </SidebarThreadHoverPreview>
   );
 });
-
-/**
- * A closed launch group draws only its summary and dots, from each child's fold state (Goat2SidebarLaunchGroup.tsx).
- * While those states stay the same its element is reused (PERF-P0-05), so a folded thread's card frame that changes
- * nothing the group draws leaves the launcher's memoized row alone. An open group is drawn fresh: it lists the rows.
- * The toggle and show-all handlers are made once and call the latest groups, so a reused element never acts on an old
- * route.
- */
-export function useClosedLaunchGroups(
-  groups: { readonly toggle: (parentKey: string) => void; readonly showAll: (parentKey: string) => void },
-  childState: (childKey: string) => string,
-) {
-  const groupsRef = useLatestRef(groups);
-  const [actions] = useState(() => ({
-    toggleGroup: (parentKey: string) => groupsRef.current.toggle(parentKey),
-    showAllGroup: (parentKey: string) => groupsRef.current.showAll(parentKey),
-  }));
-  const closed = useRef(new Map<string, { readonly summary: string; readonly element: ReactNode }>());
-  const launchGroupOf = (parentKey: string, childKeys: readonly string[], expanded: boolean, draw: () => ReactNode): ReactNode => {
-    if (expanded) {
-      closed.current.delete(parentKey);
-      return draw();
-    }
-    const summary = childKeys.map((childKey) => childKey + "=" + childState(childKey)).join(",");
-    const cached = closed.current.get(parentKey);
-    if (cached?.summary === summary) return cached.element;
-    const element = draw();
-    closed.current.set(parentKey, { summary, element });
-    return element;
-  };
-  return { ...actions, launchGroupOf };
-}

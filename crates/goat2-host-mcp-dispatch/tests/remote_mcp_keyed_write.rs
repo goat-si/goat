@@ -190,6 +190,58 @@ async fn remote_mcp_full_keyed_writes_preserve_scope_and_respect_disable() {
         "thread.organize pin must have persisted on the host card"
     );
 
+    // Remote MCP Connect uses the same outside-client policy and caller-scoped replay.
+    let parent = goat2_contracts::ThreadId::new("remote-parent");
+    let created = goat2_host_core::thread_actions::fallback_thread_created_from_card(
+        &host.store().card(&thread_id).unwrap(),
+    );
+    host.store().create(&parent, created).unwrap();
+    let move_under = json!({
+        "threadId":thread_id,"action":"reparent","parentThreadId":parent,
+        "clientRequestId":"rmcp-move"
+    });
+    let organize = async |scope, id, args| {
+        let grant = RemoteExternalMcp {
+            scope,
+            ..remote.clone()
+        };
+        call_remote_tool(&dispatcher, grant, id, "thread.organize", args)
+            .await
+            .2
+    };
+    let denied = organize(RemoteMcpScope::Read, 5, move_under.clone()).await;
+    assert_eq!(denied["error"]["reason"], "capability_denied", "{denied}");
+    let first = organize(RemoteMcpScope::Full, 6, move_under.clone()).await;
+    assert_eq!(first["status"], "ok", "{first}");
+    assert_eq!(
+        host.store()
+            .card(&thread_id)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(Some(parent))
+    );
+    let cleared = organize(
+        RemoteMcpScope::Full,
+        7,
+        json!({
+            "threadId":thread_id,"action":"unparent","clientRequestId":"rmcp-top"
+        }),
+    )
+    .await;
+    assert_eq!(cleared["status"], "ok", "{cleared}");
+    let replay = organize(RemoteMcpScope::Full, 8, move_under).await;
+    assert_eq!(
+        replay["value"]["sequence"], first["value"]["sequence"],
+        "{replay}"
+    );
+    assert_eq!(
+        host.store()
+            .card(&thread_id)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(None)
+    );
+
     // 2b. `goat_describe` over Remote MCP under `mcp:full` must mark non-outside-client tools unavailable.
     let desc_body = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",

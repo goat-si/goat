@@ -151,6 +151,11 @@ parent: ParentRef | null,
  */
 launchedBy?: LaunchLineage,
 /**
+ * Sidebar only. Absent follows launch lineage, null forces top level, an ID groups
+ * this thread under another thread on the same machine. Does not confer ownership.
+ */
+organizedParentThreadId?: ThreadId | null,
+/**
  * What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by
  * the host when the thread is created (`thread.created` `botWorkKind`) and never changed.
  * Set only on threads a bot's thread started or launched (a registered bot's session thread,

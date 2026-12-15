@@ -166,6 +166,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ListDeleteReceipts { .. }
         | Command::RestoreDeletedThread { .. }
         | Command::PurgeDeleteReceipt { .. }
+        | Command::SetThreadParent { .. }
         | Command::PinThread { .. }
         | Command::RegenerateThreadTitle { .. }
         | Command::ReorderPinnedThread { .. }

@@ -67,8 +67,13 @@ fn registry_schema_fields_match_structs() {
     fn fields_of<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value, args: Value) {
         let value: T = serde_json::from_value(args).unwrap();
         let serialized = serde_json::to_value(value).unwrap();
-        let actual: std::collections::BTreeSet<_> =
-            serialized.as_object().unwrap().keys().cloned().collect();
+        serialized_fields(e, [serialized]);
+    }
+    fn serialized_fields(e: &Value, variants: impl IntoIterator<Item = Value>) {
+        let mut actual = std::collections::BTreeSet::new();
+        for variant in variants {
+            actual.extend(variant.as_object().unwrap().keys().cloned());
+        }
         let expected: std::collections::BTreeSet<_> = e["inputSchema"]["properties"]
             .as_object()
             .unwrap()
@@ -87,9 +92,15 @@ fn registry_schema_fields_match_structs() {
             }
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
             "thread.organize" => {
-                let mut args = e["examples"][0]["args"].clone();
-                args["host"] = json!("peer-b");
-                fields_of::<goat2_contracts::ThreadOrganizeInput>(e, args);
+                // snoozedUntil and parentThreadId cannot appear on the same action.
+                serialized_fields(
+                    e,
+                    e["examples"].as_array().unwrap().iter().map(|example| {
+                        let input: goat2_contracts::ThreadOrganizeInput =
+                            serde_json::from_value(example["args"].clone()).unwrap();
+                        serde_json::to_value(input).unwrap()
+                    }),
+                );
             }
             "thread.start" => {
                 // Absent-only optional fields are omitted on the wire when None (C5-41).
@@ -659,4 +670,48 @@ fn registry_schema_fields_match_structs() {
             path => panic!("no schema comparison for {path}"),
         }
     }
+}
+
+#[test]
+fn display_parent_schema_matches_keyed_organize_actions() {
+    let entry = entry("thread.organize").unwrap();
+    let schema = jsonschema::validator_for(&entry["inputSchema"]).unwrap();
+    for args in [
+        json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move"}),
+        json!({"action":"unparent","clientRequestId":"top"}),
+    ] {
+        assert!(schema.is_valid(&args), "{args}");
+    }
+    for args in [
+        json!({"action":"reparent","parentThreadId":"target"}),
+        json!({"action":"reparent","clientRequestId":"move"}),
+        json!({"action":"reparent","parentThreadId":" ","clientRequestId":"move"}),
+        json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","parentHost":"elsewhere"}),
+        json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","snoozedUntil":"2030-01-01T00:00:00Z"}),
+        json!({"action":"unparent"}),
+        json!({"action":"unparent","clientRequestId":"top","parentThreadId":null}),
+        json!({"action":"unparent","clientRequestId":"top","parentThreadId":"target"}),
+        json!({"action":"pin","clientRequestId":"pin","parentThreadId":"target"}),
+    ] {
+        assert!(!schema.is_valid(&args), "{args}");
+        assert!(serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args).is_err());
+    }
+}
+
+#[test]
+fn display_parent_outside_client_needs_destination_read_scope() {
+    let client = crate::auth::ClientTokenGrant {
+        token_id: "operate-only".into(),
+        label: "Operate only".into(),
+        mode: crate::auth::ClientTokenMode::FullAccess,
+        scopes: vec![crate::auth::SCOPE_ORCHESTRATION_OPERATE.to_owned()],
+    };
+    let entry = entry("thread.organize").unwrap();
+    let policy = |args: Value| {
+        super::check_outside_client_policy(&client, "thread.organize", entry, Some(&args))
+            .map_err(Box::new)
+    };
+    let denied = policy(json!({"action":"reparent","threadId":"child","parentThreadId":"parent","clientRequestId":"move"})).unwrap_err();
+    assert_eq!(denied.reason, "capability_denied");
+    policy(json!({"action":"unparent","threadId":"child","clientRequestId":"top"})).unwrap();
 }

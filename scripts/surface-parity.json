@@ -451,6 +451,9 @@
         "web": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
         "hosted": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens"
       },
+      "client:set_thread_parent": {
+        "mobile": "na: display nesting is a desktop and web Threads sidebar action. Mobile uses its own flat thread list and does not issue this sidebar command."
+      },
       "client:ssh_connect": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },

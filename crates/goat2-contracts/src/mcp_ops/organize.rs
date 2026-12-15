@@ -11,6 +11,30 @@ use super::*;
     deny_unknown_fields
 )]
 pub enum ThreadOrganizeInput {
+    Reparent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[schemars(with = "ProjectText")]
+        parent_thread_id: ThreadId,
+        client_request_id: KeyedClientRequestId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
+    },
+    Unparent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        client_request_id: KeyedClientRequestId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
+    },
     Pin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -149,6 +173,8 @@ struct ThreadOrganizeInputRaw {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     thread_id: Option<ProjectText>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+    parent_thread_id: Option<ProjectText>,
     action: ThreadOrganizeAction,
     #[serde(
         default,
@@ -177,10 +203,28 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
         let client_request_id = raw.client_request_id;
         let snoozed_until = raw.snoozed_until;
         let host = raw.host;
-        if raw.action != ThreadOrganizeAction::Snooze && snoozed_until.is_some() {
+        if (raw.action != ThreadOrganizeAction::Snooze && snoozed_until.is_some())
+            || (raw.action != ThreadOrganizeAction::Reparent && raw.parent_thread_id.is_some())
+        {
             return Err(de::Error::custom("invalid input"));
         }
         Ok(match raw.action {
+            ThreadOrganizeAction::Reparent => Self::Reparent {
+                thread_id,
+                parent_thread_id: raw
+                    .parent_thread_id
+                    .map(|id| ThreadId::from(id.as_str()))
+                    .ok_or_else(|| de::Error::custom("invalid input"))?,
+                client_request_id: client_request_id
+                    .ok_or_else(|| de::Error::custom("invalid input"))?,
+                host,
+            },
+            ThreadOrganizeAction::Unparent => Self::Unparent {
+                thread_id,
+                client_request_id: client_request_id
+                    .ok_or_else(|| de::Error::custom("invalid input"))?,
+                host,
+            },
             ThreadOrganizeAction::Pin => Self::Pin {
                 thread_id,
                 client_request_id,
@@ -235,7 +279,9 @@ impl ThreadOrganizeInput {
     /// The thread the action names; absent means the calling thread.
     pub fn thread_id(&self) -> Option<&ThreadId> {
         match self {
-            Self::Pin { thread_id, .. }
+            Self::Reparent { thread_id, .. }
+            | Self::Unparent { thread_id, .. }
+            | Self::Pin { thread_id, .. }
             | Self::Unpin { thread_id, .. }
             | Self::Snooze { thread_id, .. }
             | Self::Unsnooze { thread_id, .. }
@@ -250,6 +296,12 @@ impl ThreadOrganizeInput {
     /// The retry key of this call.
     pub fn client_request_id(&self) -> Option<&KeyedClientRequestId> {
         match self {
+            Self::Reparent {
+                client_request_id, ..
+            }
+            | Self::Unparent {
+                client_request_id, ..
+            } => Some(client_request_id),
             Self::Pin {
                 client_request_id, ..
             }
@@ -283,7 +335,9 @@ impl ThreadOrganizeInput {
     /// The machine that owns the thread; absent means this machine.
     pub fn host(&self) -> Option<&McpHost> {
         match self {
-            Self::Pin { host, .. }
+            Self::Reparent { host, .. }
+            | Self::Unparent { host, .. }
+            | Self::Pin { host, .. }
             | Self::Unpin { host, .. }
             | Self::Snooze { host, .. }
             | Self::Unsnooze { host, .. }
@@ -298,7 +352,9 @@ impl ThreadOrganizeInput {
     /// The same action without its host: what the owning machine runs as its own call.
     pub fn without_host(mut self) -> Self {
         match &mut self {
-            Self::Pin { host, .. }
+            Self::Reparent { host, .. }
+            | Self::Unparent { host, .. }
+            | Self::Pin { host, .. }
             | Self::Unpin { host, .. }
             | Self::Snooze { host, .. }
             | Self::Unsnooze { host, .. }
@@ -315,6 +371,8 @@ impl ThreadOrganizeInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadOrganizeAction {
+    Reparent,
+    Unparent,
     Pin,
     Unpin,
     Snooze,

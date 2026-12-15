@@ -6,7 +6,7 @@
 // fold took ~15 ms per sidebar update. Equivalence with v1's full fold: launchFoldFamilies.test.ts.
 import {
   foldLaunchedThreads,
-  foldsUnderLauncherRow,
+  launchFoldParentKey,
   LAUNCH_GROUP_CHILD_LIMIT,
   type LaunchFold,
   type LaunchFoldThread,
@@ -47,11 +47,14 @@ export function foldLaunchedThreadsByFamily<T extends LaunchFoldThread>(input: F
   const allByKey = new Map(input.all.map((thread) => [keyOf(thread), thread] as const));
   const family = new Set<string>();
   for (const thread of input.visible) {
-    const launcher = thread.source.launchedBy;
-    if (launcher === undefined || !foldsUnderLauncherRow(thread)) continue;
+    let at = launchFoldParentKey(thread);
+    if (at === null) continue;
     family.add(keyOf(thread));
-    // v1 launcherKeyOf, then the subagent-owner chain resolveRow walks (every visible row on it).
-    let at: string | null = scopedThreadKey(scopeThreadRef(launcher.environmentId ?? thread.environmentId, launcher.threadId));
+    // A manual edge targets only a visible row. Natural launches can name a hidden subagent.
+    if (thread.organizedParentThreadId !== undefined) {
+      if (visibleKeys.has(at)) family.add(at);
+      continue;
+    }
     const seen = new Set<string>();
     while (at !== null && !seen.has(at)) {
       seen.add(at);
@@ -104,6 +107,8 @@ export interface ShownLaunchChildrenOptions<T extends LaunchFoldThread> {
   readonly stateByKey?: ReadonlyMap<string, LaunchChildState>;
   readonly keyOf?: (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => string;
   readonly limit?: number;
+  /** For an already ranked page, all attention rows form the leading prefix. */
+  readonly attentionPrefix?: number;
 }
 
 /**
@@ -116,6 +121,10 @@ export function shownLaunchChildrenWithAttention<T extends LaunchFoldThread>(
 ): readonly T[] {
   if (!options.expanded) return [];
   if (options.showAll) return children;
+  if (options.attentionPrefix !== undefined && !options.baseShown && !options.routeKeys) {
+    const count = Math.max(options.limit ?? LAUNCH_GROUP_CHILD_LIMIT, options.attentionPrefix);
+    return count >= children.length ? children : children.slice(0, count);
+  }
   const keyOf = options.keyOf ?? defaultKeyOf;
   if (options.baseShown !== undefined) {
     if (options.baseShown.length >= children.length) return children;

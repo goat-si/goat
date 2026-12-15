@@ -4397,3 +4397,199 @@ async fn concurrent_list_during_in_progress_delete_preserves_snapshot_and_undo()
     );
     t.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn display_parent_is_one_change_and_refuses_a_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let outer = start_thread(&t, "outer", None).await;
+    let inner = start_thread(&t, "inner", None).await;
+    let command = |key: &str, id: &ThreadId, parent: Option<&ThreadId>| {
+        frame(
+            "set_thread_parent",
+            key,
+            id,
+            serde_json::json!({"parentThreadId":parent}),
+        )
+    };
+    let original = card(&t, &inner);
+    let store = t.host.store();
+    let mut leaf = None;
+    let initial = store.cards().len();
+    assert!(initial + 1310 <= 1500);
+    for i in 0..(1500 - initial) {
+        let id = ThreadId::from(format!("scale-{i}").as_str());
+        let launcher = match i {
+            0..191 => Some(&inner),
+            191..1310 => Some(&outer),
+            _ => None,
+        };
+        let mut created = goat2_host::thread_actions::fallback_thread_created_from_card(&original);
+        created.launched_by = launcher.map(|parent| {
+            serde_json::from_value(serde_json::json!({
+                "kind":"launch", "threadId":parent, "environmentId":null, "environmentLabel":null,
+                "threadTitle":null, "via":"thread_launch"
+            }))
+            .unwrap()
+        });
+        let added = store.create(&id, created).unwrap();
+        if i == 190 {
+            leaf = Some(added.card);
+        }
+    }
+    let leaf = leaf.unwrap();
+    let (snapshot, updates) = store.subscribe_cards(None);
+    assert_eq!(snapshot.cards.len(), 1500);
+    t.batches.lock().unwrap().clear();
+    let move_under = command("move", &inner, Some(&outer));
+    t.host.command(move_under.clone()).await.unwrap();
+    let moved = card(&t, &inner);
+    assert_eq!(moved.parent, original.parent);
+    assert_eq!(moved.launched_by, original.launched_by);
+    assert_eq!(
+        serde_json::to_value(&moved).unwrap()["organizedParentThreadId"],
+        serde_json::json!(outer)
+    );
+    assert_eq!(moved.applied_seq, original.applied_seq + 1);
+    assert_eq!(updates.try_iter().count(), 1);
+    assert_eq!(
+        t.batches.lock().unwrap().as_slice(),
+        &[(inner.clone(), vec!["thread.changed".to_owned()])]
+    );
+    t.host.command(move_under.clone()).await.unwrap();
+    assert_eq!(
+        t.host
+            .command(command("move", &inner, None))
+            .await
+            .unwrap_err()
+            .reason,
+        "idempotency_conflict"
+    );
+    for (key, target) in [
+        ("self", &outer),
+        ("cycle", &inner),
+        ("deep", &leaf.id),
+        ("missing", &ThreadId::from("missing")),
+    ] {
+        assert!(
+            t.host
+                .command(command(key, &outer, Some(target)))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(updates.try_iter().count(), 0);
+    assert_eq!(t.batches.lock().unwrap().len(), 1);
+    t.host
+        .command(command("unparent", &inner, None))
+        .await
+        .unwrap();
+    t.host.command(move_under).await.unwrap();
+    let restored = serde_json::to_value(card(&t, &inner)).unwrap();
+    assert_eq!(
+        restored.get("organizedParentThreadId"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(card(&t, &leaf.id), leaf);
+    assert_eq!(updates.try_iter().count(), 1);
+    assert_eq!(t.batches.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn display_parent_checks_destination_again_at_commit() {
+    use goat2_contracts::RuntimeMode;
+    use goat2_host::api::SurfaceResult;
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let source = start_thread(&t, "source", None).await;
+    let target = start_thread(&t, "target", None).await;
+    let before = card(&t, &source);
+    for (change, expected) in [
+        (
+            ThreadChanged {
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                ..Default::default()
+            },
+            "runtime_mode_escalation_denied",
+        ),
+        (
+            ThreadChanged {
+                archived_at: Some(Some(format_ms(now_ms()))),
+                ..Default::default()
+            },
+            "not_allowed",
+        ),
+    ] {
+        t.host
+            .append(
+                &target,
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::Auto),
+                    ..Default::default()
+                }))],
+            )
+            .unwrap();
+        let destination = target.clone();
+        *t.before_append_if.lock().unwrap() = Some(Box::new(move |store, _| {
+            store
+                .append(
+                    &destination,
+                    vec![LogEvent::ThreadChanged(Box::new(change))],
+                )
+                .unwrap();
+        }));
+        let result = t.host.set_thread_parent(
+            &source,
+            Some(&target),
+            Some(&RuntimeMode::FullAccess),
+            Some(&RuntimeMode::Auto),
+        );
+        assert!(t.before_append_if.lock().unwrap().is_none());
+        let SurfaceResult::Error { error } = result else {
+            panic!("move should be refused")
+        };
+        assert_eq!(error.reason, expected);
+        assert_eq!(card(&t, &source), before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn display_parent_serializes_reciprocal_moves() {
+    use goat2_contracts::RuntimeMode::FullAccess;
+    use goat2_host::api::SurfaceResult;
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let a = start_thread(&t, "a", None).await;
+    let b = start_thread(&t, "b", None).await;
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let run = |from: ThreadId, to: ThreadId| {
+        let host = t.host.clone();
+        let barrier = barrier.clone();
+        tokio::task::spawn_blocking(move || {
+            barrier.wait();
+            host.set_thread_parent(&from, Some(&to), Some(&FullAccess), Some(&FullAccess))
+        })
+    };
+    let (first, second) = tokio::join!(run(a.clone(), b.clone()), run(b.clone(), a.clone()));
+    let results = [first.unwrap(), second.unwrap()];
+    assert_eq!(
+        results
+            .iter()
+            .filter(|v| matches!(v, SurfaceResult::Ok { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(
+                |v| matches!(v, SurfaceResult::Error { error } if error.reason == "not_allowed")
+            )
+            .count(),
+        1
+    );
+    assert_ne!(
+        card(&t, &a).organized_parent_thread_id.is_some(),
+        card(&t, &b).organized_parent_thread_id.is_some()
+    );
+}

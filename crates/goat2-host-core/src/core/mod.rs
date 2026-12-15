@@ -837,7 +837,7 @@ pub struct Inner {
     /// Per-thread lock held from a log write until its lines and card are broadcast, so live
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
-    publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    publish_order: host_publish::PublicationOrder,
     /// Serializes person-only Dev-to-Nightly/Release import and offer-dismiss writes.
     pub(crate) dev_import_lock: Mutex<()>,
 }

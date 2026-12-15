@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installJsdomLayoutMocks, VIEWPORT_HEIGHT } from "../test/virtualListLayout.ts";
 import { ProjectCardPager } from "@goat2/client";
 import type { ProjectCardRequest } from "@goat2/contracts-rs";
 import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";
@@ -25,19 +26,6 @@ import { buildSidebarVirtualItems } from "./ThreadSidebarVirtualList.tsx";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-
-const VIEWPORT_HEIGHT = 600;
-const ROW_HEIGHT = 58;
-const HEADER_HEIGHT = 32;
-
-function measureElementHeight(el: Element): number {
-  const cls = typeof el.className === "string" ? el.className : "";
-  if (cls.includes("overflow-x-hidden")) return VIEWPORT_HEIGHT;
-  if (el.querySelector?.('[data-testid="sidebar-priority-header"], [data-testid="sidebar-pinned-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]')) {
-    return HEADER_HEIGHT;
-  }
-  return ROW_HEIGHT;
-}
 
 function makeCard(
   id: string,
@@ -75,82 +63,6 @@ function makeCard(
 }
 
 let cleanup: (() => void) | null = null;
-
-function installJsdomLayoutMocks() {
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    writable: true,
-    value: () => ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    }),
-  });
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-    configurable: true,
-    get() {
-      return measureElementHeight(this);
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-    configurable: true,
-    value: 260,
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    get() {
-      return measureElementHeight(this);
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
-    configurable: true,
-    value: 260,
-  });
-  HTMLElement.prototype.getBoundingClientRect = function () {
-    const h = measureElementHeight(this);
-    return {
-      width: 260,
-      height: h,
-      top: 0,
-      left: 0,
-      right: 260,
-      bottom: h,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect;
-  };
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
-    private cb: ResizeObserverCallback;
-    constructor(cb: ResizeObserverCallback) {
-      this.cb = cb;
-    }
-    observe(target: Element) {
-      const h = measureElementHeight(target);
-      this.cb(
-        [
-          {
-            target,
-            contentRect: { width: 260, height: h, top: 0, left: 0, right: 260, bottom: h, x: 0, y: 0, toJSON: () => ({}) },
-            borderBoxSize: [{ blockSize: h, inlineSize: 260 }],
-            contentBoxSize: [{ blockSize: h, inlineSize: 260 }],
-            devicePixelContentBoxSize: [{ blockSize: h, inlineSize: 260 }],
-          } as unknown as ResizeObserverEntry,
-        ],
-        this as unknown as ResizeObserver,
-      );
-    }
-    unobserve() {}
-    disconnect() {}
-  };
-  Element.prototype.getAnimations = () => [];
-  Element.prototype.scrollIntoView = () => {};
-}
 
 function renderList(
   props: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> },
@@ -269,6 +181,57 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(model.items.map((item) => item.kind)).toEqual(["thread", "settled-header"]);
     expect(model.items[0]).toMatchObject({ section: "active", threadId: "reopened" });
     expect(model.orderedThreadIds).toEqual(["reopened"]);
+  });
+
+  it("reveals nested route ancestors and pages after all attention rows in shortcut order", () => {
+    const cards: Record<string, Goat2SidebarCard> = {
+      launcher: makeCard("launcher", "Launcher", 0),
+      branch: makeCard("branch", "Branch", 1, { organizedParentThreadId: "launcher" }),
+    };
+    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD; i++) {
+      cards["other-" + i] = makeCard("other-" + i, "Other " + i, i, { status: "running" });
+    }
+    for (let i = 0; i < 70; i++) {
+      const id = "leaf-" + i;
+      cards[id] = makeCard(id, "Leaf " + i, i, {
+        organizedParentThreadId: "branch",
+        ...(i < 7 ? { status: "needs_you" as const, needsYou: { kind: "approval", summary: "Review" } } : {}),
+      });
+    }
+    const opened: string[] = [];
+    const { container } = renderList({ cards, activeThreadId: "leaf-0", onOpenThread: (id) => opened.push(id) });
+    const leaves = (count: number) => Array.from({ length: count }, (_, i) => "leaf-" + i);
+    expect(visibleSidebarThreadIds(document).slice(0, 10)).toEqual(["launcher", "branch", ...leaves(7), "other-0"]);
+    const active = container.querySelector<HTMLElement>('[data-launch-depth="2"] [aria-current="page"]')!;
+    expect(active.getAttribute("data-sidebar-parent")).toBe("goat2-local:branch");
+    expect(active.closest("[data-launch-group]")).toBeNull();
+    const more = container.querySelector<HTMLButtonElement>('[data-launch-more="goat2-local:branch"]')!;
+    expect(more.textContent).toBe("+50 more");
+    act(() => more.click());
+    expect(visibleSidebarThreadIds(document).slice(0, 60)).toEqual(["launcher", "branch", ...leaves(57), "other-0"]);
+    const next = container.querySelector<HTMLElement>('[data-sidebar-row="goat2-local:leaf-1"]')!;
+    act(() => next.click());
+    expect(opened).toEqual(["leaf-1"]);
+    const toggle = container.querySelector<HTMLButtonElement>('[data-launch-group="goat2-local:branch"] > button')!;
+    act(() => toggle.click());
+    expect(visibleSidebarThreadIds(document).slice(0, 3)).toEqual(["launcher", "branch", "other-0"]);
+    act(() => toggle.click());
+    expect(visibleSidebarThreadIds(document).slice(0, 10)).toEqual(["launcher", "branch", ...leaves(7), "other-0"]);
+  });
+
+  it("keeps local and remote children with equal IDs distinct in the virtual shortcut order", () => {
+    const machine = { nodeId: "remote-node", name: "Remote" };
+    const remote = threadKey("same-id", machine);
+    const cards: Record<string, Goat2SidebarCard> = {
+      "same-id": makeCard("same-id", "Local child", 0, { status: "running" }),
+      [threadKey("remote-parent", machine)]: makeCard("remote-parent", "Remote launcher", 1, { machine, status: "running" }),
+      [remote]: makeCard("same-id", "Remote child", 2, { machine, organizedParentThreadId: "remote-parent" }),
+    };
+    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD; i++) {
+      cards["bulk-" + i] = makeCard("bulk-" + i, "Bulk " + i, i + 3, { status: "running" });
+    }
+    renderList({ cards, activeThreadId: remote });
+    expect(visibleSidebarThreadIds(document).slice(0, 3)).toEqual(["same-id", threadKey("remote-parent", machine), remote]);
   });
 
   it("keeps an explicitly reopened thread with no priority rank out of the settled shelf", () => {

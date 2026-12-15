@@ -1,0 +1,7 @@
+{
+  "type": "set_thread_parent",
+  "reqId": "r",
+  "clientRequestId": "key",
+  "threadId": "child",
+  "parentThreadId": null
+}

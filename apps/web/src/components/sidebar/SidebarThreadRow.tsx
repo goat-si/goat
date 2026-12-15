@@ -328,6 +328,7 @@ const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 export function SortableThreadRow(
   props: Omit<SidebarThreadRowProps, "sortable"> & {
     sortableId: string;
+    onThreadParentDrag?: Parameters<typeof useThreadContextDragHandle>[0]["onThreadParentDrag"];
     sortableDisabled: boolean;
     contextDrag: boolean;
     section: SidebarSection;
@@ -335,7 +336,7 @@ export function SortableThreadRow(
     dropPending: boolean;
   },
 ) {
-  const { sortableId, sortableDisabled, contextDrag, ...rowProps } = props;
+  const { sortableId, sortableDisabled, contextDrag, onThreadParentDrag, ...rowProps } = props;
   const section = rowProps.section;
 
   const canOperateThread = useEnvironmentScope(
@@ -359,6 +360,7 @@ export function SortableThreadRow(
   });
   const contextDragListeners = useThreadContextDragHandle({
     threadKey: sortableId,
+    onThreadParentDrag,
     title: rowProps.thread.title,
     disabled: dragMode !== "context",
   });
@@ -885,6 +887,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
     recedeByParts &&
       "[--sidebar-row-recede:0.7] hover:[--sidebar-row-recede:1] focus-within:[--sidebar-row-recede:1]",
+    "data-[thread-parent-over]:outline-2 data-[thread-parent-over]:-outline-offset-2 data-[thread-parent-over]:outline-(--fg-primary) data-[thread-parent-over]:bg-sidebar-row-selected",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
