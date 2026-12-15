@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useQuietThreadShells } from "../../state/entities";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -41,15 +41,18 @@ export function MobileBoardHost({
   const state = controller.state;
   const patch = state.status === "ready" ? state.patch : null;
   const available = patch !== null || (state.status === "error" && state.boardKnown);
+  // An open sheet rides out a reload (retry, resync) with a spinner; it closes only when the board is gone.
+  if (open && !available && state.status !== "loading") setOpen(false);
   const needsYou = patch?.summary.attentionCount ?? 0;
   const active = patch?.summary.activeCount ?? 0;
   const key = scopedThreadKey(environmentId, threadId);
+  const boardId = controller.boardId;
   // oxlint-disable-next-line goat/react-effect-budget -- The header menu, the composer and the feed read this entry outside the board subtree.
   useEffect(
-    () => (available ? publishBoardEntry(key, { needsYou, active, open: openSheet }) : undefined),
-    [available, key, needsYou, active, openSheet],
+    () => (available ? publishBoardEntry(key, { boardId, needsYou, active, open: openSheet }) : undefined),
+    [available, key, boardId, needsYou, active, openSheet],
   );
-  if (!available) return null;
+  if (!available && !open) return null;
   const close = () => {
     setJumpSeq(null);
     setOpen(false);
@@ -63,7 +66,11 @@ export function MobileBoardHost({
         else setOpen(false);
       }}
     >
-      {!open ? null : patch === null ? (
+      {!open ? null : state.status === "loading" ? (
+        <View className="flex-1 items-center justify-center">
+          <ActivityIndicator />
+        </View>
+      ) : patch === null ? (
         <View className="flex-1 items-center justify-center px-4">
           <Pressable
             accessibilityRole="button"

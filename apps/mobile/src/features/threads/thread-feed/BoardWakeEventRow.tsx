@@ -7,17 +7,21 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { useSafeGT } from "../../../i18n/safeGT";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
-import { useBoardEntry } from "../../../lib/threadBoardEntry";
+import { boardWakeBoardId, useBoardEntry } from "../../../lib/threadBoardEntry";
 import { WorkLogIconSlot, WorkLogLabel, WorkLogPressable } from "../work-log-layout";
 
 export function BoardWakeEventRow(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  /** The wake's text; it names the board that woke the thread. */
+  readonly text: string;
   readonly timestampLabel: string;
   readonly iconSubtleColor: ColorValue;
 }) {
   const gt = useSafeGT();
-  const board = useBoardEntry(scopedThreadKey(props.environmentId, props.threadId));
+  const entry = useBoardEntry(scopedThreadKey(props.environmentId, props.threadId));
+  // A wake from a board this thread only joined stays a quiet line: the sheet here shows the thread's own board.
+  const board = entry !== null && entry.boardId === boardWakeBoardId(props.text) ? entry : null;
   return (
     <View className="mb-3 mt-1">
       <WorkLogPressable

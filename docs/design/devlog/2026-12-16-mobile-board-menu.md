@@ -28,6 +28,12 @@ feed. Follow-up of #6102 (C07b) and devlog 2026-12-15-board-cycle08-load-proof.m
 - Plan audit (codex gpt-6.1-terra, high): NEAR-PASS. P1 provider /board collision folded; P2 thread switch
   folded (keyed host); P2 i18n: new gt copy synced, ICU plurals exercised by the header test with the real GT
   runtime ("2 need you · 3 active").
+- Review round 1 (codex gpt-6.1-terra, high) on 1fdc6f1fc7: FAIL. P1 a board wake from a board the thread only
+  joined opened the thread's own Board: the row now opens it only when the wake names that board
+  (boardWakeBoardId vs the entry's boardId, which useMobileBoard now exposes). P2 /board during a queued edit
+  dropped the edit: not offered while editing. P2 a reload unmounted an open sheet and reopened it later: the sheet
+  stays open with a spinner while loading and closes only when the board is gone. P3 English command description:
+  kept, as for every other slash command description.
 
 ## Verification Proofs
 

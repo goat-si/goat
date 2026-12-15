@@ -7,6 +7,8 @@ import type { SafeGTFn } from "../i18n/safeGT";
  * the feed's board wake rows read it from their own subtrees and open the sheet through `open`.
  */
 export interface BoardEntry {
+  /** The board the sheet shows: the one this thread owns. */
+  readonly boardId: string;
   readonly needsYou: number;
   readonly active: number;
   readonly open: () => void;
@@ -63,3 +65,12 @@ export function boardMenuSubtitle(
 
 /** The host's own board wake input text (goat2-board wake.rs BOARD_WAKE_TEXT_PREFIX); read only on system inputs. */
 export const isBoardWakeText = (text: string) => text.startsWith("[board wake] ");
+
+/**
+ * The board a wake names (wake.rs BoardWake::delivery and ::waiter). A member thread is woken by a board another
+ * thread owns, so only a wake for the board this thread's sheet shows may open it.
+ */
+export function boardWakeBoardId(text: string): string | null {
+  const match = /^\[board wake\] (?:Board (\S+) has event |Your board\.wait on board (\S+) has )/.exec(text);
+  return match ? (match[1] ?? match[2] ?? null) : null;
+}

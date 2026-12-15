@@ -17,6 +17,8 @@ import { GOAT2_PHONE_CAPABILITY_BOARD_WS, useGoat2PhoneCapabilities } from "../.
 export type MobileBoardState = { readonly status: "off" } | { readonly status: "loading" } | { readonly status: "none" } | { readonly status: "error"; readonly message: string; readonly boardKnown: boolean } | { readonly status: "ready"; readonly patch: BoardPatch };
 export type MobileBoardWriteResult = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string };
 export interface MobileBoardController {
+  /** The board this thread owns (`brd_<threadId>`), the one the controller reads and writes. */
+  readonly boardId: string;
   readonly state: MobileBoardState;
   readonly retry: () => void;
   readonly markRead: (seq: number) => void;
@@ -219,7 +221,7 @@ export function useMobileBoard(input: { readonly environmentId: EnvironmentId; r
   const state = useSyncExternalStore(board.subscribe, board.getState, board.getState);
   useEffect(() => board.acquire(), [board]);
   useEffect(() => board.configure(core, client, supported), [board, core, client, supported]);
-  return { state: supported ? state : { status: "off" }, retry: board.retry, markRead: board.markRead, post: board.post, updatePlan: board.updatePlan };
+  return { boardId, state: supported ? state : { status: "off" }, retry: board.retry, markRead: board.markRead, post: board.post, updatePlan: board.updatePlan };
 }
 
 export function useMobileBoardPeek(input: { readonly environmentId: EnvironmentId; readonly ownerThreadId: ThreadId; readonly enabled: boolean }): MobileBoardPeek & { readonly retry: () => void; readonly joinThread: (threadId: ThreadId) => Promise<MobileBoardWriteResult> } {

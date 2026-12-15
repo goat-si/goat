@@ -7,10 +7,10 @@ const mock = vi.hoisted(() => ({
   retry: vi.fn(),
   state: { status: "loading" } as Record<string, unknown>,
 }));
-vi.mock("./useMobileBoard", () => ({ useMobileBoard: () => ({ state: mock.state, retry: mock.retry, markRead: vi.fn() }) }));
+vi.mock("./useMobileBoard", () => ({ useMobileBoard: () => ({ boardId: "brd_thread", state: mock.state, retry: mock.retry, markRead: vi.fn() }) }));
 vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => [] }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (value: string) => value }));
-vi.mock("react-native", () => ({ View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Pressable: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button> }));
+vi.mock("react-native", () => ({ ActivityIndicator: () => <progress />, View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Pressable: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button> }));
 vi.mock("./MobileBoardSheet", () => ({ MobileBoardSheet: ({ visible, children }: any) => (visible ? <section>{children}</section> : null) }));
 vi.mock("./MobileBoardAdaptiveSplit", () => ({ MobileBoardAdaptiveSplit: () => <span>split</span> }));
 vi.mock("./MobileBoardOverview", () => ({ MobileBoardOverview: () => null }));
@@ -60,6 +60,18 @@ describe("MobileBoardHost", () => {
     expect(view.container.querySelector("button")).toBeNull();
     act(() => void openBoard(key));
     expect(view.container.querySelector("section")?.textContent).toContain("split");
+    // A reload keeps the open sheet with a spinner instead of dropping it and popping it back later.
+    mock.state = { status: "loading" };
+    view.render();
+    expect(view.container.querySelector("section progress")).not.toBeNull();
+    expect(view.probe()).toBe("none");
+    mock.state = { status: "ready", patch: { summary: { attentionCount: 0, activeCount: 1, readOnly: false, tombstoned: false }, members: [] } };
+    view.render();
+    expect(view.container.querySelector("section")?.textContent).toContain("split");
+    // A board that is gone closes the sheet.
+    mock.state = { status: "none" };
+    view.render();
+    expect(view.container.querySelector("section")).toBeNull();
     view.unmount();
     expect(openBoard(key)).toBe(false);
   });

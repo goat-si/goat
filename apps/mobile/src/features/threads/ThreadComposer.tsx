@@ -296,7 +296,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   });
   const sendLabel = sendPresentation.label;
   const statusScopeKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
-  const board = useBoardEntry(props.isDraft ? null : statusScopeKey);
+  // Not while a queued message is being edited: /board there would drop the edit instead of saving it.
+  const board = useBoardEntry(props.isDraft || queuedEdit !== null ? null : statusScopeKey);
   const openStatusSheet = () => {
     const contextUsage = props.isDraft
       ? null

@@ -144,6 +144,7 @@ export function renderMessageEntry(
       <BoardWakeEventRow
         environmentId={props.environmentId}
         threadId={props.threadId}
+        text={message.text}
         timestampLabel={timestampLabel}
         iconSubtleColor={iconSubtleColor}
       />

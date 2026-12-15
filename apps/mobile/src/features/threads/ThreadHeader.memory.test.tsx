@@ -227,7 +227,7 @@ it("puts the thread's Board first in Thread actions while it is available, with 
   const open = vi.fn();
   let unpublish = () => {};
   await act(async () => {
-    unpublish = publishBoardEntry(`${nativeEnv}:board-thread`, { needsYou: 2, active: 3, open });
+    unpublish = publishBoardEntry(`${nativeEnv}:board-thread`, { boardId: "brd_board-thread", needsYou: 2, active: 3, open });
   });
   expect(nativeMenu.items[0]).toEqual(
     expect.objectContaining({ label: "Board", description: "2 need you · 3 active" }),

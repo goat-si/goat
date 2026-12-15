@@ -32,7 +32,12 @@ import { publishBoardEntry } from "../../../lib/threadBoardEntry";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("BoardWakeEventRow", () => {
-  it("is one quiet line with its time, and opens the Board only while the thread has one", () => {
+  const own = "[board wake] Board brd_thread has event ev_1 for you. Read it with board.read.";
+  const joined = "[board wake] Your board.wait on board brd_owner has a matching event after seq 4. Read it with board.read.";
+  it.each([
+    [own, true],
+    [joined, false],
+  ])("is one quiet line that opens only this thread's own Board (%s)", (text, opens) => {
     const container = document.createElement("div");
     const root = createRoot(container);
     act(() =>
@@ -40,6 +45,7 @@ describe("BoardWakeEventRow", () => {
         <BoardWakeEventRow
           environmentId={EnvironmentId.make("env")}
           threadId={ThreadId.make("thread")}
+          text={text}
           timestampLabel="9:41 AM"
           iconSubtleColor="#888"
         />,
@@ -52,12 +58,12 @@ describe("BoardWakeEventRow", () => {
     const open = vi.fn();
     let unpublish = () => {};
     act(() => {
-      unpublish = publishBoardEntry("env:thread", { needsYou: 0, active: 1, open });
+      unpublish = publishBoardEntry("env:thread", { boardId: "brd_thread", needsYou: 0, active: 1, open });
     });
-    expect(button.disabled).toBe(false);
-    expect(button.getAttribute("aria-label")).toBe("Open board");
+    expect(button.disabled).toBe(!opens);
+    expect(button.getAttribute("aria-label")).toBe(opens ? "Open board" : "Board update");
     act(() => button.click());
-    expect(open).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
     act(() => unpublish());
     act(() => root.unmount());
   });
