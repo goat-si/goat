@@ -16,7 +16,7 @@ import { SETTINGS_GROUPS, settingsSection } from "../SettingsNav.tsx";
 import { MemorySettingsMain, type MemorySettingsTab } from "../MemorySettingsPage.tsx";
 import { markdownToEditorHtml, tiptapDocToMarkdown } from "./memoryMarkdownCodec.ts";
 import { containsForbiddenJargon } from "./memoryViewModel.ts";
-import { cleanups, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.tsx";
+import { cleanups, openProjects, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,13 +28,6 @@ afterEach(() => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
-
-function openProjects(container: HTMLElement) {
-  const toggle = container.querySelector<HTMLButtonElement>('[data-memory-folder-toggle="projects/"]');
-  expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-  act(() => toggle!.click());
-  expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-}
 
 async function flush(ms = 35): Promise<void> {
   await act(async () => {

@@ -22,3 +22,9 @@ Base 4f6ac622f7ff220a2d9c3f48b9fdc251c012f131. C3, no wire or path changes.
 - Review of e49b32ed19 found a P1 in the unsplit dream path. The claim gate correctly rejected removal of the generated title line. The single_legacy_project regression failed with no new claim after reopening. Naming single pages after the gates and before preview and journal hashing made the same test pass (1/1). Family gates still compare the consolidated pages. No gate exemption.
 - Added project_ plus 32 hex digits to the old-host display cases. Updated the refresh and removal integration tests to open the now-collapsed category explicitly. MemorySettingsPage.test.tsx passed 15/15.
 - The full run passed 320 host tests, including recall, then hit the external source fixture on macOS. Test the system-directory denial on canonical /etc and independently require the symlink error when /etc is a link. No validation code changed.
+
+## Verification
+
+- 07fe5ad00e11a466e623ccce6908a9ff6dd56f76 passed independent round two with zero P0/P1. Both locked Rust suites passed 494 tests, Clippy denied warnings, format and layer checks passed. The Web memory and catalog run passed 130 tests and Chromium passed five. The production build and entry guard passed (1,423,108 gzip bytes). Nine catalogs had zero missing keys. Lint, typecheck, discipline and whitespace checks passed.
+- The only ratchet failure was MemorySettingsPage.test.tsx at 1,003 lines. Moved openProjects unchanged into the existing memoryPageTestHarness.tsx, leaving 996 lines. Host core remained 91,477 of 91,495. No cap changes.
+- NOT RUN: remote opt-in CI and merge, outside the requested publication scope.
