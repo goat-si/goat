@@ -113,7 +113,9 @@ pub struct Guards {
     /// Reply sinks set on inputs and runs ([reply_sink]).
     sinks: reply_sink::Sinks,
     /// The person's replies owed after internal runs ([reply_sink]).
-    obligations: reply_sink::Obligations,
+    obligations: reply_sink::Stored<goat2_host_ports::bot::reply_sink::ReplyObligations>,
+    /// Internal marks of inputs not yet run ([reply_sink]).
+    marks: reply_sink::Stored<goat2_host_ports::bot::reply_sink::InputMarks>,
 }
 
 mod promise_and_reports;
@@ -228,6 +230,7 @@ pub(crate) enum Seen {
 /// those threads' items.
 pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
     reply_sink::observe_inputs(host, thread, lines);
+    crate::bot::work_ledger::observe_person_resume(host, thread, lines);
     if !lines
         .iter()
         .any(|l| matches!(l.event, LogEvent::ItemCompleted(_)))
@@ -695,12 +698,12 @@ async fn fixed(host: &Host, input: &InputId) {
 
 /// The inputs a run carries (start or accepted steer).
 pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
+    reply_sink::bind_marks(host, run, inputs);
     let mut guards = host
         .bot_services()
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    reply_sink::bind_marks(&mut guards, run, inputs);
     for id in inputs {
         if let Some(report) = guards.child_reports.get_mut(id) {
             report.run = Some(run.clone());

@@ -36,6 +36,7 @@ pub use goat2_host_ports::bot::work_ledger::*;
 
 mod safety;
 use safety::SafetyClaim;
+pub(crate) use safety::observe_person_resume;
 
 // --- On the host -----------------------------------------------------------------------------
 

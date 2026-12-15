@@ -7,26 +7,31 @@
 //! mirroring it receives a line, and it cannot change the person's notes ([may_deliver] with
 //! [DeliveryTarget::PersonalMemory]). The sink is the boundary; no text the model writes (a
 //! "no reply" marker or anything else) decides it. Whoever marks the work reads its answer from
-//! the thread itself.
+//! the thread itself. Input marks are stored (`<dataDir>/bot-reply-sinks.json`) before the input
+//! may be sent, so a queued internal input stays internal across a restart; a mark that cannot be
+//! stored is refused and the input must not be sent.
 //!
 //! A person's message that ran inside such an execution still needs its reply: it becomes a
-//! durable obligation (`<dataDir>/bot-reply-obligations.json`) that waits for the workers the
-//! thread still runs, then wakes the bot with its own input ([OWED_REPLY_WAKE]). Only the run
-//! that carries that wake settles it ([after_run]), once its reply is written: an unrelated
-//! reply on the same thread never does. A wake run that ends with nothing to say while no work
-//! is left gets the fixed no-reply line, so the message is never left without an answer. At
-//! start the host reconciles: workers that reported while it was down release their
-//! obligations, a reply already in the log settles its obligation, and every other due one wakes
-//! the bot again.
+//! durable obligation (`<dataDir>/bot-reply-obligations.json`). When it cannot be stored, the
+//! person gets the fixed no-reply line at once instead. It waits for the workers the thread still
+//! runs; then one wake at a time per thread ([OWED_REPLY_WAKE]) asks the bot to answer, and only
+//! the run that carries that wake settles the obligations bound to it ([after_run]), once its
+//! reply is written. A wake run without a reply releases them (to wait for the work left, or for
+//! another wake); after [MAX_WAKES] wakes, or when a completed wake run left no work, the host
+//! answers with the fixed no-reply line, so the message is never left without an answer. At start
+//! the host reconciles: workers that reported while it was down release their obligations, a wake
+//! run whose reply is already in the log (read from the seq the run took the wake at) settles its
+//! obligations, lost wakes are released, and due ones are woken again.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 
 use goat2_contracts::{
     InputId, InputSource, LogEvent, NotificationSource, NotifyKind, RunId, RunOutcome, ThreadId,
     UserNotified,
 };
 pub use goat2_host_ports::bot::reply_sink::{
-    DeliveryTarget, ExecutionOrigin, OBLIGATIONS_FILE, OPEN_MAX, ReplyObligations, ReplySink,
+    DeliveryTarget, ExecutionOrigin, InputMarks, MARKS_FILE, MAX_WAKES, OBLIGATIONS_FILE, OPEN_MAX,
+    ReplyObligations, ReplySink,
 };
 
 use super::super::receipt_lang::ReceiptLang;
@@ -35,33 +40,24 @@ use crate::bot::HostBots as _;
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
 
-/// Input marks kept at most: a mark is consumed when its run starts, so only marks of inputs that
-/// never ran pile up; the oldest of those go first.
-const MARKS_MAX: usize = 16_384;
-/// Log lines read back at start to find a wake run's reply.
-const RECONCILE_LINES: usize = 400;
-
 /// The line that wakes a bot to answer the person's owed message.
 pub const OWED_REPLY_WAKE: &str = "[GOAT] The person's message in this conversation still needs your reply: the work it ran with was internal and nothing of it reached them. Answer the person now with your final message.";
 
-/// The sinks set on inputs not yet run and on runs in flight, and the runs that answer owed
-/// replies. In memory: a run does not outlive its process.
+/// The sinks of runs in flight and the runs that answer owed replies. In memory: a run does not
+/// outlive its process.
 #[derive(Debug, Default)]
 pub(super) struct Sinks {
-    inputs: HashMap<InputId, ReplySink>,
-    order: VecDeque<InputId>,
     runs: HashMap<RunId, ReplySink>,
     /// Runs that carry an owed-reply wake, with the thread they answer on.
     wake_runs: HashMap<RunId, ThreadId>,
 }
 
-/// The obligations, read from disk on first use.
+/// A stored book, read from disk on first use; a write that failed is tried again on next use.
 #[derive(Debug, Default)]
-pub(super) struct Obligations {
+pub(super) struct Stored<T> {
     loaded: bool,
-    /// The last write failed: the next use writes again.
     dirty: bool,
-    book: ReplyObligations,
+    book: T,
 }
 
 /// What a run's lines did for the person ([super::run_lines]).
@@ -82,29 +78,106 @@ fn guards(host: &Host) -> std::sync::MutexGuard<'_, Guards> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub(super) trait Book: Default {
+    fn load(path: &std::path::Path) -> std::io::Result<Self>;
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()>;
+}
+
+impl Book for ReplyObligations {
+    fn load(path: &std::path::Path) -> std::io::Result<Self> {
+        ReplyObligations::load(path)
+    }
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        ReplyObligations::save(self, path)
+    }
+}
+
+impl Book for InputMarks {
+    fn load(path: &std::path::Path) -> std::io::Result<Self> {
+        InputMarks::load(path)
+    }
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        InputMarks::save(self, path)
+    }
+}
+
+impl<T: Book> Stored<T> {
+    fn get(&mut self, path: std::path::PathBuf) -> &mut Self {
+        if !self.loaded {
+            self.loaded = true;
+            match T::load(&path) {
+                Ok(book) => self.book = book,
+                Err(err) => {
+                    tracing::error!(target: "goat2_host_core::bot::guards", %err, file = %path.display(), "bot reply state unreadable, kept aside as .bad");
+                    let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+                }
+            }
+        }
+        if self.dirty {
+            self.write(&path);
+        }
+        self
+    }
+
+    /// Write the book; returns whether it is on disk.
+    fn write(&mut self, path: &std::path::Path) -> bool {
+        match self.book.save(path) {
+            Ok(()) => {
+                self.dirty = false;
+                true
+            }
+            Err(err) => {
+                self.dirty = true;
+                tracing::error!(target: "goat2_host_core::bot::guards", %err, file = %path.display(), "bot reply state not written; tried again on next use");
+                false
+            }
+        }
+    }
+}
+
+fn obligations_path(host: &Host) -> std::path::PathBuf {
+    host.options().data_dir.join(OBLIGATIONS_FILE)
+}
+
+fn marks_path(host: &Host) -> std::path::PathBuf {
+    host.options().data_dir.join(MARKS_FILE)
+}
+
+/// Run `f` on the obligations and write them when it says they changed; returns its value and
+/// whether the change is on disk.
+fn with_obligations<T>(
+    host: &Host,
+    f: impl FnOnce(&mut ReplyObligations) -> (bool, T),
+) -> (T, bool) {
+    let path = obligations_path(host);
+    let mut g = guards(host);
+    let o = g.obligations.get(path.clone());
+    let (changed, out) = f(&mut o.book);
+    let stored = !changed || o.write(&path);
+    (out, stored)
+}
+
 /// Mark an input before it is sent to a bot thread: the run that carries it gets the origin's
-/// sink (the narrowest of all its inputs').
-pub fn mark_input(host: &Host, input: &InputId, origin: ExecutionOrigin) {
+/// sink (the narrowest of all its inputs'). Err: the mark could not be stored, and the input
+/// must not be sent (it would run with the person's sink).
+pub fn mark_input(host: &Host, input: &InputId, origin: ExecutionOrigin) -> Result<(), String> {
     let sink = origin.reply_sink();
     if sink == ReplySink::UserChat {
-        return;
+        return Ok(());
     }
+    let path = marks_path(host);
+    let now = chrono::Utc::now().timestamp_millis();
     let mut g = guards(host);
-    let s = &mut g.sinks;
-    match s.inputs.get_mut(input) {
-        Some(cur) => *cur = cur.narrowest(sink),
-        None => {
-            s.inputs.insert(input.clone(), sink);
-            s.order.push_back(input.clone());
-        }
-    }
-    while s.inputs.len() > MARKS_MAX {
-        let Some(old) = s.order.pop_front() else {
-            break;
-        };
-        if s.inputs.remove(&old).is_some() {
-            tracing::warn!(target: "goat2_host_core::bot::guards", input = %old, "reply sink mark of an input that never ran dropped");
-        }
+    let m = g.marks.get(path.clone());
+    m.book
+        .mark(input, sink, now)
+        .map_err(|_| "too many internal inputs wait to run; nothing was marked".to_owned())?;
+    if m.write(&path) {
+        Ok(())
+    } else {
+        m.book.take(std::slice::from_ref(input));
+        m.dirty = false;
+        Err("the reply sink mark could not be stored; send nothing".to_owned())
     }
 }
 
@@ -134,63 +207,37 @@ pub fn may_deliver(host: &Host, run: &RunId, target: DeliveryTarget) -> bool {
     run_sink(host, run).allows(target)
 }
 
-/// The inputs a run carries (start or steer): marked ones narrow its sink, and an owed-reply
-/// wake makes it the run that answers.
-pub(super) fn bind_marks(g: &mut Guards, run: &RunId, inputs: &[InputId]) {
-    let mut sink: Option<ReplySink> = None;
-    for id in inputs {
-        if let Some(s) = g.sinks.inputs.remove(id) {
-            sink = Some(sink.map_or(s, |cur| cur.narrowest(s)));
+/// Hook (a run took inputs: its start or an accepted steer): marked inputs narrow its sink, and
+/// an owed-reply wake makes it the run that answers (stored with the log seq it took it at).
+pub(super) fn bind_marks(host: &Host, run: &RunId, inputs: &[InputId]) {
+    let wake_thread = {
+        let path = marks_path(host);
+        let mut g = guards(host);
+        let m = g.marks.get(path.clone());
+        if let Some(sink) = m.book.take(inputs) {
+            m.write(&path);
+            let entry = g.sinks.runs.entry(run.clone()).or_insert(sink);
+            *entry = entry.narrowest(sink);
         }
-    }
-    if let Some(s) = sink {
-        let entry = g.sinks.runs.entry(run.clone()).or_insert(s);
-        *entry = entry.narrowest(s);
-    }
-    let woken = g
-        .obligations
-        .book
-        .open
-        .iter()
-        .find(|o| o.wake_input.as_ref().is_some_and(|w| inputs.contains(w)))
-        .map(|o| o.thread_id.clone());
-    if let Some(thread) = woken {
-        g.sinks.wake_runs.insert(run.clone(), thread);
-    }
-}
-
-fn path(host: &Host) -> std::path::PathBuf {
-    host.options().data_dir.join(OBLIGATIONS_FILE)
-}
-
-/// The obligations (loaded on first use; a write that failed is tried again).
-fn obligations<'a>(host: &Host, g: &'a mut Guards) -> &'a mut Obligations {
-    let o = &mut g.obligations;
-    if !o.loaded {
-        o.loaded = true;
-        match ReplyObligations::load(&path(host)) {
-            Ok(book) => o.book = book,
-            Err(err) => {
-                tracing::error!(target: "goat2_host_core::bot::guards", %err, "bot reply obligations unreadable, kept aside as .bad");
-                let file = path(host);
-                let _ = std::fs::rename(&file, file.with_extension("json.bad"));
-            }
-        }
-    }
-    if o.dirty {
-        save(host, o);
-    }
-    o
-}
-
-fn save(host: &Host, o: &mut Obligations) {
-    match o.book.save(&path(host)) {
-        Ok(()) => o.dirty = false,
-        Err(err) => {
-            o.dirty = true;
-            tracing::error!(target: "goat2_host_core::bot::guards", %err, "bot reply obligations not written; tried again on next use");
-        }
-    }
+        let o = g.obligations.get(obligations_path(host));
+        o.book
+            .open
+            .iter()
+            .find(|o| o.wake_input.as_ref().is_some_and(|w| inputs.contains(w)))
+            .map(|o| {
+                (
+                    o.thread_id.clone(),
+                    o.wake_input.clone().unwrap_or_else(|| inputs[0].clone()),
+                )
+            })
+    };
+    let Some((thread, wake)) = wake_thread else {
+        return;
+    };
+    // Read outside the guards' lock.
+    let seq = host.store().last_seq(&thread).unwrap_or(0);
+    with_obligations(host, |b| (b.bound_run(&wake, run, seq).is_some(), ()));
+    guards(host).sinks.wake_runs.insert(run.clone(), thread);
 }
 
 /// Whether a worker of a bot thread is still at work (its report comes back by itself).
@@ -217,6 +264,31 @@ fn workers_at_work(host: &Host, thread: &ThreadId) -> BTreeSet<ThreadId> {
         .filter(|id| at_work(host, id))
         .cloned()
         .collect()
+}
+
+/// Write the host's fixed no-reply line on `thread` (for `run`, when one answers).
+fn write_fixed(host: &Host, thread: &ThreadId, run: Option<&RunId>, lang: ReceiptLang) -> bool {
+    let event = LogEvent::UserNotified(UserNotified {
+        stall: None,
+        run_id: run.cloned(),
+        kind: NotifyKind::Result,
+        text: lang.session_no_reply().to_owned(),
+        source: Some(NotificationSource::Fixed),
+    });
+    match host.append(thread, vec![event]) {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "owed bot reply line not written; it stays owed");
+            false
+        }
+    }
+}
+
+fn lang_of(book: &ReplyObligations, thread: &ThreadId) -> ReceiptLang {
+    book.owed(thread)
+        .first()
+        .map(|o| ReceiptLang::from_tag(&o.lang))
+        .unwrap_or_default()
 }
 
 /// Hook (run end, before any line): when `run` was internal its answer is withheld and the
@@ -247,45 +319,41 @@ pub(super) fn finish_internal(host: &Host, thread: &ThreadId, run: &RunId) -> bo
     }
     let waiting = workers_at_work(host, thread);
     let now = chrono::Utc::now().timestamp_millis();
-    {
-        let mut g = guards(host);
-        let o = obligations(host, &mut g);
-        if o.book.open.len() + owed.len() > OPEN_MAX {
-            tracing::error!(target: "goat2_host_core::bot::guards", %thread, "too many owed bot replies; the oldest are dropped");
-        }
+    let (full, stored) = with_obligations(host, |b| {
+        let full = b.open.len() + owed.len() > OPEN_MAX;
         let mut opened = false;
         for (input, lang) in &owed {
-            opened |= o.book.open(thread, input, lang.tag(), waiting.clone(), now);
+            opened |= b.open(thread, input, lang.tag(), waiting.clone(), now);
         }
-        if opened {
-            save(host, o);
+        (opened, full)
+    });
+    if full {
+        tracing::error!(target: "goat2_host_core::bot::guards", %thread, "too many owed bot replies; the oldest are dropped");
+    }
+    if !stored {
+        // Not durable: the person is answered now with the fixed line instead of an obligation a
+        // crash could lose.
+        let inputs: Vec<InputId> = owed.iter().map(|(i, _)| i.clone()).collect();
+        let lang = owed.first().map(|(_, l)| *l).unwrap_or_default();
+        if write_fixed(host, thread, None, lang) {
+            with_obligations(host, |b| (b.settle_inputs(&inputs) > 0, ()));
         }
+        return true;
     }
     tracing::info!(target: "goat2_host_core::bot::guards", %thread, %run, owed = owed.len(), "internal bot run: its answer is withheld, the person's reply is owed");
     // A worker that reported between the read above and the obligation is released now (its own
     // report found no obligation to release).
     for worker in waiting.iter().filter(|w| !at_work(host, w)) {
-        work_finished(host, worker);
+        release_worker(host, worker);
     }
-    let due = guards(host).obligations.book.has_due(thread);
-    if due {
-        wake(host, thread);
-    }
+    try_wake(host, thread);
     true
 }
 
-/// Settle `thread`'s due obligations: their reply reached the person.
-fn settle(host: &Host, thread: &ThreadId) {
-    let mut g = guards(host);
-    let o = obligations(host, &mut g);
-    if !o.book.deliver(thread).is_empty() {
-        save(host, o);
-    }
-}
-
-/// Hook (after a run's lines): the run that carries an owed-reply wake settles its thread's due
-/// obligations once its reply is written. When it wrote none, ended complete and no work is
-/// left, the fixed no-reply line answers them. Any other run changes nothing here.
+/// Hook (after a run's lines): the run that carries an owed-reply wake settles the obligations
+/// bound to it once its reply is written. Without a reply they are released: answered with the
+/// fixed line when the run completed and no work is left, else left to wait for that work or
+/// another wake. Any other run changes nothing here.
 pub(super) fn after_run(
     host: &Host,
     thread: &ThreadId,
@@ -293,50 +361,36 @@ pub(super) fn after_run(
     outcome: &RunOutcome,
     reply: Reply,
 ) {
-    let (woken, lang) = {
+    let woken = {
         let mut g = guards(host);
         g.sinks.runs.remove(run);
         let woken = g.sinks.wake_runs.remove(run);
         if woken.is_some() && reply == Reply::Pending {
             g.sinks.wake_runs.insert(run.clone(), thread.clone());
         }
-        let lang = g
-            .obligations
-            .book
-            .owed(thread)
-            .into_iter()
-            .find(|o| o.is_due())
-            .map(|o| ReceiptLang::from_tag(&o.lang));
-        (woken, lang)
+        woken
     };
     if woken.as_ref() != Some(thread) {
         return;
     }
     match reply {
-        Reply::Sent => settle(host, thread),
         Reply::Pending => {}
+        Reply::Sent => {
+            with_obligations(host, |b| (!b.deliver_run(run).is_empty(), ()));
+            try_wake(host, thread);
+        }
         Reply::None => {
-            let Some(lang) = lang else {
-                return;
-            };
-            if !matches!(outcome, RunOutcome::Completed)
-                || !workers_at_work(host, thread).is_empty()
+            let waiting = workers_at_work(host, thread);
+            let lang = with_obligations(host, |b| (false, lang_of(b, thread))).0;
+            if matches!(outcome, RunOutcome::Completed)
+                && waiting.is_empty()
+                && write_fixed(host, thread, Some(run), lang)
             {
-                return;
+                with_obligations(host, |b| (!b.deliver_run(run).is_empty(), ()));
+            } else {
+                with_obligations(host, |b| (!b.release_run(run, &waiting).is_empty(), ()));
             }
-            let event = LogEvent::UserNotified(UserNotified {
-                stall: None,
-                run_id: Some(run.clone()),
-                kind: NotifyKind::Result,
-                text: lang.session_no_reply().to_owned(),
-                source: Some(NotificationSource::Fixed),
-            });
-            match host.append(thread, vec![event]) {
-                Ok(_) => settle(host, thread),
-                Err(err) => {
-                    tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "owed bot reply line not written; it stays owed")
-                }
-            }
+            try_wake(host, thread);
         }
     }
 }
@@ -345,12 +399,13 @@ pub(super) fn after_run(
 pub(super) fn late_reply(host: &Host, thread: &ThreadId, run: &RunId) {
     let woken = guards(host).sinks.wake_runs.remove(run);
     if woken.as_ref() == Some(thread) {
-        settle(host, thread);
+        with_obligations(host, |b| (!b.deliver_run(run).is_empty(), ()));
+        try_wake(host, thread);
     }
 }
 
 /// Hook (lines appended to a thread): the bot's own owed-reply wake is recorded on the
-/// obligations it answers, so only the run that carries it settles them.
+/// obligations its pending wake is for.
 pub(super) fn observe_inputs(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
     for line in lines {
         let LogEvent::InputAccepted(input) = &line.event else {
@@ -359,118 +414,123 @@ pub(super) fn observe_inputs(host: &Host, thread: &ThreadId, lines: &[goat2_cont
         if input.from != InputSource::System || input.text != OWED_REPLY_WAKE {
             continue;
         }
-        let mut g = guards(host);
-        let o = obligations(host, &mut g);
-        if o.book.woken(thread, &input.input_id) {
-            save(host, o);
-        }
+        with_obligations(host, |b| (b.woken(thread, &input.input_id), ()));
     }
+}
+
+/// A worker finished: obligations waiting on it stop waiting. Returns the threads now due.
+fn release_worker(host: &Host, work: &ThreadId) -> Vec<ThreadId> {
+    with_obligations(host, |b| b.work_finished(work)).0
 }
 
 /// Hook (a worker's report reached its bot): obligations waiting on it may be due now.
 pub fn work_finished(host: &Host, work: &ThreadId) {
-    let due = {
-        let mut g = guards(host);
-        let o = obligations(host, &mut g);
-        let (changed, due) = o.book.work_finished(work);
-        if changed {
-            save(host, o);
-        }
-        due
-    };
-    for thread in due {
-        wake(host, &thread);
+    for thread in release_worker(host, work) {
+        try_wake(host, &thread);
     }
 }
 
 /// The person's replies still owed on `thread`.
 pub fn owed(host: &Host, thread: &ThreadId) -> usize {
-    let mut g = guards(host);
-    obligations(host, &mut g).book.owed(thread).len()
+    with_obligations(host, |b| (false, b.owed(thread).len())).0
 }
 
-/// Whether the log of `thread` already holds a result of the run that carried `wake` (written
-/// before the host could record it).
-fn replied_in_log(host: &Host, thread: &ThreadId, wake: &InputId) -> bool {
-    let store = host.store();
-    let Some(last) = store.last_seq(thread) else {
-        return false;
-    };
-    let Ok((lines, _)) = store.read_page(thread, last + 1, RECONCILE_LINES) else {
-        return false;
-    };
-    let mut runs: Vec<RunId> = Vec::new();
-    for line in &lines {
-        match &line.event {
-            LogEvent::RunStarted(s) if s.input_ids.contains(wake) => runs.push(s.run_id.clone()),
-            LogEvent::UserNotified(n)
-                if n.kind == NotifyKind::Result
-                    && n.run_id.as_ref().is_some_and(|r| runs.contains(r)) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Host start: workers that reported while the host was down release their obligations; a due
-/// obligation whose wake already got its reply is settled; every other due one wakes the bot.
-pub(super) fn start(host: &Host) {
-    let waiting = {
-        let mut g = guards(host);
-        obligations(host, &mut g).book.waiting_workers()
-    };
-    for worker in waiting.iter().filter(|w| !at_work(host, w)) {
-        work_finished(host, worker);
-    }
-    let due: Vec<(ThreadId, Option<InputId>)> = {
-        let mut g = guards(host);
-        let o = obligations(host, &mut g);
-        o.book
-            .due_threads()
-            .into_iter()
-            .map(|t| {
-                let wake = o
-                    .book
-                    .owed(&t)
-                    .into_iter()
-                    .find(|ob| ob.is_due())
-                    .and_then(|ob| ob.wake_input.clone());
-                (t, wake)
+/// Whether `thread`'s log after `after_seq` holds a result of `run`.
+fn result_in_log(host: &Host, thread: &ThreadId, run: &RunId, after_seq: u64) -> bool {
+    host.store()
+        .read_after(thread, after_seq)
+        .map(|lines| {
+            lines.iter().any(|l| {
+                matches!(&l.event, LogEvent::UserNotified(n)
+                    if n.kind == NotifyKind::Result && n.run_id.as_ref() == Some(run))
             })
-            .collect()
-    };
-    for (thread, wake_input) in due {
-        if wake_input.is_some_and(|w| replied_in_log(host, &thread, &w)) {
-            settle(host, &thread);
-        } else {
-            wake(host, &thread);
+        })
+        .unwrap_or(false)
+}
+
+/// Host start: reconcile every obligation with what happened while the host was down, then wake
+/// the bot for each thread with one due.
+pub(super) fn start(host: &Host) {
+    let waiting = with_obligations(host, |b| (false, b.waiting_workers())).0;
+    for worker in waiting.iter().filter(|w| !at_work(host, w)) {
+        release_worker(host, worker);
+    }
+    type Pending = (ThreadId, Option<InputId>, Option<(RunId, u64)>);
+    let pending: Vec<Pending> = with_obligations(host, |b| {
+        let mut seen: Vec<Pending> = Vec::new();
+        for o in b.open.iter().filter(|o| o.wake_pending) {
+            let item = (
+                o.thread_id.clone(),
+                o.wake_input.clone(),
+                o.wake_run
+                    .clone()
+                    .map(|r| (r, o.wake_after_seq.unwrap_or(0))),
+            );
+            if !seen.contains(&item) {
+                seen.push(item);
+            }
         }
+        (false, seen)
+    })
+    .0;
+    for (thread, input, run) in pending {
+        match (input, run) {
+            (_, Some((run, after))) => {
+                if result_in_log(host, &thread, &run, after) {
+                    with_obligations(host, |b| (!b.deliver_run(&run).is_empty(), ()));
+                } else {
+                    let waiting = workers_at_work(host, &thread);
+                    with_obligations(host, |b| (!b.release_run(&run, &waiting).is_empty(), ()));
+                }
+            }
+            // Accepted and still queued: it runs and binds then.
+            (Some(input), None)
+                if host
+                    .store()
+                    .fold(&thread)
+                    .is_some_and(|f| f.queued_inputs.iter().any(|q| q.input_id == input)) => {}
+            _ => {
+                with_obligations(host, |b| (b.release_unsent(&thread), ()));
+            }
+        }
+    }
+    let due = with_obligations(host, |b| (false, b.due_threads())).0;
+    for thread in due {
+        try_wake(host, &thread);
     }
 }
 
-/// Wake the bot's thread to answer its due obligations, with a key of its own per wake.
-fn wake(host: &Host, thread: &ThreadId) {
-    let key = {
-        let mut g = guards(host);
-        let o = obligations(host, &mut g);
-        let Some((input, n)) = o.book.next_wake(thread) else {
-            return;
-        };
-        save(host, o);
-        format!("reply-owed:{thread}:{input}:{n}")
+/// Wake the bot's thread for its due obligations, unless a wake is under way there. Obligations
+/// past [MAX_WAKES] are answered with the fixed line instead; a wake that cannot be sent is
+/// released and tried again after the guards' check interval.
+fn try_wake(host: &Host, thread: &ThreadId) {
+    let (exhausted, lang) =
+        with_obligations(host, |b| (false, (b.exhausted(thread), lang_of(b, thread)))).0;
+    if exhausted && write_fixed(host, thread, None, lang) {
+        with_obligations(host, |b| (!b.settle_exhausted(thread).is_empty(), ()));
+    }
+    let (next, stored) = with_obligations(host, |b| {
+        let next = b.next_wake(thread);
+        (next.is_some(), next)
+    });
+    let Some((input, n)) = next else {
+        return;
     };
+    if !stored {
+        with_obligations(host, |b| (b.release_unsent(thread), ()));
+        return;
+    }
     if crate::bot::registry::bot_of_thread(host, thread).is_none_or(|b| b.archived_at.is_some()) {
         return;
     }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        with_obligations(host, |b| (b.release_unsent(thread), ()));
         return;
     };
+    let key = format!("reply-owed:{thread}:{input}:{n}");
     let (h, thread) = (host.clone(), thread.clone());
     let task = runtime.spawn(async move {
-        let input = NewInput {
+        let wake = NewInput {
             caller_run: None,
             from: InputSource::System,
             created_by: None,
@@ -487,9 +547,12 @@ fn wake(host: &Host, thread: &ThreadId) {
             target_boundary: None,
             model_override: None,
         };
-        if let Err(err) = crate::core::commands::ask(&h, &thread, |tx| Msg::Input(input, tx)).await
+        if let Err(err) = crate::core::commands::ask(&h, &thread, |tx| Msg::Input(wake, tx)).await
         {
-            tracing::warn!(target: "goat2_host_core::bot::guards", %thread, err = %err.message, "owed bot reply wake not sent; the next start sends it again");
+            tracing::warn!(target: "goat2_host_core::bot::guards", %thread, err = %err.message, "owed bot reply wake not sent; tried again");
+            with_obligations(&h, |b| (b.release_unsent(&thread), ()));
+            tokio::time::sleep(h.options().bot_guards.check_every).await;
+            try_wake(&h, &thread);
         }
     });
     host.track(&task);

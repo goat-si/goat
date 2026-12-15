@@ -8,14 +8,19 @@
 //!
 //! When a person's message ends up inside such an execution (steered into it while it ran), its
 //! answer is withheld with everything else the execution writes, so the person's reply becomes a
-//! separate, durable obligation ([ReplyObligations]): it waits for the work it needs, and the
-//! next reply the bot delivers to the person settles it exactly once. The obligations are stored
-//! with the host's data, so a restart does not lose them.
+//! separate, durable obligation ([ReplyObligations]). It waits for the work it needs, then one
+//! wake at a time per thread asks the bot to answer it; only the run that carries that wake
+//! settles the obligations bound to it ([ReplyObligations::deliver_run]). Each step is stored
+//! with the host's data, so a restart resumes it ([ReplyObligation::wake_after_seq] tells where
+//! in the thread's log to look for a reply written just before it).
+//!
+//! The marks that make an input internal ([InputMarks]) are stored too: an input queued behind
+//! another run keeps its sink across a restart.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
-use goat2_contracts::{InputId, ThreadId};
+use goat2_contracts::{InputId, RunId, ThreadId};
 use serde::{Deserialize, Serialize};
 
 /// Who started a bot execution.
@@ -94,7 +99,9 @@ impl ReplySink {
 pub const SETTLED_MAX: usize = 512;
 /// Open obligations kept at most (the oldest are dropped first, loudly, by the host).
 pub const OPEN_MAX: usize = 256;
-/// The file the host keeps them in.
+/// Wakes sent for one obligation before the host answers it with its fixed line.
+pub const MAX_WAKES: u32 = 3;
+/// The file the host keeps the obligations in.
 pub const OBLIGATIONS_FILE: &str = "bot-reply-obligations.json";
 
 /// A person's message on a bot thread that still needs its reply.
@@ -110,12 +117,21 @@ pub struct ReplyObligation {
     /// Work (worker threads) the reply waits for; empty: due now.
     #[serde(default)]
     pub waiting_on: BTreeSet<ThreadId>,
-    /// The input that last woke the bot to answer it ([ReplyObligations::woken]): only the run
-    /// that carries it settles the obligation, so an unrelated reply never does.
+    /// A wake for it is under way ([ReplyObligations::next_wake]) and not yet released or
+    /// settled: no second wake is sent for its thread meanwhile.
+    #[serde(default)]
+    pub wake_pending: bool,
+    /// The input of that wake, once the thread accepted it.
     #[serde(default)]
     pub wake_input: Option<InputId>,
-    /// How many wakes were sent for it (each wake's key is new, so a wake whose run was lost can
-    /// be sent again).
+    /// The run that carries the wake, once it started (or took it as a steer).
+    #[serde(default)]
+    pub wake_run: Option<RunId>,
+    /// The thread's last log seq when the wake run took the wake: its reply, if written, is
+    /// after it.
+    #[serde(default)]
+    pub wake_after_seq: Option<u64>,
+    /// Wakes sent for it ([MAX_WAKES]).
     #[serde(default)]
     pub wakes: u32,
 }
@@ -123,6 +139,13 @@ pub struct ReplyObligation {
 impl ReplyObligation {
     pub fn is_due(&self) -> bool {
         self.waiting_on.is_empty()
+    }
+
+    fn release(&mut self) {
+        self.wake_pending = false;
+        self.wake_input = None;
+        self.wake_run = None;
+        self.wake_after_seq = None;
     }
 }
 
@@ -157,7 +180,10 @@ impl ReplyObligations {
             opened_at_ms: now_ms,
             lang: lang.to_owned(),
             waiting_on,
+            wake_pending: false,
             wake_input: None,
+            wake_run: None,
+            wake_after_seq: None,
             wakes: 0,
         });
         if self.open.len() > OPEN_MAX {
@@ -191,39 +217,152 @@ impl ReplyObligations {
             .collect()
     }
 
-    /// The next wake for `thread`'s due obligations: its count goes up (returned, for the wake's
-    /// key). None when nothing is due there.
-    pub fn next_wake(&mut self, thread: &ThreadId) -> Option<(InputId, u32)> {
-        let o = self
-            .open
-            .iter_mut()
-            .find(|o| &o.thread_id == thread && o.is_due())?;
-        o.wakes += 1;
-        Some((o.input_id.clone(), o.wakes))
+    /// Whether a wake is under way on `thread`.
+    pub fn waking(&self, thread: &ThreadId) -> bool {
+        self.open
+            .iter()
+            .any(|o| &o.thread_id == thread && o.wake_pending)
     }
 
-    /// The bot was woken for `thread` with input `wake`: its due obligations are answered by
-    /// the run that carries it.
-    pub fn woken(&mut self, thread: &ThreadId, wake: &InputId) -> bool {
-        let mut changed = false;
+    /// The next wake for `thread`: every due obligation there that has no wake yet is bound to
+    /// it and counts it. None while another wake is under way on the thread, or nothing is due.
+    /// Returns the oldest bound input and the highest wake count (for the wake's key).
+    pub fn next_wake(&mut self, thread: &ThreadId) -> Option<(InputId, u32)> {
+        if self.waking(thread) {
+            return None;
+        }
+        let mut first: Option<(InputId, u32)> = None;
         for o in self
             .open
             .iter_mut()
             .filter(|o| &o.thread_id == thread && o.is_due())
         {
-            if o.wake_input.as_ref() != Some(wake) {
-                o.wake_input = Some(wake.clone());
-                changed = true;
-            }
+            o.wake_pending = true;
+            o.wakes += 1;
+            first = Some(match first {
+                None => (o.input_id.clone(), o.wakes),
+                Some((input, n)) => (input, n.max(o.wakes)),
+            });
+        }
+        first
+    }
+
+    /// The thread accepted wake input `wake`: the obligations its pending wake is for take it.
+    pub fn woken(&mut self, thread: &ThreadId, wake: &InputId) -> bool {
+        let mut changed = false;
+        for o in self
+            .open
+            .iter_mut()
+            .filter(|o| &o.thread_id == thread && o.wake_pending && o.wake_input.is_none())
+        {
+            o.wake_input = Some(wake.clone());
+            changed = true;
         }
         changed
     }
 
-    /// Whether `input` is the wake of an open obligation on `thread`.
-    pub fn is_wake(&self, thread: &ThreadId, input: &InputId) -> bool {
-        self.open
-            .iter()
-            .any(|o| &o.thread_id == thread && o.wake_input.as_ref() == Some(input))
+    /// Run `run` took wake input `wake` (started with it, or as a steer) when the thread's log
+    /// was at `after_seq`. Returns the thread it answers on.
+    pub fn bound_run(&mut self, wake: &InputId, run: &RunId, after_seq: u64) -> Option<ThreadId> {
+        let mut thread = None;
+        for o in self
+            .open
+            .iter_mut()
+            .filter(|o| o.wake_input.as_ref() == Some(wake))
+        {
+            o.wake_run = Some(run.clone());
+            o.wake_after_seq = Some(after_seq);
+            thread = Some(o.thread_id.clone());
+        }
+        thread
+    }
+
+    /// The wake run `run` wrote its reply: the obligations bound to it are settled, exactly
+    /// once. Others on the thread (due later, or waiting) stay.
+    pub fn deliver_run(&mut self, run: &RunId) -> Vec<ReplyObligation> {
+        let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|o| o.wake_run.as_ref() == Some(run));
+        self.open = keep;
+        for o in &done {
+            self.settled.push_back(o.input_id.clone());
+        }
+        while self.settled.len() > SETTLED_MAX {
+            self.settled.pop_front();
+        }
+        done
+    }
+
+    /// The wake run `run` ended without a reply: its obligations wait for `waiting_on` (work the
+    /// thread still runs) and may be woken again. Returns the threads released.
+    pub fn release_run(&mut self, run: &RunId, waiting_on: &BTreeSet<ThreadId>) -> Vec<ThreadId> {
+        let mut threads = Vec::new();
+        for o in self
+            .open
+            .iter_mut()
+            .filter(|o| o.wake_run.as_ref() == Some(run))
+        {
+            o.release();
+            o.waiting_on = waiting_on.clone();
+            if !threads.contains(&o.thread_id) {
+                threads.push(o.thread_id.clone());
+            }
+        }
+        threads
+    }
+
+    /// The pending wake of `thread` never reached it (the send failed, or the input was lost):
+    /// its obligations may be woken again.
+    pub fn release_unsent(&mut self, thread: &ThreadId) -> bool {
+        let mut changed = false;
+        for o in self
+            .open
+            .iter_mut()
+            .filter(|o| &o.thread_id == thread && o.wake_pending && o.wake_run.is_none())
+        {
+            o.release();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Settle `thread`'s due obligations that used up their wakes ([MAX_WAKES]) and are not
+    /// under way: the host answers them with its fixed line.
+    pub fn exhausted(&self, thread: &ThreadId) -> bool {
+        self.open.iter().any(|o| {
+            &o.thread_id == thread && o.is_due() && !o.wake_pending && o.wakes >= MAX_WAKES
+        })
+    }
+
+    /// Settle the obligations of `thread` [Self::exhausted] names.
+    pub fn settle_exhausted(&mut self, thread: &ThreadId) -> Vec<ReplyObligation> {
+        let (done, keep): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.open).into_iter().partition(|o| {
+                &o.thread_id == thread && o.is_due() && !o.wake_pending && o.wakes >= MAX_WAKES
+            });
+        self.open = keep;
+        for o in &done {
+            self.settled.push_back(o.input_id.clone());
+        }
+        while self.settled.len() > SETTLED_MAX {
+            self.settled.pop_front();
+        }
+        done
+    }
+
+    /// Settle the obligations of `thread` named by `inputs` (answered by the host's own line).
+    pub fn settle_inputs(&mut self, inputs: &[InputId]) -> usize {
+        let before = self.open.len();
+        self.open.retain(|o| !inputs.contains(&o.input_id));
+        for input in inputs {
+            if !self.settled.contains(input) {
+                self.settled.push_back(input.clone());
+            }
+        }
+        while self.settled.len() > SETTLED_MAX {
+            self.settled.pop_front();
+        }
+        before - self.open.len()
     }
 
     /// The open obligations of `thread`, oldest first.
@@ -241,7 +380,7 @@ impl ReplyObligations {
             .any(|o| &o.thread_id == thread && o.is_due())
     }
 
-    /// Threads with an obligation due now.
+    /// Threads with an obligation that is due now.
     pub fn due_threads(&self) -> Vec<ThreadId> {
         let mut out: Vec<ThreadId> = Vec::new();
         for o in self.open.iter().filter(|o| o.is_due()) {
@@ -250,22 +389,6 @@ impl ReplyObligations {
             }
         }
         out
-    }
-
-    /// A reply reached the person on `thread`: every due obligation there is settled, exactly
-    /// once (a later call returns nothing for them). Obligations still waiting on work stay.
-    pub fn deliver(&mut self, thread: &ThreadId) -> Vec<ReplyObligation> {
-        let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
-            .into_iter()
-            .partition(|o| &o.thread_id == thread && o.is_due());
-        self.open = keep;
-        for o in &done {
-            self.settled.push_back(o.input_id.clone());
-        }
-        while self.settled.len() > SETTLED_MAX {
-            self.settled.pop_front();
-        }
-        done
     }
 
     /// The thread is gone: its obligations go with it.
@@ -277,23 +400,102 @@ impl ReplyObligations {
 
     /// Read them; a missing file is none.
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(err) => Err(err),
-        }
+        load_json(path)
     }
 
     /// Write them whole (a unique temp file, then rename).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, path))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-            })
+        save_json(self, path)
     }
+}
+
+/// Input marks kept at most: past it marking fails (the caller must not send the input).
+pub const MARKS_MAX: usize = 16_384;
+/// A mark older than this belongs to an input that never ran: it is pruned.
+pub const MARK_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The file the host keeps input marks in.
+pub const MARKS_FILE: &str = "bot-reply-sinks.json";
+
+/// The sink set on an input before it was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMark {
+    pub input_id: InputId,
+    pub sink: ReplySink,
+    pub at_ms: i64,
+}
+
+/// No room for another input mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarksFull;
+
+/// The marks of inputs not yet run, stored so a queued input keeps its sink across a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMarks {
+    #[serde(default)]
+    pub marks: Vec<InputMark>,
+}
+
+impl InputMarks {
+    /// Mark `input` (narrowing a mark it has). Expired marks go first; past [MARKS_MAX] the
+    /// mark is refused.
+    pub fn mark(&mut self, input: &InputId, sink: ReplySink, now_ms: i64) -> Result<(), MarksFull> {
+        if let Some(m) = self.marks.iter_mut().find(|m| &m.input_id == input) {
+            m.sink = m.sink.narrowest(sink);
+            return Ok(());
+        }
+        self.marks.retain(|m| now_ms - m.at_ms < MARK_TTL_MS);
+        if self.marks.len() >= MARKS_MAX {
+            return Err(MarksFull);
+        }
+        self.marks.push(InputMark {
+            input_id: input.clone(),
+            sink,
+            at_ms: now_ms,
+        });
+        Ok(())
+    }
+
+    /// The narrowest sink marked on `inputs`, taking their marks.
+    pub fn take(&mut self, inputs: &[InputId]) -> Option<ReplySink> {
+        let mut sink: Option<ReplySink> = None;
+        self.marks.retain(|m| {
+            if inputs.contains(&m.input_id) {
+                sink = Some(sink.map_or(m.sink, |cur| cur.narrowest(m.sink)));
+                false
+            } else {
+                true
+            }
+        });
+        sink
+    }
+
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        load_json(path)
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        save_json(self, path)
+    }
+}
+
+fn load_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> std::io::Result<T> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(err) => Err(err),
+    }
+}
+
+fn save_json<T: Serialize>(value: &T, path: &Path) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 #[cfg(test)]

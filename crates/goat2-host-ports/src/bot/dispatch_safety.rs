@@ -82,10 +82,6 @@ pub struct KnownWorker {
     pub live: bool,
     /// When the person stopped its latest run (None: it was not stopped by the person).
     pub stopped_by_person_at_ms: Option<i64>,
-    /// When its latest run ended (None: unknown or never ran). Only the newest ended worker of a
-    /// key tells the person's latest decision on it: one the person resumed and let finish lifts
-    /// an older stop on the same key.
-    pub ended_at_ms: Option<i64>,
 }
 
 impl KnownWorker {
@@ -101,14 +97,7 @@ impl KnownWorker {
             work_key: normalize_work_key(title),
             live,
             stopped_by_person_at_ms,
-            ended_at_ms: stopped_by_person_at_ms,
         }
-    }
-
-    /// The worker's latest run ended at `at` (a person's stop is such an end too).
-    pub fn ended_at(mut self, at: Option<i64>) -> Self {
-        self.ended_at_ms = at.or(self.stopped_by_person_at_ms);
-        self
     }
 }
 
@@ -192,7 +181,8 @@ impl InflightClaims {
 }
 
 /// The person's stop of `work_key` in force at `now_ms`: the latest of a stop record and a stop
-/// the store shows on the key's newest ended worker, unless the person resumed it since.
+/// the store shows on one of its workers, unless the person resumed the key since. Only the
+/// person's resume lifts a stop; another worker of the key finishing does not.
 fn user_stop_until(
     work_key: &str,
     workers: &[KnownWorker],
@@ -204,10 +194,10 @@ fn user_stop_until(
     let seen = workers
         .iter()
         .filter(|w| w.work_key == work_key && !w.live)
-        .max_by_key(|w| w.ended_at_ms.unwrap_or(i64::MIN))
-        .and_then(|w| w.stopped_by_person_at_ms)
+        .filter_map(|w| w.stopped_by_person_at_ms)
         .filter(|at| *at > resumed)
-        .map(|at| at.saturating_add(cooldown_ms));
+        .map(|at| at.saturating_add(cooldown_ms))
+        .max();
     let recorded = stops.recorded_until_ms;
     seen.into_iter()
         .chain(recorded)

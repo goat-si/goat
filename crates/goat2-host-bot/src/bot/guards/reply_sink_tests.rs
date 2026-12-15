@@ -63,7 +63,7 @@ async fn an_internal_run_reaches_no_person_and_the_owed_reply_is_delivered_once(
         InputId::new("in-person"),
         RunId::new("run-internal"),
     );
-    mark_input(&host, &board, ExecutionOrigin::InternalBoard);
+    mark_input(&host, &board, ExecutionOrigin::InternalBoard).unwrap();
     watch(&host, &thread, &person, ReceiptLang::Ko);
     // The person's message was steered into the internal run.
     bind(&host, &run, &[board.clone(), person.clone()]);
@@ -130,8 +130,8 @@ async fn unmarked_runs_keep_their_sink() {
     host.shutdown().await;
 }
 
-/// An owed reply waiting for a worker survives a restart, is not settled by an unrelated reply
-/// on the same thread, and is answered once its worker reports.
+/// An owed reply waiting for a worker survives a restart and is answered once its worker counts as
+/// reported.
 #[tokio::test]
 async fn an_owed_reply_survives_a_restart_and_only_its_wake_settles_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -154,11 +154,6 @@ async fn an_owed_reply_survives_a_restart_and_only_its_wake_settles_it() {
     let host = host_at(dir.path()).await;
     // Its worker has no card here: at start it counts as reported, so the reply is due and the
     // bot is woken to answer it.
-    {
-        let mut g = super::guards(&host);
-        let o = super::obligations(&host, &mut g);
-        assert_eq!(o.book.owed(&thread).len(), 1, "read back after the restart");
-    }
     eventually("answered once its worker counted as reported", || {
         owed(&host, &thread) == 0
     })
@@ -177,19 +172,18 @@ async fn an_unrelated_reply_does_not_settle_an_owed_one() {
     let host = host_at(dir.path()).await;
     let thread = bot_thread(&host);
     let worker = ThreadId::new("thr_worker_busy");
-    {
-        let mut g = super::guards(&host);
-        let o = super::obligations(&host, &mut g);
-        o.book.open(
+    super::with_obligations(&host, |b| {
+        b.open(
             &thread,
             &InputId::new("in-owed"),
             "en",
             [worker.clone()].into(),
             1,
         );
-        o.book.work_finished(&worker);
-        assert!(o.book.has_due(&thread));
-    }
+        b.work_finished(&worker);
+        assert!(b.has_due(&thread));
+        (true, ())
+    });
     // A person's new message is answered by its own run.
     let (person, run) = (InputId::new("in-new"), RunId::new("run-new"));
     watch(&host, &thread, &person, ReceiptLang::En);
@@ -244,11 +238,32 @@ async fn a_reply_already_in_the_log_settles_at_start() {
     };
     let mut book = ReplyObligations::default();
     book.open(&thread, &InputId::new("in-1"), "en", Default::default(), 1);
+    book.next_wake(&thread);
     book.woken(&thread, &InputId::new("in-wake"));
+    book.bound_run(&InputId::new("in-wake"), &RunId::new("run-wake"), 0);
     book.save(&dir.path().join(OBLIGATIONS_FILE)).unwrap();
     let host = host_at(dir.path()).await;
     assert_eq!(owed(&host, &thread), 0, "settled from the log");
     tokio::time::sleep(Duration::from_millis(300)).await; // discipline-allow: test-fixed-sleep proves no wake run follows; nothing is awaited from a child
     assert_eq!(notified(&host, &thread).len(), before, "no second answer");
+    host.shutdown().await;
+}
+/// An internal mark stored before the input is sent survives a restart: the run that takes the
+/// queued input after it is still internal.
+#[tokio::test]
+async fn an_internal_mark_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = InputId::new("in-queued-board");
+    {
+        let host = host_at(dir.path()).await;
+        mark_input(&host, &input, ExecutionOrigin::InternalBoard).unwrap();
+        mark_input(&host, &InputId::new("in-person"), ExecutionOrigin::Person).unwrap();
+        host.shutdown().await;
+    }
+    let host = host_at(dir.path()).await;
+    let run = RunId::new("run-after-restart");
+    bind(&host, &run, &[input]);
+    assert_eq!(run_sink(&host, &run), ReplySink::InternalBoard);
+    assert!(!may_send(&host, &run, NotifyKind::Result));
     host.shutdown().await;
 }

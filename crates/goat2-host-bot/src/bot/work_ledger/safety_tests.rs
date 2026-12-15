@@ -227,10 +227,10 @@ fn answer_value(answer: &crate::api::SurfaceResult) -> serde_json::Value {
         other => panic!("unexpected answer {other:?}"),
     }
 }
-/// The person resumed a stopped key and its newer worker finished: the older stop no longer
-/// blocks the key.
+/// Another worker of the key finishing after the person's stop does not lift it; the person's
+/// own message to the stopped worker does (their resume).
 #[tokio::test]
-async fn switch_off_a_newer_finished_worker_lifts_an_older_stop() {
+async fn switch_off_only_the_persons_message_to_the_stopped_worker_resumes_it() {
     let dir = tempfile::tempdir().unwrap();
     let host = host_with(dir.path(), false).await;
     let parent = bot_thread(&host);
@@ -254,11 +254,33 @@ async fn switch_off_a_newer_finished_worker_lifts_an_older_stop() {
             )
             .unwrap();
     };
-    let old = worker(&host, &parent, "Fix CI");
-    finish(&old, "run-old", true);
-    assert!(admit_child_start(&host, &parent, "fix ci", "x", Some("blocked")).is_err());
-    let newer = worker(&host, &parent, "fix ci");
-    finish(&newer, "run-new", false);
+    let stopped = worker(&host, &parent, "Fix CI");
+    let other = worker(&host, &parent, "fix ci");
+    finish(&stopped, "run-a", true);
+    finish(&other, "run-b", false);
+    assert!(
+        admit_child_start(&host, &parent, "fix ci", "x", Some("still-blocked")).is_err(),
+        "a later finish of another worker lifts nothing"
+    );
+    // The person writes to the worker they stopped.
+    let accepted: LogEvent = serde_json::from_value(serde_json::json!({
+        "type": "input.accepted",
+        "inputId": "in-person",
+        "from": { "kind": "user" },
+        "mode": serde_json::to_value(goat2_contracts::InputMode::Followup).unwrap(),
+        "text": "go on",
+        "clientRequestId": "in-person",
+    }))
+    .unwrap();
+    crate::bot::guards::observed(
+        &host,
+        &stopped,
+        &[goat2_contracts::LogLine::new(
+            1,
+            "2026-12-15T00:00:00Z",
+            accepted,
+        )],
+    );
     assert!(matches!(
         admit_child_start(&host, &parent, "Fix CI", "x", Some("free")),
         Ok(Some(_))

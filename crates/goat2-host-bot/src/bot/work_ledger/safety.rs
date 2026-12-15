@@ -95,8 +95,7 @@ fn known_workers(host: &Host, bot_thread: &ThreadId, work_key: &str) -> Vec<Know
         })
         .map(|c| {
             let (live, stopped) = (live(&c), stopped_by_person_at_ms(&c));
-            let ended = ended_at_ms(&c);
-            KnownWorker::new(c.id, &c.title, live, stopped).ended_at(ended)
+            KnownWorker::new(c.id, &c.title, live, stopped)
         })
         .collect()
 }
@@ -177,6 +176,38 @@ fn stopped_again(key: &str, until_ms: i64) -> crate::api::SurfaceResult {
         ),
         false,
     )
+}
+
+/// Hook (lines appended to a thread): a person's message to a bot's worker that the person
+/// stopped is the person resuming that work, so its key is no longer blocked
+/// ([super::resume], recorded in the ledger with the switch on or off).
+pub(crate) fn observe_person_resume(
+    host: &Host,
+    thread: &ThreadId,
+    lines: &[goat2_contracts::LogLine],
+) {
+    if !lines.iter().any(
+        |l| matches!(&l.event, goat2_contracts::LogEvent::InputAccepted(i) if i.from.is_human()),
+    ) {
+        return;
+    }
+    let Some(card) = host.store().card(thread) else {
+        return;
+    };
+    if card.latest_run_outcome != Some(LatestRunOutcome::StoppedByPerson) {
+        return;
+    }
+    let Some(bot) = card
+        .parent
+        .as_ref()
+        .and_then(|p| crate::bot::registry::bot_of_thread(host, &p.thread_id))
+        .filter(|b| b.archived_at.is_none())
+    else {
+        return;
+    };
+    if let Err(err) = super::resume(host, &bot.bot_id, &card.title) {
+        tracing::warn!(target: "goat2_host_core::bot::work_ledger", %thread, %err, "the person's resume of stopped work not recorded");
+    }
 }
 
 #[cfg(test)]

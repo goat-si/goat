@@ -305,31 +305,14 @@ fn ledger_admissions_map_to_the_safety_verdicts() {
         None
     );
 }
-/// The person resumed stopped work and let it finish: an older stop of the same key no longer
-/// blocks, because only the newest ended worker tells the person's latest decision.
+/// Another worker of the key finishing after the person's stop lifts nothing: only the person's
+/// resume does.
 #[test]
-fn a_newer_finished_worker_lifts_an_older_stop() {
+fn a_later_finish_of_another_worker_does_not_lift_a_stop() {
     let b = bot();
     let workers = [
-        KnownWorker::new(ThreadId::new("thr_old"), "fix ci", false, Some(T0)),
-        KnownWorker::new(ThreadId::new("thr_new"), "fix ci", false, None).ended_at(Some(T0 + 10)),
-    ];
-    let mut claims = InflightClaims::default();
-    assert_eq!(
-        decide(
-            &req(&b, "fix ci", "r"),
-            &workers,
-            StopFacts::default(),
-            &mut claims,
-            DAY,
-            T0 + 20
-        ),
-        DispatchVerdict::Proceed
-    );
-    // A stop newer than the last finish still blocks.
-    let workers = [
-        KnownWorker::new(ThreadId::new("thr_old"), "fix ci", false, None).ended_at(Some(T0)),
-        KnownWorker::new(ThreadId::new("thr_new"), "fix ci", false, Some(T0 + 10)),
+        KnownWorker::new(ThreadId::new("thr_a"), "fix ci", false, Some(T0)),
+        KnownWorker::new(ThreadId::new("thr_b"), "fix ci", false, None),
     ];
     let mut claims = InflightClaims::default();
     assert!(matches!(
