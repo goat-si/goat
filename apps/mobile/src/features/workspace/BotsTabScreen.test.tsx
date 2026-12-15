@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
     }>,
   },
   roster: {
+    waitingForRoster: false,
     homeBotRef: null as { readonly environmentId: string; readonly threadId: string } | null,
     environmentId: "env-uuid-mac" as string | null,
     computerLabel: "Mac Studio" as string | null,
@@ -450,6 +451,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.computerLabel = "Mac Studio";
     mocks.roster.supportsMembers = true;
     mocks.roster.membersUnknown = false;
+    mocks.roster.waitingForRoster = false;
     mocks.roster.listedBots = [];
     mocks.roster.retryBots = vi.fn();
     mocks.roster.connected = true;
@@ -481,6 +483,30 @@ describe("BotsTabScreen live production data", () => {
       act(() => strip?.querySelector("button")?.click());
       if (connected) expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
       else expect(mocks.openSettings).toHaveBeenCalledOnce();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("explains the pending roster when eight peers are online but Bot Home has no owner", () => {
+    mocks.workspace.environments = Array.from({ length: 10 }, (_, i) => ({
+      environmentId: "peer-" + i,
+      environmentLabel: "Peer " + i,
+      connectionState: i < 8 ? "connected" : "disconnected",
+    }));
+    mocks.roster.waitingForRoster = true;
+    mocks.roster.environmentId = null;
+    mocks.roster.connected = false;
+    const screen = renderBots();
+    try {
+      expect(screen.host.querySelector('[data-testid="bots-machine-pill"]')?.textContent).toContain("8/10");
+      expect(screen.host.textContent).toContain("Syncing your bots and recent activity.");
+      expect(screen.host.textContent).not.toContain("offline");
+      const manage = screen.host.querySelector<HTMLButtonElement>('button[aria-label="Manage machines"]');
+      expect(manage).not.toBeNull();
+      act(() => manage?.click());
+      expect(mocks.openSettings).toHaveBeenCalledOnce();
+      expect(mocks.roster.retryBots).not.toHaveBeenCalled();
     } finally {
       screen.unmount();
     }

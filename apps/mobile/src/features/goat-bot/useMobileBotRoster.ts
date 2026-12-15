@@ -120,6 +120,7 @@ export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }
     homeBotRef,
     poolRoute,
     owner,
+    refusal,
     selected,
     environmentId,
     capabilities,
@@ -216,6 +217,9 @@ export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }
     // The read-only panel can paint warm profiles before its separate ask summary arrives.
     offlineRows,
     restoring: summary === undefined || loadingHome,
+    // Fleet presence is independent of the selected Home and its owner-bound read.
+    waitingForRoster: !refusal && !denied &&
+      (poolRoute === null || (profiles.isPending && !summary?.bots && bots === undefined)),
     readable,
     groups,
     supportsMembers,

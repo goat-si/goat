@@ -287,6 +287,7 @@ it("publishes all three real buttons at roster readiness without a frame barrier
       </RegistryContext.Provider>,
     ));
     expect(host.textContent).not.toContain("reviewer");
+    expect(host.textContent).toContain("Syncing your bots and recent activity.");
     await act(async () => source.status(frame("9")));
     expect(host.textContent).not.toContain("reviewer");
     const bots = ["goat", "reviewer", "writer"].map((name) => ({
@@ -296,6 +297,7 @@ it("publishes all three real buttons at roster readiness without a frame barrier
     await act(async () => registry.set(response, AsyncResult.success({ bots })));
     expect(open().map((row) => row.textContent)).toEqual(["goat", "reviewer", "writer"]);
     expect(frames).toHaveLength(0);
+    expect(host.textContent).not.toContain("Syncing your bots");
     for (const row of open()) act(() => row.click());
     expect(select.mock.calls.map(([detail]) => detail.params.botId)).toEqual([undefined, "reviewer9", "writer9"]);
     await act(async () => registry.set(connectionRefusedAtom(env), true));
