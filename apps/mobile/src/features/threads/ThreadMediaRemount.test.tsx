@@ -80,6 +80,16 @@ vi.mock("expo-secure-store", () => ({
   getItemAsync: mocks.getItemAsync,
 }));
 
+// The disk cache binds a file to the two peers. Use real SHA-256 in the JS test host.
+vi.mock("expo-crypto", async () => {
+  const { createHash } = await import("node:crypto");
+  return {
+    CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+    digestStringAsync: async (algorithm: string, input: string) =>
+      createHash(algorithm).update(input).digest("hex"),
+  };
+});
+
 vi.mock("@goat/mobile-pen-native", () => ({
   allowedRelays: mocks.allowedRelays,
   fetchToSink: mocks.fetchToSink,
@@ -426,7 +436,7 @@ describe("mobile thread media remount over Pen", () => {
     const firstAttImgSrc = container.querySelector('[data-testid="att-image"] img')?.getAttribute("src");
     const firstMdImgSrc = container.querySelector('[data-testid="md-image"] img')?.getAttribute("src");
     const firstVidSrc = container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-uri");
-    expect(firstAttImgSrc).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.png$/);
+    expect(firstAttImgSrc).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/[0-9a-f]{64}\.png$/);
     expect(firstMdImgSrc).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.png$/);
     expect(firstVidSrc).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.mp4$/);
     expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);

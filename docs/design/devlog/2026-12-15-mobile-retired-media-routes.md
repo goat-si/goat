@@ -22,3 +22,7 @@ An independent upgrade review found that self-pairing could still open an old un
 A write already past its final check may reach the network. An older native download can finish, but JavaScript refuses its stale result. This does not terminate existing machine WebSockets or erase all cached files. A stalled native retirement can hold the identity queue until restart. No test operated a real account.
 
 NOT RUN: physical network handoff or battery measurements.
+
+## Mounted media coverage
+
+CI on `a6a5609d539` exposed nine failures in `ThreadMediaRemount.test.tsx`. The same nine failed locally. The harness supplied the file system and key store but lacked the new native digest function. It now uses Node SHA-256 and verifies a 64-digit hexadecimal name. With production sources unchanged, the mounted remount suite and three cache suites passed 69 tests. Mobile type checking and lint passed.
