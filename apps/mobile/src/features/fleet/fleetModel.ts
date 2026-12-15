@@ -378,9 +378,7 @@ export function isFleetThreadWaiting(thread: FleetThreadActivityLike): boolean {
   );
 }
 
-export function isFleetThreadWorking(thread: FleetThreadActivityLike): boolean {
-  if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
-  if (isFleetThreadWaiting(thread)) return false;
+function isNonWaitingThreadWorking(thread: FleetThreadActivityLike): boolean {
   return isThreadWorking({
     hasActionableProposedPlan: Boolean(thread.hasActionableProposedPlan),
     hasPendingApprovals: Boolean(thread.hasPendingApprovals),
@@ -391,6 +389,17 @@ export function isFleetThreadWorking(thread: FleetThreadActivityLike): boolean {
     runtime: thread.runtime ?? null,
   });
 }
+
+export function isFleetThreadWorking(thread: FleetThreadActivityLike): boolean {
+  if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+  if (isFleetThreadWaiting(thread)) return false;
+  return isNonWaitingThreadWorking(thread);
+}
+
+const EMPTY_FLEET_ACTIVITY_COUNTS: FleetActivityCounts = {
+  waitingByEnv: new Map(),
+  runningByEnv: new Map(),
+};
 
 export function computeFleetActivityCounts(activity: FleetActivityInput): FleetActivityCounts {
   const waitingKeys = new Set<string>();
@@ -417,7 +426,7 @@ export function computeFleetActivityCounts(activity: FleetActivityInput): FleetA
     } else if (
       !waitingKeys.has(threadKey) &&
       !runningKeys.has(threadKey) &&
-      isFleetThreadWorking(thread)
+      isNonWaitingThreadWorking(thread)
     ) {
       runningKeys.add(threadKey);
       runningByEnv.set(envKey, (runningByEnv.get(envKey) ?? 0) + 1);
@@ -446,15 +455,26 @@ export function buildFleetMachineSummaries(
   environments: ReadonlyArray<FleetEnvironmentInput>,
   activity: FleetActivityInput = {},
 ): ReadonlyArray<FleetMachineSummary> {
-  const { waitingByEnv, runningByEnv } = computeFleetActivityCounts(activity);
+  const envById = new Map<EnvironmentId, FleetEnvironmentInput>();
+  let needsLoadedCounts = false;
+  for (const env of environments) {
+    if (!envById.has(env.environmentId)) {
+      envById.set(env.environmentId, env);
+    }
+    if (env.connectionState !== "switched_off" && !env.hostCounts) {
+      needsLoadedCounts = true;
+    }
+  }
   const offlineSet = activity.offlineEnvironmentIds;
-  const remoteEnvironments = new Map<string, FleetEnvironmentInput>();
+  const remoteEnvironments = new Map<EnvironmentId, FleetEnvironmentInput>();
   for (const thread of activity.threads ?? []) {
     const machine = thread.source?.remoteMachine;
     if (!machine) continue;
     const key = threadMachineKey(thread);
-    if (environments.some((env) => env.environmentId === key)) continue;
-    const transport = environments.find((env) => env.environmentId === thread.environmentId);
+    if (envById.has(key)) continue;
+    const existing = remoteEnvironments.get(key);
+    if (existing !== undefined && existing.label === machine.name) continue;
+    const transport = envById.get(thread.environmentId);
     if (!transport) continue;
     remoteEnvironments.set(key, {
       environmentId: key,
@@ -462,8 +482,16 @@ export function buildFleetMachineSummaries(
       connectionState: transport.connectionState,
       isEnabled: transport.isEnabled,
     });
+    needsLoadedCounts = true;
   }
-  return [...environments, ...remoteEnvironments.values()].map((env) => {
+  const { waitingByEnv, runningByEnv } = needsLoadedCounts
+    ? computeFleetActivityCounts(activity)
+    : EMPTY_FLEET_ACTIVITY_COUNTS;
+  const allEnvironments =
+    remoteEnvironments.size > 0
+      ? [...environments, ...remoteEnvironments.values()]
+      : environments;
+  return allEnvironments.map((env) => {
     const id = String(env.environmentId);
     // Switched Off on its hub (#4778) wins over a transport marked offline, and nothing loaded here counts for it.
     const switchedOff = env.connectionState === "switched_off";
@@ -601,18 +629,23 @@ function syncFleetUiToSteadyShells(state: FleetUiState): void {
 
 function emitFleetUiState(
   next: Omit<FleetUiState, "selectionRevision">,
-  options?: { readonly persist?: boolean; readonly syncSteadyShells?: boolean },
+  options?: {
+    readonly persist?: boolean;
+    readonly syncSteadyShells?: boolean;
+    readonly syncMobileFocus?: boolean;
+  },
 ) {
   const { selectedEnvironmentId, selectionRevision } = currentFleetUiState;
+  const selectionChanged = selectedEnvironmentId !== next.selectedEnvironmentId;
   currentFleetUiState = {
     ...next,
-    selectionRevision: selectedEnvironmentId === next.selectedEnvironmentId
-      ? selectionRevision
-      : selectionRevision + 1,
+    selectionRevision: selectionChanged ? selectionRevision + 1 : selectionRevision,
   };
-  selectMobileFleetMachine(
-    next.selectedEnvironmentId === null ? null : parseRemoteMachineKey(next.selectedEnvironmentId),
-  );
+  if (selectionChanged || options?.syncMobileFocus) {
+    selectMobileFleetMachine(
+      next.selectedEnvironmentId === null ? null : parseRemoteMachineKey(next.selectedEnvironmentId),
+    );
+  }
   if (options?.persist) {
     persistFleetUiState(currentFleetUiState);
   }
@@ -639,7 +672,7 @@ export function hydrateFleetUiStateFromStore(
       recentIds: persisted.recentIds,
       switcherOpen: false,
     };
-    emitFleetUiState(next, { persist: false, syncSteadyShells: true });
+    emitFleetUiState(next, { persist: false, syncSteadyShells: true, syncMobileFocus: true });
     return currentFleetUiState;
   }
 
@@ -655,7 +688,7 @@ export function hydrateFleetUiStateFromStore(
     ),
     switcherOpen: false,
   };
-  emitFleetUiState(next, { persist: false, syncSteadyShells: false });
+  emitFleetUiState(next, { persist: false, syncSteadyShells: false, syncMobileFocus: true });
   return currentFleetUiState;
 }
 
@@ -704,15 +737,7 @@ export function useFleetUiState(): FleetUiState {
 }
 
 export function selectFleetMachine(environmentId: EnvironmentId | null) {
-  syncingSteadyShells = true;
-  try {
-    setFocusedMachine(
-      appAtomRegistry,
-      environmentId === null ? null : machineTransportId(environmentId),
-    );
-  } finally {
-    syncingSteadyShells = false;
-  }
+  const focus = environmentId === null ? null : machineTransportId(environmentId);
   const nextRecent =
     environmentId === null
       ? currentFleetUiState.recentIds
@@ -720,6 +745,19 @@ export function selectFleetMachine(environmentId: EnvironmentId | null) {
           environmentId,
           ...currentFleetUiState.recentIds.filter((id) => id !== environmentId),
         ].slice(0, MAX_RECENT_MACHINES);
+  if (
+    currentFleetUiState.selectedEnvironmentId === environmentId &&
+    sameEnvironmentIdList(currentFleetUiState.recentIds, nextRecent) &&
+    appAtomRegistry.get(focusedMachineIdAtom) === focus
+  ) {
+    return;
+  }
+  syncingSteadyShells = true;
+  try {
+    setFocusedMachine(appAtomRegistry, focus);
+  } finally {
+    syncingSteadyShells = false;
+  }
   emitFleetUiState(
     {
       ...currentFleetUiState,
@@ -778,5 +816,9 @@ export function resetFleetUiState(kv: HotShellKvStore = defaultHotShellKvStore) 
   } catch {
     // Ignore storage clear errors during test resets.
   }
-  emitFleetUiState(INITIAL_FLEET_UI_STATE, { persist: false, syncSteadyShells: true });
+  emitFleetUiState(INITIAL_FLEET_UI_STATE, {
+    persist: false,
+    syncSteadyShells: true,
+    syncMobileFocus: true,
+  });
 }
