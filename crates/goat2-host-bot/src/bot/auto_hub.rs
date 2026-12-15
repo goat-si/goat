@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::api::WsHost as _;
 use goat2_control::ControlNode;
 use goat2_control::state::{HubCommand, HubState, LineageId, Response};
-use goat2_host_core::mcp::remote_dispatch::{FleetHubFeatures, fleet_hub_rpc_with_features};
+use goat2_host_core::mcp::remote_dispatch::fleet_hub_rpc;
 use goat2_host_core::pen_links::PenHubState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -182,12 +182,19 @@ impl Mesh {
                 features,
             ));
         }
-        let (response, features) = fleet_hub_rpc_with_features(host, device, req).await?;
+        let (response, boards) = fleet_hub_rpc(host, device, req).await?;
         Ok((
             serde_json::from_value(response).map_err(|e| e.to_string())?,
-            features,
+            FleetHubFeatures { boards },
         ))
     }
+}
+
+/// What a peer's authenticated Fleet Hub hello carried on that exact RPC.
+#[derive(Clone, Copy)]
+pub(crate) struct FleetHubFeatures {
+    /// board/1: it reads an archive with thread boards.
+    pub(crate) boards: bool,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -241,7 +241,10 @@ async fn fleet_hub_handshake_rejects_old_peers_and_wrong_devices_before_sending(
             let client = hub_handshake(&service, "remote-node", "device-b", &"a".repeat(64)).await;
             assert_eq!(client.is_ok(), accepted);
             if let Ok(client) = client {
-                assert_eq!(FleetHubFeatures::from_client(&client).boards, boards);
+                assert_eq!(
+                    client.supports(goat2_host_peer::peer::MESH_CAP_BOARD),
+                    boards
+                );
             }
         };
         tokio::time::timeout(Duration::from_secs(5), async {

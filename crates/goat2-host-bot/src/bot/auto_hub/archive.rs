@@ -26,7 +26,7 @@ mod routines;
 mod tests;
 
 pub const MAX_BYTES: usize = 128 * 1024 * 1024;
-const MAX_BLOB: usize = goat2_host_core::bot::runtime::HUB_MAX_BLOB_BYTES;
+const MAX_BLOB: usize = goat2_host_ports::bot::hub_files::HUB_MAX_BLOB_BYTES;
 const MAX_CHATS: usize = 2048;
 type Roster = BTreeMap<String, String>;
 type ResultOf<T> = Result<T, String>;
