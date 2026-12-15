@@ -1,10 +1,11 @@
-# Channel connector isolation and Slack workspace reads
+# Slack workspace provenance and scoped operations
 
 ## C4 scope and acceptance
 
 A reported channel reply used the desktop account's provider apps. This single
-Plan, Audit, Build, Check, Done cycle restores scoped reads while keeping personal
-apps out of channel sessions. This file tracks decisions and evidence. Stop at one
+Plan, Audit, Build, Check, Done cycle restores scoped Slack reads and actions.
+Revised owner direction keeps all provider connectors enabled under existing policy.
+Attribution guidance does not prevent personal connector access. This file tracks decisions and evidence. Stop at one
 Ready PR after red-first tests, local gates and independent reviews with zero P0/P1.
 Escalate a blocked safety gate or publication failure. No live customer data,
 permission upgrades, cap changes, CI labels, screenshot waiver or merge.
@@ -34,51 +35,48 @@ permission upgrades, cap changes, CI labels, screenshot waiver or merge.
 
 ## Implementation and checks
 
-1. Derive an internal provider policy at the host launch boundary. Deny personal
-   connectors through channel and bot ancestry (linked senders included), missing
-   trust or denied personal vaults. Carry it through engine start, resume, fallback
-   and session reuse. Keep normal desktop settings and GOAT tools. Disable Codex
-   apps, connectors, plugins and ambient personal MCP separately from strict tool
-   mode. Audit Claude cloud MCP, ACP including Antigravity, Cursor, OpenCode and
-   SDK driver configuration. Isolate implicit personal sources or refuse unsafe
-   restricted launches when a driver cannot enforce its boundary. Test owner
-   and isolated launches plus restricted descendants and resumption.
-2. In the channels crate and dispatch layer derive a unique binding from trusted
-   accepted Slack input across ancestry, independent of account linkage. Reject
-   mixed, missing, mismatched, stale and foreign targets before token access or
-   candidate enumeration. Match enabled config, team, OAuth bundle and active
-   local lease. Validate managed ingress hints too. Use the existing Slack native
-   API and tool executor with scoped targets for managed reads. Keep BYOB transport
-   and owner desktop selection. A shared conversation may list only its own
-   channel. Preserve member opt-in, history allowlist, disclosure checks and
-   owner-only search restrictions. Never use another workspace's token or
-   redirect to a personal app on failure. Keep listing, dispatch and session
-   guidance consistent. Present scoped IDs and workspace name as untrusted data.
-   Use fake Slack HTTP with two connections to prove routing, missing opt-in
-   guidance, rejection without I/O, token mismatch and disconnect.
+1. Preserve provider launch, strict mode and desktop behavior. In the session
+   channel rule and message context name the active GOAT Slack connection,
+   team, channel and workspace display name from trusted routing metadata.
+   Escape untrusted names. Require GOAT slack.* first for this workspace,
+   explicit separate Codex personal connector attribution on every reference
+   or use, and no substitution on error. Verify channel and desktop prompts.
+2. Derive a unique binding from accepted Slack input across ancestry, independent
+   of account linkage. Reject mixed, missing, mismatched, stale and foreign
+   targets before candidate enumeration or tool I/O. Reject conflicting ingress
+   hints and verify enabled config, OAuth bundle team, connection and local
+   active lease. Use existing native Slack API with the same executor as BYOB
+   in goat2-host-channels. Include both transports in MCP listing, dispatch
+   and instructions. Route by explicit ID only for unbound owner desktop calls,
+   preserving single-workspace selection and multi-workspace discovery.
+   Bind reply, reaction and upload to the active conversation. Keep upload
+   guards and require owner authorization for send and join. Shared channels
+   can see their own channel without enumerating private conversations.
+   Expose slack.read as an alias of slack.thread_read. Keep user lookup,
+   members, history, disclosure and owner-only search gates. Verify the
+   search user token belongs to the target team. Surface actionable missing
+   scope, opt-in and token errors. Test two workspaces with fake HTTP, reads
+   and writes, denied calls without traffic, expired leases and mismatches.
 3. Expose token-free per-connection opt-ins to the web card (additive optional
    field for older hosts). Save by explicit ID via set_tool_opt_ins without
    reconfiguring credentials. Show name, team ID, bot, mode and auth policy
    for managed and BYOB. Preserve verified BYOB names when available. Test
    both cards, independent saves, stale or failed responses and legacy hosts.
    Verify Light and Dark in real Chromium before and after with synthetic data.
-4. Partition provider, managed transport and Web work by file after design review.
+4. Partition dispatch, managed transport and Web work by file after design review.
    Run affected Rust libraries and host tests, Clippy all targets with warnings
    denied, format and layer checks, Web unit and Chromium, catalog groups,
    typecheck, oxlint, ratchets, i18n, build and entry budget, discipline and
    diff checks. Review the exact SHA twice independently. Push once, verify the
    remote SHA and attach screenshots to the PR.
 
-Disable the affected connection if containment is needed. Restart the host to
-retire pre-fix sessions. Removing the optional display data leaves settings
-readable by older clients. Do not roll back isolation while serving channels.
+Disable the affected connection for containment. Removing the optional display
+data leaves settings readable by older clients. No OAuth credential migration.
+A managed settings update must never restart a Socket Mode connection.
 
-### Gate D-1 review boundaries
+### Decision record
 
-Keep GOAT MCP and scoped bot tools usable. Inspect driver-native configuration
-and cloud sync separately from the host's resolved MCP list, including native
-children. A deny decision follows the strictest ancestor, without changing the
-meaning of other vault access. Validate a search user token against the selected
-team before use. Treat linked shared channels as shared regardless of installer
-identity. Unbound restricted callers get no workspace fallback. The settings
-path must not save a user token through a socket restart on managed connections.
+The initial provider-isolation proposal was superseded before production
+edits. The owner requested clear source disclosure while retaining Codex
+connectors. This replaces the earlier launch-policy test with provenance
+regressions. Discord and Telegram transport changes belong to a separate lane.
