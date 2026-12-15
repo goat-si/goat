@@ -1305,6 +1305,14 @@ pub(crate) async fn admit_board_wake(
         }
         Author::Thread(..) | Author::NotABot => open_root(host, &wake.thread, &wake.request_id),
     };
+    // A wake that also answers a parked board.wait ([goat2_board::merge_wakes]) still wakes the
+    // thread as that waiter's own wake would, so the waiter is never closed without a wake.
+    let result = match result {
+        Err(refusal) if !matches!(refusal, Refusal::Unavailable(_)) && wake.wakes_waiter() => {
+            open_root(host, &wake.thread, &wake.request_id)
+        }
+        other => other,
+    };
     match result {
         Ok(ticket) => BoardWakeAdmit::Deliver(ticket.map(|ticket| {
             Box::new(ticket) as Box<dyn goat2_host_core::bot::runtime::BoardWakeTicket>

@@ -10,9 +10,7 @@ use goat2_board::store::{BoardStore, FileBoardStore};
 use goat2_board::{
     AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, Clock, SystemClock,
 };
-use goat2_contracts::{
-    BoardId, BoardMembersInput, BoardSummary, BoardTrustPartition, ParentWakePolicy, ThreadId,
-};
+use goat2_contracts::{BoardId, BoardMembersInput, BoardSummary, BoardTrustPartition, ThreadId};
 
 use super::{
     AttachmentBlobIndex, BoardEffectHub, BoardService, BoardServiceResult, StoreBoardService,
@@ -126,7 +124,7 @@ impl HostBoardRuntime {
                 Ok(found) if found.members.iter().any(|m| m.thread_key == child) => return Ok(()),
                 Ok(_) => {}
                 Err(BoardError::NotFound) => {
-                    let wake = BoardEffectiveWakePolicy::from_parent(&ParentWakePolicy::default());
+                    let wake = BoardEffectiveWakePolicy::for_new_board(None);
                     store.create_board(&owner, owner_partition, wake)?;
                 }
                 Err(error) => return Err(error),

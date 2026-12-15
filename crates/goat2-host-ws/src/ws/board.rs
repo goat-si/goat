@@ -861,7 +861,11 @@ async fn join_thread(
         .is_none()
     {
         runtime
-            .create_board(owner, owner_partition, BoardEffectiveWakePolicy::Always)
+            .create_board(
+                owner,
+                owner_partition,
+                BoardEffectiveWakePolicy::for_new_board(None),
+            )
             .await?;
     }
     let caller = BoardCaller::thread(thread_id, partition);

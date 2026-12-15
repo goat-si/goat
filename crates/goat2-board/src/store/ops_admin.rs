@@ -352,12 +352,7 @@ impl BoardHandle {
             ));
         }
         let cancelled_waiters: Vec<BoardWaiterId> = self.state.waiters.keys().cloned().collect();
-        let cancelled_deliveries = self
-            .state
-            .pending_by_member
-            .values()
-            .map(|ids| ids.len())
-            .sum();
+        let cancelled_deliveries = self.pending_deliveries().len();
         self.commit_system(
             BoardSystemChange::Tombstoned,
             "The board was deleted.",

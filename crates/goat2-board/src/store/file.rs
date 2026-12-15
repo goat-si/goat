@@ -226,17 +226,31 @@ impl FileBoardStore {
     }
 
     /// The wakes a board still owes: queued deliveries and parked asynchronous waiters with a matching
-    /// event (every waiter on a tombstoned board). Each stays owed until [Self::confirm_wake].
+    /// event (every waiter on a tombstoned board), one per thread and event ([crate::wake::merge_wakes], as a
+    /// post hands them over). Each stays owed until [Self::confirm_wake].
     pub fn owed_wakes(&self, board: &BoardId) -> BoardResult<Vec<BoardWake>> {
+        self.merged_wakes(board, false)
+    }
+
+    /// [Self::owed_wakes] for a remote member's push wakes, which also carry synchronous waiters.
+    pub fn remote_owed_wakes(&self, board: &BoardId) -> BoardResult<Vec<BoardWake>> {
+        self.merged_wakes(board, true)
+    }
+
+    fn merged_wakes(&self, board: &BoardId, synchronous: bool) -> BoardResult<Vec<BoardWake>> {
         let deliveries = self.pending_deliveries(board)?;
-        let waiters = self.pending_wakes(board)?;
+        let waiters = self.with_board(board, |handle| handle.pending_wake_events(&self.stats))?;
         let waiters = (waiters.iter())
-            .filter(|(waiter, _)| waiter.until_answer_to.is_none())
-            .map(|(waiter, thread)| BoardWake::waiter(board, waiter, thread));
-        Ok((deliveries.iter())
-            .map(|delivery| BoardWake::delivery(board, delivery))
-            .chain(waiters)
-            .collect())
+            .filter(|(waiter, ..)| synchronous || waiter.until_answer_to.is_none())
+            .map(|(waiter, thread, event)| {
+                BoardWake::waiter(board, waiter, thread, event.as_ref())
+            });
+        Ok(crate::wake::merge_wakes(
+            (deliveries.iter())
+                .map(|delivery| BoardWake::delivery(board, delivery))
+                .chain(waiters)
+                .collect(),
+        ))
     }
 
     /// Pins `thread`'s results to wake `owner` (an explicit request to be woken by them), whether or
@@ -283,15 +297,25 @@ impl FileBoardStore {
         Ok(owed.filter_map(Result::ok).flatten().collect())
     }
 
-    /// Confirms a wake whose input is durably in its thread's log.
+    /// Confirms a wake whose input is durably in its thread's log: the wakes folded into it first,
+    /// then its own, stopping at the first error. Whatever a crash or an error leaves owed merges
+    /// back to this wake's request id, which the thread already logged, so it is never a second input.
     pub fn confirm_wake(&self, wake: &BoardWake) -> BoardResult<()> {
-        match &wake.confirm {
+        self.confirm_folded(wake)?;
+        self.confirm_one(&wake.board_id, &wake.confirm)
+    }
+
+    /// Confirms only the wakes folded into `wake` ([BoardWake::also]), in order.
+    pub fn confirm_folded(&self, wake: &BoardWake) -> BoardResult<()> {
+        (wake.also.iter()).try_for_each(|confirm| self.confirm_one(&wake.board_id, confirm))
+    }
+
+    fn confirm_one(&self, board: &BoardId, confirm: &WakeConfirm) -> BoardResult<()> {
+        match confirm {
             WakeConfirm::Delivery(d) => {
-                (self.mark_accepted(&wake.board_id, &d.event_id, &d.member_id)).map(|_| ())
+                (self.mark_accepted(board, &d.event_id, &d.member_id)).map(|_| ())
             }
-            WakeConfirm::Waiter(w) => {
-                (self.close_waiter(&wake.board_id, &w.waiter_id, "woken")).map(|_| ())
-            }
+            WakeConfirm::Waiter(w) => (self.close_waiter(board, &w.waiter_id, "woken")).map(|_| ()),
         }
     }
 }

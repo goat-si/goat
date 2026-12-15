@@ -2,8 +2,9 @@
 //! wake policy is not changed.
 
 use goat2_contracts::{
-    BOARD_CLIENT_REQUEST_ID_MAX_BYTES, BOARD_TEXT_MAX_BYTES, BoardEvent, BoardEventKind, BoardId,
-    BoardMemberId, BoardPostInput, BoardWaiterView, ChildResultStatus, ParentWakePolicy, ThreadId,
+    BOARD_CLIENT_REQUEST_ID_MAX_BYTES, BOARD_TEXT_MAX_BYTES, BoardEvent, BoardEventId,
+    BoardEventKind, BoardId, BoardMemberId, BoardPostInput, BoardWaiterView, ChildResultStatus,
+    ParentWakePolicy, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,6 +32,21 @@ impl BoardEffectiveWakePolicy {
             ParentWakePolicy::EscalationOnly => Self::EscalationOnly,
             ParentWakePolicy::Always | ParentWakePolicy::Unknown(_) => Self::Always,
         }
+    }
+    /// The policy a board gets when it is created: `board_only`, so routine posts and routine child
+    /// results stay on the board. An `escalation_only` parent link of the thread that creates it
+    /// keeps `escalation_only`. Pins ([crate::store::FileBoardStore::pin_wake]) still wake.
+    pub fn for_new_board(parent: Option<&ParentWakePolicy>) -> Self {
+        match parent {
+            Some(ParentWakePolicy::EscalationOnly) => Self::EscalationOnly,
+            _ => Self::BoardOnly,
+        }
+    }
+    /// Whether a post naming the owner in `to` (or a broadcast) is queued to wake it: always,
+    /// except a routine one on a `board_only` board, which the owner reads from the board. The
+    /// emergency fast path ([fast_path]) still wakes it.
+    pub fn queues_addressed_owner(&self, event: &BoardEvent) -> bool {
+        *self != Self::BoardOnly || fast_path(event)
     }
     pub fn wakes_owner(&self, event: &BoardEvent, owner_member: &BoardMemberId) -> bool {
         let addressed = event.broadcast || event.to.contains(owner_member);
@@ -161,6 +177,12 @@ pub struct BoardWake {
     /// The emergency fast path ([fast_path]) applies.
     pub urgent: bool,
     pub confirm: WakeConfirm,
+    /// The event this wake is for: a delivery's event, or the first event that satisfied a waiter
+    /// (none for a cancelled wait). Only wakes for the same event are merged ([merge_wakes]).
+    pub event: Option<BoardEventId>,
+    /// Other wakes for the same thread on the same board folded into this one ([merge_wakes]):
+    /// confirmed before [Self::confirm], so a crash leaves only this wake's request id owed.
+    pub also: Vec<WakeConfirm>,
 }
 
 impl BoardWake {
@@ -178,10 +200,17 @@ impl BoardWake {
             ),
             urgent: delivery.urgent,
             confirm: WakeConfirm::Delivery(delivery.clone()),
+            event: Some(delivery.event_id.clone()),
+            also: Vec::new(),
         }
     }
 
-    pub fn waiter(board_id: &BoardId, waiter: &BoardWaiterView, thread: &ThreadId) -> Self {
+    pub fn waiter(
+        board_id: &BoardId,
+        waiter: &BoardWaiterView,
+        thread: &ThreadId,
+        event: Option<&BoardEventId>,
+    ) -> Self {
         Self {
             board_id: board_id.clone(),
             thread: thread.clone(),
@@ -195,23 +224,61 @@ impl BoardWake {
             ),
             urgent: false,
             confirm: WakeConfirm::Waiter(waiter.clone()),
+            event: event.cloned(),
+            also: Vec::new(),
         }
     }
+
+    /// Whether this wake also answers a parked `board.wait`.
+    pub fn wakes_waiter(&self) -> bool {
+        std::iter::once(&self.confirm)
+            .chain(&self.also)
+            .any(|confirm| matches!(confirm, WakeConfirm::Waiter(_)))
+    }
+}
+
+/// One board wake per thread, board and event: a waiter is folded into the first wake of the same
+/// thread for the same event (a delivery when there is one, as deliveries come first), so a post
+/// that both queues a delivery and satisfies a parked `board.wait` wakes the thread once. A waiter
+/// satisfied by another event, or cancelled, keeps its own wake, and deliveries are never folded
+/// into each other: each carries its own event (and a bot's hand-off).
+pub fn merge_wakes(wakes: Vec<BoardWake>) -> Vec<BoardWake> {
+    let mut out: Vec<BoardWake> = Vec::with_capacity(wakes.len());
+    for wake in wakes {
+        let first = out.iter_mut().find(|w| {
+            w.board_id == wake.board_id
+                && w.thread == wake.thread
+                && wake.event.is_some()
+                && w.event == wake.event
+        });
+        match (first, &wake.confirm) {
+            (Some(first), WakeConfirm::Waiter(_)) => {
+                first.urgent |= wake.urgent;
+                first.also.push(wake.confirm);
+                first.also.extend(wake.also);
+            }
+            _ => out.push(wake),
+        }
+    }
+    out
 }
 
 impl crate::store::PostOutcome {
     /// The wakes this post owes: each delivery, and each parked asynchronous `board.wait` it
-    /// satisfied (a synchronous wait is answered in its own call).
+    /// satisfied (a synchronous wait is answered in its own call), one per thread ([merge_wakes]).
     pub fn wakes(&self, board_id: &BoardId) -> Vec<BoardWake> {
         let deliveries = self
             .deliveries
             .iter()
             .map(|delivery| BoardWake::delivery(board_id, delivery));
-        let waiters = self
-            .woken
-            .iter()
+        // Waiters in id order, as a restart lists them, so the merged wake keeps its request id.
+        let mut woken: Vec<_> = (self.woken.iter())
             .filter(|(waiter, _)| waiter.until_answer_to.is_none())
-            .map(|(waiter, thread)| BoardWake::waiter(board_id, waiter, thread));
-        deliveries.chain(waiters).collect()
+            .collect();
+        woken.sort_by(|a, b| a.0.waiter_id.cmp(&b.0.waiter_id));
+        let event = Some(&self.result.event.event_id);
+        let waiters = (woken.into_iter())
+            .map(|(waiter, thread)| BoardWake::waiter(board_id, waiter, thread, event));
+        merge_wakes(deliveries.chain(waiters).collect())
     }
 }

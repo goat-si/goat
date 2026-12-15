@@ -305,7 +305,12 @@ impl BoardHandle {
             event: Box::new(event.clone()),
         })?;
         let deliveries = self.deliveries_for(&event, stats);
-        let woken = self.ready_waiters(&event);
+        let mut woken = self.ready_waiters(&event);
+        // A parked wait is woken once, by the first post that matches it (the event a restart lists
+        // it for): a later post before its wake is confirmed adds no second wake.
+        woken.retain(|(waiter, _)| {
+            waiter.until_answer_to.is_some() || self.woken_waiters.insert(waiter.waiter_id.clone())
+        });
         let wake_owner = match &self.owner_member {
             Some(owner) if !caller.is_owner => self.wake_policy().wakes_owner(&event, owner),
             _ => false,
@@ -321,7 +326,8 @@ impl BoardHandle {
         })
     }
 
-    /// The deliveries an event made (its recipients, plus the owner when the wake policy wakes it).
+    /// The deliveries an event made (its queued recipients, plus the owner when the wake policy wakes
+    /// it); a receipt only posted to the board wakes nobody.
     fn deliveries_for(&self, event: &BoardEvent, stats: &StatsCounters) -> Vec<DeliveryIntent> {
         if event.broadcast {
             stats
@@ -333,8 +339,9 @@ impl BoardHandle {
         };
         let mut deliveries: Vec<DeliveryIntent> = index
             .receipts
-            .keys()
-            .filter_map(|member_id| {
+            .iter()
+            .filter(|(_, receipt)| receipt.state == goat2_contracts::BoardDeliveryState::Queued)
+            .filter_map(|(member_id, _)| {
                 let member = self.state.members.get(member_id)?;
                 Some(DeliveryIntent {
                     event_id: event.event_id.clone(),
@@ -371,13 +378,25 @@ impl BoardHandle {
         &self,
         stats: &StatsCounters,
     ) -> BoardResult<Vec<(BoardWaiterView, ThreadId)>> {
+        let found = self.pending_wake_events(stats)?;
+        Ok((found.into_iter())
+            .map(|(waiter, thread, _)| (waiter, thread))
+            .collect())
+    }
+
+    /// [Self::pending_wakes] with the first event that satisfies each waiter (none on a tombstoned
+    /// board): the event its wake is for.
+    pub(super) fn pending_wake_events(
+        &self,
+        stats: &StatsCounters,
+    ) -> BoardResult<Vec<(BoardWaiterView, ThreadId, Option<BoardEventId>)>> {
         let mut out = Vec::new();
         for waiter in self.state.waiters.values() {
             let Some(member) = self.state.members.get(&waiter.member_id) else {
                 continue;
             };
             if self.state.tombstoned {
-                out.push((waiter.clone(), member.thread_key.clone()));
+                out.push((waiter.clone(), member.thread_key.clone(), None));
                 continue;
             }
             if !member.active || member.membership_generation != waiter.membership_generation {
@@ -389,8 +408,12 @@ impl BoardHandle {
             let found = self.events_between(from, self.state.high_water, 1, stats, |event| {
                 matches_waiter(waiter, event, &waiter.member_id)
             })?;
-            if !found.is_empty() {
-                out.push((waiter.clone(), member.thread_key.clone()));
+            if let Some(event) = found.into_iter().next() {
+                out.push((
+                    waiter.clone(),
+                    member.thread_key.clone(),
+                    Some(event.event_id),
+                ));
             }
         }
         out.sort_by(|a, b| a.0.waiter_id.cmp(&b.0.waiter_id));
