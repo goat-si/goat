@@ -269,7 +269,7 @@ describe("mobile board", () => {
       .mockResolvedValue({ ok: false, code: "plan_conflict", message: "conflict" });
     const retry = vi.fn();
     const view = render(
-      <MobileBoardOverview patch={base} controller={{ ...controller, updatePlan, retry }} />,
+      <MobileBoardOverview patch={base} controller={{ ...controller, updatePlan, retry }} canOperate />,
     );
     const input = view.container.querySelector("input")!;
     await act(async () => {
@@ -298,9 +298,17 @@ describe("mobile board", () => {
   });
   it("disables plan editing for a tombstoned board", () => {
     const patch = { ...base, summary: { ...base.summary, tombstoned: true } };
-    const view = render(<MobileBoardOverview patch={patch} controller={controller} />);
+    const view = render(<MobileBoardOverview patch={patch} controller={controller} canOperate />);
     expect(view.container.textContent).toContain("This board is read-only.");
     expect(view.container.querySelector("input")).toBeNull();
+    view.cleanup();
+  });
+  it("hides outcome editing without operate permission", () => {
+    const updatePlan = vi.fn();
+    const view = render(<MobileBoardOverview patch={base} controller={{ ...controller, updatePlan }} canOperate={false} />);
+    expect(view.container.querySelector('input')).toBeNull();
+    expect(view.container.textContent).not.toContain('Add outcome');
+    expect(updatePlan).not.toHaveBeenCalled();
     view.cleanup();
   });
 });

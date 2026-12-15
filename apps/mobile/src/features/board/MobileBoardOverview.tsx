@@ -10,9 +10,11 @@ import { boardReadOnly, visibleOutcomes } from "./boardPresentation";
 export function MobileBoardOverview({
   patch,
   controller,
+  canOperate,
 }: {
   readonly patch: BoardPatch;
   readonly controller: MobileBoardController;
+  readonly canOperate: boolean;
 }) {
   const gt = useSafeGT();
   const placeholderStyle = useResolveClassNames("text-foreground-muted");
@@ -22,7 +24,7 @@ export function MobileBoardOverview({
   const [failed, setFailed] = useState(false);
   const readOnly = boardReadOnly(patch.summary);
   async function addOutcome() {
-    if (readOnly || !text.trim()) return;
+    if (readOnly || !canOperate || !text.trim()) return;
     const result = await controller.updatePlan({
       expectedRevision: patch.summary.planRevision ?? 0,
       goal: patch.summary.goal,
@@ -62,7 +64,7 @@ export function MobileBoardOverview({
       ) : null}
       {readOnly ? (
         <Text className="text-foreground-muted">{gt("This board is read-only.")}</Text>
-      ) : (
+      ) : canOperate ? (
         <View className="flex-row gap-2">
           <TextInput
             value={text}
@@ -86,7 +88,7 @@ export function MobileBoardOverview({
             <Text className="text-foreground">{gt("Add outcome")}</Text>
           </Pressable>
         </View>
-      )}
+      ) : null}
       {conflict ? (
         <Text className="text-foreground">{gt("The plan changed. Review it before saving.")}</Text>
       ) : null}

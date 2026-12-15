@@ -50,7 +50,7 @@ export function MobileBoardHost({
   const key = `${environmentId}:${threadId}`;
   const overview = (
     <ScrollView>
-      <MobileBoardOverview patch={patch} controller={controller} />
+      <MobileBoardOverview patch={patch} controller={controller} canOperate={canOperateThread} />
       <MobileBoardAttention
         patch={patch}
         onJump={(seq) => {
