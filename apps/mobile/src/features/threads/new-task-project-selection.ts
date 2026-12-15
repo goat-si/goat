@@ -40,6 +40,11 @@ export function workspaceFolderName(workspaceRoot: string): string | null {
   return /^(?:[a-zA-Z]:)?[/\\]*$/.test(workspaceRoot) ? null : fileBasename(workspaceRoot);
 }
 
+/** Display aliases for two different worktrees can coincide. Match the original host title. */
+export function projectMatchTitle(project: EnvironmentProject): string {
+  return project.sourceTitle ?? project.title;
+}
+
 export function resolveEnvironmentProjectMatch(
   projectsOnTarget: ReadonlyArray<EnvironmentProject>,
   selectedProject: EnvironmentProject | null,
@@ -75,7 +80,7 @@ export function resolveEnvironmentProjectMatch(
       : undefined) ??
     (selectedProject !== null
       ? projectsOnTarget.find(
-          (project) => !isKnownMismatch(project) && project.title === selectedProject.title,
+          (project) => !isKnownMismatch(project) && projectMatchTitle(project) === projectMatchTitle(selectedProject),
         )
       : undefined) ??
     projectsOnTarget[0] ??

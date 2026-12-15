@@ -1393,7 +1393,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 >
                   {/* Stays put through hover so its path tooltip remains reachable. */}
                   {checkoutThread.worktreePath ? (
-                    <ThreadWorktreeIndicator thread={checkoutThread} />
+                    <ThreadWorktreeIndicator thread={checkoutThread} projectName={props.projectDisplayName} />
                   ) : null}
                   <span
                     className={cn(
@@ -1587,7 +1587,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               )}
             >
               <span className="min-w-0 flex-1 truncate">
-                {sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName}
+                {checkoutThread.worktreePath && props.projectDisplayName
+                  ? props.projectDisplayName
+                  : sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName}
               </span>
               {originLabel ? (
                 <span className="max-w-[40%] shrink-0 truncate">{originLabel}</span>

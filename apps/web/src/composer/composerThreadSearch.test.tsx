@@ -23,7 +23,7 @@ it("debounces title searches, hides stale hits, deduplicates cards, and shows fa
   const search = vi.spyOn(client, "searchThreads").mockImplementation(({ query }) =>
     new Promise((resolve) => pending.set(query, resolve)),
   );
-  const card = blankCard("loaded", "user", "Obsidian loaded", "2026-11-28T10:00:00Z", { botId: null, parent: null, model: "m", cwd: "/repo" });
+  const card = blankCard("loaded", "user", "Obsidian loaded", "2026-11-28T10:00:00Z", { botId: null, parent: null, model: "m", cwd: "/home/dev/.goat2/worktrees/repo/lane-1234567890abcdef" });
   const remoteCard = { ...card, id: "remote-card", title: "Unrelated", machine: { nodeId: "m4", name: " Studio Mini " } };
   const answer = (matches: Array<{ threadId: string; title: string; kind?: "user" | "bot" | "worker"; sideChat?: boolean; host?: string; hostName?: string }>): SearchThreadsAnswer => ({
     ok: true,
@@ -65,6 +65,8 @@ it("debounces title searches, hides stale hits, deduplicates cards, and shows fa
     ])));
     expect(document.querySelectorAll('[data-composer-item-id="thread:loaded"]')).toHaveLength(1);
     expect(document.querySelector('[data-composer-item-id="thread:loaded"]')?.textContent).toContain("Obsidian loaded");
+    expect(document.querySelector('[data-composer-item-id="thread:loaded"]')?.textContent).toContain("repo");
+    expect(document.querySelector('[data-composer-item-id="thread:loaded"]')?.textContent).not.toContain("lane-1234567890abcdef");
     expect(document.querySelector('[data-composer-item-id="thread:older"]')).not.toBeNull();
     for (const id of ["bot", "worker", "side"]) expect(document.querySelector(`[data-composer-item-id="thread:${id}"]`)).toBeNull();
     expect(document.querySelector('[data-composer-item-id="thread:m2:peer"]')?.textContent).toContain("Thread · Mac Studio");

@@ -71,12 +71,7 @@ import { observeIntersection } from "../lib/observeIntersection";
 import { deadlineStore } from "~/lib/clock.ts";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 
-export function sidebarFolderName(path: string | null | undefined): string | null {
-  if (!path?.trim()) return null;
-  const segments = path.split(/[\\/]+/).filter(Boolean);
-  const last = segments.at(-1);
-  return last === undefined || (segments.length === 1 && /^[a-z]:$/i.test(last)) ? null : last;
-}
+export { projectFolderLabel as sidebarFolderName } from "@goat2/contracts-rs";
 
 export function sidebarShortDeviceName(label: string | null | undefined): string | null {
   const trimmed = label?.trim();

@@ -1,11 +1,7 @@
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
+import { projectFolderLabel } from "@goat2/client/runtime/goat2/folderPlacement";
 
-export function folderName(path: string | null | undefined): string | null {
-  if (!path?.trim()) return null;
-  const segments = path.split(/[\\/]+/).filter(Boolean);
-  const last = segments.at(-1);
-  return last === undefined || (segments.length === 1 && /^[a-z]:$/i.test(last)) ? null : last;
-}
+export const folderName = projectFolderLabel;
 
 export function threadListV2RowAccessibilityLabel(input: {
   readonly thread: Pick<EnvironmentThreadShell, "title" | "worktreePath" | "branch">;

@@ -150,6 +150,7 @@ impl EngineSession for AcpSession {
             shared.on_session_update_inner(&frame, true);
         }
         shared.rearm_deferred_finalize();
+        shared.ensure_subagent_idle_watch();
         TurnStartResult::Accepted { turn_id }
     }
 
@@ -662,18 +663,33 @@ impl EngineSession for AcpSession {
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
         let redaction = Arc::clone(&self.shared.tool_redaction);
         let parent_session_id = self.shared.session_id.get().cloned();
-        let (child, item_title, live_fallback) = {
+        let (child, item_title, unbound_lookup, live_fallback) = {
             let state = self.shared.state.lock().expect("state");
             let child = state.subagents.child_session_of_item(item_id);
             let title = state.subagents.title_of_item(item_id);
+            let unbound = state.subagents.unbound_lookup_for_item(item_id);
             let fallback = state
                 .subagents
                 .detail_for_item(item_id, &|text| redaction.replace_all(text));
-            (child, title, fallback)
+            (child, title, unbound, fallback)
         };
         let flavor = Arc::clone(&self.shared.flavor);
         let resolved_child = if child.is_some() {
             child
+        } else if let (Some(parent), Some((target_native_id, unbound_siblings, excluded))) =
+            (parent_session_id.clone(), unbound_lookup)
+        {
+            let lookup_flavor = Arc::clone(&flavor);
+            tokio::task::spawn_blocking(move || {
+                lookup_flavor
+                    .resolve_subagent_children(&parent, &unbound_siblings, &excluded)
+                    .into_iter()
+                    .find(|(native_id, _)| native_id == &target_native_id)
+                    .map(|(_, child_id)| child_id)
+            })
+            .await
+            .ok()
+            .flatten()
         } else if let (Some(parent), Some(role)) = (parent_session_id, item_title) {
             let lookup_flavor = Arc::clone(&flavor);
             tokio::task::spawn_blocking(move || lookup_flavor.find_subagent_session(&parent, &role))

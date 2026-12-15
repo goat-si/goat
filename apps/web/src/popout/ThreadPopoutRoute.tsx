@@ -98,7 +98,7 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   const sideChatOf = card?.sideChatOf ? cards[threadKey(card.sideChatOf, card.machine)] : undefined;
   const unavailable =
     card === undefined || Boolean(card.archivedAt) || (Boolean(card.sideChatOf) && sideChatOf === undefined);
-  const { projects } = useHostProjects();
+  const { projects } = useHostProjects(card?.machine);
   const bridge = threadPopoutsBridge();
   const title = card?.title || t("popout.windowTitle");
   useThreadFindShortcut(card && !unavailable ? key : null);

@@ -1,5 +1,5 @@
 import { ProjectScriptIcon, ThreadEnvMode } from "@goat2/contracts";
-import type { Project } from "@goat2/contracts-rs";
+import { projectDisplayTitle, type Project } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 
 const isIcon = Schema.is(ProjectScriptIcon);
@@ -11,6 +11,7 @@ export function normalizeWireProject(project: Project): Project {
   const { defaultThreadEnvMode, ...rest } = project;
   return {
     ...rest,
+    title: projectDisplayTitle(project),
     ...(defaultThreadEnvMode !== undefined && (typeof defaultThreadEnvMode !== "string" || isEnvMode(defaultThreadEnvMode)) ? { defaultThreadEnvMode } : {}),
     defaultModelSelection: selection?.options === null
       ? (({ options: _options, ...model }) => model)(selection)
