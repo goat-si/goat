@@ -68,8 +68,10 @@ function scan(source: string) {
   // Dollars escaped here reach MD4C as text. Ones the scan skips (an indented line, a link
   // destination) stay unclassified: MD4C may still typeset them.
   const textDollars = new Set<number>();
-  // A line the scan skips as indented code can be list prose to MD4C, where a dollar or bracket
-  // opener there could pair with a closer this pass adds later.
+  // Text the scan skips may be prose to MD4C, which resolves bracket math before code spans,
+  // links and images (a dollar there is consumed with them first). A bracket opener in a skipped
+  // destination, autolink or code span, or any opener on a skipped indented line, could pair
+  // with a closer this pass adds, so such a copy gets no repair.
   let skippedMath = false;
   function literal(at: number, mark: string) {
     if (mark.startsWith("$")) for (let i = 0; i < mark.length; i++) textDollars.add(at + i);
@@ -95,11 +97,14 @@ function scan(source: string) {
       if (!ticks || ticks === mark.length) ticks = ticks ? 0 : mark.length;
       continue;
     }
-    if (ticks) continue;
+    if (ticks) {
+      if (/\\[([]/.test(mark)) skippedMath = true;
+      continue;
+    }
     if ((open?.mark === "$$" || open?.mark === "\\[") && /^[ \t]/.test(mark)) continue;
     if (mark.startsWith("\\") && !/^\\[()[\]]$/.test(mark)) continue;
     if (!mark.startsWith("$") && !mark.startsWith("\\")) {
-      if (/^(?: {4}|\t)/.test(mark) && /\$|\\[([]/.test(mark)) skippedMath = true;
+      if ((/^(?: {4}|\t)/.test(mark) ? /\$|\\[([]/ : /\\[([]/).test(mark)) skippedMath = true;
       reject();
       continue;
     }

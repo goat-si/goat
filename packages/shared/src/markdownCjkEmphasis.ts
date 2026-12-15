@@ -101,10 +101,24 @@ type Mark = {
   mixed: boolean;
 };
 type Edit = { start: number; end: number; text: string };
-// A GFM delimiter row with at least one pipe. MD4C and remark can still disagree about which
-// lines above it form a table (a pipe in a code span), so pipes beside it stay cautious.
-const TABLE_DELIMITER = /^[ \t>]*(?=[^\n]*\|)\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/m;
+const TABLE_DELIMITER = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const UNESCAPED_PIPE = /(?:^|[^\\])\|/;
+
+/**
+ * Whether a line is a GFM delimiter row with at least one pipe. MD4C and remark can still
+ * disagree about which lines above it form a table (a pipe in a code span), so pipes beside it
+ * stay cautious. One pass per line, so a long run of spaces costs linear time.
+ */
+export function hasTableDelimiterRow(text: string): boolean {
+  if (!text.includes("|") || !text.includes("-")) return false;
+  for (const line of text.split(/\r\n?|\n/)) {
+    if (!line.includes("|") || !line.includes("-")) continue;
+    let start = 0;
+    while (start < line.length && (line[start] === " " || line[start] === "\t" || line[start] === ">")) start++;
+    if (TABLE_DELIMITER.test(line.slice(start))) return true;
+  }
+  return false;
+}
 /** A closed formula that a math-enabled display parser typesets verbatim, with its delimiter widths. */
 export type MarkdownFormula = { start: number; end: number; open: number; close: number };
 /**
@@ -398,7 +412,7 @@ export function commonMarkCjkEmphasisEdits(
   if (!needsRepair(source)) return [];
   const edits: Edit[] = [];
   let multiline = 0;
-  const tables = mask !== undefined && TABLE_DELIMITER.test(authored);
+  const tables = mask !== undefined && hasTableDelimiterRow(authored);
   const visit = (node: Node) => {
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
       const start = node.position?.start.offset ?? 0;

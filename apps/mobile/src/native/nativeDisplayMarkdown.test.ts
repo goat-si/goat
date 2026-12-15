@@ -48,3 +48,9 @@ it("reuses a settled prefix only when the next line starts a new block", () => {
     expect(nativeDisplayMarkdown(list, math)).toBe(whole(list));
   }
 });
+
+it("gives a reply with a table delimiter row the same copy warm and cold", () => {
+  const reply = "**확률 $p$**로 | foo\n\na | b\n---|---\nx|y\n\n끝\n";
+  nativeDisplayMarkdown(reply.slice(0, reply.indexOf("---")), true);
+  expect(nativeDisplayMarkdown(reply, true)).toBe(nativeMathMarkdown(reply));
+});

@@ -458,6 +458,8 @@ describe("structure the parsers read differently", () => {
     "  - a\r\n\r\n\r\n \techo '**확률 $p$**로'",
     "\uFEFF- a\n\n \techo '**확률 $p$**로'",
     "`a|b` | c\n---|---\n**$10 | 20$**로",
+    "![차트](https://example.org/plot\\(1.png) `code` **확률 $p$**로",
+    "![plot](plot\\[1.png) **식 $$x$$**로",
   ])("keeps #6066's copy for %j", (markdown) => {
     const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
     // nativeMathMarkdown without the repair is #6066's copy byte for byte.
