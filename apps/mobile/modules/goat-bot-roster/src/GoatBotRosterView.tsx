@@ -1,4 +1,3 @@
-import { requireNativeView, requireOptionalNativeModule } from "expo";
 import type { ComponentType } from "react";
 import type { NativeSyntheticEvent, StyleProp, ViewStyle } from "react-native";
 
@@ -13,7 +12,10 @@ import type {
 export const GOAT_BOT_ROSTER = "GoatBotRoster";
 
 interface ExpoGlobalWithViewConfig {
-  readonly expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown };
+  readonly expo?: {
+    readonly modules?: Readonly<Record<string, unknown>>;
+    getViewConfig?: (moduleName: string, viewName?: string) => unknown;
+  };
 }
 
 interface NativeProps {
@@ -29,20 +31,19 @@ let nativeView: ComponentType<NativeProps> | null = null;
 
 /**
  * The native roster is in this binary (checked once per process): its module and its view config. Expo Go,
- * web, unit tests and binaries built before the module keep the React Native list.
+ * web, unit tests and binaries built before the module keep the React Native list. Reads Expo's global, so
+ * importing this file never loads the expo package (Node tests do not mock it).
  */
 export function goatBotRosterLinked(): boolean {
   if (linked !== null) return linked;
-  const viewConfig = (globalThis as typeof globalThis & ExpoGlobalWithViewConfig).expo?.getViewConfig?.(
-    GOAT_BOT_ROSTER,
-  );
-  linked = viewConfig != null && requireOptionalNativeModule(GOAT_BOT_ROSTER) !== null;
+  const expo = (globalThis as typeof globalThis & ExpoGlobalWithViewConfig).expo;
+  linked = expo?.modules?.[GOAT_BOT_ROSTER] != null && expo.getViewConfig?.(GOAT_BOT_ROSTER) != null;
   return linked;
 }
 
 /** Resolved on first use, never at import, so the startup module graph stays as it was. */
 function resolveNativeView(): ComponentType<NativeProps> {
-  nativeView ??= requireNativeView<NativeProps>(GOAT_BOT_ROSTER);
+  nativeView ??= (require("expo") as typeof import("expo")).requireNativeView<NativeProps>(GOAT_BOT_ROSTER);
   return nativeView;
 }
 
