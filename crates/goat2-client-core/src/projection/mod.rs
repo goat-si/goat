@@ -36,6 +36,7 @@
 //! - **Indexes**: call [RowProjector::apply_index_notifications] after every index change, and
 //!   [RowProjector::refresh_cards] after replacing the indexes.
 
+pub mod board;
 mod ids;
 mod json;
 mod projector;

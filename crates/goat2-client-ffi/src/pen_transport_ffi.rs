@@ -23,7 +23,7 @@ use goat2_mobile_transport::pen::client::{
     BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, InboundBinaryOutcome, InboundBinaryProcessor,
     MAX_WS_FRAME_BYTES, OutboundWsFrame, PassThroughBinaryProcessor, PenClientError,
     PenDialOptions, SocketNegotiationState, WinningPathKind, dial_pen_session,
-    refresh_direct_addrs, send_inner_ws_message, splice_pen_stream,
+    dial_pen_session_with_hints, refresh_direct_addrs, send_inner_ws_message, splice_pen_stream,
     upgrade_inner_websocket_with_cancel,
 };
 use goat2_mobile_transport::pen::identity::{
@@ -43,6 +43,11 @@ use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+#[path = "pen_direct_hints_ffi.rs"]
+mod direct_hints;
+use direct_hints::SharedDial;
+pub use direct_hints::{PenDirectHintStore, PenHintStoreError};
 
 pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 16;
 pub const DEFAULT_MAX_PENDING_OPENS: u32 = 16;
@@ -388,7 +393,10 @@ struct ManagerInner {
     config: PenTransportConfig,
     state: Mutex<ManagerState>,
     winners: RelayWinnerCache,
+    /// Per-node admission generations (and, without a hint store, the in-memory hints).
     direct_cache: Arc<DirectAddrCache>,
+    /// The Go-owned direct-address cache; when set, this transport holds no hints of its own.
+    hint_store: Option<Arc<dyn PenDirectHintStore>>,
     binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
     total_text_frames_in: AtomicU64,
     total_binary_frames_in: AtomicU64,
@@ -430,6 +438,34 @@ impl ManagerInner {
             self.panics_caught.fetch_add(1, Ordering::Relaxed);
         }
     }
+
+    fn build(
+        config: PenTransportConfig,
+        binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
+        hint_store: Option<Arc<dyn PenDirectHintStore>>,
+    ) -> Self {
+        Self {
+            config,
+            state: Mutex::new(ManagerState {
+                slots: HashMap::new(),
+                pending_opens: 0,
+                active_sockets: 0,
+                total_opened: 0,
+                total_closed: 0,
+                shutdown: false,
+                runtime: None,
+            }),
+            winners: RelayWinnerCache::new(),
+            direct_cache: Arc::new(DirectAddrCache::new()),
+            hint_store,
+            binary_processor,
+            total_text_frames_in: AtomicU64::new(0),
+            total_binary_frames_in: AtomicU64::new(0),
+            total_frames_out: AtomicU64::new(0),
+            listener_failures: AtomicU64::new(0),
+            panics_caught: AtomicU64::new(0),
+        }
+    }
 }
 
 /// Sync-only UniFFI manager for mobile Rust Pen sockets.
@@ -447,26 +483,7 @@ impl PenTransportManager {
     ) -> Result<Arc<Self>, PenTransportError> {
         config.validate()?;
         Ok(Arc::new(Self {
-            inner: Arc::new(ManagerInner {
-                config,
-                state: Mutex::new(ManagerState {
-                    slots: HashMap::new(),
-                    pending_opens: 0,
-                    active_sockets: 0,
-                    total_opened: 0,
-                    total_closed: 0,
-                    shutdown: false,
-                    runtime: None,
-                }),
-                winners: RelayWinnerCache::new(),
-                direct_cache: Arc::new(DirectAddrCache::new()),
-                binary_processor: Some(processor),
-                total_text_frames_in: AtomicU64::new(0),
-                total_binary_frames_in: AtomicU64::new(0),
-                total_frames_out: AtomicU64::new(0),
-                listener_failures: AtomicU64::new(0),
-                panics_caught: AtomicU64::new(0),
-            }),
+            inner: Arc::new(ManagerInner::build(config, Some(processor), None)),
         }))
     }
 
@@ -533,26 +550,24 @@ impl PenTransportManager {
         guard_ffi(None, || {
             config.validate()?;
             Ok(Arc::new(Self {
-                inner: Arc::new(ManagerInner {
-                    config,
-                    state: Mutex::new(ManagerState {
-                        slots: HashMap::new(),
-                        pending_opens: 0,
-                        active_sockets: 0,
-                        total_opened: 0,
-                        total_closed: 0,
-                        shutdown: false,
-                        runtime: None,
-                    }),
-                    winners: RelayWinnerCache::new(),
-                    direct_cache: Arc::new(DirectAddrCache::new()),
-                    binary_processor: None,
-                    total_text_frames_in: AtomicU64::new(0),
-                    total_binary_frames_in: AtomicU64::new(0),
-                    total_frames_out: AtomicU64::new(0),
-                    listener_failures: AtomicU64::new(0),
-                    panics_caught: AtomicU64::new(0),
-                }),
+                inner: Arc::new(ManagerInner::build(config, None, None)),
+            }))
+        })
+    }
+
+    /// A manager whose direct candidates and relay hints live in the Go-owned cache behind `store`
+    /// (installed once, before the manager is published): per dial it takes a token and a snapshot,
+    /// reports the result and asks the node only under the reservation Go hands back. It holds no
+    /// hints itself; `forget_direct_addrs` / `clear_direct_addrs` still fence its dials in flight.
+    #[uniffi::constructor]
+    pub fn new_with_direct_hint_store(
+        config: PenTransportConfig,
+        store: Arc<dyn PenDirectHintStore>,
+    ) -> Result<Arc<Self>, PenTransportError> {
+        guard_ffi(None, || {
+            config.validate()?;
+            Ok(Arc::new(Self {
+                inner: Arc::new(ManagerInner::build(config, None, Some(store))),
             }))
         })
     }
@@ -566,8 +581,12 @@ impl PenTransportManager {
     ) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
             let epoch = self.inner.direct_cache.current_epoch(&options.node_id);
-            let (dial_opts, identity) =
-                parse_open_options(&options, &self.inner.config, &self.inner.direct_cache)?;
+            let (dial_opts, identity) = parse_open_options(
+                &options,
+                &self.inner.config,
+                &self.inner.direct_cache,
+                self.inner.hint_store.is_some(),
+            )?;
             let handle = self.inner.ensure_runtime_handle()?;
 
             let is_speech = options.ws_path.starts_with("/ws/speech/");
@@ -983,6 +1002,7 @@ fn parse_open_options(
     options: &PenOpenOptions,
     config: &PenTransportConfig,
     direct_cache: &DirectAddrCache,
+    cache_owned_elsewhere: bool,
 ) -> Result<(PenDialOptions, PenIdentity), PenTransportError> {
     if options.socket_id.is_empty() || options.socket_id.len() > 128 {
         return Err(PenTransportError::InvalidArgument {
@@ -1010,7 +1030,10 @@ fn parse_open_options(
             .map_err(|_| PenTransportError::InvalidArgument {
                 reason: "remote_noise_pub_b64 must decode to 32 bytes".into(),
             })?;
-    if options.relays.is_empty()
+    // With a hint store the cached routes are only known inside the dial task (the store is never
+    // called on the caller's thread); a dial that finds none closes with "relay: no relays".
+    if !cache_owned_elsewhere
+        && options.relays.is_empty()
         && options.direct.is_empty()
         && direct_cache
             .hints(&options.node_id, remote_noise_pub)
@@ -1181,23 +1204,55 @@ async fn run_socket_lifecycle(
     epoch: (u64, u64),
 ) {
     let deadline_start = std::time::Instant::now();
-    let dial_res = dial_pen_session(
-        &dial_opts,
-        &identity,
-        &inner.winners,
-        Some(&inner.direct_cache),
-        &slot.cancel,
-        &slot.canceled_flag,
-    )
-    .await;
+    let mut shared = match &inner.hint_store {
+        Some(store) => Some(
+            SharedDial::begin(
+                Arc::clone(store),
+                &inner.direct_cache,
+                epoch,
+                &dial_opts,
+                &identity,
+            )
+            .await,
+        ),
+        None => None,
+    };
+    let dial_res = match &shared {
+        Some(dial) => {
+            dial_pen_session_with_hints(
+                &dial_opts,
+                &identity,
+                &inner.winners,
+                &dial.hints,
+                &slot.cancel,
+                &slot.canceled_flag,
+            )
+            .await
+        }
+        None => dial_pen_session(
+            &dial_opts,
+            &identity,
+            &inner.winners,
+            Some(&inner.direct_cache),
+            &slot.cancel,
+            &slot.canceled_flag,
+        )
+        .await
+        .map(|(link, session, path)| (link, session, path, Vec::new())),
+    };
 
-    let (outer_link, session, winning_path) = match dial_res {
+    let (outer_link, session, winning_path, raced) = match dial_res {
         Ok(ok) => ok,
         Err(err) => {
             let (code, refusal_reason, reason) = map_client_error(&err);
             if code == close_code::NOT_ADMITTED && refusal_reason.as_deref() != Some("unregistered")
             {
-                inner.direct_cache.forget_node(&dial_opts.node_id);
+                match shared.take() {
+                    Some(dial) => {
+                        tokio::spawn(dial.report_refusal(Arc::clone(&inner.direct_cache)));
+                    }
+                    None => inner.direct_cache.forget_node(&dial_opts.node_id),
+                }
             }
             finish_socket_once(
                 &inner,
@@ -1252,9 +1307,16 @@ async fn run_socket_lifecycle(
     }
 
     let cache = Arc::clone(&inner.direct_cache);
-    tokio::spawn(async move {
-        refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path).await;
-    });
+    match shared.take() {
+        Some(dial) => {
+            tokio::spawn(dial.report_session(cache, dial_opts, identity, winning_path, raced));
+        }
+        None => {
+            tokio::spawn(async move {
+                refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path).await;
+            });
+        }
+    }
     let path_kind: PenPathKind = winning_path.into();
     *slot.path_kind.lock().unwrap_or_else(|e| e.into_inner()) = path_kind;
 

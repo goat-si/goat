@@ -3,9 +3,11 @@ import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat2/contracts";
 import { decodeBotAttentionRequest, goatBotName, goatBotRefusedText } from "@goat2/client-runtime/goatBot";
-import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
+import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { lazy, Suspense, useEffect, useMemo } from "react";
-import { Pressable, Text, View } from "react-native";
+import { BackHandler, Keyboard, Platform, Pressable, Text, View } from "react-native";
+import { returnToAndroidWorkspaceList } from "../../lib/android-workspace-navigation";
+export { preloadNativeChatFeed } from "./nativeChatFeedLoader";
 import { useSafeGT } from "../../i18n/safeGT";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { useAppActive, useAppForeground } from "../../lib/appState";
@@ -50,6 +52,17 @@ export function GoatBotRouteScreen({
   attentionDetail?: "external";
 }> & Pick<GoatBotScreenProps, "questionCards">) {
   const focused = useIsFocused();
+  const navigation = useNavigation();
+  // oxlint-disable-next-line goat/react-effect-budget -- Handle Android hardware Back on live chat, member fallback views, and cold deep links.
+  useEffect(() => {
+    if (Platform.OS !== "android" || !focused) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (Keyboard.isVisible()) Keyboard.dismiss();
+      else returnToAndroidWorkspaceList(navigation as never);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [focused, navigation]);
   const active = useAppActive();
   const foreground = useAppForeground();
   // A reply that arrives while the app is inactive (the app switcher, Control Center) or in the

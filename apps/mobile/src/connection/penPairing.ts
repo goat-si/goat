@@ -654,10 +654,17 @@ export function createPenPairing(options: PenPairingOptions) {
      * signs out, so no record keeps pointing at the deleted key. Machines paired with their own keys stay, and one
      * the phone paired itself before the approval goes back to its own key.
      */
-    async removeAccountApprovedMachines(phoneKeyRef: string): Promise<{ readonly removed: readonly string[]; readonly restored: readonly string[] }> {
+    async removeAccountApprovedMachines(
+      phoneKeyRef: string,
+      forgetDirectAddrs?: (nodeIds: readonly string[], storedBeforeMs: number) => Promise<void>,
+    ): Promise<{ readonly removed: readonly string[]; readonly restored: readonly string[]; readonly hintsForgotten?: boolean }> {
       try {
-        const { removed, restored } = await machines.removeByPhoneKeyRef(phoneKeyRef);
-        return { removed: removed.map((machine) => machine.nodeId), restored: restored.map((machine) => machine.nodeId) };
+        const outcome = await machines.removeByPhoneKeyRef(phoneKeyRef, forgetDirectAddrs);
+        return {
+          removed: outcome.removed.map((machine) => machine.nodeId),
+          restored: outcome.restored.map((machine) => machine.nodeId),
+          ...("hintsForgotten" in outcome ? { hintsForgotten: outcome.hintsForgotten } : {}),
+        };
       }
       catch { throw new Error("could not remove the account's Pen machines"); }
     },

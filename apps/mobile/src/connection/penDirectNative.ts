@@ -2,6 +2,7 @@
 // compiles it (it does not lower import()). The GoatPen module loads on first use (loadPenNative).
 import type { LanDiscoveryStatus } from "@goat/mobile-pen-native";
 import { loadPenNative } from "../native/lazyNativeModules";
+import { activeRustPenAdapter } from "./penTransportBridge";
 
 /** Whether this phone holds a Tailscale address; null when unknown (a hint, never proof). */
 export async function readPhoneTailnet(): Promise<boolean | null> {
@@ -22,13 +23,27 @@ export async function readLanDiscovery(nodeId: string): Promise<LanDiscoveryStat
   }
 }
 
-/** Gives one machine's direct candidates their head start on its next dial (the person asked to try direct). */
+/**
+ * Gives one machine's direct candidates their head start on its next dial (the person asked to try direct), in both
+ * transports: the Rust one keeps its own record of relay wins, and the redial after "Try direct" is a plain dial.
+ */
 export async function forgetMachineRelayWinner(nodeId: string): Promise<void> {
-  try {
-    await (await loadPenNative()).forgetNodeRelayWinner(nodeId);
-  } catch {
-    // An older native build: the next dial still races direct and relay together.
-  }
+  await Promise.all([
+    (async () => {
+      try {
+        await (await loadPenNative()).forgetNodeRelayWinner(nodeId);
+      } catch {
+        // An older native build: the next dial still races direct and relay together.
+      }
+    })(),
+    (async () => {
+      try {
+        await activeRustPenAdapter()?.forgetNodeRelayWinner(nodeId);
+      } catch {
+        // A Rust build without the call: its next dial still races direct and relay together.
+      }
+    })(),
+  ]);
 }
 
 /**

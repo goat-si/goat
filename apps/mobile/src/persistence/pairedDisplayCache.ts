@@ -130,7 +130,28 @@ export function createDisplayStore({ kv, now, scopes, initialDraftIdentity, seal
       ? item.value
       : null;
   }
+  // The roster already verified every candidate pairing. Bind the exact proof
+  // to the sealed bytes instead of taking a second, possibly different route.
+  function rosterLease(id: string, owner: string) {
+    const epoch = generation(id);
+    const stamp = fence(id);
+    const current = () => generation(id) === epoch && fence(id) === stamp;
+    return {
+      async seal(value: string, readAt: number) {
+        const raw = await seal(JSON.stringify({ id, owner, fence: stamp, readAt, value }));
+        return current() ? raw : null;
+      },
+      async open(raw: string, readAt: number) {
+        const row = JSON.parse(await open(raw));
+        return current() && row?.id === id && row.owner === owner && row.fence === stamp &&
+          row.readAt === readAt && Number.isSafeInteger(readAt) && readAt <= now() &&
+          now() - readAt < DISPLAY_TTL && typeof row.value === "string"
+          ? row.value as string : null;
+      },
+    };
+  }
   return {
+    rosterLease,
     read,
     write,
     clear,

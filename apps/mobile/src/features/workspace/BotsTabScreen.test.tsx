@@ -88,6 +88,10 @@ const mocks = vi.hoisted(() => ({
   inboxSummaryAtom: Symbol("inboxSummaryAtom"),
   threadsAtom: Symbol("threadsAtom"),
   allThreadShellsAtom: Symbol("allThreadShellsAtom"),
+  /** The native roster is linked in this "binary"; its theme colours resolve. */
+  nativeLinked: false,
+  nativeTheme: true,
+  nativeViews: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("@goat2/client/fleet-interest", () => ({
@@ -125,7 +129,33 @@ vi.mock("react-native-svg", () => ({
   ),
   Path: (props: { d?: string }) => <path d={props.d} />,
 }));
-vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}), withUniwind: <T,>(component: T) => component }));
+vi.mock("uniwind", () => ({
+  useResolveClassNames: () =>
+    mocks.nativeLinked && mocks.nativeTheme
+      ? { backgroundColor: "#ffffff", color: "#0d0d0d", borderColor: "#ececec" }
+      : {},
+  withUniwind: <T,>(component: T) => component,
+}));
+vi.mock("../../../modules/goat-bot-roster/index.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../modules/goat-bot-roster/index.ts")>()),
+  goatBotRosterLinked: () => mocks.nativeLinked,
+  GoatBotRosterView: (props: Record<string, unknown>) => {
+    mocks.nativeViews.push(props);
+    return <div data-testid="native-roster" />;
+  },
+}));
+vi.mock("./BotsTabScreen.rosterStatus", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./BotsTabScreen.rosterStatus")>()),
+  // The real hook reads every shell from the atom registry; this harness's registry is a stub, so read the
+  // same threads the React Native rows read through useBotRowShell.
+  useRosterShells: (refs: ReadonlyArray<{ readonly environmentId: string; readonly threadId: string } | null>) =>
+    refs.map((ref) =>
+      ref === null
+        ? null
+        : (mocks.threads.find((thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId) ??
+          null),
+    ),
+}));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: 390 }),
@@ -311,6 +341,8 @@ vi.mock("../goat-bot/useMobileBotAvatarActions", () => ({
   useMobileBotAvatarActions: () => undefined,
 }));
 vi.mock("./deferredBotHomeParts", async () => import("./BotsTabNewBotSheet"));
+// Metro loads the native roster on first use with require(); here it is the same module, loaded up front.
+vi.mock("../goat-bot/MobileBotRosterNative", async () => import("../goat-bot/MobileBotRosterNativeView"));
 vi.mock("../goat-bot/MobileNewBotModel", () => ({
   MobileNewBotModel: () => <span data-testid="new-bot-model" />,
 }));
@@ -422,6 +454,7 @@ function renderBots() {
   });
   return {
     host,
+    redraw: () => act(() => root.render(<BotsTabScreen onOpenAccountMenu={() => {}} />)),
     unmount: () => {
       act(() => root.unmount());
     },
@@ -485,6 +518,9 @@ describe("BotsTabScreen live production data", () => {
     mocks.inboxItems = [];
     mocks.threads = [];
     mocks.roster.homeBotRef = null;
+    mocks.nativeLinked = false;
+    mocks.nativeTheme = true;
+    mocks.nativeViews = [];
   });
 
   it("updates a mounted member row, pinned tile and chat title across photo edits and removal", async () => {
@@ -1473,5 +1509,338 @@ describe("BotsTabScreen live production data", () => {
     expect(pinnedCount()).toBe(6);
 
     act(() => root.unmount());
+  });
+
+  describe("native roster", () => {
+    type NativeProps = {
+      readonly model: {
+        readonly epoch: string;
+        readonly populated: boolean;
+        readonly source: string;
+        readonly listHeader: string | null;
+        readonly more: { readonly label: string } | null;
+        readonly rows: ReadonlyArray<{
+          readonly id: string;
+          readonly section: string;
+          readonly name: string;
+          readonly subtitle: string;
+          readonly status: string;
+          readonly label: string;
+          readonly needsYouDot: boolean;
+          readonly pin: { readonly label: string; readonly enabled: boolean } | null;
+          readonly unpin: { readonly label: string; readonly text: string } | null;
+          readonly avatar: { readonly size: number; readonly photo: { readonly uri: string } | null };
+        }>;
+      };
+      readonly onAction: (action: { kind: string; botId: string | null; epoch: string }) => void;
+      readonly onUnsupported: (event: { reason: string }) => void;
+    };
+    const latest = () => mocks.nativeViews.at(-1) as unknown as NativeProps;
+    const PHOTO = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+    const members = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        kind: "member" as const,
+        profile: {
+          botId: "bot-" + (index + 1),
+          name: `Member ${index + 1}`,
+          purpose: `Role ${index + 1}`,
+          environmentId: "env-uuid-mac",
+          sessionThreadId: "t-bot-" + (index + 1),
+        },
+      }));
+    const setRoster = (count: number) => {
+      mocks.workspace.environments = [
+        { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+      ];
+      mocks.roster.bots = [
+        { kind: "main", profile: { name: "GOAT", environmentId: "env-uuid-mac", sessionThreadId: "t-goat" } },
+        ...members(count),
+      ];
+    };
+
+    it("draws the live roster natively with the React Native list's order, status and labels", () => {
+      mocks.nativeLinked = true;
+      setRoster(9);
+      mocks.threads = [
+        makeShell({ id: "t-bot-5", title: "Member 5", status: "waiting", hasPendingUserInput: true }),
+        makeShell({ id: "t-bot-6", title: "Member 6", status: "running", activityStartedAt: "2026-12-01T14:55:00.000Z" }),
+      ];
+      const screen = renderBots();
+      expect(screen.host.querySelector('[data-testid="native-roster"]')).not.toBeNull();
+      expect(screen.host.querySelector('[data-testid="bots-pinned-grid"]')).toBeNull();
+      const { model } = latest();
+      expect(model.rows.map((row) => `${row.section}:${row.id}`)).toEqual([
+        "pinned:main", "pinned:bot-1", "pinned:bot-2",
+        "list:bot-3", "list:bot-4", "list:bot-5", "list:bot-6", "list:bot-7", "list:bot-8",
+      ]);
+      expect(model.listHeader).toBe("Bots");
+      expect(model.more).toEqual({ label: "Show more (1)" });
+      expect(model.populated).toBe(true);
+      expect(model.source).toBe("live");
+      const row = (id: string) => model.rows.find((item) => item.id === id)!;
+      expect(row("main").unpin).toBeNull();
+      expect(row("bot-1").unpin).toEqual({ label: "Unpin Member 1", text: "Unpin" });
+      expect(row("bot-3").pin).toEqual({ label: "Pin Member 3", enabled: true });
+      expect(row("main").label).toBe("Open GOAT");
+      expect(row("bot-5").label).toBe("Open Member 5. Needs you · Mac Studio");
+      expect(row("bot-5").needsYouDot).toBe(true);
+      expect(row("bot-5")).toMatchObject({ status: "needsYou", needsYouDot: true, subtitle: "Needs you · Mac Studio" });
+      expect(row("bot-6")).toMatchObject({ status: "working", needsYouDot: false, subtitle: "Working 5m · Mac Studio" });
+      expect(row("bot-7")).toMatchObject({ status: "plain", subtitle: "Role 7" });
+      expect(row("main").avatar.size).toBe(66);
+      expect(row("bot-3").avatar.size).toBe(34);
+      screen.unmount();
+    });
+
+    it("acts on native taps only through the screen's own checks, dropping stale ones", () => {
+      mocks.nativeLinked = true;
+      setRoster(9);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const screen = renderBots();
+      const first = latest();
+      act(() => first.onAction({ kind: "open", botId: "bot-4", epoch: first.model.epoch }));
+      expect(mocks.selectDetail).toHaveBeenCalledWith({ name: "GoatBot", params: { botId: "bot-4" } });
+      act(() => first.onAction({ kind: "open", botId: "main", epoch: first.model.epoch }));
+      expect(mocks.selectDetail).toHaveBeenLastCalledWith({ name: "GoatBot", params: {} });
+
+      // A status change does not change the epoch: a tap made before it still lands.
+      mocks.threads = [makeShell({ id: "t-bot-3", status: "running" })];
+      act(() => screen.host.dispatchEvent(new Event("noop")));
+      const refreshed = renderBots();
+      expect(latest().model.epoch).toBe(first.model.epoch);
+      refreshed.unmount();
+
+      act(() => first.onAction({ kind: "pin", botId: "bot-3", epoch: first.model.epoch }));
+      const pinned = latest();
+      expect(pinned.model.rows.filter((row) => row.section === "pinned").map((row) => row.id)).toEqual([
+        "main", "bot-1", "bot-2", "bot-3",
+      ]);
+      // The pin changed the structure: a tap made before it and delivered after it is dropped.
+      mocks.selectDetail.mockReset();
+      act(() => pinned.onAction({ kind: "open", botId: "bot-4", epoch: first.model.epoch }));
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith("[bot-roster] dropped open: the roster changed");
+
+      // Unpin only what is pinned; main never unpins; an unlisted bot never opens.
+      act(() => pinned.onAction({ kind: "unpin", botId: "main", epoch: pinned.model.epoch }));
+      expect(warn).toHaveBeenLastCalledWith("[bot-roster] dropped unpin: not pinned");
+      act(() => pinned.onAction({ kind: "open", botId: "bot-99", epoch: pinned.model.epoch }));
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      act(() => pinned.onAction({ kind: "unpin", botId: "bot-3", epoch: pinned.model.epoch }));
+      expect(latest().model.rows.filter((row) => row.section === "pinned").map((row) => row.id)).toEqual([
+        "main", "bot-1", "bot-2",
+      ]);
+
+      // Show more shows every unpinned bot and offers Show less.
+      const collapsed = latest();
+      act(() => collapsed.onAction({ kind: "toggleMore", botId: null, epoch: collapsed.model.epoch }));
+      expect(latest().model.rows.filter((row) => row.section === "list")).toHaveLength(7);
+      expect(latest().model.more).toEqual({ label: "Show less" });
+      warn.mockRestore();
+      screen.unmount();
+    });
+
+    it("rejects an old standalone action before the next route has rendered", async () => {
+      const { mobilePoolObserver } = await import("../goat-bot/mobilePoolOwner");
+      mocks.nativeLinked = true;
+      setRoster(3);
+      const id = "standalone-before-cutover";
+      mocks.roster.environmentId = id;
+      const screen = renderBots();
+      const previous = latest();
+      const source = mobilePoolObserver(id);
+      try {
+        const open = () => previous.onAction({ kind: "open", botId: "bot-1", epoch: previous.model.epoch });
+        act(open);
+        expect(mocks.selectDetail).toHaveBeenCalledOnce();
+        mocks.selectDetail.mockClear();
+        source.hello(id);
+        source.apply();
+        act(open);
+        expect(mocks.selectDetail).not.toHaveBeenCalled();
+      } finally {
+        source.close();
+        screen.unmount();
+      }
+    });
+
+    it("rejects queued actions after a read refusal or unmount", () => {
+      mocks.nativeLinked = true;
+      setRoster(3);
+      const screen = renderBots();
+      const original = latest();
+      const open = () => original.onAction({ kind: "open", botId: "bot-1", epoch: original.model.epoch });
+      mocks.readable = false;
+      act(open);
+      mocks.readable = true;
+      screen.unmount();
+      act(open);
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+    });
+
+    it("rejects a delayed open when the same member now points at a different chat", () => {
+      mocks.nativeLinked = true;
+      setRoster(3);
+      const screen = renderBots();
+      const previous = latest();
+      mocks.roster.bots = mocks.roster.bots.map((entry) =>
+        entry.kind === "member" && entry.profile.botId === "bot-1"
+          ? { ...entry, profile: { ...entry.profile, sessionThreadId: "replacement" } } : entry);
+      screen.redraw();
+      const open = { kind: "open", botId: "bot-1", epoch: previous.model.epoch };
+      act(() => previous.onAction(open));
+      act(() => latest().onAction(open));
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      act(() => latest().onAction({ ...open, epoch: latest().model.epoch }));
+      expect(mocks.selectDetail).toHaveBeenCalledOnce();
+      screen.unmount();
+    });
+
+    it("drops a delayed tap after the structure changes and returns", () => {
+      mocks.nativeLinked = true;
+      setRoster(9);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const screen = renderBots();
+      const before = latest().model.epoch;
+      act(() => latest().onAction({ kind: "pin", botId: "bot-3", epoch: before }));
+      const pinned = latest();
+      act(() => pinned.onAction({ kind: "unpin", botId: "bot-3", epoch: pinned.model.epoch }));
+      // Same pins as at the start, a new generation: the tap made before the pin is stale.
+      expect(latest().model.rows.filter((row) => row.section === "pinned").map((row) => row.id)).toEqual([
+        "main", "bot-1", "bot-2",
+      ]);
+      expect(latest().model.epoch).not.toBe(before);
+      mocks.selectDetail.mockReset();
+      act(() => latest().onAction({ kind: "open", botId: "bot-4", epoch: before }));
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      warn.mockRestore();
+      screen.unmount();
+    });
+
+    it("refuses a pin past the six-bot cap even when the tap claims a free slot", () => {
+      mocks.nativeLinked = true;
+      setRoster(9);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const screen = renderBots();
+      for (const id of ["bot-3", "bot-4", "bot-5"]) {
+        const view = latest();
+        act(() => view.onAction({ kind: "pin", botId: id, epoch: view.model.epoch }));
+      }
+      const full = latest();
+      expect(full.model.rows.filter((row) => row.section === "pinned")).toHaveLength(6);
+      expect(full.model.rows.find((row) => row.id === "bot-6")?.pin).toEqual({ label: "Pin Member 6", enabled: false });
+      act(() => full.onAction({ kind: "pin", botId: "bot-6", epoch: full.model.epoch }));
+      expect(latest().model.rows.filter((row) => row.section === "pinned")).toHaveLength(6);
+      expect(warn).toHaveBeenLastCalledWith("[bot-roster] dropped pin: cannot pin");
+      warn.mockRestore();
+      screen.unmount();
+    });
+
+    it("sends native props without computer, owner or error details", () => {
+      mocks.nativeLinked = true;
+      setRoster(3);
+      mocks.roster.error = "refused at /Users/someone/.goat2 by node-secret-7";
+      const screen = renderBots();
+      const serialized = JSON.stringify(latest().model);
+      expect(serialized).not.toContain("env-uuid-mac");
+      expect(serialized).not.toContain("t-bot-1");
+      expect(serialized).not.toContain("refused at");
+      expect(latest().model.epoch).toMatch(/^[0-9a-f]{16}$/u);
+      screen.unmount();
+    });
+
+    it("keeps the roster error alert for a member the roster cannot open", () => {
+      mocks.nativeLinked = true;
+      mocks.workspace.environments = [
+        { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+      ];
+      mocks.roster.error = "Mac Studio refused the bot list.";
+      mocks.roster.bots = [
+        { kind: "main", profile: null },
+        { kind: "member", profile: { botId: "bot-1", name: "Atlas" } },
+      ];
+      const screen = renderBots();
+      const view = latest();
+      act(() => view.onAction({ kind: "open", botId: "bot-1", epoch: view.model.epoch }));
+      expect(mocks.alert).toHaveBeenCalledWith("Atlas", "Mac Studio refused the bot list.");
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      screen.unmount();
+    });
+
+    it("counts only real roster data as populated", () => {
+      mocks.nativeLinked = true;
+      mocks.workspace.environments = [
+        { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+      ];
+      mocks.roster.waitingForRoster = true;
+      const waiting = renderBots();
+      expect(latest().model.populated).toBe(false);
+      waiting.unmount();
+      mocks.roster.waitingForRoster = false;
+      const settled = renderBots();
+      expect(latest().model.populated).toBe(false);
+      settled.unmount();
+    });
+
+    it("draws the React Native list when the theme cannot be read or the view refuses its model", () => {
+      mocks.nativeLinked = true;
+      mocks.nativeTheme = false;
+      setRoster(2);
+      const noTheme = renderBots();
+      expect(noTheme.host.querySelector('[data-testid="native-roster"]')).toBeNull();
+      expect(noTheme.host.querySelector('[data-testid="bots-pinned-grid"]')).not.toBeNull();
+      noTheme.unmount();
+
+      mocks.nativeTheme = true;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const refused = renderBots();
+      expect(refused.host.querySelector('[data-testid="native-roster"]')).not.toBeNull();
+      act(() => latest().onUnsupported({ reason: "path:art" }));
+      expect(refused.host.querySelector('[data-testid="native-roster"]')).toBeNull();
+      expect(botButtonLabels(refused.host)).toEqual(["Open GOAT", "Open Member 1", "Open Member 2"]);
+      expect(warn).toHaveBeenCalledWith(
+        "[bot-roster] native roster refused its model (path:art); drawing the React Native list",
+      );
+      warn.mockRestore();
+      refused.unmount();
+    });
+
+    it("keeps the demo showcase and an unlinked binary on the React Native list", () => {
+      setRoster(2);
+      const unlinked = renderBots();
+      expect(unlinked.host.querySelector('[data-testid="native-roster"]')).toBeNull();
+      expect(mocks.nativeViews).toHaveLength(0);
+      unlinked.unmount();
+    });
+
+    it("hands a resolved host photo to the native view", async () => {
+      mocks.nativeLinked = true;
+      mocks.workspace.environments = [
+        { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+      ];
+      mocks.roster.bots = [
+        { kind: "main", profile: null },
+        {
+          kind: "member",
+          profile: {
+            botId: "bot-1",
+            role: "member",
+            name: "Atlas",
+            environmentId: "env-uuid-mac",
+            sessionThreadId: "t-1",
+            avatarImageUrl: PHOTO,
+          } as never,
+        },
+      ];
+      const screen = renderBots();
+      expect(latest().model.rows.find((row) => row.id === "bot-1")?.avatar.photo).toBeNull();
+      await act(async () => {
+        await import("../goat-bot/MobileBotAvatarImageBridge");
+      });
+      expect(latest().model.rows.find((row) => row.id === "bot-1")?.avatar.photo?.uri).toBe(
+        "file:///cache/env-uuid-mac" + PHOTO,
+      );
+      screen.unmount();
+    });
   });
 });

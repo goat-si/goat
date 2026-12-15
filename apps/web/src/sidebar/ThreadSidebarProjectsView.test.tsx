@@ -474,6 +474,12 @@ describe("ThreadSidebarProjectsView threads on other machines (lane goat2_remote
         rows: rowsOf(host, group.dataset.projectGroup!).sort(),
       }));
 
+    it("keeps an older peer's folder key but names its managed checkout by repository", () => {
+      const path = "/home/dev/.goat2/worktrees/alpha/lane-1234567890abcdef";
+      const host = render([folderCard("lane", path)], []);
+      expect(groupsOf(host)).toMatchObject([{ key: "folder:@node-cc01:" + path, name: "alpha" }]);
+    });
+
     it("lists one row for cards of one repository, with or without the checkout their host reported", () => {
       const host = render(
         [

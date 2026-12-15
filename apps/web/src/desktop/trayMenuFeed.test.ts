@@ -87,6 +87,13 @@ describe('desktop tray feed', () => {
     });
   });
 
+  it('uses the owning checkout in Tray Thread Hub without a projects feed', () => {
+    const cwd = "/scratch/38ad751d-d84f-a82d-eac1-d8c789da2d91";
+    const item = card("peer", { projectId: null, machine: { nodeId: "remote", name: "Remote" },
+      engine: { cwd } as ThreadCard["engine"], checkout: { mainRoot: "/work/goat2" } });
+    expect(deriveTrayMenu([item], 0).recentThreads[0]?.project).toBe("goat2");
+  });
+
   it('derives Tray Thread Hub project, status, and machine metadata', () => {
     const cards = [
       card('t-run', {

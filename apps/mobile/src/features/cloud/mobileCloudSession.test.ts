@@ -15,6 +15,7 @@ import {
   MOBILE_CLOUD_NOISE_KEY,
   MOBILE_CLOUD_ROOM_KEY,
   createMobileCloudSessionController,
+  pruneAccountPenMachines,
   type MobileAccountRoomBridge,
   type SecureKeyValueStore,
 } from "./mobileCloudSession";
@@ -604,5 +605,104 @@ describe("mobileCloudSession storage failures during restore and sign-out", () =
     const error = ctrl.getSnapshot().error ?? "";
     expect(error).toContain("native stop error");
     expect(error).toMatch(/could not be erased/);
+  });
+});
+
+describe("sign-out prune of the account's Pen machines", () => {
+  it("hands the direct-address forget to the queued removal and reports one that did not finish", async () => {
+    const forget = vi.fn(async (_ids: readonly string[], _storedBeforeMs: number) => undefined);
+    const removeAccountApprovedMachines = vi.fn(
+      async (_ref: string, forgetDirectAddrs?: (ids: readonly string[], storedBeforeMs: number) => Promise<void>) => {
+        await forgetDirectAddrs?.(["n1"], 42);
+        return { removed: ["n1"], restored: [], hintsForgotten: true };
+      },
+    );
+    await pruneAccountPenMachines(MOBILE_CLOUD_NOISE_KEY, {
+      machines: async () => ({ removeAccountApprovedMachines }),
+      forgetDirectAddrs: forget,
+    });
+    expect(removeAccountApprovedMachines).toHaveBeenCalledWith(MOBILE_CLOUD_NOISE_KEY, forget);
+    expect(forget).toHaveBeenCalledWith(["n1"], 42);
+
+    removeAccountApprovedMachines.mockResolvedValueOnce({ removed: ["n1"], restored: [], hintsForgotten: false });
+    await expect(
+      pruneAccountPenMachines(MOBILE_CLOUD_NOISE_KEY, {
+        machines: async () => ({ removeAccountApprovedMachines }),
+        forgetDirectAddrs: forget,
+      }),
+    ).rejects.toThrow(/could not be erased/);
+  });
+
+  it("signs out and shows the failure when the prune could not erase everything", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    const ctrl = createMobileCloudSessionController({
+      store,
+      loadPenBridge: async () => fake.bridge,
+      pruneAccountMachines: async () => {
+        throw new Error("The direct addresses of this account's machines could not be erased from this phone.");
+      },
+    } as Parameters<typeof createMobileCloudSessionController>[0]);
+    await ctrl.signOut();
+    expect(ctrl.getSnapshot().status).toBe("signed_out");
+    expect(ctrl.getSnapshot().error).toMatch(/could not be erased/);
+  });
+});
+
+describe("phone identity across sign-out", () => {
+  it("never lets an old session's late key write replace or delete a newer session's key", async () => {
+    const store = makeMemoryStore();
+    let releaseFirstWrite!: () => void;
+    const firstWriteHeld = new Promise<void>((resolve) => { releaseFirstWrite = resolve; });
+    let writes = 0;
+    const set = store.setItemAsync;
+    store.setItemAsync = async (k, v) => {
+      if (k === MOBILE_CLOUD_NOISE_KEY && writes++ === 0) await firstWriteHeld;
+      await set(k, v);
+    };
+    const fake = makeFakeBridge();
+    let n = 0;
+    fake.bridge.newIdentity = vi.fn(async () => ({ noiseKey: `key-${++n}`, noisePub: `pub-${n}` }));
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge } as Parameters<typeof createMobileCloudSessionController>[0]);
+
+    const oldSession = ctrl.ensurePhoneIdentity();
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory microtasks run; it waits for no clock or child.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const signedOut = ctrl.signOut();
+    const newSession = ctrl.ensurePhoneIdentity();
+    releaseFirstWrite();
+    await expect(oldSession).rejects.toThrow(/Signed out/);
+    await signedOut;
+    const fresh = await newSession;
+    expect(fresh.noiseKey).toBe("key-2");
+    expect(store.map.get(MOBILE_CLOUD_NOISE_KEY)).toBe("key-2");
+  });
+});
+
+describe("sign-out retires the key before anything is awaited", () => {
+  it("a sign-out whose room stops late never deletes the key a newer session created meanwhile", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    let n = 0;
+    fake.bridge.newIdentity = vi.fn(async () => ({ noiseKey: `key-${++n}`, noisePub: `pub-${n}` }));
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge } as Parameters<typeof createMobileCloudSessionController>[0]);
+    await ctrl.applySignedInPayload({
+      accountId: "acct_late_stop",
+      email: "late@trygoat.ai",
+      provider: "google",
+      members: [{ nodeId: "node_mac_1", name: "Mac Studio", noisePub: "A".repeat(43), relays: ["https://relay.trygoat.ai"] }],
+    });
+    await ctrl.ensurePhoneIdentity();
+    await ctrl.provisionAccountRoomKey({ roomKey: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", relayUrl: "https://relay.trygoat.ai" });
+    expect(fake.subscribeAccountRoom).toHaveBeenCalledTimes(1);
+    let releaseStop!: () => void;
+    fake.stopAccountRoom.mockImplementationOnce(() => new Promise<undefined>((resolve) => { releaseStop = () => resolve(undefined); }));
+
+    const signedOut = ctrl.signOut();
+    const next = await ctrl.ensurePhoneIdentity(); // a newer session while the old room is still stopping
+    releaseStop();
+    await signedOut;
+    expect(next.noiseKey).not.toBe("key-1");
+    expect(store.map.get(MOBILE_CLOUD_NOISE_KEY)).toBe(next.noiseKey);
   });
 });

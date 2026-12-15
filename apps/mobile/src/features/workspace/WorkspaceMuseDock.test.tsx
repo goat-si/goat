@@ -5,6 +5,7 @@ import { initialWorkspaceTabsState, type NavigationTab } from "./workspace-tabs-
 
 const mocks = vi.hoisted(() => ({
   selectTab: vi.fn<(tab: NavigationTab) => void>(),
+  selectDetail: vi.fn(),
   reduceMotion: false,
   navigate: vi.fn(),
   keyboardDismiss: vi.fn(),
@@ -198,6 +199,9 @@ vi.mock("./navigation-tabs", () => ({
 vi.mock("./useSelectWorkspaceTab", () => ({
   useSelectWorkspaceTab: () => mocks.selectTab,
 }));
+vi.mock("./useSelectWorkspaceDetail", () => ({
+  useSelectWorkspaceDetail: () => mocks.selectDetail,
+}));
 vi.mock("./WorkspaceTabsContext", () => ({
   useWorkspaceTabs: () =>
     mocks.workspace.state
@@ -246,6 +250,7 @@ function renderDockBesideSlowTab(host: HTMLElement) {
 describe("WorkspaceMuseDock", () => {
   beforeEach(() => {
     mocks.selectTab.mockReset();
+    mocks.selectDetail.mockReset();
     mocks.reduceMotion = false;
     mocks.navigate.mockReset();
     mocks.keyboardDismiss.mockReset();
@@ -437,5 +442,26 @@ describe("WorkspaceMuseDock", () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it("routes Message GOAT through selectDetail instead of raw navigation.navigate", () => {
+    mocks.workspace.settingsOpen = false;
+    mocks.workspace.state = initialWorkspaceTabsState("bots");
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(<WorkspaceMuseDock onNewTask={() => {}} />);
+      });
+      const composer = host.querySelector('[data-testid="muse-composer"]') as HTMLButtonElement | null;
+      expect(composer).not.toBeNull();
+      act(() => {
+        composer?.click();
+      });
+      expect(mocks.selectDetail).toHaveBeenCalledWith({ name: "GoatBot", params: {} });
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });

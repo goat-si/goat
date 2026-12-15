@@ -1059,11 +1059,42 @@ impl AcpFlavor for Antigravity {
         if super::antigravity_transcript::child_killed(&profile, parent_session, child_session) {
             return Some(crate::flavor::ChildIdle {
                 final_response: None,
+                model: None,
                 step_offset: u64::MAX,
                 stopped: true,
+                permanent_stop: true,
             });
         }
-        super::antigravity_transcript::child_idle(&profile, child_session, scrub)
+        super::antigravity_transcript::child_idle_for_parent(
+            &profile,
+            parent_session,
+            child_session,
+            scrub,
+        )
+    }
+    fn known_subagent_sessions(&self, parent_session: &str) -> std::collections::HashSet<String> {
+        let profile = self.profile_key();
+        if profile.as_os_str().is_empty() {
+            return std::collections::HashSet::new();
+        }
+        super::antigravity_transcript::list_subagent_sessions(&profile, parent_session)
+    }
+    fn resolve_subagent_children(
+        &self,
+        parent_session: &str,
+        unbound: &[crate::flavor::UnboundSubagent],
+        excluded: &std::collections::HashSet<String>,
+    ) -> Vec<(String, String)> {
+        let profile = self.profile_key();
+        if profile.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        super::antigravity_transcript::resolve_subagent_children(
+            &profile,
+            parent_session,
+            unbound,
+            excluded,
+        )
     }
     fn forks_at_message(&self, init: &InitializeInfo) -> bool {
         parse_version(init.agent_version.as_deref()).is_some_and(|v| v >= MESSAGE_FORK_RELEASE)
