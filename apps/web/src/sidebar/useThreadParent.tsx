@@ -52,7 +52,8 @@ export function useThreadParent(
         void loadJoinBoardOffer()
           .then((offer) => offer({
             source: client, parentThreadId: target.id, parentTitle: target.title, threadId: source.id,
-            ...(onOpenThread && parentKey !== null ? { openBoard: () => { openThreadBoard(parentKey); onOpenThread(parentKey); } } : {}),
+            // Rows are keyed by environment-scoped keys; opening a thread and its panel takes the thread's own key.
+            ...(onOpenThread ? { openBoard: () => { const parent = threadKey(target.id, target.machine); openThreadBoard(parent); onOpenThread(parent); } } : {}),
           }))
           .catch(() => false);
       }
