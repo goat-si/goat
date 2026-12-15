@@ -1,4 +1,4 @@
-import { nativeMathMarkdown } from "./nativeMathMarkdown";
+import { nativeDollarTextMarkdown, nativeMathMarkdown } from "./nativeMathMarkdown";
 import {
   GOAT_CONTEXT_CLIPBOARD_ATTRIBUTE,
   GOAT_CONTEXT_CLIPBOARD_UTI,
@@ -143,7 +143,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     fileEmbedLabel,
   ]);
   const displayMarkdown = useMemo(
-    () => mathRenderingEnabled ? nativeMathMarkdown(markdown) : markdown,
+    () => (mathRenderingEnabled ? nativeMathMarkdown : nativeDollarTextMarkdown)(markdown),
     [markdown, mathRenderingEnabled],
   );
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);

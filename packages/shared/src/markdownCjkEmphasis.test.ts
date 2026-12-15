@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
-import { markdownWithCommonMarkCjkEmphasis } from "./markdownCjkEmphasis.ts";
+import {
+  commonMarkCjkEmphasisEdits,
+  markdownWithCommonMarkCjkEmphasis,
+} from "./markdownCjkEmphasis.ts";
 
 describe("CommonMark CJK emphasis", () => {
   it("preserves text around multiple repaired spans", () => {
@@ -96,4 +99,31 @@ it("preserves apparent math before a CJK particle even when MD4C shows it as tex
       }
     }
   }
+});
+
+describe("CJK emphasis around typeset formulas", () => {
+  // Offsets of each closed formula, as a math-enabled display copy hands them to MD4C.
+  const formulas = (source: string) =>
+    [...source.matchAll(/\$[^$]+\$/g)].map(({ 0: text, index }) => ({
+      start: index,
+      end: index + text.length,
+      open: 1,
+      close: 1,
+    }));
+
+  it.each([
+    ["**확률 $p$**로", [{ start: 8, end: 8, text: "\u2060" }]],
+    ["\uFEFF**확률 $p$**로", [{ start: 9, end: 9, text: "\u2060" }]],
+    ["**$p_i = a*b$**를", [{ start: 13, end: 13, text: "\u2060" }]],
+    ["한**$x$**와", [{ start: 3, end: 3, text: "\u2060" }, { start: 6, end: 6, text: "\u2060" }]],
+  ])("repairs emphasis beside an opaque formula: %s", (markdown, edits) => {
+    expect(commonMarkCjkEmphasisEdits(markdown)).toEqual([]);
+    expect(commonMarkCjkEmphasisEdits(markdown, formulas(markdown))).toEqual(edits);
+  });
+
+  it("reads every other dollar as text", () => {
+    expect(commonMarkCjkEmphasisEdits("**가격 $5(세금)**를", [])).toEqual([
+      { start: 11, end: 11, text: "\u2060" },
+    ]);
+  });
 });

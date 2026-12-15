@@ -94,6 +94,8 @@ type Mark = {
   mixed: boolean;
 };
 type Edit = { start: number; end: number; text: string };
+/** A closed formula that a math-enabled display parser typesets verbatim, with its delimiter widths. */
+export type MarkdownFormula = { start: number; end: number; open: number; close: number };
 
 function charBefore(text: string, index: number): string {
   const low = text.charCodeAt(index - 1);
@@ -280,28 +282,67 @@ function needsRepair(source: string): boolean {
   return false;
 }
 
-/** Adapt only parsed CJK boundaries in MD4C's display copy. Keep source offsets
- * untouched in remark and avoid a parse entirely on ordinary streaming chunks. */
-export function markdownWithCommonMarkCjkEmphasis(markdown: string): string {
-  if (!needsRepair(markdown)) return markdown;
-  const source = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
+// MD4C reads a typeset formula as one punctuation-bounded atom and every other
+// dollar as text. Give remark the same view at the same offsets.
+function maskFormulas(source: string, offset: number, formulas: ReadonlyArray<MarkdownFormula>) {
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const formula of formulas) {
+    const start = formula.start - offset;
+    const end = formula.end - offset;
+    if (start < cursor || end > source.length || start + formula.open > end - formula.close) continue;
+    parts.push(
+      source.slice(cursor, start).replaceAll("$", "%"),
+      "%".repeat(formula.open),
+      source.slice(start + formula.open, end - formula.close).replace(/[^\s>]/g, "x"),
+      "%".repeat(formula.close),
+    );
+    cursor = end;
+  }
+  parts.push(source.slice(cursor).replaceAll("$", "%"));
+  return parts.join("");
+}
+
+/**
+ * Edits that adapt only parsed CJK boundaries in MD4C's display copy, at offsets into markdown.
+ * Without formulas a dollar may start a formula, so paragraphs where one could overlap emphasis
+ * stay as authored. A math-enabled display copy passes the sorted formulas it hands to MD4C:
+ * they become opaque and other dollars are text. Edits never fall inside a formula.
+ */
+export function commonMarkCjkEmphasisEdits(
+  markdown: string,
+  formulas?: ReadonlyArray<MarkdownFormula>,
+): Edit[] {
+  const offset = markdown.startsWith("\uFEFF") ? 1 : 0;
+  const authored = markdown.slice(offset);
+  const source = formulas ? maskFormulas(authored, offset, formulas) : authored;
+  if (!needsRepair(source)) return [];
   const edits: Edit[] = [];
   const visit = (node: Node) => {
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
-      for (const edit of blockEdits(source, node)) edits.push(edit);
+      for (const edit of blockEdits(source, node)) {
+        edits.push({ start: edit.start + offset, end: edit.end + offset, text: edit.text });
+      }
     } else if ("children" in node) node.children.forEach(visit);
   };
   // Most replies only need the attention tokenizer. Avoid the GFM autolink and
   // table scanners on that hot path.
   const parser = /[|$]|~~|\\[(\[]/.test(source) ? extendedParser : emphasisParser;
   visit(parser.parse(source));
+  return edits;
+}
+
+/** Adapt only parsed CJK boundaries in MD4C's display copy. Keep source offsets
+ * untouched in remark and avoid a parse entirely on ordinary streaming chunks. */
+export function markdownWithCommonMarkCjkEmphasis(markdown: string): string {
+  const edits = commonMarkCjkEmphasisEdits(markdown);
   if (edits.length === 0) return markdown;
-  const parts = [markdown.slice(0, markdown.length - source.length)];
+  const parts: string[] = [];
   let offset = 0;
   for (const edit of edits) {
-    parts.push(source.slice(offset, edit.start), edit.text);
+    parts.push(markdown.slice(offset, edit.start), edit.text);
     offset = edit.end;
   }
-  parts.push(source.slice(offset));
+  parts.push(markdown.slice(offset));
   return parts.join("");
 }

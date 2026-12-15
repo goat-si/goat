@@ -8,6 +8,7 @@ import {
   markdownWithTableBreaks,
 } from "./markdownDocument";
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
+import { nativeDollarTextMarkdown, nativeMathMarkdown } from "../native/nativeMathMarkdown";
 
 type NativeNode = Awaited<ReturnType<typeof parseMarkdown>>;
 
@@ -290,5 +291,64 @@ describe("empty GFM table cell normalization", () => {
     expect(out).toContain("| Value | | ![Shot](/tmp/shot.png) |");
     expect(out).toContain("| `a || b` | ok | done |");
     expect(out).toContain("const x = a || b;");
+  });
+});
+
+// The display copy EnrichedMarkdownText hands the native parser, with math rendering on or off.
+async function displayed(markdown: string, latexMath = true) {
+  const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+  return inline(
+    await parseMarkdown((latexMath ? nativeMathMarkdown : nativeDollarTextMarkdown)(native), {
+      ...MOBILE_FLAGS,
+      latexMath,
+    }),
+    true,
+  );
+}
+
+describe("Korean study notes with inline math (IMG_3409)", () => {
+  it.each([
+    [
+      "다른 조건이 같을 때, 흑인이면 대출 거절의 **로그오즈가 +0.711 증가**하고, **오즈(승산)가 $e^{0.711} \\approx 2.04$배** 된다.",
+      "다른 조건이 같을 때, 흑인이면 대출 거절의 <b>로그오즈가 +0.711 증가</b>하고, <b>오즈(승산)가 $e^{0.711} \\approx 2.04$배</b> 된다.",
+    ],
+    [
+      "확률 $p$로 역산 안 하고 **로그오즈(Xb, 범위 $-\\infty \\sim +\\infty$)**를 그대로 뱉어 버려!",
+      "확률 $p$로 역산 안 하고 <b>로그오즈(Xb, 범위 $-\\infty \\sim +\\infty$)</b>를 그대로 뱉어 버려!",
+    ],
+    [
+      "(참고: $-2.15$를 역산하면 $p = \\frac{e^{-2.15}}{1+e^{-2.15}} \\approx 0.104$, 즉 거절 확률 10.4%!)",
+      "(참고: $-2.15$를 역산하면 $p = \\frac{e^{-2.15}}{1+e^{-2.15}} \\approx 0.104$, 즉 거절 확률 10.4%!)",
+    ],
+    ["**확률 $p$**로 역산해서", "<b>확률 $p$</b>로 역산해서"],
+    ["확률$p$로 변수$X$의 평균$\\mu$와", "확률$p$로 변수$X$의 평균$\\mu$와"],
+    ["*확률 $p$*로 역산", "<i>확률 $p$</i>로 역산"],
+    ["> **확률 $p$**로 역산해서", "<b>확률 $p$</b>로 역산해서"],
+    ["**$p_i = a*b$**를 **합 $a+b=c$, $x \\sim y$**를", "<b>$p_i = a*b$</b>를 <b>합 $a+b=c$, $x \\sim y$</b>를"],
+    ["**$\\text{한글}$**로 **값 $x^2 = y_1$**은", "<b>$\\text{한글}$</b>로 <b>값 $x^2 = y_1$</b>은"],
+    ["한국어**$x$**입니다", "한국어<b>$x$</b>입니다"],
+  ])("typesets the formula and closes the emphasis: %s", async (markdown, expected) => {
+    expect(await displayed(markdown)).toBe(expected);
+  });
+
+  it.each([
+    ["가격은 $10 ~ $20 이고 $10에서 $20까지, 가격은 $5입니다", "가격은 $10 ~ $20 이고 $10에서 $20까지, 가격은 $5입니다"],
+    ["`$p$`로 **확률 `$p$`**로", "<code>$p$</code>로 <b>확률 <code>$p$</code></b>로"],
+    ["\\$p\\$로 **확률 \\$p\\$**로", "$p$로 <b>확률 $p$</b>로"],
+    ["**오즈(승산)가 $e^{0.711", "**오즈(승산)가 $e^{0.711"],
+    ["**가격 $5(세금 포함)**를", "<b>가격 $5(세금 포함)</b>를"],
+  ])("keeps dollars that are not formulas literal: %s", async (markdown, expected) => {
+    expect(await displayed(markdown)).toBe(expected);
+  });
+
+  it("leaves fenced code as authored", () => {
+    const fence = "```\n**확률 $p$**로\n```";
+    expect(nativeMathMarkdown(markdownForNativeRendering(fence, ENRICHED_INLINE_FILE_LINK_REGEX))).toBe(fence);
+  });
+
+  it("shows dollars as text and still closes emphasis when math rendering is off", async () => {
+    const markdown = "확률 $p$로 **확률 $p$**로";
+    expect(nativeDollarTextMarkdown(markdown)).not.toContain("\\(");
+    expect(await displayed(markdown, false)).toBe("확률 $p$로 <b>확률 $p$</b>로");
   });
 });

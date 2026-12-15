@@ -39,3 +39,22 @@ it("keeps indented continuations inside a display formula", () => {
     expect(nativeMathMarkdown(source)).toBe(source);
   }
 });
+
+it("uses bracket math where MD4C would drop a dollar formula beside Korean or a joiner", () => {
+  expect(nativeMathMarkdown("**확률 $p$**로 역산해서")).toBe("**확률 \\(p\\)\u2060**로 역산해서");
+  expect(nativeMathMarkdown("확률$p$로 변수$X$의")).toBe("확률\\(p\\)로 변수\\(X\\)의");
+  expect(nativeMathMarkdown("𠮷$x$")).toBe("𠮷\\(x\\)");
+  // MD4C already reads a dollar pair between spaces or punctuation.
+  const spaced = "**로그오즈(Xb, 범위 $-\\infty \\sim +\\infty$)**를";
+  expect(nativeMathMarkdown(spaced)).toBe(spaced.replace(")**", ")\u2060**"));
+});
+
+it("never edits inside a formula or an escaped dollar", () => {
+  const source = "**$p_i = a*b$**를 \\$p\\$로 $10 ~ $20";
+  expect(nativeMathMarkdown(source)).toBe("**\\(p_i = a*b\\)\u2060**를 \\$p\\$로 \\$10 ~ \\$20");
+  // Every streamed prefix keeps its text: only delimiters change and joiners appear.
+  const delimiters = (text: string) => text.replaceAll("\u2060", "").replace(/\\[()$]/g, "$");
+  for (let i = 1; i < source.length; i++) {
+    expect(delimiters(nativeMathMarkdown(source.slice(0, i)))).toBe(delimiters(source.slice(0, i)));
+  }
+});
