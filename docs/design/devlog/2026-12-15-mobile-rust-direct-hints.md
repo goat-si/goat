@@ -404,3 +404,40 @@ implementation (identity race, Rust-failure, sibling settle, ordering, queued fo
 above. Green: go pen/mobile + conformance-vectors + Go bridge, cargo test both crates (FFI 12), clippy, fmt,
 mobile typecheck, 102 targeted TS tests.
 
+
+## Check review round 2 and fixes; Android integration (2026-12-15)
+
+Round 2 (final, same reviewer) answered REJECT at 25f0378c1c: cache-instance and settled cleanup confirmed; three P1s
+reproduced. Fixes in b605145eca:
+
+1. The sign-out cutoff was taken before the record scan, and an account-era ask landing during the scan survived;
+   older natives fell back to an unconditional forget. Now the cutoff is taken right before the forget call, Go's
+   ForgetStoredBefore also drops an answer whose dial began by the cutoff (entry.dialAt: the dial token's issue
+   time for shared and fenced Go dials, otherwise the reservation time), and a native build without the fenced
+   forget rejects (nothing forgotten, reported) instead of deleting unconditionally.
+2. A retired key's refusal with no entry fenced another key's refresh: a refusal with no entry now changes nothing.
+3. Overlapping sign-outs with a late room stop could delete a newer key: signOut queues the identity-key delete
+   before its first await.
+
+Not changed (flagged to the parent, owner of media routes): a retired account-key media route that wins over a relay
+drops cached direct candidates that lost that race (Go dropRaced, keyed to addresses, existing behaviour).
+
+Red first: Go TestForgetStoredBeforeAlsoDropsALateAnswerToAnEarlierDial and TestARefusalWithNoEntryLeavesAnotherKeysRefresh
+failed on the previous code; 4 TS tests failed on the previous implementation (late room stop, cutoff after scan,
+no unfenced fallback x2). Green: go pen/mobile + conformance-vectors + Go bridge; 105 targeted TS tests; typecheck;
+discipline 0 findings.
+
+Android integration on lidge (b605145eca code, 2026-12-15): PEN_CHANNEL=dev build-pen-mobile.sh android (aar has
+penbridge rustDirectDialToken / rustDirectHints / rustObserveDirectDial / rustCompleteDirectAsk /
+forgetDirectAddrsStoredBefore), build-goat-pen-rs.sh android with GOAT_PEN_RS_ANDROID_ABIS=arm64-v8a (libgoat2_client_ffi.so
+ALIGNED, p_align 0x4000) and its bindings, expo prebuild --clean android (APP_VARIANT=development, goat-pen-rs
+required), then ./gradlew --no-daemon --max-workers=2 -PreactNativeArchitectures=arm64-v8a
+:goat-mobile-pen-native:compileDebugKotlin :goat-pen-rs:compileDebugKotlin :app:compileDebugKotlin: BUILD SUCCESSFUL
+in 45s, no errors (one warning at GoatPenModule.kt:1085, an unchanged line). No daemon was stopped and no shared
+Gradle cache or daemon folder was touched; the run removed its own outputs (android/, jniLibs, bindings, aar).
+
+Load proof on b605145eca: 50 runs of the 4 FFI store-mode tests plus the relay-only interop test with
+RUST_TEST_THREADS=4 and 4 busy loops: pass=50 fail=0.
+
+NOT RUN: iOS compile (parent owns), simulator/device, the other three Android ABIs, full pen ./... Go suite.
+
