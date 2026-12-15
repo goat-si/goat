@@ -24,6 +24,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /**
@@ -232,13 +233,15 @@ class GoatBotRosterViewTest {
 
   @Test
   fun refusesBadColoursAndPaths() {
-    val badPath = model().replace("M14 4l6 6", "M14 4 Q")
+    // Leave Q one coordinate short, with no trailing path data to complete it.
+    val badPath = JSONObject(model()).put("pinIcon", JSONArray().put("M14 4 Q6 6 2")).toString()
     assertEquals("path:pin", mount(badPath).events.single { it.first == "onUnsupported" }.second["reason"])
     val badColour = model().replace("\"screen\":\"#FFFFFF\"", "\"screen\":\"oklch(1 0 0)\"")
     assertEquals("color:screen", mount(badColour).events.single { it.first == "onUnsupported" }.second["reason"])
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE) // The legacy bitmap shadow accepts invalid image data.
   fun loadsPhotosOnlyFromTheAppAndFallsBackToTheFace() {
     val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
     val loader = RosterImageLoader(listOf(activity.cacheDir))
