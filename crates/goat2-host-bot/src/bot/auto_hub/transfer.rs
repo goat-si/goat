@@ -231,7 +231,10 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
             .map_err(|_| "Hub writes still active")?
             .downgrade()
     } else {
-        writes.try_read_owned().map_err(|_| "Hub is sealing")?
+        // Exclusive users only try_write, so admission can wait for an
+        // actual seal without queueing behind another active producer.
+        // Read authority only after the exclusive guard is released.
+        writes.read_owned().await
     };
     let admission = g.admission.lock().await;
     let mut v = View::read(host).await?;
@@ -255,14 +258,23 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
     };
     let local = producer.is_some() && local_owner(&v);
     require(!sealed || local, "Hub copy awaiting acknowledgment")?;
-    if local {
-        reserve_local(&v, sealed).await?;
-    } else if v.me == v.leader {
-        reserve(host, &v, None).await?;
+    if v.me == v.leader {
+        if local {
+            v.require_leader()?;
+            v.apply(HubCommand::Dirty {
+                dirty: local_reservation(&v, sealed)?,
+            })
+            .await?;
+        } else {
+            reserve(host, &v, None).await?;
+        }
     } else {
-        let Reply::Reserved { dirty, index } =
+        let reply = if local {
+            reserve_follower(host, &v, sealed).await?
+        } else {
             call(host, &v, &v.leader, Request::Reserve {}).await?
-        else {
+        };
+        let Reply::Reserved { dirty, index } = reply else {
             return Err("Hub did not reserve a write".into());
         };
         // Never acknowledge a follower-side write against its old clean revision.

@@ -362,6 +362,31 @@ impl ControlNode {
             Command::PoolBrainAcquire { machine, node, .. } => {
                 *node == from && own(machine) && membership.voter_ids().any(|id| id == from)
             }
+            // Only a current owner voter may reserve its own pending copy
+            // over Raft when Fleet Hub RPC is down. Never forward Clean or
+            // a transfer. Apply checks membership, revision and lease again.
+            Command::Hub { command } => {
+                let crate::state::HubCommand::Dirty { dirty } = command.as_ref() else {
+                    return false;
+                };
+                membership.voter_ids().any(|id| id == from)
+                    && membership.nodes().count() >= 3
+                    && !dirty.replicas.is_empty()
+                    && self.try_read(|s| {
+                        s.hub.as_ref().is_some_and(|h| {
+                            h.ready()
+                                && own(&h.owner)
+                                && h.reservations.get(&h.owner) == Some(&from)
+                                && h.generation == dirty.generation
+                                && h.roster_revision == dirty.roster_revision
+                                && s.pool.brain_lease.as_ref().is_some_and(|lease| {
+                                    lease.holder_machine == h.owner
+                                        && lease.fence == dirty.fence
+                                        && lease.live_at(s.clock_ms.max(self.now_ms()))
+                                })
+                        })
+                    }) == Some(true)
+            }
             // A receiver checks the *sender's* lease before acting on its
             // fenced command. This operation can neither grant nor renew it.
             Command::PoolBrainCheck { machine, .. } => self

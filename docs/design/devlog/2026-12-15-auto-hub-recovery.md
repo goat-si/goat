@@ -22,3 +22,9 @@ Regression commit `f9846b8b37` preceded the implementation at `aeab4bc1f2`. On t
 Automatic formation has no fleet-wide direct path proof at startup. One machine's later Pen observations cannot establish every voter pair. Automatic nodes therefore use the longer election window even on a LAN unless supplied with direct path evidence or an explicit transport setting. Older direct-timed voters may campaign during a rolling upgrade. Run matching presets across voters. The control state machine, entry format and OpenRaft presets are unchanged.
 
 NOT RUN: production fleet deployment, live connector access, and a rolling mixed-binary election on real machines. The fixture separates Raft and application connectivity using current binaries.
+
+## Review follow-up
+
+Independent review of `abaec45225` identified three additional refusal paths. On the pre-fix code, `cargo test --locked -p goat2-host-bot --lib -- auto_hub_owner_accepts auto_hub_follower_owner auto_hub_writer_waits` failed three times. A real leadership transfer left the owner unable to reach the new leader's application endpoint. Dropping the final acknowledgment returned UnknownOutcome. Admission immediately failed while the exclusive seal was held. Regression commit `b46cc4475a` records those cases.
+
+Ordinary producers can wait for an exclusive seal. The editor and migration paths still use nonblocking exclusive acquisition. A follower owner may forward only a Dirty reservation through the authenticated Raft channel if application admission is unavailable. The leader checks voter identity, lease and current Hub, the replicated transition validates the reservation and the owner waits for local application before any effect. A lost completion can accept the local turn only after reconfirming the live lease, node, term and exact pending revision. No missing receipt authorizes a clean copy. Older leaders that reject forwarded Dirty still require the original Fleet Hub route.

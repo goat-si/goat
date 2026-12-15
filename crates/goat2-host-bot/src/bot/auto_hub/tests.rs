@@ -294,6 +294,40 @@ pub(crate) async fn with_unavailable_replicas(
         exercise("follower owner turn").await;
         let current = state(owner).await.unwrap();
         assert!(current.dirty.is_some() && current.clean.is_none());
+        let dirty = current.dirty.unwrap();
+        let stale = goat2_control::state::HubDirty {
+            fence: dirty.fence + 1,
+            ..dirty.clone()
+        };
+        for (sender, command) in [
+            (current.reservations["third"], HubCommand::Dirty { dirty }),
+            (n.id(), HubCommand::Dirty { dirty: stale }),
+            (
+                n.id(),
+                HubCommand::Clean {
+                    clean: goat2_control::state::HubClean { receipts: vec![] },
+                },
+            ),
+        ] {
+            use goat2_control::{
+                ControlProposeReply, RaftReply, RaftRequest, RaftResponse, RaftRpc,
+            };
+            let response = second
+                .handle(RaftRequest {
+                    lineage: n.lineage().clone(),
+                    rpc: RaftRpc::ControlPropose {
+                        from: sender,
+                        origin: n.lineage().clone(),
+                        cmd: command.into(),
+                    },
+                })
+                .await;
+            assert!(
+                matches!(response, RaftResponse::Reply(RaftReply::ControlPropose(
+                ControlProposeReply::Rejected { reason }
+            )) if reason == "unauthorized")
+            );
+        }
         return;
     }
     let inputs = [
@@ -350,11 +384,18 @@ pub(crate) async fn with_unavailable_replicas(
         .lose_ack
         .store(true, std::sync::atomic::Ordering::SeqCst);
     exercise("lost acknowledgment").await;
-    assert!(
-        !coordinator
+    // The follower can still be applying Dirty at the first seal attempt.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while coordinator
             .lose_ack
             .load(std::sync::atomic::Ordering::SeqCst)
-    );
+        {
+            transfer::tick(owner).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("receiver stored the copy and lost the ack");
     let pending = state(owner).await.unwrap();
     assert!(pending.dirty.is_some() && pending.clean.is_none());
 }
