@@ -332,7 +332,7 @@ describe("goatBotConversation", () => {
     expect(resolveGoatBotTarget({ botId: "scout", taskId: "task-1" }, reads)).toEqual({
       kind: "resolved",
       environmentId: computerB,
-      threadId: null,
+      threadId: ThreadId.make("scout-thread"),
     });
 
     // Refusing destination B immediately blocks target resolution for both single-chat and multi-chat/task routes.

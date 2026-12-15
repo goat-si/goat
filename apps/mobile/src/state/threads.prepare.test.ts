@@ -405,6 +405,57 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     }
   });
 
+  it("prefers live observed listBots over stale keptAtom so B->C remap, thread change, and deletion take effect immediately", () => {
+    const computerC = EnvironmentId.make("comp-c");
+    mocks.catalogEntries.set(computerA, {});
+    mocks.catalogEntries.set(computerB, {});
+    mocks.catalogEntries.set(computerC, {});
+    mocks.presentations.set(computerA, {
+      serverConfig: { environment: { capabilities: { goatBotProfiles: true, goatBotMembers: true } } },
+    });
+    mocks.presentations.set(computerB, {
+      serverConfig: { environment: { capabilities: { goatBotProfiles: true, goatBotMembers: true } } },
+    });
+    mocks.presentations.set(computerC, {
+      serverConfig: { environment: { capabilities: { goatBotProfiles: true, goatBotMembers: true } } },
+    });
+    mocks.homeEnvId = computerA;
+    const oldOnB = makeBot({ botId: BotId.make("scout"), role: "member", environmentId: computerB });
+    registry.set(keptAtom("bots", computerA), { bots: [oldOnB] });
+
+    const liveRemappedToC = makeBot({
+      botId: BotId.make("scout"),
+      role: "member",
+      environmentId: computerC,
+      sessionThreadId: ThreadId.make("scout-thread-v2"),
+    });
+    const listAtom = Atom.make(AsyncResult.success({ bots: [liveRemappedToC] }, { waiting: false }));
+    mocks.listBotsAtoms.set(JSON.stringify([computerA, { includeDeleted: true }]), listAtom);
+
+    const u0 = mountLiveShellAtoms(registry);
+    const u1 = registry.subscribe(listAtom, () => {});
+    try {
+      // Even though keptAtom still holds oldOnB, live listBots immediately resolves computerC + v2 thread.
+      expect(resolvePassiveBotTarget({ botId: "scout" }, registry)).toEqual({
+        kind: "resolved",
+        environmentId: computerC,
+        threadId: ThreadId.make("scout-thread-v2"),
+      });
+      // Live listBots marking bot deleted immediately blocks before keptAtom updates.
+      registry.set(
+        listAtom,
+        AsyncResult.success({ bots: [{ ...liveRemappedToC, state: "deleted" as const }] }, { waiting: false }),
+      );
+      expect(resolvePassiveBotTarget({ botId: "scout" }, registry)).toEqual({ kind: "blocked" });
+      // Live listBots removing bot immediately blocks before keptAtom updates.
+      registry.set(listAtom, AsyncResult.success({ bots: [] }, { waiting: false }));
+      expect(resolvePassiveBotTarget({ botId: "scout" }, registry)).toEqual({ kind: "blocked" });
+    } finally {
+      u1();
+      u0();
+    }
+  });
+
   it("readPassiveGoatBotTargetContext and resolvePassiveBotTarget never evaluate presentationsAtom on a cold registry", () => {
     const coldRegistry = AtomRegistry.make();
     const before = mocks.presentationsEvaluations;

@@ -817,11 +817,19 @@ export function createAppGoatBotReads(
       if (result === null || result._tag !== "Success" || result.waiting) return null;
       return poolProfiles(route, result.value.bots);
     },
-    // As useKeptPerComputer: nothing for a computer that left, refuses this phone or is starting
-    // over; a refused bot-list read clears the kept roster itself.
+    // As useKeptPerComputer: prefer an already-settled live listBots result before its persistence
+    // effect writes keptAtom so B->C remaps, thread remaps, and deletions take effect immediately;
+    // return nothing for a computer that left, refuses this phone, or has a denied bot-list read.
     keptBots: (environmentId) => {
       if (!environmentReadableBase(registry, environmentId)) return null;
       if (listBotsPassivelyDenied(registry, environmentId)) return null;
+      const listAtom = listBotsAtomFor(registry, environmentId);
+      if (listAtom !== null) {
+        const liveResult = Option.getOrNull(readValidObservedAtom(registry, listAtom));
+        if (liveResult !== null && liveResult._tag === "Success" && !liveResult.waiting) {
+          return liveResult.value.bots;
+        }
+      }
       const kept = registry.get(keptAtom("bots", environmentId)) as {
         readonly bots?: ReadonlyArray<BotProfile>;
       } | null;

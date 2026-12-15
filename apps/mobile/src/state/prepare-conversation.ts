@@ -196,7 +196,6 @@ export function resolveGoatBotTarget<Route extends PreparedPoolRoute = PreparedP
   reads: GoatBotConversationReads<Route>,
 ): ResolvedGoatBotTarget {
   const botId = params?.botId;
-  const hasTask = params?.taskId !== undefined;
   const poolRoute = reads.poolRoute?.();
   if (poolRoute === null) return { kind: "blocked" };
   if (poolRoute !== undefined) {
@@ -211,7 +210,7 @@ export function resolveGoatBotTarget<Route extends PreparedPoolRoute = PreparedP
       return {
         kind: "resolved",
         environmentId: main.environmentId,
-        threadId: hasTask ? null : main.sessionThreadId,
+        threadId: main.sessionThreadId,
       };
     }
     if (!reads.membersSupported(poolRoute.environmentId)) return { kind: "blocked" };
@@ -220,7 +219,7 @@ export function resolveGoatBotTarget<Route extends PreparedPoolRoute = PreparedP
     return {
       kind: "resolved",
       environmentId: member.environmentId,
-      threadId: hasTask ? null : member.sessionThreadId,
+      threadId: member.sessionThreadId,
     };
   }
   if (botId === undefined) {
@@ -232,7 +231,7 @@ export function resolveGoatBotTarget<Route extends PreparedPoolRoute = PreparedP
     return {
       kind: "resolved",
       environmentId: botRef.environmentId,
-      threadId: hasTask ? null : botRef.threadId,
+      threadId: botRef.threadId,
     };
   }
   const environmentId = reads.homeEnvironmentId();
@@ -252,7 +251,7 @@ export function resolveGoatBotTarget<Route extends PreparedPoolRoute = PreparedP
   return {
     kind: "resolved",
     environmentId: member.environmentId,
-    threadId: hasTask ? null : member.sessionThreadId,
+    threadId: member.sessionThreadId,
   };
 }
 
