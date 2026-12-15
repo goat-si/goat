@@ -104,6 +104,8 @@ export class CardsBotAnswer {
   retired?: () => boolean;
   onReplace?: () => void;
   resume?: () => { after: CardCursor; includeRemote: boolean } | undefined;
+  // Cards alone, from the applied catch-up of a saved cursor, before the whole shell synchronizes.
+  cardsResume?: () => { after: CardCursor; includeRemote: boolean } | undefined;
   binding?: {
     id: string;
     transferred: boolean;
@@ -113,6 +115,9 @@ export class CardsBotAnswer {
   early = new WeakSet<BotProfile>();
   private queued = new WeakSet<BotProfile>();
   private catchup: HostFrame | undefined;
+  // The catch-up carried no profile frame and none has followed it.
+  emptyCatchUp = false;
+  private profiled = false;
   pending = 0;
   live = false;
   closed = false;
@@ -127,6 +132,8 @@ export class CardsBotAnswer {
     this.early = new WeakSet();
     this.queued = new WeakSet();
     this.catchup = undefined;
+    this.emptyCatchUp = false;
+    this.profiled = false;
     this.pending = 0;
     this.live = false;
   }
@@ -135,6 +142,10 @@ export class CardsBotAnswer {
   readonly cards = (frame: HostFrame | null) => {
     if (this.closed) return;
     if (!frame || frame.type === "error") return this.close();
+    if (frame.type === "bot_changed" || frame.type === "bot_removed") {
+      this.profiled = true;
+      this.emptyCatchUp = false;
+    }
     if (frame.type === "cards_reset" && !frame.machine) {
       this.reset();
     } else if (frame.type === "cards_caught_up" && !this.live) {
@@ -172,6 +183,12 @@ export class CardsBotAnswer {
     if (frame !== this.catchup) return;
     this.catchup = undefined;
     this.live = true;
+    this.emptyCatchUp = !this.profiled;
+    this.changed?.(this);
+  }
+
+  // The consumer applied a catch-up, so what it can resume from may have changed.
+  appliedCatchUp() {
     this.changed?.(this);
   }
 
