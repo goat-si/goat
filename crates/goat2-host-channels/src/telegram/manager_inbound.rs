@@ -12,6 +12,7 @@ use goat2_contracts::{
 use crate::slack::auth::cap_runtime_mode;
 use crate::slack::lease::LeaseError;
 
+use super::InboundOrigin;
 use super::bot_api::{SendMessageOutcome, SendMessageRequest};
 use super::config_store::{
     RedeemTelegramLinkOutcome, TELEGRAM_LINK_CODE_TTL_MS, TelegramOutboxEnqueueOutcome,
@@ -301,6 +302,13 @@ impl TelegramChannelManager {
         Ok(out)
     }
 
+    pub(crate) fn poll_origin(&self, cid: &str) -> Option<InboundOrigin> {
+        let connections = self.connections.lock().ok()?;
+        let row = connections.get(cid)?;
+        (row.persisted.enabled && row.persisted.mode == ChannelConnectionMode::Byob)
+            .then_some(InboundOrigin::Poll(row.poll_generation))
+    }
+
     /// Phase 1: validates lease fence, bot-loop guard, dedup (read-only), `/start <CODE>` or
     /// `link <CODE>` redemption, scope, `Linked`/`Workspace` auth + runtime-mode ceiling,
     /// forum-topic `(chat_id, message_thread_id)` pinned-bot routing, and Managed-mode
@@ -319,7 +327,7 @@ impl TelegramChannelManager {
         &self,
         event: TelegramInboundEvent,
         now_ms: u64,
-        origin: Option<ChannelConnectionMode>,
+        origin: Option<InboundOrigin>,
     ) -> Result<TelegramIngestOutcome, TelegramManagerError> {
         let stored = self
             .connections
@@ -329,10 +337,18 @@ impl TelegramChannelManager {
             .cloned()
             .ok_or_else(|| TelegramManagerError::ConnectionNotFound(event.connection_id.clone()))?;
 
-        if origin.is_some_and(|mode| mode != stored.persisted.mode)
-            || (origin == Some(ChannelConnectionMode::OAuthManaged)
-                && stored.persisted.chat_id.as_ref() != Some(&event.chat_id))
-        {
+        let mismatched = match origin {
+            Some(InboundOrigin::Managed) => {
+                stored.persisted.mode != ChannelConnectionMode::OAuthManaged
+                    || stored.persisted.chat_id.as_ref() != Some(&event.chat_id)
+            }
+            Some(InboundOrigin::Poll(generation)) => {
+                stored.persisted.mode != ChannelConnectionMode::Byob
+                    || generation != stored.poll_generation
+            }
+            None => false,
+        };
+        if mismatched {
             return Ok(TelegramIngestOutcome::Denied {
                 reason: TelegramAuthDenyReason::ChatNotAllowed {
                     chat_id: event.chat_id,

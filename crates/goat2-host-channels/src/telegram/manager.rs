@@ -129,6 +129,7 @@ pub(super) struct StoredTelegramConnection {
     pub(super) persisted: PersistedTelegramConnection,
     pub(super) status: ChannelConnectionStatus,
     pub(super) tools: Arc<super::tools_scope::ToolSession>,
+    pub(super) poll_generation: uuid::Uuid,
 }
 
 /// Manages Telegram connections, BYOB `FileSecretStore` (`0600`) tokens, single-leader leases,
@@ -183,6 +184,7 @@ impl TelegramChannelManager {
                     persisted,
                     status,
                     tools: Default::default(),
+                    poll_generation: uuid::Uuid::new_v4(),
                 },
             );
         }
@@ -391,6 +393,7 @@ impl TelegramChannelManager {
             persisted,
             status,
             tools: Default::default(),
+            poll_generation: uuid::Uuid::new_v4(),
         };
         self.connections
             .lock()
@@ -599,6 +602,7 @@ impl TelegramChannelManager {
             persisted,
             status: ChannelConnectionStatus::Connected,
             tools: Default::default(),
+            poll_generation: uuid::Uuid::new_v4(),
         };
         self.connections
             .lock()
@@ -800,6 +804,7 @@ impl TelegramChannelManager {
                 TelegramManagerError::ConnectionNotFound(connection_id.to_owned())
             })?;
             entry.tools = Default::default();
+            entry.poll_generation = uuid::Uuid::new_v4();
             entry.persisted.enabled = false;
             entry.status = ChannelConnectionStatus::Disabled;
             entry.clone()

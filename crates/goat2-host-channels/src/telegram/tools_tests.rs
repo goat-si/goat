@@ -591,7 +591,7 @@ async fn admission_rechecks_the_transport_after_resolving_a_managed_binding() {
     route(&m, false);
     let (_, lease) = m.reconnect("a", "mac-1", 200).unwrap();
     let event = sample_event("a", lease.lease_seq, "-42", "42", "managed only");
-    let origin = Some(goat2_contracts::ChannelConnectionMode::OAuthManaged);
+    let origin = Some(InboundOrigin::Managed);
     let wrong_chat = TelegramInboundEvent {
         chat_id: "-43".into(),
         ..event.clone()
@@ -641,4 +641,59 @@ async fn telegram_tools_accept_the_full_configured_connection_id_length() {
             .code,
         "invalid_arguments"
     );
+}
+
+#[tokio::test]
+async fn a_delayed_poll_cannot_admit_messages_as_a_replacement_bot() {
+    let (m, _dir) = manager(spawn_mock_telegram(mock_api()).await);
+    m.configure_byob(byob_request("a", "71:fake"))
+        .await
+        .unwrap();
+    let poll = m.poll_origin("a").unwrap();
+    // A routing edit does not respawn the poller. Admission still reads the new policy.
+    route(&m, false);
+    assert_eq!(m.poll_origin("a"), Some(poll));
+    let (_, lease) = m.reconnect("a", "mac-1", 200).unwrap();
+    let mut event = sample_event("a", lease.lease_seq, "-42", "42", "bot A");
+    event.is_direct_message = false;
+    m.configure_byob(byob_request("a", "72:fake"))
+        .await
+        .unwrap();
+    route(&m, false);
+    let current = m.poll_origin("a").unwrap();
+    assert_ne!(poll, current);
+    assert!(matches!(
+        m.admit_from_transport(event.clone(), 201, Some(poll))
+            .unwrap(),
+        TelegramIngestOutcome::Denied {
+            reason: TelegramAuthDenyReason::ChatNotAllowed { .. }
+        }
+    ));
+    let bridge = Bridge::default();
+    let runtime = TelegramToolRuntime::new(&m, &bridge);
+    for (op, args) in [
+        ("history", json!({"chatId":"-42"})),
+        (
+            "send",
+            json!({"chatId":"-42","text":"no","clientRequestId":"1"}),
+        ),
+        (
+            "upload",
+            json!({"chatId":"-42","path":"must-not-read","clientRequestId":"2"}),
+        ),
+    ] {
+        assert_eq!(
+            runtime
+                .run(true, &format!("telegram.{op}"), args)
+                .await
+                .unwrap_err()
+                .code,
+            "telegram_not_in_scope"
+        );
+    }
+    // The refused update must not consume the dedup key for the current bot.
+    assert!(matches!(
+        m.admit_from_transport(event, 202, Some(current)).unwrap(),
+        TelegramIngestOutcome::Accepted(_)
+    ));
 }

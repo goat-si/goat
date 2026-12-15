@@ -1358,6 +1358,7 @@ fn spawn_telegram_byob_worker(
     sink: Arc<dyn UnifiedChannelInboundSink>,
     cid: String,
 ) -> Option<SupervisedTask> {
+    let origin = deps.telegram.poll_origin(&cid)?;
     let (lease_seq, token) = (
         ensure_telegram_lease(&deps, &cid)?,
         deps.telegram.load_bot_token(&cid).ok()??,
@@ -1374,7 +1375,7 @@ fn spawn_telegram_byob_worker(
     let h_poll = tokio::spawn(async move {
         let (mut offset, mut backoff) = (initial_offset, Duration::from_millis(250));
         loop {
-            if *rx_p.borrow() {
+            if *rx_p.borrow() || d_p.telegram.poll_origin(&c_p) != Some(origin) {
                 return;
             }
             let api = d_p.telegram.api().clone();
@@ -1388,6 +1389,9 @@ fn spawn_telegram_byob_worker(
                         let (d, s, c, tok) =
                             (d_p.clone(), sink.clone(), c_p.clone(), token.clone());
                         async move {
+                            if d.telegram.poll_origin(&c) != Some(origin) {
+                                return Ok(());
+                            }
                             let managed_bot_info = upd
                                 .managed_bot
                                 .as_ref()
@@ -1476,12 +1480,15 @@ fn spawn_telegram_byob_worker(
                             if let Some(ev) =
                                 telegram_update_to_event(&c, &d.holder_id, lease_seq, upd)
                             {
-                                process_telegram_inbound(&d, &s, lease_seq, ev, ChannelConnectionMode::Byob).await?;
+                                process_telegram_inbound(&d, &s, lease_seq, ev, origin).await?;
                             }
                             Ok::<(), String>(())
                         }
                     },
                     |next| {
+                        if d_p.telegram.poll_origin(&c_p) != Some(origin) {
+                            return Err("Telegram poller replaced".to_owned());
+                        }
                         d_p.telegram
                             .store()
                             .commit_polling_offset(&c_p, next)
@@ -1905,7 +1912,7 @@ async fn process_telegram_inbound(
     sink: &Arc<dyn UnifiedChannelInboundSink>,
     lease_seq: u64,
     event: TelegramInboundEvent,
-    origin: ChannelConnectionMode,
+    origin: crate::telegram::InboundOrigin,
 ) -> Result<(), String> {
     let (
         now,
@@ -2717,7 +2724,7 @@ async fn handle_bridge_frame(
                 sink,
                 lease_seq,
                 ev,
-                ChannelConnectionMode::OAuthManaged,
+                crate::telegram::InboundOrigin::Managed,
             )
             .await
         }
