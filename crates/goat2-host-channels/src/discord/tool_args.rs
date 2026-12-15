@@ -17,7 +17,7 @@ fn reaction(s: &str) -> bool {
     static EMOJI: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\A[\p{Emoji}\p{Emoji_Component}]{1,64}\z").ok()
     });
-    s.chars().any(|c| !c.is_ascii()) && EMOJI.as_ref().is_some_and(|re| re.is_match(s))
+    !s.is_ascii() && EMOJI.as_ref().is_some_and(|re| re.is_match(s))
 }
 
 /// Check the whole request before any provider calls. No caller-supplied object is

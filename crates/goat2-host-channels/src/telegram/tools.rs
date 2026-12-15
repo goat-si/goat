@@ -151,7 +151,7 @@ fn validate<'a>(path: &'a str, args: &Value) -> ToolResult<&'a str> {
         }
     }
     if let Some(caption) = args.get("caption")
-        && !caption.as_str().is_some_and(|v| v.chars().count() <= 1024)
+        && caption.as_str().is_none_or(|v| v.chars().count() > 1024)
     {
         return Err(invalid());
     }
