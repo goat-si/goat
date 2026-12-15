@@ -50,3 +50,29 @@ Resolve returned cards through the normal scoped sidebar partition. Keep unavail
 references without suppressing unrelated rows or spinning retry loops. Test a cold
 off-page shortcut through the live client fixture and count hidden members once before
 project grouping and pageWindow. GOAT 1 `916b5ccc1b2` Sidebar.tsx:1657–1681 has fixed sections.
+
+## Implementation and evidence
+
+- The D-1 reviewer verified both corrections on `a7fd84168f` and passed the plan
+  with zero P0/P1 findings. The initial regressions in `ba2ea5ce36` failed against the
+  original UI. The new action and shortcuts were absent, and the live client sent
+  only its initial page request.
+- `ada12387f6` added the view and store. A second regression test caught hidden
+  launchers taking unassigned children with them and assigned children staying in
+  a launch fold. Both cases passed after `22c5a2b09c` split the affected edges.
+  The host groups still use their own commands, storage and board.
+- Keep the six local strings in sidebar.json across nine languages. Loading the local
+  menu asynchronously delayed existing actions on hosts without groups, reproduced
+  by projectSettingsMenu.test.tsx. Keep the menu synchronous on those hosts and defer
+  the section controls and name dialog. The full sidebar and orchestration run on
+  `22c5a2b09c` passed 297 unit tests and 17 browser tests, including cold lookup and
+  catalog registration. Entry size was 4,830,622 B raw and 1,423,168 B gzip.
+- `5b593e4198` kept the original project fallback in place and removed manual memoization
+  after the ratchet check. Chromium exercised the section lifecycle, opening a hidden
+  thread, cancelling deletion, folding, and reloading. The four thread cases in
+  sidebar-top-sections, sidebar-child-rows-v1 and sidebar-row-title passed.
+- Separate baseline issue observed with `pnpm --filter @goat2/web shots sidebar-row-title
+  --grep '768 px'` on `f228f8aa9b` and `22c5a2b09c`. Both bot-row cases look for
+  Reviewer while the tablet drawer is closed. No Bot Home or bot assertion changes.
+- NOT RUN: packaged Electron and mobile builds. The feature uses the shared Web
+  renderer and browser storage. Mobile parity is outside this issue.
