@@ -1,5 +1,7 @@
 //! Worktree module tests on real temporary git repositories.
 
+mod fetch;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -1901,7 +1903,7 @@ mod review_round_4 {
         let fake = dir.path().join("git");
         std::fs::write(
             &fake,
-            "#!/bin/sh\necho \"fatal: unable to access 'https://jun:ghp_0123456789abcdefghij@github.com/x.git/'\" >&2\nexit 128\n",
+            "#!/bin/sh\nif [ \"$1\" = rev-parse ]; then echo .; exit 0; fi\necho \"fatal: unable to access 'https://jun:ghp_0123456789abcdefghij@github.com/x.git/'\" >&2\nexit 128\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1917,6 +1919,7 @@ mod review_round_4 {
         )
         .await
         .unwrap_err();
+        assert_eq!(err.operation, "worktree.fetchBase");
         assert!(
             !err.detail.contains("ghp_0123456789abcdefghij"),
             "{}",
