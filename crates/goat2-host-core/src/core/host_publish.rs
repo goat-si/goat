@@ -28,7 +28,7 @@ impl Host {
             .publish_order
             .display_moves
             .lock()
-            .expect("display order");
+            .map_err(|_| Refusal::new(Reason::Internal, "Display order unavailable."))?;
         let store = &self.inner.store;
         if store.card(id).is_none() || parent.is_some_and(|p| store.card(p).is_none()) {
             return Err(display_parent::missing());
@@ -37,7 +37,9 @@ impl Host {
         let target = parent.filter(|p| *p != id).map(|p| self.publish_order(p));
         let _held = target
             .as_ref()
-            .map(|lock| lock.lock().expect("publish order"));
+            .map(|lock| lock.lock())
+            .transpose()
+            .map_err(|_| Refusal::new(Reason::Internal, "Destination unavailable."))?;
         let mut outcome = Err(display_parent::missing());
         let written = self
             .append_decided(id, |card| {
