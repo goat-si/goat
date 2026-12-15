@@ -50,7 +50,7 @@ import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunA
 import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } from "../workspaceRestore";
 import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat2/contracts";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "~/lib/atomCommands.ts";
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../environment";
 import { safeHttpUrl } from "../safeHttpUrl";
 import {
   getKeybindingsConfigPath,
@@ -484,7 +484,7 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
       availableEditors: desktopEditors.editors,
       environment: {
         environmentId,
-        label: GOAT2_ENVIRONMENT_LABEL,
+        label: localMachineLabel(),
         platform: goat2Platform(),
         capabilities: {
           projectCloneTracking: true,

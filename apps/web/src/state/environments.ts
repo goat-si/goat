@@ -13,7 +13,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../environment";
 import { serverEnvironment, type Goat2ServerConfig } from "./server";
 import { hostHttpBase } from "../timeline/assetUrl.ts";
 import { usePalettePort } from "../palette/palettePort";
@@ -34,7 +34,13 @@ export interface EnvironmentPresentation {
 }
 
 const ENTRY: ConnectionCatalogEntry = {
-  target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
+  target: {
+    _tag: "PrimaryConnectionTarget",
+    // A getter: this entry is built once at import, before the chosen language loads.
+    get label() {
+      return localMachineLabel();
+    },
+  },
   profile: Option.none(),
   enabled: true,
 };
@@ -53,7 +59,7 @@ function presentation(
         : "connecting";
   return {
     environmentId: GOAT2_ENVIRONMENT_ID,
-    label: GOAT2_ENVIRONMENT_LABEL,
+    label: localMachineLabel(),
     displayUrl: null,
     relayManaged: false,
     entry: ENTRY,
@@ -213,7 +219,7 @@ export function useEnvironmentHttpBaseUrl(environmentId: EnvironmentId | null): 
 
 /** v1 environments.ts: one identity for the local GOAT 2 host. */
 export function useEnvironmentIdentities() {
-  return [{ environmentId: GOAT2_ENVIRONMENT_ID, label: GOAT2_ENVIRONMENT_LABEL }];
+  return [{ environmentId: GOAT2_ENVIRONMENT_ID, label: localMachineLabel() }];
 }
 
 // Lane RP + Track 2: the machine Add project works on (fleet-backed + New chat fast path), for CommandPalette.

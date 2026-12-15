@@ -1,13 +1,12 @@
-// The thread board (Cycle 06), shown over the thread's column while the column stays mounted underneath (composer
-// draft, scroll and canvas kept). Goal, what needs the person, up to six outcomes (all on request), the members with
-// Quick steer and live work, then the activity timeline. Routine progress events never reorder, expand or animate
-// anything. Escape closes an open popover first, then the board, and focus goes back to the header entry.
+// The thread board (Cycle 06), the right panel's Board tab beside the thread's column (composer draft, scroll and canvas
+// stay live next to it). Goal, what needs the person, up to six outcomes (all on request), the members with Quick steer
+// and live work, then the activity timeline. Routine progress events never reorder, expand or animate anything. Escape
+// closes an open Quick steer popover; the tab's own close button and the panel toggle close the board.
 import "../i18n/groups/board.ts";
 import "./board.css";
 import { useState, type KeyboardEvent } from "react";
 import type { BoardEvent, BoardMembership } from "@goat2/contracts-rs";
-import { PlusIcon, XIcon } from "../components/solar/index.tsx";
-import { HintTooltip } from "../HintTooltip.tsx";
+import { PlusIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
@@ -24,7 +23,8 @@ const OUTCOMES_SHOWN = 6;
 export interface BoardOverviewProps {
   readonly client: BoardHostClient;
   readonly threadId: string;
-  readonly onClose: () => void;
+  /** The Board tab is showing (the panel is open on it). Hiding it marks the board seen and releases attention holds. */
+  readonly visible: boolean;
   readonly onOpenThread: (key: string) => void;
 }
 
@@ -133,37 +133,48 @@ function PlanEditor({ store, readOnly }: { readonly store: BoardStore; readonly 
   );
 }
 
-function Overview({ client, store, onClose, onOpenThread }: Omit<BoardOverviewProps, "threadId"> & { readonly store: BoardStore }) {
+function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewProps, "threadId"> & { readonly store: BoardStore }) {
   const t = useWebT();
   const snapshot = useBoard(store);
   const attention = useBoardAttention(store);
   const view = snapshot.view;
-  // The read position is pinned once, when the board first shows its events, and never moves while it stays open.
+  // The read position is pinned when the board shows its events and never moves while it stays visible; it pins again
+  // each time the board is shown after being hidden.
   const [frozenSeq, setFrozenSeq] = useState<number | null | undefined>(() => (view.status === "ready" ? store.entrySeq() : undefined));
+  const [shown, setShown] = useState(visible);
+  if (shown !== visible) {
+    setShown(visible);
+    if (visible) setFrozenSeq(view.status === "ready" ? store.entrySeq() : undefined);
+  }
   if (frozenSeq === undefined && view.status === "ready") setFrozenSeq(store.entrySeq());
   const [allOutcomes, setAllOutcomes] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(true);
   const [highlight, setHighlight] = useState<number | null>(null);
   const [steering, setSteering] = useState<string | null>(null);
   const [root, setRoot] = useState<HTMLElement | null>(null);
-  // The board takes focus when it opens, so Escape closes it without a click first.
-  const attachRoot = (element: HTMLElement | null) => {
-    if (element && element !== root) element.focus({ preventScroll: true });
-    setRoot(element);
-  };
+  // Attached only while the Board tab shows: its cleanup runs in the commit that hides the board (panel closed, even
+  // mid close animation, another tab chosen, the tab closed, another thread opened), which is when the old overlay's
+  // close marked the board seen and released the attention it held.
+  // One function for this board (the overview is keyed by thread), so React runs the cleanup only when it detaches.
+  const [whileVisible] = useState(() => (element: HTMLElement | null) => {
+    if (!element) return undefined;
+    return () => {
+      store.markSeen();
+      store.releaseAttentionHolds();
+    };
+  });
   const readOnly = Boolean(view.summary?.readOnly || view.summary?.tombstoned);
   const plan = view.plan;
   const outcomes = plan?.outcomes ?? [];
   const shownOutcomes = allOutcomes ? outcomes : outcomes.slice(0, OUTCOMES_SHOWN);
   const editing = snapshot.plan.draft !== null;
-
-  const close = () => {
-    store.markSeen();
-    store.releaseAttentionHolds();
-    onClose();
-    // Focus goes back to the header entry that opened the board.
-    requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-header-actions] [data-board-entry]")?.focus());
+  // The empty board's Add outcome opens the editor with one empty outcome ready to type in, so one click is enough.
+  const addFirstOutcome = () => {
+    store.beginPlanEdit();
+    store.updatePlanDraft((draft) => (draft.outcomes.length > 0 ? draft : { ...draft, outcomes: [{ id: "out_1", text: "" }] }));
+    requestAnimationFrame(() => root?.querySelector<HTMLInputElement>("[data-board-outcome-input]")?.focus());
   };
+
   const memberName = (memberId: string): string => {
     const member = view.members.find((candidate) => candidate.memberId === memberId);
     if (!member) return memberId;
@@ -179,22 +190,14 @@ function Overview({ client, store, onClose, onOpenThread }: Omit<BoardOverviewPr
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (isImeComposingEvent(event)) return;
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (event.key !== "Escape" || event.defaultPrevented || steering === null) return;
     event.preventDefault();
-    if (steering !== null) { setSteering(null); return; }
-    close();
+    setSteering(null);
   };
 
   return (
-    <section ref={attachRoot} tabIndex={-1} className="board-overview" aria-label={t("board.title")} data-board-overview={view.boardId} data-board-status={view.status} onKeyDown={onKeyDown}>
-      <header className="board-overview__header">
-        <h2 className="board-overview__title">{t("board.title")}</h2>
-        <span className="board-overview__spacer" />
-        <HintTooltip label={t("board.close")}>
-          <button type="button" className="board-icon-button" aria-label={t("board.close")} data-board-close="" onClick={close}><XIcon size={16} aria-hidden="true" /></button>
-        </HintTooltip>
-      </header>
-      <div className="board-overview__body">
+    <section ref={setRoot} className="board-overview" aria-label={t("board.title")} data-board-overview={view.boardId} data-board-status={view.status} onKeyDown={onKeyDown}>
+      <div ref={visible ? whileVisible : undefined} className="board-overview__body">
         {view.status === "loading" ? <p className="board-note" role="status" aria-busy="true">{t("board.loading")}</p> : null}
         {view.status === "missing" ? <p className="board-note" role="status" data-board-missing="">{t("board.noBoard")}</p> : null}
         {view.status === "error" ? (
@@ -222,7 +225,7 @@ function Overview({ client, store, onClose, onOpenThread }: Omit<BoardOverviewPr
               {!plan?.goal && outcomes.length === 0 && !editing ? (
                 <div className="board-empty" data-board-empty-plan="">
                   <p>{t("board.emptyPlan")}</p>
-                  {!readOnly ? <button type="button" className="board-button" data-board-create-plan="" onClick={() => store.beginPlanEdit()}><PlusIcon size={14} aria-hidden="true" />{t("board.addOutcome")}</button> : null}
+                  {!readOnly ? <button type="button" className="board-button" data-board-create-plan="" onClick={addFirstOutcome}><PlusIcon size={14} aria-hidden="true" />{t("board.addOutcome")}</button> : null}
                 </div>
               ) : null}
               {editing ? <PlanEditor store={store} readOnly={readOnly} /> : null}
@@ -246,7 +249,7 @@ function Overview({ client, store, onClose, onOpenThread }: Omit<BoardOverviewPr
                 <ul className="board-members">
                   {view.members.map((member) => (
                     <MemberRow key={member.memberId} client={client} store={store} member={member} steering={steering === member.memberId}
-                      onSteer={setSteering} onOpenThread={(key) => { close(); onOpenThread(key); }} />
+                      onSteer={setSteering} onOpenThread={onOpenThread} />
                   ))}
                 </ul>
               </section>
@@ -260,9 +263,9 @@ function Overview({ client, store, onClose, onOpenThread }: Omit<BoardOverviewPr
   );
 }
 
-export function BoardOverview({ client, threadId, onClose, onOpenThread }: BoardOverviewProps) {
+export function BoardOverview({ client, threadId, visible, onOpenThread }: BoardOverviewProps) {
   const store = boardStoreOfThread(client, threadId);
-  return store ? <Overview client={client} store={store} onClose={onClose} onOpenThread={onOpenThread} /> : null;
+  return store ? <Overview key={threadId} client={client} store={store} visible={visible} onOpenThread={onOpenThread} /> : null;
 }
 
 

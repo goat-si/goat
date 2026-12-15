@@ -13,6 +13,7 @@ import { MobileBoardSteer } from "./MobileBoardSteer";
 import { MobileBoardRescue } from "./MobileBoardRescue";
 import { boardReadOnly } from "./boardPresentation";
 import { publishBoardEntry } from "../../lib/threadBoardEntry";
+import { EMPTY_BOARD_STEER, type BoardSteerState } from "./boardSteerDraft";
 import { useSafeGT } from "../../i18n/safeGT";
 
 /**
@@ -31,7 +32,8 @@ export function MobileBoardHost({
   const controller = useMobileBoard({ environmentId, threadId, enabled: true });
   const gt = useSafeGT();
   const [open, setOpen] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // Steer drafts, the picked recipient and a send in flight outlive the sheet, so they live here per board.
+  const [steer, setSteer] = useState<Readonly<Record<string, BoardSteerState>>>({});
   const [jumpSeq, setJumpSeq] = useState<number | null>(null);
   const [jumpNonce, setJumpNonce] = useState(0);
   const shells = useQuietThreadShells(open);
@@ -109,8 +111,13 @@ export function MobileBoardHost({
                   members={patch.members}
                   controller={controller}
                   disabled={boardReadOnly(patch.summary) || !canOperateThread}
-                  draft={drafts[key] ?? ""}
-                  setDraft={(draft) => setDrafts((current) => ({ ...current, [key]: draft }))}
+                  state={steer[key] ?? EMPTY_BOARD_STEER}
+                  update={(change) =>
+                    setSteer((current) => ({
+                      ...current,
+                      [key]: change(current[key] ?? EMPTY_BOARD_STEER),
+                    }))
+                  }
                 />
                 {canOperateThread ? (
                   <MobileBoardRescue environmentId={environmentId} members={patch.members} onClose={close} />

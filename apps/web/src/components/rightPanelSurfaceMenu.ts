@@ -1,3 +1,4 @@
+import "../i18n/groups/boardTab.ts";
 import { webT } from "../i18n/index";
 import { sideChatNumber } from "../sideChat/sideChatTabs";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
@@ -80,6 +81,8 @@ export function surfaceTitle(
   agentsCount: number,
 ): string {
   switch (surface.kind) {
+    case "board":
+      return webT("boardTab.title");
     case "agents":
       return webT(agentsCount === 1 ? "rightPanel.agentsOne" : "rightPanel.agentsOther", { count: agentsCount });
     case "diff":

@@ -38,10 +38,12 @@ const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assist
 /** What ChatMarkdown draws for a live visual (LiveVisualFrame), a chart (ChartJsonCard) or an embedded page. */
 const LIVE_VISUAL = "[data-live-visual], [data-chart-json], [data-genui-card], iframe";
 const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
-/** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. */
-const V1_META_COPY = 'button[aria-label="Copy message"]';
-/** v1's table copy menu (MarkdownTable.tsx); the bot chat hides it beside its own Copy table. */
-const V1_TABLE_MENU = ':scope > button[aria-haspopup="menu"][aria-label="Copy table"]';
+/** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. Matched by
+ * its data hook (MessageCopyButton), never its label: the label is translated. */
+const V1_META_COPY = "button[data-message-copy]";
+/** v1's table copy menu (MarkdownTable.tsx); the bot chat hides it beside its own Copy table. Its label is translated and
+ * reads Copied for a moment after a copy, so the data hook finds it. */
+const V1_TABLE_MENU = ':scope > button[aria-haspopup="menu"][data-table-copy-menu]';
 const SCROLLER = ".messages-timeline-scroll";
 const NO_SLOTS: readonly SlotEntry[] = [];
 

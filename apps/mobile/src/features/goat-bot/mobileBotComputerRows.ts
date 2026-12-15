@@ -1,5 +1,6 @@
 import type { EnvironmentConnectionPhase } from "@goat2/client-runtime/connection";
 
+import type { SafeGTFn } from "../../i18n/safeGT";
 import type { FleetMachineStatus } from "../fleet/fleetModel";
 import { parseRemoteMachineKey } from "../fleet/threadMachine";
 
@@ -131,22 +132,23 @@ export function mobileBotComputerRows(input: {
 /** What a row says about its computer in words; its dot never says it alone. */
 export function mobileBotComputerStateText(
   row: Pick<MobileBotComputerRow, "state" | "via">,
+  gt: SafeGTFn,
 ): string {
   switch (row.state) {
     case "connected":
-      return "Connected";
+      return gt("Connected");
     case "online":
-      return row.via === null ? "Online" : `Online via ${row.via}`;
+      return row.via === null ? gt("Online") : gt("Online via {via}", { via: row.via });
     case "checking":
-      return "Checking…";
+      return gt("Checking…");
     case "saved":
-      return "Saved · not connected";
+      return gt("Saved · not connected");
     case "offline":
-      return "Offline";
+      return gt("Offline");
     case "switched_off":
-      return "Switched off";
+      return gt("Switched off");
     case "error":
-      return "Can't connect";
+      return gt("Can't connect");
   }
 }
 

@@ -56,6 +56,12 @@ pub fn is_scheduled_firing_id(id: &str) -> bool {
 /// (`team:<routine>:<firing>:<step>`): its run counts as scheduled for the recursion guard.
 pub const TEAM_STEP_PREFIX: &str = "team:";
 
+/// A queued wake a deleted schedule may leave behind: a firing or a team routine step
+/// (`schedule.delete` purges both).
+pub fn is_scheduled_wake_id(id: &str) -> bool {
+    is_scheduled_firing_id(id) || id.starts_with(TEAM_STEP_PREFIX)
+}
+
 /// Maximum number of recent run records retained per task.
 pub const MAX_RECENT_RUNS: usize = 20;
 

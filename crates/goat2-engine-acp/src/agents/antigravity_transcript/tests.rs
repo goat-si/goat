@@ -1071,6 +1071,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     //    descriptors are rejected fail-closed.
     write_desc(MISMATCH, OTHER_ID, "MismatchRole", 10);
     let mismatch_req = vec![crate::flavor::UnboundSubagent {
+        batch: None,
         native_task_id: "call_mismatch".into(),
         role: "MismatchRole".into(),
         prompt: "p".into(),
@@ -1102,6 +1103,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     write_prompt(CHILD_B, "Audit module B");
     // P1-1: even a lone same-role request must reject a candidate whose prompt contradicts it.
     let contradicting_single = vec![crate::flavor::UnboundSubagent {
+        batch: None,
         native_task_id: "call_a".into(),
         role: "Auditor".into(),
         prompt: "Audit module A".into(),
@@ -1116,6 +1118,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     // bind NEITHER (bidirectional uniqueness, never order-dependent).
     let duplicate_identical = vec![
         crate::flavor::UnboundSubagent {
+            batch: None,
             native_task_id: "call_dup_1".into(),
             role: "Auditor".into(),
             prompt: "Audit module B".into(),
@@ -1123,6 +1126,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             quiet_ready: true,
         },
         crate::flavor::UnboundSubagent {
+            batch: None,
             native_task_id: "call_dup_2".into(),
             role: "Auditor".into(),
             prompt: "Audit module B".into(),
@@ -1136,6 +1140,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     );
     let staggered = vec![
         crate::flavor::UnboundSubagent {
+            batch: None,
             native_task_id: "call_a".into(),
             role: "Auditor".into(),
             prompt: "Audit".into(),
@@ -1143,6 +1148,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             quiet_ready: true,
         },
         crate::flavor::UnboundSubagent {
+            batch: None,
             native_task_id: "call_b".into(),
             role: "Auditor".into(),
             prompt: "Audit module B".into(),
@@ -1166,6 +1172,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     write_inbox_launch(CHILD_B, "call_b");
     let identical = vec![
         crate::flavor::UnboundSubagent {
+            batch: None,
             native_task_id: "call_a".into(),
             role: "Auditor".into(),
             prompt: "Identical prompt".into(),
@@ -1173,6 +1180,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             quiet_ready: true,
         },
         crate::flavor::UnboundSubagent {
+            batch: None,
             native_task_id: "call_b".into(),
             role: "Auditor".into(),
             prompt: "Identical prompt".into(),
@@ -1206,6 +1214,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     write_inbox_launch(CHILD_A, "call_conflict");
     write_inbox_launch(CHILD_CONFLICT, "call_conflict");
     let conflict_req = vec![crate::flavor::UnboundSubagent {
+        batch: None,
         native_task_id: "call_conflict".into(),
         role: "ConflictRole".into(),
         prompt: "p".into(),
@@ -1243,6 +1252,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             dir_big.path(),
             PARENT,
             &[crate::flavor::UnboundSubagent {
+                batch: None,
                 native_task_id: "call_big".into(),
                 role: "BigRole".into(),
                 prompt: "p".into(),
@@ -1272,6 +1282,7 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
         .unwrap();
         std::os::unix::fs::symlink(&target, subagents_dir.join(format!("{LINKED}.json"))).unwrap();
         let sym_req = vec![crate::flavor::UnboundSubagent {
+            batch: None,
             native_task_id: "call_sym".into(),
             role: "SymlinkRole".into(),
             prompt: "test".into(),
@@ -1283,4 +1294,190 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             "symlinked descriptor must be refused"
         );
     }
+}
+
+#[test]
+fn swarm_inboxes_reject_foreign_ambiguous_and_mixed_launches() {
+    use crate::flavor::{SubagentBatch, UnboundSubagent};
+    const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    const A: &str = "00000002-8454-440f-8cd8-e7a90e0bc654";
+    const B: &str = "00000003-8454-440f-8cd8-e7a90e0bc654";
+    let profile = tempfile::tempdir().unwrap();
+    let brain = profile.path().join("antigravity-acp/brain");
+    let descriptors = brain.join(PARENT).join(".system_generated/subagents");
+    std::fs::create_dir_all(&descriptors).unwrap();
+    let add = |child: &str, role: &str, sender: &str, call: &str, name: &str| {
+        std::fs::write(
+            descriptors.join(format!("{child}.json")),
+            json!({"conversationId":child,"subagentDescriptor":{"role":role}}).to_string(),
+        )
+        .unwrap();
+        let inbox = brain.join(child).join(".system_generated/messages");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(
+            inbox.join("launch.json"),
+            json!({
+                "sender":sender, "sourceMetadata":{"tool":{
+                    "conversationId":PARENT, "toolCall":{"id":call,"name":name}
+                }}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let request = UnboundSubagent {
+        batch: Some(SubagentBatch {
+            tool_call_id: "launch".into(),
+            swarm: true,
+        }),
+        native_task_id: "launch".into(),
+        role: "@audit-1 (tester)".into(),
+        prompt: "first".into(),
+        seen_activity: 0,
+        quiet_ready: true,
+    };
+    let resolve = |req: &UnboundSubagent| {
+        resolve_subagent_children(
+            profile.path(),
+            PARENT,
+            std::slice::from_ref(req),
+            &Default::default(),
+        )
+    };
+    add(A, "Swarm Worker (audit-10)", PARENT, "launch", "swarm");
+    assert!(
+        resolve(&request).is_empty(),
+        "worker names cannot match prefixes"
+    );
+    add(A, &request.role, B, "launch", "swarm");
+    assert!(resolve(&request).is_empty(), "foreign sender");
+    let single = UnboundSubagent {
+        batch: None,
+        ..request.clone()
+    };
+    assert!(
+        resolve(&single).is_empty(),
+        "foreign launches cannot fall back to role"
+    );
+    add(A, &request.role, PARENT, "other", "swarm");
+    assert!(resolve(&request).is_empty(), "different launch");
+    add(A, &request.role, PARENT, "launch", "invoke_subagent");
+    assert!(resolve(&request).is_empty(), "different tool");
+    add(A, "Swarm Worker (audit-1)", PARENT, "launch", "swarm");
+    assert_eq!(resolve(&request), [("launch".into(), A.into())]);
+    add(B, "Swarm Worker (audit-1)", PARENT, "launch", "swarm");
+    assert!(resolve(&request).is_empty(), "duplicate worker");
+    assert!(
+        resolve(&single).is_empty(),
+        "single launch still requires a unique child"
+    );
+    let unnamed = UnboundSubagent {
+        role: "Swarm worker 1".into(),
+        ..request.clone()
+    };
+    assert!(
+        resolve(&unnamed).is_empty(),
+        "unnamed workers need evidence"
+    );
+    let logs = brain.join(A).join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("transcript.jsonl"),
+        lines(&[json!({"type":"USER_INPUT", "content":"first"})]),
+    )
+    .unwrap();
+    assert_eq!(resolve(&unnamed), [("launch".into(), A.into())]);
+
+    let sibling = UnboundSubagent {
+        native_task_id: "launch:worker:2".into(),
+        role: "Swarm worker 2".into(),
+        ..unnamed.clone()
+    };
+    let pair = |other: &UnboundSubagent| {
+        resolve_subagent_children(
+            profile.path(),
+            PARENT,
+            &[other.clone(), unnamed.clone()],
+            &Default::default(),
+        )
+    };
+    assert!(pair(&sibling).is_empty(), "only one prompt has flushed");
+    let logs = brain.join(B).join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("transcript.jsonl"),
+        lines(&[json!({"type":"USER_INPUT", "content":"first"})]),
+    )
+    .unwrap();
+    add(B, "Swarm Worker (blue)", A, "launch", "swarm");
+    assert!(pair(&sibling).is_empty(), "foreign sibling");
+    add(B, "Swarm Worker (blue)", PARENT, "launch", "swarm");
+    assert!(resolve(&unnamed).is_empty(), "extra matching child");
+    let different = UnboundSubagent {
+        role: "Swarm worker 2 (reviewer)".into(),
+        ..sibling.clone()
+    };
+    assert!(pair(&different).is_empty(), "different worker roles");
+    assert_eq!(
+        pair(&sibling),
+        [
+            ("launch".into(), A.into()),
+            ("launch:worker:2".into(), B.into())
+        ],
+        "worker order is independent of request order"
+    );
+    add(B, "Swarm Worker (audit-1)", PARENT, "launch", "swarm");
+    std::fs::write(
+        brain
+            .join(A)
+            .join(".system_generated/messages/conflict.json"),
+        json!({"sender":PARENT, "sourceMetadata":{"tool":{
+            "conversationId":PARENT, "toolCall":{"id":"another","name":"swarm"}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(resolve(&unnamed).is_empty(), "conflicting launch ids");
+    assert!(pair(&sibling).is_empty(), "conflicting sibling launch ids");
+    assert!(
+        resolve(&request).is_empty(),
+        "conflict cannot make B unique"
+    );
+}
+
+#[test]
+fn swarm_inbox_reports_and_kills_apply_only_to_the_matching_conversation() {
+    const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    const WORKER: &str = "00000002-8454-440f-8cd8-e7a90e0bc654";
+    const SIBLING: &str = "00000003-8454-440f-8cd8-e7a90e0bc654";
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile
+        .path()
+        .join(format!("antigravity-acp/brain/{PARENT}/.system_generated"));
+    let inbox = root.join("messages");
+    let roster = root.join("swarm/members.json");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(roster.parent().unwrap()).unwrap();
+    let state = |id| swarm_state(profile.path(), PARENT, id);
+    std::fs::write(&roster, "{").unwrap();
+    assert!(matches!(state(WORKER), Some(SwarmState::Working)));
+    std::fs::write(
+        &roster,
+        json!({"members":{
+            "red":{"conversation_id":WORKER,"wake_mode":"working"},
+            "blue":{"conversation_id":SIBLING,"phase":"KILLED","wake_mode":"working"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(matches!(state(SIBLING), Some(SwarmState::Killed)));
+    let report = |msg: Value| std::fs::write(inbox.join("notice.json"), msg.to_string()).unwrap();
+    report(json!({"sender": SIBLING}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Working)));
+    report(json!({"sender": WORKER,"recipient":SIBLING}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Working)));
+    report(json!({"sender":"system","sourceMetadata":{"conversationId":WORKER}}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Parked)));
+    report(json!({"sender":WORKER,"recipient":PARENT}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Parked)));
 }

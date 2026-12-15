@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     EngineDriver, EngineRef, ProviderCapabilities, ProviderInstanceId, ProviderInteractionMode,
-    ProviderProbeResult, ProviderSetup, ServerProviderState,
+    ProviderProbeResult, ProviderSetup, ServerProviderAuthStatus, ServerProviderState,
 };
 use goat2_engine_api::{
     EngineError, EngineFactory, EngineHandle, LaunchSpec, ProbeOptions, ProbeOutcome,
@@ -109,7 +109,7 @@ fn launch_with_skills(
 pub(crate) fn error_probe(
     installed: bool,
     version: Option<String>,
-    auth: goat2_contracts::ServerProviderAuthStatus,
+    auth: ServerProviderAuthStatus,
     message: &str,
     cli: Option<goat2_contracts::ServerProviderCli>,
 ) -> ProviderProbeResult {
@@ -149,7 +149,6 @@ pub(crate) fn error_probe(
 
 /// The helper's `externalProbeFailure` (index.ts:24-52): fixed texts, never the server's.
 pub(crate) fn external_probe_failure(detail: &str, version: Option<String>) -> ProviderProbeResult {
-    use goat2_contracts::ServerProviderAuthStatus;
     let lower = detail.to_lowercase();
     let auth = [
         "401",
@@ -186,6 +185,15 @@ pub(crate) fn external_probe_failure(detail: &str, version: Option<String>) -> P
         message,
         None,
     )
+}
+
+fn external_failure_report(detail: &str) -> ProbeReport {
+    ProbeReport {
+        probe: external_probe_failure(detail, None),
+        capabilities: None,
+        usage: UsageReport::Unchanged,
+        catalog: ProbeCatalogUpdate::Unchanged,
+    }
 }
 
 impl OpencodeFactory {
@@ -268,12 +276,7 @@ impl OpencodeFactory {
                 crate::v2::probe(params, selected, started).await
             }
             Ok(_) => crate::v1::probe(params).await,
-            Err(detail) if params.external.is_some() => Ok(ProbeReport {
-                probe: external_probe_failure(detail, None),
-                capabilities: None,
-                usage: UsageReport::Unchanged,
-                catalog: ProbeCatalogUpdate::Unchanged,
-            }),
+            Err(detail) if params.external.is_some() => Ok(external_failure_report(detail)),
             Err(_) => crate::v1::probe(params).await,
         }
     }
@@ -310,17 +313,19 @@ impl OpencodeFactory {
             external.as_ref().map(|server| server.password.as_str()),
             home,
         );
+        let is_external = external.is_some();
         let params = ProbeParams {
             instance_id: instance_id.to_owned(),
             cwd: cwd.map(Path::to_path_buf),
             launch: launch.cloned(),
             external,
         };
-        let report = tokio::time::timeout(PROBE_TIMEOUT, Self::probe_report(params))
-            .await
-            .map_err(|_| EngineError::Transport("OpenCode probe timed out".into()))?
-            .map_err(|error| scrub_error(error, &redaction))?;
-        let probe = sanitize_probe(report.probe, &redaction);
+        let report = match tokio::time::timeout(PROBE_TIMEOUT, Self::probe_report(params)).await {
+            Ok(result) => result.map_err(|error| scrub_error(error, &redaction))?,
+            Err(_) if is_external => external_failure_report("OpenCode probe timed out"),
+            Err(_) => return Err(EngineError::Transport("OpenCode probe timed out".into())),
+        };
+        let mut probe = sanitize_probe(report.probe, &redaction);
         // Only a successful probe changes what the factory reports (v1 OpenCode driver.ts).
         if matches!(
             probe.status,
@@ -330,6 +335,14 @@ impl OpencodeFactory {
                 .probed_capabilities
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = report.capabilities;
+        } else if is_external
+            && probe.status == ServerProviderState::Error
+            && probe.auth.status == ServerProviderAuthStatus::Unknown
+        {
+            // The UI offers CLI repair on error. A configured server needs no local CLI.
+            probe.status = ServerProviderState::Warning;
+            // Preserve the connection failure in the manifest instead of inferring a logout.
+            probe.auth.login_state = Some(goat2_contracts::ProviderLoginState::Error);
         }
         let usage = match report.usage {
             UsageReport::Unchanged => ProbeUsageUpdate::Unchanged,

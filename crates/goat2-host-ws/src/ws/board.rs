@@ -24,9 +24,9 @@ use goat2_contracts::{
     AgentSurfaceErrorCode, BOARD_READ_MAX_LIMIT, BOARD_WS_LIST_MAX, BOARD_WS_MAX_SUBSCRIPTIONS,
     BoardEpoch, BoardErrorBody, BoardErrorCode, BoardEvent, BoardId, BoardJoinInput,
     BoardJoinResult, BoardMembersInput, BoardPlanReadInput, BoardReadInput, BoardSubscription,
-    BoardSummary, BoardSystemChange, BoardThreadBoard, BoardThreadBoards, BoardTrustPartition,
-    BoardUpdate, BoardWsAction, BoardWsActionResult, ClientFrame, CommandError, CommandValue,
-    HostFrame, ThreadId, is_external_channel_thread_id,
+    BoardSummary, BoardSystemChange, BoardThreadBoard, BoardThreadBoards, BoardUpdate,
+    BoardWsAction, BoardWsActionResult, ClientFrame, CommandError, CommandValue, HostFrame,
+    ThreadId,
 };
 use goat2_host_ports::board::{
     BoardCaller, BoardEffectListenerId, BoardEffectiveWakePolicy, BoardEffects, BoardService,
@@ -37,7 +37,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::{Tx, send};
-use crate::store::ThreadStore;
+use crate::api::WsHost;
 
 /// How often a watched board's summary is compared, for changes the effect hub does not announce,
 /// and how long a subscription waits before it retries a read that failed.
@@ -299,7 +299,7 @@ pub(super) fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
 /// Serves a board frame: subscriptions change `conn` at once; reads and actions run on their own task.
 pub(super) fn serve(
     hub: Option<&Arc<BoardHub>>,
-    store: Arc<dyn ThreadStore>,
+    host: Arc<dyn WsHost>,
     tx: &Tx,
     conn: &mut BoardConn,
     taken: Taken,
@@ -380,7 +380,7 @@ pub(super) fn serve(
             };
             let tx = tx.clone();
             tokio::spawn(async move {
-                let frame = match act(&hub, store.as_ref(), action).await {
+                let frame = match act(&hub, host.as_ref(), action).await {
                     Ok(result) => HostFrame::command_ok(
                         req_id,
                         CommandValue {
@@ -747,15 +747,26 @@ async fn send_event(
 /// Runs one action as the person.
 async fn act(
     hub: &BoardHub,
-    threads: &dyn ThreadStore,
+    host: &dyn WsHost,
     action: BoardWsAction,
 ) -> BoardServiceResult<BoardWsActionResult> {
     let service = hub.runtime().service_dyn();
     let person = BoardCaller::Person;
     Ok(match action {
-        BoardWsAction::Post { input } => BoardWsActionResult::Post {
-            result: Box::new(service.post(&person, input).await?),
-        },
+        BoardWsAction::Post { input } => {
+            let _write = host
+                .begin_board_write(&input.board_id)
+                .await
+                .map_err(|reason| {
+                    BoardServiceError::new(
+                        BoardErrorCode::Busy,
+                        format!("This board's Hub takes no writes now ({reason}); retry"),
+                    )
+                })?;
+            BoardWsActionResult::Post {
+                result: Box::new(service.post(&person, input).await?),
+            }
+        }
         BoardWsAction::Ack { input } => BoardWsActionResult::Ack {
             result: Box::new(service.ack(&person, input).await?),
         },
@@ -798,7 +809,7 @@ async fn act(
             board_id,
             thread_id,
         } => {
-            let result = join_thread(hub.runtime(), threads, &board_id, thread_id).await?;
+            let result = join_thread(hub.runtime(), host, &board_id, thread_id).await?;
             hub.nudge(&board_id);
             BoardWsActionResult::JoinThread {
                 result: Box::new(result),
@@ -807,22 +818,12 @@ async fn act(
     })
 }
 
-/// The trust partition a thread of this host belongs to: an external channel conversation, or the
-/// person's own.
-fn partition_of(thread: &ThreadId) -> BoardTrustPartition {
-    if is_external_channel_thread_id(thread.as_str()) {
-        BoardTrustPartition::External
-    } else {
-        BoardTrustPartition::Personal
-    }
-}
-
 /// The person enrols `thread_id` on the owner's board as an explicit member (it sees nothing posted
 /// before its join). Both threads must exist here and share a partition; the board is created when
 /// the owner has none yet.
 async fn join_thread(
     runtime: &HostBoardRuntime,
-    threads: &dyn ThreadStore,
+    host: &dyn WsHost,
     board_id: &BoardId,
     thread_id: ThreadId,
 ) -> BoardServiceResult<BoardJoinResult> {
@@ -838,6 +839,7 @@ async fn join_thread(
             "the owner is already on its own board",
         ));
     }
+    let threads = host.store();
     for (thread, role) in [(&owner, "owner"), (&thread_id, "thread")] {
         if threads.card(thread).is_none() {
             return Err(BoardServiceError::new(
@@ -846,8 +848,16 @@ async fn join_thread(
             ));
         }
     }
-    let partition = partition_of(&thread_id);
-    let owner_partition = partition_of(&owner);
+    let partition_of = |thread| {
+        host.board_partition(thread).ok_or_else(|| {
+            BoardServiceError::new(
+                BoardErrorCode::Forbidden,
+                "cannot determine board trust partition",
+            )
+        })
+    };
+    let partition = partition_of(&thread_id)?;
+    let owner_partition = partition_of(&owner)?;
     if partition != owner_partition {
         return Err(BoardServiceError::new(
             BoardErrorCode::Forbidden,
@@ -855,11 +865,10 @@ async fn join_thread(
         ));
     }
     let service = runtime.service_dyn();
-    if service
-        .summary(&BoardCaller::Person, board_id)
-        .await?
-        .is_none()
-    {
+    // An existing board may have been created before joins checked lineage. Verify
+    // the owner's stored partition too, even if both threads now agree.
+    let owner_caller = BoardCaller::thread(owner.clone(), owner_partition);
+    if service.summary(&owner_caller, board_id).await?.is_none() {
         runtime
             .create_board(owner, owner_partition, BoardEffectiveWakePolicy::Always)
             .await?;

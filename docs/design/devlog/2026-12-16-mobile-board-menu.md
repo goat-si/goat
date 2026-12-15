@@ -44,6 +44,10 @@ feed. Follow-up of #6102 (C07b) and devlog 2026-12-15-board-cycle08-load-proof.m
   with `fallbackTranslate` (`finishTranslation` in `apps/mobile/src/i18n/safeGT.ts`), red-first in
   `I18nProvider.test.tsx`. Locales whose plural rules differ from English (ru few/many) get the English one/other
   choice until Hermes has Intl.PluralRules.
+- Merged origin/goat2 at 00b1cb337d (#6130, Board steer and join) once: MobileBoardHost keeps this PR's sheet
+  (no strip, published Board entry, loading and retry states) with #6130's per-board steer state
+  (`state`/`update`, `EMPTY_BOARD_STEER`); MobileBoardSteer.test.tsx opens the sheet through `openBoard` instead of
+  the removed pill.
 
 ## Open Gaps
 

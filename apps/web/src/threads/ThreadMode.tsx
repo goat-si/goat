@@ -65,6 +65,7 @@ import { useThreadMux } from "./thread-mode/useThreadMux.tsx";
 import { PopOutThreadButton } from "../desktop/PopOutThreadButton.tsx";
 import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { LazyBoard, useBoardCapability } from "../board/lazy.ts";
+import { openThreadBoard, toggleThreadBoard, useThreadBoardShown } from "../board/boardPanel.ts";
 
 export { FROM_SIDE_CHAT_PREFIX } from "./thread-mode/constants.ts";
 export { remotePendingRedirectKey, RemoteThreadPending } from "./thread-mode/remotePending.tsx";
@@ -165,12 +166,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: titlebarLayout.insetLeft, railWidth: RAIL_WIDTH, bellCount });
   const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
   const client = useClient();
-  // Cycle 06: the open thread's board, scoped to the machine-scoped key it was opened for (another thread or a native
-  // agent view closes it). Boards are served by this host only, so a thread on another machine has none here.
+  // Cycle 06: boards are served by this host only, so a thread on another machine has none here. The board is the right
+  // panel's Board tab, beside the thread's column.
   const boardCapable = useBoardCapability(client);
-  const [boardFor, setBoardFor] = useState<string | null>(null);
-  const boardOpen = boardFor !== null && boardFor === selectedKey && ui.nativeAgent?.parentThreadId !== ui.threadId;
-  if (boardFor !== null && !boardOpen) setBoardFor(null);
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
   // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
@@ -199,8 +197,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     };
   }, [setUi]);
   // Cmd+F / Ctrl+F: find in the open thread, keyed like its timeline (a remote thread's key carries its machine).
-  // While the board covers the thread, Cmd+F does not search the hidden timeline.
-  useThreadFindShortcut(boardOpen ? null : selectedKey);
+  useThreadFindShortcut(selectedKey);
   const markRead = async (id: string): Promise<boolean> => {
     const wasManuallyUnread = isThreadManuallyUnread(id);
     clearThreadManualUnread(id);
@@ -355,6 +352,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const sidebarProjects = hostProjects.projects.length ? hostProjects.projects : client.sidebarProjects ?? hostProjects.projects;
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
+  // Cycle 06: the open local thread's Board tab (host_status.boardWs), and whether the panel shows it now.
+  const boardHere = boardCapable && selected !== null && !selected.machine;
+  const boardShown = useThreadBoardShown(ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
   // Part 3 #4: only what this screen draws from the agents projection (the count, the open native agent), so a thread
   // with 30 running children does not re-render here with each agents publish (ThreadColumn reads the full list).
@@ -651,6 +651,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
           agentsCount={panelAgents.total}
+          {...(boardHere && selected ? {
+            boardSurface: (visible: boolean) => <Suspense fallback={null}><LazyBoard part="panel" key={selectedKey} client={client} threadId={selected.id} visible={visible} onOpenThread={openThreadKey} /></Suspense>,
+            boardBadge: (id: string) => <Suspense fallback={null}><LazyBoard part="count" placement="tab" id={id} client={client} threadId={selected.id} /></Suspense>,
+            boardChip: <Suspense fallback={null}><LazyBoard part="count" placement="chip" client={client} threadId={selected.id} onOpen={() => openThreadBoard(ui.threadId)} /></Suspense>,
+          } : {})}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => {
             const threadId = ui.threadId;
             return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={openAgent} /></Suspense>;
@@ -681,14 +686,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         "aria-pressed": terminalDrawer.open, "aria-disabled": !terminalDrawer.available, "data-terminal-drawer-toggle": "",
       })}
       bottomHint={terminalDrawer.available ? `Toggle terminal drawer${terminalDrawer.shortcutLabel ? ` (${terminalDrawer.shortcutLabel})` : ""}` : "Terminal drawer is unavailable"}
-      panel={btn(webT("nav.toggleRightPanel", undefined, modeLocale), rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "" })}
+      panel={btn(webT("nav.toggleRightPanel", undefined, modeLocale), rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", ...(boardHere && !boardShown ? { "aria-describedby": "board-panel-toggle-count" } : {}) })}
       panelHint={webT("nav.toggleRightPanel", undefined, modeLocale)}
+      panelBadge={boardHere && selected && !boardShown ? <Suspense fallback={null}><LazyBoard part="count" placement="toggle" id="board-panel-toggle-count" client={client} threadId={selected.id} /></Suspense> : null}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
       threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
-      headerActions={selected && !nativePlace && (threadPopoutsBridge() || (boardCapable && !selected.machine)) ? <>
-        {threadPopoutsBridge() ? <PopOutThreadButton card={selected} /> : null}
-        {boardCapable && !selected.machine ? <Suspense fallback={null}><LazyBoard part="entry" client={client} threadId={selected.id} open={boardOpen} onToggle={() => setBoardFor(boardOpen ? null : selectedKey)} /></Suspense> : null}
-      </> : undefined}
+      headerActions={selected && !nativePlace && threadPopoutsBridge() ? <PopOutThreadButton card={selected} /> : undefined}
       header={selected ? (() => {
         const breadcrumbParent = nativePlace
           ? { threadId: threadKey(selected.id, selected.machine), title: selected.title }
@@ -725,7 +728,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               atEnd: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 40,
             };
           }
-        }} inert={boardOpen} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace || boardOpen ? "hidden" : "visible" }}>
+        }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
         {/* P4-C frame 1: an opening thread renders the started canvas with the thread's own composer (ThreadColumn
             pendingThread), keyed like the loaded view, so text typed before the card arrives stays in the same editor. */}
         {mux.stage(!opening && selected === null && pendingRemote !== null
@@ -739,7 +742,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={canvasKey} threadId={canvasKey} card={selected} cards={threadCards} stamp={stamp}
               {...(selected ? { agents: <V1AgentsDetailsSection threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /> } : {})}>
-            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(canvasKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null || boardOpen} composerAreaRef={setComposerArea}
+            <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(canvasKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+            {...(boardHere ? { onOpenBoard: () => toggleThreadBoard(ui.threadId) } : {})}
             {...(selected === null ? { pendingThread: { id: threadKeyParts(canvasKey)?.threadId ?? canvasKey, machine: pendingMachine } } : {})}
             {...(sideChatAvailable ? { onSideCommand: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => {
               // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
@@ -751,8 +755,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>)}
         </div>
-        {boardOpen && selected ? <Suspense fallback={null}><LazyBoard part="overview" key={selectedKey} client={client} threadId={selected.id} onOpenThread={openThreadKey}
-          onClose={() => setBoardFor(null)} /></Suspense> : null}
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={drawerThread} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />

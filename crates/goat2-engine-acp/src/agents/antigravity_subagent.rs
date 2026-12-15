@@ -14,7 +14,10 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::antigravity_protocol::bound_text;
-use crate::{flavor::SubagentUpdate, items::ToolState};
+use crate::{
+    flavor::{SubagentBatch, SubagentUpdate},
+    items::ToolState,
+};
 
 /// v1 `ANTIGRAVITY_SUBAGENT_BATCH_TITLE` (AntigravityChildWork.ts:47-48).
 pub const ANTIGRAVITY_SUBAGENT_BATCH_TITLE: &str = "Antigravity subagent batch";
@@ -66,6 +69,17 @@ struct SwarmCall {
     mcp: bool,
 }
 
+impl SwarmCall {
+    fn is_native_add(&self) -> bool {
+        self.tool == "swarm"
+            && !self.mcp
+            && self
+                .action
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case("add"))
+    }
+}
+
 /// v1 `identifyAntigravitySwarmToolCall` (AntigravitySwarmProtocol.ts:41-120).
 fn identify_swarm_tool_call(tool: &ToolState) -> Option<SwarmCall> {
     let meta = tool.meta.as_ref();
@@ -115,9 +129,7 @@ pub fn is_subagent_tool_call(tool: &ToolState) -> bool {
         return false;
     }
     if let Some(swarm) = identify_swarm_tool_call(tool) {
-        return swarm.tool == "swarm"
-            && !swarm.mcp
-            && swarm.action.is_some_and(|a| a.eq_ignore_ascii_case("add"));
+        return swarm.is_native_add();
     }
     let title_matches = tool
         .title
@@ -137,6 +149,18 @@ pub fn is_subagent_tool_call(tool: &ToolState) -> bool {
         .and_then(|m| m.get("is_mcp_tool_call"))
         .and_then(Value::as_bool)
         != Some(true)
+}
+
+/// Before the dispatch acknowledgement a single apparent swarm worker can still expand
+/// into a batch. Do not let disk discovery or a partial acknowledgement claim worker 1.
+pub(super) fn provisional_swarm_add(tool: &ToolState) -> bool {
+    !matches!(tool.status.as_deref(), Some("completed" | "failed"))
+        && identify_swarm_tool_call(tool).is_some_and(|call| call.is_native_add())
+        && tool
+            .raw_input
+            .as_ref()
+            .and_then(swarm_add_launches)
+            .is_none_or(|workers| workers.len() == 1)
 }
 
 /// v1 `AntigravityChildLaunch`.
@@ -521,6 +545,41 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
     })
 }
 
+/// A single conversation id in the acknowledgement cannot identify a worker in a batch.
+/// Keep the first task id stable if the input arrived after the initial tool notification.
+pub(super) fn subagent_batch(
+    tool: &ToolState,
+    update: &SubagentUpdate,
+) -> Option<(SubagentBatch, Vec<SubagentUpdate>)> {
+    let input = tool.raw_input.as_ref()?;
+    let launches = subagent_launches(input)?;
+    if launches.len() < 2 {
+        return None;
+    }
+    let batch = SubagentBatch {
+        tool_call_id: tool.tool_call_id.clone(),
+        swarm: input.get("Subagents").is_none(),
+    };
+    let workers = launches
+        .into_iter()
+        .enumerate()
+        .map(|(index, launch)| SubagentUpdate {
+            native_task_id: if index == 0 {
+                tool.tool_call_id.clone()
+            } else {
+                format!("{}:worker:{}", tool.tool_call_id, index + 1)
+            },
+            child_session_id: None,
+            title: Some(launch.role),
+            prompt: launch.prompt,
+            model: update.model.clone(),
+            status: update.status.clone(),
+            result: update.result.clone(),
+        })
+        .collect();
+    Some((batch, workers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,6 +627,7 @@ mod tests {
             "Run swarm",
             json!({"action": "add", "name": "@fix", "role": "tester", "brief": "Brief", "tasks": ["one", "two"], "model": "m"}),
         );
+        assert!(!provisional_swarm_add(&add));
         add.raw_output = Some(json!({"conversation_id": "c1"}));
         let update = subagent_update(&add).unwrap();
         assert_eq!(
@@ -580,6 +640,13 @@ mod tests {
         );
         assert_eq!(update.child_session_id.as_deref(), Some("c1"));
         assert_eq!(update.model.as_deref(), Some("m"));
+        let (batch, workers) = subagent_batch(&add, &update).unwrap();
+        assert!(batch.swarm);
+        assert_eq!(workers.len(), 2);
+        assert_ne!(workers[0].native_task_id, workers[1].native_task_id);
+        assert_eq!(workers[0].prompt, "Brief\n\none");
+        assert_eq!(workers[1].prompt, "Brief\n\ntwo");
+        assert!(workers.iter().all(|w| w.child_session_id.is_none()));
         assert!(subagent_update(&tool("Run swarm", json!({"action": "list"}))).is_none());
         let single = swarm_add_launches(&json!({"action": "add", "brief": "Only brief"})).unwrap();
         assert_eq!(
@@ -594,6 +661,24 @@ mod tests {
                 .unwrap()
                 .len(),
             64
+        );
+    }
+
+    #[test]
+    fn swarm_single_dispatch_is_provisional_until_acknowledged() {
+        let mut add = tool("Run swarm", json!({"action":"add","brief":"audit"}));
+        assert!(provisional_swarm_add(&add));
+        add.status = Some("completed".into());
+        add.raw_output = Some(json!({"conversation_id":"child"}));
+        assert!(!provisional_swarm_add(&add));
+        let update = subagent_update(&add).unwrap();
+        assert_eq!(update.child_session_id.as_deref(), Some("child"));
+        assert!(subagent_batch(&add, &update).is_none());
+        add.status = Some("failed".into());
+        assert!(!provisional_swarm_add(&add));
+        assert_eq!(
+            subagent_update(&add).unwrap().status,
+            TurnItemStatus::Failed
         );
     }
 

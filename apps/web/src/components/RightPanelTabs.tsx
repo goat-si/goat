@@ -69,6 +69,8 @@ import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { preventThumbButtonFocus, takeThumbButtonNavigation } from "./preview/thumbButtons";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+import { BoardGlyph } from "~/board/BoardGlyph";
+import "~/i18n/groups/boardTab.ts";
 import {
   type PullRequestTabStatusSeed,
   panelTabKeyAction,
@@ -134,6 +136,11 @@ export interface RightPanelTabsProps {
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
+  /** The thread's board tab (Cycle 06): offered when the host serves boards and the thread is on this machine. */
+  onAddBoard?: (() => void) | undefined;
+  boardAvailable?: boolean | undefined;
+  /** The Board tab's needs-you count, drawn after its title; id is the element the tab names in aria-describedby. */
+  boardBadge?: ((id: string) => ReactNode) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -251,6 +258,15 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       available: props.deviceAvailable,
       disabledReason: t("rightPanel.devicesThreadOnly"),
       onClick: props.onAddDevice,
+    },
+    {
+      label: t("boardTab.title"),
+      kind: "board",
+      icon: BoardGlyph,
+      shortcut: "O",
+      available: props.boardAvailable === true,
+      disabledReason: t("rightPanel.fromThread"),
+      onClick: () => props.onAddBoard?.(),
     },
   ] as const;
   const addSurfaceActions = allAddSurfaceActions.filter((action) =>
@@ -566,6 +582,9 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       canRename={props.onRenameDevice !== undefined}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
                       tabId={tabIdOf(surface.id)}
+                      {...(surface.kind === "board" && props.boardBadge
+                        ? { badge: props.boardBadge(tabIdOf(surface.id) + "-count"), badgeId: tabIdOf(surface.id) + "-count" }
+                        : {})}
                       panelId={panelId}
                       onActivate={onActivateTab}
                       prewarmHandlers={
@@ -764,6 +783,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
+            onAddBoard={props.onAddBoard}
+            boardAvailable={props.boardAvailable === true}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

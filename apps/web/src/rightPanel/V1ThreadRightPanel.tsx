@@ -1,12 +1,14 @@
+import "../i18n/groups/boardTab.ts";
 import { webT } from "../i18n/index";
 import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
 import { MediaPanelSurface } from "../media-gen/MediaPanelSurface.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
+import { withBoardSurface } from "../board/boardPanel.ts";
 import { closeThreadRightPanelTab, offeredRightPanelSurfaces, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
 // The controls moved to rightPanelControls.ts; re-exported for the callers and tests that import them from here.
 export { closeThreadRightPanelTab, offeredRightPanelSurfaces, OFFERED_SURFACES, OFFERED_SURFACES_WITH_FORGE, OFFERED_SURFACES_WITH_LINKED_PR, openThreadPullRequest, openThreadPullRequestsList, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadBrowser, toggleThreadDiffPanel, toggleThreadRightPanel, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
 // Right-panel mount for GOAT 2 threads: connects per-thread surfaces (Browser, Terminal, Files, Changes, Pull Requests, Side
-// Chat, Agents, Artifact) to rightPanelStore, wires per-profile browser tabs, anchors the SpacesChip inside the surface area.
+// Chat, Agents, Board, Artifact) to rightPanelStore, wires per-profile browser tabs, anchors the SpacesChip inside the surface area.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { formatFilePathForClipboard } from "./clipboardPath";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
@@ -121,6 +123,10 @@ function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, {
   if (surface.kind === "files" || surface.kind === "file") {
     return <p data-unavailable-surface="files" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.files}</p>;
   }
+  if (surface.kind === "board") {
+    // A Board tab kept for a thread whose host no longer serves boards, or that is on another machine.
+    return <p data-unavailable-surface="board" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("boardTab.notServedHere")}</p>;
+  }
   if (surface.kind === "diff") {
     return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.diff}</p>;
   }
@@ -167,6 +173,13 @@ export interface V1ThreadRightPanelProps {
   readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
   readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
+  /** The thread's Board tab page (the lazy board, Cycle 06); visible is false while the panel is closed or closing. Absent
+   * when the host serves no boards or the thread is on another machine: the launcher then offers no Board. */
+  readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
+  /** The Board tab's needs-you count (lazy); id is the element the tab names in aria-describedby. */
+  readonly boardBadge?: ((id: string) => ReactNode) | undefined;
+  /** The board's needs-you chip (lazy, opens the Board tab), drawn by the panel controls while the strip has no Board tab. */
+  readonly boardChip?: ReactNode;
 }
 
 // The side chat tooltip's parent part (v1 sideChatParentStatus over the parent's shell, the same call V1SideChatSurface
@@ -370,6 +383,7 @@ function PresentRightPanel(
   };
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
+      {props.boardChip && !state.surfaces.some((surface) => surface.kind === "board") ? props.boardChip : null}
       {props.fullPane ? null : <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />}
       <PanelLayoutControls
         showThreadPanelControl={false}
@@ -544,6 +558,10 @@ function PresentRightPanel(
         </div>
       )
       : null
+  ) : activeSurface.kind === "board" ? (
+    props.boardSurface
+      ? <div data-right-panel="board" className="flex min-h-0 min-w-0 flex-1 flex-col">{props.boardSurface(open)}</div>
+      : <UnavailableSurface surface={activeSurface} />
   ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
   : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
   : worktreeNotice !== null &&
@@ -811,6 +829,9 @@ function PresentRightPanel(
       }}
       onAddPullRequests={() => store().open(ref, "pull-requests")}
       onAddDevice={() => store().open(ref, "device")}
+      onAddBoard={() => store().open(ref, "board")}
+      boardAvailable={props.boardSurface !== undefined}
+      boardBadge={props.boardBadge}
       onAddSideChat={props.onNewSideChat}
       addSideChatShortcut={props.newSideChatShortcut}
       onOpenSideChatThread={props.onOpenSideChatThread}
@@ -823,10 +844,10 @@ function PresentRightPanel(
       pullRequestAvailable={showForge && hasWorkspace && linkedPr !== null}
       pullRequestsAvailable={showForge && hasWorkspace}
       deviceAvailable={props.threadId !== null}
-      offeredSurfaces={offeredRightPanelSurfaces({
+      offeredSurfaces={withBoardSurface(offeredRightPanelSurfaces({
         forgeEnabled: showForge,
         hasLinkedPr: linkedPr !== null,
-      })}
+      }), props.boardSurface !== undefined)}
       bottomOverlay={
         <SpacesChip
           currentThreadId={props.threadId}

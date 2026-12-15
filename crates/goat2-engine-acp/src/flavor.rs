@@ -590,10 +590,18 @@ pub struct ChildIdle {
     pub permanent_stop: bool,
 }
 
+/// Identity shared by the workers of one native launch. Each worker has a separate task id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentBatch {
+    pub tool_call_id: String,
+    pub swarm: bool,
+}
+
 /// An active native subagent whose `child_session_id` has not arrived on the ACP wire yet,
 /// handed to [AcpFlavor::resolve_subagent_children] off the session lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnboundSubagent {
+    pub batch: Option<SubagentBatch>,
     pub native_task_id: String,
     pub role: String,
     pub prompt: String,
@@ -920,6 +928,14 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 `extractSubagentUpdate`: a tool call that starts or reports an agent-native subagent.
     /// The driver projects it as a subagent instead of a tool.
     fn extract_subagent(&self, _tool: &ToolState) -> Option<SubagentUpdate> {
+        None
+    }
+    /// Expand a root launch into independently tracked workers when one call started several.
+    fn subagent_batch(
+        &self,
+        _tool: &ToolState,
+        _update: &SubagentUpdate,
+    ) -> Option<(SubagentBatch, Vec<SubagentUpdate>)> {
         None
     }
     /// v1 `followAgentWorkState` together with `extractSubagentSessionEvent`: the agent reports

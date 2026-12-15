@@ -2,6 +2,7 @@ import { Platform, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import type { WorkspaceConnectionState } from "../../state/workspaceModel";
 
 /** What the sidebar's thread list says when it has no rows. */
@@ -13,6 +14,7 @@ export function ThreadNavigationSidebarEmpty(props: {
   readonly projectScopeTitle: string | null;
   readonly onOpenEnvironmentSettings: () => void;
 }) {
+  const gt = useSafeGT();
   const { catalogState } = props;
   const showAddEnvironment =
     !catalogState.isLoadingConnections &&
@@ -28,25 +30,25 @@ export function ThreadNavigationSidebarEmpty(props: {
         }
       >
         {catalogState.isLoadingConnections
-          ? "Loading threads…"
+          ? gt("Loading threads…")
           : showAddEnvironment
-            ? "No environments connected"
+            ? gt("No environments connected")
             : props.searchQuery.trim().length > 0
               ? props.searchPending
-                ? "Searching thread messages…"
+                ? gt("Searching thread messages…")
                 : props.searchFailed
-                  ? "Couldn't search thread messages"
-                  : "No matching threads"
+                  ? gt("Couldn't search thread messages")
+                  : gt("No matching threads")
               : props.projectScopeTitle !== null
-                ? `No threads in ${props.projectScopeTitle}`
-                : "No threads yet"}
+                ? gt("No threads in {scope}", { scope: props.projectScopeTitle })
+                : gt("No threads yet")}
       </Text>
       {showAddEnvironment ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
           <Button
             tone="primary"
             icon="plus"
-            label="Add environment"
+            label={gt("Add environment")}
             onPress={props.onOpenEnvironmentSettings}
           />
         </View>

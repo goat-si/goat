@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
@@ -13,9 +14,22 @@ const oldHub = EnvironmentId.make("hub-a");
 const newHub = EnvironmentId.make("hub-c");
 
 describe("resolveConnectHubIntent", () => {
+  it("keeps the desktop pairing path current across scan, recovery and empty states", () => {
+    const path = "Settings › Machines › Devices that can connect › Pair a device";
+    for (const file of [
+      "./connectHubIntent.ts", "./connectionsNewRouteHelpers.ts", "./ConnectionsNewRouteScreen.tsx",
+      "./pairingErrorCopy.ts", "../settings/DirectConnectionView.tsx", "../workspace/BotsTabScreen.tsx",
+      "../../components/ui/onboardingErrorCopy.ts",
+    ]) {
+      const source = readFileSync(new URL(file, import.meta.url), "utf8");
+      expect(source, file).toContain(path);
+      expect(source.replaceAll(path, ""), file).not.toMatch(/Machines [→›] (Devices|Pair a device)/);
+    }
+  });
+
   it("directs each machine pairing flow to the desktop QR code", () => {
     const hint =
-      "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.";
+      "In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code.";
     expect(CONNECT_HUB_COPY.hub).toEqual({ title: "Pair a machine", scanHint: hint });
     expect(CONNECT_HUB_COPY["add-server"]).toEqual({
       title: "Pair another machine",

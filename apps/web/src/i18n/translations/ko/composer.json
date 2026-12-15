@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "프로바이더 명령 실행",
   "composer.providerSkill": "{provider} 스킬",
+  "composer.queued.boardWake": "보드 업데이트",
   "composer.queued.cancelEdit": "취소",
   "composer.queued.cancelEditAria": "대기 중인 메시지 편집 취소",
   "composer.queued.collapseAria": "대기 중인 메시지 접기",

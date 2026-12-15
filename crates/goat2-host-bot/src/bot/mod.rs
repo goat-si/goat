@@ -65,6 +65,8 @@ pub struct BotState {
     pub(crate) proposals_lock: tokio::sync::Mutex<()>,
     pub(crate) briefed: Mutex<brief::Briefed>,
     pub(crate) guards: Mutex<guards::Guards>,
+    /// Queued inputs of bot threads a log line cancelled, noted on publish ([guards::Cancelled]).
+    pub(crate) cancelled: Mutex<guards::Cancelled>,
     /// Run items for the session-first receipt task ([guards::start]); None until host start.
     pub(crate) seen: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<guards::Seen>>>>,
     /// Batches sent on `seen` ([guards::seen_batches]).
@@ -151,6 +153,7 @@ impl Default for BotState {
             proposals_lock: tokio::sync::Mutex::new(()),
             briefed: Mutex::default(),
             guards: Mutex::default(),
+            cancelled: Mutex::default(),
             seen: Mutex::default(),
             seen_batches: std::sync::atomic::AtomicU64::new(0),
             pool_join: tokio::sync::Mutex::new(()),

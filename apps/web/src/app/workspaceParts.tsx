@@ -1,6 +1,6 @@
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { bootRetry, shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { type BotRowData, type HostState } from "../host/store.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
@@ -15,6 +15,7 @@ import { hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } fro
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
 import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
+import { BootScreen } from "../shell/BootScreen.tsx";
 
 /** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
@@ -55,6 +56,10 @@ export function botRowsEqual(a: BotRowData[], b: BotRowData[]): boolean {
 
 function subscribeDesktopDownReason(cb: () => void): () => void {
   return subscribeDesktopHostEndpoint(cb);
+}
+
+function readDesktopHostDown(): boolean {
+  return desktopHostEndpoint()?.status === "down";
 }
 
 function readDesktopDownReason(): string | null {
@@ -134,6 +139,33 @@ export function Disconnected() {
       <HostDownDiagnostic />
     </div>
   );
+}
+
+/**
+ * Before the first account answer the workspace has nothing to show, so a host that is not reachable keeps the boot
+ * screen: it says GOAT is connecting while the socket retries, and why it stopped when the host refused this device or
+ * the desktop reported the host down for good (the same diagnostic as Disconnected, without a busy hairline).
+ */
+export function BootDisconnected() {
+  const webT = useWebT();
+  const client = useClient();
+  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
+  const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
+  const hostDown = useSyncExternalStore(subscribeDesktopDownReason, readDesktopHostDown, () => false);
+  if (refused) {
+    return <BootScreen busy={false}><p className="goat-boot-text" role="alert">{webT("app.deviceRefused")}</p></BootScreen>;
+  }
+  if (downReason !== null) return <BootScreen busy={false}><HostDownDiagnostic /></BootScreen>;
+  if (hostDown) {
+    // The desktop reported the host down without a reason (hostEndpoint.ts HOST_DOWN): no retry is under way here.
+    return (
+      <BootScreen busy={false}>
+        <p className="goat-boot-text" role="alert" data-boot-host-down="">{webT("app.boot.hostDown")}</p>
+        <div style={DOWN_HINT_STYLE}>{hostStartRetryHint(webT)}</div>
+      </BootScreen>
+    );
+  }
+  return <BootScreen phase="connecting" retry={bootRetry(client)} />;
 }
 
 /** Why the desktop's host stopped for good and how to retry, while the page is not connected: a port another app holds

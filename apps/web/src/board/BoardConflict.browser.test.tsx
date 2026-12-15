@@ -33,7 +33,7 @@ for (const theme of ["light", "dark"] as const) {
       });
     };
     try {
-      await act(async () => root.render(<BoardOverview client={client} threadId={threadId} onClose={vi.fn()} onOpenThread={vi.fn()} />));
+      await act(async () => root.render(<BoardOverview client={client} threadId={threadId} visible onOpenThread={vi.fn()} />));
       await expect.poll(() => host.querySelector("[data-board-edit-plan]")).not.toBeNull();
       await click("[data-board-edit-plan]");
       await act(async () => store.updatePlanDraft((draft) => ({ ...draft, goal: { ...draft.goal, title: "Publish the board" } })));

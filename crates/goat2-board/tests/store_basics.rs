@@ -791,3 +791,126 @@ fn f08_a_satisfied_synchronous_wait_blocks_crossed_waits_until_confirmed() {
         BoardWaitResult::Parked { .. }
     ));
 }
+
+#[test]
+fn answer_wait_stays_owed_across_restart_until_confirmed() {
+    let mut f = fixture();
+    let (worker, member) = f.child("thr_worker");
+    let mut ask = f.input(BoardEventKind::Ask, "branch?", "question");
+    ask.to = vec![member.member_id];
+    let ask = f.post_input(&f.owner_caller(), ask).unwrap().result.event;
+    let mut wait = wait_input(&f, ask.seq);
+    wait.until_answer_to = Some(ask.event_id.clone());
+    let BoardWaitResult::Parked { waiter } = f.store.wait(&f.owner_caller(), &wait).unwrap() else {
+        panic!("expected to park");
+    };
+    let mut answer = f.input(BoardEventKind::Answer, "main", "response");
+    answer.reply_to = Some(ask.event_id);
+    f.post_input(&worker, answer).unwrap();
+    f.reopen();
+    let owed = f.store.owed_wakes(&f.board).unwrap();
+    let wake = owed
+        .iter()
+        .find(|wake| wake.thread == f.owner)
+        .expect("owed answer");
+    assert!(wake.request_id.ends_with(waiter.waiter_id.as_str()));
+    f.store.confirm_wake(wake).unwrap();
+    assert!(f.store.pending_wakes(&f.board).unwrap().is_empty());
+}
+
+#[test]
+fn answer_wait_ignores_late_posts_even_before_the_timer_runs() {
+    let f = fixture();
+    let (worker, member) = f.child("thr_worker");
+    let mut ask = f.input(BoardEventKind::Ask, "branch?", "question");
+    ask.to = vec![member.member_id];
+    let ask = f.post_input(&f.owner_caller(), ask).unwrap().result.event;
+    let mut wait = wait_input(&f, ask.seq);
+    wait.until_answer_to = Some(ask.event_id.clone());
+    let parked = f.store.wait(&f.owner_caller(), &wait).unwrap();
+    assert!(matches!(parked, BoardWaitResult::Parked { .. }));
+    f.clock.advance(60_000);
+    let mut answer = f.input(BoardEventKind::Answer, "late", "late-response");
+    answer.reply_to = Some(ask.event_id);
+    let posted = f.post_input(&worker, answer).unwrap();
+    assert!(posted.woken.is_empty());
+    assert!(f.store.pending_wakes(&f.board).unwrap().is_empty());
+}
+
+#[test]
+fn answer_wait_recovery_keeps_the_original_broadcast_recipients() {
+    let mut f = fixture();
+    f.child("thr_original");
+    let owner = f.owner_caller();
+    let mut ask = f.input(BoardEventKind::Ask, "branch?", "broadcast");
+    ask.broadcast = true;
+    let asked = f.post_input(&owner, ask).unwrap().result.event;
+    let mut wait = wait_input(&f, asked.seq);
+    wait.until_answer_to = Some(asked.event_id);
+    assert!(matches!(
+        f.store.wait(&owner, &wait).unwrap(),
+        BoardWaitResult::Parked { .. }
+    ));
+    let (late, _) = f.child("thr_late");
+    let back = f.input(BoardEventKind::Ask, "what changed?", "late-ask");
+    let asked = f.post_input(&late, back).unwrap().result.event;
+    let mut wait = wait_input(&f, asked.seq);
+    wait.until_answer_to = Some(asked.event_id);
+    assert!(matches!(
+        f.store.wait(&late, &wait).unwrap(),
+        BoardWaitResult::Parked { .. }
+    ));
+    assert_eq!(f.store.wait_edge_count(), 2);
+    f.reopen();
+    assert!(f.store.summary(&f.board).unwrap().is_some());
+    assert_eq!(f.store.wait_edge_count(), 2);
+}
+
+#[test]
+fn review_wait_leave_on_another_board_preserves_crossed_wait_guard() {
+    let f = fixture();
+    let (a, a_member) = f.child("thr_a");
+    let (b, b_member) = f.child("thr_b");
+    let other = f
+        .store
+        .create_board(
+            &ThreadId::new("thr_other"),
+            goat2_contracts::BoardTrustPartition::Personal,
+            goat2_board::BoardEffectiveWakePolicy::Always,
+        )
+        .unwrap();
+    f.store
+        .add_child(
+            &other.board_id,
+            &a_member.thread_key,
+            goat2_contracts::BoardTrustPartition::Personal,
+        )
+        .unwrap();
+    let mut ask = f.input(BoardEventKind::Ask, "branch?", "question");
+    ask.to = vec![b_member.member_id];
+    let asked = f.post_input(&a, ask).unwrap().result.event;
+    let mut wait = wait_input(&f, asked.seq);
+    wait.until_answer_to = Some(asked.event_id);
+    assert!(matches!(
+        f.store.wait(&a, &wait).unwrap(),
+        BoardWaitResult::Parked { .. }
+    ));
+    f.store
+        .leave(
+            &a,
+            &BoardLeaveInput {
+                board_id: other.board_id,
+            },
+        )
+        .unwrap();
+    assert_eq!(f.store.wait_edge_count(), 1);
+    let mut back = f.input(BoardEventKind::Ask, "which test?", "back");
+    back.to = vec![a_member.member_id];
+    let asked = f.post_input(&b, back).unwrap().result.event;
+    let mut wait = wait_input(&f, asked.seq);
+    wait.until_answer_to = Some(asked.event_id);
+    assert!(matches!(
+        f.store.wait(&b, &wait),
+        Err(BoardError::CrossedDeadlock { .. })
+    ));
+}

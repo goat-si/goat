@@ -1,4 +1,9 @@
 {
+  "app.boot.connecting": "Подключение к хосту GOAT…",
+  "app.boot.hostDown": "Локальный хост GOAT остановлен.",
+  "app.boot.retry": "Повторить",
+  "app.boot.slow": "Это занимает больше времени, чем обычно.",
+  "app.boot.starting": "Запуск GOAT…",
   "app.botChatTabs.close": "Закрыть чат",
   "app.botChatTabs.newChat": "Новый чат",
   "app.botChatTabs.rename": "Переименовать чат",

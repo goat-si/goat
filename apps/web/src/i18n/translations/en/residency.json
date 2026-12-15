@@ -1,6 +1,7 @@
 {
   "residency.firstCloseDismiss": "Dismiss",
   "residency.firstCloseNotice": "GOAT is still running in the menu bar · Change in Settings",
+  "residency.firstCloseNoticeTray": "GOAT is still running in the system tray · Change in Settings",
   "residency.firstCloseSettingsAction": "Settings",
   "residency.quitBody": "Keep GOAT running in the background to let active runs finish, or quit now.",
   "residency.quitConfirm": "Quit",

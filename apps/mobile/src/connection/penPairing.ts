@@ -86,6 +86,13 @@ function mapPenQrDecodeCode(errorCode: string): PenPairingDecodeErrorCode {
   }
 }
 
+/** A Pen QR decode failure as the PenPairingDecodeError the pairing screens explain; any other error unchanged. */
+export function toPenPairingDecodeError(error: unknown): unknown {
+  return error instanceof PenError && error.code.startsWith("qr/")
+    ? new PenPairingDecodeError(mapPenQrDecodeCode(error.code))
+    : error;
+}
+
 // The goat2 host answers 400 unless the name is 1-64 characters, trimmed, with no control or line/paragraph separator
 // characters, and the lowercased platform matches ^[a-z0-9][a-z0-9._-]{0,31}$ (R-D, goat2_mesh_pairing).
 const PLATFORM = /^[a-z0-9][a-z0-9._-]{0,31}$/;
@@ -514,9 +521,7 @@ export function createPenPairing(options: PenPairingOptions) {
         } catch (error) {
           if (cancelled) return { tag: "superseded" };
           if (error instanceof Error && error.message === "this build has no Pen relay list") throw error;
-          if (error instanceof PenError && error.code.startsWith("qr/")) {
-            throw new PenPairingDecodeError(mapPenQrDecodeCode(error.code));
-          }
+          if (error instanceof PenError && error.code.startsWith("qr/")) throw toPenPairingDecodeError(error);
           throw new Error("Pen pairing failed");
         } finally {
           activeNodeId = null;

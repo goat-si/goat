@@ -72,10 +72,12 @@ import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDeleteThread, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane, pendingThread }: {
+export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDeleteThread, onOpenComputerUseSettings, onOpenBoard, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef, splitPane, pendingThread }: {
   card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   /** Opens a store key the banners already resolved (a child's threadKey) as it is; onStarted when absent. */
   onOpenThreadKey?: (key: string) => void;
+  /** /board: shows this thread's Board tab in the right panel; absent when the thread has no board here (no /board). */
+  onOpenBoard?: (() => void) | undefined;
   onDeleteThread?: () => void;
   onSideCommand?: (prompt: string, contextRecords?: ReadonlyArray<ComposerContextRecord>) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
@@ -666,12 +668,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     sideChatAvailable,
     canFork,
     canClear: Boolean(card && !fenced),
+    boardAvailable: onOpenBoard !== undefined && card !== null && !card.sideChatOf && !editing,
     interactionModeEnabled: planModeEnabled,
     onInteractionModeChange: changeInteractionMode,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
     onClearSession: () => { void handleClearSession(); },
+    ...(onOpenBoard ? { onOpenBoard } : {}),
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     onForkThread: () => {
       if (!card || card.sideChatOf) return;

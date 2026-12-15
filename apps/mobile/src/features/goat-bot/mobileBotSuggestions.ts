@@ -1,9 +1,19 @@
+import type { SafeGTFn } from "../../i18n/safeGT";
+
 /** Settings pages the bot's home opens over the chat; Back returns to the same bot. */
 export type MobileBotSettingsPage =
   | "SettingsEnvironments"
   | "SettingsEnvironmentNew"
   | "SettingsGoatBot"
   | "SettingsChannels";
+
+/**
+ * Route params for a page Home opens. Pairing from Home always adds a computer: without an intent the pairing
+ * screen treats a phone with one saved machine as Change machine and offers removing it after the new one connects.
+ */
+export function mobileBotSettingsParams(page: MobileBotSettingsPage) {
+  return page === "SettingsEnvironmentNew" ? { intent: "add-server" as const } : undefined;
+}
 
 export type MobileBotSuggestionId = "pair-computer" | "new-routine" | "customize";
 
@@ -34,34 +44,40 @@ export function mobileBotSuggestions(input: {
   readonly canDraftRoutine: boolean;
   readonly canCustomize: boolean;
   readonly hidden: ReadonlySet<MobileBotSuggestionId> | null;
-}): ReadonlyArray<MobileBotSuggestion> {
+}, gt: SafeGTFn): ReadonlyArray<MobileBotSuggestion> {
   const { botName, hidden } = input;
   if (hidden === null) return [];
   const all: Array<MobileBotSuggestion | null> = [
     input.canPair && input.computers !== null && input.computers <= 1
       ? {
           id: "pair-computer",
-          title: "Add another computer",
-          body: `Pair a computer so ${botName} can run work there. You'll scan a code shown on that computer.`,
-          action: "Pair a computer",
+          title: gt("Add another computer"),
+          body: gt(
+            "Pair a computer so {botName} can run work there. You'll scan a code shown on that computer.",
+            { botName },
+          ),
+          action: gt("Pair a computer"),
         }
       : null,
     input.canDraftRoutine && input.routines === 0
       ? {
           id: "new-routine",
-          title: "Set up a routine",
-          body: `Ask ${botName} to do something on a schedule. The request waits in your message box until you send it.`,
-          action: "Start in chat",
+          title: gt("Set up a routine", { $context: "botStarter.routineLabel" }),
+          body: gt(
+            "Ask {botName} to do something on a schedule. The request waits in your message box until you send it.",
+            { botName },
+          ),
+          action: gt("Start in chat"),
         }
       : null,
     input.canCustomize
       ? {
           id: "customize",
-          title: `Customize ${botName}`,
+          title: gt("Customize {botName}", { botName }),
           body: input.member
-            ? "Change its name, look and instructions."
-            : "Change its profile, home computer and alerts.",
-          action: input.member ? "Edit bot" : "Open settings",
+            ? gt("Change its name, look and instructions.")
+            : gt("Change its profile, home computer and alerts."),
+          action: input.member ? gt("Edit bot") : gt("Open settings"),
         }
       : null,
   ];

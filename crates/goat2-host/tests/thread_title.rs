@@ -803,7 +803,7 @@ fn text_calls(t: &T) -> Vec<String> {
         .into_iter()
         .filter_map(|c| match c {
             FakeCall::GenerateText { prompt, .. }
-                if !prompt.starts_with("Predict the next message a person will send") =>
+                if !prompt.starts_with("Predict the next message ") =>
             {
                 Some(prompt)
             }

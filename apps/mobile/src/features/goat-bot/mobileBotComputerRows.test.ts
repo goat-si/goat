@@ -9,8 +9,10 @@ import { remoteMachineKey } from "../fleet/threadMachine";
 import { EnvironmentId } from "@goat2/contracts";
 
 const hub = EnvironmentId.make("hub");
+const english = (source: string, options?: Readonly<Record<string, unknown>>) =>
+  source.replace(/\{(\w+)\}/g, (_, key: string) => String(options?.[key] ?? ""));
 const words = (rows: ReturnType<typeof mobileBotComputerRows>) =>
-  rows.map((row) => `${row.label}: ${mobileBotComputerStateText(row)}${row.home ? " (home)" : ""}`);
+  rows.map((row) => `${row.label}: ${mobileBotComputerStateText(row, english)}${row.home ? " (home)" : ""}`);
 
 it("reads a saved computer by this phone's own connection, never as online", () => {
   const rows = mobileBotComputerRows({
@@ -104,4 +106,19 @@ it("says a fleet member switched Off here is switched off and cannot be worked o
   });
   expect(words(rows)).toEqual(["Studio: Connected (home)", "Pi: Offline", "Laptop: Switched off"]);
   expect(rows.filter(mobileBotComputerReachable).map((row) => row.label)).toEqual(["Studio"]);
+});
+
+it("words every computer state through the translator", () => {
+  const marked = (source: string, options?: Readonly<Record<string, unknown>>) => "KO:" + english(source, options);
+  const states = ["connected", "online", "checking", "saved", "offline", "switched_off", "error"] as const;
+  expect(states.map((state) => mobileBotComputerStateText({ state, via: null }, marked))).toEqual([
+    "KO:Connected",
+    "KO:Online",
+    "KO:Checking…",
+    "KO:Saved · not connected",
+    "KO:Offline",
+    "KO:Switched off",
+    "KO:Can't connect",
+  ]);
+  expect(mobileBotComputerStateText({ state: "online", via: "Studio" }, marked)).toBe("KO:Online via Studio");
 });

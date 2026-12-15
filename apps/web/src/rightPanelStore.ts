@@ -28,6 +28,7 @@ const RIGHT_PANEL_KINDS = [
   "agents",
   "artifact",
   "media",
+  "board",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -54,6 +55,8 @@ export type RightPanelSurface =
     }
   | { id: "diff"; kind: "diff" }
   | { id: "agents"; kind: "agents"; selectedAgentKey?: string; selectionRevision?: number }
+  /** The thread's board (Cycle 06), shown beside the chat; its content and needs-you count load with the lazy board chunk. */
+  | { id: "board"; kind: "board" }
   | {
       id: "files";
       kind: "files";
@@ -289,24 +292,10 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
   popoverOpen: false,
 };
 
-const singletonSurface = (
-  kind: Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request" | "artifact" | "media">,
-): RightPanelSurface => {
-  switch (kind) {
-    case "agents":
-      return { id: "agents", kind };
-    case "diff":
-      return { id: "diff", kind };
-    case "files":
-      return { id: "files", kind };
-    case "pull-requests":
-      return { id: "pull-requests", kind };
-    case "side-chat":
-      return { id: "side-chat", kind };
-    case "device":
-      return { id: "device", kind };
-  }
-};
+type SingletonKind = Exclude<RightPanelKind, "file" | "preview" | "terminal" | "pull-request" | "artifact" | "media">;
+/** A singleton tab's surface: its id is its kind (agents, diff, files, pull-requests, side-chat, device, board). */
+type SingletonSurface = Extract<RightPanelSurface, { kind: SingletonKind }>;
+const singletonSurface = (kind: SingletonKind): SingletonSurface => ({ id: kind, kind }) as SingletonSurface;
 
 const browserSurface = (tabId: string | null): RightPanelSurface =>
   tabId

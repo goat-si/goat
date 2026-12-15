@@ -367,7 +367,7 @@ export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "cua-notice"; readonly category: "Apps"; readonly reason: string; readonly settingsAction?: string | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "skill"; readonly category: "Skills" | "Global & Workspace" | "Antigravity" | "Codex" | "Claude" | "Built-in" | "Other harnesses" | "Global skills" | "Provider skills" | "Built-in skills" | "Recent"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly catalogSource?: V1ComposerSkillSourceKind | undefined; readonly shadowed?: ReadonlyArray<V1ComposerSkillSourceKind> | undefined; readonly zone?: "available" | "other" | undefined; readonly pluginName?: string | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "skill-harness-group"; readonly category: "Other harnesses"; readonly harness: V1ComposerSkillSourceKind; readonly count: number; readonly expanded: boolean; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "clear" | "status" | "plan" | "default"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "issue"; readonly category: "Issues"; readonly number: number; readonly title: string; readonly url: string; readonly state: "open" | "closed"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
@@ -463,6 +463,8 @@ export declare function useV1ComposerTriggers(input: {
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
   readonly canClear?: boolean | undefined;
+  /** /board: the thread has a board panel to open (host serves boards, thread on this machine). */
+  readonly boardAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
   readonly onInteractionModeChange?: ((mode: "default" | "plan") => void) | undefined;
   readonly suspended?: boolean;
@@ -470,6 +472,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly onOpenModelPicker?: () => void;
   readonly onForkThread?: () => void;
   readonly onClearSession?: () => void;
+  readonly onOpenBoard?: () => void;
   readonly onOpenComputerUseSettings?: (settingsAction?: string) => void;
   readonly onOpenStatusSheet?: (snapshot: {
     readonly providerModel: string;

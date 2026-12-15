@@ -69,6 +69,8 @@ export interface UseComposerTriggersInput {
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
   readonly canClear?: boolean | undefined;
+  /** /board: the thread has a board panel to open; onOpenBoard opens it. */
+  readonly boardAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
   readonly onInteractionModeChange?: ((mode: "plan" | "default") => void) | undefined;
   /** Suspended while editing a queued message, answering a dock question, or when input is disabled. */
@@ -77,6 +79,7 @@ export interface UseComposerTriggersInput {
   readonly onOpenModelPicker?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
   readonly onClearSession?: (() => void) | undefined;
+  readonly onOpenBoard?: (() => void) | undefined;
   readonly onOpenComputerUseSettings?: ((settingsAction?: string) => void) | undefined;
   readonly onOpenStatusSheet?: ((snapshot: ComposerStatusSnapshot) => void) | undefined;
   readonly statusSnapshotOverride?: Partial<ComposerStatusSnapshot> | null | undefined;
@@ -129,6 +132,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     sideChatAvailable,
     canFork,
     canClear,
+    boardAvailable,
     interactionModeEnabled,
     onInteractionModeChange,
     suspended = false,
@@ -136,6 +140,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onOpenModelPicker,
     onForkThread,
     onClearSession,
+    onOpenBoard,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
     statusSnapshotOverride,
@@ -176,6 +181,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     sideChatAvailable,
     canFork,
     ...(canClear !== undefined ? { canClear } : {}),
+    ...(boardAvailable !== undefined ? { boardAvailable } : {}),
     interactionModeEnabled,
     expandedOtherHarnesses,
     ...(providerDriver !== undefined ? { providerDriver } : {}),
@@ -301,6 +307,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onOpenModelPicker,
     onForkThread,
     onClearSession,
+    onOpenBoard,
     onInteractionModeChange,
     onOpenComputerUseSettings,
     onOpenStatusSheet,
@@ -329,6 +336,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       onOpenModelPicker,
       onForkThread,
       onClearSession,
+      onOpenBoard,
       onInteractionModeChange,
       onOpenComputerUseSettings,
       onOpenStatusSheet,
@@ -467,6 +475,9 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         } else if (item.command === "fork") {
           editor?.clearTrigger(current);
           stateRef.current.onForkThread?.();
+        } else if (item.command === "board") {
+          editor?.clearTrigger(current);
+          stateRef.current.onOpenBoard?.();
         } else if (item.command === "clear") {
           editor?.clearTrigger(current);
           stateRef.current.onClearSession?.();

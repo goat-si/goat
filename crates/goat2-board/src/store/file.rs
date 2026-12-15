@@ -84,9 +84,20 @@ impl FileBoardStore {
         let owner = board
             .owner_thread_id()
             .ok_or_else(|| BoardError::InvalidInput("invalid board id".into()))?;
-        let handle = Arc::new(Mutex::new(BoardHandle::open(layout, &owner, &self.stats)?));
+        let handle = self.reopen(layout, &owner)?;
         boards.insert(board.clone(), Arc::clone(&handle));
         Ok(Some(handle))
+    }
+
+    fn reopen(&self, layout: BoardLayout, owner: &ThreadId) -> BoardResult<Shared> {
+        let mut handle = BoardHandle::open(layout, owner, &self.stats)?;
+        let mut graph = self.graph()?;
+        if let Err(error) = handle.restore_wait_edges(&mut graph, self.clock.now_ms(), &self.stats)
+        {
+            graph.remove_board(&handle.board_id);
+            return Err(error);
+        }
+        Ok(Arc::new(Mutex::new(handle)))
     }
 
     fn with_board<T>(
@@ -225,18 +236,69 @@ impl FileBoardStore {
         Ok(owners)
     }
 
-    /// The wakes a board still owes: queued deliveries and parked asynchronous waiters with a matching
+    /// The wakes a board still owes: queued deliveries and parked waiters with a matching
     /// event (every waiter on a tombstoned board). Each stays owed until [Self::confirm_wake].
     pub fn owed_wakes(&self, board: &BoardId) -> BoardResult<Vec<BoardWake>> {
         let deliveries = self.pending_deliveries(board)?;
         let waiters = self.pending_wakes(board)?;
-        let waiters = (waiters.iter())
-            .filter(|(waiter, _)| waiter.until_answer_to.is_none())
-            .map(|(waiter, thread)| BoardWake::waiter(board, waiter, thread));
+        let waiters =
+            (waiters.iter()).map(|(waiter, thread)| BoardWake::waiter(board, waiter, thread));
         Ok((deliveries.iter())
             .map(|delivery| BoardWake::delivery(board, delivery))
             .chain(waiters)
             .collect())
+    }
+
+    /// The earliest parked wait on each board opened by startup reconciliation.
+    pub fn wait_deadlines(&self) -> BoardResult<Vec<(BoardId, u64)>> {
+        let handles: Vec<_> = self
+            .boards
+            .lock()
+            .map_err(poisoned)?
+            .values()
+            .cloned()
+            .collect();
+        let mut alarms = Vec::new();
+        for handle in handles {
+            let handle = handle.lock().map_err(poisoned)?;
+            if let Some(at) = handle.state.waiters.values().map(|w| w.expires_at_ms).min() {
+                alarms.push((handle.board_id.clone(), at));
+            }
+        }
+        Ok(alarms)
+    }
+
+    /// Recheck the journal under the board lock at the deadline. A superseded wait
+    /// is gone, and a timely match awaiting confirmation still owns its original wake.
+    pub fn deadline_wakes(&self, board: &BoardId) -> BoardResult<(Vec<BoardWake>, Option<u64>)> {
+        self.with_board(board, |handle| {
+            let now = self.clock.now_ms();
+            let mut next = None;
+            let mut wakes = Vec::new();
+            for waiter in handle.state.waiters.values() {
+                if waiter.expires_at_ms > now {
+                    next = Some(waiter.expires_at_ms.min(next.unwrap_or(u64::MAX)));
+                    continue;
+                }
+                let Some(member) = handle.state.members.get(&waiter.member_id) else {
+                    continue;
+                };
+                if !member.active || member.membership_generation != waiter.membership_generation {
+                    continue;
+                }
+                let thread = &member.thread_key;
+                wakes.push(
+                    if handle.state.tombstoned
+                        || handle.waiter_matched(waiter, member, &self.stats)?
+                    {
+                        BoardWake::waiter(board, waiter, thread)
+                    } else {
+                        BoardWake::timeout(board, waiter, thread)
+                    },
+                );
+            }
+            Ok((wakes, next))
+        })
     }
 
     /// Pins `thread`'s results to wake `owner` (an explicit request to be woken by them), whether or
@@ -289,6 +351,9 @@ impl FileBoardStore {
             WakeConfirm::Delivery(d) => {
                 (self.mark_accepted(&wake.board_id, &d.event_id, &d.member_id)).map(|_| ())
             }
+            WakeConfirm::Timeout(w) => self
+                .close_waiter(&wake.board_id, &w.waiter_id, "expired")
+                .map(drop),
             WakeConfirm::Waiter(w) => {
                 (self.close_waiter(&wake.board_id, &w.waiter_id, "woken")).map(|_| ())
             }
@@ -310,11 +375,7 @@ impl BoardStore for FileBoardStore {
         let existing = match boards.get(&board) {
             Some(handle) => Some(Arc::clone(handle)),
             None if layout.journal.is_file() => {
-                let handle = Arc::new(Mutex::new(BoardHandle::open(
-                    layout.clone(),
-                    owner,
-                    &self.stats,
-                )?));
+                let handle = self.reopen(layout.clone(), owner)?;
                 boards.insert(board.clone(), Arc::clone(&handle));
                 Some(handle)
             }
@@ -365,10 +426,10 @@ impl BoardStore for FileBoardStore {
         input: &BoardPostInput,
         admission: &dyn AttachmentAdmission,
     ) -> BoardResult<PostOutcome> {
-        let (now, at) = self.now();
         // A satisfied synchronous wait keeps its wait-for edge until the host confirms the wake
         // (close_waiter), so a crossed wait is still refused while the thread is blocked.
         self.with_board(&input.board_id, |board| {
+            let (now, at) = self.now();
             board.post(caller, input, admission, now, at, &self.stats)
         })
     }
@@ -410,7 +471,7 @@ impl BoardStore for FileBoardStore {
             let thread = caller.thread_key().cloned();
             let (result, _) = board.leave(caller, now, at)?;
             if let Some(thread) = thread {
-                self.graph()?.remove_waiter(&thread);
+                self.graph()?.remove_on_board(&thread, &board.board_id);
             }
             Ok(result)
         })
@@ -447,7 +508,7 @@ impl BoardStore for FileBoardStore {
                 .filter(|waiter| waiter.until_answer_to.is_some())
             {
                 if let Some(member) = handle.state.members.get(&waiter.member_id) {
-                    graph.remove_waiter(&member.thread_key);
+                    graph.remove_on_board(&member.thread_key, board);
                 }
             }
             Ok(expired)
@@ -477,7 +538,7 @@ impl BoardStore for FileBoardStore {
                 });
             }
             if let Ok(mut graph) = self.graph.lock() {
-                graph.remove_waiter(caller_thread);
+                graph.remove_on_board(caller_thread, &board.board_id);
             }
         }
     }
@@ -581,7 +642,7 @@ impl BoardStore for FileBoardStore {
             let sync_thread = handle.sync_waiters.get(waiter_id).cloned();
             let closed = handle.close_waiter(waiter_id, reason)?;
             if let Some(thread) = sync_thread {
-                self.graph()?.remove_waiter(&thread);
+                self.graph()?.remove_on_board(&thread, board);
             }
             Ok(closed)
         })

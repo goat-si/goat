@@ -1,4 +1,7 @@
 import { act } from "react";
+import { EnvironmentId } from "@goat2/contracts";
+import { buildMeshJoinQrUri, buildTempWebQrUri } from "@goat2/shared/qrApproval";
+import * as removal from "../src/features/connection/confirmHubRemoval";
 import { penPaths } from "../src/connection/penPaths";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import type { PairingView } from "../src/connection/penPairing";
@@ -27,6 +30,140 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
   });
 
   const PASTED_PEN_LINK = "goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+  const machine = { nodeId: "machine-fixture", label: "Studio", environmentId: "new-hub", relays: [] };
+
+  function scanningScreen(params: Parameters<typeof setup>[0]) {
+    const screen = setup(params);
+    harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+    screen.rerender(params);
+    expect(harness.onBarcodeScanned).toBeTypeOf("function");
+    return screen;
+  }
+
+  function scan(data = PASTED_PEN_LINK) {
+    return act(async () => { harness.onBarcodeScanned?.({ data }); });
+  }
+
+  function pairedPen(outcome?: "completed" | "pending" | "refused", environmentId = "new-hub") {
+    harness.createMobilePenPairing.mockResolvedValue({
+      pair: async () => ({ tag: "paired", machineNodeId: machine.nodeId, deviceId: "phone-1" }),
+      identified: async () => {
+        harness.penMachinesList.mockResolvedValue([
+          { ...machine, nodeId: "unrelated", environmentId: "other-hub" },
+          { ...machine, environmentId },
+        ]);
+        return outcome;
+      },
+    });
+  }
+
+  it.each(["completed", undefined] as const)("saves the identified Pen hub before removal (%s) and stays on Done", async (outcome) => {
+    const screen = scanningScreen({ intent: "change-hub" });
+    pairedPen(outcome);
+    const saved = Promise.withResolvers<void>();
+    harness.remember.mockReturnValueOnce(saved.promise);
+    await scan();
+    expect(harness.remember).toHaveBeenCalledWith({ intent: "change-hub", pairedEnvironmentId: "new-hub" });
+    expect(harness.remove).not.toHaveBeenCalled();
+    await act(async () => saved.resolve());
+    expect(harness.remove.mock.calls).toEqual([["old-hub"]]);
+    expect(harness.leave).not.toHaveBeenCalled();
+    expect(screen.container.textContent).toContain("Machine paired");
+    await screen.press("Done");
+    expect(harness.leave).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the old Pen hub if removal is declined", async () => {
+    scanningScreen({ intent: "change-hub" });
+    pairedPen("completed");
+    const confirm = vi.spyOn(removal, "confirmHubRemoval").mockResolvedValueOnce(false);
+    onTestFinished(() => confirm.mockRestore());
+    await scan();
+    expect(confirm).toHaveBeenCalledWith("old-hub", "Old hub");
+    expect(harness.remove).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Pen success card and reports failed hub removal", async () => {
+    const screen = scanningScreen({ intent: "change-hub" });
+    pairedPen("completed");
+    harness.remove.mockRejectedValueOnce(new Error("offline"));
+    await scan();
+    expect(screen.container.textContent).toContain("couldn't remove Old hub");
+    expect(screen.container.textContent).toContain("Machine paired");
+  });
+
+  it("does not remove the old hub when the Pen route changes during save", async () => {
+    const screen = scanningScreen({ intent: "change-hub" });
+    pairedPen("completed");
+    const saved = Promise.withResolvers<void>();
+    harness.remember.mockReturnValueOnce(saved.promise);
+    await scan();
+    expect(harness.remember).toHaveBeenCalledOnce();
+    screen.rerender({ intent: "add-server" });
+    await act(async () => saved.resolve());
+    expect(harness.remove).not.toHaveBeenCalled();
+  });
+
+  it.each(["pending", "refused"] as const)("keeps the hub when Pen identity is %s", async (outcome) => {
+    scanningScreen({ intent: "change-hub" });
+    pairedPen(outcome);
+    await scan();
+    expect(harness.remember).not.toHaveBeenCalled();
+    expect(harness.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([["add-server", "new-hub"], ["change-hub", "old-hub"]] as const)(
+    "does not remove the old hub for %s pairing with %s", async (intent, id) => {
+      const screen = scanningScreen({ intent });
+      pairedPen("completed", id);
+      await scan();
+      expect(screen.container.textContent).toContain("Machine paired");
+      expect(harness.remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])("rejects an unverified Add route invite before pairing (known machine %s)", async (known) => {
+    const screen = scanningScreen({ routeFor: EnvironmentId.make("new-hub") });
+    expect(screen.container.textContent).toContain("Settings › Machines › Devices that can connect › Pair a device");
+    harness.penMachinesList.mockResolvedValue(known ? [{ ...machine, nodeId: "expected" }] : []);
+    pairedPen("completed");
+    await scan();
+    expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+    expect(harness.haptic).toHaveBeenCalledWith("error");
+    expect(screen.container.textContent).toContain(known ? "different machine" : "cannot verify");
+    await screen.press("Scan again");
+    harness.penMachinesList.mockResolvedValue([machine]);
+    await scan();
+    expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
+    expect(harness.remove).not.toHaveBeenCalled();
+  });
+
+  it.each(["mesh", "web"])("parks the scanner after closing %s approval until an explicit rescan", async (kind) => {
+    const screen = scanningScreen({ intent: "hub" });
+    const hash = "dtREBKVoRJMK2oTcdzpaEaj5dr7ZDGCulF_NNP1PzsI";
+    const data = kind === "mesh" ? buildMeshJoinQrUri({
+      joinChallenge: "abcdefghijklmnopqrstuv", newDevicePubKeyHash: hash,
+      targetMeshId: "mesh_1", approverNodeId: "node_approver_1",
+      requestId: "req_1234567890ab", nowMs: Date.now(), ttlSec: 90,
+    }) : buildTempWebQrUri({
+      qrSessionId: "sess_1234567890", nonce: "abcdefghijklmnopqrstuv", webPubKeyHash: hash,
+      origin: "https://app.trygoat.ai", nowMs: Date.now(), ttlSec: 60,
+    });
+    await scan(data);
+    await screen.press("Close approval");
+    expect(screen.container.querySelector('button[aria-label="Cancel scan"]')).toBeNull();
+    await scan(data);
+    expect(screen.container.textContent).not.toContain("QR approval");
+    await screen.press("Scan QR code");
+    await scan(data);
+    expect(screen.container.textContent).toContain("QR approval");
+  });
+
+  it("points the scanner to the desktop pairing action", () => {
+    expect(setup({ intent: "hub" }).container.textContent).toContain(
+      "Settings › Machines › Devices that can connect › Pair a device",
+    );
+  });
   const CLIPBOARD_UNREADABLE = "Could not read the clipboard. Paste the link manually under Advanced.";
   const CLIPBOARD_NOT_PASTED =
     "GOAT could not read a link from the clipboard. If iOS asks, choose Allow Paste, or paste the link under Advanced.";
@@ -215,7 +352,8 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
       environmentId: "env-1",
       label: "Studio Mac",
     };
-    harness.penMachinesList.mockResolvedValueOnce([machine]);
+    // The stored list keeps the machine for every later read (the hub change reads it again).
+    harness.penMachinesList.mockResolvedValue([machine]);
     await act(async () => {
       identifiedDeferred.resolve("completed");
       await identifiedDeferred.promise;
@@ -617,7 +755,7 @@ export function registerPenPairingScreenTests(fixture: PenPairingScreenFixture) 
   });
 
   const GOAT2_MANUAL_HINT =
-    "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Pair a device on the computer, then scan its QR code or paste its pairing link below.";
+    "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Devices that can connect › Pair a device on the computer, then scan its QR code or paste its pairing link below.";
 
   it("tells a GOAT 2 computer's six-digit code or Pen address apart from a hub pairing code and dials nothing", async () => {
     const screen = setup();

@@ -5,11 +5,11 @@
 
 use std::future::Future;
 
-use goat2_contracts::ThreadId;
+use goat2_contracts::{BoardErrorCode, BoardMembersInput, ThreadId};
 use goat2_host_api::{ErrorCode, SurfaceResult};
 use goat2_host_peer::rpc::{BoardPeerCall, admit_board_call, board_call_answer};
 
-use crate::board::{BoardCaller, BoardService, BoardTool, dispatch_tool};
+use crate::board::{BoardCaller, BoardError, BoardService, BoardTool, dispatch_tool};
 
 /// Runs `call` for `caller` when the asker may dispatch here and this host launched `caller` on it.
 /// `enrol` (the caller's first use of the board of the thread that launched it) runs first, once
@@ -28,6 +28,7 @@ pub async fn serve_board_call<G>(
     enrol: Option<impl Future<Output = ()>>,
 ) -> SurfaceResult {
     let writes = call.writes();
+    let post_board = matches!(call, BoardPeerCall::Post(_)).then(|| call.board_id().clone());
     let hub_board = hub_write.is_some();
     let (caller, partition, path, args) =
         match admit_board_call(caller, call, may_dispatch, launched, full_peer) {
@@ -53,9 +54,34 @@ pub async fn serve_board_call<G>(
         enrol.await;
     }
     let caller = BoardCaller::thread(caller, partition);
-    board_call_answer(
-        dispatch_tool(service, &caller, tool, args)
-            .await
-            .map_err(|error| *error.body),
-    )
+    let mut result = dispatch_tool(service, &caller, tool, args).await;
+    // As in local MCP, a replay error carries no sequence to check against the join.
+    // Only an uninterrupted full-history membership may see the original event id.
+    if let (Some(board_id), Err(error)) = (post_board, &mut result)
+        && matches!(
+            error.code(),
+            BoardErrorCode::IdempotencyConflict | BoardErrorCode::EventCompacted
+        )
+    {
+        let input = BoardMembersInput {
+            board_id,
+            include_inactive: false,
+        };
+        let full_history = service.members(&caller, input).await.is_ok_and(|roster| {
+            roster.members.iter().any(|member| {
+                Some(&member.thread_key) == caller.thread_key()
+                    && member.active
+                    && member.joined_at_seq <= 1
+                    && member.membership_generation == 1
+            })
+        });
+        if !full_history {
+            if error.code() == BoardErrorCode::EventCompacted {
+                *error = BoardError::HistoryBlocked.into();
+            } else {
+                error.body.event_id = None;
+            }
+        }
+    }
+    board_call_answer(result.map_err(|error| *error.body))
 }

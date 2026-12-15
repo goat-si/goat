@@ -23,7 +23,7 @@ use goat2_contracts::{BoardId, BoardPostResult, BoardWaitResult};
 use goat2_host_ports::board::{BoardError, BoardServiceError, BoardTool, dispatch_tool};
 use serde_json::Value;
 
-use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
+use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost};
 use crate::core::Host;
 
 use access::{Access, MEMBERSHIP};
@@ -58,9 +58,54 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
         Ok(access) => access,
         Err(error) => return errors::surface(error, None),
     };
+    // Admission covers lazy creation and enrolment as well as the post itself. A worker
+    // posting to a bot's board needs the same guard as a remote child on that board.
+    let write = if tool == BoardTool::Post {
+        match host.begin_board_write(&board_id).await {
+            Ok(guard) => guard,
+            Err(reason) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "board_frozen",
+                    format!("This board's Hub takes no writes now ({reason}); retry"),
+                    true,
+                );
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(write) = write {
+        // Blocking store jobs outlive cancellation of the request. Keep the whole
+        // admitted operation (including effects and post bookkeeping) alive with them.
+        let (host, caller) = (host.clone(), caller.clone());
+        return tokio::spawn(async move {
+            let _write = write;
+            finish(&host, &caller, access, tool, args).await
+        })
+        .await
+        .unwrap_or_else(|_| {
+            SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "board_post_interrupted",
+                "The board post was interrupted. Retry with the same clientRequestId.",
+                true,
+            )
+        });
+    }
+    finish(host, caller, access, tool, args).await
+}
+
+async fn finish(
+    host: &Host,
+    caller: &Caller,
+    access: Access,
+    tool: BoardTool,
+    args: Value,
+) -> SurfaceResult {
     match run(host, caller, &access, tool, args).await {
         Ok(value) if tool == BoardTool::Wait => {
-            refuse_unwakeable_park(host, &board_id, value).await
+            refuse_unwakeable_park(host, &access.board, value).await
         }
         Ok(value) => SurfaceResult::ok(value),
         Err(error) => {

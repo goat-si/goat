@@ -4,7 +4,8 @@ import type {
   BoardSummaryView,
 } from "../../connection/board-core";
 
-export const boardReadOnly = (summary: BoardSummaryView) => summary.readOnly || summary.tombstoned;
+export const boardReadOnly = (summary: Pick<BoardSummaryView, "readOnly" | "tombstoned">) =>
+  summary.readOnly || summary.tombstoned;
 export const visibleOutcomes = (outcomes: ReadonlyArray<BoardOutcome>, expanded: boolean) =>
   expanded ? outcomes : outcomes.slice(0, 3);
 export const boardSplit = (width: number) => width >= 700;

@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@goat2/contracts";
 import { Pressable, Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   mobileBotSuggestions,
   type MobileBotSuggestion,
@@ -29,6 +30,7 @@ export function MobileBotSuggested(props: {
   readonly routines: number | null;
   readonly onAct: Partial<Record<MobileBotSuggestionId, () => void>>;
 }) {
+  const gt = useSafeGT();
   const computers = useMobileBotComputers(props.environmentId);
   const hidden = useMobileBotSuggestedHidden(props.environmentId, props.botId);
   const environmentId = props.environmentId;
@@ -41,11 +43,13 @@ export function MobileBotSuggested(props: {
     canDraftRoutine: props.onAct["new-routine"] !== undefined,
     canCustomize: props.onAct.customize !== undefined,
     hidden: environmentId === null ? null : hidden,
-  });
+  }, gt);
   if (environmentId === null || suggestions.length === 0) return null;
   return (
     <View className="gap-2">
-      <Text className="mt-5 text-xs font-medium text-foreground-muted">Suggested</Text>
+      <Text className="mt-5 text-xs font-medium text-foreground-muted">
+        {gt("Suggested", { $context: "botHome.suggestionsHeading" })}
+      </Text>
       {suggestions.map((suggestion) => (
         <SuggestionCard
           key={suggestion.id}
@@ -63,6 +67,7 @@ function SuggestionCard(props: {
   readonly onAct: (() => void) | undefined;
   readonly onHide: () => void;
 }) {
+  const gt = useSafeGT();
   const { suggestion } = props;
   return (
     <View className="gap-1.5 rounded-2xl border border-border bg-grouped-card px-3 py-3">
@@ -86,11 +91,11 @@ function SuggestionCard(props: {
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Hide suggestion: ${suggestion.title}`}
+          accessibilityLabel={gt("Hide suggestion: {title}", { title: suggestion.title })}
           onPress={props.onHide}
           className="min-h-[44px] min-w-[44px] justify-center px-2"
         >
-          <Text className="text-foreground-muted">Hide</Text>
+          <Text className="text-foreground-muted">{gt("Hide")}</Text>
         </Pressable>
       </View>
     </View>

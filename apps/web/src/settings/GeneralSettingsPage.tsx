@@ -12,6 +12,7 @@ import {
 } from "../surfaces.ts";
 import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
+import { describedMachineKind } from "../i18n/machine.ts";
 import {
   isMenuBarResidencySupported,
   setMenuBarResidencyEnabled,
@@ -66,20 +67,23 @@ export interface GeneralSettingsMainProps {
 function GeneralMenuBarResidencySection() {
   const webT = useWebT();
   const residencyEnabled = useMenuBarResidencyEnabled();
+  // macOS keeps GOAT in the menu bar; Windows and Linux keep it in the system tray.
+  const tray = describedMachineKind() !== "mac";
+  const title = webT(tray ? "settings.general.residencyTitleTray" : "settings.general.residencyTitle");
 
   return (
     <V1SettingsSection
       id="menu-bar-residency"
-      title={webT("settings.general.residencySectionTitle")}
+      title={webT(tray ? "settings.general.residencySectionTitleTray" : "settings.general.residencySectionTitle")}
     >
       <V1SettingsRow
         id="menu-bar-residency-toggle"
-        title={webT("settings.general.residencyTitle")}
-        description={webT("settings.general.residencyDescription")}
+        title={title}
+        description={webT(tray ? "settings.general.residencyDescriptionTray" : "settings.general.residencyDescription")}
         control={
           <V1SettingsSwitch
             checked={residencyEnabled}
-            ariaLabel={webT("settings.general.residencyTitle")}
+            ariaLabel={title}
             onCheckedChange={(checked) => setMenuBarResidencyEnabled(checked)}
           />
         }

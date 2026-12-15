@@ -4,7 +4,6 @@ import {
   botHomeWork,
   withoutSnoozedBotTasks,
   goatBotTurnsOutsideList,
-  goatBotWaitingInChatText,
   goatBotTaskOwnThread,
   groupBotWork,
   type GoatBotAccent,
@@ -76,8 +75,6 @@ import {
 
 // The Pool card loads only on a host that sends host_status.poolBrain (the Pool on); with the Pool off Home never pulls it in.
 const HostPoolPrimaryCard = lazy(() => import("./pool/PoolPrimaryCard").then((m) => ({ default: m.HostPoolPrimaryCard })));
-
-const tabs = ["Home", "Library"] as const;
 
 export function MobileBotWork(props: {
   readonly taskId?: ChannelTaskId;
@@ -170,7 +167,7 @@ export function MobileBotWork(props: {
     capabilities,
     member: member !== null,
   });
-  const botName = props.botName ?? member?.name ?? "GOAT Bot";
+  const botName = props.botName ?? member?.name ?? gt("GOAT Bot");
   const threads = useEnvironmentQuery(
     environmentId && supported && !selected?.refused
       ? channelEnvironment.listBotThreads({
@@ -285,7 +282,9 @@ export function MobileBotWork(props: {
         : `${row.threadId}:${row.state}`,
     )
     .join("|");
-  const [tab, setTab] = useState<(typeof tabs)[number]>("Home");
+  const homeTab = gt("Home", { $context: "botHome.tab" });
+  const libraryTab = gt("Library");
+  const [tab, setTab] = useState<"Home" | "Library">("Home");
   // An event line opens the home on Home with its task peeked or its routine scrolled to.
   const [focusSeq, setFocusSeq] = useState(0);
   const [routineFocus, setRoutineFocus] = useState<{ id: string; seq: number } | null>(null);
@@ -486,7 +485,13 @@ export function MobileBotWork(props: {
     {
       key: "tabs",
       // One row that scrolls sideways, so large text does not stack the tabs; it sticks to the top.
-      render: () => <MobileBotWorkTabs tabs={tabs} active={tab} onSelect={setTab} />,
+      render: () => (
+        <MobileBotWorkTabs
+          tabs={[homeTab, libraryTab]}
+          active={tab === "Home" ? homeTab : libraryTab}
+          onSelect={(label) => setTab(label === homeTab ? "Home" : "Library")}
+        />
+      ),
     },
   ];
   if (tab === "Home") {
@@ -544,7 +549,7 @@ export function MobileBotWork(props: {
         />
       ),
     });
-    homeItems.push(sectionLabel("work-label", "Work", true));
+    homeItems.push(sectionLabel("work-label", gt("Work", { $context: "botHome.workHeading" }), true));
     const workStart = homeItems.length;
     homeItems.push(
       ...mobileBotFollowedItems(
@@ -581,8 +586,9 @@ export function MobileBotWork(props: {
             className="min-h-[44px] justify-center py-2"
           >
             <Text className="text-foreground">
-              {goatBotWaitingInChatText(botName)}
-              {props.chatBelow === false ? "." : ". Open the chat"}
+              {props.chatBelow === false
+                ? gt("{botName} is waiting for your answer in the chat.", { botName })
+                : gt("{botName} is waiting for your answer in the chat. Open the chat", { botName })}
             </Text>
           </Pressable>,
         ),
@@ -593,16 +599,20 @@ export function MobileBotWork(props: {
         message(
           "tasks-error",
           accessDenied(threads.cause) ? (
-            <Text className="text-foreground-muted">This device can't read {botName}'s work.</Text>
+            <Text className="text-foreground-muted">
+              {gt("This device can't read {botName}'s work.", { botName })}
+            </Text>
           ) : (
             <View>
-              <Text className="text-danger-foreground">Couldn't load {botName}'s tasks.</Text>
+              <Text className="text-danger-foreground">
+                {gt("Couldn't load {botName}'s tasks.", { botName })}
+              </Text>
               <Pressable
                 accessibilityRole="button"
                 onPress={threads.refresh}
                 className="min-h-[44px] justify-center"
               >
-                <Text className="text-foreground">Try again</Text>
+                <Text className="text-foreground">{gt("Try again")}</Text>
               </Pressable>
             </View>
           ),
@@ -618,8 +628,8 @@ export function MobileBotWork(props: {
           "tasks-unavailable",
           <Text className="text-foreground-muted">
             {selected?.connected !== true
-              ? `${botName}'s tasks are unavailable while the computer is offline.`
-              : "Tasks can't be listed from this server right now."}
+              ? gt("{botName}'s tasks are unavailable while the computer is offline.", { botName })
+              : gt("Tasks can't be listed from this server right now.")}
           </Text>,
         ),
       );
@@ -704,9 +714,9 @@ export function MobileBotWork(props: {
     homeItems.push(
       sectionLabel(
         "routines-label",
-        "Routines",
+        gt("Routines"),
         false,
-        newRoutine ? <MobileBotActionChip icon="repeat" label="New routine" onPress={newRoutine} /> : null,
+        newRoutine ? <MobileBotActionChip icon="repeat" label={gt("New routine")} onPress={newRoutine} /> : null,
       ),
       ...carded([routinesItem]),
     );
@@ -719,9 +729,9 @@ export function MobileBotWork(props: {
         workKey: `${workKey}#${props.workRevision ?? ""}`,
         onManage: openSettings("SettingsEnvironments"),
         onPair: openSettings("SettingsEnvironmentNew"),
-      }),
+      }, gt),
     );
-    homeItems.push(...mobileBotChannelItems({ environmentId, onOpenChannels: openSettings("SettingsChannels") }));
+    homeItems.push(...mobileBotChannelItems({ environmentId, onOpenChannels: openSettings("SettingsChannels") }, gt));
   } else {
     homeItems.push(
       ...mobileBotLibraryItems({
@@ -741,7 +751,7 @@ export function MobileBotWork(props: {
         refreshKey: props.notesRefreshKey,
         wordings,
         onWordingChange: setWording,
-      }),
+      }, gt),
     );
   }
   const routinesIndex = homeItems.findIndex((item) => item.key === "routines");
@@ -879,12 +889,12 @@ export function MobileBotWork(props: {
               onPress={closeSheet}
               className="min-h-14 min-w-14 self-start justify-center px-2"
             >
-              <Text className="text-foreground">Close</Text>
+              <Text className="text-foreground">{gt("Close")}</Text>
             </Pressable>
             {props.onEditBot ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Edit bot"
+                accessibilityLabel={gt("Edit bot")}
                 onPress={props.onEditBot}
                 className="min-h-14 min-w-14 items-center justify-center"
               >

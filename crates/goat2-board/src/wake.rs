@@ -148,6 +148,8 @@ pub enum WakeConfirm {
     Delivery(DeliveryIntent),
     /// A parked `board.wait`: `close_waiter`.
     Waiter(BoardWaiterView),
+    /// No match before the deadline. Close only after the timeout input was accepted.
+    Timeout(BoardWaiterView),
 }
 
 /// One wake the host owes a thread for a board.
@@ -197,11 +199,20 @@ impl BoardWake {
             confirm: WakeConfirm::Waiter(waiter.clone()),
         }
     }
+    pub(crate) fn timeout(board: &BoardId, waiter: &BoardWaiterView, thread: &ThreadId) -> Self {
+        Self {
+            text: format!(
+                "{BOARD_WAKE_TEXT_PREFIX}Your board.wait on board {board} timed out after seq {}. Read it with board.read.",
+                waiter.after_seq
+            ),
+            confirm: WakeConfirm::Timeout(waiter.clone()),
+            ..Self::waiter(board, waiter, thread)
+        }
+    }
 }
 
 impl crate::store::PostOutcome {
-    /// The wakes this post owes: each delivery, and each parked asynchronous `board.wait` it
-    /// satisfied (a synchronous wait is answered in its own call).
+    /// Every parked wait, including an answer-specific one, returns before its wake.
     pub fn wakes(&self, board_id: &BoardId) -> Vec<BoardWake> {
         let deliveries = self
             .deliveries
@@ -210,7 +221,6 @@ impl crate::store::PostOutcome {
         let waiters = self
             .woken
             .iter()
-            .filter(|(waiter, _)| waiter.until_answer_to.is_none())
             .map(|(waiter, thread)| BoardWake::waiter(board_id, waiter, thread));
         deliveries.chain(waiters).collect()
     }

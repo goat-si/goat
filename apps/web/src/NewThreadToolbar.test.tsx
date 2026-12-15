@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Project, ServerProviderEntry } from "@goat2/contracts-rs";
 import { ProjectId } from "@goat2/contracts";
+import { server_provider_entry__codex as provider } from "../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { NewThreadHero } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";
@@ -94,13 +95,15 @@ it("NEW-CHAT-MODEL-01: persists last-used model + effort and falls back to first
     options: [{ id: "reasoningEffort", value: "high" }],
   });
 
-  // Fallback picks the first ready enabled provider's default model, skipping disabled/empty providers.
-  const entries = [
-    { instanceId: "disabled-p", enabled: false, probe: { status: "ready", models: [{ slug: "m0" }] } },
-    { instanceId: "empty-p", enabled: true, probe: { status: "ready", models: [] } },
-    { instanceId: "warn-p", enabled: true, probe: { status: "warning", models: [{ slug: "m-warn" }] } },
-    { instanceId: "ready-p", enabled: true, probe: { status: "ready", models: [{ slug: "m-ready" }] } },
-  ] as unknown as ServerProviderEntry[];
+  // Prefer a ready, signed-in provider over a usable warning, skipping disabled and empty entries.
+  const model = (slug: string) => ({ slug, name: slug, isCustom: false, capabilities: null });
+  const entries: ServerProviderEntry[] = [
+    { ...provider, instanceId: "disabled-p", enabled: false },
+    { ...provider, instanceId: "empty-p", probe: { ...provider.probe, models: [] } },
+    { ...provider, instanceId: "warn-p", probe: { ...provider.probe, status: "warning", models: [model("m-warn")] } },
+    { ...provider, instanceId: "logged-out-p", probe: { ...provider.probe, auth: { status: "unauthenticated" } } },
+    { ...provider, instanceId: "ready-p", probe: { ...provider.probe, models: [model("m-ready")] } },
+  ];
   expect(firstHealthyProviderSelection(entries)).toEqual({
     instanceId: "ready-p",
     model: "m-ready",
