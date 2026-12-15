@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LEGACY_MOBILE_DATABASE_NAME } from "@goat2/contracts/legacyT3Names";
+import * as nativeModules from "../native/lazyNativeModules";
 
 // Files by decoded absolute path, with their contents. Android's File rejects a path with no
 // scheme ("URI is not absolute") as soon as it touches the disk; moving runs natively after JS
@@ -137,6 +138,20 @@ beforeEach(() => {
 });
 
 describe("mobile SQLite namespace copy", () => {
+  it("starts both native module loads before waiting for either one", async () => {
+    const sqlite = vi.spyOn(nativeModules, "loadSqlite");
+    const files = vi.spyOn(nativeModules, "loadFileSystem");
+    try {
+      const opening = openMigratedMobileDatabase();
+      const started = [sqlite.mock.calls.length, files.mock.calls.length];
+      await opening;
+      expect(started).toEqual([1, 1]);
+    } finally {
+      sqlite.mockRestore();
+      files.mockRestore();
+    }
+  });
+
   it("backs up before publishing, closes both databases, and keeps the source", async () => {
     put(LEGACY_MOBILE_DATABASE_NAME);
     await openMigratedMobileDatabase();

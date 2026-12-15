@@ -362,11 +362,24 @@ const makeAvailable = Effect.gen(function* () {
       await database.execAsync(
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;",
       );
-      const schema = await database.getFirstAsync<{ readonly user_version: number }>(
-        "PRAGMA user_version",
-      );
-      await database.withExclusiveTransactionAsync(async (transaction) => {
-        await transaction.execAsync(`
+      // Some v2 files predate the cache indexes. Check all four tables and three indexes
+      // in the version read before skipping the exclusive schema transaction.
+      const schema = await database.getFirstAsync<{
+        readonly user_version: number;
+        readonly required_objects: number;
+      }>(`SELECT user_version, COUNT(m.name) AS required_objects
+          FROM pragma_user_version
+          LEFT JOIN sqlite_master AS m ON
+            (m.type = 'table' AND m.tbl_name = m.name AND m.name IN (
+              'client_cache', 'shell_cache_rows', 'note_outbox', 'client_preferences'
+            )) OR
+            (m.type = 'index' AND m.tbl_name = 'client_cache' AND m.name IN (
+              'client_cache_environment_updated', 'client_cache_kind_env_updated', 'client_cache_kind_lru'
+            ))
+          GROUP BY user_version`);
+      if (schema?.user_version !== DATABASE_SCHEMA_VERSION || schema.required_objects !== 7) {
+        await database.withExclusiveTransactionAsync(async (transaction) => {
+          await transaction.execAsync(`
               CREATE TABLE IF NOT EXISTS client_cache (
                 environment_id TEXT NOT NULL,
                 kind TEXT NOT NULL,
@@ -408,7 +421,8 @@ const makeAvailable = Effect.gen(function* () {
                 updated_at INTEGER NOT NULL
               );
             `);
-      });
+        });
+      }
       if ((schema?.user_version ?? 0) < DATABASE_SCHEMA_VERSION) {
         const migrated =
           (schema?.user_version ?? 0) >= 1 || (await migrateLegacyFileCaches(database));

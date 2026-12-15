@@ -11,8 +11,7 @@ const PUBLISHING_NAME = `${DATABASE_NAME}.publishing`;
  * fall back to copying (Android), so a record marks a publication until it has finished.
  */
 export async function openMigratedMobileDatabase() {
-  const SQLite = await loadSqlite();
-  const { Directory, File } = await loadFileSystem();
+  const [SQLite, { Directory, File }] = await Promise.all([loadSqlite(), loadFileSystem()]);
   const directory = new Directory(localFileUri(SQLite.defaultDatabaseDirectory));
   const target = new File(directory, DATABASE_NAME);
   const legacy = new File(directory, LEGACY_MOBILE_DATABASE_NAME);
