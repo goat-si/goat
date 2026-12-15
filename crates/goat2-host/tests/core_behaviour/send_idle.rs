@@ -260,7 +260,8 @@ async fn a_reorder_that_puts_another_input_first_withdraws_the_start() {
         .await
         .input_id
         .unwrap();
-    let b = send(&t, &id, "reorder-2", "b", InputMode::Followup)
+    // A collect message: it never joins a's run, so putting it first leaves a out of the next run.
+    let b = send(&t, &id, "reorder-2", "b", InputMode::Collect)
         .await
         .input_id
         .unwrap();

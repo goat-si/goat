@@ -28,7 +28,13 @@ async fn stop(t: &T, id: &ThreadId, key: &str) {
         .unwrap();
 }
 
-async fn resolve(t: &T, id: &ThreadId, request_id: goat2_contracts::RequestId, outcome: RequestOutcome, key: &str) {
+async fn resolve(
+    t: &T,
+    id: &ThreadId,
+    request_id: goat2_contracts::RequestId,
+    outcome: RequestOutcome,
+    key: &str,
+) {
     t.host
         .command(ClientFrame::ResolveRequest {
             machine: None,
@@ -113,9 +119,16 @@ async fn a_persons_queued_followups_run_together_as_separate_inputs() {
     }
     assert!(t.fake.finish_turn(&id, "ok"));
     eventually("second turn", || turns(&t, &id).len() == 2).await;
-    assert_eq!(turns(&t, &id)[1], queued, "one run, each message its own input");
+    assert_eq!(
+        turns(&t, &id)[1],
+        queued,
+        "one run, each message its own input"
+    );
     assert!(t.fake.finish_turn(&id, "ok"));
-    eventually("idle", || !running(&t, &id) && t.host.store().fold(&id).unwrap().queued_inputs.is_empty()).await;
+    eventually("idle", || {
+        !running(&t, &id) && t.host.store().fold(&id).unwrap().queued_inputs.is_empty()
+    })
+    .await;
     assert_eq!(turns(&t, &id).len(), 2);
 }
 
@@ -181,13 +194,15 @@ async fn an_agents_explicit_followup_send_queues_and_an_omitted_mode_still_steer
         "an explicit follow-up waits for the turn to end: {:?}",
         fold.queued_inputs
     );
+    assert!(t.fake.finish_turn(&target, "ok"));
+    eventually("follow-up turn", || turns(&t, &target).len() == 2).await;
+    assert_eq!(turns(&t, &target)[1], vec![queued]);
+    eventually("follow-up turn running", || running(&t, &target)).await;
+    // Without a mode the send still steers into the running turn.
     let steered = thread_send(None, "qh-send-default").await;
     assert!(events(&t, &target).iter().any(|e| matches!(e,
         LogEvent::InputDelivered(d) if d.input_id.as_str() == steered && d.delivered_as == DeliveredAs::Steer
     )));
-    assert!(t.fake.finish_turn(&target, "ok"));
-    eventually("follow-up turn", || turns(&t, &target).len() == 2).await;
-    assert_eq!(turns(&t, &target)[1], vec![queued]);
 }
 
 /// F20: a host wake (here a background wait's completion) queues behind a person's Stop and never
@@ -208,11 +223,20 @@ async fn a_host_wake_keeps_a_persons_stop_hold() {
         .await;
     let wake = accepted(&t, &id, "background-wait:");
     assert_eq!(wake.len(), 1, "the wake was queued");
-    assert!(!wake[0].starts_run, "a host wake starts nothing under a Stop");
-    assert!(t.host.is_queue_held(&id), "a host wake never releases a person's Stop");
+    assert!(
+        !wake[0].starts_run,
+        "a host wake starts nothing under a Stop"
+    );
+    assert!(
+        t.host.is_queue_held(&id),
+        "a host wake never releases a person's Stop"
+    );
     assert_eq!(count(&t, &id, "run.started"), 1);
     send(&t, &id, "qh-stop-go", "go on", InputMode::Followup).await;
-    eventually("the person's send resumes the queue", || turns(&t, &id).len() == 2).await;
+    eventually("the person's send resumes the queue", || {
+        turns(&t, &id).len() == 2
+    })
+    .await;
     assert!(!t.host.is_queue_held(&id));
     assert_eq!(turns(&t, &id)[1], vec![later]);
 }
@@ -227,7 +251,8 @@ async fn a_host_wake_neither_starts_nor_clears_an_open_usage_limit() {
     eventually("running", || running(&t, &id)).await;
     hit_usage_limit(&t, &id, in_ms(600_000));
     eventually("limit open", || {
-        count(&t, &id, "run.finished") == 1 && open_request(&t, &id, RequestKind::UsageLimit).is_some()
+        count(&t, &id, "run.finished") == 1
+            && open_request(&t, &id, RequestKind::UsageLimit).is_some()
     })
     .await;
     t.host
@@ -235,11 +260,17 @@ async fn a_host_wake_neither_starts_nor_clears_an_open_usage_limit() {
         .await;
     let wake = accepted(&t, &id, "background-wait:");
     assert_eq!(wake.len(), 1);
-    assert!(!wake[0].starts_run, "a host wake starts no run under an open usage limit");
+    assert!(
+        !wake[0].starts_run,
+        "a host wake starts no run under an open usage limit"
+    );
     assert_eq!(count(&t, &id, "run.started"), 1);
     let limit = open_request(&t, &id, RequestKind::UsageLimit).expect("the limit stays open");
     resolve(&t, &id, limit, RequestOutcome::Cancel, "qh-ul-dismiss").await;
-    eventually("the wake runs once the person dismissed the limit", || turns(&t, &id).len() == 2).await;
+    eventually("the wake runs once the person dismissed the limit", || {
+        turns(&t, &id).len() == 2
+    })
+    .await;
     assert_eq!(turns(&t, &id)[1], vec![wake[0].input_id.to_string()]);
 }
 
@@ -253,7 +284,8 @@ async fn auto_resume_retries_the_failed_run_although_a_host_wake_waits() {
     eventually("running", || running(&t, &id)).await;
     hit_usage_limit(&t, &id, in_ms(1_500));
     eventually("limit open", || {
-        count(&t, &id, "run.finished") == 1 && open_request(&t, &id, RequestKind::UsageLimit).is_some()
+        count(&t, &id, "run.finished") == 1
+            && open_request(&t, &id, RequestKind::UsageLimit).is_some()
     })
     .await;
     t.host
@@ -267,7 +299,11 @@ async fn auto_resume_retries_the_failed_run_although_a_host_wake_waits() {
     };
     let start = Instant::now();
     while !retried() {
-        assert!(start.elapsed() < WAIT, "the failed run was never retried: {:?}", turns(&t, &id));
+        assert!(
+            start.elapsed() < WAIT,
+            "the failed run was never retried: {:?}",
+            turns(&t, &id)
+        );
         if running(&t, &id) {
             t.fake.finish_turn(&id, "ok");
         }
@@ -304,10 +340,19 @@ async fn an_unknown_steer_stays_held_for_a_person_across_a_restart() {
     assert_eq!(fold.held_inputs.len(), 1, "the unsure steer is still held");
     let resend = open_request(&t, &id, RequestKind::Resend).expect("the person still decides");
     let fresh = input_id(send(&t, &id, "qh-unk-3", "fresh", InputMode::Followup).await);
-    assert!(!accepted(&t, &id, "qh-unk-3")[0].starts_run, "the queue waits for the decision");
-    assert!(turns(&t, &id).is_empty(), "nothing ran by itself after the restart");
+    assert!(
+        !accepted(&t, &id, "qh-unk-3")[0].starts_run,
+        "the queue waits for the decision"
+    );
+    assert!(
+        turns(&t, &id).is_empty(),
+        "nothing ran by itself after the restart"
+    );
     resolve(&t, &id, resend, RequestOutcome::Dropped, "qh-unk-drop").await;
-    eventually("the queue runs after the person dropped it", || !turns(&t, &id).is_empty()).await;
+    eventually("the queue runs after the person dropped it", || {
+        !turns(&t, &id).is_empty()
+    })
+    .await;
     assert_eq!(turns(&t, &id)[0], vec![later, fresh]);
     assert!(!turns(&t, &id).iter().flatten().any(|input| input == &maybe));
     drop(keep);

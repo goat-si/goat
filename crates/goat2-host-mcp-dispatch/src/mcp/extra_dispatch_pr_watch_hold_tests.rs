@@ -376,7 +376,10 @@ async fn a_comment_update_waits_for_the_persons_turn_while_failed_checks_steer()
     assert!(codex.finish_turn(&tid, "done"));
     wait_for_watch_inputs(&host, &tid, 2).await;
     let inputs = watch_inputs(&host, &tid);
-    assert!(inputs[1].1.contains("Please rename the flag."), "{inputs:?}");
+    assert!(
+        inputs[1].1.contains("Please rename the flag."),
+        "{inputs:?}"
+    );
     assert_eq!(steered(&host), 1, "the comment arrived as its own turn");
     host.shutdown().await;
 }

@@ -624,8 +624,9 @@ impl McpSurface {
             target_boundary: None,
             text: admitted_text,
             attachments: Vec::new(),
-            // MCP and agent-to-agent messages always steer into an active turn unless
-            // interrupting; unknown modes remain untouched so validation rejects them.
+            // MCP and agent-to-agent messages steer into an active turn unless the caller asks
+            // for followup, collect or interrupt; unknown modes remain untouched so validation
+            // rejects them.
             mode: crate::core::actor::agent_send_mode(args.mode),
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
