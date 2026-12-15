@@ -1343,3 +1343,30 @@ async fn three_voters(move_leader: bool) {
         host.control_plane().shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn auto_hub_expired_permit_during_seal_reconfirms_the_same_lease() {
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host_as(dir.path(), Some(true), Some("first")).await;
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
+        dir.path().to_owned(),
+        "first".into(),
+    ))
+    .await
+    .unwrap();
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    eventually("solo lease", || {
+        crate::bot::pool_brain::held(&host).is_some()
+    })
+    .await;
+    let main = main_of(&host).unwrap();
+    crate::bot::auto_hub::tests::expire_during_seal(
+        &host,
+        &main.session_thread_id,
+        talk_to_main(&host, "after long seal"),
+    )
+    .await;
+    host.shutdown().await;
+    cp.shutdown().await;
+}

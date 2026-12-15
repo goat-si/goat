@@ -328,6 +328,33 @@ pub(crate) async fn with_unavailable_replicas(
             )) if reason == "unauthorized")
             );
         }
+        let peers = Arc::new(hosts.clone());
+        for name in ["first", "second"] {
+            hosts[name]
+                .bot_services()
+                .auto_hub
+                .test_mesh
+                .set(TestMesh {
+                    me: name.into(),
+                    peers: Arc::downgrade(&peers),
+                })
+                .unwrap();
+        }
+        let coordinator = &owner.bot_services().auto_hub;
+        transfer::tick(owner).await.unwrap();
+        for kind in ["Complete", "Reserve"] {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while state(owner).await.unwrap().dirty.is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            *coordinator.lose_reply.lock().unwrap() = Some(kind);
+            exercise(kind).await;
+            assert!(coordinator.lose_reply.lock().unwrap().is_none());
+            assert!(state(&hosts["second"]).await.unwrap().clean.is_some());
+        }
         return;
     }
     let inputs = [
@@ -380,16 +407,11 @@ pub(crate) async fn with_unavailable_replicas(
     }
 
     let coordinator = &owner.bot_services().auto_hub;
-    coordinator
-        .lose_ack
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    *coordinator.lose_reply.lock().unwrap() = Some("Acknowledge");
     exercise("lost acknowledgment").await;
     // The follower can still be applying Dirty at the first seal attempt.
     tokio::time::timeout(Duration::from_secs(10), async {
-        while coordinator
-            .lose_ack
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        while coordinator.lose_reply.lock().unwrap().is_some() {
             transfer::tick(owner).await.unwrap();
             tokio::task::yield_now().await;
         }
@@ -398,4 +420,24 @@ pub(crate) async fn with_unavailable_replicas(
     .expect("receiver stored the copy and lost the ack");
     let pending = state(owner).await.unwrap();
     assert!(pending.dirty.is_some() && pending.clean.is_none());
+}
+
+pub(crate) async fn expire_during_seal(
+    host: &Host,
+    thread: &goat2_contracts::ThreadId,
+    send: impl Future<Output = ()>,
+) {
+    let seal = transfer::hold_seal(host);
+    pool_brain::set_permit(host, thread, None);
+    let expire = async {
+        while !pool_brain::expire_permit(host, thread) {
+            tokio::task::yield_now().await;
+        }
+        drop(seal);
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(send, expire);
+    })
+    .await
+    .unwrap();
 }

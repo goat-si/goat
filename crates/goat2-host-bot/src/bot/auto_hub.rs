@@ -39,7 +39,7 @@ pub(crate) struct Coordinator {
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
-    lose_ack: std::sync::atomic::AtomicBool,
+    lose_reply: std::sync::Mutex<Option<&'static str>>,
 }
 
 pub(crate) fn enabled(host: &Host) -> bool {
@@ -146,15 +146,15 @@ impl Mesh {
                     .collect(),
                 fixtures: self.fixtures.clone(),
             };
+            let kind = req
+                .pointer("/data/request/type")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let response = Box::pin(dispatch(destination, &other, &self.me, req)).await?;
-            if response.pointer("/reply/type").and_then(Value::as_str) == Some("Receipt")
-                && host
-                    .bot_services()
-                    .auto_hub
-                    .lose_ack
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                return Err("lost receipt reply".into());
+            let mut loss = host.bot_services().auto_hub.lose_reply.lock().unwrap();
+            if loss.is_some() && *loss == kind.as_deref() {
+                *loss = None;
+                return Err("lost Hub reply".into());
             }
             return serde_json::from_value(response).map_err(|e| e.to_string());
         }

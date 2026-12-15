@@ -438,3 +438,10 @@ pub(super) async fn interrupt_seal(host: &Host) {
     );
     snapshot(host, &v).await.unwrap();
 }
+
+#[cfg(test)]
+pub(in crate::bot) fn hold_seal(host: &Host) -> impl Send + use<> {
+    let g = gates(host).unwrap();
+    let seal = g.writes.clone().try_write_owned().unwrap();
+    (g, seal)
+}
