@@ -15,18 +15,26 @@ internal class GoatPenDirectHintStore : PenDirectHintStore {
   override fun hints(token: String, nodeId: String, noisePubB64: String): String =
     GoatPenDirectHints.hints(token, nodeId, noisePubB64)
 
-  override fun observe(token: String, nodeId: String, noisePubB64: String, winner: String, raced: String, refused: Boolean): String =
-    GoatPenDirectHints.observe(token, nodeId, noisePubB64, winner, raced, refused)
+  override fun observe(
+    token: String,
+    nodeId: String,
+    noisePubB64: String,
+    phonePubB64: String,
+    winner: String,
+    raced: String,
+    refused: Boolean,
+  ): String = GoatPenDirectHints.observe(token, nodeId, noisePubB64, phonePubB64, winner, raced, refused)
 
   override fun complete(
     reservation: String,
     token: String,
     nodeId: String,
     noisePubB64: String,
+    phonePubB64: String,
     answered: Boolean,
     direct: String,
     relays: String,
   ) {
-    GoatPenDirectHints.complete(reservation, token, nodeId, noisePubB64, answered, direct, relays)
+    GoatPenDirectHints.complete(reservation, token, nodeId, noisePubB64, phonePubB64, answered, direct, relays)
   }
 }

@@ -54,6 +54,12 @@ pub fn validate_direct_socket_addr(raw: &str, allow_loopback: bool) -> Option<So
     if addr.port() == 0 {
         return None;
     }
+    // A zone (scope id) names an interface of one machine, never a route; Go's parseDirectCandidate refuses it too.
+    if let SocketAddr::V6(v6) = addr
+        && v6.scope_id() != 0
+    {
+        return None;
+    }
     let ip = addr.ip();
     if is_allowed_qr_direct_ip(ip) {
         return Some(addr);

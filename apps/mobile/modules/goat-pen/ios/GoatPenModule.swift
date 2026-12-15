@@ -264,6 +264,9 @@ public class GoatPenModule: Module {
     AsyncFunction("clearDirectAddrs") { () in
       PenbridgeClearDirectAddrs()
     }.runOnQueue(self.ioQueue)
+    AsyncFunction("forgetDirectAddrsStoredBefore") { (nodeId: String, atMs: Double) in
+      GoatPenDirectHints.forgetStoredBefore(nodeId: nodeId, atMs: Int64(atMs))
+    }.runOnQueue(self.ioQueue)
     AsyncFunction("newIdentity") { () throws -> [String: String] in
       var error: NSError?
       guard let key = PenbridgeNewNoiseKey(&error) else { throw error ?? failed() }

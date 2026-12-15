@@ -36,12 +36,12 @@ object GoatPenDirectHints {
   /** The node's cached hints for a Rust dial, as JSON (penbridge RustDirectHints). */
   fun hints(token: String, nodeId: String, noisePub: String): String = Penbridge.rustDirectHints(token, nodeId, noisePub)
 
-  /** How a Rust dial ended; a refresh reservation or "" (penbridge RustObserveDirectDial). */
-  fun observe(token: String, nodeId: String, noisePub: String, winner: String, raced: String, refused: Boolean): String =
-    Penbridge.rustObserveDirectDial(token, nodeId, noisePub, winner, raced, refused)
+  /** How a Rust dial with phone key [phonePub] ended; a refresh reservation or "" (penbridge RustObserveDirectDial). */
+  fun observe(token: String, nodeId: String, noisePub: String, phonePub: String, winner: String, raced: String, refused: Boolean): String =
+    Penbridge.rustObserveDirectDial(token, nodeId, noisePub, phonePub, winner, raced, refused)
 
   /** Ends a reservation with the node's answer (penbridge RustCompleteDirectAsk). */
-  fun complete(reservation: String, token: String, nodeId: String, noisePub: String, answered: Boolean, direct: String, relays: String) {
-    Penbridge.rustCompleteDirectAsk(reservation, token, nodeId, noisePub, answered, direct, relays)
+  fun complete(reservation: String, token: String, nodeId: String, noisePub: String, phonePub: String, answered: Boolean, direct: String, relays: String) {
+    Penbridge.rustCompleteDirectAsk(reservation, token, nodeId, noisePub, phonePub, answered, direct, relays)
   }
 }

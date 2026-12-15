@@ -1205,9 +1205,16 @@ async fn run_socket_lifecycle(
 ) {
     let deadline_start = std::time::Instant::now();
     let mut shared = match &inner.hint_store {
-        Some(store) => {
-            Some(SharedDial::begin(Arc::clone(store), &inner.direct_cache, epoch, &dial_opts).await)
-        }
+        Some(store) => Some(
+            SharedDial::begin(
+                Arc::clone(store),
+                &inner.direct_cache,
+                epoch,
+                &dial_opts,
+                &identity,
+            )
+            .await,
+        ),
         None => None,
     };
     let dial_res = match &shared {

@@ -741,6 +741,7 @@ struct FakeGoStore {
     reservation: Mutex<String>,
     calls: Mutex<Vec<String>>,
     observed: Mutex<Vec<(String, String, String, bool)>>,
+    phones: Mutex<Vec<String>>,
     completed: Mutex<Vec<(bool, String)>>,
     token_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     hints_gate: Mutex<Option<mpsc::Receiver<()>>>,
@@ -791,11 +792,13 @@ impl PenDirectHintStore for FakeGoStore {
         token: String,
         _node_id: String,
         key: String,
+        phone: String,
         winner: String,
         raced: String,
         refused: bool,
     ) -> Result<String, PenHintStoreError> {
         assert_eq!(token, "v1.0.0.1");
+        self.phones.lock().unwrap().push(phone);
         self.observed
             .lock()
             .unwrap()
@@ -812,11 +815,13 @@ impl PenDirectHintStore for FakeGoStore {
         token: String,
         _node_id: String,
         _key: String,
+        phone: String,
         answered: bool,
         direct: String,
         _relays: String,
     ) -> Result<(), PenHintStoreError> {
         assert_eq!((reservation.as_str(), token.as_str()), ("7", "v1.0.0.1"));
+        self.phones.lock().unwrap().push(phone);
         self.completed.lock().unwrap().push((answered, direct));
         Ok(())
     }
@@ -882,6 +887,11 @@ fn a_restart_dials_from_the_hints_the_go_cache_kept_without_a_relay() {
     assert_eq!(
         key, go.noise_pub_b64,
         "the key Go compares must be the canonical b64url"
+    );
+    let phone = pen_noise_pub_from_key(opts.local_noise_key_b64.clone()).expect("phone pub");
+    assert!(
+        first.phones.lock().unwrap().iter().all(|p| *p == phone),
+        "Go must learn which phone key the dial used"
     );
     mgr.shutdown();
 

@@ -61,18 +61,25 @@ pub trait PenDirectHintStore: Send + Sync {
         node_id: String,
         noise_pub_b64: String,
     ) -> Result<String, PenHintStoreError>;
-    /// How the dial ended (`winner` "direct", "relay" or ""; `refused` for the node's own 4401
-    /// other than "unregistered"); returns a refresh reservation or "".
+    /// How the dial with phone key `phone_pub_b64` ended (`winner` "direct", "relay" or "";
+    /// `refused` for the node's own 4401 other than "unregistered"); returns a refresh reservation
+    /// or "". A refusal forgets only what that phone key learned.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one flat call per gomobile-bound penbridge.RustObserveDirectDial"
+    )]
     fn observe(
         &self,
         token: String,
         node_id: String,
         noise_pub_b64: String,
+        phone_pub_b64: String,
         winner: String,
         raced: String,
         refused: bool,
     ) -> Result<String, PenHintStoreError>;
-    /// Ends a reservation, with the node's authenticated answer when `answered`.
+    /// Ends a reservation, with the node's authenticated answer (learned through `phone_pub_b64`)
+    /// when `answered`.
     #[allow(
         clippy::too_many_arguments,
         reason = "one flat call per gomobile-bound penbridge.RustCompleteDirectAsk"
@@ -83,6 +90,7 @@ pub trait PenDirectHintStore: Send + Sync {
         token: String,
         node_id: String,
         noise_pub_b64: String,
+        phone_pub_b64: String,
         answered: bool,
         direct: String,
         relays: String,
@@ -140,6 +148,7 @@ pub(crate) struct SharedDial {
     token: Option<String>,
     node_id: String,
     key_b64: String,
+    phone_b64: String,
     admitted: (u64, u64),
     pub(crate) hints: CachedHints,
 }
@@ -150,12 +159,14 @@ impl SharedDial {
         admission: &DirectAddrCache,
         admitted: (u64, u64),
         opts: &PenDialOptions,
+        identity: &PenIdentity,
     ) -> Self {
         let mut dial = Self {
             store,
             token: None,
             node_id: opts.node_id.clone(),
             key_b64: encode_b64url(&opts.remote_noise_pub),
+            phone_b64: encode_b64url(identity.noise_pub()),
             admitted,
             hints: CachedHints::default(),
         };
@@ -191,9 +202,13 @@ impl SharedDial {
         if !self.still_admitted(&admission) {
             return;
         }
-        let (node, key) = (self.node_id.clone(), self.key_b64.clone());
+        let (node, key, phone) = (
+            self.node_id.clone(),
+            self.key_b64.clone(),
+            self.phone_b64.clone(),
+        );
         let _ = call_store(&self.store, REPORT_WAIT, move |s| {
-            s.observe(token, node, key, String::new(), String::new(), true)
+            s.observe(token, node, key, phone, String::new(), String::new(), true)
         })
         .await;
     }
@@ -218,15 +233,16 @@ impl SharedDial {
         if !self.still_admitted(&admission) {
             return;
         }
-        let (t, node, key, w) = (
+        let (t, node, key, phone, w) = (
             token.clone(),
             self.node_id.clone(),
             self.key_b64.clone(),
+            self.phone_b64.clone(),
             winner.to_owned(),
         );
         let joined = raced.join("\n");
         let reservation = call_store(&self.store, REPORT_WAIT, move |s| {
-            s.observe(t, node, key, w, joined, false)
+            s.observe(t, node, key, phone, w, joined, false)
         })
         .await
         .unwrap_or_default();
@@ -245,10 +261,23 @@ impl SharedDial {
         } else {
             relays
         };
-        let (node, key) = (self.node_id.clone(), self.key_b64.clone());
+        let (node, key, phone) = (
+            self.node_id.clone(),
+            self.key_b64.clone(),
+            self.phone_b64.clone(),
+        );
         let (direct, relays) = (direct.join("\n"), relays.join("\n"));
         let _ = call_store(&self.store, REPORT_WAIT, move |s| {
-            s.complete(reservation, token, node, key, answered, direct, relays)
+            s.complete(
+                reservation,
+                token,
+                node,
+                key,
+                phone,
+                answered,
+                direct,
+                relays,
+            )
         })
         .await;
     }

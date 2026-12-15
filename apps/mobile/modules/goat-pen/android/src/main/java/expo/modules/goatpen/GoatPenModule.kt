@@ -288,6 +288,9 @@ class GoatPenModule : Module() {
     AsyncFunction("clearDirectAddrs") { promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs(); null }
     }
+    AsyncFunction("forgetDirectAddrsStoredBefore") { nodeId: String, atMs: Double, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.forgetDirectAddrsStoredBefore(nodeId, atMs.toLong()); null }
+    }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
       mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())

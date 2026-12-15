@@ -28,13 +28,19 @@ public enum GoatPenDirectHints {
     PenbridgeRustDirectHints(token, nodeId, noisePub)
   }
 
-  /// How a Rust dial ended; a refresh reservation or "" (penbridge RustObserveDirectDial).
-  public static func observe(token: String, nodeId: String, noisePub: String, winner: String, raced: String, refused: Bool) -> String {
-    PenbridgeRustObserveDirectDial(token, nodeId, noisePub, winner, raced, refused)
+  /// How a Rust dial with phone key phonePub ended; a refresh reservation or "" (penbridge RustObserveDirectDial).
+  public static func observe(token: String, nodeId: String, noisePub: String, phonePub: String, winner: String, raced: String, refused: Bool) -> String {
+    PenbridgeRustObserveDirectDial(token, nodeId, noisePub, phonePub, winner, raced, refused)
   }
 
   /// Ends a reservation with the node's answer (penbridge RustCompleteDirectAsk).
-  public static func complete(reservation: String, token: String, nodeId: String, noisePub: String, answered: Bool, direct: String, relays: String) {
-    PenbridgeRustCompleteDirectAsk(reservation, token, nodeId, noisePub, answered, direct, relays)
+  public static func complete(reservation: String, token: String, nodeId: String, noisePub: String, phonePub: String, answered: Bool, direct: String, relays: String) {
+    PenbridgeRustCompleteDirectAsk(reservation, token, nodeId, noisePub, phonePub, answered, direct, relays)
+  }
+
+  /// The sign-out forget (penbridge ForgetDirectAddrsStoredBefore): what the node told this phone up to atMs.
+  public static func forgetStoredBefore(nodeId: String, atMs: Int64) {
+    useCacheFile()
+    PenbridgeForgetDirectAddrsStoredBefore(nodeId, atMs)
   }
 }

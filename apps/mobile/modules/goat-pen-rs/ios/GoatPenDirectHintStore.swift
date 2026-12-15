@@ -14,12 +14,17 @@ final class GoatPenDirectHintStore: PenDirectHintStore {
     GoatPenDirectHints.hints(token: token, nodeId: nodeId, noisePub: noisePubB64)
   }
 
-  func observe(token: String, nodeId: String, noisePubB64: String, winner: String, raced: String, refused: Bool) throws -> String {
-    GoatPenDirectHints.observe(token: token, nodeId: nodeId, noisePub: noisePubB64, winner: winner, raced: raced, refused: refused)
+  func observe(token: String, nodeId: String, noisePubB64: String, phonePubB64: String, winner: String, raced: String, refused: Bool) throws -> String {
+    GoatPenDirectHints.observe(
+      token: token, nodeId: nodeId, noisePub: noisePubB64, phonePub: phonePubB64, winner: winner, raced: raced, refused: refused)
   }
 
-  func complete(reservation: String, token: String, nodeId: String, noisePubB64: String, answered: Bool, direct: String, relays: String) throws {
+  func complete(
+    reservation: String, token: String, nodeId: String, noisePubB64: String, phonePubB64: String, answered: Bool, direct: String,
+    relays: String
+  ) throws {
     GoatPenDirectHints.complete(
-      reservation: reservation, token: token, nodeId: nodeId, noisePub: noisePubB64, answered: answered, direct: direct, relays: relays)
+      reservation: reservation, token: token, nodeId: nodeId, noisePub: noisePubB64, phonePub: phonePubB64, answered: answered,
+      direct: direct, relays: relays)
   }
 }
