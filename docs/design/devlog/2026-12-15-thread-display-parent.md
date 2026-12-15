@@ -104,3 +104,14 @@ failures. The host scale test passed with exactly one change and one notificatio
 The ratchet check found an unwired cache, a test-only fixture outside the test directory,
 two lock expectations and a file over 1,000 lines. Removed the cache, split the fixture
 out, and made unavailable locks return errors. No cap changed.
+
+## Integration with project sections
+
+Merged goat2 8f523c4000 at c99117fdab. The Projects view recomputes counts and dots
+only for groups split by section visibility. The peer race and receipt tests now pass.
+Observed 271 passing Rust cases, one existing ignored store benchmark, 300 Web unit,
+45 client-runtime and 15 Chromium cases. Clippy, fmt, layers, recursive typecheck, lint,
+catalogs, discipline, diff and ratchets passed. The split bot route exceeded its gzip
+limit by 1,131 bytes. An entryIsolation test traced two static edges from the split
+column through surfaces.threads.ts to ThreadSidebarList. Moved the shared column
+exports to surfaces.threadColumn.ts. The graph test now passes.
