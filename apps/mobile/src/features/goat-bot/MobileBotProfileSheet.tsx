@@ -55,11 +55,14 @@ export function MobileBotProfileSheet(props: {
   readonly avatarActions?: MobileBotAvatarActions | undefined;
 }) {
   const gt = useSafeGT();
-  const [name, setName] = useState(props.draftName ?? props.initial.name);
+  // Compare edits with the same snapshot that seeded the form. A live refresh must
+  // never turn an untouched field into a write that reverses another client's edit.
+  const [initial] = useState(props.initial);
+  const [name, setName] = useState(props.draftName ?? initial.name);
   const [defaultFace] = useState(() => faceFromId(uuidv4()));
-  const [avatar, setAvatar] = useState(props.initial.avatar ?? (props.mode === "create" ? defaultFace.shape : ""));
-  const [avatarImageUrl, setAvatarImageUrl] = useState<string | null>(props.initial.avatarImageUrl ?? null);
-  const [avatarCrop, setAvatarCrop] = useState<BotAvatarCrop>(normalizeBotAvatarCrop(props.initial.avatarCrop));
+  const [avatar, setAvatar] = useState(initial.avatar ?? (props.mode === "create" ? defaultFace.shape : ""));
+  const [avatarImageUrl, setAvatarImageUrl] = useState<string | null>(initial.avatarImageUrl ?? null);
+  const [avatarCrop, setAvatarCrop] = useState<BotAvatarCrop>(normalizeBotAvatarCrop(initial.avatarCrop));
   const [previewUri, setPreviewUri] = useState<string | null>(null);
   const [avatarTab, setAvatarTab] = useState<"face" | "ai" | "upload">("face");
   const [aiPrompt, setAiPrompt] = useState("");
@@ -69,11 +72,11 @@ export function MobileBotProfileSheet(props: {
   const [aiCandidate, setAiCandidate] = useState<{ readonly mediaItemId: string; readonly previewUri: string } | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
-  const [purpose, setPurpose] = useState(props.initial.purpose);
-  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(props.initial.runtimeMode ?? "full-access");
-  const [finalConfirm, setFinalConfirm] = useState<boolean>(props.initial.finalConfirm === true);
-  const [instructions, setInstructions] = useState(props.initial.instructions ?? "");
-  const [color, setColor] = useState<string | null>(props.initial.color ?? (props.mode === "create" ? COLORS[defaultFace.color as keyof typeof COLORS].hex : null));
+  const [purpose, setPurpose] = useState(initial.purpose);
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>(initial.runtimeMode ?? "full-access");
+  const [finalConfirm, setFinalConfirm] = useState<boolean>(initial.finalConfirm === true);
+  const [instructions, setInstructions] = useState(initial.instructions ?? "");
+  const [color, setColor] = useState<string | null>(initial.color ?? (props.mode === "create" ? COLORS[defaultFace.color as keyof typeof COLORS].hex : null));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A new bot needs only a name and a look; what it is for and its model can come later.
@@ -184,16 +187,16 @@ export function MobileBotProfileSheet(props: {
       nameRef.current?.focus();
       return;
     }
-    const changes = { ...botProfileChanges(props.mode, props.initial, {
+    const changes = { ...botProfileChanges(props.mode, initial, {
       name,
       avatar,
       purpose,
       ...(!create && props.instructionsEditable === true ? { instructions } : {}),
       // Without the swatches the form never carries a colour, so an older server gets no key.
       ...(props.colorEditable === true ? { color } : {}),
-      ...(avatarImageUrl !== (props.initial.avatarImageUrl ?? null) ? { avatarImageUrl } : {}),
-      ...(avatarImageUrl && avatarCrop !== normalizeBotAvatarCrop(props.initial.avatarCrop) ? { avatarCrop } : {}),
-    }), ...(!create && runtimeMode !== (props.initial.runtimeMode ?? "full-access") ? { runtimeMode } : {}), ...(!create && finalConfirm !== (props.initial.finalConfirm === true) ? { finalConfirm } : {}) };
+      ...(avatarImageUrl !== (initial.avatarImageUrl ?? null) ? { avatarImageUrl } : {}),
+      ...(avatarImageUrl && avatarCrop !== normalizeBotAvatarCrop(initial.avatarCrop) ? { avatarCrop } : {}),
+    }), ...(!create && runtimeMode !== (initial.runtimeMode ?? "full-access") ? { runtimeMode } : {}), ...(!create && finalConfirm !== (initial.finalConfirm === true) ? { finalConfirm } : {}) };
     if (Object.keys(changes).length === 0 && props.extraChanged !== true) return props.onClose();
     setBusy(true);
     setError(null);

@@ -65,6 +65,7 @@ import {
 } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
+import { MobileBotProfileAvatar, useMobileBotRoster } from "../goat-bot";
 import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
@@ -107,6 +108,41 @@ function defaultApprovalOptions(
     { decision: "acceptForSession", label: gt("Allow session") },
     { decision: "decline", label: gt("Decline") },
   ];
+}
+
+function InboxThreadLabel({ item }: { readonly item: DecisionItem }) {
+  const gt = useSafeGT();
+  const shell = useThreadShell(item.ref);
+  return <>{shell?.title ?? item.routing.threadTitle ?? gt("GOAT")}</>;
+}
+
+function InboxParentLabel({ item }: { readonly item: DecisionItem }) {
+  const gt = useSafeGT();
+  const parent = useThreadShell(item.routing.parentRef ?? null);
+  const title = parent?.title ?? item.routing.parentTitle;
+  return (
+    <>
+      {title ? (
+        <Text className="text-xs text-foreground-muted">
+          {gt("Asked by an agent in {title}", { title })}
+        </Text>
+      ) : null}
+      {item.routing.routedTo === "parent" ? (
+        <Text className="text-xs text-foreground-muted">
+          {gt("{title} is handling this first. You can still answer.", { title: title ?? gt("Its parent agent") })}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function InboxBotFace({ item }: { readonly item: DecisionItem }) {
+  const roster = useMobileBotRoster();
+  const bot = roster.listedBots?.find((profile) =>
+    profile.environmentId === item.ref.environmentId &&
+    (profile.sessionThreadId === item.ref.threadId ||
+      profile.chatTabs?.some((tab) => tab.threadId === item.ref.threadId)));
+  return bot ? <MobileBotProfileAvatar profile={bot} size={18} /> : <WorkspaceBotGlyph shape="goat" size={18} />;
 }
 
 function InboxLoadingSkeleton() {
@@ -1041,7 +1077,7 @@ function FocusedInboxContent(props: {
                 <View key={current.id} className="gap-3">
                   <View className="flex-row items-center gap-2 px-1">
                     <View className="size-2 rounded-full bg-attention" />
-                    <WorkspaceBotGlyph shape="goat" size={18} />
+                    {thread?.source?.botId ? <InboxBotFace item={current} /> : <WorkspaceBotGlyph shape="goat" size={18} />}
                     <Text
                       numberOfLines={1}
                       className="min-w-0 flex-1 text-xs font-medium text-foreground-muted"
@@ -1303,7 +1339,7 @@ function FocusedInboxContent(props: {
                                   {title}
                                 </Text>
                                 <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                                  {kindLabel} · {item.routing.threadTitle ?? gt("GOAT")}
+                                  {kindLabel} · <InboxThreadLabel item={item} />
                                 </Text>
                               </View>
                               <SymbolView
@@ -1328,21 +1364,7 @@ function FocusedInboxContent(props: {
                                 testID={`inbox-group-expanded-${item.id}`}
                                 className="gap-3 border-t border-border-subtle bg-card-alt px-4 py-3.5"
                               >
-                                {item.routing.parentTitle ? (
-                                  <Text className="text-xs text-foreground-muted">
-                                    {gt("Asked by an agent in {title}", {
-                                      title: item.routing.parentTitle,
-                                    })}
-                                  </Text>
-                                ) : null}
-
-                                {item.routing.routedTo === "parent" ? (
-                                  <Text className="text-xs text-foreground-muted">
-                                    {gt("{title} is handling this first. You can still answer.", {
-                                      title: item.routing.parentTitle ?? gt("Its parent agent"),
-                                    })}
-                                  </Text>
-                                ) : null}
+                                <InboxParentLabel item={item} />
 
                                 {item.routing.escalation ? (
                                   <Text className="text-xs text-foreground-muted">

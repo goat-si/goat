@@ -53,6 +53,7 @@ export interface GoatBotTriggerBot {
   readonly role?: "main" | "member" | undefined;
   readonly avatar?: string | null | undefined;
   readonly color?: string | null | undefined;
+  readonly avatarSessionThreadId?: string | null | undefined;
   readonly avatarImageUrl?: string | null | undefined;
   readonly avatarCrop?: string | null | undefined;
   readonly purpose?: string | null | undefined;

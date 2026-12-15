@@ -10,6 +10,7 @@ export interface GoatBotTagTarget {
   readonly role: "main" | "member";
   readonly avatar: string | null;
   readonly color?: string | null | undefined;
+  readonly avatarSessionThreadId?: string | null | undefined;
   readonly avatarImageUrl?: string | null | undefined;
   readonly avatarCrop?: string | null | undefined;
   readonly purpose?: string | null | undefined;
@@ -64,6 +65,7 @@ export function selectActiveRosterBots(
       role: bot.role,
       avatar: bot.avatar,
       color: bot.color,
+      ...(bot.avatarImageUrl ? { avatarSessionThreadId: bot.sessionThreadId } : {}),
       avatarImageUrl: bot.avatarImageUrl,
       avatarCrop: bot.avatarCrop,
       purpose: bot.purpose,

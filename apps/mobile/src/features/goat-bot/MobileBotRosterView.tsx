@@ -33,7 +33,6 @@ import { useMobileMemberStatus } from "./useMobileMemberStatus";
 import { MobileBotRowSignalMarks } from "./MobileBotRowSignalMarks";
 import { useMobileBotRowSignals } from "./useMobileBotRowSignals";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
-import { goatBotPicture } from "./goatBotAvatarPicture";
 import { MobileNeedsYouStrip } from "./MobileNeedsYouStrip";
 import { useSafeGT } from "../../i18n/safeGT";
 
@@ -148,7 +147,7 @@ export function MobileBotRosterView(props: {
   });
   const mainFaceLabel = goatBotFaceLabel(mainFace.state);
   const mainEntry = props.bots.find((bot) => bot.kind === "main");
-  const mainEmoji = goatBotPicture(mainEntry?.profile?.avatar);
+  const mainEmoji = mainEntry?.profile?.avatar ?? null;
   const { scrollRef, rowRef, onScreen, measure, hold, settle, measureUnlessCoasting } =
     useRowOnScreen();
   // An emoji or custom image has no animated eyes, so the main row then never takes the one moving face.
@@ -226,6 +225,7 @@ export function MobileBotRosterView(props: {
                     motion={mainMotion}
                     emoji={mainEmoji}
                     avatarImageUrl={bot.profile?.avatarImageUrl}
+                    avatarSessionThreadId={bot.profile?.sessionThreadId}
                     avatarEnvironmentId={props.mainEnvironmentId ?? null}
                     imageCrop={bot.profile?.avatarCrop}
                     accent={bot.profile?.color ? goatBotAccent({ role: "member", color: bot.profile.color }) : undefined}
@@ -477,6 +477,7 @@ function MemberRow(props: {
         motion={null}
         emoji={bot.avatar ?? mobileGoatBotMemberPicture(bot)}
         avatarImageUrl={bot.avatarImageUrl}
+        avatarSessionThreadId={bot.sessionThreadId}
         avatarEnvironmentId={bot.environmentId}
         imageCrop={bot.avatarCrop}
         accent={goatBotAccent(bot)}

@@ -490,7 +490,7 @@ describe("BotsTabScreen live production data", () => {
     const environmentId = EnvironmentId.make("env-uuid-mac");
     const base = { botId: "review", role: "member" as const, name: "Before", purpose: "Read",
       environmentId, sessionThreadId: "review-chat", avatar: "bean", avatarImageUrl: null as string | null };
-    const draw = async (profile: typeof base, pinned: boolean) => {
+    const draw = async (profile: Omit<typeof base, "avatar"> & { avatar: string | null }, pinned: boolean) => {
       const others = ["first", "second"].map((botId) => ({
         kind: "member" as const, profile: { botId, name: botId },
       }));
@@ -499,7 +499,8 @@ describe("BotsTabScreen live production data", () => {
       await act(async () => root.render(<>
         <BotsTabScreen onOpenAccountMenu={() => {}} />
         <GoatBotHeaderFace activity={null} title={profile.name} emoji={profile.avatar}
-          avatarImageUrl={profile.avatarImageUrl} avatarEnvironmentId={environmentId} />
+          avatarImageUrl={profile.avatarImageUrl} avatarEnvironmentId={environmentId}
+          avatarSessionThreadId={profile.sessionThreadId} />
       </>));
     };
     const edit = (name: string, avatarImageUrl: string | null) => {
@@ -521,6 +522,10 @@ describe("BotsTabScreen live production data", () => {
       await draw(edit("Review", replacement), true);
       expect(row()?.querySelector("img")?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + replacement);
       expect(host.querySelector("header img")?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + replacement);
+      await draw({ ...edit("Review", replacement), sessionThreadId: "goat2-remote:studio%3A1:chat" }, true);
+      for (const img of [row()?.querySelector("img"), host.querySelector("header img")]) {
+        expect(img?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + replacement + "?machine=studio%3A1");
+      }
       await draw(edit("Review", null), true);
       expect(host.querySelector("img")).toBeNull();
       expect([...row()!.querySelectorAll("path")].some((node) => node.getAttribute("d") === SHAPES.bean.body)).toBe(true);
@@ -796,12 +801,10 @@ describe("BotsTabScreen live production data", () => {
     ]);
     expect(host.querySelector('[data-testid="bots-needs-you-dot"]')).not.toBeNull();
     const needsYouOf = (name: string) =>
-      host
-        .querySelector('button[aria-label^="Open ' + name + '"] [data-needs-you]')
-        ?.getAttribute("data-needs-you");
-    expect(needsYouOf("Ops Bot")).toBe("true");
-    expect(needsYouOf("Docs Bot")).toBe("false");
-    expect(needsYouOf("Nightly Bot")).toBe("true");
+      host.querySelector('button[aria-label^="Open ' + name + '"] [data-testid="bots-needs-you-dot"]');
+    expect(needsYouOf("Ops Bot")).not.toBeNull();
+    expect(needsYouOf("Docs Bot")).toBeNull();
+    expect(needsYouOf("Nightly Bot")).not.toBeNull();
     expect(text).not.toContain("Fleet health");
     expect(text).not.toContain("Allow git push?");
     expect(text).not.toContain("Rotate the build cache?");

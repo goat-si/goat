@@ -498,7 +498,7 @@
     "barrel apps/mobile/src/features/workspace/AndroidWorkspaceSidebar.android.tsx -> mobile:features/settings": 1,
     "barrel apps/mobile/src/features/workspace/BotsTabNewBotSheet.tsx -> mobile:features/goat-bot": 5,
     "barrel apps/mobile/src/features/workspace/BotsTabScreen.tsx -> mobile:features/fleet": 4,
-    "barrel apps/mobile/src/features/workspace/BotsTabScreen.tsx -> mobile:features/goat-bot": 10,
+    "barrel apps/mobile/src/features/workspace/BotsTabScreen.tsx -> mobile:features/goat-bot": 8,
     "barrel apps/mobile/src/features/workspace/BotsTabScreen.tsx -> mobile:features/settings": 1,
     "barrel apps/mobile/src/features/workspace/BotsTabScreen.tsx -> mobile:features/showcase": 1,
     "barrel apps/mobile/src/features/workspace/InboxTabScreen.tsx -> mobile:features/decisions": 5,

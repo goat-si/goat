@@ -21,6 +21,9 @@ for (const scheme of ["light", "dark"] as const) {
     const selected = page.locator("[data-bot-sidebar] [data-selected=true][role=button]").first();
     await expect(selected).toBeVisible();
     const botId = await selected.getAttribute("data-tile") ?? await selected.getAttribute("data-bot-row");
+    await expect(page.locator(".bh-inspector-hero-name")).toBeVisible();
+    await expect(page.locator("[data-bot-chat-column]")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => true));
     const shots = process.env.UX_SHOT_DIR;
     if (shots) await page.screenshot({ path: `${shots}/before-${scheme}.png` });
     await page.evaluate(({ botId, path }) => {
@@ -36,7 +39,9 @@ for (const scheme of ["light", "dark"] as const) {
     const photo = selected.locator("img");
     await expect(photo).toHaveAttribute("src", new RegExp(path));
     await expect.poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-    await expect(page.locator('[data-bot-avatar-image="true"] img').filter({ visible: true }).nth(2)).toBeVisible();
+    const title = page.getByText("Build review", { exact: true }).filter({ visible: true }).first();
+    await expect(title.locator("..").locator("img")).toHaveAttribute("src", new RegExp(path));
+    await expect(page.locator("[data-inspector-face-btn] img")).toHaveAttribute("src", new RegExp(path));
     if (shots) await page.screenshot({ path: `${shots}/after-${scheme}.png` });
     await page.evaluate((botId) => {
       const fake = (window as unknown as DemoWindow).__goat2FakeHost;

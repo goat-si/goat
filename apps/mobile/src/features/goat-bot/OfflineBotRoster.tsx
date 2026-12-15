@@ -1,4 +1,3 @@
-import { goatBotAccent } from "@goat2/client-runtime/goatBot";
 import { MAIN_BOT_ID, type EnvironmentId } from "@goat2/contracts";
 import type { ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
@@ -6,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
-import { GoatBotFaceAvatar } from "./GoatBotFace";
+import { MobileBotProfileAvatar } from "./MobileBotProfileAvatar";
 import { useOfflineBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -87,6 +86,7 @@ export default function OfflineBotRoster(props: {
       )}
       <OfflineBotRow
         name={main?.name ?? "GOAT Bot"}
+        environmentId={computer}
         row={main}
         count={counts.get(main?.botId ?? MAIN_BOT_ID)}
         hasMore={hasMore}
@@ -98,6 +98,7 @@ export default function OfflineBotRoster(props: {
           <OfflineBotRow
             key={row.botId}
             name={row.name}
+            environmentId={computer}
             row={row}
             count={counts.get(row.botId)}
             hasMore={hasMore}
@@ -109,6 +110,7 @@ export default function OfflineBotRoster(props: {
 }
 
 function OfflineBotRow(props: {
+  readonly environmentId: EnvironmentId | null;
   readonly name: string;
   readonly row?: NonNullable<OfflineBotSummary["bots"]>["data"][number] | undefined;
   readonly count?: number | undefined;
@@ -118,12 +120,7 @@ function OfflineBotRow(props: {
   const gt = useSafeGT();
   const content = (
     <>
-      <GoatBotFaceAvatar
-        state="sleeping"
-        size={40}
-        emoji={props.row?.avatar}
-        accent={props.row ? goatBotAccent(props.row) : null}
-      />
+      <MobileBotProfileAvatar profile={props.row} environmentId={props.environmentId} state="sleeping" size={40} />
       <Text className="flex-1 text-base font-semibold text-foreground">{props.name}</Text>
       {props.count === undefined ? null : (
         <Text className="text-sm text-foreground-muted">

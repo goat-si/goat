@@ -206,3 +206,22 @@ it("the chat asks Home to open while the bot cannot take messages", async () => 
     screenSession.availability = "ready";
   }
 });
+
+it("refreshes the open header and an existing proactive message on a photo-only profile edit", async () => {
+  const member = memberNamed("scout", "Scout");
+  const { view, button } = await open(member, { rows: [{ ...bot, proactive: true, firstInGroup: true }] });
+  const path = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+  try {
+    const updated = { ...member, avatarImageUrl: path, avatarCrop: "square" as const };
+    await view.rerender(<GoatBotScreen visible member={updated} />);
+    expect(button("Chip Scout")?.getAttribute("data-photo")).toBe(path);
+    expect(button("Chip Scout")?.getAttribute("data-crop")).toBe("square");
+    expect(view.container.querySelector("[data-avatar][data-photo]")?.getAttribute("data-photo")).toBe(path);
+    await view.rerender(<GoatBotScreen visible member={{ ...member, name: "Reviewer" }} />);
+    expect(button("Chip Reviewer")).toBeDefined();
+    expect(view.container.querySelector("[data-photo]")).toBeNull();
+  } finally {
+    await view.unmount();
+    screenSession.rows = [];
+  }
+});

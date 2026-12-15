@@ -10,6 +10,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  applyGoat2BotsSnapshot,
   archiveGoat2Bot,
   createGoat2Bot,
   ensureGoat2Bot,
@@ -642,4 +643,31 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
     expect(fallbackRes.projectId).toBe("goat2-folder:/");
     expect(fallbackRes.projectId).not.toBe("goat2-folder:");
   });
+});
+
+it("round trips a main profile edit, preserves its photo on rename and restores the selected preset on removal", async () => {
+  const image = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+  await run(Effect.scoped(Effect.gen(function* () {
+    let profile = MAIN_BOT;
+    const host = makeHostDouble({ command: (frame) => {
+      if (frame.type !== "update_bot") throw new Error("Unexpected command");
+      profile = { ...profile, name: frame.name ?? profile.name, purpose: frame.purpose ?? profile.purpose,
+        face: frame.face ?? profile.face };
+      return { type: "command_result", ok: true, value: { bot: profile } };
+    } });
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    applyGoat2BotsSnapshot(wire, [MAIN_BOT]);
+    const botId = BotId.make("main");
+    yield* updateGoat2Bot(wire, { botId, avatarImageUrl: image, avatarCrop: "rounded" });
+    yield* updateGoat2Bot(wire, { botId, name: "Review", purpose: "Check builds" });
+    expect((yield* listGoat2Bots(wire, {})).bots[0]).toMatchObject({
+      name: "Review", purpose: "Check builds", avatarImageUrl: image, avatarCrop: "rounded",
+    });
+    yield* updateGoat2Bot(wire, { botId, avatar: "bean", avatarImageUrl: null });
+    const updated = (yield* listGoat2Bots(wire, {})).bots[0];
+    expect(updated?.avatar).toBe("bean");
+    expect(updated?.avatarImageUrl).toBeUndefined();
+    expect(updated?.avatarCrop).toBeUndefined();
+  })));
 });

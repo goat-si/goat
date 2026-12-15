@@ -72,6 +72,18 @@ function useMobileBotProfiles(botId?: string) {
     [environmentId, enabled, supportsMembers, owner],
   );
   const profiles = useEnvironmentQuery(list);
+  // A secondary forwards cards, but the Hub roster comes from a one-shot list_bots read.
+  // Only reread the mounted owner key, never the secondary's ordinary roster or disk cache.
+  const active = useAppActive();
+  const refreshRemote = active && list && owner && owner.nodeId !== environmentId &&
+    !profiles.isPending && !queryDenied(profiles.cause) ? profiles.refresh : null;
+  const remoteKey = refreshRemote && owner ? JSON.stringify(expectedOwner(owner)) : null;
+  // oxlint-disable-next-line goat/react-effect-budget -- Match Web poolMainBot's interval. Cancel on owner change, background or pending query.
+  useEffect(() => {
+    if (!refreshRemote) return;
+    const timer = setInterval(refreshRemote, 60_000);
+    return () => clearInterval(timer);
+  }, [refreshRemote, list, remoteKey]);
   // The per-computer cache has no cluster or generation key. Even a directly
   // paired Hub has a different list query from an ordinary computer preview.
   // Never let those two answers overwrite each other on every cache update.
@@ -100,6 +112,7 @@ function useMobileBotProfiles(botId?: string) {
     profiles,
     kept,
     bots,
+    active,
     loadingHome: home.prefsLoading,
   };
 }
@@ -116,6 +129,7 @@ export function useMobileBotRoster() {
     profiles,
     kept,
     bots,
+    active,
     loadingHome,
   } = useMobileBotProfiles();
   const denied = queryDenied(profiles.cause);
@@ -147,7 +161,6 @@ export function useMobileBotRoster() {
     : { summary: null, bots: summary === undefined || loadingHome ? [] : full };
   const readable = useComputerReadable(environmentId);
   const restarting = useComputerStartingOver(profiles.error != null ? environmentId : null);
-  const active = useAppActive();
   const retried = useRef<string | null>(null);
   const retry =
     (readable || restarting) && !denied && profiles.error !== null && !profiles.isPending

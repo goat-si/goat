@@ -3,7 +3,7 @@ import { useCallback, useMemo } from "react";
 import type { EnvironmentId } from "@goat2/contracts";
 import type { MediaGenerateImageArgs } from "@goat2/client";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
-import { sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
+import { mobileBotAvatarRequestPath } from "./mobileBotAvatarPath";
 import { environmentPresentations } from "../../state/presentation";
 import { loadImagePicker } from "../../native/lazyNativeModules";
 import { isGoat2PenTarget } from "../settings/SettingsRouteScreen.logic";
@@ -178,9 +178,10 @@ async function adoptAvatarAiPreview(
 async function resolveAvatarPreviewUri(
   target: Goat2PenConnectionTarget | null,
   avatarUrl: string,
+  sessionThreadId?: string,
 ): Promise<string | null> {
   if (!target) return null;
-  const safe = sanitizeBotAvatarPath(avatarUrl);
+  const safe = mobileBotAvatarRequestPath(avatarUrl, sessionThreadId);
   if (!safe) return null;
   try {
     return await fetchPenAssetToCache({ target, relativeUrl: safe });
@@ -191,6 +192,7 @@ async function resolveAvatarPreviewUri(
 
 export function useMobileBotAvatarActions(
   environmentId: EnvironmentId | null | undefined,
+  sessionThreadId?: string,
 ): MobileBotAvatarActions | undefined {
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
   const target: Goat2PenConnectionTarget | null = useMemo(() => {
@@ -239,8 +241,8 @@ export function useMobileBotAvatarActions(
   );
 
   const resolveAvatarUrlToPreview = useCallback(
-    (avatarUrl: string) => resolveAvatarPreviewUri(target, avatarUrl),
-    [target],
+    (avatarUrl: string) => resolveAvatarPreviewUri(target, avatarUrl, sessionThreadId),
+    [target, sessionThreadId],
   );
 
   if (!environmentId) return undefined;

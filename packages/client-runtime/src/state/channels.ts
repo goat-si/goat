@@ -171,10 +171,25 @@ export function createChannelEnvironmentAtoms<R, E>(
     request.input.checkSnoozes.length <= CHANNEL_BOT_THREADS_SNOOZE_CHECK_LIMIT
       ? checkBotSnoozeBatch(request)
       : checkBotSnoozeBatches(JSON.stringify(request));
+  // The GOAT 2 adapter distinguishes profile changes from task traffic on the same stream.
+  // Older sessions expose only the shared revision. A new subscription starts its own sequence.
+  const rosterSignal = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const change = get(alertTaskChanges(environmentId));
+      if (!change || !("value" in change)) return null;
+      const event = change.value;
+      const revision = "rosterRevision" in event ? event.rosterRevision : event.revision;
+      return `${change.subscription}:${revision}`;
+    }),
+  );
   const listBots = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:channel:list-bots",
     tag: CHANNEL_GATEWAY_WS_METHODS.listBots,
     staleTimeMs: 2_000,
+    refreshTrigger: ({ environmentId, input }) =>
+      input.expectedPoolOwner && input.expectedPoolOwner.nodeId !== environmentId
+        ? undefined
+        : rosterSignal(environmentId),
   });
   // The roster lists deleted members too; settings list only the others.
   const refreshBots = (

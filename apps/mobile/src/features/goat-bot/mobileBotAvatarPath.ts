@@ -1,3 +1,4 @@
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
 
 function isDirectLocalUri(value: string): boolean {
@@ -16,4 +17,12 @@ export function hasMobileBotAvatarImage(avatarImageUrl: string | null | undefine
     directMobileBotAvatarUri(avatarImageUrl) !== null ||
     sanitizeBotAvatarPath(avatarImageUrl) !== null
   );
+}
+
+/** Only a validated avatar path and the roster's encoded session may select an asset and peer. */
+export function mobileBotAvatarRequestPath(value: string | null | undefined, sessionThreadId?: string | null) {
+  const path = sanitizeBotAvatarPath(value);
+  if (!path) return null;
+  const owner = sessionThreadId ? decodeRemoteMachineThreadId(sessionThreadId)?.nodeId : undefined;
+  return owner ? `${path}?machine=${encodeURIComponent(owner)}` : path;
 }

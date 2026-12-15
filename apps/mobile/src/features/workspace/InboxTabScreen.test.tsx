@@ -163,6 +163,8 @@ vi.mock("../../i18n/I18nProvider", () => ({
         )
       : source,
 }));
+vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: [] }) }));
+vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("../../state/entities", () => ({
   useThreadShell: (ref: ScopedThreadRef | null) => mocks.threadShells.find((s) =>
     s.environmentId === ref?.environmentId && s.id === ref?.threadId) ?? null,

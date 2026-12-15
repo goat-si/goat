@@ -9,8 +9,8 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type * as RpcSession from "../rpc/session.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
-import { applyGoat2BotsSnapshot, applyGoat2BotChanged, listGoat2Bots, subscribeGoat2BotTaskChanges } from "../goat2/botMethods.ts";
-import type { Goat2Wire } from "../goat2/wire.ts";
+import { applyGoat2BotsSnapshot, applyGoat2BotChanged, listGoat2Bots, notifyGoat2BotTaskChange, subscribeGoat2BotTaskChanges } from "../goat2/botMethods.ts";
+import type { Goat2Wire } from "../goat2/threadRegistry.ts";
 import { createChannelEnvironmentAtoms } from "./channels.ts";
 import { makeEnvironmentQueryHarness, QUERY_ENVIRONMENT } from "./runtimeTestSupport.ts";
 
@@ -121,7 +121,8 @@ it.effect("an open alert detail reads the recorded answer when another client an
 it.effect("a profile changed on another client replaces both mounted roster reads without a task or a remount", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const changed = yield* Deferred.make<void>();
+      const initial = yield* Deferred.make<void>();
+      const taskOnly = yield* Deferred.make<void>();
       const observed = yield* Deferred.make<void>();
       const environmentId = QUERY_ENVIRONMENT.environmentId;
       const wire = { hello: Effect.succeed({ environmentId }), closed: Effect.never } as unknown as Goat2Wire;
@@ -132,8 +133,12 @@ it.effect("a profile changed on another client replaces both mounted roster read
       };
       const avatarImageUrl = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
       applyGoat2BotsSnapshot(wire, [original]);
+      let requests = 0;
       const session = { client: {
-        [CHANNEL_GATEWAY_WS_METHODS.listBots]: (input: Parameters<typeof listGoat2Bots>[1]) => listGoat2Bots(wire, input),
+        [CHANNEL_GATEWAY_WS_METHODS.listBots]: (input: Parameters<typeof listGoat2Bots>[1]) => {
+          requests += 1;
+          return listGoat2Bots(wire, input);
+        },
         [CHANNEL_GATEWAY_WS_METHODS.subscribeTaskChanges]: () => subscribeGoat2BotTaskChanges(wire),
       } } as unknown as RpcSession.RpcSession;
       const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession: session });
@@ -144,7 +149,7 @@ it.effect("a profile changed on another client replaces both mounted roster read
       registry.subscribe(revisions, (result) => {
         const event = Option.getOrUndefined(AsyncResult.value(result));
         if (!event || !("value" in event)) return;
-        const ready = event.value.revision === 1 ? changed : observed;
+        const ready = event.value.revision === 1 ? initial : event.value.revision === 2 ? taskOnly : observed;
         registry.schedulerAsync.makeDispatcher().scheduleTask(() => Deferred.doneUnsafe(ready, Exit.void), 0);
       });
       const reads = [{}, { includeDeleted: true }].map((input) => {
@@ -152,8 +157,12 @@ it.effect("a profile changed on another client replaces both mounted roster read
         registry.mount(list);
         return AtomRegistry.getResult(registry, list, { suspendOnWaiting: true });
       });
-      yield* Deferred.await(changed);
+      yield* Deferred.await(initial);
       for (const read of reads) expect((yield* read).bots[0]?.name).toBe("Scout");
+      const count = requests;
+      notifyGoat2BotTaskChange(wire);
+      yield* Deferred.await(taskOnly);
+      expect(requests).toBe(count);
       applyGoat2BotChanged(wire, {
         ...original, name: "Review", purpose: "Review builds",
         face: { ...original.face, imageUrl: avatarImageUrl, imageCrop: "square" },
