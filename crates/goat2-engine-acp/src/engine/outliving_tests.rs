@@ -549,3 +549,176 @@ fn outliving_capacity_eviction_marks_had_expired() {
         "capacity eviction of an unreported outliving command must trip had_expired"
     );
 }
+
+#[tokio::test]
+async fn swarm_inboxes_staggered_keep_parent_live_until_both_finish() {
+    swarm_inboxes(true).await;
+}
+
+#[tokio::test]
+async fn swarm_inboxes_simultaneous_keep_parent_live_until_both_finish() {
+    swarm_inboxes(false).await;
+}
+
+// Exercise the real session notification, disk watch, and prompt settlement paths. No mock
+// process or timer-based ordering: the second worker finishes only after the first item arrives.
+async fn swarm_inboxes(staggered: bool) {
+    use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+    use crate::agents::antigravity_auth::AntigravityProfile;
+    const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    let dir = tempfile::tempdir().unwrap();
+    let (mut shared, mut rx) = test_shared_with(None, Some(InitializeInfo::default()));
+    let fields = Arc::get_mut(&mut shared).unwrap();
+    fields.flavor = Arc::new(Antigravity {
+        launch: Some(AntigravityLaunch {
+            installation: AntigravityInstallation {
+                executable_path: "agy".into(),
+                harness_path: None,
+                version: Some("1.5.28".into()),
+                managed: false,
+            },
+            profile: AntigravityProfile::new(dir.path(), "true".into()),
+            runtime_temp_directory: None,
+            base_env: Some(HashMap::new()),
+        }),
+        ..Default::default()
+    });
+    fields.session_id = OnceLock::from(PARENT.to_owned());
+    fields.subagent_idle_watch = Some(SubagentIdleWatch {
+        poll_interval: Duration::from_millis(10),
+        quiet: Duration::ZERO,
+    });
+    fields.deferred_finalize = Duration::ZERO;
+    let state = fields.state.get_mut().unwrap();
+    state
+        .subagents
+        .configure("thread-1".into(), "antigravity", "antigravity");
+    state.subagents.set_session(PARENT);
+    state.turn = Some(active_turn(1, "audit"));
+
+    let brain = |id: &str| {
+        dir.path()
+            .join(format!("antigravity-acp/brain/{id}/.system_generated"))
+    };
+    let write = |path: PathBuf, body: Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("{body}\n")).unwrap();
+    };
+    let launch = |id: &str| {
+        write(
+            brain(id).join("messages/launch.json"),
+            json!({
+                "sender": PARENT, "recipient": id, "sourceMetadata":{"tool":{
+                    "conversationId": PARENT, "toolCall":{"name":"swarm","id":"batch"}
+                }}
+            }),
+        )
+    };
+    let done = |id: &str, answer: &str| {
+        write(
+            brain(id).join("logs/transcript.jsonl"),
+            json!({
+                "step_index":1, "type":"PLANNER_RESPONSE","status":"DONE","content":answer,"tool_calls":[]
+            }),
+        )
+    };
+    for (id, role) in [(CHILD_A, "audit-1"), (CHILD_B, "audit-2")] {
+        write(
+            brain(PARENT).join(format!("subagents/{id}.json")),
+            json!({
+                "conversationId":id, "subagentDescriptor":{"role":format!("Swarm Worker ({role})")}
+            }),
+        );
+    }
+    // Worker 2 wins the race despite sorting second by descriptor.
+    launch(CHILD_B);
+    if !staggered {
+        launch(CHILD_A);
+    }
+    done(CHILD_B, "second answer");
+    for update in [
+        json!({"sessionUpdate":"tool_call","toolCallId":"batch","title":"Run swarm",
+               "kind":"other","status":"in_progress","rawInput":{
+                   "action":"add","name":"audit","tasks":["first","second"]}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","status":"completed"}),
+    ] {
+        shared.on_notification(
+            "session/update",
+            json!({"sessionId":PARENT,"update":update}),
+        );
+    }
+    let first = next_subagent_item(&mut rx).await;
+    // A normal launch alongside the swarm still uses agy's complete-on-turn-end rule.
+    if !staggered {
+        shared.on_notification("session/update", json!({"sessionId":PARENT,"update":{
+            "sessionUpdate":"tool_call","toolCallId":"single","title":"Run invoke_subagent",
+            "kind":"other","status":"completed","rawInput":{"Role":"solo","Prompt":"independent"}
+        }}));
+    }
+    assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason":"end_turn"}))));
+    {
+        let guard = shared.state.lock().unwrap();
+        let turn = guard
+            .turn
+            .as_ref()
+            .expect("worker 1 must still hold the parent");
+        assert!(turn.prompt_settled.is_some() && deferred_work(&guard, turn));
+    }
+    assert_eq!(first.title.as_deref(), Some("@audit-2"));
+    assert!(
+        matches!(&first.body, TurnItemBody::Subagent {child_session_id: Some(id), result: Some(result), ..}
+        if id == CHILD_B && result == "second answer")
+    );
+    if staggered {
+        launch(CHILD_A);
+    }
+    done(CHILD_A, "first answer");
+    let last = next_subagent_item(&mut rx).await;
+    assert_ne!(first.id, last.id);
+    assert_eq!(last.title.as_deref(), Some("@audit-1"));
+    assert!(
+        matches!(&last.body, TurnItemBody::Subagent {child_session_id: Some(id), result: Some(result), ..}
+        if id == CHILD_A && result == "first answer")
+    );
+    if !staggered {
+        let single = next_subagent_item(&mut rx).await;
+        assert_eq!(single.title.as_deref(), Some("solo"));
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await.unwrap() {
+                EngineEvent::TurnFinished { turn_id, outcome } => {
+                    assert_eq!((turn_id, outcome), ("turn-1".to_owned(), TurnOutcome::Done));
+                    break;
+                }
+                EngineEvent::ItemCompleted { item, .. }
+                    if matches!(item.body, TurnItemBody::Subagent { .. }) =>
+                {
+                    panic!("duplicate child")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("last worker releases the parent");
+}
+
+async fn next_subagent_item(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> TurnItem {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rx.recv().await.unwrap() {
+                EngineEvent::ItemCompleted { item, .. }
+                    if matches!(item.body, TurnItemBody::Subagent { .. }) =>
+                {
+                    assert_eq!(item.status, TurnItemStatus::Completed);
+                    return *item;
+                }
+                EngineEvent::TurnFinished { .. } => panic!("parent ended before both workers"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("expected a completed subagent item")
+}

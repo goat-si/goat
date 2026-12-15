@@ -1026,6 +1026,13 @@ impl AcpFlavor for Antigravity {
     fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
         antigravity_subagent::subagent_update(tool)
     }
+    fn subagent_batch(
+        &self,
+        tool: &ToolState,
+        update: &SubagentUpdate,
+    ) -> Option<(crate::flavor::SubagentBatch, Vec<SubagentUpdate>)> {
+        antigravity_subagent::subagent_batch(tool, update)
+    }
     /// v1 `subagentsIdleOnTurnCompletion: true` (AntigravityAdapterV2.ts:257), mapped to
     /// `TurnItemStatus::Completed` in GOAT 2 so host/store/UI treat settled subagents as terminal.
     fn subagents_complete_on_turn_completion(&self) -> bool {

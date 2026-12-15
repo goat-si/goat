@@ -509,6 +509,72 @@ async fn the_person_enrols_a_moved_thread_from_the_next_sequence_only() {
     assert_eq!(plain["error"]["reason"], "forbidden", "{plain}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn membership_boundary_join_checks_both_threads_lineage_before_creating_board() {
+    use goat2_contracts::{
+        DISCORD_CONVERSATION_THREAD_PREFIX, ItemId, LogEvent, ParentRef, ThreadKind,
+    };
+
+    let h = harness().await;
+    let personal = thread(&h, "personal").await;
+    let channel = ThreadId::new(format!("{DISCORD_CONVERSATION_THREAD_PREFIX}channel"));
+    let worker = ThreadId::new("thr_channel_child");
+    let store = h.host.store();
+    let LogEvent::ThreadCreated(created) = store.read_after(&personal, 0).unwrap()[0].event.clone()
+    else {
+        panic!("missing thread creation");
+    };
+    let mut created = *created;
+    created.client_request_id = None;
+    created.request_hash = None;
+    store.create(&channel, created.clone()).unwrap();
+    created.kind = ThreadKind::Worker;
+    created.parent = Some(ParentRef {
+        thread_id: channel.clone(),
+        by_item_id: ItemId::from("item"),
+        wake_policy: Default::default(),
+    });
+    store.create(&worker, created).unwrap();
+    let mut ws = connect(&h).await;
+    let mut seen = Vec::new();
+    for (req, owner, member) in [
+        ("member", &personal, &worker),
+        ("owner", &worker, &personal),
+        ("external", &worker, &channel),
+    ] {
+        let answer = ask(
+            &mut ws,
+            &mut seen,
+            json!({"type": "board_action", "reqId": req, "clientRequestId": req,
+                   "action": {"action": "join_thread", "boardId": BoardId::for_owner(owner),
+                              "threadId": member}}),
+        )
+        .await;
+        if member == &channel {
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(
+                answer["value"]["boardAction"]["result"]["membership"]["trustPartition"],
+                "external"
+            );
+        } else {
+            assert_eq!(answer["error"]["reason"], "forbidden", "{answer}");
+            assert!(board_dirs(&h.data).is_empty());
+        }
+    }
+
+    // A board created with a stale personal partition must not admit the external worker.
+    create_board(&h, &channel).await;
+    let stale = ask(
+        &mut ws,
+        &mut seen,
+        json!({"type": "board_action", "reqId": "stale", "clientRequestId": "stale",
+               "action": {"action": "join_thread", "boardId": BoardId::for_owner(&channel),
+                          "threadId": worker}}),
+    )
+    .await;
+    assert_eq!(stale["error"]["reason"], "forbidden", "{stale}");
+}
+
 #[test]
 fn paired_phones_read_and_act_on_boards_by_scope() {
     let frame = |value: Value| -> ClientFrame { serde_json::from_value(value).unwrap() };

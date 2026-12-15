@@ -23,7 +23,7 @@ use goat2_contracts::{BoardId, BoardPostResult, BoardWaitResult};
 use goat2_host_ports::board::{BoardError, BoardServiceError, BoardTool, dispatch_tool};
 use serde_json::Value;
 
-use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
+use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost};
 use crate::core::Host;
 
 use access::{Access, MEMBERSHIP};
@@ -57,6 +57,23 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
     let access = match Access::resolve(host, caller, &board_id) {
         Ok(access) => access,
         Err(error) => return errors::surface(error, None),
+    };
+    // Admission covers lazy creation and enrolment as well as the post itself. A worker
+    // posting to a bot's board needs the same guard as a remote child on that board.
+    let _write = if tool == BoardTool::Post {
+        match host.begin_board_write(&board_id).await {
+            Ok(guard) => guard,
+            Err(reason) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "board_frozen",
+                    format!("This board's Hub takes no writes now ({reason}); retry"),
+                    true,
+                );
+            }
+        }
+    } else {
+        None
     };
     match run(host, caller, &access, tool, args).await {
         Ok(value) if tool == BoardTool::Wait => {

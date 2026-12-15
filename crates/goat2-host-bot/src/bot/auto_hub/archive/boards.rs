@@ -2,16 +2,20 @@
 //! travel as their journals (`board.jsonl`, the authoritative record: events, memberships with
 //! `joinedAtSeq` and `membershipGeneration`, parked waiters, delivery receipts, plan revisions and the
 //! effective wake policy in its header), with the push wakes still waiting in this machine's outbox
-//! and the wake receipts of the moved threads. Free text is redacted; ids are never rewritten except
-//! the moved threads', which the destination renames with the rest of the conversation. Snapshots
+//! and the wake receipts of the moved threads. The journal names uploads by handle, so their
+//! bytes and the metadata needed to resolve them travel separately. Free text is redacted. Only
+//! moved thread identities change when the destination renames the conversations. Snapshots
 //! are derived, so the destination rebuilds them from the journal on first open.
 
 use super::*;
-use goat2_contracts::BoardId;
+use goat2_contracts::{
+    BOARD_ATTACHMENTS_MAX, BOARD_ATTACHMENTS_MAX_TOTAL_BYTES, BlobRef, BoardId,
+    attachment_upload::AttachmentUploadRequest,
+};
 use goat2_host_peer::board_wake::{
     BoardWakeOutbox, BoardWakeReceipts, OutboxEntry, WakeReceipt, rethread_wake_id,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const VERSION: u32 = 1;
 /// The fields of a journal line that hold a person's or an agent's words.
@@ -23,6 +27,9 @@ pub(super) struct Boards {
     v: u32,
     /// By owner thread, as named on the source.
     boards: BTreeMap<ThreadId, Board>,
+    /// One copy per digest across all boards. Chat history has its own reference walk.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    blobs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     outbox: Vec<OutboxEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -35,6 +42,180 @@ struct Board {
     /// SHA-256 of the journal lines below, one per line, each followed by a newline.
     sha256: String,
     lines: Vec<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    attachments: BTreeMap<String, Attachment>,
+}
+
+/// Only the finished upload's public metadata travels. Never carry a PUT token, caller or retry key.
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Attachment {
+    request: AttachmentUploadRequest,
+    sha256: String,
+    extension: String,
+}
+
+impl Attachment {
+    fn size(&self) -> u64 {
+        match &self.request {
+            AttachmentUploadRequest::File { size_bytes, .. }
+            | AttachmentUploadRequest::Image { size_bytes, .. } => *size_bytes,
+        }
+    }
+}
+
+// Walk the committed event records only. Check the per-post limits even for reused handles.
+fn visit_attachments(lines: &[Value], mut size: impl FnMut(&str) -> ResultOf<u64>) -> ResultOf<()> {
+    for line in lines {
+        let Some(ids) = line.get("event").and_then(|e| e.get("attachmentIds")) else {
+            continue;
+        };
+        let ids = ids.as_array().ok_or("invalid Hub board attachment list")?;
+        if ids.len() > BOARD_ATTACHMENTS_MAX || line["kind"] != "event" {
+            return Err("invalid Hub board attachment count".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut remaining = BOARD_ATTACHMENTS_MAX_TOTAL_BYTES;
+        for id in ids {
+            let id = id.as_str().ok_or("invalid Hub board attachment")?;
+            if !id.strip_prefix("att_").is_some_and(|s| {
+                !s.is_empty()
+                    && s.len() <= 96
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            }) || !seen.insert(id)
+            {
+                return Err("invalid Hub board attachment handle".into());
+            }
+            remaining = remaining
+                .checked_sub(size(id)?)
+                .ok_or("Hub board post exceeds budget")?;
+        }
+    }
+    Ok(())
+}
+
+fn valid_extension(ext: &str) -> bool {
+    (1..=10).contains(&ext.len())
+        && ext != "part"
+        && ext
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// On Unix use the same held-folder walk as Board admission, including a nonblocking open
+/// in case an upload was replaced with a FIFO. Elsewhere use the archive's link checks.
+fn read_upload(root: &Path, path: &Path, limit: usize) -> ResultOf<Vec<u8>> {
+    let relative = path.strip_prefix(root).map_err(|_| "outside Hub root")?;
+    #[cfg(unix)]
+    {
+        use goat2_host_core::files::anchored::{hold_root, open_file_in};
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let file = hold_root(root)
+            .and_then(|(_, fd)| open_file_in(&fd, relative))
+            .map_err(|_| "missing or unsafe Hub board upload")?;
+        let meta = file
+            .metadata()
+            .map_err(|_| "cannot inspect Hub board upload")?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() > limit as u64 {
+            return Err("invalid Hub board upload file".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "cannot read Hub board upload")?;
+        if bytes.len() > limit {
+            return Err("excessive Hub board upload".into());
+        }
+        Ok(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        directory(
+            root,
+            &root.join(relative.parent().ok_or("missing upload parent")?),
+            false,
+        )?;
+        read(path, limit)?.ok_or_else(|| "missing Hub board upload".into())
+    }
+}
+
+fn capture_attachments(
+    host: &Host,
+    owner: &ThreadId,
+    lines: &[Value],
+    blobs: &mut BTreeMap<String, String>,
+    remaining: &mut u64,
+) -> ResultOf<BTreeMap<String, Attachment>> {
+    let root = &host.options().data_dir;
+    let dir = host.board().threads_root().join(owner.as_str());
+    let mut attachments = BTreeMap::<String, Attachment>::new();
+    // Read the owner's record at most once, even for a long journal of repeated uploads.
+    let mut index = None;
+    visit_attachments(lines, |id| {
+        if let Some(saved) = attachments.get(id) {
+            return Ok(saved.size());
+        }
+        if index.is_none() {
+            let bytes = read_upload(root, &dir.join("uploads/uploads.json"), MAX_BLOB)?;
+            let record: Value =
+                serde_json::from_slice(&bytes).map_err(|_| "invalid Hub board uploads")?;
+            if record["v"] != 1 {
+                return Err("unsupported Hub board uploads".into());
+            }
+            index = Some(record);
+        }
+        let upload = &index.as_ref().ok_or("missing Hub board uploads")?["uploads"][id];
+        let reference: BlobRef = serde_json::from_value(upload["blob"].clone())
+            .map_err(|_| "missing Hub board upload")?;
+        let extension = reference
+            .path
+            .strip_prefix(&format!("blobs/{id}."))
+            .filter(|ext| valid_extension(ext))
+            .ok_or("invalid Hub board upload path")?;
+        let request: AttachmentUploadRequest = serde_json::from_value(json!({
+            "type": upload["type"], "name": upload["name"],
+            "mimeType": upload["mimeType"], "sizeBytes": upload["sizeBytes"],
+        }))
+        .map_err(|_| "invalid Hub board upload metadata")?;
+        if upload["sentAt"].as_u64().is_none()
+            || !upload["sweptAt"].is_null()
+            || !upload["discardedAt"].is_null()
+            || reference.size_bytes > BOARD_ATTACHMENTS_MAX_TOTAL_BYTES
+            || upload["sizeBytes"].as_u64() != Some(reference.size_bytes)
+            || clean(host, &request)? != request
+        {
+            return Err("invalid or nonportable Hub board upload".into());
+        }
+        charge(remaining, reference.size_bytes)?;
+        let bytes = read_upload(
+            root,
+            &dir.join(&reference.path),
+            reference.size_bytes as usize,
+        )?;
+        let sha256 = add_blob(host, blobs, &bytes)?;
+        if bytes.len() as u64 != reference.size_bytes || upload["sha256"] != sha256 {
+            return Err("Hub board upload integrity mismatch".into());
+        }
+        attachments.insert(
+            id.to_owned(),
+            Attachment {
+                request,
+                sha256,
+                extension: extension.into(),
+            },
+        );
+        Ok(reference.size_bytes)
+    })?;
+    Ok(attachments)
+}
+
+fn charge(remaining: &mut u64, size: u64) -> ResultOf<()> {
+    *remaining = remaining
+        .checked_sub(size.max(4096))
+        .ok_or("Hub board attachment expansion exceeds budget")?;
+    Ok(())
 }
 
 fn journal(host: &Host, owner: &ThreadId) -> PathBuf {
@@ -80,6 +261,8 @@ fn scrub(host: &Host, value: &mut Value, free: bool) -> ResultOf<()> {
 pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Option<Boards>> {
     let root = &host.options().data_dir;
     let mut boards = BTreeMap::new();
+    let mut blobs = BTreeMap::new();
+    let mut remaining = MAX_BYTES as u64;
     for owner in threads {
         let Some(bytes) = scoped(root, &journal(host, owner))? else {
             continue;
@@ -105,7 +288,15 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Opt
             continue;
         }
         let sha256 = hash(&encode(&lines)?);
-        boards.insert(owner.clone(), Board { sha256, lines });
+        let attachments = capture_attachments(host, owner, &lines, &mut blobs, &mut remaining)?;
+        boards.insert(
+            owner.clone(),
+            Board {
+                sha256,
+                lines,
+                attachments,
+            },
+        );
     }
     if boards.is_empty() {
         return Ok(None);
@@ -121,6 +312,7 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Opt
     Ok(Some(Boards {
         v: VERSION,
         boards,
+        blobs,
         outbox,
         receipts,
     }))
@@ -172,6 +364,8 @@ impl Boards {
         if self.v != VERSION || self.boards.is_empty() {
             return Err("unsupported Hub board format".into());
         }
+        let mut used = BTreeMap::new();
+        let mut remaining = MAX_BYTES as u64;
         for (owner, board) in &self.boards {
             let header = board.lines.first().ok_or("empty Hub board")?;
             if !map.threads.contains_key(owner)
@@ -184,6 +378,34 @@ impl Boards {
             {
                 return Err("invalid Hub board".into());
             }
+            let mut seen = BTreeSet::new();
+            visit_attachments(&board.lines, |id| {
+                let a = board
+                    .attachments
+                    .get(id)
+                    .ok_or("missing Hub board attachment")?;
+                if seen.insert(id.to_owned()) {
+                    charge(&mut remaining, a.size())?;
+                    let size = match used.get(&a.sha256) {
+                        Some(size) => *size,
+                        None => {
+                            let size = blob(&self.blobs, &a.sha256)?.len() as u64;
+                            used.insert(a.sha256.clone(), size);
+                            size
+                        }
+                    };
+                    if size != a.size() || !valid_extension(&a.extension) {
+                        return Err("invalid Hub board attachment metadata".into());
+                    }
+                }
+                Ok(a.size())
+            })?;
+            if seen.len() != board.attachments.len() {
+                return Err("unreferenced Hub board attachment".into());
+            }
+        }
+        if used.len() != self.blobs.len() {
+            return Err("unreferenced Hub board blob".into());
         }
         let owners: BTreeSet<_> = self.boards.keys().map(BoardId::for_owner).collect();
         if self
@@ -206,9 +428,19 @@ impl Boards {
         self.validate(map)?;
         let root = &host.options().data_dir;
         for (owner, board) in &self.boards {
+            let moved = &map.threads[owner];
+            if !board.attachments.is_empty() {
+                let mut result = Err("missing Hub board thread".into());
+                host.store()
+                    .with_thread_write_gate(moved, &mut |dir| {
+                        result = self.install_attachments(root, dir, board);
+                    })
+                    .map_err(|_| "cannot install Hub board attachments")?;
+                result?;
+            }
             let mut lines = board.lines.clone();
             lines.iter_mut().for_each(|l| rename(&map.threads, l));
-            let path = journal(host, &map.threads[owner]);
+            let path = journal(host, moved);
             directory(root, path.parent().ok_or("missing board folder")?, true)?;
             publish(&path, &encode(&lines)?)?;
         }
@@ -240,6 +472,120 @@ impl Boards {
             .import(receipts.collect())
             .map_err(|_| "cannot keep moved board wake receipts".into())
     }
+
+    /// History has created a new thread. Publish only this board's files, then the two v1
+    /// indexes used by asset reads and post admission, before exposing their journal.
+    fn install_attachments(&self, root: &Path, dir: &Path, board: &Board) -> ResultOf<()> {
+        let files = directory(root, &dir.join("blobs"), true)?;
+        let records = directory(root, &dir.join("uploads"), true)?;
+        #[cfg(unix)]
+        {
+            use goat2_host_core::files::anchored::{hold_root, open_dir_in};
+            use std::os::unix::fs::PermissionsExt;
+            let (_, fd) = hold_root(root).map_err(|_| "cannot open Hub root")?;
+            for folder in [&files, &records] {
+                let relative = folder.strip_prefix(root).map_err(|_| "outside Hub root")?;
+                open_dir_in(&fd, relative)
+                    .and_then(|d| {
+                        std::fs::File::from(d)
+                            .set_permissions(std::fs::Permissions::from_mode(0o700))
+                    })
+                    .map_err(|_| "cannot protect Hub board attachments")?;
+            }
+        }
+        let mut uploads = BTreeMap::new();
+        let mut assets = BTreeMap::new();
+        for (id, a) in &board.attachments {
+            let bytes = blob(&self.blobs, &a.sha256)?;
+            let name = format!("{id}.{}", a.extension);
+            publish(&files.join(&name), &bytes)?;
+            let reference = BlobRef {
+                path: format!("blobs/{name}"),
+                size_bytes: a.size(),
+            };
+            let request =
+                serde_json::to_value(&a.request).map_err(|_| "invalid Hub board request")?;
+            let mime = goat2_host_core::assets::detect_safe_media_mime(
+                request["mimeType"]
+                    .as_str()
+                    .ok_or("missing Hub board upload type")?,
+                request["name"].as_str(),
+                Some(&bytes),
+            );
+            assets.insert(
+                id,
+                json!({"blob": reference, "mime": mime, "sha256": a.sha256}),
+            );
+            // A local, already sent upload. No usable URL or source credentials, even on replay.
+            uploads.insert(
+                id,
+                json!({
+                    "clientRequestId": format!("hub-board-{id}"), "token": "",
+                    "createdAt": 0, "expiresAt": 0, "uploadedAt": 0, "sentAt": 0,
+                    "request": request, "name": request["name"], "type": request["type"],
+                    "mimeType": request["mimeType"], "sizeBytes": a.size(),
+                    "blob": reference, "sha256": a.sha256,
+                }),
+            );
+        }
+        publish(
+            &dir.join("assets.json"),
+            &canonical(&json!({"v": 1, "attachments": assets}))?,
+        )?;
+        publish(
+            &records.join("uploads.json"),
+            &canonical(&json!({"v": 1, "uploads": uploads}))?,
+        )
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn board_move_requires_exact_upload_coverage_and_charges_reused_bytes_per_post() {
+    let owner = ThreadId::new("source");
+    let map = Mapping {
+        threads: BTreeMap::from([(owner, ThreadId::new("dest"))]),
+        bots: BTreeMap::new(),
+        roster: BTreeMap::new(),
+    };
+    let lines = [
+        json!({"v":1,"kind":"header"}),
+        json!({"v":1,"kind":"event","event":{"attachmentIds":["att_a","att_b"]}}),
+        json!({"v":1,"kind":"event","event":{"attachmentIds":["att_a"]}}),
+    ];
+    let digest = hash(b"x");
+    let upload = json!({
+        "request":{"type":"file","name":"a.txt","mimeType":"text/plain","sizeBytes":1},
+        "extension":"txt","sha256":digest
+    });
+    let mut wire = json!({"v":1, "blobs":{(digest.clone()): "78"}, "boards":{"source":{
+        "lines":lines, "sha256":hash(&encode(&lines).unwrap()),
+        "attachments":{"att_a":upload, "att_b":upload}
+    }}});
+    let validate = |data: &Value| {
+        serde_json::from_value::<Boards>(data.clone())
+            .unwrap()
+            .validate(&map)
+    };
+    validate(&wire).unwrap();
+    assert!(visit_attachments(&lines, |_| Ok(BOARD_ATTACHMENTS_MAX_TOTAL_BYTES)).is_err());
+    wire["blobs"][&digest] = json!("79");
+    assert!(validate(&wire).is_err());
+    wire["blobs"][&digest] = json!("78");
+    wire["boards"]["source"]["attachments"]["att_b"]["request"]["sizeBytes"] = json!(2);
+    assert!(validate(&wire).is_err());
+    wire["boards"]["source"]["attachments"]["att_b"] = upload.clone();
+    wire["boards"]["source"]["attachments"]["att_b"]["extension"] = json!("../escape");
+    assert!(validate(&wire).is_err());
+    wire["boards"]["source"]["attachments"]["att_b"] = upload.clone();
+    wire["boards"]["source"]["attachments"]["att_extra"] = upload;
+    assert!(validate(&wire).is_err());
+    wire["boards"]["source"]["attachments"] = json!({});
+    wire["blobs"] = json!({});
+    assert!(
+        validate(&wire).is_err(),
+        "a legacy dangling handle must fail closed"
+    );
 }
 
 #[cfg(test)]

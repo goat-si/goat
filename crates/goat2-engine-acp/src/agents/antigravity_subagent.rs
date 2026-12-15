@@ -14,7 +14,10 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::antigravity_protocol::bound_text;
-use crate::{flavor::SubagentUpdate, items::ToolState};
+use crate::{
+    flavor::{SubagentBatch, SubagentUpdate},
+    items::ToolState,
+};
 
 /// v1 `ANTIGRAVITY_SUBAGENT_BATCH_TITLE` (AntigravityChildWork.ts:47-48).
 pub const ANTIGRAVITY_SUBAGENT_BATCH_TITLE: &str = "Antigravity subagent batch";
@@ -521,6 +524,41 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
     })
 }
 
+/// A single conversation id in the acknowledgement cannot identify a worker in a batch.
+/// Keep the first task id stable if the input arrived after the initial tool notification.
+pub(super) fn subagent_batch(
+    tool: &ToolState,
+    update: &SubagentUpdate,
+) -> Option<(SubagentBatch, Vec<SubagentUpdate>)> {
+    let input = tool.raw_input.as_ref()?;
+    let launches = subagent_launches(input)?;
+    if launches.len() < 2 {
+        return None;
+    }
+    let batch = SubagentBatch {
+        tool_call_id: tool.tool_call_id.clone(),
+        swarm: input.get("Subagents").is_none(),
+    };
+    let workers = launches
+        .into_iter()
+        .enumerate()
+        .map(|(index, launch)| SubagentUpdate {
+            native_task_id: if index == 0 {
+                tool.tool_call_id.clone()
+            } else {
+                format!("{}:worker:{}", tool.tool_call_id, index + 1)
+            },
+            child_session_id: None,
+            title: Some(launch.role),
+            prompt: launch.prompt,
+            model: update.model.clone(),
+            status: update.status.clone(),
+            result: update.result.clone(),
+        })
+        .collect();
+    Some((batch, workers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +618,13 @@ mod tests {
         );
         assert_eq!(update.child_session_id.as_deref(), Some("c1"));
         assert_eq!(update.model.as_deref(), Some("m"));
+        let (batch, workers) = subagent_batch(&add, &update).unwrap();
+        assert!(batch.swarm);
+        assert_eq!(workers.len(), 2);
+        assert_ne!(workers[0].native_task_id, workers[1].native_task_id);
+        assert_eq!(workers[0].prompt, "Brief\n\none");
+        assert_eq!(workers[1].prompt, "Brief\n\ntwo");
+        assert!(workers.iter().all(|w| w.child_session_id.is_none()));
         assert!(subagent_update(&tool("Run swarm", json!({"action": "list"}))).is_none());
         let single = swarm_add_launches(&json!({"action": "add", "brief": "Only brief"})).unwrap();
         assert_eq!(

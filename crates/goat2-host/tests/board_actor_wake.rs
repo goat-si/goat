@@ -1028,3 +1028,84 @@ async fn an_explicit_wake_that_cannot_be_kept_refuses_the_launch() {
         other => panic!("launch must be refused, got {other:?}"),
     }
 }
+
+async fn park_for_answer(t: &T, timeout_ms: u64) -> (ThreadId, ThreadId, BoardPostInput, String) {
+    let owner = start_user_thread(t, "question-owner", None).await;
+    let board_id = create_board(t, &owner, Wake::BoardOnly);
+    let worker = start_user_thread(t, "question-worker", None).await;
+    let recipient = add_member(t, &owner, &worker);
+    let service = t.host.board().service();
+    let caller = AuthenticatedPrincipal::personal_thread(owner.clone());
+    let ask = post_input(
+        &owner,
+        BoardEventKind::Ask,
+        "which branch?",
+        &[&recipient],
+        false,
+        "question",
+    );
+    let asked = service.post(&caller, ask).await.unwrap().event;
+    let summary = store(t).summary(&board_id).unwrap().unwrap();
+    let wait = BoardWaitInput {
+        board_id: board_id.clone(),
+        epoch: summary.epoch,
+        after_seq: asked.seq,
+        filter: Default::default(),
+        timeout_ms: Some(timeout_ms),
+        until_answer_to: Some(asked.event_id.clone()),
+    };
+    let BoardWaitResult::Parked { waiter } = service.wait(&caller, wait).await.unwrap() else {
+        panic!("answer must still be pending");
+    };
+    let mut answer = post_input(&owner, BoardEventKind::Answer, "main", &[], false, "answer");
+    answer.reply_to = Some(asked.event_id);
+    let key = format!("board-wake:{board_id}:waiter:{}", waiter.waiter_id);
+    (owner, worker, answer, key)
+}
+
+#[tokio::test]
+async fn answer_wait_wakes_and_confirms_without_another_call() {
+    let t = setup().await;
+    let (owner, worker, answer, key) = park_for_answer(&t, 60_000).await;
+    assert_eq!(store(&t).wait_edge_count(), 1);
+    let caller = AuthenticatedPrincipal::personal_thread(worker);
+    t.host
+        .board()
+        .service()
+        .post(&caller, answer)
+        .await
+        .unwrap();
+    eventually("answer wake confirmed", || store(&t).wait_edge_count() == 0).await;
+    assert_eq!(accepted(&t, &owner, &key).len(), 1);
+}
+
+#[tokio::test]
+async fn answer_wait_times_out_without_another_call() {
+    let t = setup().await;
+    let (owner, _, _, key) = park_for_answer(&t, 100).await;
+    eventually("deadline clears the wait graph", || {
+        store(&t).wait_edge_count() == 0
+    })
+    .await;
+    let inputs = accepted(&t, &owner, &key);
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].text.contains("timed out"));
+}
+
+#[tokio::test]
+async fn answer_wait_rearms_after_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let (owner, key) = first_generation(keep.path().to_path_buf(), |t| {
+        Box::pin(async move {
+            let (owner, _, _, key) = park_for_answer(&t, 1_000).await;
+            assert_eq!(store(&t).wait_edge_count(), 1);
+            (owner, key)
+        })
+    });
+    let t = open_at(keep.path(), None, 2).await;
+    eventually("restored wait times out", || {
+        !accepted(&t, &owner, &key).is_empty() && store(&t).wait_edge_count() == 0
+    })
+    .await;
+    assert_eq!(accepted(&t, &owner, &key).len(), 1);
+}

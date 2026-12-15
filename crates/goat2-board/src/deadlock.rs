@@ -1,7 +1,7 @@
 //! Wait-for graph across every board of one store. A synchronous wait adds edges from the waiting
 //! thread to the threads it waits on; an edge that would close a cycle (two or more threads) is refused
 //! with the request already waiting the other way, and a thread blocked on one board cannot block on
-//! another. Edges are process-local: a restart ends every synchronous wait.
+//! another. Edges are rebuilt from parked answer waits when a board reopens.
 
 use crate::{BoardError, BoardResult};
 use goat2_contracts::{BoardEventId, BoardId, ThreadId};

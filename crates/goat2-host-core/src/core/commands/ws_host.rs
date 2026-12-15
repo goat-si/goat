@@ -843,6 +843,26 @@ impl WsHost for Host {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         Some(self.inner.forge.checkpoints().clone())
     }
+    fn board_partition(&self, thread: &ThreadId) -> Option<goat2_contracts::BoardTrustPartition> {
+        Some(crate::bot::capabilities::board_partition(self, thread))
+    }
+
+    async fn begin_board_write(
+        &self,
+        board: &goat2_contracts::BoardId,
+    ) -> Result<Option<Box<dyn Send + Sync>>, String> {
+        let bot = board
+            .owner_thread_id()
+            .and_then(|t| self.inner.store.card(&t))
+            .and_then(|c| c.bot_id);
+        if bot.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(
+            self.bot_runtime().begin_bot_write(self).await?,
+        )))
+    }
+
     fn board(&self) -> Option<Arc<goat2_host_ports::board::HostBoardRuntime>> {
         Some(self.inner.mcp.board().clone())
     }

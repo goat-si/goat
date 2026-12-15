@@ -239,7 +239,6 @@ impl BoardHandle {
             );
             handle.end_offset = handle.layout.journal.metadata()?.len();
             handle.sync_plan_file()?;
-            handle.close_stale_sync_waiters()?;
         }
         Ok(handle)
     }
@@ -557,24 +556,6 @@ impl BoardHandle {
                 plan: self.plan.clone(),
             },
         )
-    }
-
-    /// Synchronous waits end with the process that held them; close the ones a previous run left.
-    fn close_stale_sync_waiters(&mut self) -> BoardResult<()> {
-        let stale: Vec<BoardWaiterId> = self
-            .state
-            .waiters
-            .values()
-            .filter(|waiter| waiter.until_answer_to.is_some())
-            .map(|waiter| waiter.waiter_id.clone())
-            .collect();
-        for waiter_id in stale {
-            self.commit(RecordBody::WaiterClosed {
-                waiter_id,
-                reason: "restart".into(),
-            })?;
-        }
-        Ok(())
     }
 
     /// Events with seq in [from, to] for which keep(event) holds, at most limit, in order. Served from the

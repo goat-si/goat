@@ -36,10 +36,42 @@ pub(crate) async fn route_child(h: &Host, owner: &ThreadId, o: &ChildOutcome, re
 /// Registers the wake listener and hands over every wake the boards still owe (as recovery ends).
 pub(crate) fn start(h: &Host) {
     (h.board().effects()).register_wake_listener(Arc::new(Listener(h.downgrade())));
-    let host = h.clone();
+    let (host, weak, effects) = (h.clone(), h.downgrade(), h.board().effects().clone());
     spawn(h.clone(), async move {
-        let owed = host.board().with_store(|st| st.all_owed_wakes()).await;
-        hand_over(&host, owed.unwrap_or_default()).await
+        let recovery = host
+            .board()
+            .with_store(|st| Ok((st.all_owed_wakes()?, st.wait_deadlines()?)))
+            .await;
+        match recovery {
+            Ok((owed, deadlines)) => {
+                for (board, at) in deadlines {
+                    host.board().effects().waiter_parked(&board, at);
+                }
+                hand_over(&host, owed).await;
+            }
+            Err(e) => tracing::warn!(%e, "board wake recovery failed"),
+        }
+    });
+    spawn(h.clone(), async move {
+        loop {
+            let board = effects.next_due_board().await;
+            let Some(host) = weak.upgrade() else { break };
+            match host
+                .board()
+                .due_wakes(board.clone(), host.store().clone())
+                .await
+            {
+                Ok(wakes) if !wakes.is_empty() => {
+                    spawn(host.clone(), async move { hand_over(&host, wakes).await });
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(%e, "board deadline check failed");
+                    let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+                    effects.waiter_parked(&board, now + 1_000);
+                }
+            }
+        }
     });
 }
 

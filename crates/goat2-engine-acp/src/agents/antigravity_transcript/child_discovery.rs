@@ -44,9 +44,17 @@ struct DescriptorEntry {
 #[derive(Debug, Clone)]
 enum InboxScan {
     /// Inbox directory was readable; contains all parent launch `toolCall.id` values found.
-    Readable(Vec<String>),
+    Readable(Vec<InboxLaunch>),
+    /// Launch evidence names a different parent or child. Never use role fallback here.
+    Foreign,
     /// Inbox could not be trusted (unreadable/oversized/too many files): uniqueness unproven.
     Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InboxLaunch {
+    id: String,
+    swarm: bool,
 }
 
 fn subagents_dir(profile: &Path, parent: &str) -> Option<std::path::PathBuf> {
@@ -256,9 +264,6 @@ fn scan_child_inbox_launch_ids(profile: &Path, parent: &str, child: &str) -> Inb
             .get("sender")
             .and_then(Value::as_str)
             .is_some_and(|s| s.trim().eq_ignore_ascii_case(parent));
-        if !sender_matches {
-            continue;
-        }
         let Some(tool) = msg
             .get("sourceMetadata")
             .or_else(|| msg.get("source_metadata"))
@@ -275,9 +280,6 @@ fn scan_child_inbox_launch_ids(profile: &Path, parent: &str, child: &str) -> Inb
             Some(Value::String(c)) => c.trim().eq_ignore_ascii_case(parent),
             Some(_) => false,
         };
-        if !conv_matches {
-            continue;
-        }
         let Some(call) = tool
             .get("toolCall")
             .or_else(|| tool.get("tool_call"))
@@ -285,12 +287,19 @@ fn scan_child_inbox_launch_ids(profile: &Path, parent: &str, child: &str) -> Inb
         else {
             continue;
         };
-        let is_launch = call
-            .get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|n| matches!(n.trim(), "invoke_subagent" | "start_subagent" | "swarm"));
-        if !is_launch {
-            continue;
+        let swarm = match call.get("name").and_then(Value::as_str).map(str::trim) {
+            Some("swarm") => true,
+            Some("invoke_subagent" | "start_subagent") => false,
+            _ => continue,
+        };
+        if !sender_matches
+            || !conv_matches
+            || msg
+                .get("recipient")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().eq_ignore_ascii_case(child))
+        {
+            return InboxScan::Foreign;
         }
         if let Some(id) = call
             .get("id")
@@ -298,7 +307,13 @@ fn scan_child_inbox_launch_ids(profile: &Path, parent: &str, child: &str) -> Inb
             .map(str::trim)
             .filter(|id| !id.is_empty())
         {
-            launch_ids.push(id.to_owned());
+            let launch = InboxLaunch {
+                id: id.to_owned(),
+                swarm,
+            };
+            if !launch_ids.contains(&launch) {
+                launch_ids.push(launch);
+            }
         }
     }
     InboxScan::Readable(launch_ids)
@@ -367,14 +382,35 @@ fn exact_prompt_equals(recorded: &str, requested: &str) -> bool {
     false
 }
 
+/// v1 AntigravitySwarmWork.ts:66-70. Compare a whole worker label so worker 1 cannot
+/// take worker 10's transcript. The optional role suffix belongs to the launch title only.
+fn batch_role_matches(request: &UnboundSubagent, descriptor: &str) -> bool {
+    if request.role.eq_ignore_ascii_case(descriptor) && !descriptor.is_empty() {
+        return true;
+    }
+    let Some(name) = descriptor
+        .strip_prefix("Swarm Worker (")
+        .and_then(|s| s.strip_suffix(')'))
+    else {
+        return false;
+    };
+    let label = request
+        .role
+        .split_once(" (")
+        .map_or(request.role.as_str(), |(name, _)| name);
+    label
+        .strip_prefix('@')
+        .is_some_and(|worker| worker.eq_ignore_ascii_case(name.trim().trim_start_matches('@')))
+}
+
 /// Match unbound running subagents against unclaimed descriptors on disk, ignoring every child id
 /// in `excluded`.
 ///
 /// Matching priority (fail-closed on ambiguity or incomplete scans):
 /// - If any unexcluded sibling descriptor or inbox cannot be read cleanly (or directory exceeds
 ///   [MAX_SUBAGENT_DESCRIPTORS]), return empty so partial/oversized state never guesses.
-/// 1. Exact child inbox launch `sourceMetadata.tool.toolCall.id == native_task_id` with
-///    bidirectional uniqueness (matching v1 `AntigravityChildWork.ts:657-710`).
+/// 1. Exact child inbox launch id, plus worker identity for a shared launch id, with
+///    bidirectional uniqueness (v1 `AntigravityChildWork.ts:657-710`).
 /// 2. Role/prompt fallback (only for candidates whose inbox declares no launch id):
 ///    - If only one remaining unbound request and one unclaimed fallback candidate carry that
 ///      role, bind only if the candidate's transcript prompt (when present) does not contradict
@@ -411,14 +447,49 @@ pub fn resolve_subagent_children(
 
     // Pass 1: exact launch `toolCall.id` match via child inbox (bidirectional uniqueness).
     let mut inbox_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut inbox_evidence = HashSet::new();
+    let mut conflicting = HashSet::new();
     for (req_idx, req) in unbound.iter().enumerate() {
+        let call_id = req
+            .batch
+            .as_ref()
+            .map_or(&req.native_task_id, |b| &b.tool_call_id);
         for (cand_idx, entry) in candidates.iter().enumerate() {
-            if matches!(
-                inbox_cache.get(&entry.child_id),
-                Some(InboxScan::Readable(ids)) if ids.iter().any(|id| id == &req.native_task_id)
-            ) {
-                inbox_pairs.push((req_idx, cand_idx));
+            let Some(InboxScan::Readable(launches)) = inbox_cache.get(&entry.child_id) else {
+                continue;
+            };
+            let Some(launch) = launches.iter().find(|launch| &launch.id == call_id) else {
+                continue;
+            };
+            inbox_evidence.insert(req_idx);
+            if launches.len() != 1 {
+                conflicting.insert(req_idx);
+                continue;
             }
+            if let Some(batch) = &req.batch {
+                if launch.swarm != batch.swarm {
+                    continue;
+                }
+                // An unnamed swarm can get runtime-generated labels. Legacy Subagents can
+                // reuse a role. In either case only an exact prompt may distinguish siblings.
+                let role_matches = batch_role_matches(req, &entry.role);
+                let unnamed = batch.swarm && req.role.starts_with("Swarm worker ");
+                if !role_matches && !unnamed {
+                    continue;
+                }
+                if !role_matches || !batch.swarm {
+                    let prompt = prompt_cache
+                        .entry(entry.child_id.clone())
+                        .or_insert_with(|| read_initial_prompt(profile, &entry.child_id));
+                    if !prompt
+                        .as_deref()
+                        .map_or(role_matches, |p| exact_prompt_equals(p, &req.prompt))
+                    {
+                        continue;
+                    }
+                }
+            }
+            inbox_pairs.push((req_idx, cand_idx));
         }
     }
     let mut inbox_req_deg: HashMap<usize, usize> = HashMap::new();
@@ -428,7 +499,10 @@ pub fn resolve_subagent_children(
         *inbox_cand_deg.entry(c).or_insert(0) += 1;
     }
     for (r, c) in inbox_pairs {
-        if inbox_req_deg.get(&r) == Some(&1) && inbox_cand_deg.get(&c) == Some(&1) {
+        if !conflicting.contains(&r)
+            && inbox_req_deg.get(&r) == Some(&1)
+            && inbox_cand_deg.get(&c) == Some(&1)
+        {
             let child_id = candidates[c].child_id.clone();
             claimed.insert(child_id.clone());
             resolved.push((unbound[r].native_task_id.clone(), child_id));
@@ -442,8 +516,7 @@ pub fn resolve_subagent_children(
         .iter()
         .enumerate()
         .filter(|(idx, req)| {
-            !resolved.iter().any(|(id, _)| id == &req.native_task_id)
-                && inbox_req_deg.get(idx).copied().unwrap_or(0) == 0
+            !inbox_evidence.contains(idx) && !req.batch.as_ref().is_some_and(|b| b.swarm)
         })
         .map(|(_, req)| req)
         .collect();
