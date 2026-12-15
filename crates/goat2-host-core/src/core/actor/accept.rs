@@ -536,6 +536,20 @@ impl Actor {
                 "This thread cannot receive personal context.",
             ));
         }
+        // Hub archives replay the entire history. Reject before InputAccepted
+        // so later sends can still replicate and pending uploads are released.
+        if card.kind == ThreadKind::Bot
+            && self.host.hub_managed()
+            && input
+                .attachments
+                .iter()
+                .any(|file| file.size_bytes > crate::bot::runtime::HUB_MAX_BLOB_BYTES as u64)
+        {
+            return Err(Refusal::passing(
+                Reason::PayloadTooLarge,
+                "Each file in a Hub bot conversation must be 32 MiB or smaller.",
+            ));
+        }
         let mut mode = if is_agent_or_mcp_input(&input) {
             // An explicit Followup or Collect waits as asked; no mode (child results) steers.
             match input.mode {

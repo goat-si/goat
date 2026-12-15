@@ -366,6 +366,18 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             .as_ref()
             .is_some_and(|d| Some(d.fence) != v.fence);
         if (missing && v.hub.dirty.is_none()) || recover {
+            // Do not invalidate a verified copy on every tick merely because
+            // an older learner is online but cannot accept the roster.
+            if let Some(clean) = &v.hub.clean
+                && reachable(host, &v, None).await?.iter().all(|peer| {
+                    clean
+                        .receipts
+                        .iter()
+                        .any(|receipt| &receipt.replica == peer)
+                })
+            {
+                return Ok(());
+            }
             reserve(host, &v, None).await?;
             v = View::read(host).await?;
         }
