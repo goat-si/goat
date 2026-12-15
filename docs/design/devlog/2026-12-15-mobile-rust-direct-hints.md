@@ -204,3 +204,75 @@ Rules:
   candidates are left out. Go's own ObserveDial 4401 path uses the same ForgetRefused fence (late forget after re-pair).
 - **No disk on the UI thread.** Swift/Kotlin adapters are called only from Rust's blocking pool; the shared path helper
   (GoatPenDirectHints) is called there and from GoatPen's OnCreate (Kotlin: lifecycle executor, as today).
+
+## Design v2 after the Astra design check (2026-12-15)
+
+Astra (codex gpt-6.3-astra, xhigh, read-only, task thr_7d271b3d3cfbcd0dd025d7b61c8d8adc) answered REJECT for the
+trait spec above at 1033f489d0. It kept Go as the single owner and found P1s: sign-out never forgets the removed
+machines' hints; queued unconditional deletes can erase a re-paired machine's new hints; a Rust process that already
+held an entry misses Go HTTP's changes and can sample a post-refusal epoch; a global epoch loses unrelated refusals;
+Go and Rust could both ask a node; the raced URL shape (ws://.../v1/client/<id>) is not what Go compares; relay-only
+hints are dropped by Rust (client.rs:738-746 prepends cached relays only when saved relays exist). Verified here:
+mobileCloudSession.ts signOut -> removeAccountApprovedMachines (penMachines.ts removeByPhoneKeyRef) forgets no hints;
+Go's fallbackFor (mobile.go:459) keys on saved relays only while DialRelays (direct_addrs.go) races cached relays
+first even with no saved ones. v2 replaces the mirror design above: **Go owns all hint state and every decision; Rust
+holds none and reports each dial.**
+
+### Go (pen/mobile)
+
+- Per-node generations for the shared path: clearGen (raised by Clear) and nodeGen[node] (raised by every forget of
+  that node, including a refusal). The map is bounded at 128 nodes; past that, clearGen is raised and the map reset.
+  The legacy global epoch stays as it is for Go's own asks.
+- One refresh owner: inflight becomes a hold with a time and a sequence number. Go's askLater and Rust's reservation
+  share it, and a hold older than 15 s (the 10 s ask bound plus slack) is free again, so a vanished owner cannot block
+  the node. storeAnswer releases only its own hold.
+- DialToken(node) string: "v1.<clearGen>.<nodeGen>.<issuedMs>"; never waits for the file.
+- SharedHints(token, node, key) string: JSON {"direct":[bare ip:port],"relays":[...]}, never null arrays. It waits for
+  the file only while the file is still being read (Go's existing 300 ms bound), so once the file is loaded the call
+  answers from memory. A stale or malformed token, or a different key, returns empty lists; wss:// candidates are left
+  out.
+- ObserveShared(token, node, key, winner, raced, refused) string (reservation or ""): a stale token changes nothing.
+  refused (4401 other than "unregistered", decided by Rust from the authenticated refusal reason) forgets the node
+  when its entry is for this key or absent. winner "relay" drops the entry's addresses only when the entry has this
+  key, was stored no later than the token was issued, and one of its addresses was raced (canonicalized from bare); it
+  then reserves an ask under the shared gap and hold. winner "direct" reserves only when the entry is missing, for
+  another key, or older than 24 h.
+- CompleteShared(reservation, token, node, key, answered, direct, relays): releases its own hold; when answered and the
+  token is still current, applies the answer with storeAnswer's rules (canonical candidates, cap, relays.Allowed,
+  relay age kept when the answer has none, an empty answer deletes the entry). The file write runs in the background.
+- Go's own transport gets the same refusal fence: penbridge observedDial takes a DialToken before the dial and calls a
+  new ObserveDialResultFenced, so a 4401 from before an unpair + re-pair no longer forgets the new pairing's hints.
+  ObserveDialResult stays for API compatibility.
+
+### Rust
+
+- #[uniffi::export(foreign)] trait PenDirectHintStore { dial_token, hints, observe, complete }, each returning
+  Result<_, PenHintStoreError> (uniffi::Error with a sanitized From<UnexpectedUniFFICallbackError>), and a second
+  constructor PenTransportManager::new_with_direct_hint_store(config, store). The store is installed once, before the
+  manager is published; there is no setter.
+- With a store, Rust's own DirectAddrCache is neither read nor written. Per dial, inside the socket task and never in
+  open_socket, each call runs on the blocking pool under catch_unwind with no manager lock held:
+  1. dial_token, bounded at 250 ms.
+  2. hints(token), bounded at 400 ms; only Go's wait while its file loads.
+  3. The race with those hints.
+  4. observe(token, winner, raced bare endpoints, refused).
+  5. If a reservation came back, the existing authenticated addrs ask (10 s bound), then complete.
+
+  Without a token the dial uses no cached hints and reports nothing, so it never deletes unfenced. A hints timeout
+  still reports with the token, so refusal handling survives it.
+- client.rs: dial_session_inner takes the cached hints and returns the raced bare endpoints. Relays follow Go: the
+  cached relays go first even with no saved relays, and fallback relays are added only when a saved relay is on the
+  allowlist (fallbackFor). Both modes get this.
+- The synchronous no-route check is skipped in store mode; the task closes with the same reason if Go has nothing.
+
+### TS and native
+
+- Sign-out: the pruneAccountMachines step forgets the hints of the machines it removed (new
+  forgetPenDirectAddrsForNodes in penDirectAddrs.ts); restored self-paired machines keep theirs.
+- Try direct: forgetMachineRelayWinner also clears activeRustPenAdapter()'s winner.
+- Forget and clear stay as they are (JS calls Go directly; Rust store mode holds nothing to clear).
+- GoatPenDirectHints.{swift,kt} in goat-pen own the one cache-path helper (used by GoatPen's OnCreate, Kotlin's
+  per-dial use and the store) and forward to Penbridge; GoatPenDirectHintStore.{swift,kt} in goat-pen-rs implement the
+  trait. GoatPenTransportBridge.ensureManager constructs the manager with the store.
+- Correction to the earlier claim: Go's OnCreate starts reading the cache file in both modes (existing behaviour). A Go
+  launch still starts no Rust runtime and makes no store call.
