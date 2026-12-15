@@ -800,3 +800,19 @@ for (const event of ["cancel", "refused", "reset", "retired", "removal", "pendin
       expect(host.sent.some(f => f.type === "send_input")).toBe(false);
     }));
 }
+
+// A frame queued on the shell but not yet applied must be applied before any early refresh starts.
+it.effect("the first list waits for queued shell frames before its early refresh", () =>
+  Effect.gen(function* () {
+    const { host, live, cards, list, requests, bot } = yield* resumed(operate);
+    const advanced = { ...cursor, cardSeq: 38 };
+    host.push({ type: "cards_caught_up", subId: live, cursor: advanced });
+    const read = yield* list();
+    const id = yield* Queue.take(cards);
+    expect(requests()).toHaveLength(2);
+    expect(requests()[1]).toMatchObject({ after: advanced, subId: id });
+    for (const profile of bots) bot(id, profile);
+    host.push({ type: "cards_caught_up", subId: id, cursor: advanced });
+    yield* flush;
+    expect((yield* Fiber.join(read)).bots).toHaveLength(3);
+  }));
