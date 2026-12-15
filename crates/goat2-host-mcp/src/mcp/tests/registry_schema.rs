@@ -709,6 +709,7 @@ fn display_parent_outside_client_needs_destination_read_scope() {
     let entry = entry("thread.organize").unwrap();
     let policy = |args: Value| {
         super::check_outside_client_policy(&client, "thread.organize", entry, Some(&args))
+            .map_err(Box::new)
     };
     let denied = policy(json!({"action":"reparent","threadId":"child","parentThreadId":"parent","clientRequestId":"move"})).unwrap_err();
     assert_eq!(denied.reason, "capability_denied");

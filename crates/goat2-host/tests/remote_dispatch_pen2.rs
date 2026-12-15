@@ -8412,23 +8412,28 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
     };
     use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>, bool);
     #[async_trait]
     impl PeerDialer for OlderPeer {
         async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             let (client, server) = tokio::io::duplex(1 << 16);
             let frames = self.0.clone();
+            let knows_organize = self.1;
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let mut capabilities = vec![
+                    MESH_CAP_REMOTE_DISPATCH.into(),
+                    MESH_CAP_REMOTE_SEND_MODE.into(),
+                    MESH_CAP_REMOTE_STOP.into(),
+                ];
+                if knows_organize {
+                    capabilities.push(goat2_host::ws::peer::MESH_CAP_REMOTE_ORGANIZE.into());
+                }
                 let hello = HostFrame::MeshHello {
                     hello: MeshHello {
                         protocol_version: 1,
                         min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_SEND_MODE.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                        ],
+                        capabilities,
                         host_version: "test".into(),
                     },
                     machine: serde_json::from_value(
@@ -8440,8 +8445,21 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
                     .await
                     .unwrap();
                 while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
+                    if let Message::Text(frame) = message {
                         frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let request: PeerRpcRequest = serde_json::from_str(&frame).unwrap();
+                        let refused = goat2_host::mcp::remote_dispatch::PeerRpcResponse::err(
+                            request.req_id,
+                            ErrorCode::InvalidRequest,
+                            "bad_frame",
+                            "unknown action",
+                            false,
+                        );
+                        ws.send(Message::Text(
+                            serde_json::to_string(&refused).unwrap().into(),
+                        ))
+                        .await
+                        .unwrap();
                     }
                 }
             });
@@ -8455,7 +8473,8 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
     }
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    a.host
+        .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), false)));
     let (_, coord) = create_active_thread(
         &a.host,
         &a.fake,
@@ -8488,6 +8507,15 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
         0,
         "nothing was sent to the older peer"
     );
+    // Older enum, but a new enough host to advertise organize. A decoded refusal
+    // must be distinguishable from a lost response after an actual write.
+    a.host
+        .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), true)));
+    let refused = surface_error(a.host.mcp().thread_organize(&coord, organize(serde_json::json!({
+        "action":"unparent", "threadId":"thr_remote", "host":"peer-b", "clientRequestId":"orgo-2"
+    }))).await);
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 1);
     a.host.shutdown().await;
 }
 

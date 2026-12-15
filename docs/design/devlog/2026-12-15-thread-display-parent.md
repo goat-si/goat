@@ -63,4 +63,27 @@ policy in host-ports and extracting existing cohesive logic as needed. No budget
 Independent D-1 and final SHA reviews must have zero P0/P1 before implementation and publication
 respectively. One push, Ready PR with screenshots or origin handoff, no labels or merge.
 
-NOT RUN: implementation checks and reviews pending design approval.
+## Integration · 2026-12-15
+
+- Independent design review of 8a098af39d passed with zero P0 or P1 findings. Added both
+  recommended checks, a one-root far route in Chromium and a destination change at commit.
+- Implementation checkpoint 39efe178f5. The host serializes moves, holds the destination
+  publication lock, and walks indexed ancestors in the source write decision. Extracted direct
+  pin and archive decisions to goat2-host-ports to preserve the host-core ceiling. The UI keeps
+  pinned rows in their section. It virtualizes Activity rows, caps visual indentation at four
+  levels and keeps full depth for navigation. Grouped views retain their existing paging.
+- Observed RED on f93cddacd246 with the new browser fixture. Grok Bot stayed visible at root
+  after the move. The baseline thread_actions binary rejected set_thread_parent. Baseline
+  contract probes rejected reparent and dropped explicit null. A combined RED run was
+  interrupted and its retry overlapped implementation. The separate probes used the old library.
+- Observed in integration with `pnpm --filter @goat2/web test:browser threadDisplayParent`
+  that the picker, nested collapse and expansion, menu detach and row drag all pass. The
+  1,119 existing children become 1,120 direct children. The moved group retains 191.
+  `pnpm -r --workspace-concurrency=2 typecheck` and `node apps/web/scripts/check-entry-bundle.mjs`
+  passed. The first host scale run counted one bootstrapped card beyond 1,500, so filler
+  now accounts for the starting inventory. Both host race tests passed.
+- The follow-up removes the superseded closed-group cache, uses precomputed attention
+  counts for page selection and handles older peers refusing new organize actions.
+
+NOT RUN: release-wide CI and merge are outside this delivery. Exact-head results belong in
+the PR verification record.

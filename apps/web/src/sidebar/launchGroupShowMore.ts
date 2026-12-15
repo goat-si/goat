@@ -8,6 +8,7 @@
 // launch with hundreds of finished threads never mounts them in one click. Children arrive sorted needs-you, running,
 // then finished (launchFold.ts). The attention prefix always stays visible. GOAT 1 shows every
 // child at once (useLaunchGroups.ts:118-119 @ 916b5ccc1b2).
+import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { useSyncExternalStore } from "react";
 import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat2/client-runtime/state/launch-fold";
 import { useLaunchGroups, type LaunchGroups } from "../components/sidebar/useLaunchGroups.ts";
@@ -60,7 +61,9 @@ function launchPages<T extends LaunchFoldThread>(
     const routeCount = ancestors.has(parentKey) ? groups.shownChildren(parentKey).length : 0;
     const shortList = Math.max(routeCount, summaries.get(parentKey)?.attention ?? 0);
     const limit = launchGroupPageLimit(shortList, pages.get(parentKey) ?? 0);
-    const page = limit >= children.length ? children : children.slice(0, limit);
+    const page = shownLaunchChildrenWithAttention(children, {
+      expanded: true, limit, attentionPrefix: summaries.get(parentKey)?.attention ?? 0,
+    });
     shown.set(parentKey, page);
     return page;
   };

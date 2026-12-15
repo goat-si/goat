@@ -107,6 +107,8 @@ export interface ShownLaunchChildrenOptions<T extends LaunchFoldThread> {
   readonly stateByKey?: ReadonlyMap<string, LaunchChildState>;
   readonly keyOf?: (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => string;
   readonly limit?: number;
+  /** For an already ranked page, all attention rows form the leading prefix. */
+  readonly attentionPrefix?: number;
 }
 
 /**
@@ -119,6 +121,10 @@ export function shownLaunchChildrenWithAttention<T extends LaunchFoldThread>(
 ): readonly T[] {
   if (!options.expanded) return [];
   if (options.showAll) return children;
+  if (options.attentionPrefix !== undefined && !options.baseShown && !options.routeKeys) {
+    const count = Math.max(options.limit ?? LAUNCH_GROUP_CHILD_LIMIT, options.attentionPrefix);
+    return count >= children.length ? children : children.slice(0, count);
+  }
   const keyOf = options.keyOf ?? defaultKeyOf;
   if (options.baseShown !== undefined) {
     if (options.baseShown.length >= children.length) return children;

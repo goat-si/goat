@@ -17,6 +17,7 @@ pub async fn thread_organize_remote(
     peer_host: &str,
     input: goat2_contracts::ThreadOrganizeInput,
 ) -> SurfaceResult {
+    use goat2_contracts::ThreadOrganizeInput as In;
     let input = input.without_host();
     if input.thread_id().is_none() {
         return SurfaceResult::err(
@@ -34,10 +35,7 @@ pub async fn thread_organize_remote(
             false,
         );
     }
-    if matches!(
-        input,
-        goat2_contracts::ThreadOrganizeInput::MarkUnread { .. }
-    ) {
+    if matches!(input, In::MarkUnread { .. }) {
         return SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "not_available",
@@ -58,17 +56,18 @@ pub async fn thread_organize_remote(
             Ok(client) => client,
             Err(err) => return err,
         };
-    if !client.supports_remote_organize {
-        // An older peer would refuse the operation as a bad frame; nothing was sent.
-        return SurfaceResult::err(
+    let outdated = |name: &str| {
+        SurfaceResult::err(
             ErrorCode::FailedPrecondition,
             "remote_outdated",
             format!(
-                "Update GOAT 2 on {} to organize its threads from another machine; nothing was changed there",
-                client.peer_name
+                "Update GOAT 2 on {name} to organize its threads from another machine. Nothing was changed there."
             ),
             false,
-        );
+        )
+    };
+    if !client.supports_remote_organize {
+        return outdated(&client.peer_name);
     }
     // The handshake can take a while: the caller must still be live, in the same mode and out of
     // Plan mode right before the request leaves (as thread_send_remote).
@@ -84,8 +83,7 @@ pub async fn thread_organize_remote(
     if let Err(e) = client.stamp(stamp).await {
         return e;
     }
-    let capability_fence = if matches!(input, goat2_contracts::ThreadOrganizeInput::Reparent { .. })
-    {
+    let capability_fence = if matches!(input, In::Reparent { .. }) {
         match history_fence(host, caller).await {
             Ok(fence) => fence,
             Err(refused) => return refused,
@@ -93,6 +91,7 @@ pub async fn thread_organize_remote(
     } else {
         None
     };
+    let moving = matches!(input, In::Reparent { .. } | In::Unparent { .. });
     let body = PeerRpcBody::OrganizeThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode,
@@ -100,7 +99,19 @@ pub async fn thread_organize_remote(
     };
     // A failure after sending is host_unavailable: the caller's key then stays taken and replays
     // outcome_unknown, so the same key never reaches the peer twice.
-    finish_peer_rpc_with_host(send_peer_rpc_releasing(client, body, capability_fence).await)
+    let sent = send_peer_rpc_releasing(client, body, capability_fence).await;
+    // Peers predating these two actions can advertise organize but reject the new enum at decode.
+    if moving
+        && let Ok((response, _, name)) = &sent
+        && !response.ok
+        && response
+            .error
+            .as_ref()
+            .is_some_and(|e| e.code == ErrorCode::InvalidRequest && e.reason == "bad_frame")
+    {
+        return outdated(name);
+    }
+    finish_peer_rpc_with_host(sent)
 }
 
 /// Remote `thread.resend` routed over Pen 2 ([MESH_CAP_REMOTE_RESEND]): answers the "The engine
