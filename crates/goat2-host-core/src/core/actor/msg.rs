@@ -29,6 +29,29 @@ pub struct NewInput {
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
+impl NewInput {
+    /// A host-generated message with the thread's normal follow-up mode and no caller attribution.
+    pub(crate) fn system(text: String, client_request_id: String) -> Self {
+        Self {
+            from: InputSource::System,
+            text,
+            client_request_id,
+            caller_run: None,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: None,
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        }
+    }
+}
+
 /// Why an actor refused a request (defined in `goat2-host-api`).
 pub use crate::api::Refusal;
 

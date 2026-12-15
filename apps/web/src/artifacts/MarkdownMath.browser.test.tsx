@@ -11,6 +11,7 @@ import { FakeHost, item, line } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { V1Boundary } from "../V1Boundary.tsx";
+import { V1SideChatSurface } from "../sideChat/V1SideChatSurface.tsx";
 import { V1ThreadTimeline } from "../timeline/V1ThreadTimeline.tsx";
 import { ArtifactPanelSurface } from "../rightPanel/ArtifactPanelSurface.tsx";
 
@@ -115,6 +116,34 @@ for (const theme of ["light", "dark"] as const) {
         expect(view.innerText).toContain("$$" + board + "$$");
         await act(async () => { expect(await updateClientSettings({ mathRenderingEnabled: true })).toBe(true); });
         await expect.poll(() => view.querySelectorAll(".katex").length).toBe(10);
+      }
+      const question = String.raw`확률변수 \(X\)와 확률 \(p\)는? $10 ~ $20` + " · `\\(X\\)`";
+      const sideLines = [
+        lines[0]!,
+        line(2, at, { type: "item.completed", runId: "r", engineLocator: null,
+          item: item(id, "r", "u", at, { type: "user_message", messageId: "u", text: question, createdBy: "user", creationSource: "web", inputIntent: "turn_start", attachments: [] }) }),
+        line(3, at, { type: "item.completed", runId: "r", engineLocator: null,
+          item: item(id, "r", "reply", at, { type: "assistant_message", messageId: "reply", text: question, streaming: false, ordinal: 1 }) }),
+        line(4, at, { type: "run.finished", runId: "r", outcome: "completed" }),
+      ];
+      await page.viewport(420, 520);
+      await act(async () => root.render(
+        <HostProvider value={{ client, now: () => new Date(at), desktop: false, build: null }}>
+          <V1Boundary style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1 }}>
+            <V1SideChatSurface parent={Object.values(world.threads)[0]!.card} threadId={id} cards={{ [id]: world.threads[id]!.card }}
+              renderThread={(threadId) => <V1ThreadTimeline threadId={threadId} lines={sideLines} streaming={{}} onOpenThread={vi.fn()} />} />
+          </V1Boundary>
+        </HostProvider>,
+      ));
+      const side = host.querySelector<HTMLElement>("[data-side-chat-surface]")!;
+      await expect.poll(() => side.querySelectorAll(".katex").length).toBe(4);
+      await document.fonts.ready;
+      await page.screenshot({ element: host, path: `../../../../.vitest/math/side-chat-${theme}.png` });
+      for (const selector of [".user-message-markdown", ".chat-markdown:not(.user-message-markdown)"]) {
+        const bubble = side.querySelector<HTMLElement>(selector)!;
+        await expect.poll(() => [...bubble.querySelectorAll(".katex annotation")].map((node) => node.textContent)).toEqual(["X", "p"]);
+        expect(bubble.innerText).toContain("$10 ~ $20");
+        expect(bubble.querySelector("code")?.textContent).toBe("\\(X\\)");
       }
       expect([...document.fonts].some((face) => face.family === "KaTeX_Main" && face.status === "loaded")).toBe(true);
       expect(warning.mock.calls.flat().join(" ")).not.toMatch(/KaTeX|strict mode/i);

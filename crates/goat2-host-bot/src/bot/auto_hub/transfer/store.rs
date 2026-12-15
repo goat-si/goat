@@ -23,16 +23,36 @@ fn db_error(error: rusqlite::Error) -> String {
 impl Store {
     pub(super) fn open(root: &Path) -> Result<Self> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let mut pins = Vec::new();
         for suffix in ["", "-journal", "-wal", "-shm"] {
-            match root.join(format!("{DB_NAME}{suffix}")).symlink_metadata() {
-                Ok(meta) if meta.is_file() =>
-                {
+            let path = root.join(format!("{DB_NAME}{suffix}"));
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_file() => {
                     #[cfg(unix)]
                     if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
                         return Err("linked hub spool".into());
                     }
+                    #[cfg(windows)]
+                    pins.push(
+                        goat2_host_kit::durable_fs::windows_links::pin_unique(&path)
+                            .map_err(|_| "linked hub spool")?,
+                    );
                 }
                 Ok(_) => return Err("invalid hub spool".into()),
+                #[cfg(windows)]
+                Err(e) if suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    // Create exclusively and deny deletion until SQLite owns the database.
+                    pins.push(
+                        std::fs::OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+                            .open(&path)
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e.to_string()),
             }
@@ -56,6 +76,8 @@ impl Store {
             OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(db_error)?;
+        #[cfg(windows)]
+        drop(pins); // SQLite must be able to remove its rollback journal.
         db.execute_batch(
             "PRAGMA trusted_schema=OFF;
              PRAGMA synchronous=EXTRA;

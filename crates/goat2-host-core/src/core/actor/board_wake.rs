@@ -61,21 +61,8 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
             }
         };
         let input = NewInput {
-            caller_run: None,
-            from: InputSource::System,
-            created_by: None,
-            sender_thread_id: None,
             creation_source: Some(CreationSource::Server),
-            text: wake.text.clone(),
-            attachments: Vec::new(),
-            context_records: Vec::new(),
-            mode: None,
-            client_request_id: wake.request_id.clone(),
-            kind: None,
-            source: None,
-            request_hash: None,
-            target_boundary: None,
-            model_override: None,
+            ..NewInput::system(wake.text.clone(), wake.request_id.clone())
         };
         let make = |reply| Msg::BoardWake(input, wake.urgent, reply);
         let asked = crate::core::commands::ask(h, &wake.thread.clone(), make).await;

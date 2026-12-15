@@ -104,6 +104,8 @@ export class CardsBotAnswer {
   retired?: () => boolean;
   onReplace?: () => void;
   resume?: () => { after: CardCursor; includeRemote: boolean } | undefined;
+  // Only a saved cursor with no profile event can recover before the whole shell synchronizes.
+  cardsResume?: () => { after: CardCursor; includeRemote: boolean } | undefined;
   binding?: {
     id: string;
     transferred: boolean;
@@ -113,6 +115,8 @@ export class CardsBotAnswer {
   early = new WeakSet<BotProfile>();
   private queued = new WeakSet<BotProfile>();
   private catchup: HostFrame | undefined;
+  // Track the queue only until the first profile, removal, reset or replacement.
+  unapplied = 0;
   pending = 0;
   live = false;
   closed = false;
@@ -127,6 +131,8 @@ export class CardsBotAnswer {
     this.early = new WeakSet();
     this.queued = new WeakSet();
     this.catchup = undefined;
+    delete this.cardsResume;
+    this.unapplied = 0;
     this.pending = 0;
     this.live = false;
   }
@@ -135,6 +141,14 @@ export class CardsBotAnswer {
   readonly cards = (frame: HostFrame | null) => {
     if (this.closed) return;
     if (!frame || frame.type === "error") return this.close();
+    if (this.cardsResume) {
+      if (frame.type === "bot_changed" || frame.type === "bot_removed" || frame.type === "cards_reset") {
+        delete this.cardsResume;
+        this.unapplied = 0;
+      } else {
+        this.unapplied++;
+      }
+    }
     if (frame.type === "cards_reset" && !frame.machine) {
       this.reset();
     } else if (frame.type === "cards_caught_up" && !this.live) {
@@ -173,6 +187,11 @@ export class CardsBotAnswer {
     this.catchup = undefined;
     this.live = true;
     this.changed?.(this);
+  }
+
+  // A waiting list can now see the last applied cursor, even if projects and inbox are late.
+  consumed() {
+    if (this.unapplied > 0 && --this.unapplied === 0 && this.live) this.changed?.(this);
   }
 
   close() {

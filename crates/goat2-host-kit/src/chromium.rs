@@ -306,26 +306,22 @@ mod tests {
 
     #[test]
     fn cache_roots_put_the_override_first_and_drop_duplicates() {
-        let data = Path::new("/data");
-        assert_eq!(
-            cache_roots(data, None),
-            vec![PathBuf::from("/data/tools/chrome-headless-shell")]
-        );
+        // A leading slash alone is drive-relative on Windows.
+        let root = std::env::current_dir().unwrap();
+        let data = root.join("data");
+        let data = data.as_path();
+        let default = data.join("tools/chrome-headless-shell");
+        let shared = root.join("shared/shell");
+        assert_eq!(cache_roots(data, None), vec![default.clone()]);
         assert_eq!(
             cache_roots(data, Some(OsStr::new(""))),
-            vec![PathBuf::from("/data/tools/chrome-headless-shell")]
+            vec![default.clone()]
         );
         assert_eq!(
-            cache_roots(data, Some(OsStr::new("/shared/shell"))),
-            vec![
-                PathBuf::from("/shared/shell"),
-                PathBuf::from("/data/tools/chrome-headless-shell")
-            ]
+            cache_roots(data, Some(shared.as_os_str())),
+            vec![shared, default.clone()]
         );
-        assert_eq!(
-            cache_roots(data, Some(OsStr::new("/data/tools/chrome-headless-shell"))),
-            vec![PathBuf::from("/data/tools/chrome-headless-shell")]
-        );
+        assert_eq!(cache_roots(data, Some(default.as_os_str())), vec![default]);
         let relative = cache_roots(data, Some(OsStr::new("rel/shell")));
         assert!(relative[0].is_absolute() && relative[0].ends_with("rel/shell"));
     }

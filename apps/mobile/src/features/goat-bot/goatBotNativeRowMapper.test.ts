@@ -129,6 +129,70 @@ describe("mapGoatBotNativeRows", () => {
     }
   });
 
+  it("returns the previous window itself when a render brings no new row input", () => {
+    const project = createNativeChatMapper();
+    const items = [user("u", "Hello"), event("e", "Paused Daily brief", { subject: routine }), bot("b", "")];
+    const stable = input(items, { streaming: new Set(["b"]), opensEvent: () => false });
+    const first = project({ ...stable, liveText: new Map([["b", "Hi"]]) });
+    // A rebuilt live text map and label object with the same contents, as each feed render makes them.
+    const same = project({ ...stable, liveText: new Map([["b", "Hi"]]), labels: { ...labels } });
+    expect(same).toBe(first);
+    const grown = project({ ...stable, liveText: new Map([["b", "Hi there"]]) });
+    expect(grown).not.toBe(first);
+    expect(grown.rows.at(-1)?.text?.value).toBe("Hi there");
+    expect(grown.rows[0]).toBe(first.rows[0]);
+    // Every input the rows read still remaps: whether an event opens, a settled proposal, captions and labels.
+    const opens = project({ ...stable, liveText: new Map([["b", "Hi there"]]), opensEvent: () => true });
+    expect(opens.rows[1]).toMatchObject({ kind: "botActivity", id: "e" });
+    const captioned = project({ ...stable, liveText: new Map([["b", "Hi there"]]), opensEvent: () => true, captions: new Map([["b", "Model B"]]) });
+    expect(captioned.rows.at(-1)).toMatchObject({ model: "Model B" });
+    const relabeled = project({ ...stable, items: [bot("n", "x"), { kind: "unread", id: "unread-divider", count: 1 }], labels: { ...labels, newMessages: "Neu" } });
+    expect(relabeled.rows.at(-1)).toMatchObject({ kind: "separator", label: "Neu" });
+    const idle = input(items);
+    const settled = project(idle);
+    expect(project({ ...idle, liveText: new Map() })).toBe(settled);
+    expect(project({ ...idle, settledProposals: new Set(["prop_1"]) })).not.toBe(settled);
+  });
+
+  it("remaps every row for new labels or a new time format, then streams the next token as one row", () => {
+    const korean = { ...labels, contextCleared: "컨텍스트 지움", botSessionReset: "봇 세션 초기화", artifact: "결과물", formatTime: () => "오후 12:00" };
+    // Same items while the reply streams (the held window) and while the chat is idle (the item cache).
+    const streamingItems: GoatBotChatItem[] = [{ kind: "day", id: "d", at }, user("u", "Hello"), bot("b", "")];
+    const project = createNativeChatMapper();
+    const stable = input(streamingItems, { streaming: new Set(["b"]) });
+    project({ ...stable, liveText: new Map([["b", "Hi"]]) });
+    const held = project({ ...stable, liveText: new Map([["b", "Hi there"]]) });
+    expect(held.rows[1]).toMatchObject({ timestamp: "12:00" });
+    const relabeled = project({ ...stable, liveText: new Map([["b", "Hi there"]]), labels: korean });
+    expect(relabeled.rows.slice(0, 2)).toEqual([
+      { kind: "separator", id: "d", label: "Today 오후 12:00" },
+      { kind: "user", id: "u", text: { base: 0, value: "Hello" }, timestamp: "오후 12:00" },
+    ]);
+    const next = project({ ...stable, liveText: new Map([["b", "Hi there!"]]), labels: { ...korean } });
+    expect(next.rows.slice(0, 2)).toEqual(relabeled.rows.slice(0, 2));
+    next.rows.slice(0, -1).forEach((row, i) => expect(row).toBe(relabeled.rows[i]));
+    expect(next.rows.at(-1)?.text?.value).toBe("Hi there!");
+    const batcher = new GoatBotFeedBatcher();
+    batcher.next(held.rows);
+    batcher.accepted();
+    expect(batcher.next(relabeled.rows)?.ops.map((op) => op.op)).toEqual(["updateItem", "updateItem"]);
+    batcher.accepted();
+    expect(batcher.next(next.rows)?.ops).toEqual([{ op: "appendText", id: "b", lane: "text", offset: 8, text: "!", base: 0 }]);
+
+    const idleItems: GoatBotChatItem[] = [
+      user("u", "Hello"),
+      event("session_cleared:1", "cleared"),
+      { kind: "artifact", id: "a1", createdAt: at, artifact: { artifactId: "art_1", title: null, version: 1 }, ...group } as GoatBotRow,
+    ];
+    const drawnWords = (row: FeedRow) =>
+      row.kind === "separator" ? row.label : row.kind === "artifact" ? row.title : row.kind === "user" ? row.timestamp : undefined;
+    const idle = createNativeChatMapper();
+    expect(idle(input(idleItems)).rows.map(drawnWords))
+      .toEqual(["12:00", "Context cleared", "Artifact"]);
+    expect(idle(input(idleItems, { labels: korean })).rows.map(drawnWords))
+      .toEqual(["오후 12:00", "컨텍스트 지움", "결과물"]);
+  });
+
   it("uses source ids for live overrides even when two different render keys share an id", () => {
     const project = createNativeChatMapper();
     const items = [bot("shared", "", { renderKey: "r:0" }), bot("shared", "", { renderKey: "r:1" })];

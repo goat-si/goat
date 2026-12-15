@@ -446,20 +446,23 @@ export class BoardStore {
   }
 
   cancelPlanEdit(): void {
-    this.emit({ plan: IDLE_PLAN });
+    if (!this.snapshot.plan.saving) this.emit({ plan: IDLE_PLAN });
   }
 
-  /** plan_update with the draft's base revision; plan_conflict keeps the draft and moves its base to the new revision. */
-  async savePlan(): Promise<boolean> {
+  /** Replacing a competing plan requires explicit review of that exact revision. */
+  async savePlan(reviewedRevision?: number): Promise<boolean> {
     const state = this.snapshot.plan;
     const draft = state.draft;
-    if (!draft || state.saving) return false;
+    const view = this.snapshot.view;
+    if (!draft || state.saving || view.summary?.readOnly || view.summary?.tombstoned) return false;
+    const expectedRevision = state.conflict ? reviewedRevision : draft.baseRevision;
+    if (expectedRevision === undefined || (state.conflict && expectedRevision !== view.plan?.revision)) return false;
     this.emit({ plan: { ...state, saving: true, error: null } });
     const goal = draft.goal.title.trim() === "" && draft.goal.line.trim() === "" ? undefined : { title: draft.goal.title.trim(), line: draft.goal.line.trim() };
     const outcomes = draft.outcomes.map((outcome) => ({ ...outcome, text: outcome.text.trim() })).filter((outcome) => outcome.text !== "");
     const answer = await runBoardAction(this.source, {
       action: "plan_update",
-      input: { boardId: this.boardId, expectedRevision: draft.baseRevision, outcomes, ...(goal ? { goal } : {}) },
+      input: { boardId: this.boardId, expectedRevision, outcomes, ...(goal ? { goal } : {}) },
     });
     if (answer.ok) {
       const plan = answer.value.result.plan;
@@ -467,19 +470,23 @@ export class BoardStore {
       const latest = this.snapshot.plan.draft;
       const edited = latest !== null && latest !== draft;
       this.emit({
-        view: { ...this.snapshot.view, plan },
+        view: applyUpdate(this.snapshot.view, { type: "plan", plan }).view,
         plan: edited ? { draft: { ...latest, baseRevision: plan.revision }, saving: false, conflict: false, error: null } : IDLE_PLAN,
       });
       return true;
     }
     if (answer.failure.code === "plan_conflict") {
       const fresh = await runBoardAction(this.source, { action: "plan_read", input: { boardId: this.boardId } });
-      const current = fresh.ok ? fresh.value.result.plan : null;
-      const revision = current?.revision ?? answer.failure.body?.currentRevision ?? draft.baseRevision;
+      if (!fresh.ok) {
+        // A revision number alone cannot tell the person what they would overwrite.
+        this.emit({ plan: { ...this.snapshot.plan, saving: false, error: fresh.failure.code } });
+        return false;
+      }
+      const refreshed = applyUpdate(this.snapshot.view, { type: "plan", plan: fresh.value.result.plan }).view;
       const latest = this.snapshot.plan.draft ?? draft;
       this.emit({
-        ...(current ? { view: { ...this.snapshot.view, plan: current } } : {}),
-        plan: { draft: { ...latest, baseRevision: revision }, saving: false, conflict: true, error: null },
+        view: refreshed,
+        plan: { draft: { ...latest, baseRevision: refreshed.plan?.revision ?? fresh.value.result.plan.revision }, saving: false, conflict: true, error: null },
       });
       return false;
     }

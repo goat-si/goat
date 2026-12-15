@@ -2,10 +2,12 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
-import { GoatBotRouteScreen, UsageRouteScreen } from "../../deferred-route-screens";
+import { GoatBotRouteScreen, holdRoutePreloads, UsageRouteScreen } from "../../deferred-route-screens";
 
 // Replace only Metro's literal require. The registration and React mount path are real.
-const load = vi.hoisted(() => vi.fn(() => () => <div>Page data</div>));
+const load = vi.hoisted(() =>
+  vi.fn((): ((props: Record<string, unknown>) => ReactNode) => () => <div>Page data</div>),
+);
 vi.mock("./deferredRouteScreen", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./deferredRouteScreen")>();
   return { deferredScreen: () => actual.deferredScreen(load) };
@@ -55,12 +57,19 @@ it("mounts the Bot route on the first commit without waiting for animation frame
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const frame = vi.fn();
   vi.stubGlobal("requestAnimationFrame", frame);
+  let botProps: Record<string, unknown> | null = null;
+  load.mockImplementationOnce(() => (props: Record<string, unknown>) => {
+    botProps = props;
+    return <div>Page data</div>;
+  });
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
     act(() => root.render(<GoatBotRouteScreen route={{ params: {} }} />));
     expect(host.textContent).toBe("Page data");
     expect(frame).not.toHaveBeenCalled();
+    // The chat parks the app's own idle route warmups while its history arrives.
+    expect(botProps).toMatchObject({ holdRouteWarmups: holdRoutePreloads });
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

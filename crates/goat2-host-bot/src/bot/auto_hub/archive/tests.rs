@@ -680,7 +680,7 @@ async fn auto_hub_orphan_channels_do_not_poison_replication() {
     );
     std::fs::remove_file(wal).unwrap();
     std::fs::hard_link(&path, folder.join("alias")).unwrap();
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     assert_eq!(
         export(&a, &roster()).await.unwrap_err(),
         "linked channel state"

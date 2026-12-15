@@ -89,6 +89,7 @@ impl SuggestionBook {
         for event in events {
             let eligible = match event {
                 LogEvent::InputAccepted(_)
+                | LogEvent::InputSteering(_)
                 | LogEvent::RunStarted(_)
                 | LogEvent::RequestOpened(_) => None,
                 LogEvent::ThreadChanged(change)
@@ -159,10 +160,19 @@ impl SuggestionBook {
             .is_some_and(|e| e.native && e.shown.is_some() && e.eligible.as_ref() == Some(run))
     }
 
-    /// Keeps the thread's fallback job so anything newer aborts it; a thread already reset aborts it.
-    pub fn attach(&self, id: &ThreadId, job: AbortHandle) {
-        match self.threads().get_mut(id) {
-            Some(entry) => entry.job = Some(job),
+    /// Keeps the thread's fallback job for `run` so anything newer aborts it; a thread already
+    /// reset or eligible for a different run aborts `job` immediately.
+    pub fn attach(&self, id: &ThreadId, run: &RunId, job: AbortHandle) {
+        let mut threads = self.threads();
+        match threads
+            .get_mut(id)
+            .filter(|entry| entry.eligible.as_ref() == Some(run))
+        {
+            Some(entry) => {
+                if let Some(previous) = entry.job.replace(job) {
+                    previous.abort();
+                }
+            }
             None => job.abort(),
         }
     }

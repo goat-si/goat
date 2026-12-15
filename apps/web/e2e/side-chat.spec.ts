@@ -1,6 +1,6 @@
 // P3-T side chat tabs on the demo host (PRD part3/side-chat.md section 8, goat2-design 56928eb): side chats are tabs
 // of P3-W's right panel named Side 1, Side 2, ...; mod+alt+S and "/side q" start a new one, mod+/ and "/side" go to the
-// last one, closing a tab archives its side chat (asking first when it has a conversation), Send to main thread posts
+// last one, closing a tab archives a conversation or deletes an empty tab, Send to main thread posts
 // one "From side chat: ..." message, and nothing in a side tab mentions a fork. Side chats never appear as sidebar rows.
 import { expect, selectors, test, type Page } from "@playwright/test";
 import type { FakeHost } from "../src/host/fakeHost.ts";
@@ -37,7 +37,7 @@ const tabNames = (page: Page) => page.getByRole("tablist", { name: "Panel tabs" 
     return side ? threads[side[1]!]?.card.title ?? null : t.getAttribute("aria-label");
   });
 });
-const closeTab = (page: Page, name: string) => tab(page, name).getByRole("button", { name: /^Close / });
+const closeTab = (page: Page, name: string) => tab(page, name).locator("..").locator('button[aria-label="Close ' + name + '"]');
 const sendInputs = (page: Page) => page.evaluate(() =>
   ((window as SideChatTestWindow).__goat2Fake?.received ?? [])
     .flatMap((frame) => (frame.type === "send_input" ? [{ threadId: frame.threadId, text: frame.text, mode: frame.mode }] : [])));
@@ -154,10 +154,17 @@ test("/side q asks in a new tab (Side 3) and nothing reaches the main timeline; 
   await page.getByRole("button", { name: "Toggle side chat" }).click();
   await expect(page.locator(panel)).toHaveCount(0);
   await mainInput.fill("/side");
+  const menu = page.locator('[data-composer-trigger-menu="true"]');
+  await expect(menu.getByRole("option").first()).toBeVisible();
   await mainInput.press("Enter");
   // The composer's slash menu is open on "/side": Enter picks it and leaves "/side " for a question to follow, as v1
   // does (ChatComposer.tsx:1894-1900 @916b5ccc1b2); the next Enter runs plain /side.
-  await expect(mainInput).toHaveText("/side");
+  // Whitespace-normalized text alone also matches before the menu accepts the pick.
+  await expect(menu).toHaveCount(0);
+  await expect(mainInput).toHaveText(/^\/side $/);
+  // ComposerPromptEditor suppresses a second Enter within 16 ms of the pick.
+  const picked = await page.evaluate(() => performance.now());
+  await page.waitForFunction((start) => performance.now() - start >= 16, picked);
   await expect(page.locator(panel)).toHaveCount(0);
   await mainInput.press("Enter");
   await expect(mainInput).toHaveText("");
@@ -221,6 +228,8 @@ test("closing Side 1 archives it immediately with a 5s Undo toast, Side 2 keeps 
   await newSideChat(page, "Side 3");
   expect(await tabNames(page)).toEqual(["Side 2", "Side 3"]);
 
+  // Only a conversation is archived. Empty tabs are deleted (sideChatPort.ts).
+  await ask(page, "keep this third conversation");
   // mod+W closes the viewed side tab immediately with no confirmation dialog.
   await page.keyboard.press("ControlOrMeta+KeyW");
   await expect(tab(page, "Side 3")).toHaveCount(0);
@@ -281,8 +290,10 @@ test("reload brings back the live Side tabs with the same numbers; an archived o
   await newSideChat(page, "Side 1");
   await newSideChat(page, "Side 2");
   await newSideChat(page, "Side 3");
+  await ask(page, "restore this archive on reload");
   await page.keyboard.press("ControlOrMeta+KeyW");
   await expect(tab(page, "Side 3")).toHaveCount(0);
+  await expect.poll(async () => (await sideChats(page, "t-copy")).find((chat) => chat.title === "Side 3")?.archived).toBe(true);
   const before = await sideChats(page, "t-copy");
   expect(await tabNames(page)).toEqual(["Side 1", "Side 2"]);
 
@@ -300,7 +311,10 @@ test("reload brings back the live Side tabs with the same numbers; an archived o
   await expect(tab(page, "Side 1")).toBeVisible();
   // The archive reaches the tabs with its card_changed: wait for it (Side 1 is already visible before), same exact list.
   await expect.poll(() => tabNames(page)).toEqual(["Side 1", "Side 2"]);
-  await newSideChat(page, "Side 3");
+  // A conversation keeps its number while archived, including after a reload.
+  await newSideChat(page, "Side 4");
+  expect(await tabNames(page)).toEqual(["Side 1", "Side 2", "Side 4"]);
+  expect(await sideChats(page, "t-copy")).toContainEqual({ id: side3.id, title: "Side 3", archived: true });
 });
 
 test("side chats made by another client get tabs in number order", async ({ page }) => {
@@ -398,7 +412,7 @@ test("Send to main thread follows the main composer: disabled with its reason ov
   await expect(side.getByRole("status", { name: /^Main thread: / })).toHaveAccessibleName("Main thread: Needs input");
   await sideInput.fill("ship all columns");
   await expect(toMain).toHaveAttribute("aria-disabled", "true");
-  await expect(toMain).toHaveAttribute("title", "Answer the main thread's question first.");
+  await expect(toMain).toHaveAccessibleName("Send to main thread (Answer the main thread's question first.)");
   await toMain.click({ force: true });
   await expect(sideInput).toHaveText("ship all columns");
   expect((await sendInputs(page)).filter((input) => input.threadId === "t-csv")).toEqual([]);
@@ -432,10 +446,11 @@ test("/side while the main thread runs keeps the plain Send instead of Stop (v1 
   const send = page.locator("[data-chat-column] [data-send]");
   await expect(stop).toBeVisible();
 
-  // A plain draft while the turn runs: Send acts under the user's follow-up behavior, steer by default as in v1
-  // (contracts settings.ts:395-397 and ComposerPrimaryActions.tsx:111 @916b5ccc1b2; W8-1 7ed7407147), next to Stop.
+  // The primary action occupies one slot. A sendable draft steers, clearing it restores Stop.
   await mainInput.fill("steer this in");
   await expect(send).toHaveAccessibleName("Send (steers the running turn)");
+  await expect(stop).toHaveCount(0);
+  await mainInput.fill("");
   await expect(stop).toBeVisible();
 
   await mainInput.fill("/side what is billing waiting on?");

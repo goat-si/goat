@@ -32,9 +32,12 @@ vi.mock("../../state/threads", () => ({
   resolvePassiveBotTarget: () => mocks.resolvedTarget,
   startOpeningEnvironmentThread: mocks.startOpeningEnvironmentThread,
 }));
-vi.mock("../../deferred-route-screens", () => ({
+// The real hold and detail warmups; only the module evaluation itself is replaced.
+vi.mock("../../deferred-route-screens", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../deferred-route-screens")>()),
   preloadConversationRouteScreen: mocks.preloadConversationRouteScreen,
 }));
+vi.mock("react-native", () => ({ View: "View" }));
 vi.mock("@goat2/client-runtime/connection", () => ({ setFocusedEstablishmentEnvironment: vi.fn() }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ dispatch: vi.fn() }) }));
 vi.mock("../layout/adaptive-workspace-context", () => ({ useAdaptiveWorkspaceLayout: () => ({}) }));
@@ -47,6 +50,11 @@ import {
   scheduleConversationRoutePreloads,
   startOpeningDetail,
 } from "./useSelectWorkspaceDetail";
+import {
+  holdRoutePreloads,
+  resetDetailRoutePreloadsForTests,
+  scheduleDetailRouteGroupPreload,
+} from "../../deferred-route-screens";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -58,6 +66,7 @@ beforeEach(() => {
   mocks.refusedEnvs = new Set();
   mocks.resolvedTarget = { kind: "unresolved" };
   resetConversationRoutePreloadsForTests();
+  resetDetailRoutePreloadsForTests();
 });
 
 describe("delayed tap revalidation", () => {
@@ -239,5 +248,29 @@ describe("scheduleConversationRoutePreloads", () => {
   it("does nothing where the runtime has no idle callbacks", () => {
     scheduleConversationRoutePreloads(null);
     expect(mocks.preloadConversationRouteScreen).not.toHaveBeenCalled();
+  });
+
+  it("parks conversation and detail warmups together behind one hold, such as an opening chat's", () => {
+    const jobs: Array<() => void> = [];
+    const idle = (run: () => void) => jobs.push(run);
+    const detail = vi.fn();
+    const opening = holdRoutePreloads();
+    scheduleConversationRoutePreloads(idle, "GoatBot");
+    scheduleDetailRouteGroupPreload("goat-bot", idle, detail);
+    for (const work of jobs.splice(0)) work();
+    expect(mocks.preloadConversationRouteScreen).not.toHaveBeenCalled();
+    expect(detail).not.toHaveBeenCalled();
+    // A tap never waits for the hold.
+    startOpeningDetail({ name: "GoatBot", params: { botId: "scout" } });
+    expect(mocks.prepareGoatBotConversation).toHaveBeenCalledExactlyOnceWith({ botId: "scout" });
+    // The Bots tab's roster hold and the chat's hold overlap; only the last release books work.
+    const roster = holdConversationRoutePreloads();
+    opening();
+    expect(jobs).toHaveLength(0);
+    roster();
+    expect(jobs).toHaveLength(3);
+    for (const work of jobs.splice(0)) work();
+    expect(mocks.preloadConversationRouteScreen.mock.calls).toEqual([["GoatBot"], ["Thread"]]);
+    expect(detail).toHaveBeenCalledExactlyOnceWith("goat-bot");
   });
 });

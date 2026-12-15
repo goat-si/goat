@@ -5,10 +5,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{
-    BOARD_ATTACHMENTS_MAX_TOTAL_BYTES, BoardAttachmentId, BoardErrorCode, BoardId,
-    BoardTrustPartition, ThreadId,
-};
+#[cfg(unix)]
+use goat2_contracts::{BOARD_ATTACHMENTS_MAX_TOTAL_BYTES, BoardErrorCode};
+use goat2_contracts::{BoardAttachmentId, BoardId, BoardTrustPartition, ThreadId};
 use serde_json::json;
 
 use super::*;
@@ -288,6 +287,7 @@ impl Blobs {
         self.record(owner, id, &name);
     }
 
+    #[cfg(unix)]
     fn is_kept(&self, owner: &str, id: &str) -> bool {
         self.kept
             .lock()

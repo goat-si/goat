@@ -5,7 +5,7 @@ import { useWebT } from "../i18n/index";
 // Everything else verbatim; relative imports point at the
 // lifted modules. docs/PROVENANCE.md bridge table.
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
-import { GalleryIcon } from "../media-gen/icons.tsx";
+import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import type { SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "./pullRequestTabReference";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";

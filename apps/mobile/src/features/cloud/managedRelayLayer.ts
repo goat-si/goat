@@ -28,11 +28,8 @@ const layerRelayDpopSigner = Layer.effect(
       },
     );
     const loadProofKey = Cache.get(proofKeyCache, undefined);
-    // The layer builds only after protected data is available (lib/runtime.ts), so the keychain can be read now.
-    // Load or create the proof key in the background so the first relay request does not wait for the keychain
-    // read or the P-256 key generation; a request made meanwhile joins this lookup. A failed load is not cached
-    // (timeToLive above), so the first use reads again.
-    yield* loadProofKey.pipe(Effect.ignore, Effect.forkScoped);
+    // A Pen-only launch needs no relay proof. Validation runs synchronously on the JS thread,
+    // so start it on the first thumbprint or proof request. Both share the same lookup.
     return ManagedRelay.ManagedRelayDpopSigner.of({
       thumbprint: loadProofKey.pipe(
         Effect.map((proofKey) => proofKey.thumbprint),

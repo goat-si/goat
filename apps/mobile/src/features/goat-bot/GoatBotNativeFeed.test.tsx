@@ -85,7 +85,8 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
   };
 });
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: calls.navigate }) }));
-vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => text }));
+const i18n = vi.hoisted(() => ({ table: new Map<string, string>() }));
+vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => i18n.table.get(text) ?? text }));
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => ({ environments: [{ environmentId: "env-1", environmentLabel: "mac-studio" }] }),
 }));
@@ -219,6 +220,7 @@ afterEach(async () => {
   feed.backendUnavailable = false;
   feed.applyCalls = 0;
   live.text.clear();
+  i18n.table = new Map();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -526,6 +528,83 @@ it("checks only new text for rich content across streaming and task updates", as
   live.text.set("tail", "| A | B |\n| --- | --- |\n| 1 | 2 |");
   await show(props(project(16), streaming));
   expect(byTestId("rn-feed")).not.toBeNull();
+});
+
+it("does no row work when a long chat renders again with nothing its rows read", async () => {
+  let reads = 0;
+  const watched = { ...bot("past", "Earlier reply"), get id() { reads += 1; return "past"; } };
+  const earlier = Array.from({ length: 1500 }, (_, i) => [user("u" + i, "Question " + i), bot("b" + i, "Done " + i)]).flat();
+  const onOpenEvent = () => undefined;
+  const streaming = new Set(["tail"]);
+  const idle = new Set<string>();
+  const captions = new Map<string, string>();
+  // As GoatBotScreen renders it: a new paging object, source map and inline callbacks each time, same contents.
+  const frame = (items: ReadonlyArray<GoatBotChatItem>, live: boolean) => props(items, {
+    onOpenEvent,
+    captions,
+    history: { hasMoreHistory: true, loading: false, error: null, cursor: "c1", onLoadEarlier: vi.fn(), onLoadThrough: vi.fn(async () => true) },
+    streaming: live ? streaming : idle,
+    streamingSources: live ? new Map([["tail", "source"]]) : new Map(),
+  });
+  const tailParses = () => vi.mocked(splitGoatBotReply).mock.calls.filter(([text]) => text.startsWith("Tail |")).length;
+
+  const items = [watched, ...earlier, bot("tail", "")];
+  live.text.set("tail", "Tail | one");
+  await show(frame(items, true));
+  expect(rows()).toHaveLength(items.length);
+  const sent = feed.batches.length;
+  vi.mocked(splitGoatBotReply).mockClear();
+  commits.mockClear();
+  reads = 0;
+  for (let i = 0; i < 3; i += 1) await show(frame(items, true));
+  expect(commits.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(tailParses()).toBe(0);
+  expect(reads).toBe(0);
+  expect(feed.batches).toHaveLength(sent);
+
+  live.text.set("tail", "Tail | one two");
+  await show(frame(items, true));
+  expect(tailParses()).toBe(1);
+  expect(feed.batches.slice(sent).flatMap((batch) => (batch as RowBatch).ops)).toEqual([
+    { op: "appendText", id: "tail", lane: "text", offset: "Tail | one".length, text: " two", base: 0 },
+  ]);
+
+  const done = [watched, ...earlier, bot("tail", "Tail | one two")];
+  await show(frame(done, false));
+  expect(rows().at(-1)).toMatchObject({ id: "tail", text: { value: "Tail | one two" } });
+  expect(rows().at(-1)).not.toHaveProperty("streaming");
+  const settled = feed.batches.length;
+  reads = 0;
+  for (let i = 0; i < 3; i += 1) await show(frame(done, false));
+  expect(reads).toBe(0);
+  expect(feed.batches).toHaveLength(settled);
+  expect(byTestId("native-feed")).not.toBeNull();
+});
+
+it("redraws kept rows in a new language without remapping them again on the next token", async () => {
+  const items = [
+    user("u", "Hello"),
+    { kind: "event", id: "session_cleared:1", text: "cleared", createdAt: at, ...group } as GoatBotRow,
+    { kind: "artifact", id: "a1", createdAt: at, artifact: { artifactId: "art_1", title: null, version: 1 }, ...group } as GoatBotRow,
+    bot("tail", ""),
+  ];
+  const onOpenEvent = () => undefined;
+  const captions = new Map<string, string>();
+  const streaming = new Set(["tail"]);
+  const frame = () => props(items, { onOpenEvent, captions, streaming, streamingSources: new Map([["tail", "source"]]) });
+  live.text.set("tail", "Hi");
+  await show(frame());
+  expect(rows().slice(1, 3)).toMatchObject([{ label: "Context cleared" }, { title: "Artifact" }]);
+  i18n.table = new Map([["Context cleared", "컨텍스트 지움"], ["Artifact", "결과물"]]);
+  await show(frame());
+  expect(rows().slice(1, 3)).toMatchObject([{ label: "컨텍스트 지움" }, { title: "결과물" }]);
+  const sent = feed.batches.length;
+  live.text.set("tail", "Hi there");
+  await show(frame());
+  expect(feed.batches.slice(sent).flatMap((batch) => (batch as RowBatch).ops)).toEqual([
+    { op: "appendText", id: "tail", lane: "text", offset: 2, text: " there", base: 0 },
+  ]);
+  expect(rows().slice(1, 3)).toMatchObject([{ label: "컨텍스트 지움" }, { title: "결과물" }]);
 });
 
 it("prepares before paging, guards loading and retry, and refreshes only after the last prepend", async () => {

@@ -165,11 +165,11 @@ impl Inner {
                 }
             }
             // Claude's predicted next prompt, sent after a turn's result; it names no turn, so
-            // SuggestionTurn decides which finished turn it belongs to, or drops it.
+            // SuggestionTurn decides which finished turn it belongs to, or drops it while busy.
             "prompt_suggestion" if self.prompt_suggestions => {
-                let running = state.turn.is_some();
+                let busy = state.turn.is_some() || state.wake.is_some();
                 if let (Some(turn_id), Some(text)) = (
-                    state.suggestion_turn.arrived(running),
+                    state.suggestion_turn.arrived(busy),
                     message.get("suggestion").and_then(Value::as_str),
                 ) {
                     self.emit(EngineEvent::PromptSuggestion {
@@ -418,6 +418,7 @@ impl Inner {
                 key: key.clone(),
                 text: WAKE_TEXT.to_string(),
             });
+            state.suggestion_turn.clear();
             state.wake = Some(Wake {
                 key,
                 frames: Vec::new(),

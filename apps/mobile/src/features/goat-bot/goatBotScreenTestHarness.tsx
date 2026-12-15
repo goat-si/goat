@@ -170,6 +170,8 @@ vi.mock("../../state/threads", async () => {
     }),
   );
   const whole = Atom.make({ hasMoreHistory: false });
+  const settledStatus = Atom.make("live");
+  const noError = Atom.make(null);
   const keyOf = (ref: { environmentId: string; threadId: string }) =>
     ref.environmentId + "\u0000" + ref.threadId;
   return {
@@ -191,6 +193,9 @@ vi.mock("../../state/threads", async () => {
       quietVisibleTurnItemsAtom: (ref: { environmentId: string; threadId: string }) =>
         quiet(keyOf(ref)),
       historyAtom: () => whole,
+      // History already here: the route parks no idle warmups for it.
+      statusAtom: () => settledStatus,
+      errorAtom: () => noError,
       pendingRequestsAtom: (ref: { environmentId: string; threadId: string }) =>
         Atom.make({ approvals: threadReads.approvals.get(keyOf(ref)) ?? [] }),
     },

@@ -140,3 +140,35 @@ fn switching_off_refuses_offers_and_clears_every_thread() {
     assert_eq!(book.current(&a), None);
     assert_eq!(book.eligible(&b), None);
 }
+
+#[tokio::test]
+async fn attach_aborts_stale_job_when_run_was_superseded_and_steering_clears_eligibility() {
+    let (book, heard) = (SuggestionBook::default(), Heard::default());
+    let id = ThreadId::new("thr-attach");
+    let run1 = RunId::new("run-1");
+    let run2 = RunId::new("run-2");
+    heard.observe(&book, &id, &finished("run-1", "completed"));
+    let t1 = tokio::spawn(std::future::pending::<()>());
+    book.attach(&id, &run1, t1.abort_handle());
+    assert!(!t1.is_finished());
+
+    // Newer run finishes: attaching an older run's job must immediately abort it without
+    // displacing run-2's job.
+    heard.observe(&book, &id, &finished("run-2", "completed"));
+    assert!(t1.await.is_err(), "previous run's job aborted on reset");
+    let stale = tokio::spawn(std::future::pending::<()>());
+    book.attach(&id, &run1, stale.abort_handle());
+    assert!(
+        stale.await.is_err(),
+        "stale run's attach is aborted at once"
+    );
+
+    let t2 = tokio::spawn(std::future::pending::<()>());
+    book.attach(&id, &run2, t2.abort_handle());
+    let steering = event(json!({
+        "type": "input.steering", "inputId": "in-s", "runId": "run-3"
+    }));
+    assert_eq!(heard.observe(&book, &id, &steering), None);
+    assert_eq!(book.eligible(&id), None);
+    assert!(t2.await.is_err(), "input.steering aborts active fallback");
+}

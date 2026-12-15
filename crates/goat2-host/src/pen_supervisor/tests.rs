@@ -1093,35 +1093,61 @@ fn stale_probe(person_downs: Option<PathBuf>) -> Arc<VersionedProbe> {
     })
 }
 
-// A node without a version and without service.dial (from before PERF-P1-01) is stopped by its pid (no down
-// marker), the bundled goat2-pen starts, and diagnostics hear about it.
+// Windows leaves an external node under its owner's control, even when stale.
 #[tokio::test]
-async fn external_pen_without_service_dial_is_replaced_and_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
-        pid: 88,
-        healthy: Arc::new(AtomicBool::new(true)),
-        terminated: Arc::new(AtomicBool::new(false)),
-    }]));
-    let probe = stale_probe(None);
-    let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = reports.clone();
-    let mut cfg = SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
-    cfg.bundled_version = Some("pen 0.1.0-nightly.20261207.5".into());
-    cfg.health_probe_interval = Duration::from_millis(20);
-    cfg.node_report = Some(NodeReport(Arc::new(move |p| sink.lock().unwrap().push(p))));
-    let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
-    let mut rx = sup.subscribe();
-    wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
-        s.pid.is_some() && !s.external
-    })
-    .await;
-    assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
-    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 1);
-    let reports = reports.lock().unwrap().clone();
-    let first = reports.first().cloned().flatten().expect("a report");
-    assert!(first.kind == "no_service_dial" && first.running_version.is_none());
-    sup.stop().await;
+async fn external_pen_reports_stale_nodes_and_replaces_them_where_supported() {
+    let current = "pen 0.1.0-nightly.20261205.6";
+    for (version, problem) in [
+        (None, Some("no_service_dial")),
+        (Some(current), None),
+        (Some("pen 0.1.0-nightly.20261205.3"), Some("older")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
+            pid: 88,
+            healthy: Arc::new(AtomicBool::new(true)),
+            terminated: Arc::new(AtomicBool::new(false)),
+        }]));
+        let probe = match version {
+            None => stale_probe(None),
+            Some(v) => Arc::new(VersionedProbe {
+                alive: AtomicBool::new(true),
+                stops: AtomicUsize::new(0),
+                version: Some(v.into()),
+                features: None,
+                person_downs: None,
+            }),
+        };
+        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = reports.clone();
+        let mut cfg =
+            SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
+        cfg.bundled_version = Some(current.into());
+        cfg.health_probe_interval = Duration::from_millis(20);
+        cfg.node_report = Some(NodeReport(Arc::new(move |p| sink.lock().unwrap().push(p))));
+        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
+        let replace = problem.is_some() && !cfg!(windows);
+        wait_for_snapshot(&mut sup.subscribe(), Duration::from_secs(3), |s| {
+            if replace {
+                s.pid.is_some() && !s.external
+            } else {
+                s.external && s.state == PenHealthState::Healthy
+            }
+        })
+        .await;
+        assert_eq!(probe.stops.load(Ordering::SeqCst), usize::from(replace));
+        assert_eq!(spawner.spawns.load(Ordering::SeqCst), usize::from(replace));
+        if let Some(kind) = problem {
+            let reports = reports.lock().unwrap().clone();
+            let first = reports.first().cloned().flatten().expect("a report");
+            assert_eq!(first.kind, kind);
+            assert_eq!(first.running_version.as_deref(), version);
+            if cfg!(windows) {
+                assert!(first.action.contains("goat2-pen down"));
+            }
+        }
+        sup.stop().await;
+    }
 }
 
 // A person's goat2-pen down that lands during the host's stop wins: its down marker stays and nothing starts.
@@ -1135,71 +1161,25 @@ async fn a_persons_down_during_the_catch_up_keeps_pen_down() {
     cfg.health_probe_interval = Duration::from_millis(20);
     let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
     let mut rx = sup.subscribe();
+    // Windows reports the stale node and waits for its owner to stop it.
+    #[cfg(windows)]
+    {
+        wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
+            s.external && s.state == PenHealthState::Healthy
+        })
+        .await;
+        std::fs::write(dir.path().join("down"), "").unwrap();
+        probe.alive.store(false, Ordering::SeqCst);
+    }
     wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
         s.state == PenHealthState::Stopped
     })
     .await;
-    assert_eq!(probe.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        probe.stops.load(Ordering::SeqCst),
+        usize::from(!cfg!(windows))
+    );
     assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
     assert!(dir.path().join("down").exists());
     sup.stop().await;
-}
-
-#[tokio::test]
-async fn external_pen_attaches_when_current_and_restarts_only_when_strictly_older() {
-    // Matching version -> attach without restarting (0 stops, 0 spawns).
-    let dir = tempfile::tempdir().unwrap();
-    let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
-        pid: 88,
-        healthy: Arc::new(AtomicBool::new(true)),
-        terminated: Arc::new(AtomicBool::new(false)),
-    }]));
-    let same_probe = Arc::new(VersionedProbe {
-        alive: AtomicBool::new(true),
-        stops: AtomicUsize::new(0),
-        version: Some("pen 0.1.0-nightly.20261205.6".into()),
-        features: None,
-        person_downs: None,
-    });
-    let mut cfg = SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
-    cfg.bundled_version = Some("pen 0.1.0-nightly.20261205.6".into());
-    cfg.health_probe_interval = Duration::from_millis(20);
-    let sup = PenSupervisor::start_with_spawner_and_probe(
-        cfg.clone(),
-        spawner.clone(),
-        same_probe.clone(),
-    );
-    let mut rx = sup.subscribe();
-    let snap = wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
-        s.state == PenHealthState::Healthy && s.external
-    })
-    .await;
-    assert!(
-        snap.external
-            && same_probe.stops.load(Ordering::SeqCst) == 0
-            && spawner.spawns.load(Ordering::SeqCst) == 0
-    );
-    sup.stop().await;
-
-    // Strictly older running Pen -> stops external and spawns bundled binary.
-    let older_probe = Arc::new(VersionedProbe {
-        alive: AtomicBool::new(true),
-        stops: AtomicUsize::new(0),
-        version: Some("pen 0.1.0-nightly.20261205.3".into()),
-        features: None,
-        person_downs: None,
-    });
-    let sup2 =
-        PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), older_probe.clone());
-    let mut rx2 = sup2.subscribe();
-    let upgraded = wait_for_snapshot(&mut rx2, Duration::from_secs(3), |s| {
-        s.pid.is_some() && !s.external
-    })
-    .await;
-    assert!(
-        !upgraded.external
-            && older_probe.stops.load(Ordering::SeqCst) == 1
-            && spawner.spawns.load(Ordering::SeqCst) == 1
-    );
-    sup2.stop().await;
 }

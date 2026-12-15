@@ -6,15 +6,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use goat2_contracts::attachment_upload::AttachmentUploadRequest;
-use goat2_contracts::limits::PENDING_ATTACHMENT_MAX_AGE_MS;
-use goat2_contracts::{BoardErrorCode, BoardId, BoardTrustPartition, ThreadId};
+#[cfg(unix)]
+use goat2_contracts::{
+    BoardErrorCode, attachment_upload::AttachmentUploadRequest,
+    limits::PENDING_ATTACHMENT_MAX_AGE_MS,
+};
+use goat2_contracts::{BoardId, BoardTrustPartition, ThreadId};
 use goat2_host_ports::board::{
     BoardCaller, BoardEffectiveWakePolicy, BoardService, BoardServiceResult, BoardTool,
     dispatch_tool,
 };
 use serde_json::{Value, json};
 
+#[cfg(unix)]
 use crate::assets::uploads::AttachmentUploads;
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
@@ -88,6 +92,7 @@ async fn post(
 }
 
 /// Uploads `bytes` to `thread` the way the composer does (create, then PUT): its id.
+#[cfg(unix)]
 async fn upload(
     uploads: &Arc<AttachmentUploads>,
     thread: &ThreadId,

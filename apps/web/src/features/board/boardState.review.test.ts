@@ -150,3 +150,16 @@ describe("board store review round 1", () => {
   });
 });
 
+
+it("never adopts a conflict revision without reading the competing plan", async () => {
+  const fake = manualSource();
+  const { store, stop } = await readyStore(fake);
+  store.beginPlanEdit();
+  const saving = store.savePlan();
+  fake.take("plan_update").resolve({ ok: false, error: { reason: "plan_conflict", details: { code: "plan_conflict", currentRevision: 2 } } });
+  await flush();
+  fake.take("plan_read").resolve({ ok: false, error: { reason: "io" } });
+  expect(await saving).toBe(false);
+  expect(store.getSnapshot().plan).toMatchObject({ draft: { baseRevision: 1 }, error: "io" });
+  stop();
+});

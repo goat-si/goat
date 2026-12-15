@@ -4,7 +4,7 @@ import * as P from "../paper/parts.tsx";
 import { RailArtifacts } from "../artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { RailMedia } from "../media-gen/RailMedia.tsx";
-import { GalleryIcon } from "../media-gen/icons.tsx";
+import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import { type BotRowData } from "../host/store.ts";
 import { useUi } from "../ui-state/uiState.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";

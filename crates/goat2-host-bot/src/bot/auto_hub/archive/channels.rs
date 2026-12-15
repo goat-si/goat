@@ -109,6 +109,8 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Bind
         .map_err(|_| "channel root unavailable")?;
     let dir = directory(&root, &root.join("channels").join(platform), false)?;
     let mut missing = false;
+    #[cfg(windows)]
+    let mut pins = Vec::new();
     for name in [
         "state.sqlite",
         "state.sqlite-shm",
@@ -121,6 +123,11 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Bind
                 if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
                     return Err("linked channel state".into());
                 }
+                #[cfg(windows)]
+                pins.push(
+                    goat2_host_kit::durable_fs::windows_links::pin_unique(&dir.join(name))
+                        .map_err(|_| "linked channel state")?,
+                );
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 missing |= name == "state.sqlite";
@@ -136,6 +143,8 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Bind
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|_| "channel state unavailable")?;
+    #[cfg(windows)]
+    drop(pins);
     conn.execute_batch("PRAGMA trusted_schema=OFF; BEGIN;")
         .map_err(|_| "channel state snapshot failed")?;
     let address = if platform == "slack" {

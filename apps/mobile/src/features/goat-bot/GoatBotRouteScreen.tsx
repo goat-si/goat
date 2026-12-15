@@ -1,5 +1,8 @@
 import { mainBotChat } from "./mobilePoolOwner";
+import { mobileBotHasOneOpenChat } from "./mobileBotChatTabs";
 import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat2/contracts";
 import { decodeBotAttentionRequest, goatBotName, goatBotRefusedText } from "@goat2/client-runtime/goatBot";
@@ -12,7 +15,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { useAppActive, useAppForeground } from "../../lib/appState";
 import { useThreadShell } from "../../state/entities";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileBotPreview } from "./useMobileBotPreview";
@@ -37,9 +40,56 @@ function BotApprovalCards(props: React.ComponentProps<typeof MobileBotApprovals>
   );
 }
 
+/**
+ * The longest a chat whose history has not arrived keeps idle route warmups parked. A stalled
+ * stream must not leave later routes cold for the rest of the visit.
+ */
+export const OPENING_CHAT_PRELOAD_HOLD_MAX_MS = 4_000;
+
+// A route without a conversation has no history on its way.
+const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
+  Atom.withLabel("goat-bot-route-history-status:none"),
+);
+const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
+  Atom.withLabel("goat-bot-route-history-error:none"),
+);
+
+/**
+ * Parks idle route warmups (the Thread route, the Notes group) while the shown chat's history is
+ * on its way, so its snapshot and the first touch do not queue behind a route module graph.
+ * Reads the same thread state the chat preview already subscribes to: no extra request.
+ */
+function useParkRouteWarmupsWhileHistoryArrives(
+  ref: ReturnType<typeof scopeThreadRef> | null,
+  showing: boolean,
+  holdRouteWarmups: (() => () => void) | undefined,
+) {
+  // Read nothing where no hold could apply (off screen, background, offline, ambiguous chat, no
+  // hold from the shell). The chat preview keeps its own subscription either way.
+  const watched = showing && holdRouteWarmups !== undefined ? ref : null;
+  const status = useAtomValue(watched === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(watched));
+  const error = useAtomValue(watched === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(watched));
+  // Keyed by the conversation, so moving to another arriving chat takes a fresh hold and bound.
+  const arriving =
+    watched !== null && error === null && (status === "empty" || status === "synchronizing")
+      ? `${watched.environmentId}\u0000${watched.threadId}`
+      : null;
+  // oxlint-disable-next-line goat/react-effect-budget -- Hold speculative module work until the opened chat's history settles, bounded.
+  useEffect(() => {
+    if (arriving === null || holdRouteWarmups === undefined) return;
+    const release = holdRouteWarmups();
+    const bounded = setTimeout(release, OPENING_CHAT_PRELOAD_HOLD_MAX_MS);
+    return () => {
+      clearTimeout(bounded);
+      release();
+    };
+  }, [arriving, holdRouteWarmups]);
+}
+
 export function GoatBotRouteScreen({
   route,
   questionCards,
+  holdRouteWarmups,
 }: StaticScreenProps<{
   taskId?: string;
   botId?: string;
@@ -50,7 +100,10 @@ export function GoatBotRouteScreen({
   attentionGeneration?: string;
   attentionEnvironment?: string;
   attentionDetail?: "external";
-}> & Pick<GoatBotScreenProps, "questionCards">) {
+}> & Pick<GoatBotScreenProps, "questionCards"> & {
+  /** Parks the app's idle route warmups; the shell passes it so this feature imports no shell code. */
+  readonly holdRouteWarmups?: () => () => void;
+}) {
   const focused = useIsFocused();
   const navigation = useNavigation();
   // oxlint-disable-next-line goat/react-effect-budget -- Handle Android hardware Back on live chat, member fallback views, and cold deep links.
@@ -115,6 +168,12 @@ export function GoatBotRouteScreen({
   // A visit waits for the computer; it is written once the computer is back if the chat is still seen.
   const chatConnected =
     environments.find((entry) => entry.environmentId === chatEnvironmentId)?.connected === true;
+  const shownBot = mainChat ? main : member;
+  useParkRouteWarmupsWhileHistoryArrives(
+    ref,
+    focused && foreground && chatConnected && (shownBot === null || mobileBotHasOneOpenChat(shownBot)),
+    holdRouteWarmups,
+  );
   // A member's chat marks its own conversation read, as the main chat does, so its roster row and
   // waiting count follow what the person has seen.
   // oxlint-disable-next-line goat/react-effect-budget -- Persist the visit while the conversation is visible.
