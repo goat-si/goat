@@ -18,6 +18,7 @@ impl MemoryService {
     pub fn update_settings(&self, memory_enabled: bool, memory_sync_enabled: bool) {
         let prev_en = self.enabled.swap(memory_enabled, Ordering::SeqCst);
         if !memory_enabled {
+            self.dream.cancel_current_dream();
             // Callers that can refuse the change revoke first ([Self::revoke_frozen_memory]);
             // here a turn-off by any other path revokes too (this process fails closed whatever
             // the record write does).

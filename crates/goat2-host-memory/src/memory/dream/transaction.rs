@@ -6,6 +6,7 @@ mod commit;
 mod gate;
 
 struct DreamRun {
+    policy_generation: u64,
     run_id: String,
     ts_str: String,
     now: DateTime<Utc>,
@@ -78,27 +79,16 @@ impl MemoryDreamEngine {
         let today = now.format("%Y-%m-%d").to_string();
         let started_wall = std::time::Instant::now();
 
+        let policy_generation = service.policy_generation();
+        let withdrawn =
+            || !service.is_enabled() || service.policy_generation() != policy_generation;
+        let skip = |epoch, note: String| TransactionalDreamResult {
+            cancelled: false,
+            note: Some(note),
+            ..cancelled_transactional_result(run_id.clone(), &ts_str, epoch)
+        };
         if !service.is_enabled() {
-            let report = skipped_report(run_id, &ts_str);
-            return Ok(TransactionalDreamResult {
-                report,
-                dream_epoch: 0,
-                entries_consumed: 0,
-                pruned_episodic_shards: 0,
-                pending_l1_approval: None,
-                pending_l1_approvals: Vec::new(),
-                file_changes: Vec::new(),
-                cancelled: false,
-                note: Some("memory_disabled".to_owned()),
-                executed_tier: DreamExecutionTier::Tier0Deterministic,
-                executed_mode: "deterministic".to_owned(),
-                resolved_model: None,
-                fallback_reason: None,
-                agent_turns: None,
-                duration_ms: None,
-                usage_summary: None,
-                agentic_telemetry: None,
-            });
+            return Ok(skip(0, "memory_disabled".into()));
         }
 
         // Single-leader check before acquiring dream slot.
@@ -109,29 +99,16 @@ impl MemoryDreamEngine {
             if !opts.dry_run && service.is_sync_enabled() {
                 service.request_sync_now(leader.leader_device.clone());
             }
-            let report = skipped_report(run_id, &ts_str);
-            return Ok(TransactionalDreamResult {
-                report,
-                dream_epoch: leader.raft_term.unwrap_or(0),
-                entries_consumed: 0,
-                pruned_episodic_shards: 0,
-                pending_l1_approval: None,
-                pending_l1_approvals: Vec::new(),
-                file_changes: Vec::new(),
-                cancelled: false,
-                note: Some(format!(
+            return Ok(skip(
+                leader.raft_term.unwrap_or(0),
+                format!(
                     "Queued on Home (leader: {})",
                     leader.leader_device.as_deref().unwrap_or("offline")
-                )),
-                executed_tier: DreamExecutionTier::Tier0Deterministic,
-                executed_mode: "deterministic".to_owned(),
-                resolved_model: None,
-                fallback_reason: None,
-                agent_turns: None,
-                duration_ms: None,
-                usage_summary: None,
-                agentic_telemetry: None,
-            });
+                ),
+            ));
+        }
+        if withdrawn() {
+            return Ok(cancelled_transactional_result(run_id, &ts_str, 0));
         }
 
         if self
@@ -139,25 +116,7 @@ impl MemoryDreamEngine {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return Ok(TransactionalDreamResult {
-                report: skipped_report(run_id, &ts_str),
-                dream_epoch: 0,
-                entries_consumed: 0,
-                pruned_episodic_shards: 0,
-                pending_l1_approval: None,
-                pending_l1_approvals: Vec::new(),
-                file_changes: Vec::new(),
-                cancelled: false,
-                note: Some("already_running".to_owned()),
-                executed_tier: DreamExecutionTier::Tier0Deterministic,
-                executed_mode: "deterministic".to_owned(),
-                resolved_model: None,
-                fallback_reason: None,
-                agent_turns: None,
-                duration_ms: None,
-                usage_summary: None,
-                agentic_telemetry: None,
-            });
+            return Ok(skip(0, "already_running".into()));
         }
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.running_tx.send_replace(true);
@@ -228,36 +187,14 @@ impl MemoryDreamEngine {
                 .admit_pressure_dream(&cursor_store, now, &ts_str)
                 .await?
             else {
-                let mut res = cancelled_transactional_result(run_id, &ts_str, cursor.dream_epoch);
-                res.cancelled = false;
-                res.note = Some("pressure_spacing_not_met".to_owned());
-                return Ok(res);
+                return Ok(skip(cursor.dream_epoch, "pressure_spacing_not_met".into()));
             };
             cursor = stamped;
         } else if !opts.force
             && (!needs_cleanup_migration || cursor.next_eligible_at.is_some())
             && !cursor.should_auto_dream(now, true, opts.auto_interval_secs, min_sessions)
         {
-            let report = skipped_report(run_id, &ts_str);
-            return Ok(TransactionalDreamResult {
-                report,
-                dream_epoch: cursor.dream_epoch,
-                entries_consumed: 0,
-                pruned_episodic_shards: 0,
-                pending_l1_approval: None,
-                pending_l1_approvals: Vec::new(),
-                file_changes: Vec::new(),
-                cancelled: false,
-                note: Some("auto_gate_not_met".to_owned()),
-                executed_tier: DreamExecutionTier::Tier0Deterministic,
-                executed_mode: "deterministic".to_owned(),
-                resolved_model: None,
-                fallback_reason: None,
-                agent_turns: None,
-                duration_ms: None,
-                usage_summary: None,
-                agentic_telemetry: None,
-            });
+            return Ok(skip(cursor.dream_epoch, "auto_gate_not_met".into()));
         }
 
         let run_epoch = cursor
@@ -265,7 +202,7 @@ impl MemoryDreamEngine {
             .saturating_add(1)
             .max(leader.raft_term.unwrap_or(0));
 
-        if self.cancel_flag.load(Ordering::SeqCst) {
+        if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
@@ -298,14 +235,25 @@ impl MemoryDreamEngine {
 
         // ---- Stage 2: CONSOLIDATE ----
         self.stage_tx.send_replace(Some(DreamStage::Consolidate));
-        if self.cancel_flag.load(Ordering::SeqCst) {
+        if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
-        let effective_policy = opts
-            .model_policy
-            .clone()
-            .unwrap_or_else(|| consent_cfg.policy.clone());
+        // A scheduler snapshot can predate an awaited leader or catalog check.
+        // A current denial from either settings or the durable sidecar always wins.
+        let policy_now = |live: &DreamModelConsentConfig| {
+            let configured = DreamModelPolicy::from_contract(&service.dream_model_config());
+            if live.policy == DreamModelPolicy::DeterministicOnly
+                || configured == DreamModelPolicy::DeterministicOnly
+            {
+                DreamModelPolicy::DeterministicOnly
+            } else {
+                opts.model_policy
+                    .clone()
+                    .unwrap_or_else(|| live.policy.clone())
+            }
+        };
+        let effective_policy = policy_now(&consent_cfg);
 
         struct AgenticStage2Outcome {
             plans: Vec<CandidateFilePlan>,
@@ -378,11 +326,11 @@ impl MemoryDreamEngine {
                 let bounds = AgenticDreamBounds::default();
                 let mut failed = None;
                 for _ in 0..2 {
-                    if self.cancel_flag.load(Ordering::SeqCst) {
+                    if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                         return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                     }
                     let live = self.model_consent_store().load()?;
-                    if live.policy != consent_cfg.policy || !service.is_enabled() {
+                    if live.policy != consent_cfg.policy || policy_now(&live) != effective_policy {
                         agentic_fallback_reason = Some("memory_policy_changed".into());
                         break;
                     }
@@ -444,6 +392,9 @@ impl MemoryDreamEngine {
                         agentic_runner.run_agentic_dream(req),
                     )
                     .await;
+                    if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
+                        return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
+                    }
                     let mut telemetry = sandbox.snapshot_telemetry();
                     let result = match attempt {
                         Err(_) => Err(DreamSemanticError::ModelFailure {
@@ -648,7 +599,7 @@ impl MemoryDreamEngine {
             let concept_facts = ConceptFactIndex::load(service).await?;
 
             for entry in &entries {
-                if self.cancel_flag.load(Ordering::SeqCst) {
+                if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
                     return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                 }
                 let target_topic =
@@ -842,9 +793,13 @@ impl MemoryDreamEngine {
                 }
                 let pool = self.provider_pool();
                 let consolidator = self.semantic_consolidator();
+                let live = self.model_consent_store().load()?;
+                if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
+                    return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
+                }
                 run_optional_semantic_tier(
-                    &effective_policy,
-                    &consent_cfg,
+                    &policy_now(&live),
+                    &live,
                     pool.as_ref(),
                     consolidator.as_ref(),
                     &tier_inputs,
@@ -935,6 +890,7 @@ impl MemoryDreamEngine {
                 .all(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
 
         let run = DreamRun {
+            policy_generation,
             run_id,
             ts_str,
             now,

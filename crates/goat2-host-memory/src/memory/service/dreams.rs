@@ -106,6 +106,7 @@ impl MemoryService {
         let outcome = self.dream.run_transactional_dream(self, now, &opts).await?;
         if !opts.dry_run
             && !outcome.cancelled
+            && self.is_enabled()
             && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
         {
             // Memory v3: resolved tasks move to History, and external folders catch up once per

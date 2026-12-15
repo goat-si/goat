@@ -9,6 +9,7 @@ impl MemoryDreamEngine {
         stage: Gated,
     ) -> Result<TransactionalDreamResult, MemoryError> {
         let DreamRun {
+            policy_generation,
             run_id,
             ts_str,
             now,
@@ -69,7 +70,6 @@ impl MemoryDreamEngine {
         };
         if !recheck_leader.is_leader || fresh_cursor.dream_epoch >= run_epoch {
             let report = skipped_report(run_id, &ts_str);
-            self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
                 report,
                 dream_epoch: fresh_cursor.dream_epoch,
@@ -89,6 +89,15 @@ impl MemoryDreamEngine {
                 usage_summary,
                 agentic_telemetry,
             });
+        }
+
+        // A settings withdrawal is exclusive with the whole durable commit. Never
+        // start one behind a pending withdrawal or on data collected before it.
+        let Some(_permit) = service.try_send_fence_read() else {
+            return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
+        };
+        if !service.is_enabled() || service.policy_generation() != policy_generation {
+            return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
         // Layer 1: DiskStagingSession materializes all gated files into `.dream/<runId>/` with

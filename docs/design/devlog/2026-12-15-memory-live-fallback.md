@@ -142,3 +142,15 @@ watch channel when no eligible row is available. No retry polling. The cursor me
 concurrent append. The named-entity boost covers one missing full-text search contribution
 after relevance checks. No changes to project labels, routing, the Web app or schema.
 NOT RUN: real account sign-ins. Final verification uses test providers and local fixtures.
+
+## Withdrawal during a transaction
+
+Review of b90d828199 confirmed the previous four corrections and identified stale Auto
+options at `dream/transaction.rs:305-308,384-392` and disabled service fallback into
+commit at `dream/transaction/commit.rs:58-110`. All three withdrawal tests in 1c3023a931
+failed before the fix. The transaction now rechecks live and persisted denials, cancels
+on withdrawal, and takes the existing policy read permit across durable commit after the
+leader recheck. A shared early-return helper replaces duplicate skipped-result assembly.
+`cargo test --locked -p goat2-host-memory --lib live_fallback` passed 27/27 with these
+guards. The legacy semantic path also reads current policy before dispatch. A final
+independent pass and exact-head gates are required by the originating task before publication.
