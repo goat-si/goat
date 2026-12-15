@@ -15,6 +15,8 @@ beforeAll(async () => {
   const renderText = (node: ASTNode): string => {
     if (node.type === "SoftBreak") return " ";
     if (node.type === "LineBreak") return "\n";
+    // Both native task taps read an inline formula as its attachment character.
+    if (node.type === "LatexMathInline") return "\uFFFC";
     const content = node.content ?? node.children?.map(renderText).join("") ?? "";
     return (
       content + (["Paragraph", "Heading", "TableRow", "ListItem"].includes(node.type) ? "\n" : "")
@@ -431,7 +433,9 @@ it.each([true, false])("refuses a code-hidden task whose drawn label matches a l
     settled + "\n[r]: https://example.org",
     // goat2 refuses this tap with math on. With math off goat2 already accepts it: the note view
     // draws the source unchanged there, so that case predates this display pass.
-    ...(math ? ["intro `\n\n    a\n  2. [ ] ||$HOME$||\n\n- [ ] $HOME$"] : []),
+    ...(math
+      ? ["intro `\n\n    a\n  2. [ ] ||$HOME$||\n\n- [ ] $HOME$", "    a\n  2. [ ] 𠮷$x$\n\n- [ ] 𠮷&#xFFFC;"]
+      : []),
   ]) {
     drawnNote(settled, math);
     const labels = nativeTaskTexts(drawnNote(body, math), math);

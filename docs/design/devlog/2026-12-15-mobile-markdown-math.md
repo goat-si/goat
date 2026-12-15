@@ -98,9 +98,11 @@ Decisions:
   math, which MD4C resolves before emphasis with no flanking rule; never when the body holds the bracket
   closer (enrmrkd.c:3161).
 - With math off, the viewer runs the same repair with every dollar as text, as web does.
-- Notes keep #6066's display: formulas only, no emphasis repair. Their checkbox guard matches native taps
+- Notes keep #6066's display byte for byte: formulas only, its one-unit letter rule for bracket math, no
+  emphasis repair (a 60,000-case fuzz matched the goat2 function). Their checkbox guard matches native taps
   against labels it reconstructs with remark (features/notes/note-markdown.ts), and review found code-hidden
-  MD4C tasks whose labels would start to match a later task once the bold closes (P1).
+  MD4C tasks whose labels would start to match a later task once the bold closes or a formula beside a
+  supplementary ideograph (𠮷$x$) becomes an inline attachment (P1).
 - `nativeDisplayMarkdown` reuses the settled prefix of a streamed reply at the boundaries the native stream
   cache already uses, transforms the whole reply whenever that cache must (a reference definition), and
   settles a prefix only where the math scan has no code span or fence open. The scan keeps #6066's
@@ -109,9 +111,11 @@ Decisions:
 Review (codex gpt-6.3-astra, high, default tier): round 1 on 0e96888003 found the notes P1 plus masking,
 performance and test-helper P2/P3s; round 2 on 69395a0b42 found two notes and cache P1s; a fresh final
 review on 0d1014d206 found two P1s from the round-2 backtick lookahead (a notes label and a streamed code
-span), fixed by reverting it. Every repro is pinned in note-markdown.test.ts, markdownDocument.test.ts or
+span), fixed by reverting it; a second final review on 02c5de3084 found the notes path still used the new
+bracket rule (𠮷$x$), fixed by restoring #6066's rule there. Every repro is pinned in note-markdown.test.ts, markdownDocument.test.ts or
 nativeDisplayMarkdown.test.ts. Fail-before: 11 of the first display tests failed on 09774ab723, and the
-final review's two repros failed on 0d1014d206, all with assertion mismatches.
+final reviews' repros failed on 0d1014d206 and 02c5de3084, all with assertion mismatches. The notes test
+helper now reads an inline formula as U+FFFC, as both native task taps do.
 
 Follow-ups: with math off, notes draw their source unchanged and goat2 already accepts a tap on a
 code-hidden spoiler task such as `||$HOME$||` that matches a later task (predates this change). Open P2/P3

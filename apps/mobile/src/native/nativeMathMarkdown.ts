@@ -10,6 +10,8 @@ import {
 const tokens = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})([^\n]*)|^(?: {4}|\t)[^\n]*|\n[ \t]*\n|<[^\s<>`]+[:@][^\s<>`]*>|(?:https?:\/\/|www\.)[^\s<>`]+|\]\((?:\\.|[^()\\\n]|\([^()\\\n]*\))*\)|`+|\\.|\$+/gim;
 // MD4C pairs a dollar only between Unicode whitespace or punctuation (enrmrkd.c:3700).
 const boundary = /^(?:[\p{Zs}\t\n\v\f\r]|[\p{P}\p{S}])$/u;
+// #6066's rule for notes, one UTF-16 unit on each side: their checkbox guard matches this copy.
+const adjacent = /[\p{L}\p{N}]/u;
 
 type Edit = { start: number; end: number; text: string };
 
@@ -118,7 +120,8 @@ export function nativeMathSettles(source: string): boolean {
 
 /**
  * The display copy for MD4C with math on. Emphasis around a formula is repaired unless the
- * caller keeps its own display copy (notes match checkbox taps against theirs).
+ * caller keeps its own display copy: notes match checkbox taps against theirs, so they get
+ * #6066's copy unchanged.
  */
 export function nativeMathMarkdown(source: string, repairEmphasis = true): string {
   if (!/\$|\\[()[\]]/.test(source)) return source;
@@ -131,15 +134,11 @@ export function nativeMathMarkdown(source: string, repairEmphasis = true): strin
   const endsAt = new Map(emphasis.map((edit) => [edit.end, edit.text]));
   for (const formula of formulas) {
     if (!formula.mark.startsWith("$")) continue;
-    const before = endsAt.get(formula.start)?.slice(-1) || codePointBefore(source, formula.start);
-    const after = startsAt.get(formula.end)?.[0] ?? codePointAt(source, formula.end);
     const single = formula.mark === "$";
-    const body = source.slice(formula.start + formula.open, formula.end - formula.close);
-    // MD4C would miss "$x$는" or a dollar beside a joiner; bracket math has no flanking rule.
-    if (
-      ((before && !boundary.test(before)) || (after && !boundary.test(after))) &&
-      bracketSafe(body, single ? ")" : "]")
-    ) {
+    const convert = repairEmphasis
+      ? needsBrackets(source, formula, startsAt, endsAt, single)
+      : adjacent.test(source[formula.end] ?? "") || adjacent.test(source[formula.start - 1] ?? "");
+    if (convert) {
       edits.push(
         { start: formula.start, end: formula.start + formula.open, text: single ? "\\(" : "\\[" },
         { start: formula.end - formula.close, end: formula.end, text: single ? "\\)" : "\\]" },
@@ -150,4 +149,21 @@ export function nativeMathMarkdown(source: string, repairEmphasis = true): strin
   // Joiners at a formula edge sort before a replacement that starts there.
   edits.sort((a, b) => a.start - b.start || a.end - b.end);
   return applyEdits(source, edits);
+}
+
+function needsBrackets(
+  source: string,
+  formula: MarkdownFormula,
+  startsAt: ReadonlyMap<number, string>,
+  endsAt: ReadonlyMap<number, string>,
+  single: boolean,
+): boolean {
+  const before = endsAt.get(formula.start)?.slice(-1) || codePointBefore(source, formula.start);
+  const after = startsAt.get(formula.end)?.[0] ?? codePointAt(source, formula.end);
+  const body = source.slice(formula.start + formula.open, formula.end - formula.close);
+  // MD4C would miss "$x$는" or a dollar beside a joiner; bracket math has no flanking rule.
+  return (
+    ((before !== "" && !boundary.test(before)) || (after !== "" && !boundary.test(after))) &&
+    bracketSafe(body, single ? ")" : "]")
+  );
 }
