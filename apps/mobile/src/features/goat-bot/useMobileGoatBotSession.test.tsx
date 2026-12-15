@@ -3,6 +3,7 @@ import { act } from "react";
 import { goatBotActivitySources } from "@goat2/client-runtime/goatBot";
 import { BotProfile, EnvironmentId, ChannelQuestionId, ChannelTaskId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
+import { AsyncResult } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   bot,
@@ -602,6 +603,8 @@ describe("mobile GOAT Bot session selection", () => {
 
 describe("mobile GOAT Bot activity", () => {
   function setup(worker: object) {
+    harness.environments = [environment("env")];
+    harness.botRef = bot(EnvironmentId.make("env"));
     harness.items = conversation(worker);
     harness.workerShell = { activityRunStatus: "preparing", pendingRuntimeRequest: null };
     harness.shellReads.length = 0;
@@ -842,6 +845,107 @@ it("refreshes the work list per finished record or chip move (card or not), not 
     counts.push(harness.refresh.mock.calls.length);
   }
   expect(counts).toEqual([0, 0, 1, 2]);
+});
+
+it("draws the conversation behind its own model sheet, with no ensure, send, typing or refresh there, and lets a blur release it", async () => {
+  harness.environments = [environment("env")];
+  harness.botRef = bot(EnvironmentId.make("env"));
+  harness.supportsTaskThreads = true;
+  const [input, ack, card] = conversation({ environmentId: "env", threadId: "worker-1" });
+  const chip = card!.item as Extract<NonNullable<typeof ack>["item"], { type: "notification" }>;
+  const moved = { ...card!, item: { ...chip, ledgerTask: { ...chip.ledgerTask!, taskVersion: 2 } } };
+  const shown = () => view.session.rows.map((row) => (row.kind === "day" ? "day" : `${row.kind}:${row.id}`));
+  harness.items = [input!, ack!, card!];
+  view.ownSheet = { routeKey: "bot-route", coveringOwner: null };
+  await render();
+  const focusedRows = shown();
+  expect(focusedRows.length).toBeGreaterThan(1);
+  expect(view.session.canSend).toBe(true);
+  const own = view.session.settingsOwnerId;
+  const ensures = harness.run.mock.calls.length;
+  harness.refresh.mockClear();
+  // The Reasoning sheet this chat presented covers it: the same conversation stays drawn; nothing acts for it.
+  view.visible = false;
+  view.ownSheet = { routeKey: "bot-route", coveringOwner: own };
+  await render();
+  expect(view.session.behindOwnSheet).toBe(true);
+  expect(shown()).toEqual(focusedRows);
+  expect(harness.itemReads.at(-1)).toBe("bot");
+  expect(view.session.canSend).toBe(false);
+  expect(view.session.canType).toBe(false);
+  // A task record moves under the sheet: drawn, but the work list waits for the chat to be in front.
+  harness.items = [input!, ack!, moved];
+  await render();
+  expect(harness.itemReads.at(-1)).toBe("bot");
+  expect(harness.refresh).not.toHaveBeenCalled();
+  expect(harness.run.mock.calls.length).toBe(ensures);
+  // The sheet closes: sending is back and the moved record refreshes the list once.
+  view.visible = true;
+  view.ownSheet = { routeKey: "bot-route", coveringOwner: null };
+  await render();
+  expect(view.session.canSend).toBe(true);
+  expect(harness.refresh).toHaveBeenCalledTimes(1);
+  // Leaving the chat any other way releases the conversation's reads (no thread is read any more).
+  view.visible = false;
+  await render();
+  expect(view.session.behindOwnSheet).toBe(false);
+  expect(harness.itemReads.at(-1)).toBeNull();
+});
+
+it("releases the chat behind its sheet when the sheet is another's, or the connection, permission or bot changes while covered", async () => {
+  harness.environments = [environment("env")];
+  harness.botRef = bot(EnvironmentId.make("env"));
+  harness.items = conversation({ environmentId: "env", threadId: "worker-1" });
+  view.ownSheet = { routeKey: "bot-route", coveringOwner: null };
+  await render();
+  const own = view.session.settingsOwnerId;
+  const cover = async (coveringOwner: string | null) => {
+    view.visible = false;
+    view.ownSheet = { routeKey: "bot-route", coveringOwner };
+    await render();
+    return harness.itemReads.at(-1);
+  };
+  const focus = async () => {
+    view.visible = true;
+    view.ownSheet = { routeKey: "bot-route", coveringOwner: null };
+    await render();
+  };
+  // A sheet another route, conversation or bot presented.
+  for (const owner of [
+    JSON.stringify(["goat-bot", "bot-route-2", "env", "bot", "main"]),
+    JSON.stringify(["goat-bot", "bot-route", "env", "other-thread", "main"]),
+    JSON.stringify(["goat-bot", "bot-route", "env", "bot", "scout"]),
+  ]) {
+    expect(await cover(owner)).toBeNull();
+    expect(view.session.behindOwnSheet).toBe(false);
+    await focus();
+  }
+  expect(await cover(own)).toBe("bot");
+  // The computer reconnects under the sheet (a new generation): released, and it stays released
+  // when the old generation's answer comes back late.
+  harness.connection = AsyncResult.success({ phase: "connected", generation: 2 });
+  await render();
+  expect(view.session.behindOwnSheet).toBe(false);
+  expect(harness.itemReads.at(-1)).toBeNull();
+  harness.connection = null;
+  await render();
+  expect(view.session.behindOwnSheet).toBe(false);
+  expect(harness.itemReads.at(-1)).toBeNull();
+  await focus();
+  // Operate permission goes while covered.
+  expect(await cover(own)).toBe("bot");
+  harness.permitted = false;
+  await render();
+  expect(view.session.behindOwnSheet).toBe(false);
+  expect(harness.itemReads.at(-1)).toBeNull();
+  harness.permitted = true;
+  await focus();
+  // The bot is deleted while covered; its shell is still watched under the sheet.
+  expect(await cover(own)).toBe("bot");
+  harness.botShell = { deletedAt: "2026-12-16T00:00:00.000Z" };
+  await render();
+  expect(view.session.behindOwnSheet).toBe(false);
+  expect(harness.itemReads.at(-1)).toBeNull();
 });
 
 it("on a host that takes no task-scoped input (GOAT 2), a task screen sends nothing rather than drop its task", async () => {

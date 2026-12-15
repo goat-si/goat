@@ -1,6 +1,7 @@
 {
   "residency.firstCloseDismiss": "Masquer",
   "residency.firstCloseNotice": "GOAT reste actif dans la barre des menus · Modifier dans les paramètres",
+  "residency.firstCloseNoticeTray": "GOAT reste actif dans la zone de notification · Modifier dans les paramètres",
   "residency.firstCloseSettingsAction": "Paramètres",
   "residency.quitBody": "Laissez GOAT actif en arrière-plan pour que les exécutions en cours se terminent, ou quittez maintenant.",
   "residency.quitConfirm": "Quitter",

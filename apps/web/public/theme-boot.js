@@ -69,4 +69,15 @@
       }
     }
   } catch {}
+  // The boot shell's Reload (index.html, shown when the bundle never takes over) keeps the whole address: its plain
+  // href="" fallback would drop a #token= fragment the app has not read yet.
+  try {
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest('[data-boot-reload="html"]')) {
+        event.preventDefault();
+        window.location.reload();
+      }
+    });
+  } catch {}
 })();

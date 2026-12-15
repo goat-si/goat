@@ -6,7 +6,7 @@ import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, isProbeChecking, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, isProbeChecking, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { CodexHooksSection } from "./CodexHooksSection.tsx";
@@ -146,6 +146,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <ErrorLine error={act.error} />
       <Banner e={e} />
       {readyNote(e) ? <div data-provider-note="" style={{ marginTop: 10, ...text(13, MUTED) }}>{readyNote(e)}</div> : null}
+      {warningNote(e) ? <div data-provider-warning-note="" role="status" style={{ marginTop: 10, ...text(13, MUTED) }}>{warningNote(e)}</div> : null}
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}

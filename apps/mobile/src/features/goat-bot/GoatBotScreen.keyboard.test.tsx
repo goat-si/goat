@@ -16,8 +16,10 @@ import {
   screenSession,
   setupComposer,
   touches,
+  typeInto,
 } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
+import { botChatOnScreen } from "../agent-awareness/botChatOnScreen";
 
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 
@@ -45,6 +47,9 @@ beforeEach(() => {
   setupComposer();
   screenSession.rows = [bot];
   screenSession.taskChips = new Map();
+  screenSession.shownArgs = [];
+  screenSession.releasesWhenHidden = false;
+  screenSession.settingsOwnerId = "own-chat";
   touches.clear();
   keyboard.dismiss.mockClear();
   keyboard.editor.blur.mockClear();
@@ -52,6 +57,45 @@ beforeEach(() => {
 });
 afterEach(() => {
   Platform.OS = "ios";
+});
+
+it("keeps the conversation and the typed draft behind the chat's own model sheet, and releases them on a plain blur", async () => {
+  screenSession.releasesWhenHidden = true;
+  screenSession.environmentId = "env";
+  screenSession.threadId = "bot-thread";
+  const view = await render(<GoatBotScreen visible />);
+  const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]');
+  try {
+    await typeInto(view.container, "한글 입력");
+    expect(botChatOnScreen()).toBe("/threads/env/bot-thread");
+    // The Reasoning sheet is pushed over the chat: the route is no longer focused.
+    const sheet = (coveringOwner: string | null) => ({ routeKey: "goat-bot", coveringOwner });
+    await view.rerender(<GoatBotScreen visible={false} ownSheet={sheet("own-chat")} />);
+    expect(view.container.textContent).toContain("Could not continue");
+    expect(screenSession.shownArgs.at(-1)).toBe(true);
+    expect(box()?.value).toBe("한글 입력");
+    // Focus-only work stays off under the sheet: the computer still pushes this chat's replies.
+    expect(botChatOnScreen()).toBeNull();
+    expect(keyboard.editor.focus).not.toHaveBeenCalled();
+    // The sheet closes: the same conversation and draft, with no reload in between.
+    await view.rerender(<GoatBotScreen visible />);
+    expect(screenSession.shownArgs.every(Boolean)).toBe(true);
+    expect(view.container.textContent).toContain("Could not continue");
+    expect(box()?.value).toBe("한글 입력");
+    expect(botChatOnScreen()).toBe("/threads/env/bot-thread");
+    // A sheet presented for another chat or conversation does not keep this one drawn.
+    await view.rerender(<GoatBotScreen visible={false} ownSheet={sheet("another-chat")} />);
+    expect(screenSession.shownArgs.at(-1)).toBe(false);
+    expect(view.container.textContent).not.toContain("Could not continue");
+    await view.rerender(<GoatBotScreen visible />);
+    // Leaving the chat any other way still lets the session release it.
+    await view.rerender(<GoatBotScreen visible={false} ownSheet={sheet(null)} />);
+    expect(screenSession.shownArgs.at(-1)).toBe(false);
+    expect(view.container.textContent).not.toContain("Could not continue");
+    expect(botChatOnScreen()).toBeNull();
+  } finally {
+    await view.unmount();
+  }
 });
 
 it("puts the keyboard away on a tap on the chat", async () => {

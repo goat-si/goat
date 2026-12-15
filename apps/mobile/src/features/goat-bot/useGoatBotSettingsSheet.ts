@@ -6,7 +6,10 @@ import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import { buildModelOptions, type ModelOption } from "../../lib/modelOptions";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useEnvironmentServerConfig } from "../../state/entities";
-import { useExistingThreadSettingsRoutePresentation } from "../threads/existing-thread-settings-route";
+import {
+  useExistingThreadSettingsRoutePresentation,
+  useExistingThreadSettingsRouteOwner,
+} from "../threads/existing-thread-settings-route";
 import { useThreadSettingsSheetPresentation } from "../threads/use-thread-settings-sheet-presentation";
 import { createGoatBotSettingsSession } from "./goatBotSettingsSession";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
@@ -15,6 +18,11 @@ interface ModelOptionsCache {
   readonly config: ServerConfig;
   readonly selectionKey: string;
   readonly options: ReadonlyArray<ModelOption>;
+}
+
+/** Who owns the presented settings session, or null when none is presented: read by the chat under it. */
+export function useGoatBotPresentedSettingsOwner(): string | null {
+  return useExistingThreadSettingsRouteOwner();
 }
 
 export function useGoatBotSettingsSheet(input: {

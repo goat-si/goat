@@ -19,7 +19,7 @@ import type { EnvironmentPresentation } from "../lib/environmentPresentation.ts"
 import type { ConnectionCatalogEntry } from "../lib/environmentConnection.ts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -27,7 +27,13 @@ import { inboxSourceAtom } from "../inbox/source";
 import { goat2InboxFeed, inboxHasHostThread, inboxPendingRequestsForThread } from "../inbox/feed";
 
 const entry: ConnectionCatalogEntry = {
-  target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
+  target: {
+    _tag: "PrimaryConnectionTarget",
+    // A getter: this entry is built once at import, before the chosen language loads.
+    get label() {
+      return localMachineLabel();
+    },
+  },
   profile: Option.none(),
   enabled: true,
 };

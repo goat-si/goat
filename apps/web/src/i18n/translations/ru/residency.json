@@ -1,6 +1,7 @@
 {
   "residency.firstCloseDismiss": "Скрыть",
   "residency.firstCloseNotice": "GOAT продолжает работать в строке меню · Изменить в настройках",
+  "residency.firstCloseNoticeTray": "GOAT продолжает работать в системном трее · Изменить в настройках",
   "residency.firstCloseSettingsAction": "Настройки",
   "residency.quitBody": "Оставьте GOAT работать в фоне, чтобы активные запуски завершились, или выйдите сейчас.",
   "residency.quitConfirm": "Выйти",

@@ -1,6 +1,7 @@
 import type { DraftSshDestination } from "../composerDraftStore";
 import type { SavedSshWorktreeOption } from "../lib/sshWorktree";
 import type { EnvMode } from "./BranchToolbar.logic";
+import { useWebT } from "../i18n/index.ts";
 import {
   MenuGroup,
   MenuGroupLabel,
@@ -24,12 +25,13 @@ export interface WorkspaceMenuItemsProps {
   onSshDestinationChange: (destination: DraftSshDestination) => void;
 }
 export function WorkspaceMenuItems(props: WorkspaceMenuItemsProps) {
+  const t = useWebT();
   const sharedReason =
     props.sshDisabledReason ??
-    (props.forceNewWorktree ? "Choose one model before sending to SSH." : null);
+    (props.forceNewWorktree ? t("thread.runContext.chooseOneModelForSsh") : null);
   return (
     <MenuGroup>
-      <MenuGroupLabel>Workspace</MenuGroupLabel>
+      <MenuGroupLabel>{t("newThread.workspaceLabel")}</MenuGroupLabel>
       <MenuRadioGroup value={props.sshDestination ? "ssh" : props.envMode}>
         <MenuRadioItem
           value="local"
@@ -45,13 +47,13 @@ export function WorkspaceMenuItems(props: WorkspaceMenuItemsProps) {
           disabled={props.locked}
           onClick={() => props.onEnvModeChange("worktree")}
         >
-          New worktree
+          {t("details.newWorktree")}
         </MenuRadioItem>
       </MenuRadioGroup>
       {props.sshOptions.length > 0 ? (
         <MenuSub>
           {/* The submenu stays openable while blocked so the hosts and the reason stay visible. */}
-          <MenuSubTrigger disabled={props.locked}>Work on SSH</MenuSubTrigger>
+          <MenuSubTrigger disabled={props.locked}>{t("thread.runContext.workOnSsh")}</MenuSubTrigger>
           <MenuSubPopup>
             {sharedReason ? (
               <p className="max-w-64 px-2 py-1.5 text-muted-foreground text-xs">{sharedReason}</p>
@@ -70,7 +72,7 @@ export function WorkspaceMenuItems(props: WorkspaceMenuItemsProps) {
                       {option.label}
                       {option.destination.connectionId === props.sshDestination?.connectionId &&
                       option.destination.environmentId === props.sshDestination?.environmentId ? (
-                        <span aria-label="Selected"> ✓</span>
+                        <span aria-label={t("thread.runContext.selected")}> ✓</span>
                       ) : null}
                     </span>
                     {reason ? (

@@ -1,6 +1,7 @@
 {
   "residency.firstCloseDismiss": "닫기",
   "residency.firstCloseNotice": "GOAT가 메뉴 막대에서 계속 실행 중이에요 · 설정에서 변경",
+  "residency.firstCloseNoticeTray": "GOAT가 시스템 트레이에서 계속 실행 중이에요 · 설정에서 변경",
   "residency.firstCloseSettingsAction": "설정",
   "residency.quitBody": "진행 중인 작업이 끝날 때까지 백그라운드에서 계속 실행하거나 지금 종료할 수 있어요.",
   "residency.quitConfirm": "종료",
