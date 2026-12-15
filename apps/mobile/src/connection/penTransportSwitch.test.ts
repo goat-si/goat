@@ -10,8 +10,6 @@ import {
   notifyPenTransportAppForegrounded,
   penTransportLaunch,
   resetPenTransportSwitchForTests,
-  setPenTransportPreference,
-  subscribePenTransportSwitch,
 } from "./penTransportSwitch";
 
 describe("penTransportSwitch", () => {
@@ -21,14 +19,12 @@ describe("penTransportSwitch", () => {
     resetPenTransportSwitchForTests();
   });
 
-  it("defaults to Go on a clean durable store", () => {
+  it("selects Rust on a clean durable store without writing until a machine open", () => {
     const kv = createMemoryKvBackend();
     const state = penTransportLaunch({ kv, isDurable: () => true });
-    expect(state.active).toBe("go");
-    expect(state.effectiveBackend).toBe("go");
-    expect(state.configured).toBe("go");
+    expect(state.effectiveBackend).toBe("rust");
+    expect(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)).toBeNull();
     expect(state.rolledBack).toBe(false);
-    expect(state.restartRequired).toBe(false);
   });
 
   it("fails safe to Go when durable storage is unavailable", () => {
@@ -43,28 +39,68 @@ describe("penTransportSwitch", () => {
     expect(state.fellBackToGo).toBe(true);
   });
 
-  it("freezes active backend per launch and marks restartRequired when toggled", () => {
+  it.each(["go", "rust"])("upgrades a healthy legacy %s launch and persists Rust only at open", (configured) => {
     const kv = createMemoryKvBackend();
-    const initial = penTransportLaunch({ kv, isDurable: () => true });
-    expect(initial.active).toBe("go");
+    const record = { v: 1, configured, pendingActivation: false, crashes: 0, rolledBackAtMs: null };
+    kv.setStringSync(PEN_TRANSPORT_STORAGE_KEY, JSON.stringify(record));
+    expect(penTransportLaunch({ kv, isDurable: () => true }).effectiveBackend).toBe("rust");
+    expect(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)).toBe(JSON.stringify(record));
+    expect(markPenTransportRustActivated()).toBe(true);
+    expect(JSON.parse(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)!)).toEqual({
+      ...record, configured: "rust", pendingActivation: true,
+    });
+  });
 
-    const observed: string[] = [];
-    const unsub = subscribePenTransportSwitch((s) => observed.push(`${s.configured}:${s.restartRequired}`));
-    const afterToggle = setPenTransportPreference("rust");
-    unsub();
+  it("keeps a prior crash rollback across repeated cold launches", () => {
+    const kv = createMemoryKvBackend();
+    kv.setStringSync(PEN_TRANSPORT_STORAGE_KEY, JSON.stringify({
+      v: 1, configured: "go", pendingActivation: false, crashes: 0, rolledBackAtMs: 123,
+    }));
+    for (let i = 0; i < 3; i++) {
+      expect(penTransportLaunch({ kv, isDurable: () => true }).effectiveBackend).toBe("go");
+      expect(markPenTransportRustActivated()).toBe(false);
+      resetPenTransportSwitchForTests();
+    }
+  });
 
-    expect(afterToggle.active).toBe("go");
-    expect(afterToggle.effectiveBackend).toBe("go");
-    expect(afterToggle.configured).toBe("rust");
-    expect(afterToggle.restartRequired).toBe(true);
-    expect(observed).toEqual(["rust:true"]);
+  it.each(["{", "{}", '{"v":2}', '{"v":1,"configured":"rust","crashes":-1}'])(
+    "keeps unknown or damaged launch state untouched: %s", (raw) => {
+      const kv = createMemoryKvBackend();
+      kv.setStringSync(PEN_TRANSPORT_STORAGE_KEY, raw);
+      expect(penTransportLaunch({ kv, isDurable: () => true }).effectiveBackend).toBe("go");
+      expect(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)).toBe(raw);
+    },
+  );
 
-    // Next launch activates Rust.
-    resetPenTransportSwitchForTests();
-    const nextLaunch = penTransportLaunch({ kv, isDurable: () => true });
-    expect(nextLaunch.active).toBe("rust");
-    expect(nextLaunch.effectiveBackend).toBe("rust");
-    expect(nextLaunch.restartRequired).toBe(false);
+  it("avoids starting Rust if the first activation cannot be recorded", () => {
+    const kv = createMemoryKvBackend();
+    const write = vi.spyOn(kv, "setStringSync").mockImplementation(() => { throw new Error("full"); });
+    expect(penTransportLaunch({ kv, isDurable: () => true }).effectiveBackend).toBe("rust");
+    expect(markPenTransportRustActivated()).toBe(false);
+    write.mockRestore();
+    expect(penTransportLaunch().effectiveBackend).toBe("go");
+    expect(markPenTransportRustActivated()).toBe(false);
+  });
+
+  it("pins a background Rust open across a failed promotion and retries its marker", () => {
+    vi.useFakeTimers();
+    const kv = createMemoryKvBackend();
+    kv.setStringSync(PEN_TRANSPORT_STORAGE_KEY, JSON.stringify({
+      v: 1, configured: "rust", pendingActivation: false, crashes: 0, rolledBackAtMs: null,
+    }));
+    penTransportLaunch({ kv, isDurable: () => true });
+    expect(markPenTransportRustActivated(false)).toBe(true);
+    const write = vi.spyOn(kv, "setStringSync").mockImplementationOnce(() => { throw new Error("busy"); });
+    notifyPenTransportAppForegrounded();
+    expect(penTransportLaunch().effectiveBackend).toBe("rust");
+    expect(vi.getTimerCount()).toBe(0);
+    notifyPenTransportAppForegrounded();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+    freezePenTransportFallbackToGo();
+    expect(penTransportLaunch().effectiveBackend).toBe("rust");
+    notifyPenTransportAppBackgrounded();
+    expect(JSON.parse(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)!).pendingActivation).toBe(false);
   });
 
   it("automatically rolls back to Go after 2 unrecovered Rust activations", () => {
@@ -73,9 +109,7 @@ describe("penTransportSwitch", () => {
     let nowMs = 1_700_000_000_000;
     const deps = { kv, isDurable: () => true, now: () => nowMs };
 
-    // Opt in to Rust.
     penTransportLaunch(deps);
-    setPenTransportPreference("rust");
 
     // Launch 1: Rust activates, then app crashes BEFORE 10s health window.
     resetPenTransportSwitchForTests();
@@ -97,7 +131,6 @@ describe("penTransportSwitch", () => {
     const launch3 = penTransportLaunch(deps);
     expect(launch3.active).toBe("go");
     expect(launch3.effectiveBackend).toBe("go");
-    expect(launch3.configured).toBe("go");
     expect(launch3.rolledBack).toBe(true);
     expect(launch3.rolledBackAtMs).toBe(nowMs);
   });
@@ -108,7 +141,6 @@ describe("penTransportSwitch", () => {
     const deps = { kv, isDurable: () => true };
 
     penTransportLaunch(deps);
-    setPenTransportPreference("rust");
 
     // Crash #1
     resetPenTransportSwitchForTests();
@@ -132,11 +164,32 @@ describe("penTransportSwitch", () => {
     expect(launch4.rolledBack).toBe(false);
   });
 
+  it("retries a transient healthy-marker failure once without adding a background wake", () => {
+    vi.useFakeTimers();
+    const kv = createMemoryKvBackend();
+    const deps = { kv, isDurable: () => true };
+    penTransportLaunch(deps);
+    expect(markPenTransportRustActivated()).toBe(true);
+    const write = vi.spyOn(kv, "setStringSync").mockImplementationOnce(() => { throw new Error("busy"); });
+    vi.advanceTimersByTime(PEN_TRANSPORT_HEALTH_WINDOW_MS);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.runOnlyPendingTimers();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)!).pendingActivation).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    resetPenTransportSwitchForTests();
+    penTransportLaunch(deps);
+    expect(markPenTransportRustActivated()).toBe(true);
+    write.mockImplementation(() => { throw new Error("full"); });
+    vi.advanceTimersByTime(PEN_TRANSPORT_HEALTH_WINDOW_MS);
+    notifyPenTransportAppBackgrounded();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not burn crash budget on unlinked builds or idle launches without activation", () => {
     const kv = createMemoryKvBackend();
     const deps = { kv, isDurable: () => true };
     penTransportLaunch(deps);
-    setPenTransportPreference("rust");
 
     // 5 launches that either fall back (unlinked) or never dial Rust.
     for (let i = 0; i < 5; i++) {
@@ -161,7 +214,6 @@ describe("penTransportSwitch", () => {
     const kv = createMemoryKvBackend();
     const deps = { kv, isDurable: () => true };
     penTransportLaunch(deps);
-    setPenTransportPreference("rust");
     for (let i = 0; i < 3; i++) {
       resetPenTransportSwitchForTests();
       expect(penTransportLaunch(deps).active).toBe("rust");
@@ -178,11 +230,33 @@ describe("penTransportSwitch", () => {
     expect(penTransportLaunch(deps).rolledBack).toBe(true);
   });
 
+  it("clears a failed background health write on resume without waking the suspended app", () => {
+    vi.useFakeTimers();
+    const kv = createMemoryKvBackend();
+    const deps = { kv, isDurable: () => true };
+    penTransportLaunch(deps);
+    expect(markPenTransportRustActivated()).toBe(true);
+    const write = vi.spyOn(kv, "setStringSync").mockImplementationOnce(() => {
+      throw new Error("storage locked");
+    });
+    notifyPenTransportAppBackgrounded();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(PEN_TRANSPORT_HEALTH_WINDOW_MS * 2);
+    expect(write).toHaveBeenCalledTimes(1);
+    notifyPenTransportAppForegrounded();
+    notifyPenTransportAppForegrounded();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(JSON.parse(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)!)).toMatchObject({
+      pendingActivation: false,
+      crashes: 0,
+    });
+  });
+
   it("promotes health cleanly on background transition after activation", () => {
     const kv = createMemoryKvBackend();
     const deps = { kv, isDurable: () => true };
     penTransportLaunch(deps);
-    setPenTransportPreference("rust");
 
     resetPenTransportSwitchForTests();
     penTransportLaunch(deps);

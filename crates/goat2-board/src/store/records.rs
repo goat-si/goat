@@ -60,6 +60,13 @@ pub enum RecordBody {
     },
     /// The plan's new revision, in full.
     Plan { plan: BoardPlan },
+    /// The board's effective wake policy changed (no `thread_key`), or one member thread's policy was
+    /// pinned (an explicit request to be woken by that thread's results pins `always`).
+    WakePolicy {
+        policy: BoardEffectiveWakePolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_key: Option<ThreadId>,
+    },
 }
 
 /// What a client request id already produced.
@@ -93,6 +100,9 @@ pub struct Snapshot {
     pub broadcast: BroadcastGuard,
     pub offsets: Vec<(u64, u64)>,
     pub last_event_at: Option<String>,
+    /// Member threads whose results follow their own policy (see [RecordBody::WakePolicy]).
+    #[serde(default)]
+    pub thread_wake: HashMap<ThreadId, BoardEffectiveWakePolicy>,
 }
 
 /// plan.json: the current plan, for readers that do not open the journal.

@@ -25,6 +25,8 @@ dependencies {
   implementation project(':goat-mobile-thread-feed-native')
   // The UniFFI Kotlin bindings call the Rust library through JNA (5.17.0: 16 KB-aligned libjnidispatch.so).
   implementation 'net.java.dev.jna:jna:5.17.0@aar'
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.robolectric:robolectric:4.16.1'
 }
 
 // Every ABI this build packages must have its Rust library: a missing one would fail only at the first Rust call.

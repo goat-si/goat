@@ -31,4 +31,4 @@ pub use delivery::{DeliveryIntent, DeliveryStep};
 pub use loop_guard::{HopCheck, LoopGuard, ReplyParent};
 pub use trust::EventAuthority;
 pub use validate::{AdmittedAttachment, AttachmentAdmission, NoAttachments};
-pub use wake::BoardEffectiveWakePolicy;
+pub use wake::{BoardEffectiveWakePolicy, BoardWake, ChildResult, WakeConfirm};

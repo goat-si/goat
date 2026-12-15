@@ -2,7 +2,19 @@ use goat2_contracts::{
     BoardMemberId, BoardMembership, BoardMembershipOrigin, BoardTrustPartition, ThreadId,
 };
 
-use super::BoardState;
+use super::{BoardState, EventIndex};
+
+#[test]
+fn an_event_index_from_an_older_snapshot_never_gains_the_fast_path() {
+    let old: EventIndex =
+        serde_json::from_value(serde_json::json!({"seq": 3, "urgent": true, "receipts": {}}))
+            .unwrap();
+    assert!(old.urgent);
+    assert!(
+        !old.fast_path,
+        "raw urgency of an old snapshot is not a typed fast path"
+    );
+}
 
 #[test]
 fn f16_state_snapshot_preserves_membership_indexes() {

@@ -453,6 +453,7 @@ mod peer_dispatch;
 
 mod fleet_hub;
 pub use fleet_hub::{FleetHubGrant, fleet_hub_rpc};
+mod board_rpc;
 
 mod peer_ui;
 pub(crate) use peer_ui::*;

@@ -218,6 +218,16 @@ class GoatPenModule : Module() {
   private fun useDirectAddrCacheFile() {
     appContext.reactContext?.let { GoatPenDirectHints.useCacheFile(it) }
   }
+  // The owner tag of a request made with a retirable phone key (devlog 2026-12-15-mobile-retired-media-routes.md):
+  // "owner" (the key's reference, never key material) and "ownerGen" travel together or not at all.
+  private data class OwnerTag(val owner: String, val gen: Long)
+  private fun ownerTag(options: Map<String, Any>): OwnerTag? {
+    val owner = options["owner"]
+    val gen = options["ownerGen"]
+    if (owner == null && gen == null) return null
+    require(owner is String && owner.isNotEmpty() && gen is Number) { "owner and ownerGen go together" }
+    return OwnerTag(owner, gen.toLong())
+  }
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val nodeId = options["nodeId"] as String
@@ -303,6 +313,17 @@ class GoatPenModule : Module() {
     // Called on every foreground resume and network change.
     AsyncFunction("evictPenTunnelSessions") { promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_EVICT") { Penbridge.evictTunnelSessions().toInt() }
+    }
+    // Owner generations of a retirable phone key (sign-out): a Go map read and an atomic load or increment, and a sweep
+    // that closes the retired generation's work without waiting for it.
+    AsyncFunction("penOwnerGeneration") { owner: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_OWNER") { Penbridge.penOwnerGeneration(owner).toDouble() }
+    }
+    AsyncFunction("commitPenOwnerRetirement") { owner: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_OWNER") { Penbridge.commitPenOwnerRetirement(owner).toDouble() }
+    }
+    AsyncFunction("sweepPenOwner") { owner: String, belowGen: Double, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_OWNER") { Penbridge.sweepPenOwner(owner, belowGen.toLong()).toInt() }
     }
     AsyncFunction("pair") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
@@ -526,6 +547,8 @@ class GoatPenModule : Module() {
           val maxBytes = (options["maxBytes"] as? Number)?.toLong() ?: 0L
           val keepPartial = (options["keepPartial"] as? Boolean) ?: false
           val appendOn206 = (options["appendOn206"] as? Boolean) ?: false
+          // Tagged right before the Go call, which releases the tag on every exit.
+          ownerTag(options)?.let { op.setOwner(it.owner, it.gen) }
           val result = op.fetchToSinkResume(target.id, target.node, target.service, method, path, headersJson, sinkPath, maxBytes, target.timeout, keepPartial, appendOn206)
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(mapOf(
@@ -551,15 +574,18 @@ class GoatPenModule : Module() {
           val method = (options["method"] as? String) ?: "POST"
           val path = options["path"] as String
           val headersJson = encodeHeaders(options["headers"])
-          val sourcePath = options["sourcePath"] as? String
+          val sourcePath = (options["sourcePath"] as? String)?.let { normalizeFilePath(it) }
+          val tag = ownerTag(options)
           val result = if (sourcePath != null) {
-            op.uploadFile(target.id, target.node, target.service, method, path, headersJson, normalizeFilePath(sourcePath), target.timeout)
+            tag?.let { op.setOwner(it.owner, it.gen) }
+            op.uploadFile(target.id, target.node, target.service, method, path, headersJson, sourcePath, target.timeout)
           } else {
             val payload = when {
               options["bodyBase64"] is String -> Base64.decode(options["bodyBase64"] as String, Base64.DEFAULT)
               options["bodyText"] is String -> (options["bodyText"] as String).toByteArray(Charsets.UTF_8)
               else -> ByteArray(0)
             }
+            tag?.let { op.setOwner(it.owner, it.gen) }
             op.uploadBytes(target.id, target.node, target.service, method, path, headersJson, payload, target.timeout)
           }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
@@ -582,8 +608,13 @@ class GoatPenModule : Module() {
         try {
           val target = target(options)
           val path = options["path"] as String
+          val tag = ownerTag(options)
           val proxy = ensureMediaProxy()
-          val url = proxy.registerRoute(target.id, target.node, target.service, path)
+          val url = if (tag != null) {
+            proxy.registerOwnedRoute(target.id, target.node, target.service, path, tag.owner, tag.gen)
+          } else {
+            proxy.registerRoute(target.id, target.node, target.service, path)
+          }
           promise.resolve(url)
         } catch (e: Exception) {
           promise.reject(openCode(e), e.message, e)

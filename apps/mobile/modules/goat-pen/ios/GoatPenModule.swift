@@ -179,6 +179,18 @@ public class GoatPenModule: Module {
     return created
   }
 
+  /// The owner tag of a request made with a retirable phone key (devlog 2026-12-15-mobile-retired-media-routes.md):
+  /// "owner" (the key's reference, never key material) and "ownerGen" travel together or not at all.
+  private func ownerTag(_ options: [String: Any]) throws -> (owner: String, gen: Int64)? {
+    let owner = options["owner"]
+    let gen = options["ownerGen"]
+    if owner == nil && gen == nil { return nil }
+    guard let name = owner as? String, !name.isEmpty, let number = gen as? NSNumber else {
+      throw failed("owner and ownerGen go together")
+    }
+    return (owner: name, gen: number.int64Value)
+  }
+
   private func node(_ options: [String: Any]) throws -> (MobileIdentity, MobileNode, String, Int) {
     // a JS number arrives as a Double or NSNumber, never a Swift Int: timeoutMs goes through intOption
     guard let secret = options["noiseKey"] as? String, let nodeId = options["nodeId"] as? String,
@@ -286,6 +298,17 @@ public class GoatPenModule: Module {
     // Called on every foreground resume and network change.
     AsyncFunction("evictPenTunnelSessions") { () -> Int in
       PenbridgeEvictTunnelSessions()
+    }.runOnQueue(self.ioQueue)
+    // Owner generations of a retirable phone key (sign-out): a Go map read and an atomic load or increment, and a sweep
+    // that closes the retired generation's work without waiting for it.
+    AsyncFunction("penOwnerGeneration") { (owner: String) -> Double in
+      Double(PenbridgePenOwnerGeneration(owner))
+    }.runOnQueue(self.ioQueue)
+    AsyncFunction("commitPenOwnerRetirement") { (owner: String) -> Double in
+      Double(PenbridgeCommitPenOwnerRetirement(owner))
+    }.runOnQueue(self.ioQueue)
+    AsyncFunction("sweepPenOwner") { (owner: String, belowGen: Double) -> Int in
+      PenbridgeSweepPenOwner(owner, Int64(belowGen))
     }.runOnQueue(self.ioQueue)
     AsyncFunction("pair") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
@@ -520,7 +543,10 @@ public class GoatPenModule: Module {
           let maxBytes = (options["maxBytes"] as? NSNumber)?.int64Value ?? 0
           let keepPartial = (options["keepPartial"] as? Bool) ?? false
           let appendOn206 = (options["appendOn206"] as? Bool) ?? false
-          let result = try op.fetch(toSinkResume: identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: normalizeFilePath(rawSinkPath), maxBytes: maxBytes, timeoutMs: timeout, keepPartial: keepPartial, appendOn206: appendOn206)
+          let sinkPath = normalizeFilePath(rawSinkPath)
+          // Tagged right before the Go call, which releases the tag on every exit.
+          if let tag = try self.ownerTag(options) { try op.setOwner(tag.owner, gen: tag.gen) }
+          let result = try op.fetch(toSinkResume: identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sinkPath: sinkPath, maxBytes: maxBytes, timeoutMs: timeout, keepPartial: keepPartial, appendOn206: appendOn206)
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           let response: [String: Any] = [
             "status": result.status(),
@@ -549,9 +575,12 @@ public class GoatPenModule: Module {
           guard let path = options["path"] as? String else { throw failed() }
           let method = (options["method"] as? String) ?? "POST"
           let headersJSON = try encodeHeadersJSON(options["headers"])
+          let tag = try self.ownerTag(options)
           let result: PenbridgeHTTPUploadResult
           if let rawSourcePath = options["sourcePath"] as? String {
-            result = try op.uploadFile(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sourcePath: normalizeFilePath(rawSourcePath), timeoutMs: timeout)
+            let sourcePath = normalizeFilePath(rawSourcePath)
+            if let tag { try op.setOwner(tag.owner, gen: tag.gen) }
+            result = try op.uploadFile(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, sourcePath: sourcePath, timeoutMs: timeout)
           } else {
             let payload: Data
             if let b64 = options["bodyBase64"] as? String {
@@ -562,6 +591,7 @@ public class GoatPenModule: Module {
             } else {
               payload = Data()
             }
+            if let tag { try op.setOwner(tag.owner, gen: tag.gen) }
             result = try op.uploadBytes(identity, node: target, service: service, method: method, path: path, headersJSON: headersJSON, payload: payload, timeoutMs: timeout)
           }
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
@@ -585,9 +615,15 @@ public class GoatPenModule: Module {
         do {
           let (identity, target, service, _) = try self.node(options)
           guard let path = options["path"] as? String else { throw failed() }
+          let tag = try self.ownerTag(options)
           let proxy = try self.ensureMediaProxy()
           var error: NSError?
-          let url = proxy.registerRoute(identity, node: target, service: service, reqPath: path, error: &error)
+          let url: String
+          if let tag {
+            url = proxy.registerOwnedRoute(identity, node: target, service: service, reqPath: path, owner: tag.owner, gen: tag.gen, error: &error)
+          } else {
+            url = proxy.registerRoute(identity, node: target, service: service, reqPath: path, error: &error)
+          }
           if let error { throw error }
           promise.resolve(url)
         } catch {

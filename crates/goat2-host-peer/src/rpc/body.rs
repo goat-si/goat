@@ -574,4 +574,18 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "validation::hub_request")]
         request: Value,
     },
+    /// A board tool call by a thread this machine launched on the asker ([crate::peer::MESH_CAP_BOARD]),
+    /// on a board of one of the receiver's threads. The receiver checks its dispatch ledger binds
+    /// `callerThreadId` to the Pen-proved asker, then runs the call as that thread (the board checks
+    /// membership). Sent only to a peer that advertises [crate::peer::MESH_CAP_BOARD].
+    BoardCall {
+        caller_thread_id: ThreadId,
+        call: BoardPeerCall,
+    },
+    /// The board owner's machine wakes one of the receiver's threads it launched
+    /// ([crate::peer::MESH_CAP_BOARD]). The receiver records the wake before it answers, so a resend
+    /// is answered without a second wake. Sent only to a peer that advertises [crate::peer::MESH_CAP_BOARD].
+    BoardPushWake {
+        wake: BoardPushWake,
+    },
 }

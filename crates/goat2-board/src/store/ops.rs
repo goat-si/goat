@@ -340,7 +340,7 @@ impl BoardHandle {
                     event_id: event.event_id.clone(),
                     member_id: member_id.clone(),
                     thread_key: member.thread_key.clone(),
-                    urgent: event.urgent,
+                    urgent: crate::wake::fast_path(event),
                 })
             })
             .collect();
@@ -415,7 +415,7 @@ impl BoardHandle {
                         event_id: event_id.clone(),
                         member_id: member_id.clone(),
                         thread_key: member.thread_key.clone(),
-                        urgent: index.urgent,
+                        urgent: index.fast_path,
                     });
                 }
             }

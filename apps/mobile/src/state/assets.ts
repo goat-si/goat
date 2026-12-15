@@ -35,6 +35,7 @@ import {
   isPenTarget,
   peekPenMediaStreamUrl,
   PenAssetHttpError,
+  penOwnerEpoch,
   promotePenAssetFetch,
   resolvePenMediaStreamUrl,
   type PenHttpPriority,
@@ -265,7 +266,13 @@ function penAssetResourceKey(environmentId: EnvironmentId, resource: AssetResour
   }
 }
 
-class PenAssetFileKey implements Equal.Equal {
+/**
+ * One resolved Pen asset (a cached file or a loopback media URL). The phone key reference and its epoch
+ * (penOwnerEpoch, raised when that key is signed out) are part of the key, so a machine given back its own key, or a
+ * new account under the same reference, never gets a URL resolved with a signed-out key.
+ */
+export class PenAssetFileKey implements Equal.Equal {
+  readonly ownerEpoch: number;
   constructor(
     readonly target: Goat2PenConnectionTarget,
     readonly relativeUrl: string,
@@ -273,11 +280,16 @@ class PenAssetFileKey implements Equal.Equal {
     readonly resourceKey: string | null,
     readonly initialPriority: PenHttpPriority = "normal",
     readonly mediaKind?: PenMediaKind,
-  ) {}
+  ) {
+    this.ownerEpoch = penOwnerEpoch(target.phoneKeyRef);
+  }
   [Equal.symbol](that: unknown): boolean {
     return (
       that instanceof PenAssetFileKey &&
       that.target.nodeId === this.target.nodeId &&
+      that.target.noisePub === this.target.noisePub &&
+      that.target.phoneKeyRef === this.target.phoneKeyRef &&
+      that.ownerEpoch === this.ownerEpoch &&
       that.relativeUrl === this.relativeUrl &&
       that.sourceAtom === this.sourceAtom &&
       that.resourceKey === this.resourceKey
@@ -285,7 +297,7 @@ class PenAssetFileKey implements Equal.Equal {
   }
   [Hash.symbol](): number {
     return Hash.string(
-      `${this.target.nodeId}\u0000${this.relativeUrl}\u0000${this.resourceKey ?? ""}`,
+      `${this.target.nodeId}\u0000${this.target.noisePub}\u0000${this.target.phoneKeyRef}\u0000${this.ownerEpoch}\u0000${this.relativeUrl}\u0000${this.resourceKey ?? ""}`,
     );
   }
 }

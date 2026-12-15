@@ -41,6 +41,8 @@ pub struct BoardHandle {
     pub(super) plan: BoardPlan,
     pub(super) owner_member: Option<BoardMemberId>,
     pub(super) thread_generations: HashMap<ThreadId, u64>,
+    /// Pinned per-thread wake policies ([RecordBody::WakePolicy] with a thread).
+    pub(super) thread_wake: HashMap<ThreadId, BoardEffectiveWakePolicy>,
     pub(super) idempotency: HashMap<(String, String), IdempotencyEntry>,
     pub(super) loop_guard: LoopGuard,
     pub(super) broadcast: BroadcastGuard,
@@ -119,6 +121,7 @@ impl BoardHandle {
             state: BoardState::default(),
             owner_member: None,
             thread_generations: HashMap::new(),
+            thread_wake: HashMap::new(),
             idempotency: HashMap::new(),
             loop_guard: LoopGuard::default(),
             broadcast: BroadcastGuard::default(),
@@ -257,6 +260,7 @@ impl BoardHandle {
             state: BoardState::default(),
             owner_member: None,
             thread_generations: HashMap::new(),
+            thread_wake: HashMap::new(),
             idempotency: HashMap::new(),
             loop_guard: LoopGuard::default(),
             broadcast: BroadcastGuard::default(),
@@ -284,6 +288,8 @@ impl BoardHandle {
         handle.plan = snap.plan;
         handle.owner_member = snap.owner_member;
         handle.thread_generations = snap.thread_generations;
+        handle.thread_wake = snap.thread_wake;
+        handle.header.wake = Some(snap.wake);
         handle.idempotency = snap
             .idempotency
             .into_iter()
@@ -380,6 +386,10 @@ impl BoardHandle {
                 self.sync_waiters.remove(waiter_id);
             }
             RecordBody::Plan { plan } => self.plan = plan.clone(),
+            RecordBody::WakePolicy { policy, thread_key } => match thread_key {
+                Some(thread) => _ = self.thread_wake.insert(thread.clone(), *policy),
+                None => self.header.wake = Some(*policy),
+            },
         }
     }
 
@@ -508,6 +518,7 @@ impl BoardHandle {
             broadcast: self.broadcast.clone(),
             offsets: self.offsets.iter().map(|(s, o)| (*s, *o)).collect(),
             last_event_at: self.last_event_at.clone(),
+            thread_wake: self.thread_wake.clone(),
         };
         let result = snapshot::write(&self.layout.snapshot, &snapshot);
         self.state = snapshot.state;

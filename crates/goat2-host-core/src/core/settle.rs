@@ -180,6 +180,7 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
 
 /// Wakes the actors with queued work as recovery ends; their runs start once the barrier opens.
 pub(crate) fn resume_queued_runs(host: &Host, settled: &[ThreadId]) {
+    super::actor::board_wake::start(host);
     let store = host.inner.store.clone();
     let restarted: HashSet<&ThreadId> = settled.iter().collect();
     let cards = store.cards();
@@ -317,18 +318,11 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                     continue;
                 }
                 let child = host.inner.store.card(&reported.child_thread_id);
-                // A quiet result recorded outside a run never had a wake; one inside a run may
-                // have gone to a wait that died with the process, so it is rewoken.
-                if !run_open
-                    && !goat2_contracts::child_result_wakes_parent(
-                        &reported.child_thread_id,
-                        child.as_ref().and_then(|c| c.parent.as_ref()),
-                        &reported.status,
-                    )
-                {
-                    continue;
-                }
-                let title = child.map(|c| c.title).unwrap_or_default();
+                let wakes = goat2_contracts::child_result_wakes_parent(
+                    &reported.child_thread_id,
+                    child.as_ref().and_then(|c| c.parent.as_ref()),
+                    &reported.status,
+                );
                 let outcome = ChildOutcome {
                     child_thread_id: reported.child_thread_id.clone(),
                     child_run_id: reported.child_run_id.clone(),
@@ -336,6 +330,17 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                     summary: reported.summary.clone(),
                     cursor: reported.child_cursor.clone(),
                 };
+                // A quiet result recorded outside a run never had a wake; one inside a run may have
+                // gone to a wait that died with the process, so it is rewoken, unless the parent's
+                // board holds it (posted now when missing, never twice; a failed post wakes).
+                if (!run_open && !wakes)
+                    || (wakes
+                        && super::actor::board_wake::route_child(host, parent, &outcome, true)
+                            .await)
+                {
+                    continue;
+                }
+                let title = child.map(|c| c.title).unwrap_or_default();
                 // Wait until the wake input is written before going on.
                 let input = wake_input(&outcome, &title);
                 // Queued, never refused: a thread held by its terminal UI runs it once the UI exits.

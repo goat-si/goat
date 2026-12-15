@@ -14,6 +14,7 @@ import {
   isPenHttpUrl,
   isPenTarget,
   peekPenMediaStreamUrl,
+  penOwnerEpoch,
   resolvePenMediaStreamUrl,
 } from "../connection/penHttpTunnel";
 import { appAtomRegistry } from "../state/atom-registry";
@@ -69,6 +70,18 @@ export function mobileMediaConnection(
   };
 }
 
+/**
+ * What a resolved Pen media URI was resolved for: the source URL, the machine, the phone key reference and its epoch
+ * (penOwnerEpoch, raised when that key is signed out). A URI is shown only while all four still hold, so a URI resolved
+ * with a signed-out key is never shown again.
+ */
+export function penMediaStateKey(
+  url: string,
+  target: { readonly nodeId: string; readonly phoneKeyRef: string; readonly noisePub: string },
+): string {
+  return JSON.stringify([url, target.nodeId, target.noisePub, target.phoneKeyRef, penOwnerEpoch(target.phoneKeyRef)]);
+}
+
 /** Where this phone loads a media URL from the environment, following reconnects. */
 export function useEnvironmentMediaUri(
   environmentId: EnvironmentId | null,
@@ -83,15 +96,15 @@ export function useEnvironmentMediaUri(
     isPenUrl && Option.isSome(prepared) && isPenTarget(prepared.value.target)
       ? prepared.value.target
       : null;
+  const stateKey = penTarget === null ? null : penMediaStateKey(url, penTarget);
   const [penState, setPenState] = useState<{
-    readonly sourceUrl: string;
-    readonly nodeId: string;
+    readonly key: string;
     readonly uri: string | null;
     readonly reason?: string;
   } | null>(null);
 
   useEffect(() => {
-    if (penTarget === null) return;
+    if (penTarget === null || stateKey === null) return;
     const controller = new AbortController();
     const relativeUrl = extractPenRequestPath(url);
     const load =
@@ -109,28 +122,27 @@ export function useEnvironmentMediaUri(
     void load
       .then((localUri) => {
         if (!controller.signal.aborted) {
-          setPenState({ sourceUrl: url, nodeId: penTarget.nodeId, uri: localUri });
+          setPenState({ key: stateKey, uri: localUri });
         }
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           setPenState({
-            sourceUrl: url,
-            nodeId: penTarget.nodeId,
+            key: stateKey,
             uri: null,
             reason: error instanceof Error ? error.message : "Could not load media over Pen.",
           });
         }
       });
     return () => controller.abort();
-  }, [penTarget, url, kindHint]);
+  }, [penTarget, url, kindHint, stateKey]);
 
   if (environmentId === null) return { uri: url };
   if (isPenUrl) {
     if (penTarget === null) {
       return { uri: null, reason: "This computer isn't connected." };
     }
-    if (penState?.sourceUrl === url && penState.nodeId === penTarget.nodeId) {
+    if (penState !== null && penState.key === stateKey) {
       return penState.reason !== undefined
         ? { uri: penState.uri, reason: penState.reason }
         : { uri: penState.uri };

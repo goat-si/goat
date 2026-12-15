@@ -20,7 +20,14 @@ pub(crate) async fn begin(host: &Host) -> Result<BotWrite, String> {
 }
 
 pub(crate) async fn flush(host: &Host) -> Result<(), String> {
-    transfer::flush(host).await
+    transfer::flush(host).await?;
+    // Board journals are durable at commit and are what a move captures; their derived snapshots
+    // are written too, so the source's boards reopen from a snapshot matching the captured copy.
+    let boards = host.board().clone();
+    tokio::task::spawn_blocking(move || boards.flush())
+        .await
+        .map_err(|_| "board flush interrupted")?
+        .map_err(|error| format!("cannot flush boards: {error}"))
 }
 
 /// Busy is retryable and leaves admission closed. The coordinator owns the

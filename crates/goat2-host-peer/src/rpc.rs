@@ -74,8 +74,10 @@ pub struct PeerBrainFence {
     pub fence: u64,
 }
 
+mod board;
 mod body;
 mod validation;
+pub use board::*;
 /// Keep requests and replies comfortably below the peer transport's 8 MiB frame cap.
 pub const FLEET_HUB_MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -140,6 +142,10 @@ impl PeerRpcBody {
             | Self::SurfaceWrite { .. }
             | Self::DecisionAnswer { .. }
             | Self::DeliverOriginReport { .. } => true,
+            // A board call is scoped by the board's membership and the receiver's launch binding,
+            // and a push wake is host-origin with its own Hub authority generation: neither is the
+            // Pool main bot's dispatch, so neither carries the brain fence.
+            Self::BoardCall { .. } | Self::BoardPushWake { .. } => false,
             // Input to the peer's phone or taking its control is a write. Reading, waiting, and
             // stopping or giving it back are not: a fenced-out bot can still stop a phone it drove.
             Self::PhoneCall { request, .. } => {
