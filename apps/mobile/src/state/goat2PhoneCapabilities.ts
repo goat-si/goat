@@ -15,6 +15,7 @@ import { useAtomCommand } from "./use-atom-command";
 
 export const GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP = "computer_use_stop" as const;
 export const GOAT2_PHONE_CAPABILITY_HOST_MEMORY = "host_memory" as const;
+export const GOAT2_PHONE_CAPABILITY_BOARD_WS = "board_ws/1" as const;
 export const GOAT2_PHONE_CAPABILITY_USAGE_LEDGER = "usage_ledger" as const;
 export const GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES = "preview_frames" as const;
 export const GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES = "browser_preview_frames" as const;
@@ -25,6 +26,7 @@ export const GOAT2_PHONE_CAPABILITY_DESKTOP_LIVE_VIEW_CONTROL =
 export type Goat2PhoneCapability =
   | typeof GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP
   | typeof GOAT2_PHONE_CAPABILITY_HOST_MEMORY
+  | typeof GOAT2_PHONE_CAPABILITY_BOARD_WS
   | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER
   | typeof GOAT2_PHONE_CAPABILITY_PREVIEW_FRAMES
   | typeof GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES

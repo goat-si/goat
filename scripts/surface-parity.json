@@ -239,8 +239,7 @@
       "client:board_action": {
         "desktop": "tracked:#6097",
         "web": "tracked:#6097",
-        "hosted": "tracked:#6097",
-        "mobile": "tracked:#6097"
+        "hosted": "tracked:#6097"
       },
       "client:bot_channel": {
         "desktop": "na: gated behind HostStatus.botChannels (false in Cycle 2; unified UI lands in Cycle 5)",
