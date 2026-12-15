@@ -1717,7 +1717,9 @@ async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     let lines = t.host.store().read_after(&id, 0).unwrap();
     assert!(
-        !lines.iter().any(|l| matches!(&l.event, LogEvent::InputAccepted(i)
+        !lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputAccepted(i)
             if i.client_request_id.starts_with("guard:fake-async-promise:"))),
         "an active wait backs the promise: no guard turn"
     );

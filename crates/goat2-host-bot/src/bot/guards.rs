@@ -273,10 +273,18 @@ struct ChildReport {
 /// Items of a bot run seen in the log, in order, for [observe].
 #[derive(Debug)]
 pub(crate) enum Seen {
-    Message { run: RunId, text: String },
-    Work { thread: ThreadId, run: RunId },
+    Message {
+        run: RunId,
+        text: String,
+    },
+    Work {
+        thread: ThreadId,
+        run: RunId,
+    },
     /// Queued inputs a log line cancelled ([note_cancelled]).
-    Cancelled { inputs: Vec<InputId> },
+    Cancelled {
+        inputs: Vec<InputId>,
+    },
 }
 
 /// Hook (every appended batch, inside Host::publish): pass the run items on to the observer
