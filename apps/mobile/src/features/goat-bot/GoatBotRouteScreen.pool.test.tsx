@@ -271,6 +271,7 @@ it("publishes all three real buttons at roster readiness without a frame barrier
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   const source = mobilePoolObserver(env);
   source.hello(env);
+  source.apply();
   const registry = AtomRegistry.make();
   const host = document.createElement("div");
   const root = createRoot(host);

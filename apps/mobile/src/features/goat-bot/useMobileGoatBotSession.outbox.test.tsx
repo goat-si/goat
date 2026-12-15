@@ -227,6 +227,7 @@ it.each(["confirm", "mismatch", "lost"] as const)(
     };
     const observer = mobilePoolObserver(hub);
     observer.hello(hub);
+    observer.apply();
     observer.status({ ...healthyStatus, poolOwner: owner });
     const status = Promise.withResolvers<unknown>();
     harness.environments = [environment(hub)];
