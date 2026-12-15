@@ -67,10 +67,13 @@ Observed on this branch (working tree of the commit adding this entry), 2026-12-
   `node scripts/check-web-i18n.ts` -> 0 missing keys; `python3 scripts/check-layers.py --manifests` -> ok.
 - `vitest run` storageCompaction.test.tsx, storageMeasurement.test.tsx, host/storageMeasurement.test.ts
   -> 17 passed; `pnpm --filter @goat2/client test` -> 2489 passed.
-- Load-dependent failures in full suite runs, each passing alone 3 of 3:
-  `goat2-host` lib `server::tests::status_is_running_only_when_the_host_json_server_answers_as_itself`
-  ("not answering"), `goat2-host-core` lib
-  `core::actor::checkpoint_stop_tests::a_run_stopped_after_editing_files_keeps_its_turn_diff`.
+- `cargo test -p goat2-host --lib` with the loop in `start_real_server_services` -> 110 passed, 3 of 3
+  runs (before the move: 1 of 5).
+- `cargo test -p goat2-host-core --lib`: 623 passed in 3 of 5 runs; the other 2 failed only
+  `core::actor::checkpoint_stop_tests::a_run_stopped_after_editing_files_keeps_its_turn_diff` (the run
+  completed before the stop). Base `375678fd46` fails it too (1 of 4 full runs), so it is not this change.
+- `cargo test -p goat2-host --test phone_ws`: `paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence`
+  fails on base `375678fd46` as well (`board_ws/1` missing from its expected list).
 - NOT RUN: `cargo test -p goat2-host-core` integration tests and the rest of `cargo test -p goat2-host`;
   Windows and Linux runs; the Electron app.
 
