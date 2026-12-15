@@ -92,6 +92,8 @@ function scan(source: string) {
       continue;
     }
     if (fence) continue;
+    // Check a skipped indented line before any other skip (an open code span or display).
+    if (/^(?: {4}|\t)/.test(mark) && /\$|\\[([]/.test(mark)) skippedMath = true;
     if (mark.startsWith("`")) {
       reject();
       if (!ticks || ticks === mark.length) ticks = ticks ? 0 : mark.length;
@@ -104,7 +106,7 @@ function scan(source: string) {
     if ((open?.mark === "$$" || open?.mark === "\\[") && /^[ \t]/.test(mark)) continue;
     if (mark.startsWith("\\") && !/^\\[()[\]]$/.test(mark)) continue;
     if (!mark.startsWith("$") && !mark.startsWith("\\")) {
-      if ((/^(?: {4}|\t)/.test(mark) ? /\$|\\[([]/ : /\\[([]/).test(mark)) skippedMath = true;
+      if (/\\[([]/.test(mark)) skippedMath = true;
       reject();
       continue;
     }

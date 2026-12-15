@@ -94,8 +94,9 @@ Decisions (the change is limited to prose emphasis around a formula with math on
   (`commonMarkCjkEmphasisEdits(markdown, {formulas, textDollars})`) the formulas it hands MD4C and the
   dollars it escaped. The repair trusts a one-line formula only inside one prose text run of the plain
   parse (a price pair across bold, a link or a cell stays cautious) and parses a same-length masked copy
-  with remark, without remark-math: a trusted formula is an opaque `%x…x%` atom (pipes and escaped pipes
-  kept for table cells), an escaped dollar is text, a
+  with remark, without remark-math: a trusted formula is an opaque `%x…x%` atom (pipes and backslashes
+  kept, so cell splits keep their escape parity), a block touching an untrusted pair gets no edits, an
+  escaped dollar is text, a
   dollar the scan skipped (an indented continuation, a destination, code) keeps the cautious formula
   rules, and blocks holding a multi-line formula stay as authored.
 - A copy keeps #6066's display when the parsers can read its structure differently: a tab in a line's
@@ -115,19 +116,21 @@ Decisions (the change is limited to prose emphasis around a formula with math on
   table delimiter rows or a reply the guards above exclude) and only where the math scan has no code span or fence open.
 
 Review (codex gpt-6.3-astra, high, default tier): rounds on 0e96888003 and 69395a0b42, then fresh final
-reviews on 0d1014d206, 02c5de3084, d496309d5b, 2fe0cedfe6, e054c039e2, c2816b4456, 24263e2f80 and
-b3c8adbd49. Their P1s (notes tap
+reviews on 0d1014d206, 02c5de3084, d496309d5b, 2fe0cedfe6, e054c039e2, c2816b4456, 24263e2f80, b3c8adbd49
+and 878870efc4. Their P1s (notes tap
 identity, cache reuse, a code-span lookahead, skipped dollars, remark-math on the masked copy, conversions
 in misread code, destinations and math-off fences, price pairs across emphasis/links/cells, an erased pipe
 escape, a skipped bracket opener capturing a new closer in an indented line or an image destination, tab
-indentation read as code, a table guard that varied by cached piece) are pinned in note-markdown.test.ts,
+indentation read as code, a table guard that varied by cached piece, emphasis edits inside an untrusted
+`$수_{1}+수_{2}$`, an indented opener skipped under a pending `$$`, a `\\|` read as escaped) are pinned in note-markdown.test.ts,
 markdownDocument.test.ts and nativeDisplayMarkdown.test.ts; each repro failed on the reviewed head with an
 assertion mismatch or a thrown parse. Fail-before for the bug: 11 display tests failed on 09774ab723.
 
-Differential fuzz against goat2 through the installed MD4C WASM (160,000 inline cases, then 150,000 more
-with 70,000 line-structured documents and destinations, autolinks and code spans holding bracket openers: mixed space/tab indents, nested lists and quotes, fences, table
+Differential fuzz against goat2 through the installed MD4C WASM (160,000 inline cases, then 150,000 and
+180,000 more with 80,000 line-structured documents, destinations, autolinks and code spans holding
+bracket openers, underscore formulas between Hangul, pending displays and backslash-escaped pipes: mixed space/tab indents, nested lists and quotes, fences, table
 rows, 1-3 blank lines, CRLF, BOM): math off identical bytes; math on without a new joiner identical AST;
-repaired cases (15,855 and 10,053) keep identical code, links, images, table column counts and formulas
+repaired cases (15,855, 10,053 and 12,671) keep identical code, links, images, table column counts and formulas
 and add no visible text; every streamed prefix and every cache primed with a random prefix equals one
 whole pass; notes copy equals the goat2 function. The table delimiter check runs once per line (8k/16k/32k
 leading spaces: 4.1/4.7/9.1 ms). Multi-line formula blocks are skipped with one forward cursor (100/200/400 display-plus-prose pairs:

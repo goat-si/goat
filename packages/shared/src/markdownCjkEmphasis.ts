@@ -102,7 +102,16 @@ type Mark = {
 };
 type Edit = { start: number; end: number; text: string };
 const TABLE_DELIMITER = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
-const UNESCAPED_PIPE = /(?:^|[^\\])\|/;
+
+// A pipe after an even run of backslashes (none, or an escaped backslash) splits a cell.
+function hasUnescapedPipe(text: string): boolean {
+  for (let at = text.indexOf("|"); at >= 0; at = text.indexOf("|", at + 1)) {
+    let slashes = 0;
+    while (text[at - 1 - slashes] === "\\") slashes++;
+    if (slashes % 2 === 0) return true;
+  }
+  return false;
+}
 
 /**
  * Whether a line is a GFM delimiter row with at least one pipe. MD4C and remark can still
@@ -323,7 +332,9 @@ function needsRepair(source: string): boolean {
 
 // The caller's scan pairs dollars without parsing Markdown. Trust a one-line pair only
 // when it lies inside one run of prose text, so no emphasis, link, code span or table
-// cell boundary falls between its dollars (a "$10 … 20$" price pair never does).
+// cell boundary falls between its dollars (a "$10 … 20$" price pair never does). MD4C may
+// still typeset an untrusted pair, so blocks touching one, like blocks holding a formula
+// over several lines, stay as authored.
 function trustedFormulas(source: string, offset: number, formulas: ReadonlyArray<MarkdownFormula>) {
   const runs: Array<[number, number]> = [];
   const collect = (node: Node, prose: boolean) => {
@@ -335,32 +346,30 @@ function trustedFormulas(source: string, offset: number, formulas: ReadonlyArray
   };
   collect(maskedParser.parse(source), false);
   const trusted: MarkdownFormula[] = [];
+  const skip: Array<[number, number]> = [];
   let run = 0;
   for (const formula of formulas) {
     const start = formula.start - offset;
     const end = formula.end - offset;
     const body = source.slice(start + formula.open, end - formula.close);
     if (/[\r\n]/.test(body)) {
-      trusted.push(formula);
+      skip.push([start, end]);
       continue;
     }
-    if (UNESCAPED_PIPE.test(body)) continue;
     while (run < runs.length && runs[run]![1] <= start) run++;
     const span = runs[run];
-    if (span && span[0] <= start && end <= span[1]) trusted.push(formula);
+    if (!hasUnescapedPipe(body) && span && span[0] <= start && end <= span[1]) trusted.push(formula);
+    else skip.push([start, end]);
   }
-  return trusted;
+  return { trusted, skip };
 }
 
 // MD4C reads a typeset formula as one punctuation-bounded atom and a known text
 // dollar as text. Give remark the same view at the same offsets; a dollar of
 // neither kind stays, so the paragraph keeps the cautious formula rules. Pipes
-// and escaped pipes stay, so table cells split where MD4C splits them. A formula
-// over several lines keeps its block syntax (a list or quote line inside it still
-// counts) and its blocks stay as authored.
+// and backslashes stay, so table cells split where MD4C splits them.
 function maskFormulas(source: string, offset: number, math: MarkdownMath) {
   const parts: string[] = [];
-  const multiline: Array<[number, number]> = [];
   const ends = new Map<number, number>();
   const text = (from: number, to: number) =>
     source
@@ -373,20 +382,17 @@ function maskFormulas(source: string, offset: number, math: MarkdownMath) {
     const start = formula.start - offset;
     const end = formula.end - offset;
     if (start < cursor || end > source.length || start + formula.open > end - formula.close) continue;
-    const body = source.slice(start + formula.open, end - formula.close);
-    const lines = /[\r\n]/.test(body);
-    if (lines) multiline.push([start, end]);
-    else ends.set(start, end);
+    ends.set(start, end);
     parts.push(
       text(cursor, start),
       "%".repeat(formula.open),
-      lines ? body : body.replace(/\\\||[^\s|]/g, (part) => (part.length === 2 ? part : "x")),
+      source.slice(start + formula.open, end - formula.close).replace(/[^\s|\\]/g, "x"),
       "%".repeat(formula.close),
     );
     cursor = end;
   }
   parts.push(text(cursor, source.length));
-  return { masked: parts.join(""), multiline, ends };
+  return { masked: parts.join(""), ends };
 }
 
 /**
@@ -402,26 +408,24 @@ export function commonMarkCjkEmphasisEdits(
   const offset = markdown.startsWith("\uFEFF") ? 1 : 0;
   const authored = markdown.slice(offset);
   if (math && !needsRepair(authored)) return [];
-  const mask = math
-    ? maskFormulas(authored, offset, {
-        formulas: trustedFormulas(authored, offset, math.formulas),
-        textDollars: math.textDollars,
-      })
+  const known = math ? trustedFormulas(authored, offset, math.formulas) : undefined;
+  const mask = math && known
+    ? maskFormulas(authored, offset, { formulas: known.trusted, textDollars: math.textDollars })
     : undefined;
   const source = mask ? mask.masked : authored;
   if (!needsRepair(source)) return [];
   const edits: Edit[] = [];
-  let multiline = 0;
+  let skipped = 0;
   const tables = mask !== undefined && hasTableDelimiterRow(authored);
   const visit = (node: Node) => {
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
       const start = node.position?.start.offset ?? 0;
       const end = node.position?.end.offset ?? source.length;
-      if (tables && node.type !== "tableCell" && UNESCAPED_PIPE.test(authored.slice(start, end))) return;
-      // Blocks arrive in source order, so one forward cursor finds an overlapping formula.
-      const spans = mask?.multiline ?? [];
-      while (multiline < spans.length && spans[multiline]![1] <= start) multiline++;
-      if (multiline < spans.length && spans[multiline]![0] < end) return;
+      if (tables && node.type !== "tableCell" && hasUnescapedPipe(authored.slice(start, end))) return;
+      // Blocks arrive in source order, so one forward cursor finds an overlapping pair.
+      const spans = known?.skip ?? [];
+      while (skipped < spans.length && spans[skipped]![1] <= start) skipped++;
+      if (skipped < spans.length && spans[skipped]![0] < end) return;
       for (const edit of blockEdits(source, node, mask?.ends)) {
         edits.push({ start: edit.start + offset, end: edit.end + offset, text: edit.text });
       }

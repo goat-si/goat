@@ -460,6 +460,11 @@ describe("structure the parsers read differently", () => {
     "`a|b` | c\n---|---\n**$10 | 20$**로",
     "![차트](https://example.org/plot\\(1.png) `code` **확률 $p$**로",
     "![plot](plot\\[1.png) **식 $$x$$**로",
+    "\\(수_{1}+수_{2}\\)",
+    "수식$수_{1}+수_{2}$로",
+    "**확률 $p$**로 수식$수_{1}+수_{2}$로",
+    "1. 식 $$\n    \\(참고) `code`\n   **확률 $p$**로",
+    "**$10\\\\|20$**로 | [자료](/guide)\n---|---\nx|y",
   ])("keeps #6066's copy for %j", (markdown) => {
     const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
     // nativeMathMarkdown without the repair is #6066's copy byte for byte.
