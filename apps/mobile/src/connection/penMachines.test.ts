@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { StalePenMachineAnswerError, createPenMachines, type PenMachine } from "./penMachines";
+import { FORGET_DIRECT_ADDRS_WAIT_MS, StalePenMachineAnswerError, createPenMachines, type PenMachine } from "./penMachines";
 
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const machine: PenMachine = { nodeId, noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "goat.pen.key.old", pairedAt: 1 };
@@ -153,5 +153,96 @@ describe("Pen machines", () => {
     await machines.put({ ...machine, phoneKeyRef: "goat.pen.key.b" });
     await expect(machines.markRefused(nodeId, 12, "goat.pen.key.a")).resolves.toBe(false);
     expect((await machines.load(nodeId))?.refusedAt).toBeUndefined();
+  });
+});
+
+describe("Pen machines on sign-out: the account machines' direct addresses", () => {
+  const accountKey = "goat.mobile.cloud.noiseKey.v1";
+  const otherAccountKey = "goat.mobile.cloud.noiseKey.v2";
+  const ownKey = "goat.pen.key.own";
+  const nodeB = "bbbbbbbbbbbbbbbbbbbbbbbbbe";
+  const nodeC = "cccccccccccccccccccccccccq";
+
+  it("forgets them inside the queued step, so a re-pair of the same node keeps what it learns", async () => {
+    const s = gatedStorage();
+    const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+    await machines.put({ ...machine, phoneKeyRef: accountKey });
+    await machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: ownKey });
+    const hints = new Map([[nodeId, "account era"], [nodeB, "unrelated"]]);
+    const log: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const forget = vi.fn(async (ids: readonly string[]) => {
+      await held;
+      for (const id of ids) hints.delete(id);
+      log.push(`forget ${ids.join(",")}`);
+    });
+
+    const removal = machines.removeByPhoneKeyRef(accountKey, forget);
+    await Promise.race([removal, new Promise((resolve) => setTimeout(resolve, 0))]);
+    expect(forget).toHaveBeenCalledWith([nodeId]);
+    // The person pairs the same machine again while the forget runs; the pairing learns addresses once it is stored.
+    const repair = machines.put({ ...machine, phoneKeyRef: "goat.pen.key.new" }).then(() => {
+      log.push("re-pair");
+      hints.set(nodeId, "new pairing");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(log).toEqual([]);
+    release();
+    await Promise.all([removal, repair]);
+
+    expect(log).toEqual([`forget ${nodeId}`, "re-pair"]);
+    expect(hints.get(nodeId)).toBe("new pairing");
+    expect(hints.get(nodeB)).toBe("unrelated");
+    expect(await machines.load(nodeId)).toMatchObject({ phoneKeyRef: "goat.pen.key.new" });
+    expect(await removal).toMatchObject({ hintsForgotten: true });
+  });
+
+  it("covers restored machines and touches no other account's or self-paired machine (account change)", async () => {
+    const s = gatedStorage();
+    const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+    await machines.put({ ...machine, phoneKeyRef: accountKey });
+    await machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: otherAccountKey });
+    // Paired with its own key first, then approved through the account: signing out gives its own key back.
+    await machines.put({ ...machine, nodeId: nodeC, phoneKeyRef: ownKey, environmentId: "env-c", label: "Mini" });
+    await machines.putCompletedMachine({ ...machine, nodeId: nodeC, phoneKeyRef: accountKey, pairedAt: 2 }, { environmentId: "env-c", label: "Mini" });
+    const forget = vi.fn(async (_ids: readonly string[]) => undefined);
+
+    const first = await machines.removeByPhoneKeyRef(accountKey, forget);
+    expect(forget.mock.calls).toEqual([[[nodeId, nodeC]]]);
+    expect(first.removed.map((m) => m.nodeId)).toEqual([nodeId]);
+    expect(first.restored.map((m) => m.nodeId)).toEqual([nodeC]);
+
+    const second = await machines.removeByPhoneKeyRef(otherAccountKey, forget);
+    expect(forget.mock.calls[1]).toEqual([[nodeB]]);
+    expect(second.removed.map((m) => m.nodeId)).toEqual([nodeB]);
+    expect(await machines.load(nodeC)).toMatchObject({ phoneKeyRef: ownKey });
+  });
+
+  it("lets the records go and reports it when the forget fails", async () => {
+    const s = gatedStorage();
+    const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+    await machines.put({ ...machine, phoneKeyRef: accountKey });
+    const outcome = await machines.removeByPhoneKeyRef(accountKey, async () => { throw new Error("native down"); });
+    expect(outcome).toMatchObject({ hintsForgotten: false });
+    expect(outcome.removed.map((m) => m.nodeId)).toEqual([nodeId]);
+    expect(await machines.load(nodeId)).toBeUndefined();
+  });
+
+  it("holds the write queue no longer than its bound when the forget hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      const s = gatedStorage();
+      const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+      await machines.put({ ...machine, phoneKeyRef: accountKey });
+      const removal = machines.removeByPhoneKeyRef(accountKey, () => new Promise<void>(() => undefined));
+      const later = machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: ownKey });
+      await vi.advanceTimersByTimeAsync(FORGET_DIRECT_ADDRS_WAIT_MS);
+      expect(await removal).toMatchObject({ hintsForgotten: false });
+      await later;
+      expect(await machines.load(nodeB)).toMatchObject({ phoneKeyRef: ownKey });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

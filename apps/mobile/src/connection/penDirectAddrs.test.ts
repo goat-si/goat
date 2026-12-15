@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const rust = vi.hoisted(() => ({ forgetDirectAddrs: vi.fn(), clearDirectAddrs: vi.fn() }));
 vi.mock("./penTransportBridge", () => ({ activeRustPenAdapter: () => rust }));
 vi.mock("../persistence/namespaced-secure-store", () => ({ secureStore: {} }));
-import { clearPenDirectAddrs, forgetPenDirectAddrsForEnvironment } from "./penDirectAddrs";
+import { clearPenDirectAddrs, forgetPenDirectAddrsForEnvironment, forgetPenDirectAddrsForNodes } from "./penDirectAddrs";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX } from "./penMachines";
 import type { SecureItems } from "./penSecureItems";
 
@@ -43,5 +43,37 @@ describe("Pen direct addresses on unpair", () => {
     await clearPenDirectAddrs(async () => native);
     expect(rust.clearDirectAddrs).toHaveBeenCalledOnce();
     expect(native.clearDirectAddrs).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Pen direct addresses: Rust's generation moves before Go forgets", () => {
+  it("waits for Rust's forget and clear before Go's", async () => {
+    let releaseForget!: () => void;
+    rust.forgetDirectAddrs.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseForget = resolve; }));
+    let releaseClear!: () => void;
+    rust.clearDirectAddrs.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseClear = resolve; }));
+    const native = { forgetDirectAddrs: vi.fn().mockResolvedValue(undefined), clearDirectAddrs: vi.fn().mockResolvedValue(undefined) };
+
+    const forgetting = forgetPenDirectAddrsForNodes([NODE_A], async () => native);
+    const clearing = clearPenDirectAddrs(async () => native);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(native.forgetDirectAddrs).not.toHaveBeenCalled();
+    expect(native.clearDirectAddrs).not.toHaveBeenCalled();
+    releaseForget();
+    releaseClear();
+    await Promise.all([forgetting, clearing]);
+    expect(native.forgetDirectAddrs.mock.calls).toEqual([[NODE_A]]);
+    expect(native.clearDirectAddrs).toHaveBeenCalledOnce();
+  });
+
+  it("forgets the listed nodes only and loads nothing for none", async () => {
+    rust.forgetDirectAddrs.mockClear();
+    const native = { forgetDirectAddrs: vi.fn().mockResolvedValue(undefined), clearDirectAddrs: vi.fn() };
+    await forgetPenDirectAddrsForNodes([NODE_B, NODE_C], async () => native);
+    expect(native.forgetDirectAddrs.mock.calls).toEqual([[NODE_B], [NODE_C]]);
+    expect(rust.forgetDirectAddrs.mock.calls).toEqual([[NODE_B], [NODE_C]]);
+    const load = vi.fn();
+    await forgetPenDirectAddrsForNodes([], load);
+    expect(load).not.toHaveBeenCalled();
   });
 });

@@ -15,6 +15,7 @@ import {
   MOBILE_CLOUD_NOISE_KEY,
   MOBILE_CLOUD_ROOM_KEY,
   createMobileCloudSessionController,
+  pruneAccountPenMachines,
   type MobileAccountRoomBridge,
   type SecureKeyValueStore,
 } from "./mobileCloudSession";
@@ -604,5 +605,46 @@ describe("mobileCloudSession storage failures during restore and sign-out", () =
     const error = ctrl.getSnapshot().error ?? "";
     expect(error).toContain("native stop error");
     expect(error).toMatch(/could not be erased/);
+  });
+});
+
+describe("sign-out prune of the account's Pen machines", () => {
+  it("hands the direct-address forget to the queued removal and reports one that did not finish", async () => {
+    const forget = vi.fn(async (_ids: readonly string[]) => undefined);
+    const removeAccountApprovedMachines = vi.fn(
+      async (_ref: string, forgetDirectAddrs?: (ids: readonly string[]) => Promise<void>) => {
+        await forgetDirectAddrs?.(["n1"]);
+        return { removed: ["n1"], restored: [], hintsForgotten: true };
+      },
+    );
+    await pruneAccountPenMachines(MOBILE_CLOUD_NOISE_KEY, {
+      machines: async () => ({ removeAccountApprovedMachines }),
+      forgetDirectAddrs: forget,
+    });
+    expect(removeAccountApprovedMachines).toHaveBeenCalledWith(MOBILE_CLOUD_NOISE_KEY, forget);
+    expect(forget).toHaveBeenCalledWith(["n1"]);
+
+    removeAccountApprovedMachines.mockResolvedValueOnce({ removed: ["n1"], restored: [], hintsForgotten: false });
+    await expect(
+      pruneAccountPenMachines(MOBILE_CLOUD_NOISE_KEY, {
+        machines: async () => ({ removeAccountApprovedMachines }),
+        forgetDirectAddrs: forget,
+      }),
+    ).rejects.toThrow(/could not be erased/);
+  });
+
+  it("signs out and shows the failure when the prune could not erase everything", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    const ctrl = createMobileCloudSessionController({
+      store,
+      loadPenBridge: async () => fake.bridge,
+      pruneAccountMachines: async () => {
+        throw new Error("The direct addresses of this account's machines could not be erased from this phone.");
+      },
+    } as Parameters<typeof createMobileCloudSessionController>[0]);
+    await ctrl.signOut();
+    expect(ctrl.getSnapshot().status).toBe("signed_out");
+    expect(ctrl.getSnapshot().error).toMatch(/could not be erased/);
   });
 });

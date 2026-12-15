@@ -877,10 +877,34 @@ export function createMobileCloudSessionController(deps?: {
   };
 }
 
+interface AccountPenMachines {
+  removeAccountApprovedMachines(
+    phoneKeyRef: string,
+    forgetDirectAddrs?: (nodeIds: readonly string[]) => Promise<void>,
+  ): Promise<{ readonly removed: readonly string[]; readonly restored: readonly string[]; readonly hintsForgotten?: boolean }>;
+}
+
+/**
+ * Sign-out's prune: removes (or gives back their own key to) the machines stored with the account's key, and forgets
+ * the direct addresses their nodes told this phone inside the same queued step (penMachines), so a pairing made after
+ * it keeps what it learns. A forget that failed or ran past its bound still lets the records go and is reported.
+ */
+export async function pruneAccountPenMachines(
+  phoneKeyRef: string,
+  deps: {
+    readonly machines?: () => Promise<AccountPenMachines>;
+    readonly forgetDirectAddrs?: (nodeIds: readonly string[]) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const machines = await (deps.machines ?? (async () => (await import("../../connection/penPairingPlatform")).getMobilePenMachines()))();
+  const forget = deps.forgetDirectAddrs ??
+    (async (nodeIds: readonly string[]) => (await import("../../connection/penDirectAddrs")).forgetPenDirectAddrsForNodes(nodeIds));
+  const outcome = await machines.removeAccountApprovedMachines(phoneKeyRef, forget);
+  if (outcome.hintsForgotten === false) {
+    throw new Error("The direct addresses of this account's machines could not be erased from this phone.");
+  }
+}
+
 export const mobileCloudSession = createMobileCloudSessionController({
-  pruneAccountMachines: async (phoneKeyRef) => {
-    const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
-    const machines = await getMobilePenMachines();
-    return machines.removeAccountApprovedMachines(phoneKeyRef);
-  },
+  pruneAccountMachines: (phoneKeyRef) => pruneAccountPenMachines(phoneKeyRef),
 });

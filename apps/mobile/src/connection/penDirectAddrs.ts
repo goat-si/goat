@@ -31,19 +31,37 @@ export async function forgetPenDirectAddrsForEnvironment(
   const native = loadNative();
   await Promise.all(nodeIds.map(async (nodeId) => {
     forgetPenSocketNodeState(nodeId);
-    await Promise.all([
-      activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
-      native.then((pen) => pen.forgetDirectAddrs(nodeId)),
-    ]);
+    await forgetNode(nodeId, native);
   }));
 }
 
-/** Drops every node's direct addresses (clearing all of the phone's caches). */
+/**
+ * Drops the direct addresses of these nodes (the machines an account signing out stored with its key): penMachines
+ * runs it inside its write queue, before the records change.
+ */
+export async function forgetPenDirectAddrsForNodes(
+  nodeIds: readonly string[],
+  loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
+): Promise<void> {
+  if (nodeIds.length === 0) return;
+  const native = loadNative();
+  await Promise.all(nodeIds.map((nodeId) => forgetNode(nodeId, native)));
+}
+
+/**
+ * Rust's admission generation moves before Go forgets: a Rust dial that takes Go's token after Go's forget has then
+ * already lost its admission, so it can neither use nor report what Go held before (the Rust transport holds no hints).
+ */
+async function forgetNode(nodeId: string, native: Promise<PenDirectAddrsNative>): Promise<void> {
+  await activeRustPenAdapter()?.forgetDirectAddrs(nodeId);
+  await (await native).forgetDirectAddrs(nodeId);
+}
+
+/** Drops every node's direct addresses (clearing all of the phone's caches); Rust's generations move first. */
 export async function clearPenDirectAddrs(
   loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
 ): Promise<void> {
-  await Promise.all([
-    activeRustPenAdapter()?.clearDirectAddrs(),
-    loadNative().then((pen) => pen.clearDirectAddrs()),
-  ]);
+  const native = loadNative();
+  await activeRustPenAdapter()?.clearDirectAddrs();
+  await (await native).clearDirectAddrs();
 }
