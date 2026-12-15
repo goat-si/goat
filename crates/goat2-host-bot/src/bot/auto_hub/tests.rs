@@ -341,7 +341,18 @@ pub(crate) async fn with_unavailable_replicas(
                 .unwrap();
         }
         let coordinator = &owner.bot_services().auto_hub;
+        // B can certify itself but C is offline. Lose the response that
+        // carries the committed replacement, before B can certify it.
+        assert_eq!(state(owner).await.unwrap().dirty.unwrap().replicas.len(), 2);
+        *coordinator.lose_reply.lock().unwrap() = Some("Complete");
         transfer::tick(owner).await.unwrap();
+        assert!(coordinator.lose_reply.lock().unwrap().is_none());
+        let recovered = state(&hosts["second"]).await.unwrap();
+        assert_eq!(recovered.revision, current.revision + 1);
+        let receipts = recovered.clean.unwrap().receipts;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].replica, "second");
+        assert_eq!(receipts[0].revision, recovered.revision);
         for kind in ["Complete", "Reserve"] {
             tokio::time::timeout(Duration::from_secs(15), async {
                 while state(owner).await.unwrap().dirty.is_some() {
