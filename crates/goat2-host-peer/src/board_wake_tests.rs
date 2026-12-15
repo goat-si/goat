@@ -169,3 +169,23 @@ fn a_move_keeps_every_wake_or_none() {
         "a replayed move adds nothing"
     );
 }
+
+#[test]
+fn a_moved_wake_leaves_an_old_dead_letter_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let outbox = BoardWakeOutbox::at(dir.path());
+    outbox.enqueue("peer-b", wake("bwt_1", 10_000), 0).unwrap();
+    outbox
+        .dead_letter("w:thr_child:bwt_1", DeadReason::Refused, 1)
+        .unwrap();
+    let moved = OutboxEntry {
+        node: "peer-b".into(),
+        wake: wake("bwt_1", 10_000),
+        attempts: 0,
+        next_at_ms: 0,
+        queued_at_ms: 0,
+    };
+    assert_eq!(outbox.import(vec![moved]).unwrap(), 1);
+    assert_eq!(outbox.pending().unwrap().len(), 1);
+    assert!(outbox.dead().unwrap().is_empty());
+}

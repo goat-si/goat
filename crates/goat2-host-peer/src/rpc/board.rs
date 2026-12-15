@@ -337,9 +337,10 @@ pub fn admit_board_call(
     may_dispatch: bool,
     launched: bool,
     full_peer: bool,
-) -> Result<(ThreadId, BoardTrustPartition, &'static str, Value), SurfaceResult> {
-    let refuse =
-        |code, reason: &str, message: &str| SurfaceResult::err(code, reason, message, false);
+) -> Result<(ThreadId, BoardTrustPartition, &'static str, Value), Box<SurfaceResult>> {
+    let refuse = |code, reason: &str, message: &str| {
+        Box::new(SurfaceResult::err(code, reason, message, false))
+    };
     if !plain_id(caller.as_str()) {
         return Err(refuse(
             ErrorCode::InvalidRequest,

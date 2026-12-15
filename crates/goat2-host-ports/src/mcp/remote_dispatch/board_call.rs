@@ -28,7 +28,7 @@ pub async fn serve_board_call<G>(
     let (caller, partition, path, args) =
         match admit_board_call(caller, call, may_dispatch, launched, full_peer) {
             Ok(admitted) => admitted,
-            Err(refusal) => return refusal,
+            Err(refusal) => return *refusal,
         };
     let Some(tool) = BoardTool::from_path(path) else {
         return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", path, false);

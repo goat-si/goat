@@ -785,10 +785,22 @@ async fn receivers_refuse_older_hub_generations_unbound_threads_and_expired_wake
     let sent = rpc(
         &mesh.a.host,
         "peer-b",
-        PeerRpcBody::BoardPushWake { wake: newer },
+        PeerRpcBody::BoardPushWake {
+            wake: newer.clone(),
+        },
     )
     .await;
     assert!(sent.ok);
+    // The successor resends the same wake under generation 5: a duplicate, which still raises the
+    // fence, so a late wake of generation 4 is refused below.
+    newer.authority = hub(5);
+    let resent = rpc(
+        &mesh.a.host,
+        "peer-b",
+        PeerRpcBody::BoardPushWake { wake: newer },
+    )
+    .await;
+    assert_eq!(resent.value.as_ref().unwrap()["duplicate"], true);
     let cause = BoardWakeCause::Delivery {
         event_id: BoardEventId::new("bev_late"),
         member_id: BoardMemberId::new("bmb_late"),
@@ -799,7 +811,7 @@ async fn receivers_refuse_older_hub_generations_unbound_threads_and_expired_wake
         mesh.child.clone(),
         cause.clone(),
         u64::MAX / 2,
-        hub(2),
+        hub(4),
     );
     let stale = rpc(
         &mesh.a.host,

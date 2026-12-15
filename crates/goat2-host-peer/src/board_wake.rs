@@ -323,18 +323,15 @@ impl BoardWakeOutbox {
             .collect())
     }
 
-    /// Adds moved wakes that are neither pending nor dead-lettered here, all or none: an invalid
-    /// wake, or more than the outbox can hold, is an error and nothing is added (a replay of the
-    /// same move adds nothing new). Returns how many were added.
+    /// Adds moved wakes that are not pending here, all or none: an invalid wake, or more than the
+    /// outbox can hold, is an error and nothing is added (a replay of the same move adds nothing
+    /// new). A moved wake this outbox once dead-lettered is pending again: the source still had
+    /// it, so it leaves the dead letters. Returns how many were added.
     pub fn import(&self, entries: Vec<OutboxEntry>) -> io::Result<usize> {
         self.edit(|file| {
             let fresh: Vec<_> = entries
                 .into_iter()
-                .filter(|e| {
-                    let id = &e.wake.wake_id;
-                    !file.pending.contains_key(id)
-                        && !file.dead.iter().any(|d| &d.wake.wake_id == id)
-                })
+                .filter(|e| !file.pending.contains_key(&e.wake.wake_id))
                 .collect();
             if fresh.iter().any(|e| !e.wake.valid()) {
                 return (Err(invalid("invalid moved board wake")), false);
@@ -347,6 +344,7 @@ impl BoardWakeOutbox {
             }
             let added = fresh.len();
             for entry in fresh {
+                file.dead.retain(|d| d.wake.wake_id != entry.wake.wake_id);
                 file.pending.insert(entry.wake.wake_id.clone(), entry);
             }
             (Ok(added), added > 0)

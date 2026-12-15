@@ -250,7 +250,13 @@ pub(crate) async fn pass(host: &Host) -> Result<(), String> {
     .map_err(|_| "board wake outbox interrupted")?
     .map_err(|e| e.to_string())?;
     for entry in due {
-        if !held.contains(&entry.wake.board_id) {
+        // A Hub bot's board wakes only from the Ready owner, whichever way the wake got here
+        // (offered now, or moved in with the board before this machine became Ready).
+        let owner = entry.wake.board_id.owner_thread_id();
+        let bot = owner
+            .and_then(|t| host.store().card(&t))
+            .is_some_and(|c| c.bot_id.is_some());
+        if !held.contains(&entry.wake.board_id) && (may_wake || !bot) {
             send(host, &outbox, entry).await?;
         }
     }
