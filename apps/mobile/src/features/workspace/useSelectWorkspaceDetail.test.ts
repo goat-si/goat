@@ -41,6 +41,7 @@ vi.mock("../layout/adaptive-workspace-context", () => ({ useAdaptiveWorkspaceLay
 
 import {
   captureWorkspaceDetailTapSnapshot,
+  holdConversationRoutePreloads,
   isWorkspaceDetailTapStillValid,
   resetConversationRoutePreloadsForTests,
   scheduleConversationRoutePreloads,
@@ -162,6 +163,42 @@ describe("startOpeningDetail", () => {
 });
 
 describe("scheduleConversationRoutePreloads", () => {
+  it("lets a waiting Bot Home yield idle jobs from the dock without delaying a tapped route", () => {
+    const jobs: Array<() => void> = [];
+    const idle = (run: () => void) => jobs.push(run);
+    scheduleConversationRoutePreloads(idle);
+    const release = holdConversationRoutePreloads();
+    scheduleConversationRoutePreloads(idle, "GoatBot");
+    for (const work of jobs.splice(0)) work();
+    expect(mocks.preloadConversationRouteScreen).not.toHaveBeenCalled();
+    expect(jobs).toHaveLength(0);
+    startOpeningDetail({ name: "GoatBot", params: { botId: "scout" } });
+    expect(mocks.prepareGoatBotConversation).toHaveBeenCalledExactlyOnceWith({ botId: "scout" });
+    release();
+    release();
+    expect(jobs).toHaveLength(2);
+    for (const work of jobs.splice(0)) work();
+    expect(mocks.preloadConversationRouteScreen.mock.calls).toEqual([["GoatBot"], ["Thread"]]);
+  });
+
+  it("releases only the last visible hold and does not book duplicate pending jobs", () => {
+    const jobs: Array<() => void> = [];
+    const idle = (run: () => void) => jobs.push(run);
+    const first = holdConversationRoutePreloads();
+    const second = holdConversationRoutePreloads();
+    scheduleConversationRoutePreloads(idle, "GoatBot");
+    first();
+    expect(jobs).toHaveLength(0);
+    second();
+    expect(jobs).toHaveLength(2);
+    const transient = holdConversationRoutePreloads();
+    jobs.shift()!();
+    transient();
+    expect(jobs).toHaveLength(2);
+    for (const work of jobs) work();
+    expect(mocks.preloadConversationRouteScreen.mock.calls).toEqual([["GoatBot"], ["Thread"]]);
+  });
+
   it("runs the Thread and GOAT Bot route modules once, one idle job each", () => {
     const idle: Array<() => void> = [];
     const requestIdle = (run: () => void) => idle.push(run);

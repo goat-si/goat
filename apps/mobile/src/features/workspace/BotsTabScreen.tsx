@@ -415,7 +415,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const selectDetail = useSelectWorkspaceDetail("GoatBot");
   const isFocused = useIsFocused();
   const primaryColumn = use(NativePrimaryColumnContext);
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
@@ -430,6 +429,13 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
+  const populated = roster.bots.some((entry) => entry.profile !== null);
+  const awaitingFirstRoster = onScreen && !demoEnabled && !populated && !roster.error &&
+    workspace.state?.networkStatus !== "offline" && (
+      roster.restoring || roster.connecting || workspace.state?.hasConnectingEnvironment === true ||
+      (roster.connected && (roster.waitingForRoster || roster.membersUnknown))
+    );
+  const selectDetail = useSelectWorkspaceDetail("GoatBot", awaitingFirstRoster);
   const nowMs = useVisibleNowMinuteMs(onScreen);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [showAllBots, setShowAllBots] = useState(false);
@@ -817,7 +823,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             canPinMore={canPinMore}
             environmentId={roster.environmentId}
             epoch={rosterEpoch}
-            populated={roster.bots.some((entry) => entry.profile !== null)}
+            populated={populated}
             source={roster.summary ? "kept" : roster.bots.length > 0 ? "live" : "none"}
             listHeader={unpinnedEntries.length > 0 ? gt("Bots") : null}
             more={sections.collapsible ? { label: moreLabel } : null}
