@@ -17,6 +17,7 @@
 
 mod access;
 mod errors;
+mod remote;
 
 use goat2_contracts::{BoardId, BoardPostResult, BoardWaitResult};
 use goat2_host_ports::board::{BoardError, BoardServiceError, BoardTool, dispatch_tool};
@@ -50,6 +51,9 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
             None,
         );
     };
+    if let Some(node) = remote::owner_peer(host, caller, &board_id) {
+        return remote::forward(host, caller, &node, path, args).await;
+    }
     let access = match Access::resolve(host, caller, &board_id) {
         Ok(access) => access,
         Err(error) => return errors::surface(error, None),

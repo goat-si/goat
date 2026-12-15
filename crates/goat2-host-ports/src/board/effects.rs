@@ -95,6 +95,19 @@ impl BoardEffectHub {
             .any(|(_, wakes, _)| *wakes)
     }
 
+    /// Takes every wake listener off the hub and answers how many there were (tests: a host whose
+    /// wake delivery is not running, with its live views still listening).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_wake_listeners(&self) -> usize {
+        let mut listeners = self
+            .listeners
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = listeners.len();
+        listeners.retain(|(_, wakes, _)| !*wakes);
+        before - listeners.len()
+    }
+
     /// Calls `each` for every listener, outside the lock (a listener may register or unregister), and
     /// keeps going when one panics.
     fn each(&self, effect: &'static str, each: impl Fn(&dyn BoardEffects)) {

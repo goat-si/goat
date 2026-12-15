@@ -1057,10 +1057,12 @@ async fn a_wait_parks_only_when_board_wakes_are_delivered() {
     rig.post(&owner, &board, "start", "start").await;
     let (high, epoch) = rig.high_water(&child, &board).await;
 
-    // Nothing delivers board wakes yet: a wait with nothing ready parks nothing and says so.
-    assert_eq!(rig.host.board().effects().listener_count(), 0);
-    // A live view (a WebSocket board subscription registers a plain listener) wakes nobody, so it
-    // alone never lets a wait park.
+    // A started host delivers board wakes: the actor-wake lane registers its wake listener at start.
+    assert!(rig.host.board().effects().has_wake_listener());
+    // A host whose wake delivery is not running: a wait with nothing ready parks nothing and says so,
+    // even with a live view listening (a WebSocket board subscription registers a plain listener),
+    // since live views wake nobody.
+    assert!(rig.host.board().effects().take_wake_listeners() >= 1);
     let viewer = rig
         .host
         .board()

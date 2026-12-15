@@ -50,6 +50,16 @@ fn spawn(h: Host, work: impl std::future::Future<Output = ()> + Send + 'static) 
 /// A refused hand-off stays owed on the board and is handed over again at the next start.
 async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
     for wake in wakes {
+        use crate::bot::runtime::BoardWakeAdmit;
+        let ticket = match h.bot_runtime().board_wake_admit(h, &wake).await {
+            BoardWakeAdmit::Deliver(ticket) => ticket,
+            BoardWakeAdmit::Hold => continue,
+            BoardWakeAdmit::Drop => {
+                let confirmed = h.board().with_store(move |st| st.confirm_wake(&wake)).await;
+                let _ = confirmed.inspect_err(|e| tracing::warn!(%e, "board wake unconfirmed"));
+                continue;
+            }
+        };
         let input = NewInput {
             caller_run: None,
             from: InputSource::System,
@@ -69,7 +79,10 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
         };
         let make = |reply| Msg::BoardWake(input, wake.urgent, reply);
         let asked = crate::core::commands::ask(h, &wake.thread.clone(), make).await;
-        if asked.is_ok() {
+        if let Ok(ack) = asked {
+            if let Some(ticket) = ticket {
+                ticket.sent(&ack.input_id);
+            }
             let confirmed = h.board().with_store(move |st| st.confirm_wake(&wake)).await;
             let _ = confirmed.inspect_err(|e| tracing::warn!(%e, "board wake unconfirmed"));
         }

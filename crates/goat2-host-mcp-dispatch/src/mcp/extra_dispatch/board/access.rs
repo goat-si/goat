@@ -32,19 +32,10 @@ pub(super) struct Access {
     partition: BoardTrustPartition,
 }
 
-/// The trust partition of a thread on this host: external when it is a channel conversation or its
-/// lineage crosses an external boundary (a channel, a bot that is not the owner's, a remote launch),
-/// else personal.
+/// The trust partition of a thread on this host
+/// ([goat2_host_core::bot::capabilities::board_partition]).
 pub(super) fn partition_of(host: &Host, thread: &ThreadId) -> BoardTrustPartition {
-    let id = thread.as_str();
-    if goat2_contracts::is_external_channel_thread_id(id)
-        || goat2_contracts::is_untrusted_channel_thread_id(id)
-        || goat2_host_core::bot::capabilities::is_external_boundary(host, thread)
-    {
-        BoardTrustPartition::External
-    } else {
-        BoardTrustPartition::Personal
-    }
+    goat2_host_core::bot::capabilities::board_partition(host, thread)
 }
 
 fn forbidden(message: &str) -> BoardServiceError {

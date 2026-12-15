@@ -414,3 +414,15 @@ pub fn settlement_admission(
         blocker,
     }
 }
+
+/// A board wake preparation is committed only after its input is accepted.
+pub trait BoardWakeTicket: Send {
+    fn sent(self: Box<Self>, input: &InputId);
+}
+
+/// Admission result for a board wake.
+pub enum BoardWakeAdmit {
+    Deliver(Option<Box<dyn BoardWakeTicket>>),
+    Hold,
+    Drop,
+}

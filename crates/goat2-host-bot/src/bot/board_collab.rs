@@ -613,6 +613,13 @@ impl Prepared {
                 (),
             )
         });
+        // The actor may bind a run before its acknowledgment reaches this sender.
+        if let Some(fold) = self.host.store().fold(&self.to_thread)
+            && fold.active_run_input_ids.contains(input)
+            && let Some(run) = fold.active_run_id
+        {
+            bound(&self.host, &run, std::slice::from_ref(input));
+        }
     }
 }
 
@@ -632,10 +639,50 @@ impl Drop for Prepared {
         if self.sent {
             return;
         }
+        // The actor may have committed the input even if its acknowledgment was lost.
+        let accepted = with_flows(&self.host, |f| {
+            (
+                false,
+                f.ledger
+                    .flows
+                    .iter()
+                    .flat_map(|flow| &flow.hops)
+                    .any(|hop| {
+                        hop.delivery == self.delivery
+                            && hop.to_thread == self.to_thread
+                            && hop.input.is_some()
+                    }),
+            )
+        })
+        .0;
+        if accepted {
+            return;
+        }
         reply_sink::unmark_request(&self.host, &self.to_thread, &self.delivery);
         with_flows(&self.host, |f| {
             (f.ledger.revoke(&self.flow, &self.delivery), ())
         });
+    }
+}
+
+/// Record the accepted wake before the actor can bind it to a new run. The sender's
+/// acknowledgment can arrive after the actor starts that run.
+pub(crate) fn input_accepted(host: &Host, thread: &ThreadId, input: &InputId) {
+    let lines = match host.store().read_after(thread, 0) {
+        Ok(lines) => lines,
+        Err(error) => {
+            tracing::warn!(%error, %thread, "could not bind accepted board wake");
+            return;
+        }
+    };
+    let request = lines.into_iter().find_map(|line| match line.event {
+        LogEvent::InputAccepted(accepted) if &accepted.input_id == input => {
+            Some(accepted.client_request_id)
+        }
+        _ => None,
+    });
+    if let Some(request) = request {
+        with_flows(host, |f| (f.ledger.accepted(thread, &request, input), ()));
     }
 }
 
@@ -736,6 +783,12 @@ pub fn prepare(
     }
     tracing::info!(target: "goat2_host_core::bot::board_collab", flow = %admitted.flow, hop = admitted.hop, from = %from.bot_id, to = %to.bot_id, "bot-to-bot board hand-off");
     Ok(Some(prepared))
+}
+
+/// Whether `thread` is a bot's conversation with the bot runtime installed: only such a thread takes
+/// board work through a flow ([admit_board_wake]).
+pub(crate) fn is_bot_conversation(host: &Host, thread: &ThreadId) -> bool {
+    super::runtime::installed(host) && conversation_bot(host, thread).is_some()
 }
 
 /// The bot a conversation thread belongs to: its chats and its external channel conversations
@@ -1020,3 +1073,100 @@ pub fn open_work(host: &Host, bot: &BotId) -> Vec<(ThreadId, String, String)> {
 #[cfg(test)]
 #[path = "board_collab_tests.rs"]
 mod tests;
+
+/// Prepare a committed board wake before it enters its target actor.
+pub(crate) async fn admit_board_wake(
+    host: &Host,
+    wake: &goat2_board::BoardWake,
+) -> goat2_host_core::bot::runtime::BoardWakeAdmit {
+    use goat2_board::{BoardError, WakeConfirm, store::BoardStore};
+    use goat2_contracts::{BoardMembersInput, BoardPrincipal, BoardReadInput};
+    use goat2_host_core::bot::runtime::BoardWakeAdmit;
+    use goat2_host_ports::board::AuthenticatedPrincipal;
+
+    let author = if let WakeConfirm::Delivery(delivery) = &wake.confirm {
+        let board = wake.board_id.clone();
+        let event_id = delivery.event_id.clone();
+        let found = host
+            .board()
+            .with_store(move |store| {
+                // The event's seq from the board's index, then that one event: no journal scan. An
+                // event the board no longer has (compacted away while its delivery waited) has no
+                // author to check: the delivery starts a new root.
+                let Some(seq) = store.event_seq(&board, &event_id)? else {
+                    return Ok(None);
+                };
+                let epoch = store.summary(&board)?.ok_or(BoardError::NotFound)?.epoch;
+                let page = match store.read(
+                    &AuthenticatedPrincipal::Person,
+                    &BoardReadInput {
+                        board_id: board.clone(),
+                        after_seq: Some(seq.saturating_sub(1)),
+                        epoch: Some(epoch),
+                        limit: Some(1),
+                        query: None,
+                    },
+                ) {
+                    Ok(page) => page,
+                    Err(BoardError::EventCompacted { .. }) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let Some(event) = page.events.into_iter().find(|e| e.event_id == event_id) else {
+                    return Ok(None);
+                };
+                let author = event.author;
+                match author {
+                    BoardPrincipal::Member { member_id } => {
+                        let members = store.members(
+                            &AuthenticatedPrincipal::Person,
+                            &BoardMembersInput {
+                                board_id: board,
+                                include_inactive: true,
+                            },
+                        )?;
+                        members
+                            .members
+                            .into_iter()
+                            .find(|m| m.member_id == member_id)
+                            .map(|m| Some(m.thread_key))
+                            .ok_or(BoardError::NotFound)
+                    }
+                    _ => Ok(None),
+                }
+            })
+            .await;
+        match found {
+            Ok(author) => author,
+            Err(error) => {
+                tracing::warn!(%error, "board wake author unavailable");
+                return BoardWakeAdmit::Hold;
+            }
+        }
+    } else {
+        None
+    };
+    // This snapshot can race the author's run ending (or a new run starting): board events do not
+    // persist the posting run ID. If no run remains, this delivery starts a new root.
+    let sender = author.and_then(|thread| {
+        conversation_bot(host, &thread)?;
+        let run = host.store().fold(&thread)?.active_run_id?;
+        Some((thread, run))
+    });
+    let result = match sender {
+        Some((thread, run)) => prepare(host, &thread, &run, &wake.thread, &wake.request_id, true),
+        None => open_root(host, &wake.thread, &wake.request_id),
+    };
+    match result {
+        Ok(ticket) => BoardWakeAdmit::Deliver(ticket.map(|ticket| {
+            Box::new(ticket) as Box<dyn goat2_host_core::bot::runtime::BoardWakeTicket>
+        })),
+        Err(Refusal::Unavailable(error)) => {
+            tracing::warn!(%error, "board wake admission unavailable");
+            BoardWakeAdmit::Hold
+        }
+        Err(refusal) => {
+            tracing::info!(kind = refusal.code(), "board wake refused");
+            BoardWakeAdmit::Drop
+        }
+    }
+}

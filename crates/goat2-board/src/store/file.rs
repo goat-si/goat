@@ -47,6 +47,14 @@ fn poisoned<T>(_: T) -> BoardError {
 }
 
 impl FileBoardStore {
+    /// The seq of a retained or compacted event by id, from the board's event index (the host reads
+    /// who posted a delivery's event without scanning the journal). None: no such event.
+    pub fn event_seq(&self, board: &BoardId, event_id: &BoardEventId) -> BoardResult<Option<u64>> {
+        self.with_board(board, |handle| {
+            Ok(handle.state.events.get(event_id).map(|index| index.seq))
+        })
+    }
+
     /// A store over `threads_root`. Creates nothing.
     pub fn open(threads_root: PathBuf, clock: Arc<dyn Clock>) -> BoardResult<Self> {
         Ok(Self {
