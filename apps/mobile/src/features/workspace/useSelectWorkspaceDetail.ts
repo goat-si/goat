@@ -168,23 +168,6 @@ const CONVERSATION_ROUTES: ReadonlyArray<ConversationRouteName> = ["Thread", "Go
 const preloadedRoutes = new Set<ConversationRouteName>();
 const scheduledRoutes = new Set<ConversationRouteName>();
 let preferBot = false;
-let rosterHolds = 0;
-const parked = new Set<() => void>();
-
-// Other components (notably the persistent dock) can schedule both imports before
-// the Bots tab mounts. Park only the speculative work. Navigation never waits here.
-export function holdConversationRoutePreloads() {
-  rosterHolds++;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    if (--rosterHolds !== 0) return;
-    const jobs = [...parked];
-    parked.clear();
-    for (const schedule of jobs) schedule();
-  };
-}
 
 /**
  * Runs the conversation routes' modules in idle time, one idle job per route, so the first tap on
@@ -204,11 +187,7 @@ export function scheduleConversationRoutePreloads(
   for (const name of CONVERSATION_ROUTES) {
     if (preloadedRoutes.has(name) || scheduledRoutes.has(name)) continue;
     scheduledRoutes.add(name);
-    const schedule = () => requestIdle(() => {
-      if (rosterHolds > 0) {
-        parked.add(schedule);
-        return;
-      }
+    requestIdle(() => {
       const next = preferBot && scheduledRoutes.has("GoatBot")
         ? "GoatBot" : scheduledRoutes.values().next().value;
       if (!next) return;
@@ -221,8 +200,6 @@ export function scheduleConversationRoutePreloads(
         // inside the route's error boundary; thrown here it would end the app.
       }
     });
-    if (rosterHolds > 0) parked.add(schedule);
-    else schedule();
   }
 }
 
@@ -230,8 +207,6 @@ export function scheduleConversationRoutePreloads(
 export function resetConversationRoutePreloadsForTests() {
   preloadedRoutes.clear();
   scheduledRoutes.clear();
-  parked.clear();
-  rosterHolds = 0;
   preferBot = false;
 }
 
@@ -239,15 +214,13 @@ export function resetConversationRoutePreloadsForTests() {
  * Shows a page in the detail column the way selecting its list row does. Inside the workspace
  * layout this also settles its panes; outside it, the root stack's router still does the rest.
  */
-export function useSelectWorkspaceDetail(preferred?: ConversationRouteName, waitingForRoster = false) {
+export function useSelectWorkspaceDetail(preferred?: ConversationRouteName) {
   const navigation = useNavigation();
   const { selectDetail } = useAdaptiveWorkspaceLayout();
   // oxlint-disable-next-line goat/react-effect-budget -- Once the list that opens conversations is up, run their route modules in idle time.
   useEffect(() => {
-    const release = waitingForRoster ? holdConversationRoutePreloads() : undefined;
     scheduleConversationRoutePreloads(undefined, preferred);
-    return release;
-  }, [preferred, waitingForRoster]);
+  }, [preferred]);
   return (
     selectDetail ??
     ((detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
