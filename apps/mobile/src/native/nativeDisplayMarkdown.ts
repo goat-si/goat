@@ -1,5 +1,5 @@
 import { findSafeSettledPrefixEnd, tailStartsWithSafeNonContinuation } from "../lib/markdownDocument";
-import { nativeMathMarkdown, nativeMathSettles } from "./nativeMathMarkdown";
+import { nativeMathMarkdown, nativeMathRepairs, nativeMathSettles } from "./nativeMathMarkdown";
 
 type SettledDisplay = { readonly source: string; readonly output: string };
 
@@ -19,6 +19,9 @@ export function nativeDisplayMarkdown(
 ): string {
   if (!mathRenderingEnabled || !/\$|\\[()[\]]/.test(markdown)) return markdown;
   if (preserveMarkdownSource) return nativeMathMarkdown(markdown, false);
+  // Whether the repair runs depends on the whole reply (an ambiguous indent anywhere turns it
+  // off), so a reply without it takes one whole pass. Without one, no settled piece has one.
+  if (!nativeMathRepairs(markdown)) return nativeMathMarkdown(markdown);
   // As in the native stream cache, a settled prefix holds only when the next line starts a new
   // block (a list continuation would reopen the last one).
   const index = settled.findIndex(

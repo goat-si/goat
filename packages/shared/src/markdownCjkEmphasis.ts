@@ -101,6 +101,10 @@ type Mark = {
   mixed: boolean;
 };
 type Edit = { start: number; end: number; text: string };
+// A GFM delimiter row with at least one pipe. MD4C and remark can still disagree about which
+// lines above it form a table (a pipe in a code span), so pipes beside it stay cautious.
+const TABLE_DELIMITER = /^[ \t>]*(?=[^\n]*\|)\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/m;
+const UNESCAPED_PIPE = /(?:^|[^\\])\|/;
 /** A closed formula that a math-enabled display parser typesets verbatim, with its delimiter widths. */
 export type MarkdownFormula = { start: number; end: number; open: number; close: number };
 /**
@@ -326,6 +330,7 @@ function trustedFormulas(source: string, offset: number, formulas: ReadonlyArray
       trusted.push(formula);
       continue;
     }
+    if (UNESCAPED_PIPE.test(body)) continue;
     while (run < runs.length && runs[run]![1] <= start) run++;
     const span = runs[run];
     if (span && span[0] <= start && end <= span[1]) trusted.push(formula);
@@ -393,10 +398,12 @@ export function commonMarkCjkEmphasisEdits(
   if (!needsRepair(source)) return [];
   const edits: Edit[] = [];
   let multiline = 0;
+  const tables = mask !== undefined && TABLE_DELIMITER.test(authored);
   const visit = (node: Node) => {
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
       const start = node.position?.start.offset ?? 0;
       const end = node.position?.end.offset ?? source.length;
+      if (tables && node.type !== "tableCell" && UNESCAPED_PIPE.test(authored.slice(start, end))) return;
       // Blocks arrive in source order, so one forward cursor finds an overlapping formula.
       const spans = mask?.multiline ?? [];
       while (multiline < spans.length && spans[multiline]![1] <= start) multiline++;

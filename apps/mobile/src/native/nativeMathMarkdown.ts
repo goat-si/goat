@@ -14,6 +14,25 @@ const WORD_JOINER = "\u2060";
 
 type Edit = { start: number; end: number; text: string };
 
+// Container prefix (quotes, list markers) of a line, and a fence opener after it, as in tokens.
+const CONTAINER = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*/;
+const FENCE = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$/;
+
+// Remark and MD4C expand a tab in indentation differently (list prose or code), so a copy
+// with one outside fences keeps #6066's display.
+function tabIndented(source: string): boolean {
+  if (!source.includes("\t")) return false;
+  let fence = "";
+  for (const line of source.split(/\r\n?|\n/)) {
+    const marker = FENCE.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1]!;
+      else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = "";
+    } else if (!fence && CONTAINER.exec(line)![0].includes("\t")) return true;
+  }
+  return false;
+}
+
 function accepts(body: string, single: boolean, after: string): boolean {
   if (!body.trim() || body.length > 4096 || /^(?:\*\*|__|~~)/.test(body)) return false;
   return !single || (!/^\s|\s$|[\r\n]/.test(body) && !/^[a-zA-Z0-9_]/.test(after)
@@ -49,6 +68,9 @@ function scan(source: string) {
   // Dollars escaped here reach MD4C as text. Ones the scan skips (an indented line, a link
   // destination) stay unclassified: MD4C may still typeset them.
   const textDollars = new Set<number>();
+  // A line the scan skips as indented code can be list prose to MD4C, where a dollar or bracket
+  // opener there could pair with a closer this pass adds later.
+  let skippedMath = false;
   function literal(at: number, mark: string) {
     if (mark.startsWith("$")) for (let i = 0; i < mark.length; i++) textDollars.add(at + i);
     edits.push({ start: at, end: at + mark.length, text: mark.startsWith("$") ? "\\$".repeat(mark.length) : "\\" + mark });
@@ -77,6 +99,7 @@ function scan(source: string) {
     if ((open?.mark === "$$" || open?.mark === "\\[") && /^[ \t]/.test(mark)) continue;
     if (mark.startsWith("\\") && !/^\\[()[\]]$/.test(mark)) continue;
     if (!mark.startsWith("$") && !mark.startsWith("\\")) {
+      if (/^(?: {4}|\t)/.test(mark) && /\$|\\[([]/.test(mark)) skippedMath = true;
       reject();
       continue;
     }
@@ -97,12 +120,17 @@ function scan(source: string) {
     } else literal(at, mark);
   }
   reject();
-  return { edits, formulas, textDollars, settled: !fence && !ticks };
+  return { edits, formulas, textDollars, skippedMath, settled: !fence && !ticks };
 }
 
 /** Whether the scan ends outside code, so text after it is scanned the same way on its own. */
 export function nativeMathSettles(source: string): boolean {
   return scan(source).settled;
+}
+
+/** Whether the whole copy may get the emphasis repair: no line holds an ambiguous indent. */
+export function nativeMathRepairs(source: string): boolean {
+  return !scan(source).skippedMath && !tabIndented(source);
 }
 
 /**
@@ -112,11 +140,12 @@ export function nativeMathSettles(source: string): boolean {
  */
 export function nativeMathMarkdown(source: string, repairEmphasis = true): string {
   if (!/\$|\\[()[\]]/.test(source)) return source;
-  const { edits, formulas, textDollars } = scan(source);
+  const { edits, formulas, textDollars, skippedMath } = scan(source);
   if (formulas.length === 0 && edits.length === 0) return source;
   // Emphasis around a formula before a CJK particle (**확률 $p$**로) needs a joiner beside
   // the formula. Only typeset formulas are opaque; every other dollar reaches MD4C as text.
-  const emphasis = repairEmphasis ? commonMarkCjkEmphasisEdits(source, { formulas, textDollars }) : [];
+  const repair = repairEmphasis && !skippedMath && !tabIndented(source);
+  const emphasis = repair ? commonMarkCjkEmphasisEdits(source, { formulas, textDollars }) : [];
   // A joiner beside a dollar formula would stop MD4C from closing it; bracket math has no
   // flanking rule (enrmrkd.c:3336), unless its body holds the closer.
   const joined = new Set<number>();

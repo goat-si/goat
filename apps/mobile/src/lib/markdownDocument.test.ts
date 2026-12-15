@@ -369,9 +369,10 @@ describe("formulas that cross block or cell boundaries", () => {
     expect(nativeMathMarkdown(markdown)).toBe(markdown);
   });
 
-  it("keeps a pipe inside a formula on one line", async () => {
+  it("leaves a paragraph whose formula holds a pipe as on goat2", async () => {
+    // MD4C and remark can split such a line into table cells differently, so the repair waits.
     expect(await displayed("**확률 $p$**로 **$a|b$**를")).toBe(
-      "<b>확률 <m>p</m></b>로 <b><m>a|b</m></b>를",
+      "**확률 <m>p</m>**로 **<m>a|b</m>**를",
     );
   });
 });
@@ -445,5 +446,21 @@ describe("dollar pairs that cross Markdown boundaries", () => {
       ["<m>P(A\\|B)</m>", "참고", "상한", "비고"],
       ["<b>$10</b>", "<a https://example.org>자료</a>", "**20$**까지", "면제"],
     ]);
+  });
+});
+
+describe("structure the parsers read differently", () => {
+  it.each([
+    "1. 설명\n    \\(참고) `code`\n   **확률 $p$**로",
+    "1. 설명\n    \\[참고) `code`\n   **확률 $p$**로",
+    "1. 설명\n    $$p$$ `code`\n   **확률 $p$**로",
+    "  - a\n\n\n \techo '**확률 $p$**로'",
+    "  - a\r\n\r\n\r\n \techo '**확률 $p$**로'",
+    "\uFEFF- a\n\n \techo '**확률 $p$**로'",
+    "`a|b` | c\n---|---\n**$10 | 20$**로",
+  ])("keeps #6066's copy for %j", (markdown) => {
+    const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+    // nativeMathMarkdown without the repair is #6066's copy byte for byte.
+    expect(nativeDisplayMarkdown(native, true)).toBe(nativeMathMarkdown(native, false));
   });
 });
