@@ -87,3 +87,20 @@ respectively. One push, Ready PR with screenshots or origin handoff, no labels o
 
 NOT RUN: release-wide CI and merge are outside this delivery. Exact-head results belong in
 the PR verification record.
+
+## Review fixes · 2026-12-15
+
+Independent review of f6f4a5206e found a P1 remote authorization race and two P2 issues.
+Observed with the new remote_dispatch_pen2 tests before the fix, an ended caller advanced
+the peer sequence from 5 to 6, and a second trusted peer inherited the first peer's
+receipt. The history policy wait now precedes final run, mode, Plan and brain checks,
+and the owner scopes UI receipt keys to the authenticated peer. The regression pauses
+at the policy check, ends the caller and requires an unchanged destination log.
+The plain sidebar also reproduced six indents for six levels. Both renderers now share
+the four-level cap. The virtual layout test fixture lives in the Web test directory.
+
+The first integration pass ran 291 Web unit, 45 runtime and 14 Chromium cases with no
+failures. The host scale test passed with exactly one change and one notification.
+The ratchet check found an unwired cache, a test-only fixture outside the test directory,
+two lock expectations and a file over 1,000 lines. Removed the cache, split the fixture
+out, and made unavailable locks return errors. No cap changed.

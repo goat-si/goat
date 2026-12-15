@@ -7,7 +7,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 import type { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
-import { LaunchGroupMore } from "./Goat2SidebarLaunchGroup.tsx";
+import { LaunchGroupMore, MAX_LAUNCH_INDENT } from "./Goat2SidebarLaunchGroup.tsx";
 import { resolveSidebarRowVariant, type SidebarRowLayout } from "./sidebarRowLayout.ts";
 import { useWebT } from "../i18n/index.ts";
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
@@ -567,7 +567,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
             );
           }
           // Match the plain list's pl-3 per level while leaving deep titles readable.
-          const indent = item.depth === 0 ? undefined : { paddingLeft: `calc(var(--spacing) * ${Math.min(item.depth, 4) * 3})` };
+          const indent = item.depth === 0 ? undefined : { paddingLeft: `calc(var(--spacing) * ${Math.min(item.depth, MAX_LAUNCH_INDENT) * 3})` };
           if (item.kind === "launch-more") {
             return (
               <ul role="presentation" className="m-0 list-none p-0 pb-px" style={indent}>

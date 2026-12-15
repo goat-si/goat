@@ -8943,3 +8943,100 @@ async fn display_parent_peer_checks_both_launch_bindings_before_replay() {
     a.host.shutdown().await;
     b.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn display_parent_rechecks_caller_after_history_wait() {
+    let (a, b) = linked_pair().await;
+    let (id, caller) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "origin",
+        "Origin",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (source, _) =
+        create_active_thread(&b.host, &b.fake, "source", "Source", RuntimeMode::Auto).await;
+    let (parent, _) =
+        create_active_thread(&b.host, &b.fake, "parent", "Parent", RuntimeMode::Auto).await;
+    let before = b.host.store().card(&source).unwrap();
+    let pause = a
+        .host
+        .secrets_state()
+        .memory()
+        .send_fence_pause()
+        .await
+        .unwrap();
+    let args = organize(serde_json::json!({
+        "action":"reparent", "host":"peer-b", "threadId":source, "parentThreadId":parent,
+        "clientRequestId":"paused-move"
+    }));
+    let (reached, resume) = a
+        .host
+        .mesh_state()
+        .remote_dispatch()
+        .pause_at("before-reparent-history");
+    let mut moving = Box::pin(a.host.mcp().thread_organize(&caller, args));
+    tokio::select! {
+        result = &mut moving => panic!("sent before history check: {result:?}"),
+        ready = tokio::time::timeout(Duration::from_secs(10), reached) => ready.unwrap().unwrap(),
+    }
+    drop(resume);
+    // Poll through the released checkpoint into the actual policy wait.
+    assert!(futures_util::poll!(&mut moving).is_pending());
+    a.fake.finish_turn(&id, "finished during policy change");
+    wait_run_finished(&a.host, &id, &caller.run_id).await;
+    drop(pause);
+    let result = moving.await;
+    assert_eq!(
+        b.host.store().card(&source).unwrap().applied_seq,
+        before.applied_seq
+    );
+    assert_eq!(surface_error(result).reason, "no_active_run");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn display_parent_ui_keys_are_scoped_to_each_trusted_peer() {
+    let b = make_peer("peer-b", &["peer-a", "peer-b", "peer-c"], manual_script()).await;
+    let (source, _) =
+        create_active_thread(&b.host, &b.fake, "child", "Child", RuntimeMode::Auto).await;
+    let (parent, _) =
+        create_active_thread(&b.host, &b.fake, "parent", "Parent", RuntimeMode::Auto).await;
+    let apply = async |node: &str, key: &str, target: Option<&ThreadId>| {
+        let peer = Peer {
+            node_id: node.into(),
+            name: node.into(),
+        };
+        let request = PeerRpcRequest {
+            brain_fence: None, req_id: key.into(),
+            body: serde_json::from_value(serde_json::json!({"op":"ui_thread_control","frame":{
+                "type":"set_thread_parent","reqId":"r","clientRequestId":key,"threadId":source,"parentThreadId":target
+            }})).unwrap(),
+        };
+        let result = WsHost::handle_peer_rpc_with_access(&b.host, &peer, request, &b.access).await;
+        assert!(result.ok, "{result:?}");
+    };
+    apply("peer-a", "move", Some(&parent)).await;
+    apply("peer-a", "clear", None).await;
+    apply("peer-a", "move", Some(&parent)).await;
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(None)
+    );
+    apply("peer-c", "move", Some(&parent)).await;
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(Some(parent))
+    );
+    b.host.shutdown().await;
+}

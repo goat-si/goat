@@ -152,6 +152,20 @@ afterEach(() => {
 });
 
 describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
+  it("limits visual indentation to four levels without dropping a deep active route", () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    for (let i = 0; i <= 6; i++) {
+      cards["deep-" + i] = makeCard("deep-" + i, "Nested " + i, i, {
+        status: "running", organizedParentThreadId: i === 0 ? null : "deep-" + (i - 1),
+      });
+    }
+    const { container } = renderSidebar({ cards, activeThreadId: "deep-6" });
+    const groups = container.querySelectorAll("[data-launch-group] > ul");
+    expect(groups).toHaveLength(6);
+    expect([...groups].filter((group) => group.classList.contains("pl-3"))).toHaveLength(4);
+    expect(container.querySelector('[data-sidebar-row="goat2-local:deep-6"]')).toBeTruthy();
+  });
+
   it("folds twelve launched threads across machines, excludes six tasks, and switches layouts", () => {
     const owner = makeCard("bulk-owner", "Bulk owner", 0, { status: "running" });
     const cards: Record<string, Goat2SidebarCard> = { [owner.id]: owner };

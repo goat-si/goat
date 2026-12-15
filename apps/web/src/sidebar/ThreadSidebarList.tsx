@@ -561,7 +561,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const providerEntries = providerEntriesOf(props.providers);
 
   const { control, more } = useLaunchControls(launchSummaryByParentKey, groups);
-  const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim"): ReactNode => {
+  const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim", depth = 0): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
     const key = keyOf(thread);
     // deriveSidebarShells files every shell's card under its key; a shell without one has nothing to show.
@@ -590,7 +590,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           dropPending={pinDrop !== null}
           openSubagent={openedChild?.ownerId === threadKey(card.id, card.machine) ? openChildShell : null}
           childAttention={childAttentionOf(key)}
-          launchGroup={control(key, virtualized ? undefined : (child) => renderRow(child, foldedSectionOf(child), key, rowVariant))}
+          launchGroup={control(key, depth, virtualized ? undefined : (child) => renderRow(child, foldedSectionOf(child), key, rowVariant, depth + 1))}
           onOpenDelegatedChild={handleOpenThreadRef}
           onStopDelegatedChild={delegatedHandlers.stop}
           onDelegatedChildContextMenu={delegatedHandlers.contextMenu}

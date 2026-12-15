@@ -82,7 +82,10 @@ export function resolveLaunchDotState<T extends LaunchFoldThread>(
 
 type LaunchSummary = ReturnType<typeof summarizeLaunchGroup> & { readonly dotStates: readonly LaunchDotState[] };
 
+export const MAX_LAUNCH_INDENT = 4;
+
 interface LaunchGroupProps {
+  readonly depth: number;
   readonly parentKey: string;
   readonly summary: LaunchSummary;
   readonly expanded: boolean;
@@ -107,7 +110,7 @@ export function useLaunchControls<T extends LaunchFoldThread>(
     toggle: (key: string) => current.current.toggle(key),
     more: (key: string) => current.current.showAll(key),
   }));
-  const control = (parentKey: string, renderChild?: (child: T) => ReactNode) => {
+  const control = (parentKey: string, depth: number, renderChild?: (child: T) => ReactNode) => {
     const summary = summaries.get(parentKey);
     if (!summary) return undefined;
     const expanded = groups.isExpanded(parentKey);
@@ -116,7 +119,7 @@ export function useLaunchControls<T extends LaunchFoldThread>(
     // same paging control after the last visible descendant as a flat item.
     const shown = expanded && renderChild ? groups.shownChildren(parentKey) : null;
     const element = (
-      <Goat2SidebarLaunchGroup parentKey={parentKey} summary={summary} expanded={expanded} onToggle={toggle}>
+      <Goat2SidebarLaunchGroup depth={depth} parentKey={parentKey} summary={summary} expanded={expanded} onToggle={toggle}>
         {shown && renderChild ? <>
           {shown.map(renderChild)}
           {summary.count > shown.length ? <LaunchGroupMore parentKey={parentKey} hidden={summary.count - shown.length} onShowAll={more} /> : null}
@@ -209,7 +212,7 @@ export const Goat2SidebarLaunchGroup = memo(function Goat2SidebarLaunchGroup(pro
         </Tooltip>
       </button>
       {props.children ? (
-        <ul role="group" aria-label={t("sidebar.launch.listAria")} className="flex flex-col gap-px pl-3">
+        <ul role="group" aria-label={t("sidebar.launch.listAria")} className={cn("flex flex-col gap-px", props.depth < MAX_LAUNCH_INDENT && "pl-3")}>
           {props.children}
         </ul>
       ) : null}

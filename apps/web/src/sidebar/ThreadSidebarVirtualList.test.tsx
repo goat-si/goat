@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { installJsdomLayoutMocks, VIEWPORT_HEIGHT } from "./virtualListLayout.test-utils.ts";
+import { installJsdomLayoutMocks, VIEWPORT_HEIGHT } from "../test/virtualListLayout.ts";
 import { ProjectCardPager } from "@goat2/client";
 import type { ProjectCardRequest } from "@goat2/contracts-rs";
 import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";

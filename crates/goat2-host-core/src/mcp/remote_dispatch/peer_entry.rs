@@ -204,7 +204,8 @@ pub(super) fn boxed_ui_thread_control<'a>(
         // Keep each owner's receipts and fresh-read reservations separate from its local UI
         // and from every other authenticated peer. Inputs are length framed before hashing.
         match &mut frame {
-            goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
+            goat2_contracts::ClientFrame::SetThreadParent { client_request_id, .. }
+            | goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
                 client_request_id, ..
             }
             | goat2_contracts::ClientFrame::RestoreThreadWorkspace {

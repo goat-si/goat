@@ -69,7 +69,21 @@ pub async fn thread_organize_remote(
     if !client.supports_remote_organize {
         return outdated(&client.peer_name);
     }
-    // The handshake can take a while: the caller must still be live, in the same mode and out of
+    let capability_fence = if matches!(input, In::Reparent { .. }) {
+        #[cfg(any(test, feature = "test-support"))]
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .pause_point("before-reparent-history")
+            .await;
+        match history_fence(host, caller).await {
+            Ok(fence) => fence,
+            Err(refused) => return refused,
+        }
+    } else {
+        None
+    };
+    // The handshake and history fence can both wait: the caller must still be live, in the same mode and out of
     // Plan mode right before the request leaves (as thread_send_remote).
     if let Err(e) = super::remote_queue::recheck_caller(host, caller, &caller_runtime_mode).await {
         return e;
@@ -83,14 +97,6 @@ pub async fn thread_organize_remote(
     if let Err(e) = client.stamp(stamp).await {
         return e;
     }
-    let capability_fence = if matches!(input, In::Reparent { .. }) {
-        match history_fence(host, caller).await {
-            Ok(fence) => fence,
-            Err(refused) => return refused,
-        }
-    } else {
-        None
-    };
     let moving = matches!(input, In::Reparent { .. } | In::Unparent { .. });
     let body = PeerRpcBody::OrganizeThread {
         caller_thread_id: caller.thread_id.clone(),
