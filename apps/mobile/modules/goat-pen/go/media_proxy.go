@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +45,28 @@ type proxyRoute struct {
 	reqPath   string
 	parsedURL *url.URL
 	elem      *list.Element
+	// The owner generation the route was registered with (nil: an untagged route, such as a self-paired key's).
+	owner    *penOwner
+	ownerGen int64
 }
+
+func (r *proxyRoute) retired() bool { return r.owner != nil && !r.owner.current(r.ownerGen) }
+
+// proxyStream is one request being served (waiting for a stream slot, dialing or streaming), enrolled under
+// MediaProxy.mu so that retiring its owner can cancel it.
+type proxyStream struct {
+	owner    *penOwner
+	ownerGen int64
+	cancel   context.CancelFunc
+	stopped  bool
+}
+
+// mediaProxies holds every proxy from its creation (before it is returned) until Close, for SweepPenOwner. Lock order:
+// mediaProxies.mu is released before any MediaProxy.mu is taken.
+var mediaProxies = struct {
+	mu   sync.Mutex
+	live map[*MediaProxy]struct{}
+}{live: map[*MediaProxy]struct{}{}}
 
 // proxyRouteTarget is a copy of a route's upstream fields, taken under MediaProxy.mu. A request
 // works only from this copy because RegisterRoute may refresh the route's identity and node while
@@ -54,6 +76,8 @@ type proxyRouteTarget struct {
 	node      *mobile.Node
 	service   string
 	parsedURL url.URL
+	owner     *penOwner
+	ownerGen  int64
 }
 
 // MediaProxy is a loopback-only HTTP/1.1 Range proxy that streams Pen asset routes
@@ -77,6 +101,7 @@ type MediaProxy struct {
 	byID       map[string]*proxyRoute
 	byDedupKey map[string]*proxyRoute
 	lru        *list.List
+	streams    map[*proxyStream]struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -109,6 +134,14 @@ func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Nod
 	ch := make(chan dialResult)
 	go func() {
 		tunnelPool.closeIdleForNode(id, node)
+		if err := ctx.Err(); err != nil {
+			// Cancelled (a retired owner, a closed player) while idle sessions closed: never start the dial.
+			select {
+			case ch <- dialResult{err: err}:
+			case <-ctx.Done():
+			}
+			return
+		}
 		s, err := observedDial(id, node, func() (*mobile.Stream, error) {
 			s, err := attempt.Dial(id, node, service, timeoutMs)
 			if err == nil && ctx.Err() != nil {
@@ -197,12 +230,16 @@ func newMediaProxyWithDialer(dial proxyDialFunc, dialTimeout, idleTimeout time.D
 		byID:        make(map[string]*proxyRoute),
 		byDedupKey:  make(map[string]*proxyRoute),
 		lru:         list.New(),
+		streams:     make(map[*proxyStream]struct{}),
 	}
 	p.server = &http.Server{
 		Handler:           http.HandlerFunc(p.serveHTTP),
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	mediaProxies.mu.Lock()
+	mediaProxies.live[p] = struct{}{}
+	mediaProxies.mu.Unlock()
 	go func() {
 		_ = p.server.Serve(ln)
 	}()
@@ -218,8 +255,24 @@ func (p *MediaProxy) routeURL(r *proxyRoute) string {
 	return fmt.Sprintf("%s/m/%s/%s/%s", p.baseURL, p.token, r.routeID, r.fileName)
 }
 
-// RegisterRoute registers (or refreshes) a Pen asset route and returns its loopback HTTP URL.
+// RegisterRoute registers (or refreshes) a Pen asset route and returns its loopback HTTP URL. Every phone identity has
+// its own URL for a path; a refresh is for the same identity, node key, service and path.
 func (p *MediaProxy) RegisterRoute(id *mobile.Identity, node *mobile.Node, service, reqPath string) (string, error) {
+	return p.registerRoute(id, node, service, reqPath, nil, 0)
+}
+
+// RegisterOwnedRoute is RegisterRoute for a phone key tagged with owner's generation gen (PenOwnerGeneration, read
+// before the key was read). It is refused when gen is not current, and SweepPenOwner removes the route when the owner
+// is retired. An owned route never shares a URL with an untagged one or with another generation's.
+func (p *MediaProxy) RegisterOwnedRoute(id *mobile.Identity, node *mobile.Node, service, reqPath, owner string, gen int64) (string, error) {
+	po := lookupPenOwner(owner, false)
+	if po == nil || gen < 1 {
+		return "", errOwnerRetired
+	}
+	return p.registerRoute(id, node, service, reqPath, po, gen)
+}
+
+func (p *MediaProxy) registerRoute(id *mobile.Identity, node *mobile.Node, service, reqPath string, owner *penOwner, ownerGen int64) (string, error) {
 	if id == nil || node == nil {
 		return "", errors.New("penbridge: identity and node are required")
 	}
@@ -230,13 +283,23 @@ func (p *MediaProxy) RegisterRoute(id *mobile.Identity, node *mobile.Node, servi
 	if err != nil {
 		return "", err
 	}
-	dedupKey := node.NodeID() + "\x00" + service + "\x00" + reqPath
+	ownerName := ""
+	if owner != nil {
+		ownerName = owner.name
+	}
+	dedupKey := strings.Join([]string{
+		ownerName, strconv.FormatInt(ownerGen, 10), id.NoisePub(), node.NodeID(), node.NoisePub(), service, reqPath,
+	}, "\x00")
 	fileName := sanitizeProxyFileName(parsed.Path)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return "", errors.New("penbridge: media proxy closed")
+	}
+	// Read under p.mu: a sweep that runs after this finds the route.
+	if owner != nil && !owner.current(ownerGen) {
+		return "", errOwnerRetired
 	}
 	if existing, ok := p.byDedupKey[dedupKey]; ok {
 		existing.id = id
@@ -265,6 +328,8 @@ func (p *MediaProxy) RegisterRoute(id *mobile.Identity, node *mobile.Node, servi
 		service:   service,
 		reqPath:   reqPath,
 		parsedURL: parsed,
+		owner:     owner,
+		ownerGen:  ownerGen,
 	}
 	r.elem = p.lru.PushFront(r)
 	p.byID[routeID] = r
@@ -289,9 +354,7 @@ func (p *MediaProxy) UnregisterRoute(routeURL string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if r, ok := p.byID[routeID]; ok {
-		p.lru.Remove(r.elem)
-		delete(p.byID, routeID)
-		delete(p.byDedupKey, r.dedupKey)
+		p.removeRouteLocked(r)
 	}
 }
 
@@ -306,32 +369,93 @@ func (p *MediaProxy) Close() error {
 		p.mu.Unlock()
 		p.cancel()
 		p.closeErr = p.server.Close()
+		mediaProxies.mu.Lock()
+		delete(mediaProxies.live, p)
+		mediaProxies.mu.Unlock()
 	})
 	return p.closeErr
 }
 
-func (p *MediaProxy) lookupRoute(urlPath string) (proxyRouteTarget, bool) {
+// sweepMediaOwner removes owner's routes of generations below below from every live proxy and cancels their requests.
+func sweepMediaOwner(owner *penOwner, below int64) int {
+	mediaProxies.mu.Lock()
+	proxies := make([]*MediaProxy, 0, len(mediaProxies.live))
+	for p := range mediaProxies.live {
+		proxies = append(proxies, p)
+	}
+	mediaProxies.mu.Unlock()
+	n := 0
+	for _, p := range proxies {
+		n += p.sweepOwner(owner, below)
+	}
+	return n
+}
+
+func (p *MediaProxy) sweepOwner(owner *penOwner, below int64) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, r := range p.byID {
+		if r.owner == owner && r.ownerGen < below {
+			p.removeRouteLocked(r)
+			n++
+		}
+	}
+	for s := range p.streams {
+		if s.owner == owner && s.ownerGen < below && !s.stopped {
+			s.stopped = true
+			s.cancel()
+			n++
+		}
+	}
+	return n
+}
+
+func (p *MediaProxy) removeRouteLocked(r *proxyRoute) {
+	p.lru.Remove(r.elem)
+	delete(p.byID, r.routeID)
+	delete(p.byDedupKey, r.dedupKey)
+}
+
+// lookupAndEnroll finds the route of urlPath and enrolls the request (cancel) in one critical section, before the
+// request waits for a stream slot: a route whose owner was retired answers 410 and leaves, and a retirement committed
+// after this finds the enrolled request. It returns the HTTP status to answer instead (0: serve).
+func (p *MediaProxy) lookupAndEnroll(urlPath string, cancel context.CancelFunc) (proxyRouteTarget, *proxyStream, int) {
 	parts := strings.Split(strings.TrimPrefix(urlPath, "/"), "/")
 	if len(parts) != 4 || parts[0] != "m" {
-		return proxyRouteTarget{}, false
+		return proxyRouteTarget{}, nil, http.StatusNotFound
 	}
 	if subtle.ConstantTimeCompare([]byte(parts[1]), []byte(p.token)) != 1 {
-		return proxyRouteTarget{}, false
+		return proxyRouteTarget{}, nil, http.StatusNotFound
 	}
 	routeID := parts[2]
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r, ok := p.byID[routeID]
-	if !ok {
-		return proxyRouteTarget{}, false
+	if !ok || p.closed {
+		return proxyRouteTarget{}, nil, http.StatusNotFound
+	}
+	if r.retired() {
+		p.removeRouteLocked(r)
+		return proxyRouteTarget{}, nil, http.StatusGone
 	}
 	p.lru.MoveToFront(r.elem)
+	s := &proxyStream{owner: r.owner, ownerGen: r.ownerGen, cancel: cancel}
+	p.streams[s] = struct{}{}
 	return proxyRouteTarget{
 		id:        r.id,
 		node:      r.node,
 		service:   r.service,
 		parsedURL: *r.parsedURL,
-	}, true
+		owner:     r.owner,
+		ownerGen:  r.ownerGen,
+	}, s, 0
+}
+
+func (p *MediaProxy) unenroll(s *proxyStream) {
+	p.mu.Lock()
+	delete(p.streams, s)
+	p.mu.Unlock()
 }
 
 var allowedProxyResponseHeaders = []string{
@@ -351,14 +475,19 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	route, ok := p.lookupRoute(r.URL.Path)
-	if !ok {
+	reqCtx, cancel := context.WithTimeout(r.Context(), maxProxyStreamDuration)
+	defer cancel()
+	route, enrolled, status := p.lookupAndEnroll(r.URL.Path, cancel)
+	switch status {
+	case 0:
+	case http.StatusGone:
+		http.Error(w, "Gone", http.StatusGone)
+		return
+	default:
 		http.NotFound(w, r)
 		return
 	}
-
-	reqCtx, cancel := context.WithTimeout(r.Context(), maxProxyStreamDuration)
-	defer cancel()
+	defer p.unenroll(enrolled)
 	stopProxyCancel := context.AfterFunc(p.ctx, cancel)
 	defer stopProxyCancel()
 
@@ -366,6 +495,14 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case p.sem <- struct{}{}:
 		defer func() { <-p.sem }()
 	case <-reqCtx.Done():
+		return
+	}
+	// The owner may have been retired while this request waited for its slot.
+	if route.owner != nil && !route.owner.current(route.ownerGen) {
+		http.Error(w, "Gone", http.StatusGone)
+		return
+	}
+	if reqCtx.Err() != nil {
 		return
 	}
 

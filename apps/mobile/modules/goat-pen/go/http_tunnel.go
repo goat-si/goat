@@ -171,6 +171,7 @@ func (o *Op) FetchToSink(
 	maxBytes int64,
 	timeoutMs int,
 ) (*HTTPFetchResult, error) {
+	defer o.untagOwner()
 	return o.FetchToSinkResume(id, node, service, method, path, headersJSON, sinkPath, maxBytes, timeoutMs, false, false)
 }
 
@@ -186,6 +187,8 @@ func (o *Op) FetchToSinkResume(
 	keepPartial bool,
 	appendOn206 bool,
 ) (*HTTPFetchResult, error) {
+	// An owner tag (Op.SetOwner) lasts until this call returns, on every exit.
+	defer o.untagOwner()
 	if id == nil || node == nil {
 		return nil, errors.New("penbridge: identity and node are required")
 	}
@@ -253,6 +256,7 @@ func (o *Op) UploadFile(
 	service, method, path, headersJSON, sourcePath string,
 	timeoutMs int,
 ) (*HTTPUploadResult, error) {
+	defer o.untagOwner()
 	if id == nil || node == nil {
 		return nil, errors.New("penbridge: identity and node are required")
 	}
@@ -325,6 +329,7 @@ func (o *Op) UploadBytes(
 	payload []byte,
 	timeoutMs int,
 ) (*HTTPUploadResult, error) {
+	defer o.untagOwner()
 	if id == nil || node == nil {
 		return nil, errors.New("penbridge: identity and node are required")
 	}
