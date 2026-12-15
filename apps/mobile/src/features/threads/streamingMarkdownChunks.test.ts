@@ -99,6 +99,12 @@ describe("splitStreamingMarkdown", () => {
     }
   });
 
+  it("keeps the live bracket display together even past the chunk threshold", () => {
+    const math = "\\[\n" + "a+".repeat(800) + "\n\nb\n";
+    expect(splitStreamingMarkdown(math).tail).toBe(math);
+    expect(splitStreamingMarkdown(math + "\\]\n\nnext\n").tail).toBe("next\n");
+  });
+
   it("keeps a reply with footnotes as one document", () => {
     const text = `${paragraph(0)}[^1]\n\n${paragraph(1)}\n\n${paragraph(2)}\n\n${paragraph(3)}\n\n[^1]: Note\n`;
     expect(splitStreamingMarkdown(text)).toEqual({ settled: [], settledLength: 0, tail: text });

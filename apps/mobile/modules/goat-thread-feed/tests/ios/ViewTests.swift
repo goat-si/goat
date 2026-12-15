@@ -83,6 +83,11 @@ func runViewTests() {
 
   if let theme = FeedTheme.decode(themeJSON()) {
     var links: [(url: String, image: Bool)] = []
+    let formula = FeedAttributed.runs(FeedMarkdown.inline("$1/B$"),
+      font: theme.font(theme.body.size), line: theme.body.line, palette: .assistant(theme), theme: theme, links: &links)
+    let attachment = formula.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment
+    check((attachment?.bounds.width ?? 0) > 0, "math reserves width before drawing")
+    check((attachment?.bounds.height ?? 0) > 0, "math reserves height before drawing")
     let text = FeedAttributed.runs(FeedMarkdown.inline("**수정 `IMG_3390~3392` (#6016)**까지 ~~취소(1)~~도"),
       font: theme.font(theme.body.size), line: theme.body.line, palette: .assistant(theme), theme: theme, links: &links)
     let expected = "수정 IMG_3390~3392 (#6016)까지 취소(1)도"

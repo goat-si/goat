@@ -106,6 +106,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     themeVariables: (defaultThemeVariables as Record<string, Record<string, string>>).light,
     appearance: { baseFontSize: 16 },
+    mathRenderingEnabled: false,
   }),
 }));
 vi.mock("./GoatBotMessageParts", () => ({ goatBotTime: () => "12:00" }));
@@ -228,6 +229,18 @@ it("keeps the RN feed when the native view is not linked into the build", async 
   expect(byTestId("native-feed")).toBeNull();
   expect(feed.batches).toEqual([]);
   expect(shown).toHaveBeenLastCalledWith(false);
+});
+
+it("carries the math opt-out in the theme and only appends the closing delimiter", async () => {
+  const items = [bot("b9", "")];
+  const streaming = { streaming: new Set(["b9"]), streamingSources: new Map([["b9", "thr_session"]]) };
+  live.text.set("b9", "$1/B");
+  await show(props(items, streaming));
+  live.text.set("b9", "$1/B$");
+  await show(props(items, streaming));
+  expect(feed.props?.theme).toMatchObject({ mathRenderingEnabled: false });
+  expect(feed.batches.at(-1)).toMatchObject({ ops: [{ op: "appendText", text: "$" }] });
+  expect(rows().at(-1)).toMatchObject({ text: { value: "$1/B$" } });
 });
 
 it("shows the chat natively and streams a reply as text appends only", async () => {
