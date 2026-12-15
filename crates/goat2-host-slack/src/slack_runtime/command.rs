@@ -55,13 +55,33 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
         }
         SlackChannelOp::SetToolOptIns {
             connection_id,
+            team_id,
             tool_opt_ins,
         } => {
             let id = legacy_id(&rt, connection_id.as_deref());
             let (m, cid) = (rt.manager.clone(), id.clone());
-            blocking(move || m.save_tool_opt_ins(&cid, tool_opt_ins, now_ms()))
-                .await
-                .map_err(|e| manager_error(&rt, &id, e))?
+            blocking(move || {
+                m.save_team_tool_opt_ins(&cid, team_id.as_deref(), tool_opt_ins, now_ms())
+            })
+            .await
+            .map_err(|e| manager_error(&rt, &id, e))?
+        }
+        SlackChannelOp::SetSearchToken {
+            connection_id: id,
+            team_id,
+            user_token,
+        } => {
+            let (m, cid) = (rt.manager.clone(), id.clone());
+            blocking(move || {
+                m.save_search_token(
+                    &cid,
+                    &team_id,
+                    user_token.as_ref().map(|s| s.as_str()),
+                    now_ms(),
+                )
+            })
+            .await
+            .map_err(|e| manager_error(&rt, &id, e))?
         }
         SlackChannelOp::TestPing { connection_id } => {
             let id = legacy_id(&rt, Some(&connection_id));

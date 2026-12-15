@@ -165,6 +165,17 @@
           ],
           "description": "Slack only: the bot token's scopes against what GOAT uses ([crate::SlackScopeReport]);\nabsent while unknown and on other platforms."
         },
+        "slackToolOptIns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlackToolOptIns"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The saved Slack tool permissions. Other platforms and older hosts omit this field."
+        },
         "status": {
           "$ref": "#/$defs/ChannelConnectionStatus",
           "default": "disabled"
@@ -438,6 +449,34 @@
             "type": "string"
           },
           "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "SlackToolOptIns": {
+      "description": "The Slack tools a person turned on beyond the connected defaults (Settings > Channels > Slack).\nAll are off until turned on; each needs its own scope in the Slack app.",
+      "properties": {
+        "history": {
+          "default": false,
+          "description": "`slack.history` (`channels:history`, `groups:history`) for the channels below only.",
+          "type": "boolean"
+        },
+        "historyChannelIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "members": {
+          "default": false,
+          "description": "`slack.members_list` / `slack.user_lookup` (`users:read`).",
+          "type": "boolean"
+        },
+        "search": {
+          "default": false,
+          "description": "`slack.search` (user scope `search:read`): needs the user token saved with the connection.",
+          "type": "boolean"
         }
       },
       "type": "object"

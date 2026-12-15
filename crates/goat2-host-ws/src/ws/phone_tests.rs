@@ -156,6 +156,8 @@ fn phone_slack_channel_ops_allow_only_the_token_free_ones() {
             "{request} needs {scope}"
         );
     }
+    let search =
+        frame(json!({"op":"set_search_token", "connectionId":"slack-default", "teamId":"T1"}));
     let configure = frame(json!({
         "op": "configure",
         "enabled": true,
@@ -169,7 +171,7 @@ fn phone_slack_channel_ops_allow_only_the_token_free_ones() {
     }));
     let disconnect = frame(json!({ "op": "disconnect", "connectionId": "slack-default" }));
     let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
-    for denied in [&configure, &disconnect] {
+    for denied in [&configure, &search, &disconnect] {
         assert_eq!(phone_frame_policy(denied), PhoneFramePolicy::LocalUiOnly);
         assert!(!phone_frame_allowed_for_scopes(denied, &every_scope));
     }

@@ -93,12 +93,20 @@ pub(super) fn requested_user_token(
     else {
         return Ok(None);
     };
-    if !token.starts_with(SLACK_USER_TOKEN_PREFIX) {
+    checked_user_token(token).map(|token| Some(token.to_owned()))
+}
+
+pub(super) fn checked_user_token(token: &str) -> Result<&str, SlackManagerError> {
+    let token = token.trim();
+    if !token.starts_with(SLACK_USER_TOKEN_PREFIX)
+        || token.len() == SLACK_USER_TOKEN_PREFIX.len()
+        || token.contains(char::is_whitespace)
+    {
         return Err(SlackManagerError::InvalidToken(
             "the search user token must be a Slack user token (xoxp-)".into(),
         ));
     }
-    Ok(Some(token.to_owned()))
+    Ok(token)
 }
 
 /// Opt-ins as saved: history channel ids trimmed, deduplicated and checked (public or private
@@ -210,6 +218,15 @@ impl SlackChannelManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         map.get(connection_id).and_then(|conn| conn.team_id.clone())
+    }
+
+    /// The display name from Slack's last successful Socket Mode identity check.
+    pub fn tool_team_name(&self, connection_id: &str) -> Option<String> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(connection_id)
+            .and_then(|conn| conn.team_name.clone())
     }
 
     /// The saved opt-ins (all off for an unknown connection).

@@ -417,8 +417,11 @@ impl GoatCallPort for ServiceGoatCallPort {
                 Ok(fresh_caller) => {
                     // Hide `screen.run` and `code.run` inside a code cell since recursive calls to them
                     // are unconditionally refused below.
-                    let switches =
-                        crate::mcp::describe::Switches::resolve(self.service.host.as_ref()).await;
+                    let switches = crate::mcp::describe::Switches::resolve(
+                        self.service.host.as_ref(),
+                        Some(&fresh_caller),
+                    )
+                    .await;
                     let res =
                         describe_with_proposals(&args, &fresh_caller, false, false, &switches);
                     Self::surface_to_outcome(res, true)

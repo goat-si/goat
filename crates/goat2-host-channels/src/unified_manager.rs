@@ -660,19 +660,11 @@ impl UnifiedBotChannelsManager {
                     bot_user_id: bot_user_id.clone(),
                     scopes,
                 };
-                self.slack_oauth
-                    .save(&bundle)
-                    .map_err(|e| UnifiedChannelError::Internal(format!("seal slack oauth: {e}")))?;
+                let tokens = self.slack_oauth.clone();
                 let (slack, id, target) = (self.slack.clone(), cid.clone(), p.target_bot_id);
                 tokio::task::spawn_blocking(move || {
                     let now = now_ms();
-                    let cfg = slack.upsert_oauth_connection(
-                        &id,
-                        &team_id,
-                        bot_user_id.as_deref(),
-                        target,
-                        now,
-                    )?;
+                    let cfg = slack.commit_oauth_connection(&bundle, Some(&tokens), target, now)?;
                     auto_link_slack_oauth_installer(
                         &slack,
                         &id,
@@ -1356,8 +1348,28 @@ impl UnifiedBotChannelsManager {
     }
 
     pub(super) fn slack_to_unified(&self, cfg: SlackConnectionConfig) -> ChannelConnectionConfig {
-        let oauth = self.slack_oauth.load(&cfg.connection_id).ok().flatten();
-        slack_to_unified_config(cfg, oauth.as_ref())
+        let oauth = self
+            .slack_oauth
+            .load(&cfg.connection_id)
+            .ok()
+            .flatten()
+            .filter(|bundle| {
+                !cfg.has_app_token
+                    && bundle.connection_id == cfg.connection_id
+                    && cfg.team_id.as_ref() == Some(&bundle.team_id)
+            });
+        let mut view = slack_to_unified_config(cfg, oauth.as_ref());
+        if let Some(grant) = oauth.filter(|bundle| !bundle.scopes.is_empty()) {
+            view.scope_report = Some(goat2_contracts::SlackScopeReport::from_header(Some(
+                &grant.scopes.join(","),
+            )));
+        }
+        if view.has_app_token
+            && let Some(name) = self.slack.tool_team_name(&view.connection_id)
+        {
+            view.display_name = Some(name);
+        }
+        view
     }
 
     async fn try_unbind_scope(

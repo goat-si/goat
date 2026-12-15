@@ -143,7 +143,7 @@ impl ApiCtx {
         }
     }
 
-    fn check_fence(&self) -> Result<(), SlackError> {
+    pub(super) fn check_fence(&self) -> Result<(), SlackError> {
         match &self.fence {
             Some(fence) => fence(),
             None => Ok(()),
@@ -163,7 +163,10 @@ impl ApiCtx {
         Fut: std::future::Future<Output = Result<T, SlackError>>,
     {
         match &self.limiter {
-            None => attempt().await,
+            None => {
+                self.check_fence()?;
+                attempt().await
+            }
             Some(limiter) => {
                 limiter
                     .run(task, channel_id, |_| {

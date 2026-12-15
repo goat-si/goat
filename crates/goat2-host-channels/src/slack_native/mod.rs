@@ -28,4 +28,5 @@ pub mod web_api;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use ops_agent::dispatch_reaction;
 pub use transport::{NativeSlackOptions, NativeSlackTransport};

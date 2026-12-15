@@ -682,6 +682,19 @@ async fn sota7a_r2_unlinked_slack_preserves_instructions_without_personal_contex
     let instructions = h.engine.start_instructions();
     let sent = h.engine.turn_inputs(&thread);
     let text = format!("{instructions:?} {sent:?}");
+    for needle in [
+        DEFAULT_CONNECTION_ID,
+        "T0123",
+        CHANNEL,
+        "Acme",
+        "GOAT `slack.*` first",
+        "separate Codex personal connector",
+    ] {
+        assert!(
+            text.contains(needle),
+            "missing Slack session provenance {needle}"
+        );
+    }
     assert!(
         !text.contains("SLACK_PRIVATE_NOTE_SENTINEL"),
         "unlinked Slack received bot-local notes"

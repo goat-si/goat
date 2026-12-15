@@ -13,7 +13,7 @@ const FEATURES: Readonly<Record<string, WebTranslationKey>> = {
   "team:read": "settings.slack.permissions.workspace",
 };
 
-export function SlackScopeNotice({ report }: { readonly report?: SlackScopeReport | undefined }) {
+export function SlackScopeNotice({ report, managed }: { readonly report?: SlackScopeReport | undefined; readonly managed?: boolean }) {
   const t = useWebT();
   if (!report || !report.granted) return <div data-slack-scope-state="unknown" style={text(12, MUTED)}>{t("settings.slack.permissions.unknown")}</div>;
   const { missingRequired, missingFeature } = report;
@@ -24,6 +24,8 @@ export function SlackScopeNotice({ report }: { readonly report?: SlackScopeRepor
       <div>{t("settings.slack.permissions.feature")}</div>
       <ul>{missingFeature.map((scope) => <li key={scope}>{scope}{FEATURES[scope] ? ` — ${t(FEATURES[scope])}` : ""}</li>)}</ul>
     </div> : null}
-    <details style={text(12, MUTED)}><summary>{t("settings.slack.permissions.how")}</summary>{t("settings.slack.permissions.fix")}</details>
+    {managed ? <div style={text(12, MUTED)}>{t("settings.slack.permissions.reauthorize")}</div> : (
+      <details style={text(12, MUTED)}><summary>{t("settings.slack.permissions.how")}</summary>{t("settings.slack.permissions.fix")}</details>
+    )}
   </div>;
 }

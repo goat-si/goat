@@ -96,7 +96,7 @@ async fn reads_lookups_and_search_shape_messages_for_the_agent() {
     let found = h
         .ok(
             "slack/search",
-            leased(json!({ "query": "deploy", "userToken": USER_TOKEN })),
+            leased(json!({ "query": "deploy", "teamId":"T0123", "userToken": USER_TOKEN })),
         )
         .await;
     assert_eq!(found["total"], 7);
@@ -632,4 +632,28 @@ async fn query_filters_bots_and_reuses_member_cache() {
     assert_eq!(result["members"][0]["name"], "alice");
     assert_eq!(h.mock.calls("users.list").len(), 1);
     assert_eq!(h.mock.calls("users.info").len(), 0);
+}
+
+#[tokio::test]
+async fn search_refuses_a_token_for_a_different_workspace_before_sending_the_query() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    h.mock.answer(
+        "auth.test",
+        Answer::json(json!({"ok":true,"team_id":"T0OTHER","user_id":"U0USER"})),
+    );
+    h.mock.answer(
+        "search.messages",
+        Answer::json(json!({"ok":true,"messages":{"matches":[]}})),
+    );
+    let result = h
+        .req(
+            "slack/search",
+            leased(json!({
+                "teamId":"T0123","query":"private","userToken":USER_TOKEN
+            })),
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(h.mock.calls("search.messages").is_empty());
 }

@@ -83,9 +83,12 @@ impl Switches {
         !self.screen_tools && path == "screen.run"
     }
 
-    pub(crate) async fn resolve(host: &dyn crate::api::McpHost) -> Self {
+    pub(crate) async fn resolve(
+        host: &dyn crate::api::McpHost,
+        caller: Option<&api::Caller>,
+    ) -> Self {
         Self {
-            slack: host.slack_tool_gate(),
+            slack: host.slack_tool_gate(caller),
             discord: host.discord_tool_gate(),
             media: super::media_gen::MediaToolGate::resolve_for_host(host).await,
             proposals: host.bot_proposals_enabled(),

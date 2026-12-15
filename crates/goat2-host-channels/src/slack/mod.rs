@@ -419,6 +419,7 @@ struct StoredSlackConnection {
     connection_id: String,
     enabled: bool,
     team_id: Option<String>,
+    team_name: Option<String>,
     bot_user_id: Option<String>,
     auth_mode: SlackAuthMode,
     unlinked_runtime_mode_ceiling: RuntimeMode,
@@ -434,6 +435,16 @@ struct StoredSlackConnection {
 }
 
 impl StoredSlackConnection {
+    fn check_team(&self, expected: &str) -> Result<(), SlackManagerError> {
+        if expected.trim().is_empty() || self.team_id.as_deref() != Some(expected) {
+            return Err(SlackManagerError::WorkspaceMismatch {
+                expected: expected.to_owned(),
+                actual: self.team_id.clone().unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
     fn from_persisted(record: PersistedSlackConnection) -> Self {
         let status = if record.enabled {
             SlackConnectionStatus::Reconnecting
@@ -444,6 +455,7 @@ impl StoredSlackConnection {
             connection_id: record.connection_id,
             enabled: record.enabled,
             team_id: record.team_id,
+            team_name: record.team_name,
             bot_user_id: record.bot_user_id,
             auth_mode: record.auth_mode,
             unlinked_runtime_mode_ceiling: record.unlinked_runtime_mode_ceiling,
@@ -463,6 +475,7 @@ impl StoredSlackConnection {
             connection_id: self.connection_id.clone(),
             enabled: self.enabled,
             team_id: self.team_id.clone(),
+            team_name: self.team_name.clone(),
             bot_user_id: self.bot_user_id.clone(),
             auth_mode: self.auth_mode,
             unlinked_runtime_mode_ceiling: self.unlinked_runtime_mode_ceiling.clone(),
@@ -795,22 +808,14 @@ impl SlackChannelManager {
         }
     }
 
-    /// Writes the connection's current in-memory opt-ins, holding the connections lock so the last
-    /// write always carries the latest value (a stale snapshot never reaches this column).
-    fn persist_tool_opt_ins(&self, connection_id: &str) -> Result<(), SlackManagerError> {
-        let map = self
-            .connections
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let (Some(store), Some(conn)) = (&self.config_store, map.get(connection_id)) {
-            store.set_tool_opt_ins(connection_id, &conn.tool_opt_ins)?;
-        }
-        Ok(())
-    }
-
     fn persist_connection(&self, stored: &StoredSlackConnection) -> Result<(), SlackManagerError> {
         if let Some(store) = &self.config_store {
-            store.upsert(&stored.to_persisted())?;
+            // A status or delivery snapshot can outlive removal and even reuse of this ID.
+            // Never recreate a deleted row or overwrite a newer team's settings on reopen.
+            let map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(current) = map.get(&stored.connection_id) {
+                store.upsert(&current.to_persisted())?;
+            }
         }
         Ok(())
     }

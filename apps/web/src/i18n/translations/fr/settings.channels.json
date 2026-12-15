@@ -153,7 +153,7 @@
   "settings.channels.routing.toggleHide": "Masquer le routage",
   "settings.channels.routing.toggleShow": "Configurer le routage",
   "settings.channels.slack.addAnotherCta": "Ajouter un autre espace de travail",
-  "settings.channels.slack.byobHint": "Jetons xapp/xoxb auto-hébergés, manifeste personnalisé et options de recherche",
+  "settings.channels.slack.byobHint": "Jetons xapp/xoxb auto-hébergés et manifeste personnalisé",
   "settings.channels.slack.byobTitle": "Avancé : Utiliser votre propre application Slack (Socket Mode BYOB)",
   "settings.channels.slack.connectCta": "Connecter un espace de travail Slack",
   "settings.channels.slack.connectDescription": "Autorisez via OAuth v2 en 1 clic un ou plusieurs espaces de travail Slack sans créer votre propre application.",

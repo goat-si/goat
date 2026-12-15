@@ -52,9 +52,15 @@ impl UnifiedBotChannelsManager {
         // OAuth Managed Slack connections: probe live Slack `auth.test` with the workspace's OAuth token.
         let mut u = self.slack_to_unified(cfg);
         let bundle = match self.slack_oauth.load(cid) {
-            Ok(Some(b)) if !b.bot_token.trim().is_empty() => b,
+            Ok(Some(b))
+                if !b.bot_token.trim().is_empty()
+                    && b.connection_id == cid
+                    && u.external_scope_id.as_ref() == Some(&b.team_id) =>
+            {
+                b
+            }
             Ok(_) => {
-                let msg = "Missing Slack OAuth bot token".to_owned();
+                let msg = "Missing or mismatched Slack OAuth grant. Re-authorize this workspace in Settings > Channels > Slack.".to_owned();
                 let _ = self
                     .slack
                     .record_error_status(cid, SlackConnectionStatus::Error, &msg);
@@ -94,6 +100,12 @@ impl UnifiedBotChannelsManager {
             .map_err(|e| UnifiedChannelError::Internal(e.to_string()))?;
         let token = SecretToken::new(bundle.bot_token.clone());
         match auth_test(&http, &token).await {
+            Ok(info) if info.team_id != bundle.team_id => {
+                let msg = "Slack returned a different workspace. Re-authorize the original workspace in Settings > Channels > Slack.".to_owned();
+                u.status = ChannelConnectionStatus::Error;
+                u.last_error = Some(msg.clone());
+                Ok((make_ping(&u, false, false, u.status, msg, started), u))
+            }
             Ok(info) => {
                 let status = if u.enabled {
                     ChannelConnectionStatus::Connected

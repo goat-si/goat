@@ -790,6 +790,11 @@ impl Actor {
                                 .as_ref()
                                 .map(|rt| rt.tools()),
                             host.bot_channels().as_deref(),
+                            goat2_host_ports::core::slack_origin::resolve(
+                                host.store().as_ref(),
+                                &spec.thread_id,
+                            )
+                            .source(),
                         ),
                         artifacts: session_skills
                             .built_in_skills

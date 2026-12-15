@@ -911,6 +911,7 @@ impl TelegramChannelManager {
             attachment_capability,
             last_error: stored.persisted.last_error.clone(),
             remote_revoke_warning: stored.persisted.remote_revoke_warning.clone(),
+            slack_tool_opt_ins: None,
             scope_report: None,
         })
     }

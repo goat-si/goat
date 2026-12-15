@@ -529,7 +529,7 @@ async fn run_handler(
             caller,
             screen_capable,
             code_mode_exposed,
-            &describe::Switches::resolve(host).await,
+            &describe::Switches::resolve(host, Some(caller)).await,
         ),
         "html.list" => {
             host.html_list(caller, decode!(args, e, api::HtmlListArgs))
@@ -715,7 +715,7 @@ async fn run_handler(
         // A Slack tool the host's Slack gate holds back (not connected, opt-in off, no allowlisted
         // channel or user token) is refused here, after every fence, also when called by name.
         _ if goat2_contracts::SlackToolTier::of_path(path).is_some() => {
-            let gate = host.slack_tool_gate();
+            let gate = host.slack_tool_gate(Some(caller));
             match goat2_contracts::SlackToolTier::of_path(path).and_then(|t| gate.refusal(t)) {
                 Some(no) => SurfaceResult::err(ErrorCode::Unavailable, no.code, no.message, false),
                 None => host.slack_tool(caller, path, args).await,

@@ -129,17 +129,8 @@ impl Runtime {
     }
 
     pub(super) async fn react(&self, params: &Params) -> Result<Value, IpcError> {
-        let add = match params.get("action").and_then(Value::as_str) {
-            Some("add") => true,
-            Some("remove") => false,
-            _ => return Err(IpcError::bad_request("action must be add or remove")),
-        };
-        let channel = req_str(params, "channelId")?;
-        let timestamp = req_str(params, "timestamp")?;
-        let name = req_str(params, "name")?;
         let (ctx, _) = self.leased(params)?;
-        let changed = react(&ctx, add, &channel, &timestamp, &name).await?;
-        Ok(json!({ "changed": changed }))
+        dispatch_reaction(&ctx, params).await
     }
 
     pub(super) async fn stream_start(&self, params: &Params) -> Result<Value, IpcError> {
@@ -247,4 +238,21 @@ impl Runtime {
         let (channel, ts) = update_message(&ctx, &channel, &ts, &text, blocks).await?;
         Ok(json!({ "channelId": channel, "ts": ts }))
     }
+}
+
+/// Reactions use the same payload and Web API for socket and managed connections.
+pub(crate) async fn dispatch_reaction(
+    ctx: &super::web_api::ApiCtx,
+    params: &Params,
+) -> Result<Value, IpcError> {
+    let add = match params.get("action").and_then(Value::as_str) {
+        Some("add") => true,
+        Some("remove") => false,
+        _ => return Err(IpcError::bad_request("action must be add or remove")),
+    };
+    let channel = req_str(params, "channelId")?;
+    let timestamp = req_str(params, "timestamp")?;
+    let name = req_str(params, "name")?;
+    let changed = react(ctx, add, &channel, &timestamp, &name).await?;
+    Ok(json!({ "changed": changed }))
 }

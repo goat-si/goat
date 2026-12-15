@@ -56,6 +56,7 @@ mod providers_worktrees;
 mod repo_map;
 mod schedules;
 mod screen_run;
+mod slack;
 mod summaries;
 mod thread_actions;
 mod thread_read_wait;
@@ -269,21 +270,11 @@ impl McpHost for McpSurface {
     async fn media_caller_context(&self, c: &Caller) -> Option<crate::api::MediaCallerContext> {
         <Host as crate::api::WsHost>::thread_media_context(self, &c.thread_id).await
     }
-    fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
-        let rt = crate::channels::slack_runtime::runtime(self);
-        rt.map_or_else(Default::default, |rt| rt.tools().gate())
+    fn slack_tool_gate(&self, caller: Option<&Caller>) -> goat2_contracts::SlackToolGate {
+        caller.map_or_else(Default::default, |caller| slack::gate(self, caller))
     }
     async fn slack_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
-        let ran = match crate::channels::slack_runtime::runtime(self) {
-            Some(rt) => {
-                let who = workspace_caller(self, &caller.thread_id);
-                rt.tools()
-                    .run(caller.thread_id.as_str(), &who, path, args)
-                    .await
-            }
-            None => Err(goat2_host_channels::slack::tools::SlackToolError::not_connected()),
-        };
-        ran.map_or_else(
+        slack::run(self, caller, path, args).await.map_or_else(
             |e| SurfaceResult::err(e.surface_code(), e.code, e.message, e.retryable),
             SurfaceResult::ok,
         )

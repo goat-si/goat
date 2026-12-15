@@ -315,7 +315,19 @@ pub enum SlackChannelOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         connection_id: Option<String>,
+        /// The workspace shown on the settings card. Older clients omit this guard.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        team_id: Option<String>,
         tool_opt_ins: crate::SlackToolOptIns,
+    },
+    /// Save the write-only search user token without touching the bridge. Omit it to clear.
+    SetSearchToken {
+        connection_id: String,
+        team_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        user_token: Option<crate::secret::SecretPlaintext>,
     },
     /// Verify the stored tokens with Slack and report readiness.
     TestPing { connection_id: String },

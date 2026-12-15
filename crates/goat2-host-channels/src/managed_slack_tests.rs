@@ -1,0 +1,174 @@
+use super::*;
+use crate::slack::lease::InMemoryControlLeaseBackend;
+use crate::slack_oauth::SlackOAuthTokenBundle;
+use crate::unified_manager::UnifiedBotChannelsManager;
+
+const A: &str = "slack-alpha";
+const B: &str = "slack-beta";
+const TEAM_A: &str = "T000ALPHA";
+const TEAM_B: &str = "T0000BETA";
+
+fn manager(dir: &Path) -> UnifiedBotChannelsManager {
+    let sd = dir.join("channels/slack");
+    let slack = SlackChannelManager::open_at(
+        &sd,
+        sd.join("secrets"),
+        Arc::new(InMemoryControlLeaseBackend::new()),
+    )
+    .unwrap();
+    let mgr = UnifiedBotChannelsManager::open(dir.to_owned(), Arc::new(slack)).unwrap();
+    for (cid, team) in [(A, TEAM_A), (B, TEAM_B)] {
+        mgr.slack()
+            .upsert_oauth_connection(cid, team, Some("U00000BOT"), None, now_ms())
+            .unwrap();
+        mgr.slack_oauth()
+            .save(&SlackOAuthTokenBundle {
+                connection_id: cid.into(),
+                team_id: team.into(),
+                bot_token: format!("xoxb-test-{team}"),
+                bot_user_id: Some("U00000BOT".into()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    mgr
+}
+
+#[test]
+fn managed_slack_ingress_requires_matching_team_and_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let deps = &mgr.supervisor().deps;
+    assert_eq!(
+        resolve_managed_slack_cid(deps, None, TEAM_A).as_deref(),
+        Some(A)
+    );
+    assert_eq!(
+        resolve_managed_slack_cid(deps, Some(A.into()), TEAM_B),
+        None
+    );
+    assert_eq!(
+        resolve_managed_slack_cid(deps, Some("unknown".into()), TEAM_A),
+        None
+    );
+    assert_eq!(resolve_managed_slack_cid(deps, Some(A.into()), ""), None);
+    mgr.slack()
+        .update_routing(A, Some(false), None, None, None, None, None, now_ms())
+        .unwrap();
+    assert_eq!(
+        resolve_managed_slack_cid(deps, Some(A.into()), TEAM_A),
+        None
+    );
+    mgr.slack_oauth().remove(B).unwrap();
+    assert_eq!(resolve_managed_slack_cid(deps, None, TEAM_B), None);
+}
+
+struct UnexpectedInbound;
+
+#[async_trait]
+impl UnifiedChannelInboundSink for UnexpectedInbound {
+    async fn deliver_inbound(&self, _: UnifiedInboundMessage) -> Result<ThreadId, String> {
+        panic!("revocation events cannot deliver messages")
+    }
+}
+
+#[tokio::test]
+async fn managed_slack_revocation_does_not_follow_conflicting_or_invalid_hints() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let deps = &mgr.supervisor().deps;
+    let sink: Arc<dyn UnifiedChannelInboundSink> = Arc::new(UnexpectedInbound);
+    for frame in [
+        json!({"kind":"tokens_revoked","connectionId":B,"externalScopeId":TEAM_A}),
+        json!({"kind":"tokens_revoked","connectionId":A,"externalScopeId":TEAM_A,"teamId":TEAM_B}),
+        json!({"kind":"app_uninstalled","connectionId":false,"externalScopeId":TEAM_A}),
+        json!({"kind":"app_uninstalled","connectionId":" ","externalScopeId":TEAM_A}),
+    ] {
+        process_managed_slack_frame(deps, &sink, &frame)
+            .await
+            .unwrap();
+        for cid in [A, B] {
+            assert!(mgr.slack_oauth().load(cid).unwrap().is_some());
+        }
+    }
+    let revoke = json!({"kind":"tokens_revoked","connectionId":A,"externalScopeId":TEAM_A});
+    process_managed_slack_frame(deps, &sink, &revoke)
+        .await
+        .unwrap();
+    assert!(mgr.slack_oauth().load(A).unwrap().is_none());
+    assert!(mgr.slack_oauth().load(B).unwrap().is_some());
+}
+
+#[path = "managed_slack_read_tests.rs"]
+mod reads;
+
+#[tokio::test]
+async fn managed_slack_supervisor_makes_owner_connections_available_before_inbound() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let mut ticks = mgr.supervisor().subscribe_managed_flush_ticks();
+    assert!(mgr.managed_slack_running().is_empty());
+    mgr.start(Arc::new(UnexpectedInbound));
+    tokio::time::timeout(Duration::from_secs(10), ticks.changed())
+        .await
+        .expect("first managed outbox pass")
+        .unwrap();
+    let running = mgr.managed_slack_running();
+    mgr.shutdown().await;
+    assert_eq!(
+        running
+            .into_iter()
+            .map(|c| c.connection_id)
+            .collect::<Vec<_>>(),
+        [A, B]
+    );
+    assert!(mgr.managed_slack_running().is_empty());
+}
+
+#[tokio::test]
+async fn managed_slack_rejects_conflicting_sender_or_dm_hints_before_claiming_a_lease() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let deps = &mgr.supervisor().deps;
+    let sink: Arc<dyn UnifiedChannelInboundSink> = Arc::new(UnexpectedInbound);
+    for extra in [
+        json!({"isDirectMessage":true}),
+        json!({"channelType":"im"}),
+        json!({"userId":"U000OTHER"}),
+    ] {
+        let mut event = json!({"kind":"message","connectionId":A,"externalScopeId":TEAM_A,
+            "channelId":"C000ALPHA","senderId":"U000ALICE","messageId":"1700000000.000100","text":"test"});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        process_managed_slack_frame(deps, &sink, &event)
+            .await
+            .unwrap();
+        assert!(
+            mgr.supervisor()
+                .active_lease(ChannelPlatform::Slack, A)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn legacy_one_click_hint_resolves_only_to_the_verified_team_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let deps = &mgr.supervisor().deps;
+    let resolve = |team| resolve_managed_slack_cid(deps, Some("slack-oauth".into()), team);
+    assert_eq!(resolve(TEAM_A), None);
+    let id = format!("slack-{TEAM_A}");
+    mgr.slack()
+        .upsert_oauth_connection(&id, TEAM_A, Some("U00000BOT"), None, now_ms())
+        .unwrap();
+    let mut bundle = mgr.slack_oauth().load(A).unwrap().unwrap();
+    bundle.connection_id = id.clone();
+    mgr.slack_oauth().save(&bundle).unwrap();
+    assert_eq!(resolve(TEAM_A), Some(id));
+    assert_eq!(resolve(TEAM_B), None);
+}
