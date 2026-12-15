@@ -23,4 +23,9 @@ Switching back evaluates current wall time. Both composers already have the same
 - `node apps/web/scripts/check-entry-bundle.mjs` passed on both versions. Raw entry size stayed
   at 4,839,062 bytes. Gzip went from 1,426,122 to 1,426,117 bytes.
 
+At `afe8441d22`, the test file exceeded the 1,000-line ratchet. The final split keeps deadline
+coverage in the unit suite and tests waiting, close feedback and a pending hover through a lifted
+sheet round trip in `SpacesChip.browser.test.tsx`. Running the two files against the baseline
+component failed one unit test and two Chromium tests. The same files passed 18 and 5 with the fix.
+
 NOT RUN: packaged Electron and mobile suites. This change is confined to the web panel.

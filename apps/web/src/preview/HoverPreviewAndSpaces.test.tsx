@@ -405,78 +405,27 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     expect(isIdleSpaceCloseEligible(latest.find((space) => space.tabId === "tab-old-1")!, input.nowMs)).toBe(false);
     expect(isIdleSpaceCloseEligible(latest.find((space) => space.tabId === "tab-old-2")!, input.nowMs)).toBe(true);
   });
-  describe("Side Chat", () => {
-    function mountSpace(ageMs: number) {
-      vi.useFakeTimers();
-      const now = Date.parse("2026-12-02T12:00:00Z");
-      vi.setSystemTime(now);
-      openGoat2BrowserTab(refB, "docs", "https://docs.example.test/");
-      useRightPanelStore.getState().openBrowser(refB, "docs");
-      const host = document.createElement("div");
-      document.body.append(host);
-      const root = createRoot(host);
-      cleanups.push(() => {
-        act(() => root.unmount());
-        host.remove();
-        expect(vi.getTimerCount()).toBe(0);
-      });
-      const cards = {
-        [THREAD_B]: { title: "Docs", status: "idle", updatedAt: new Date(now - ageMs).toISOString() },
-      } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
-      const show = (kind: string) => act(() => {
-        root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind={kind} cards={cards} />);
-      });
-      return { host, show };
-    }
-
-    function expectSuppressed() {
-      expect(document.querySelector("[data-spaces-status-bar]")).toBeNull();
-      expect(document.querySelector("[data-spaces-chip]")).toBeNull();
-      expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
-      expect(vi.getTimerCount()).toBe(0);
-    }
-
-    it("hides waiting spaces and restores the current presentation on other tabs", () => {
-      const { host, show } = mountSpace(0);
-      applyAgentCursorFrame(THREAD_B, makeCursor("docs", "resting", { needsYou: true }));
-      show("side-chat");
-      expectSuppressed();
-      show("files");
-      expect(host.querySelector("[data-spaces-status-bar] [data-spaces-waiting-dot]")).not.toBeNull();
-      show("side-chat");
-      expectSuppressed();
-      show("preview");
-      expect(host.querySelector('[data-spaces-presentation="floating"] [data-spaces-waiting-dot]')).not.toBeNull();
-    });
-
-    it("suspends deadlines and picks up an idle candidate when leaving Side Chat", () => {
-      const { host, show } = mountSpace(DEFAULT_SPACE_IDLE_TTL_MS - 1_000);
-      show("terminal");
-      expect(vi.getTimerCount()).toBe(1);
-      show("side-chat");
-      expectSuppressed();
-      act(() => vi.advanceTimersByTime(1_000));
-      show("terminal");
-      expect(host.querySelector("[data-spaces-status-bar]")).not.toBeNull();
-      show("side-chat");
-      expectSuppressed();
-    });
-
-    it("dismisses open feedback and never revives an expired close result", () => {
-      const { host, show } = mountSpace(DEFAULT_SPACE_IDLE_TTL_MS);
-      show("terminal");
-      act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
-      act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
-      act(() => removeGoat2BrowserTabs(scopedThreadKey(refB), ["docs"]));
-      expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 closed");
-      show("side-chat");
-      expectSuppressed();
-      act(() => vi.advanceTimersByTime(5_000));
-      show("files");
-      expectSuppressed();
-    });
+  it("suspends deadlines in Side Chat and picks up newly idle tabs on return", () => {
+    vi.useFakeTimers();
+    openGoat2BrowserTab(refB, "docs", "https://docs.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "docs");
+    const updatedAt = new Date(Date.now() - DEFAULT_SPACE_IDLE_TTL_MS + 1_000).toISOString();
+    const cards = { [THREAD_B]: { status: "idle", updatedAt } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); expect(vi.getTimerCount()).toBe(0); });
+    const show = (kind: string) =>
+      act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind={kind} cards={cards} />));
+    show("terminal");
+    expect(vi.getTimerCount()).toBe(1);
+    show("side-chat");
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => vi.advanceTimersByTime(1_000));
+    show("terminal");
+    expect(host.querySelector("[data-spaces-status-bar]")).not.toBeNull();
+    show("side-chat");
+    expect(host.childElementCount).toBe(0);
   });
-
   it("offers idle management from a terminal when expired spaces are hidden", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
