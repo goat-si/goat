@@ -177,24 +177,26 @@ export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }
   );
   const active = useAppActive();
   const retried = useRef<string | null>(null);
+  const retryKey = environmentId === null ? null :
+    JSON.stringify([environmentId, owner ? expectedOwner(owner) : null]);
   const retry =
     (readable || restarting) && !denied && profiles.error !== null && !profiles.isPending
       ? profiles.refresh
       : null;
   const settled = profiles.successResult !== null;
-  // oxlint-disable-next-line goat/react-effect-budget -- One retry per active Home after a transport failure. Cancel on background, unmount or refusal.
+  // oxlint-disable-next-line goat/react-effect-budget -- One retry per active Home and roster revision after a transport failure. Cancel on background, unmount or refusal.
   useEffect(() => {
     if (!active || !connected || settled) {
       retried.current = null;
       return;
     }
-    if (!retry || !environmentId || retried.current === environmentId) return;
+    if (!retry || !retryKey || retried.current === retryKey) return;
     const timer = setTimeout(() => {
-      retried.current = environmentId;
+      retried.current = retryKey;
       retry();
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [active, connected, environmentId, retry, settled]);
+  }, [active, connected, retryKey, retry, settled]);
   // oxlint-disable-next-line goat/react-effect-budget -- Keep the environment's send queue to the members the roster lists as active.
   useEffect(() => {
     if (environmentId !== null && supportsMembers && bots !== undefined)

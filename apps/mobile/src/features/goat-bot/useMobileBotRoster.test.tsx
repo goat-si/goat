@@ -28,6 +28,8 @@ const state = vi.hoisted(() => ({
   slack: null as null | ReadonlyArray<{ enabled: boolean }>,
   // The bot list was read again (a removal refreshes it): its answer shows marked waiting.
   refreshed: false,
+  failed: false,
+  refresh: vi.fn(),
 }));
 vi.mock("./useMobileGoatBotHomeMode", () => ({
   useMobileGoatBotHomeMode: () => ({
@@ -59,18 +61,18 @@ vi.mock("../../state/query", () => ({
     const query = atom === null || typeof atom === "string" ? atom : "profiles";
     if (query) state.calls.push(query);
     // An offline computer answers nothing. Like a real read, an answer keeps its identity.
-    const profiles = query === "profiles" && state.connected ? answerOf(state.bots) : null;
+    const profiles = query === "profiles" && state.connected && !state.failed ? answerOf(state.bots) : null;
     const refused = query === "profiles" ? state.cause : null;
     return {
       data: query === "threads" ? { rows: [] } : query === "slack" ? state.slack : profiles,
       successResult:
         profiles === null || refused !== null || state.refreshed ? null : { value: profiles },
       cause: refused,
-      error: null,
+      error: query === "profiles" && state.failed ? "Unavailable" : null,
       isDisabled: query === null,
       isPending: query === "profiles" && state.refreshed,
       isSuccess: query !== null && refused === null,
-      refresh: vi.fn(),
+      refresh: state.refresh,
     };
   },
 }));
@@ -134,6 +136,8 @@ afterEach(async () => {
   state.cause = null;
   state.slack = null;
   state.refreshed = false;
+  state.failed = false;
+  state.refresh.mockClear();
   resetKeptPerComputerForTests();
 });
 
@@ -531,4 +535,35 @@ it("shows only Hub-scoped chats through a secondary and never replaces that comp
   state.poolRoute = undefined;
   await act(async () => root?.render(<Probe />));
   expect(memberNames()).toEqual(["Echo"]);
+});
+
+it("retries a failed Hub roster once per owner even when the computer is unchanged", async () => {
+  vi.useFakeTimers();
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  state.failed = true;
+  root = createRoot(document.createElement("div"));
+  const show = async (generation: string) => {
+    state.poolRoute = { environmentId: "env", sourceId: "env", owner: {
+      clusterId: "fleet", nodeId: "env", generation, rosterRevision: "1",
+      roster: { "origin/goat": "main" },
+    } };
+    await act(async () => root?.render(<Probe />));
+  };
+  try {
+    await show("1");
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    await show("1");
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    await show("2");
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+    state.cause = { _tag: "EnvironmentAuthorizationError" };
+    await show("3");
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
