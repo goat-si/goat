@@ -367,19 +367,19 @@ describe("GeneralSettingsPage integration", () => {
       container,
       '[role="switch"][aria-label="Math rendering"]',
     );
-    expect(getSettings().mathRenderingEnabled).toBe(false);
-    expect(mathSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(getSettings().mathRenderingEnabled).toBe(true);
+    expect(mathSwitch.getAttribute("aria-checked")).toBe("true");
 
     await act(async () => {
       mathSwitch.click();
     });
     await flushMicrotasks();
-    expect(getSettings().mathRenderingEnabled).toBe(true);
-    expect(mathSwitch.getAttribute("aria-checked")).toBe("true");
-
-    await clickResetButton(container, "math rendering");
     expect(getSettings().mathRenderingEnabled).toBe(false);
     expect(mathSwitch.getAttribute("aria-checked")).toBe("false");
+
+    await clickResetButton(container, "math rendering");
+    expect(getSettings().mathRenderingEnabled).toBe(true);
+    expect(mathSwitch.getAttribute("aria-checked")).toBe("true");
 
     // Screen reader announcements
     expect(getSettings().screenReaderAnnouncements).toBe("status");
