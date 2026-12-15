@@ -1,0 +1,9 @@
+{
+  "type": "resync",
+  "boardId": "brd_thr_owner_1",
+  "error": {
+    "code": "cursor_expired",
+    "message": "the cursor is older than the kept history",
+    "retainedFromSeq": 40
+  }
+}

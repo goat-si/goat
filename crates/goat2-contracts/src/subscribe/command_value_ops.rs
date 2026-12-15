@@ -670,6 +670,24 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::CodexHooksResult")]
             pub codex_hooks: Option<Box<crate::CodexHooksResult>>,
+            /// Result of `subscribe_board`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::BoardSubscription")]
+            pub board_subscription: Option<Box<crate::BoardSubscription>>,
+            /// Result of `board_action`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::BoardWsActionResult")]
+            pub board_action: Option<Box<crate::BoardWsActionResult>>,
         }
     };
 }

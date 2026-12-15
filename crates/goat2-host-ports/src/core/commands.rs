@@ -383,7 +383,10 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ScreenTabFavicon { .. }
         | Command::SubscribeThreadGroups { .. }
         | Command::OrchestrationChange { .. }
-        | Command::CodexHooks { .. } => 10,
+        | Command::CodexHooks { .. }
+        | Command::SubscribeBoard { .. }
+        | Command::UnsubscribeBoard { .. }
+        | Command::BoardAction { .. } => 10,
         Command::MemoryListFiles { .. }
         | Command::MemoryReadFile { .. }
         | Command::MemoryWriteFile { .. }

@@ -62,6 +62,125 @@
       "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
       "type": "string"
     },
+    "BoardErrorBody": {
+      "description": "Body of a refused board call. Carries ids and counters only, never another member's text.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/BoardErrorCode"
+        },
+        "currentEpoch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardEpoch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`epoch_mismatch`: the board's current epoch; resync from `afterSeq = 0`."
+        },
+        "currentRevision": {
+          "description": "`plan_conflict`: the plan's current revision.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "eventId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardEventId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`event_compacted`, `idempotency_conflict`: the event the request id already made."
+        },
+        "existingRequestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardEventId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`crossed_deadlock`: the request already waiting the other way."
+        },
+        "highWater": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "retainedFromSeq": {
+          "description": "`cursor_expired`: the oldest sequence still kept; resync with `afterSeq = retainedFromSeq - 1`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retryAfterMs": {
+          "description": "`cooldown`, `rate_limited`, `busy`: when to try again.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "BoardErrorCode": {
+      "description": "Why a board call was refused.",
+      "enum": [
+        "not_found",
+        "not_member",
+        "forbidden",
+        "invalid_input",
+        "payload_too_large",
+        "attachment_rejected",
+        "idempotency_conflict",
+        "event_compacted",
+        "cursor_expired",
+        "cursor_ahead",
+        "epoch_mismatch",
+        "history_blocked",
+        "hop_limit",
+        "loop_detected",
+        "cooldown",
+        "rate_limited",
+        "broadcast_denied",
+        "crossed_deadlock",
+        "nested_wait",
+        "plan_conflict",
+        "stale_membership",
+        "tombstoned",
+        "read_only",
+        "busy",
+        "io"
+      ],
+      "type": "string"
+    },
     "BoardEvent": {
       "description": "One board event.",
       "properties": {
@@ -658,6 +777,27 @@
       "required": [
         "type",
         "summary"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The live view lost its place (history compacted past it, or the board's epoch changed). No\nmore updates follow on this subscription: read again and subscribe with a new cursor.",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "error": {
+          "$ref": "#/$defs/BoardErrorBody"
+        },
+        "type": {
+          "const": "resync",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "boardId",
+        "error"
       ],
       "type": "object"
     }

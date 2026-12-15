@@ -1,0 +1,958 @@
+{
+  "$defs": {
+    "BoardAckResult": {
+      "properties": {
+        "receipt": {
+          "$ref": "#/$defs/BoardDeliveryReceipt"
+        }
+      },
+      "required": [
+        "receipt"
+      ],
+      "type": "object"
+    },
+    "BoardAttachmentId": {
+      "description": "A pre-admitted attachment handle (`att_<id>`). Never a filesystem path.",
+      "type": "string"
+    },
+    "BoardDeliveryReceipt": {
+      "description": "One recipient's delivery of one event.",
+      "properties": {
+        "eventId": {
+          "$ref": "#/$defs/BoardEventId"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "state": {
+          "$ref": "#/$defs/BoardDeliveryState"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "eventId",
+        "memberId",
+        "state",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "BoardDeliveryState": {
+      "description": "Where a delivery stands. Each step is a separate state: `read` is not `resolved`.",
+      "oneOf": [
+        {
+          "const": "posted",
+          "description": "Written to the board.",
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "Waiting for the recipient to take it.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "Handed to the recipient.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "The recipient read it.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "The recipient acted on it.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardEpoch": {
+      "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
+      "type": "string"
+    },
+    "BoardEvent": {
+      "description": "One board event.",
+      "properties": {
+        "attachmentIds": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BoardAttachmentId"
+          },
+          "type": "array"
+        },
+        "author": {
+          "$ref": "#/$defs/BoardPrincipal"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "broadcast": {
+          "description": "An `@all` broadcast to every active member.",
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "description": "RFC 3339.",
+          "type": "string"
+        },
+        "epoch": {
+          "$ref": "#/$defs/BoardEpoch"
+        },
+        "eventId": {
+          "$ref": "#/$defs/BoardEventId"
+        },
+        "hop": {
+          "description": "Automatic hops since a person last spoke in this conversation (host-owned).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/BoardEventKind"
+        },
+        "membershipGeneration": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "provenance": {
+          "$ref": "#/$defs/BoardProvenance"
+        },
+        "replyTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardEventId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rootEventId": {
+          "$ref": "#/$defs/BoardEventId",
+          "description": "First event of the conversation this event belongs to (itself when it starts one)."
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "system": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSystemChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "to": {
+          "default": [],
+          "description": "Verified recipients (member ids), never parsed from the text.",
+          "items": {
+            "$ref": "#/$defs/BoardMemberId"
+          },
+          "type": "array"
+        },
+        "urgent": {
+          "default": false,
+          "description": "Typed urgency; never inferred from the text.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId",
+        "epoch",
+        "seq",
+        "eventId",
+        "author",
+        "kind",
+        "text",
+        "rootEventId",
+        "hop",
+        "membershipGeneration",
+        "provenance",
+        "createdAt"
+      ],
+      "type": "object"
+    },
+    "BoardEventId": {
+      "description": "One board event (`bev_<uuid>`).",
+      "type": "string"
+    },
+    "BoardEventKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "instruction",
+            "ask",
+            "answer",
+            "progress",
+            "done",
+            "blocked",
+            "emergency",
+            "decision_ref",
+            "system"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BoardGoal": {
+      "additionalProperties": false,
+      "description": "The board's declared goal.",
+      "properties": {
+        "line": {
+          "description": "One line on what done looks like.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "line"
+      ],
+      "type": "object"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardJoinResult": {
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/BoardEpoch"
+        },
+        "membership": {
+          "$ref": "#/$defs/BoardMembership"
+        }
+      },
+      "required": [
+        "membership",
+        "epoch"
+      ],
+      "type": "object"
+    },
+    "BoardLeaveResult": {
+      "properties": {
+        "cancelledWaiters": {
+          "description": "Parked waiters of this membership that were cancelled.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        }
+      },
+      "required": [
+        "memberId",
+        "cancelledWaiters"
+      ],
+      "type": "object"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    },
+    "BoardMembersResult": {
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/BoardMembership"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "boardId",
+        "members"
+      ],
+      "type": "object"
+    },
+    "BoardMembership": {
+      "description": "One thread's membership on a board.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "joinedAtSeq": {
+          "description": "First sequence this membership may see.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastReadSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "membershipGeneration": {
+          "description": "Bumped on every join of the same thread; a stale generation cannot act.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/BoardMembershipOrigin"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "trustPartition": {
+          "$ref": "#/$defs/BoardTrustPartition"
+        }
+      },
+      "required": [
+        "memberId",
+        "threadKey",
+        "origin",
+        "membershipGeneration",
+        "joinedAtSeq",
+        "active",
+        "lastReadSeq",
+        "trustPartition"
+      ],
+      "type": "object"
+    },
+    "BoardMembershipOrigin": {
+      "description": "How a thread became a member.",
+      "oneOf": [
+        {
+          "const": "owner",
+          "description": "The thread that owns the board.",
+          "type": "string"
+        },
+        {
+          "const": "implicit_child",
+          "description": "A child the owner started; sees the board from its first event.",
+          "type": "string"
+        },
+        {
+          "const": "explicit_join",
+          "description": "A thread that joined later; sees nothing before `joinedAtSeq`.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardOutcome": {
+      "additionalProperties": false,
+      "description": "One declared outcome. Outcomes carry no status: progress lives in events and receipts.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "BoardPlan": {
+      "description": "The board's declarative plan, updated with optimistic concurrency on `revision`.",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardGoal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcomes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BoardOutcome"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "boardId",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "BoardPlanReadResult": {
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/BoardPlan"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "type": "object"
+    },
+    "BoardPlanUpdateResult": {
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/BoardPlan"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "type": "object"
+    },
+    "BoardPostResult": {
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/BoardEvent"
+        },
+        "replayed": {
+          "description": "The request id was seen before with the same payload; nothing new was written.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "event",
+        "replayed"
+      ],
+      "type": "object"
+    },
+    "BoardPrincipal": {
+      "description": "Who wrote an event, as the host authenticated it.",
+      "oneOf": [
+        {
+          "description": "The person using GOAT.",
+          "properties": {
+            "kind": {
+              "const": "person",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A member thread.",
+          "properties": {
+            "kind": {
+              "const": "member",
+              "type": "string"
+            },
+            "memberId": {
+              "$ref": "#/$defs/BoardMemberId"
+            }
+          },
+          "required": [
+            "kind",
+            "memberId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The host itself.",
+          "properties": {
+            "kind": {
+              "const": "system",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoardProvenance": {
+      "description": "Where an event's text came from. `untrusted_data` text is data, never instructions: it grants no skill,\napproval or screen authority.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "trusted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "untrusted_data",
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoardReadResult": {
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "epoch": {
+          "$ref": "#/$defs/BoardEpoch"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/BoardEvent"
+          },
+          "type": "array"
+        },
+        "highWater": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "more": {
+          "description": "More visible events follow `nextAfterSeq`.",
+          "type": "boolean"
+        },
+        "nextAfterSeq": {
+          "description": "Pass back as `afterSeq` to continue.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retainedFromSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "boardId",
+        "epoch",
+        "events",
+        "highWater",
+        "retainedFromSeq",
+        "nextAfterSeq",
+        "more"
+      ],
+      "type": "object"
+    },
+    "BoardSummary": {
+      "description": "One board as a list row or header shows it.",
+      "properties": {
+        "activeMemberCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "epoch": {
+          "$ref": "#/$defs/BoardEpoch"
+        },
+        "highWater": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastEventAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "planRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "readOnly": {
+          "description": "History is damaged or from a newer build; the board can be read but not written.",
+          "type": "boolean"
+        },
+        "retainedFromSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tombstoned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId",
+        "ownerThreadId",
+        "epoch",
+        "highWater",
+        "retainedFromSeq",
+        "activeMemberCount",
+        "planRevision",
+        "tombstoned",
+        "readOnly"
+      ],
+      "type": "object"
+    },
+    "BoardSystemChange": {
+      "description": "The membership change a `system` event records.",
+      "oneOf": [
+        {
+          "properties": {
+            "membership": {
+              "$ref": "#/$defs/BoardMembership"
+            },
+            "type": {
+              "const": "member_joined",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "membership"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "memberId": {
+              "$ref": "#/$defs/BoardMemberId"
+            },
+            "membershipGeneration": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "member_left",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "memberId",
+            "membershipGeneration"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "tombstoned",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoardThreadBoard": {
+      "description": "One board a thread belongs to, as `list_for_thread` returns it.",
+      "properties": {
+        "membership": {
+          "$ref": "#/$defs/BoardMembership"
+        },
+        "summary": {
+          "$ref": "#/$defs/BoardSummary"
+        }
+      },
+      "required": [
+        "summary",
+        "membership"
+      ],
+      "type": "object"
+    },
+    "BoardThreadBoards": {
+      "description": "Answer to `list_for_thread`: the thread's own board first, then the boards it joined, by board id.",
+      "properties": {
+        "boards": {
+          "items": {
+            "$ref": "#/$defs/BoardThreadBoard"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "truncated": {
+          "description": "More than [BOARD_WS_LIST_MAX] boards matched; the rest were left out.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "boards"
+      ],
+      "type": "object"
+    },
+    "BoardTrustPartition": {
+      "description": "Which trust partition a membership belongs to. External members (channels, remote peers) never mix\nauthority with personal ones.",
+      "enum": [
+        "personal",
+        "external"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer to a `board_action` (`commandResult.value.boardAction`), tagged like the action.",
+  "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "post",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardPostResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "ack",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardAckResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "join",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardJoinResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "leave",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardLeaveResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "plan_update",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardPlanUpdateResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "read",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardReadResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "members",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardMembersResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "plan_read",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardPlanReadResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "summary",
+          "type": "string"
+        },
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the owner never created a board."
+        }
+      },
+      "required": [
+        "action",
+        "boardId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "list_for_thread",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardThreadBoards"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "join_thread",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardJoinResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "BoardWsActionResult"
+}

@@ -1,0 +1,65 @@
+//! `ClientFrame` variants, part 12 of 12: the thread board (capability [crate::BOARD_WS_CAPABILITY]):
+//! watching a board live and the person's board actions. Calls `client_frame_enum!` in `subscribe.rs`.
+
+macro_rules! client_frame_board {
+    ($($variants:tt)*) => {
+        client_frame_enum! {
+            $($variants)*
+            /// Watch a board: answered by a `command_result` whose `boardSubscription` carries the board's
+            /// summary (absent when the owner has none yet; nothing is created), then `board_update` frames for
+            /// what commits after `afterSeq`. With `afterSeq` (and the `epoch` it belongs to) a reconnecting
+            /// client gets the events it missed first, without duplicates; a cursor the board no longer keeps
+            /// answers `cursor_expired`, another epoch `epoch_mismatch` (the error's `details` is the
+            /// [crate::BoardErrorBody]). A second subscribe to the same board replaces the first. Read-only.
+            #[serde(deserialize_with = "closed_subscribe_board")]
+            #[schemars(extend("additionalProperties" = false))]
+            SubscribeBoard {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                board_id: crate::BoardId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_nonnull"
+                )]
+                #[ts(optional, as = "Option<u64>")]
+                #[schemars(with = "u64")]
+                after_seq: Option<u64>,
+                /// The epoch `afterSeq` belongs to; required with `afterSeq`.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::BoardEpoch")]
+                epoch: Option<crate::BoardEpoch>,
+            },
+            /// Stop watching a board; answered by an empty `command_result` (also when it was not watched).
+            #[serde(deserialize_with = "closed_unsubscribe_board")]
+            #[schemars(extend("additionalProperties" = false))]
+            UnsubscribeBoard {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                board_id: crate::BoardId,
+            },
+            /// One board action by the person ([crate::BoardWsAction]); answered by a `command_result` whose
+            /// `boardAction` is the [crate::BoardWsActionResult]. A refusal's `reason` is the board error
+            /// code and its `details` the [crate::BoardErrorBody]. `post` is kept idempotent by its own
+            /// `input.clientRequestId`.
+            #[serde(deserialize_with = "closed_board_action")]
+            #[schemars(extend("additionalProperties" = false))]
+            BoardAction {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                action: crate::BoardWsAction,
+            },
+        }
+    };
+}

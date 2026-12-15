@@ -98,6 +98,8 @@ pub(super) async fn connection(
     let search_gate = crate::search::ws::Gate::default();
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
+    // Boards this connection watches (ws/board.rs); dropping it at the end ends their tasks.
+    let mut board_conn = board::BoardConn::default();
     // Remote-thread Files, terminal and Git panel streams (lane N9).
     let mut remote_panel_conn = Box::new(remote_panel::RemotePanelConn::default());
     // Machine-scoped remote settings and providers streams/RPCs.
@@ -576,6 +578,12 @@ pub(super) async fn connection(
                         };
                         // Codex lifecycle hook discovery and trust updates: served directly through WsHost,
                         // outside the command lock (remote-addressed frames were already forwarded above).
+                        // Thread boards (board_ws/1): subscriptions and the person's board actions, served by
+                        // ws/board.rs outside the command lock.
+                        let frame = match board::take_frame(frame) {
+                            Ok(taken) => { board::serve(app.board.as_ref(), app.host.store(), &tx, &mut board_conn, taken); continue; }
+                            Err(frame) => frame,
+                        };
                         let frame = match codex_hooks::take_frame(frame) {
                             Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, codex_hooks::serve(&*host, taken).await) }); continue; }
                             Err(frame) => frame,

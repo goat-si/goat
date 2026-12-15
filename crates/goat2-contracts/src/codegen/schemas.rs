@@ -473,5 +473,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BoardPlanReadResult>(&mut files, "BoardPlanReadResult");
     schema_file::<BoardPlanUpdateInput>(&mut files, "BoardPlanUpdateInput");
     schema_file::<BoardPlanUpdateResult>(&mut files, "BoardPlanUpdateResult");
+    schema_file::<BoardWsActionResult>(&mut files, "BoardWsActionResult");
+    schema_file::<BoardSubscription>(&mut files, "BoardSubscription");
+    schema_file::<BoardThreadBoard>(&mut files, "BoardThreadBoard");
+    schema_file::<BoardThreadBoards>(&mut files, "BoardThreadBoards");
     files
 }

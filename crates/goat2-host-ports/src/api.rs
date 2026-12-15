@@ -766,6 +766,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         None
     }
+    /// The host's thread boards (capability [goat2_contracts::BOARD_WS_CAPABILITY]); `None` = this
+    /// host serves no board frames.
+    fn board(&self) -> Option<Arc<crate::board::HostBoardRuntime>> {
+        None
+    }
     /// Whether the thread still works in its folder: a run, a run start, an open ask or resend, a
     /// worktree being prepared, or live subagents after its run ended (host-core `card_is_busy`).
     /// A host without that runtime state answers true, so a checkpoint file restore refuses.

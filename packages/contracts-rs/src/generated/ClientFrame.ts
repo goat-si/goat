@@ -8,6 +8,9 @@ import type { ArtifactKind } from "./ArtifactKind.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
+import type { BoardEpoch } from "./BoardEpoch.ts";
+import type { BoardId } from "./BoardId.ts";
+import type { BoardWsAction } from "./BoardWsAction.ts";
 import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
 import type { BotConnectorBindings } from "./BotConnectorBindings.ts";
@@ -1564,4 +1567,8 @@ held?: boolean,
 /**
  * Optimistic CAS revision from the caller's latest queue snapshot.
  */
-expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "create_side_chat", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, title?: string, prompt?: string, modelSelection?: ModelSelection, contextRecords?: Array<ComposerContextRecord>, } | { "type": "pre_compact_fork", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, force?: boolean, title?: string, };
+expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "create_side_chat", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, title?: string, prompt?: string, modelSelection?: ModelSelection, contextRecords?: Array<ComposerContextRecord>, } | { "type": "pre_compact_fork", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, force?: boolean, title?: string, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
+/**
+ * The epoch `afterSeq` belongs to; required with `afterSeq`.
+ */
+epoch?: BoardEpoch, } | { "type": "unsubscribe_board", reqId: string, boardId: BoardId, } | { "type": "board_action", reqId: string, clientRequestId: string, action: BoardWsAction, };
