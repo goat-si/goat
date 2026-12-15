@@ -22,6 +22,8 @@ const route = vi.hoisted(() => ({
   screenMember: undefined as string | null | undefined,
   connected: true,
   refusedBy: null as string | null,
+  historyStatus: "live" as string,
+  historyError: null as unknown,
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -59,7 +61,16 @@ vi.mock(import("@goat2/client-runtime/goatBot"), async (original) => ({
   goatBotRefusedText: (await original()).goatBotRefusedText,
 }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => route.shell }));
-vi.mock("../../state/threads", () => ({ threadEnvironment: { visit: "visit" } }));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    threadEnvironment: { visit: "visit" },
+    environmentThreadDetails: {
+      statusAtom: () => Atom.make(route.historyStatus),
+      errorAtom: () => Atom.make(route.historyError),
+    },
+  };
+});
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => route.visit }));
 vi.mock("./useMobileGoatBotHomeMode", () => ({
   useMobileGoatBotHomeMode: () => ({
@@ -102,6 +113,11 @@ vi.mock("./GoatBotScreen", () => ({
 }));
 
 import { GoatBotRouteScreen } from "./GoatBotRouteScreen";
+import {
+  resetDetailRoutePreloadsForTests,
+  scheduleDetailRouteGroupPreload,
+} from "../../deferred-route-screens";
+import { OPENING_CHAT_PRELOAD_HOLD_MAX_MS } from "./GoatBotRouteScreen";
 
 const at = (minute: number) => `2026-11-11T10:${String(minute).padStart(2, "0")}:00.000Z`;
 type RouteProps = Parameters<typeof GoatBotRouteScreen>[0];
@@ -327,5 +343,109 @@ it("shows access refusal instead of a loading skeleton after the member is purge
     route.refusedBy = null;
     route.member = null;
     await act(async () => root.unmount());
+  }
+});
+
+// Idle route warmups evaluate whole route module graphs on the JS thread. While a tapped chat's
+// history is still arriving they wait, so the snapshot and the first touch are not queued behind them.
+function openChat(status: string, options: { connected?: boolean; error?: unknown } = {}) {
+  resetDetailRoutePreloadsForTests();
+  Object.assign(route, {
+    focused: true,
+    foreground: true,
+    active: true,
+    connected: options.connected ?? true,
+    threadId: "opening-thread",
+    historyStatus: status,
+    historyError: options.error ?? null,
+  });
+  route.member = null;
+  route.shell = { lastVisitedAt: at(1) };
+  route.preview = { unread: false, at: at(1) };
+  const idle: Array<() => void> = [];
+  const warm = vi.fn();
+  return {
+    warm,
+    schedule: () => scheduleDetailRouteGroupPreload("goat-bot", (run) => idle.push(run), warm),
+    flushIdle: () => {
+      for (let run = idle.shift(); run; run = idle.shift()) run();
+    },
+  };
+}
+
+it("parks idle route warmups while the opened chat's history is still arriving, then runs each once", async () => {
+  for (const status of ["empty", "synchronizing"]) {
+    const chat = openChat(status);
+    const view = await mount();
+    chat.schedule();
+    chat.flushIdle();
+    expect(chat.warm, status).not.toHaveBeenCalled();
+    route.historyStatus = "live";
+    await view.show();
+    chat.flushIdle();
+    expect(chat.warm, status).toHaveBeenCalledExactlyOnceWith("goat-bot");
+    await view.unmount();
+  }
+  route.historyStatus = "live";
+});
+
+it("does not park warmups for a chat with nothing on its way: live, cached after an error, failed, or offline", async () => {
+  const cases = [
+    { status: "live" },
+    { status: "cached", error: "stream closed" },
+    { status: "empty", error: "not found" },
+    { status: "synchronizing", connected: false },
+  ];
+  for (const { status, ...options } of cases) {
+    const chat = openChat(status, options);
+    const view = await mount();
+    chat.schedule();
+    chat.flushIdle();
+    expect(chat.warm, JSON.stringify({ status, ...options })).toHaveBeenCalledExactlyOnceWith("goat-bot");
+    await view.unmount();
+  }
+  Object.assign(route, { historyStatus: "live", historyError: null, connected: true });
+});
+
+it("releases parked warmups when the person leaves the chat before its history arrives", async () => {
+  const blurred = openChat("synchronizing");
+  const view = await mount();
+  blurred.schedule();
+  blurred.flushIdle();
+  expect(blurred.warm).not.toHaveBeenCalled();
+  route.focused = false;
+  await view.show();
+  blurred.flushIdle();
+  expect(blurred.warm).toHaveBeenCalledExactlyOnceWith("goat-bot");
+  await view.unmount();
+
+  const closed = openChat("synchronizing");
+  const reopened = await mount();
+  closed.schedule();
+  closed.flushIdle();
+  expect(closed.warm).not.toHaveBeenCalled();
+  await reopened.unmount();
+  closed.flushIdle();
+  expect(closed.warm).toHaveBeenCalledExactlyOnceWith("goat-bot");
+  route.historyStatus = "live";
+});
+
+it("stops parking warmups after a bounded wait when the history never settles", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const chat = openChat("synchronizing");
+    const view = await mount();
+    chat.schedule();
+    chat.flushIdle();
+    await act(async () => vi.advanceTimersByTime(OPENING_CHAT_PRELOAD_HOLD_MAX_MS - 1));
+    chat.flushIdle();
+    expect(chat.warm).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1));
+    chat.flushIdle();
+    expect(chat.warm).toHaveBeenCalledExactlyOnceWith("goat-bot");
+    await view.unmount();
+  } finally {
+    vi.useRealTimers();
+    route.historyStatus = "live";
   }
 });
