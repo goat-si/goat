@@ -823,3 +823,104 @@ async fn cjk_and_korean_user_facts_ground_reliably_while_ungrounded_and_pem_bodi
     );
     assert!(out_xlang.entries[0].bullets[0].contains("도쿄"));
 }
+
+#[test]
+fn live_fallback_rejects_unknown_auth_missing_and_cached_models() {
+    let mut entries = providers(&[
+        ("unknown", "claudeAgent", &["claude-haiku-5-5"]),
+        ("cached", "antigravity", &["gemini-4-hydrogen"]),
+        ("empty", "codex", &[]),
+        ("ready", "claudeAgent", &["live-chat-v42"]),
+    ]);
+    entries[0].probe.auth.status = ServerProviderAuthStatus::Unknown;
+    entries[1].probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Cached);
+    let routes = resolve_stage1_extraction_routes(
+        Some(&model_sel("empty", "phantom")),
+        None,
+        &entries,
+        &Default::default(),
+        None,
+        |_| true,
+        |_| (None, None),
+    );
+    assert_eq!(
+        routes.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
+        ["live-chat-v42"]
+    );
+    let pool = crate::memory::dream::dream_candidates_from_provider_entries(&entries);
+    assert!(!pool[0].authenticated);
+    assert!(!pool[1].ready);
+}
+
+async fn extract_live(
+    entries: Vec<ServerProviderEntry>,
+    session: Option<ModelSelection>,
+) -> Vec<String> {
+    let dir = tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let factory: Arc<dyn EngineFactory> = Arc::new(StubTextGenFactory {
+        responses: Mutex::new(HashMap::from([
+            (
+                "claude-haiku-5-5".into(),
+                Ok(serde_json::json!({"userFacts":[],"assistantDecisions":[]})),
+            ),
+            (
+                "gemini-4-hydrogen".into(),
+                Ok(serde_json::json!({"malformed":true})),
+            ),
+        ])),
+        calls: calls.clone(),
+    });
+    let lookup = Arc::new(StubLookup {
+        factories: entries
+            .iter()
+            .map(|p| (p.instance_id.as_str().to_owned(), factory.clone()))
+            .collect(),
+        entries,
+        configured_hint: None,
+    });
+    let mut digest = sample_digest();
+    digest.session_model = session;
+    digest.user_messages = vec!["Always run cargo test before pushing a pull request.".to_owned()];
+    let result = extract_digest_with_llm_async(
+        Stage1ExtractContext {
+            memory_root: dir.path().to_owned(),
+            device_id: "hub".into(),
+            memory_enabled: true,
+            llm: Some(Arc::new(BridgedEpisodicLlmExtractor::new(lookup))),
+            shard_write_lock: Arc::default(),
+            cancel: Arc::default(),
+            cancel_notify: Arc::default(),
+        },
+        digest,
+    )
+    .await
+    .unwrap();
+    assert!(result.appended);
+    assert!(result.entries[0].bullets[0].contains("cargo test"));
+    calls.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn live_fallback_codex_extraction_is_local() {
+    let calls = extract_live(
+        providers(&[("codex", "codex", &["gpt-6-luna"])]),
+        Some(model_sel("codex", "gpt-6-luna")),
+    )
+    .await;
+    assert!(calls.is_empty());
+}
+
+#[tokio::test]
+async fn live_fallback_empty_then_malformed_extracts_locally() {
+    let calls = extract_live(
+        providers(&[
+            ("claudeAgent", "claudeAgent", &["claude-haiku-5-5"]),
+            ("antigravity", "antigravity", &["gemini-4-hydrogen"]),
+            ("extra", "claudeAgent", &["other-mini"]),
+        ]),
+        None,
+    )
+    .await;
+    assert_eq!(calls, ["claude-haiku-5-5", "gemini-4-hydrogen"]);
+}

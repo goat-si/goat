@@ -318,3 +318,247 @@ async fn one_time_zero_edit_recovery_requeues_recent_entries_idempotently() {
         "recovery must be strictly one-time and idempotent"
     );
 }
+
+struct LivePool;
+impl DreamProviderPool for LivePool {
+    fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+        vec![
+            cand("codex", "codex", &["gpt-6-luna", "other-chat"]),
+            cand("claudeAgent", "claudeAgent", &["claude-haiku-5-5"]),
+            cand("antigravity", "antigravity", &["gemini-4-hydrogen"]),
+        ]
+    }
+}
+
+struct RetryRunner {
+    calls: Mutex<Vec<String>>,
+    failure: &'static str,
+}
+
+#[async_trait]
+impl DreamAgenticRunner for RetryRunner {
+    async fn run_agentic_dream(
+        &self,
+        req: AgenticDreamRequest,
+    ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+        let label = resolved_model_for_tier(&req.tier).unwrap();
+        self.calls.lock().unwrap().push(label.clone());
+        if self.failure == "l1" {
+            for path in ["MEMORY.md", "USER.md"] {
+                req.sandbox.propose_edit(path.into(), format!("# Rules\n\n## Current\n- Always run cargo test before deployment on {}.\n",req.today), None).await.unwrap();
+            }
+        } else if label.starts_with("codex/") || self.failure == "all" {
+            match self.failure {
+                "empty" => return Ok(AgenticDreamOutput::default()),
+                "timeout" => return std::future::pending().await,
+                _ => {
+                    return Err(DreamSemanticError::ModelFailure {
+                        reason: format!("{}:private detail", self.failure),
+                    });
+                }
+            }
+        } else {
+            assert!(req.pinned_options.is_none());
+            req.sandbox
+                .propose_edit(
+                    "entities/runner.md".into(),
+                    "# Runner\n\n## Current\n- Always run cargo test before deployment.\n".into(),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        Ok(AgenticDreamOutput {
+            staged_edits: req.sandbox.snapshot_staged_edits(),
+            turns: 1,
+            ..Default::default()
+        })
+    }
+}
+
+fn seed_live(svc: &MemoryService, id: u8) {
+    let dir = svc.memory_root().join("episodic/2026-12-12");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("dev{id}.md")),format!("# Episodic Log — 2026-12-12 (device: dev{id})\n\n## 10:00 UTC · thread:thr-live\n<!-- e:01JLIVE000000000000000000{id} src:user observed:2026-12-12 scope:shared -->\n- Always run cargo test before deployment.\n")).unwrap();
+}
+
+fn live_service(
+    failure: &'static str,
+) -> (tempfile::TempDir, Arc<MemoryService>, Arc<RetryRunner>) {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "local", true, false).unwrap();
+    let runner = Arc::new(RetryRunner {
+        calls: Mutex::default(),
+        failure,
+    });
+    svc.dream_engine().set_provider_pool(Arc::new(LivePool));
+    svc.dream_engine().set_agentic_runner(runner.clone());
+    (dir, svc, runner)
+}
+
+async fn assert_retry(failure: &'static str) {
+    let (_dir, svc, runner) = live_service(failure);
+    seed_live(&svc, 1);
+    let result = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            model_policy: Some(DreamModelPolicy::Pinned {
+                provider_instance_id: "codex".into(),
+                model_id: "other-chat".into(),
+            }),
+            pinned_options: Some(vec![]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        *runner.calls.lock().unwrap(),
+        ["codex/other-chat", "claudeAgent/claude-haiku-5-5"],
+        "{failure}"
+    );
+    assert_eq!(result.entries_consumed, 1);
+    assert!(svc.memory_root().join("entities/runner.md").exists());
+    assert!(svc.current_dream_stage().is_none());
+    let reason = result.fallback_reason.unwrap();
+    assert!(!reason.contains("private detail"));
+    let skipped = svc
+        .run_transactional_dream_now(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(skipped.report.status, MemoryDreamStatus::Skipped);
+    let status = svc.refresh_status_now().await.unwrap();
+    assert_eq!(
+        status.dream_last_run_model.as_deref(),
+        Some("claudeAgent/claude-haiku-5-5")
+    );
+    assert_eq!(status.dream_last_run_tier.as_deref(), Some("agentic"));
+    assert_eq!(status.dream_fallback_reason, Some(reason));
+}
+#[tokio::test(start_paused = true)]
+async fn live_fallback_retry_429() {
+    assert_retry("429").await;
+}
+#[tokio::test(start_paused = true)]
+async fn live_fallback_retry_agentic_auth_required() {
+    assert_retry("agentic_auth_required").await;
+}
+#[tokio::test(start_paused = true)]
+async fn live_fallback_retry_invalid_model() {
+    assert_retry("invalid_model").await;
+}
+#[tokio::test(start_paused = true)]
+async fn live_fallback_retry_timeout() {
+    assert_retry("timeout").await;
+}
+#[tokio::test(start_paused = true)]
+async fn live_fallback_retry_empty() {
+    assert_retry("empty").await;
+}
+
+#[tokio::test]
+async fn live_fallback_stale_pin_and_exhaustion_are_bounded() {
+    let (_dir, svc, runner) = live_service("all");
+    seed_live(&svc, 1);
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            model_policy: Some(DreamModelPolicy::Pinned {
+                provider_instance_id: "codex".into(),
+                model_id: "gone".into(),
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        *runner.calls.lock().unwrap(),
+        ["codex/gpt-6-luna", "claudeAgent/claude-haiku-5-5"]
+    );
+    assert_eq!(out.executed_mode, "deterministic");
+    assert!(out.resolved_model.is_none());
+    assert!(out.fallback_reason.unwrap().contains("model_failure"));
+    assert!(!out.file_changes.is_empty());
+    assert_eq!(out.entries_consumed, 1);
+    assert!(svc.current_dream_stage().is_none());
+}
+
+#[tokio::test]
+async fn live_fallback_automatic_l1_preserves_both_prior_proposals() {
+    let (_dir, svc, _runner) = live_service("l1");
+    let now = chrono::Utc::now();
+    let mut original = Vec::new();
+    for i in 1..=2 {
+        seed_live(&svc, i);
+        svc.dream_engine()
+            .cursor_store()
+            .record_completed_session()
+            .unwrap();
+        let out = svc
+            .run_transactional_dream_at(
+                TransactionalDreamOptions {
+                    require_l1_approval: true,
+                    auto_min_sessions: 1,
+                    ..Default::default()
+                },
+                now + chrono::Duration::days(i64::from(i)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.report.status, MemoryDreamStatus::Completed);
+        let pending = svc.dream_engine().pending_l1_approvals().unwrap();
+        assert_eq!(pending.len(), 2);
+        if i == 1 {
+            original = pending;
+        } else {
+            assert_eq!(pending, original);
+            assert_eq!(out.entries_consumed, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_fallback_idle_tick_does_not_archive_tasks() {
+    let (_dir, svc, _runner) = live_service("all");
+    let task = svc.memory_root().join("tasks/checks.md");
+    std::fs::create_dir_all(task.parent().unwrap()).unwrap();
+    let before = "# Checks\n\n## Current\n- [x] Verify completed workspace checks.\n";
+    std::fs::write(&task, before).unwrap();
+    let skip = svc
+        .run_transactional_dream_now(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(skip.report.status, MemoryDreamStatus::Skipped);
+    assert_eq!(std::fs::read_to_string(&task).unwrap(), before);
+}
+
+#[tokio::test]
+async fn live_fallback_empty_batch_preserves_progress() {
+    let (_dir, svc, _runner) = live_service("all");
+    let store = svc.dream_engine().cursor_store();
+    store.record_completed_session().unwrap();
+    svc.run_transactional_dream_now(TransactionalDreamOptions {
+        force: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let cursor = store.load().unwrap();
+    assert_eq!(cursor.completed_sessions_since_dream, 1);
+    assert!(cursor.last_dream_at.is_none());
+}
+
+#[tokio::test]
+async fn live_fallback_first_completed_session_is_due() {
+    let (_dir, svc, runner) = live_service("all");
+    seed_live(&svc, 1);
+    svc.dream_engine()
+        .cursor_store()
+        .record_completed_session()
+        .unwrap();
+    let out = svc
+        .run_transactional_dream_now(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(out.entries_consumed, 1);
+    assert_eq!(runner.calls.lock().unwrap().len(), 2);
+}

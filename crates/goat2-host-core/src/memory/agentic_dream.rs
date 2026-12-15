@@ -156,6 +156,7 @@ mod tests {
     }
 
     struct FakeCodexLunaFactory {
+        only_model: Option<&'static str>,
         started_specs: Mutex<Vec<SessionSpec>>,
         answers: Arc<Mutex<Vec<(String, RequestOutcome)>>>,
         shutdown_called: Arc<std::sync::atomic::AtomicBool>,
@@ -206,7 +207,7 @@ mod tests {
             &self,
             _: &ProviderTarget,
         ) -> Result<ProviderProbeResult, EngineError> {
-            Ok(serde_json::from_value(json!({
+            let mut probe: ProviderProbeResult = serde_json::from_value(json!({
                 "installed": true,
                 "version": null,
                 "status": "ready",
@@ -215,9 +216,17 @@ mod tests {
                     { "slug": "gpt-6-luna", "name": "GPT-6 Luna", "isCustom": false, "supportsTextGeneration": true },
                     { "slug": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "isCustom": false, "supportsTextGeneration": true }
                 ],
-                "checkedAt": "2026-12-12T00:00:00Z"
+                "checkedAt": chrono::Utc::now().to_rfc3339()
             }))
-            .unwrap())
+            .unwrap();
+            if let Some(model) = self.only_model {
+                if model == "stale-chat" {
+                    probe.catalog_fetched_at = Some("2001-01-01T00:00:00Z".into());
+                }
+                probe.models.truncate(1);
+                probe.models[0].slug = model.to_owned();
+            }
+            Ok(probe)
         }
     }
 
@@ -230,6 +239,7 @@ mod tests {
         let answers = Arc::new(Mutex::new(Vec::new()));
         let shutdown_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let codex_factory = Arc::new(FakeCodexLunaFactory {
+            only_model: None,
             started_specs: Mutex::new(Vec::new()),
             answers: Arc::clone(&answers),
             shutdown_called: Arc::clone(&shutdown_called),
@@ -413,5 +423,84 @@ mod tests {
         );
 
         host.shutdown().await;
+    }
+
+    async fn cold_hub(driver: &str, stale: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let factory = Arc::new(FakeCodexLunaFactory {
+            only_model: Some(if stale { "stale-chat" } else { "live-chat-v42" }),
+            started_specs: Mutex::default(),
+            answers: Arc::default(),
+            shutdown_called: Arc::default(),
+        });
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let host = crate::core::Host::open_with_factories(
+            crate::core::HostOptions::new(
+                data.clone(),
+                1,
+                "test".into(),
+                data.to_string_lossy().into_owned(),
+            ),
+            Arc::new(store),
+            [(driver.to_owned(), factory.clone() as Arc<dyn EngineFactory>)]
+                .into_iter()
+                .collect(),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.start_memory_v2_subsystems();
+        let memory = host.inner.secrets.memory().clone();
+        if stale {
+            host.inner.providers.refresh(&host, None).await.unwrap();
+        }
+        let ep = memory.memory_root().join("episodic/2026-12-12");
+        std::fs::create_dir_all(&ep).unwrap();
+        std::fs::write(ep.join("dev.md"), "# Episodic Log — 2026-12-12 (device: dev)\n\n## 10:00 UTC · thread:t-e2e\n<!-- e:01JAGENTICHOST00000000001 src:user observed:2026-12-12 scope:shared -->\n- GOAT Dreaming runs via a sandboxed multi-turn MCP agent.\n").unwrap();
+        let out = memory
+            .run_transactional_dream_now(crate::memory::dream::TransactionalDreamOptions {
+                force: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        host.shutdown().await;
+        if stale {
+            assert!(factory.started_specs.lock().unwrap().is_empty());
+            assert_eq!(out.executed_mode, "deterministic");
+            return;
+        }
+        assert_eq!(
+            out.resolved_model,
+            Some(format!("{driver}/live-chat-v42")),
+            "{:?}",
+            out.fallback_reason
+        );
+        assert_eq!(out.entries_consumed, 1);
+        assert_eq!(factory.started_specs.lock().unwrap().len(), 1);
+        assert!(
+            memory
+                .memory_root()
+                .join("entities/goat-agentic.md")
+                .is_file()
+        );
+        assert!(factory.shutdown_called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn cold_hub_codex() {
+        cold_hub("codex", false).await;
+    }
+    #[tokio::test]
+    async fn cold_hub_antigravity() {
+        cold_hub("antigravity", false).await;
+    }
+    #[tokio::test]
+    async fn cold_hub_claude() {
+        cold_hub("claudeAgent", false).await;
+    }
+    #[tokio::test]
+    async fn cold_hub_stale_catalog_survives_refresh() {
+        cold_hub("codex", true).await;
     }
 }
