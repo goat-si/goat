@@ -211,6 +211,36 @@ describe("RoutinesSettingsPage", () => {
       routineId ? `[data-routine-row="${routineId}"] select[data-routine-bot-select]` : "form select[data-routine-bot-select]",
     );
 
+  it("starts active, recovers paused rows after a toggle, and keeps search misses distinct", async () => {
+    const { store, toggleSpy } = makeMemoryStore([
+      makeRoutine({ id: "a", title: "Digest", enabled: false }),
+      makeRoutine({ id: "b", title: "Review", lastRunStatus: "failed" }),
+    ]);
+    const { container } = await renderRoutinesPage({ store });
+    const rows = () => [...container.querySelectorAll("[data-routine-row]")].map(row => row.getAttribute("data-routine-row"));
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    expect(rows()).toEqual(["b"]);
+    expect(container.querySelector('[data-routine-filter="active"]')?.textContent).toBe("Active (1)");
+    await click('[role="switch"]');
+    expect(toggleSpy).toHaveBeenCalledWith("b", false);
+    expect(rows()).toEqual([]);
+    expect(container.textContent).toContain("No active routines");
+    expect(container.querySelector("[data-view-paused]")?.textContent).toBe("View paused routines (2)");
+    await click("[data-view-paused]");
+    expect(rows()).toEqual(["a", "b"]);
+    await click('[role="switch"]');
+    expect(rows()).toEqual(["b"]);
+    await click('[data-routine-filter="all"]');
+    expect(rows()).toEqual(["a", "b"]);
+    await click('[data-routine-filter="active"]');
+    expect(rows()).toEqual(["a"]);
+    await act(async () => setNativeValue(container.querySelector("input[type=search]")!, "Review"));
+    expect(rows()).toEqual([]);
+    expect(container.querySelector("[data-view-paused]")).toBeNull();
+    await click('[data-routine-filter="paused"]');
+    expect(rows()).toEqual(["b"]);
+  });
+
   it("labels every routine with the bot that owns it and reassigns it from the row", async () => {
     const { store, updateSpy } = makeMemoryStore([
       makeRoutine({ id: "r-main", title: "Main brief", boundThreadId: "t-main" }),
@@ -446,6 +476,8 @@ describe("RoutinesSettingsPage", () => {
     const { container } = await renderRoutinesPage({ store, onOpenThread });
     await flush();
 
+    expect(container.querySelector('[data-routine-row="r-fixed"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-routine-filter="all"]')!.click());
     expect(container.textContent).toContain("Every 30 min");
     expect(container.textContent).toContain("Mon, Wed, Fri at 09:30");
     expect(container.textContent).toContain("Webhook");

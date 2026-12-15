@@ -214,6 +214,12 @@ describe("RoutinesMode + RoutinesSidebar", () => {
     expect(container.querySelector('[data-routines-sidebar-count="paused"]')?.textContent).toBe("1");
     expect(container.querySelector('[data-routines-sidebar-count="failed"]')?.textContent).toBe("1");
 
+    expect(container.querySelector('[data-routines-sidebar-filter="active"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelectorAll("[data-routine-row]")).toHaveLength(2);
+    expect(container.querySelector('[data-routine-sidebar-item="r-paused"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-routine-filter="all"]')!.click());
+    expect(container.querySelectorAll("[data-routine-row]")).toHaveLength(3);
+
     // Routine rows show status dots, cadence, and ON/OFF state.
     const activeItem = container.querySelector<HTMLButtonElement>('[data-routine-sidebar-item="r-active"]');
     const pausedItem = container.querySelector<HTMLButtonElement>('[data-routine-sidebar-item="r-paused"]');
