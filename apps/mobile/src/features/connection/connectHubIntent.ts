@@ -16,7 +16,7 @@ export function resolveConnectHubIntent(input: {
 }
 
 const HUB_SCAN_HINT =
-  "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.";
+  "In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code.";
 
 export const CONNECT_HUB_COPY = {
   hub: { title: "Pair a machine", scanHint: HUB_SCAN_HINT },
@@ -30,7 +30,7 @@ export const CONNECT_HUB_COPY = {
   },
   "add-route": {
     title: "Add route",
-    scanHint: "Scan the code from goat pair or desktop Connections settings",
+    scanHint: "Scan the code from goat pair or open Settings › Machines › Devices that can connect › Pair a device in GOAT Desktop and scan the QR code.",
   },
 } satisfies Record<ConnectHubIntent, { title: string; scanHint: string }>;
 

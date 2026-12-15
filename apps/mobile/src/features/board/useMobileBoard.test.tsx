@@ -14,7 +14,7 @@ vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => Asyn
 vi.mock("../../state/goat2PhoneCapabilities", () => ({ GOAT2_PHONE_CAPABILITY_BOARD_WS: "board_ws/1", useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: f.supported ? ["board_ws/1"] : [] }) }));
 vi.mock("../../connection/board-core", () => ({ BOARD_LOCAL_MACHINE: "local", resolveBoardCoreNative: async () => f.native ? {} : null, createBoardCoreSession: () => ({ attach: f.attach, apply: f.apply, drain: f.drain, detach: f.detach, markRead: f.markRead }) }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
-import { useMobileBoard, useMobileBoardPeek, type MobileBoardController, type MobileBoardPeek } from "./useMobileBoard";
+import { useMobileBoard, useMobileBoardPeek, type MobileBoardController } from "./useMobileBoard";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const environmentId = EnvironmentId.make("env");
@@ -47,7 +47,7 @@ beforeEach(() => {
 });
 async function mount(peek = false) {
   let board: MobileBoardController | undefined;
-  let view: MobileBoardPeek | undefined;
+  let view: ReturnType<typeof useMobileBoardPeek> | undefined;
   function Probe() { if (peek) view = useMobileBoardPeek({ environmentId, ownerThreadId: threadId, enabled: true }); else board = useMobileBoard({ environmentId, threadId, enabled: true }); return null; }
   const root = createRoot(document.createElement("div"));
   await act(async () => { root.render(<Probe />); });
@@ -134,5 +134,25 @@ describe("useMobileBoard", () => {
   it("peek reports a missing board without reading its plan or members", async () => {
     const result = await mount(true); expect(result.peek()).toMatchObject({ status: "ready", summary: null, plan: null, members: [] });
     expect(f.actions).toHaveLength(1); result.unmount();
+  });
+  it("peek reads the board again after a join succeeds, and not after a refusal", async () => {
+    const result = await mount(true);
+    expect(f.actions.map((item) => (item as { action: string }).action)).toEqual(["summary"]);
+    await act(async () => { await expect(result.peek().joinThread(ThreadId.make("worker"))).resolves.toEqual({ ok: true }); });
+    expect(f.actions.map((item) => (item as { action: string }).action)).toEqual(["summary", "join_thread", "summary"]);
+    f.client["goat2.boardAction"] = (input: { action: string }) => { f.actions.push(input); return Effect.fail({ reason: "read_only", message: "read only" }); };
+    f.actions = [];
+    await act(async () => { await expect(result.peek().joinThread(ThreadId.make("worker"))).resolves.toMatchObject({ ok: false, code: "read_only" }); });
+    expect(f.actions.map((item) => (item as { action: string }).action)).toEqual(["join_thread"]);
+    result.unmount();
+  });
+  it("posts with the caller's clientRequestId so a retry repeats the same post", async () => {
+    f.client["goat2.boardAction"] = (input: { action: string }) => { f.actions.push(input); return Effect.succeed({ action: input.action }); };
+    const result = await mount();
+    await result.board().post({ kind: "instruction", text: "go", to: ["m-a"], clientRequestId: "stable-id" });
+    await result.board().post({ kind: "instruction", text: "go", to: ["m-a"] });
+    const posts = f.actions.filter((item) => (item as { action: string }).action === "post") as Array<{ input: { clientRequestId: string } }>;
+    expect(posts.map((item) => item.input.clientRequestId)).toEqual(["stable-id", "uuid"]);
+    result.unmount();
   });
 });

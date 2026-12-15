@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { SafeGTContext } from "../../i18n/safeGT";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { buildThreadFeed } from "../../lib/threadActivity";
 import { projected, userMessage } from "../../lib/threadActivity.testkit";
@@ -314,7 +315,6 @@ vi.mock("./WorkspaceMutationIdProvider", () => ({
 vi.mock("./PendingApprovalCard", () => ({ PendingApprovalCard: () => null }));
 vi.mock("./PendingRequestPagerBar", () => ({ PendingRequestPagerBar: () => null }));
 vi.mock("./MobileAutomationStrip", () => ({ MobileAutomationStrip: () => null }));
-vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (s: string) => s }));
 vi.mock("./PendingUserInputCard", () => ({ PendingUserInputCard: () => null }));
 vi.mock("./ComposerErrorNotice", () => ({ ComposerErrorNotice: () => null }));
 vi.mock("./LiveThreadWorkspaceBanner", () => ({ LiveThreadWorkspaceBanner: () => null }));
@@ -341,6 +341,7 @@ vi.mock("./ThreadComposer", () => ({
   COMPOSER_COLLAPSED_CHROME: 56,
   THREAD_COMPOSER_BOTTOM_GUTTER: 8,
   ThreadComposer: (props: {
+    readonly placeholder: string;
     readonly onStopThread: () => void;
     readonly persistence?: typeof mocks.persistence;
     readonly contentMaxWidth?: number;
@@ -352,6 +353,7 @@ vi.mock("./ThreadComposer", () => ({
       {
         type: "button",
         "data-testid": "composer-stop",
+        "data-placeholder": props.placeholder,
         onClick: props.onStopThread,
       },
       "Stop",
@@ -487,6 +489,28 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it.each([
+    [null, "Ask anything"],
+    [true, "Decline with feedback"],
+    [false, "Decline with a message"],
+  ] as const)("translates the composer placeholder for approval feedback %s", async (feedback, source) => {
+    const view = document.createElement("div");
+    const root = createRoot(view);
+    const activePendingApproval = feedback === null ? null : {
+      requestId: "approval", supportsFeedback: feedback,
+    } as ThreadDetailScreenProps["activePendingApproval"];
+    try {
+      await act(async () => root.render(
+        <SafeGTContext value={(text) => "KO:" + text}>
+          <ThreadDetailScreen {...makeProps(null, { activePendingApproval })} />
+        </SafeGTContext>,
+      ));
+      expect(view.querySelector("[data-placeholder]")?.getAttribute("data-placeholder")).toBe("KO:" + source);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   function persistent(run: string | null, paused: string | null, enabled = true) {

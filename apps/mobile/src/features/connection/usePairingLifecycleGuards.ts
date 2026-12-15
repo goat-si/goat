@@ -28,16 +28,17 @@ export function usePairedPenMachines(input: {
   const refreshPenMachines = async (options?: { readonly showLoading?: boolean }) => {
     const loadId = ++penMachinesLoadRef.current;
     if (options?.showLoading) setPenMachinesLoading(true);
-    await runWithFinally(
+    return runWithFinally(
       async () => {
         try {
           const handle = await getMobilePenMachines();
           const [list, pending] = await Promise.all([handle.list(), handle.listPendingNodeIds()]);
           if (!input.mountedRef.current) return;
-          if (penMachinesLoadRef.current !== loadId) return;
+          if (penMachinesLoadRef.current !== loadId) return list;
           setPenMachines((prev) => (prev.length === 0 && list.length === 0 ? prev : list));
           setPendingPenNodeIds(pending);
           setPenMachinesError((prev) => (prev === null ? prev : null));
+          return list;
         } catch (error) {
           if (!input.mountedRef.current) return;
           if (penMachinesLoadRef.current !== loadId) return;

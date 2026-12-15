@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
+import { fallbackTranslate } from "../../i18n/safeGT";
 import { mobileBotSuggestions, type MobileBotSuggestionId } from "./mobileBotSuggestions";
 
 const base: Parameters<typeof mobileBotSuggestions>[0] = {
@@ -13,7 +14,7 @@ const base: Parameters<typeof mobileBotSuggestions>[0] = {
   hidden: new Set<MobileBotSuggestionId>(),
 };
 const ids = (input: Partial<typeof base>) =>
-  mobileBotSuggestions({ ...base, ...input }).map((item) => item.id);
+  mobileBotSuggestions({ ...base, ...input }, fallbackTranslate).map((item) => item.id);
 
 it("suggests at most two next steps, most useful first", () => {
   expect(ids({})).toEqual(["pair-computer", "new-routine"]);
@@ -35,12 +36,12 @@ it("drops hidden suggestions and lets the next one in", () => {
 });
 
 it("names what each button starts, never a finished result", () => {
-  const [pair, routine] = mobileBotSuggestions(base);
+  const [pair, routine] = mobileBotSuggestions(base, fallbackTranslate);
   expect(pair?.action).toBe("Pair a computer");
   expect(pair?.body).toContain("You'll scan a code shown on that computer.");
   expect(routine?.action).toBe("Start in chat");
   expect(routine?.body).toContain("waits in your message box until you send it");
-  const main = mobileBotSuggestions({ ...base, member: false, computers: 3, routines: 1 });
+  const main = mobileBotSuggestions({ ...base, member: false, computers: 3, routines: 1 }, fallbackTranslate);
   expect(main.map((item) => [item.title, item.action])).toEqual([
     ["Customize Scout", "Open settings"],
   ]);

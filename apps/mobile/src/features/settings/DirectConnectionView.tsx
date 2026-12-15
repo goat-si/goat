@@ -94,7 +94,7 @@ function diagnosisDetail(gt: SafeGTFn, diagnosis: DirectDiagnosis | null, machin
     case "machine-silent":
       return gt("{machine} did not answer on its tailnet addresses. Check that Tailscale runs on both devices and that GOAT is open on {machine}.", { machine });
     case "not-listed":
-      return gt("{machine} no longer lists this phone. Pair it again from Settings › Machines › Devices on {machine}.", { machine });
+      return gt("{machine} no longer lists this phone. Pair it again from Settings › Machines › Devices that can connect › Pair a device on {machine}.", { machine });
     case "not-admitted":
       return gt("{machine} refused this phone. GOAT there may not be running, or this phone is no longer listed.", { machine });
     case "phone-offline":

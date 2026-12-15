@@ -945,7 +945,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
             </View>
             <Text className="mb-4 text-[14px] leading-5 text-foreground-muted">
               {gt(
-                "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code to manage bots, threads, and approvals from your phone.",
+                "In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code to manage bots, threads, and approvals from your phone.",
               )}
             </Text>
             <Pressable
