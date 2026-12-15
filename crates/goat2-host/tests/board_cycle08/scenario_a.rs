@@ -202,11 +202,11 @@ async fn open_timed(path: &Path) -> (f64, f64, f64, Host) {
 /// (the first time a board-enabled host sees the data) and a normal reopen right after. The paired
 /// delta is upgrade open minus reopen (store open through `Host::start` returning), so it shows what
 /// the first board-enabled start adds over a normal start of the same data. No pre-board build runs
-/// here, so it is not a comparison against the host before boards, and most of it is the thread
-/// store's own first open of the copy (each open also times LaneAStore::open alone, so the delta is
-/// reported with and without the store's part); it is reported, not held to the SLO. The board subsystem's
-/// own startup work (the owed-wake scan over every board folder, the one pass it adds to a start;
-/// opening its runtime touches no disk) is timed on each started host and held to the < 50 ms SLO.
+/// here, so it is not a comparison against the host before boards; each open also times
+/// LaneAStore::open alone, so the delta is reported with and without the store's part, and it is
+/// reported, not held to the SLO. The board subsystem's own startup work (the owed-wake scan over
+/// every board folder, the one pass it adds to a start; opening its runtime touches no disk) is
+/// timed on each started host and held to the < 50 ms SLO.
 /// Median and p95 are nearest-rank over the 21 pairs (p95 = the 20th smallest).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Cycle 08 A: 1,134-thread historical upgrade"]
