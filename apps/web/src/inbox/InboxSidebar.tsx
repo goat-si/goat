@@ -1,5 +1,6 @@
 // Unified Inbox left sidebar: flat inline search, Waiting (N) header with compact category filter,
 // and strict 2-line selectable rows (blue needs-you dot, title, relative age, kind tag, 1-line summary).
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useRef } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { orderDecisionQueue, type DecisionItem } from "../lib/decisionInboxAtoms";
@@ -83,7 +84,7 @@ function InboxSidebarItemRow({
   const parentTitle = parentShell?.title || item.routing.parentTitle;
   const title = shell?.title || item.routing.threadTitle || t("inbox.untitledThread");
   const label = itemKindLabel(item, t);
-  const summary = itemSummary(item, t);
+  const summary = goatBotPreviewText(itemSummary(item, t)) || label;
   const machineLabel = meta.machine ? t("inbox.onMachine", { machine: meta.machine.name || meta.machine.nodeId }) : null;
   const secondaryText = machineLabel
     ? `${machineLabel} · ${summary}`

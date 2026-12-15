@@ -1,4 +1,5 @@
 // WeakMap-indexed selectors over HostState.cards / bots (keeps repeated reads O(1) at 30-machine / 1,000+ thread scale).
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { FAILED_START_SUMMARY, isFailedStartHold } from "@goat2/client";
 import type { BotProfile, ThreadCard } from "./wire.ts";
 import type { PoolFence } from "./hostStatus.ts";
@@ -52,6 +53,11 @@ export type BotState = "needs-you" | "working" | "idle";
 export function botStateOf(card: ThreadCard | null): BotState {
   return card?.status === "needs_you" ? "needs-you" : card?.status === "running" || (card?.status === "queued" && !preparationFailed(card)) ? "working" : "idle";
 }
+
+export function botPreviewLine(card: ThreadCard | null): string {
+  return goatBotPreviewText(card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "");
+}
+
 export interface BotRowData {
   botId: string;
   threadId: string | null;
@@ -205,7 +211,7 @@ export function botRows(state: HostState): BotRowData[] {
       face: bot?.face ?? null,
       role: bot?.role ?? (botId === "main" ? "main" : "member"),
       state: st,
-      line: card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "",
+      line: botPreviewLine(card),
       updatedAt: card?.updatedAt ?? null,
       card,
     });

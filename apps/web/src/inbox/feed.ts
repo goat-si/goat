@@ -3,6 +3,7 @@
 // `routedTo` ("person" | "parent"), escalation metadata, durable decisions, and projected pending requests
 // directly without per-thread watch caps or local unwatched degradation. Older hosts (or demo/pre-load states)
 // seamlessly fall back to per-thread watches + card placeholders.
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import {
   RuntimeRequestId,
   type DecisionFeed,
@@ -604,7 +605,7 @@ export function inboxCardRows(source: Goat2InboxSource): ReadonlyArray<InboxCard
       key,
       title: card.title,
       machineName: card.machine ? card.machine.name || card.machine.nodeId : null,
-      summary: card.needsYou?.summary ?? "",
+      summary: goatBotPreviewText(card.needsYou?.summary ?? ""),
       at: card.updatedAt,
       asks: cardAsks(card),
       outdated: source.outdated?.includes(key) ?? false,

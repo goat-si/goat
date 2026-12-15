@@ -49,6 +49,16 @@ function travelState(): HostState {
 const HOME_MAIN: PoolMain = { machine: { nodeId: HOME.nodeId, name: HOME.nodeId }, profile: profile() };
 
 describe("poolMainRows", () => {
+  it("uses plain session and needs-you lines without mutating either card", () => {
+    const state = travelState();
+    state.cards["thr-local"] = makeBotCard("thr-local", { botId: "goat", latestAnswerExcerpt: "**Ready** `goat_thread_send`" });
+    const key = threadKey("thr-home-main", HOME);
+    state.cards[key] = remoteCard("thr-home-main", HOME, { needsYou: { kind: "approval", summary: "Check [PR](url)" } });
+    expect(botRows(state)[0]?.line).toBe("Ready goat_thread_send");
+    expect(poolMainRows(state.cards, HOME_MAIN)[0]?.line).toBe("Check PR");
+    expect(state.cards[key]?.needsYou?.summary).toBe("Check [PR](url)");
+  });
+
   it("replaces even a live local main and retains each missing session as unavailable", () => {
     const state = travelState();
     state.bots.goat = profile({ sessionThreadId: "thr-local" });

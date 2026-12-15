@@ -35,7 +35,7 @@ describe("bounded card previews", () => {
   });
 
   it("formats 1,500 streaming prefixes in a DOM-free process and ignores the unbounded tail", () => {
-    expect(typeof document).toBe("undefined");
+    expect("document" in globalThis).toBe(false);
     const tail = " ".repeat(512) + "unread".repeat(10_000);
     const results = Array.from({ length: 1500 }, (_, i) =>
       goatBotPreviewText(`- [x] **완료 ${i}** [task](url) \`goat_thread_send\`${tail}`),

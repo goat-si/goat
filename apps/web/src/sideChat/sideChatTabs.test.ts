@@ -65,6 +65,7 @@ describe("side chat numbering", () => {
     expect(sideChatAutoSummary({ title: "Side 2", latestAnswerExcerpt: "Short answer excerpt" })).toBe(
       "Short answer excerpt",
     );
+    expect(sideChatAutoSummary({ title: "Side 2", latestAnswerExcerpt: "**Done** [PR](url)" })).toBe("Done PR");
     expect(sideChatAutoSummary({ title: "Side 3", latestAnswerExcerpt: "" })).toBeNull();
     expect(truncateSideChatSummary("short", 40)).toBe("short");
   });

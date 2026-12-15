@@ -1,3 +1,4 @@
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { resolveModelShortName } from "../modelShortName.ts";
 import type {
   ModelSelection,
@@ -151,12 +152,5 @@ export function subagentDetailPreview(input: {
 
 export function subagentCardDetail(detail: string | null): string | null {
   if (!detail || /^Child task ended with status\b/i.test(detail)) return null;
-  return (
-    detail
-      .replace(/!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g, "$1")
-      .replace(/`/g, "")
-      .replace(/^[ \t]*[-*][ \t]+/gm, "")
-      .replace(/\s+/g, " ")
-      .trim() || null
-  );
+  return goatBotPreviewText(detail) || null;
 }
