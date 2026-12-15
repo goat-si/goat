@@ -303,3 +303,72 @@ independent Check review verifies these in code.
 P2 (fallback parity): Go computes fallbackFor from the merged relay list (DialRelays output), and so does Rust from
 its effective list; v3 changes only the merge: cached relays are raced even when no relays were saved.
 
+
+## Build (2026-12-15, branch goat2_native1215_hints)
+
+Commits on top of b64506f7a3 (Build, in order): 28e25b619d pen/mobile shared cache API; 2195244387 goat-pen Go
+bridge; d9b12b4e43 mobile-transport hints and relay merge; 00ef1e0737 client-ffi trait and store mode; fd1ab101fd
+native path helper and stores; ae308cb410 TS sign-out, forget order, Try direct; 799dd5396d and 8ad48d2961 test
+hygiene; 0de7902ce9 conformance vectors and the relay trailing-slash parity fix.
+
+What changed, by layer:
+
+- pen/mobile/direct_addrs_share.go (new) and direct_addrs.go: per-node dial tokens (clearGen + nodeGen, bounded at
+  128 nodes), one refresh reservation with a sequence number and a 15 s hold shared by Go's own asks and Rust's,
+  answers applied only by the active reservation (Go's storeAnswer too), SharedHints / ObserveShared /
+  CompleteShared, ObserveDialResultFenced for Go's own late 4401.
+- apps/mobile/modules/goat-pen/go: observedDial takes a token and uses the fenced refusal; direct_share.go exposes
+  RustDirectDialToken / RustDirectHints / RustObserveDirectDial / RustCompleteDirectAsk.
+- crates/goat2-mobile-transport: dial_pen_session_with_hints (caller-given cached hints, returns the raced bare
+  endpoints), fetch_direct_answer, node-told relays raced even with no saved relays (fallback from the merged list,
+  as Go), shared_direct_candidate, allowed_relays trims at most one trailing slash (Go parity).
+- crates/goat2-client-ffi: #[uniffi::export(foreign)] PenDirectHintStore {dial_token, hints, observe, complete},
+  PenHintStoreError (foreign text not carried), PenTransportManager::new_with_direct_hint_store. In store mode the
+  manager holds no hints; per dial: token (250 ms bound), hints (400 ms bound, Go waits only while its file loads),
+  race, observe, ask under the reservation, complete; Rust's admission generation captured in open_socket is
+  rechecked after every store call; all calls on the blocking pool under catch_unwind, never with a manager lock.
+- Native: GoatPenDirectHints.{swift,kt} (goat-pen) is the one cache-path helper, used by GoatPen OnCreate /
+  useDirectAddrCacheFile and by the store; GoatPenDirectHintStore.{swift,kt} (goat-pen-rs) forward to it;
+  GoatPenTransportBridge.ensureManager builds the manager with the store (lazy: a Go launch never creates it).
+- TS: penDirectAddrs runs Rust's forget/clear before Go's and adds forgetPenDirectAddrsForNodes; penMachines
+  removeByPhoneKeyRef forgets the account machines' hints (removed and restored) inside its write step, bounded at
+  FORGET_DIRECT_ADDRS_WAIT_MS (2 s), reporting hintsForgotten; penPairing passes it through; mobileCloudSession's
+  prune (pruneAccountPenMachines) hands the forget in and reports a forget that did not finish; penDirectNative
+  clears both transports' relay winners.
+
+## Verification Proofs (Build, lidge, 2026-12-15)
+
+Red first (each run against the base implementation with the new tests in place):
+
+- go test ./mobile/ -run 'Shared|ActiveRefresh|LateRefusal' with direct_addrs_share.go removed: build failure
+  (undefined SharedHints, DialToken, ObserveShared). Go bridge test: undefined RustDirectHints / RustDirectDialToken.
+- cargo test -p goat2-client-ffi --test pen_transport_ffi with the FFI source stashed: E0432 unresolved
+  PenDirectHintStore / PenHintStoreError.
+- conformance_direct_hint_handoff before the wire.rs fix: offered "https://goat2-pen-relay.pos090001.workers.dev//"
+  left ["https://goat2-pen-relay.pos090001.workers.dev"] right [] (Rust kept a spelling Go refuses).
+- vp test (penMachines, penDirectAddrs, penDirectNative, mobileCloudSession) with the TS implementation stashed: 9
+  failed, including forget never called inside removeByPhoneKeyRef, the Rust relay winner never cleared, Go's
+  forget not waiting for Rust's.
+
+Green on 0de7902ce9:
+
+- go test -p 4 -parallel 4 ./mobile/ ./conformance-vectors/ ./internal/relays/ ./internal/pathrace/ (pen): ok.
+- go test -p 4 -parallel 4 . (apps/mobile/modules/goat-pen/go): ok.
+- cargo test -p goat2-mobile-transport -p goat2-client-ffi: all suites ok (pen_transport_ffi 12 passed, including the
+  4 new store-mode tests against the Go harness; interop 7 passed including relay-only).
+- cargo clippy -p goat2-mobile-transport -p goat2-client-ffi --all-targets: no findings; cargo fmt --check: ok.
+- 50 runs of the 4 new FFI tests with RUST_TEST_THREADS=4 and 4 busy loops on the 16-core lane machine: pass=50 fail=0.
+- pnpm run typecheck (apps/mobile): exit 0. Targeted vp test files: 63 passed. Full mobile suite once (vp test run
+  --project unit --project react --maxWorkers=6): 1135 files, 10825 passed, 2 skipped (existing skips).
+- node scripts/check-discipline.ts b64506f7a3 HEAD: findings fixed with stated reasons.
+- Binding shapes: generate-bindings.sh (UniFFI, Linux host library) gives Swift `public protocol PenDirectHintStore:
+  AnyObject, Sendable` with throwing methods and `PenTransportManager.newWithDirectHintStore(config:store:)`, Kotlin
+  `interface PenDirectHintStore` and companion `newWithDirectHintStore(config, store)`; gobind gives ObjC
+  `PenbridgeRustDirectDialToken(NSString*)`, `PenbridgeRustObserveDirectDial(..., BOOL refused)`,
+  `PenbridgeRustCompleteDirectAsk(..., BOOL answered, ...)` and Java `Penbridge.rustDirectDialToken(String)` etc.;
+  the native files were written against those signatures.
+
+NOT RUN: Swift compile of GoatPenDirectHints.swift / GoatPenDirectHintStore.swift (no Xcode on this Linux host);
+Kotlin compile of GoatPenDirectHints.kt / GoatPenDirectHintStore.kt (no Gradle app build here); device or simulator
+runs; the full pen ./... Go suite (only the touched packages ran). Integration check requested from the parent.
+
