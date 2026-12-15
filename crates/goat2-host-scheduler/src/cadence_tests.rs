@@ -428,6 +428,57 @@ async fn a_task_deleted_after_the_ticker_claimed_it_never_fires() {
 }
 
 #[tokio::test]
+async fn cancelling_a_queued_automatic_firing_is_silent_and_keeps_regular_cadence() {
+    let (_dir, host, fake) = open_host(false).await;
+    let thread = start_user_thread(&host, "cancel-auto").await;
+    person_says(&host, &thread, "work", "Work on it", InputMode::Followup).await;
+    wait_turn(&fake, &thread).await;
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let id = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: DAY as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap()
+        .scheduled_task_id;
+    let at = t0 + DAY;
+    now.store(at, Ordering::SeqCst);
+    assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+    assert_eq!(queued_firings(&host, &thread), 1);
+    let input_id = host.store().fold(&thread).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    host.command(ClientFrame::CancelQueued {
+        req_id: "cancel-auto".into(),
+        client_request_id: "cancel-auto".into(),
+        machine: None,
+        thread_id: thread.clone(),
+        input_id,
+        expected_queue_revision: None,
+    })
+    .await
+    .unwrap();
+    let view = wait_settled(&svc, &id).await;
+    let last = view.last_run.unwrap();
+    assert_eq!(view.last_run_status, LastRunStatus::Failed);
+    assert_eq!(last.error.as_deref(), Some("scheduled input was cancelled"));
+    assert_eq!(
+        (
+            notified_texts(&host, &thread),
+            last.notification_suppressed,
+            svc.get_task(&id).unwrap().unwrap().next_run_at_ms
+        ),
+        (vec![], Some(true), Some(at + DAY))
+    );
+    assert_eq!(svc.fire_due_for_test(&host, at + 2 * MIN).await, 0);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
     let (_dir, host, fake) = open_host(false).await;
     let thread = start_user_thread(&host, "ghost-routine").await;

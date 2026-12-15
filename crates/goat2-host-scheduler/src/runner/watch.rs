@@ -37,7 +37,7 @@ impl Runner {
                     recover_settlement(log.as_ref(), &thread, &input, run.as_ref())
                 })
                 .await;
-                let (run_id, succeeded, error) = match recovered {
+                let (run_id, outcome) = match recovered {
                     Ok(Ok(Some(end))) => end,
                     Ok(Ok(None)) => return false,
                     Ok(Err(err)) => {
@@ -55,8 +55,7 @@ impl Runner {
                     &clock,
                     &firing,
                     run_id.as_ref(),
-                    succeeded,
-                    error,
+                    outcome,
                 )
                 .await;
                 true
@@ -96,10 +95,8 @@ impl Runner {
                                                 &clock,
                                                 &firing,
                                                 tracked_run_id.as_ref(),
-                                                false,
-                                                Some(
-                                                    "scheduled input delivery was refused"
-                                                        .to_owned(),
+                                                FiringOutcome::Failed(
+                                                    "scheduled input delivery was refused".into(),
                                                 ),
                                             )
                                             .await;
@@ -116,8 +113,7 @@ impl Runner {
                                             &clock,
                                             &firing,
                                             tracked_run_id.as_ref(),
-                                            false,
-                                            Some("scheduled input was cancelled".to_owned()),
+                                            FiringOutcome::Cancelled,
                                         )
                                         .await;
                                         return;
@@ -125,15 +121,14 @@ impl Runner {
                                     LogEvent::RunFinished(finished)
                                         if tracked_run_id.as_ref() == Some(&finished.run_id) =>
                                     {
-                                        let (succeeded, error) = finish_outcome(finished);
+                                        let outcome = finish_outcome(finished);
                                         finish_watched_run(
                                             &watch_host,
                                             &store,
                                             &clock,
                                             &firing,
                                             Some(&finished.run_id),
-                                            succeeded,
-                                            error,
+                                            outcome,
                                         )
                                         .await;
                                         return;
@@ -164,8 +159,7 @@ impl Runner {
                                     &clock,
                                     &firing,
                                     tracked_run_id.as_ref(),
-                                    false,
-                                    Some("target thread was deleted".to_owned()),
+                                    FiringOutcome::Failed("target thread was deleted".into()),
                                 )
                                 .await;
                                 return;
@@ -207,18 +201,27 @@ impl Runner {
     }
 }
 
-fn finish_outcome(finished: &goat2_contracts::RunFinished) -> (bool, Option<String>) {
-    let succeeded = finished.outcome == RunOutcome::Completed;
-    let error = (!succeeded).then(|| {
-        finished
-            .reason
-            .clone()
-            .unwrap_or_else(|| format!("run ended with outcome {}", finished.outcome.as_str()))
-    });
-    (succeeded, error)
+#[derive(Debug, PartialEq, Eq)]
+enum FiringOutcome {
+    Succeeded,
+    Failed(String),
+    Cancelled,
 }
 
-type Settlement = (Option<RunId>, bool, Option<String>);
+fn finish_outcome(finished: &goat2_contracts::RunFinished) -> FiringOutcome {
+    if finished.outcome == RunOutcome::Completed {
+        FiringOutcome::Succeeded
+    } else {
+        FiringOutcome::Failed(
+            finished
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("run ended with outcome {}", finished.outcome.as_str())),
+        )
+    }
+}
+
+type Settlement = (Option<RunId>, FiringOutcome);
 
 /// Match a known run directly or recover a missed start by input. A queued
 /// cancellation has no run. Never borrow the outcome of another firing.
@@ -232,8 +235,7 @@ fn recover_settlement(
     let Some(head) = store.last_seq(thread) else {
         return Ok(Some((
             tracked.cloned(),
-            false,
-            Some("target thread was deleted".into()),
+            FiringOutcome::Failed("target thread was deleted".into()),
         )));
     };
     let mut before = head.saturating_add(1);
@@ -245,27 +247,22 @@ fn recover_settlement(
         for line in lines.into_iter().rev() {
             let run = match line.event {
                 LogEvent::RunFinished(end) => {
-                    let (success, error) = finish_outcome(&end);
+                    let outcome = finish_outcome(&end);
                     if tracked == Some(&end.run_id) {
-                        return Ok(Some((Some(end.run_id), success, error)));
+                        return Ok(Some((Some(end.run_id), outcome)));
                     }
-                    finished = Some((Some(end.run_id), success, error));
+                    finished = Some((Some(end.run_id), outcome));
                     continue;
                 }
                 LogEvent::InputChanged(c) if &c.input_id == input && c.cancelled == Some(true) => {
-                    return Ok(Some((
-                        None,
-                        false,
-                        Some("scheduled input was cancelled".into()),
-                    )));
+                    return Ok(Some((None, FiringOutcome::Cancelled)));
                 }
                 LogEvent::RunStarted(start) if start.input_ids.contains(input) => start.run_id,
                 LogEvent::InputDelivered(d) if &d.input_id == input => {
                     if d.outcome == DeliveryOutcome::Refused {
                         return Ok(Some((
                             Some(d.run_id),
-                            false,
-                            Some("scheduled input delivery was refused".into()),
+                            FiringOutcome::Failed("scheduled input delivery was refused".into()),
                         )));
                     }
                     d.run_id
@@ -273,9 +270,8 @@ fn recover_settlement(
                 LogEvent::InputAccepted(a) if &a.input_id == input => return Ok(None),
                 _ => continue,
             };
-            return Ok(finished.filter(|(id, _, _)| {
-                id.as_ref() == Some(&run) && tracked.is_none_or(|r| r == &run)
-            }));
+            return Ok(finished
+                .filter(|(id, _)| id.as_ref() == Some(&run) && tracked.is_none_or(|r| r == &run)));
         }
         let Some(next) = first.filter(|seq| more && *seq < before) else {
             return Ok(None);
@@ -284,15 +280,21 @@ fn recover_settlement(
     }
 }
 
-pub(super) async fn finish_watched_run(
+async fn finish_watched_run(
     host: &Host,
     store: &Arc<Mutex<ScheduleStore>>,
     clock: &ScheduleClock,
     firing: &WatchedFiring,
     run_id: Option<&RunId>,
-    succeeded: bool,
-    error: Option<String>,
+    outcome: FiringOutcome,
 ) {
+    let succeeded = outcome == FiringOutcome::Succeeded;
+    let cancelled = outcome == FiringOutcome::Cancelled;
+    let error = match outcome {
+        FiringOutcome::Succeeded => None,
+        FiringOutcome::Failed(reason) => Some(reason),
+        FiringOutcome::Cancelled => Some("scheduled input was cancelled".into()),
+    };
     let thread_id = &firing.thread_id;
     let task_id = firing.task_id.as_str();
     let firing_id = firing.firing_id.as_str();
@@ -309,7 +311,8 @@ pub(super) async fn finish_watched_run(
     let nothing_to_do = succeeded && reply_text.as_deref().is_some_and(quiet::is_silent_reply);
     let withheld =
         bot && run_id.is_some_and(|id| host.scheduled_tasks().bot_result_withheld(firing_id, id));
-    let notify = !withheld
+    let notify = !cancelled
+        && !withheld
         && should_notify_for_run(firing.notification_policy, succeeded, reply_text.as_deref());
     let notification_suppressed = Some(!notify);
 
@@ -372,7 +375,7 @@ pub(super) async fn finish_watched_run(
     ) {
         tracing::warn!(task_id, firing_id, %err, "failed to record scheduled task run completion");
     }
-    if !succeeded && firing.automatic {
+    if !succeeded && !cancelled && firing.automatic {
         let (schedule, timing) = &firing.fired_with;
         quiet::apply_failure_backoff(&mut guard, task_id, finished_at_ms, (schedule, timing));
     }
@@ -442,7 +445,7 @@ mod tests {
         for tracked in [Some(&known), None] {
             assert_eq!(
                 recover_settlement(&store, &thread, &InputId::new("routine"), tracked).unwrap(),
-                Some((Some(known.clone()), true, None)),
+                Some((Some(known.clone()), FiringOutcome::Succeeded)),
                 "a later failure must not turn the scheduled success into a retry"
             );
         }
@@ -488,7 +491,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             recover_settlement(&store, &thread, &queued, None).unwrap(),
-            Some((None, false, Some("scheduled input was cancelled".into())))
+            Some((None, FiringOutcome::Cancelled))
         );
     }
 }
