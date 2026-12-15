@@ -27,7 +27,7 @@ export function SlackWorkspaceTools({ workspace, port, disabled, onSaving, onUpd
 
   const commit = async (edit: WorkspaceEdit) => {
     const { config } = "tools" in edit
-      ? await port.saveToolOptIns(connectionId, edit.tools, teamId)
+      ? await port.saveToolOptIns(connectionId, edit.tools, teamId, toolOptIns)
       : await port.saveSearchToken(connectionId, teamId, edit.token);
     // The card is keyed by connection, team and mode. Never resurrect a removed card,
     // replace a newer grant or roll back routing on a concurrent status refresh.

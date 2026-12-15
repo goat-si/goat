@@ -104,7 +104,7 @@ export interface SlackHostPort {
   generateLinkCode(connectionId: string): Promise<{ readonly code: SlackLinkCodeResult; readonly snapshot: SlackHostSnapshot }>;
   unlinkUser(connectionId: string, slackUserId: string): Promise<SlackHostSnapshot>;
   /** The token-free `set_tool_opt_ins` op: only the Slack tool opt-ins change, nothing restarts. */
-  saveToolOptIns(connectionId: string, toolOptIns: SlackToolOptIns, teamId?: string): Promise<SlackHostSnapshot>;
+  saveToolOptIns(connectionId: string, toolOptIns: SlackToolOptIns, teamId?: string, expectedToolOptIns?: SlackToolOptIns): Promise<SlackHostSnapshot>;
   /** Team-bound write on a unified card. Never resubmit bot credentials or routing. */
   saveSearchToken(connectionId: string, teamId: string, token: string | null): Promise<SlackHostSnapshot>;
   /** Saves (a token) or removes (null) the search user token through `configure`, keeping `config`'s settings. */
@@ -155,8 +155,8 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
         }),
       );
     },
-    async saveToolOptIns(connectionId, toolOptIns, teamId) {
-      return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns, ...(teamId !== undefined ? { teamId } : {}) }));
+    async saveToolOptIns(connectionId, toolOptIns, teamId, expectedToolOptIns) {
+      return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns, ...(teamId !== undefined ? { teamId, expectedToolOptIns } : {}) }));
     },
     async saveSearchToken(connectionId, teamId, token) {
       return snapshotOf(await send({ op: "set_search_token", connectionId, teamId, ...(token === null ? {} : { userToken: token }) }));

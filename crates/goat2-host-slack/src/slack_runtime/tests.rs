@@ -1137,6 +1137,7 @@ async fn workspace_tool_saves_are_write_only_and_never_restart_the_bridge() {
         let permissions = |team: &str| SlackChannelOp::SetToolOptIns {
             connection_id: Some(cid.into()),
             team_id: Some(team.into()),
+            expected_tool_opt_ins: Some(Default::default()),
             tool_opt_ins: goat2_contracts::SlackToolOptIns {
                 search: true,
                 ..Default::default()

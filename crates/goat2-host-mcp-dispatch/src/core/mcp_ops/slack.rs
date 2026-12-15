@@ -54,15 +54,9 @@ pub(super) fn gate(host: &Host, caller: &Caller) -> SlackToolGate {
         let managed = unified
             .as_ref()
             .map_or_else(SlackToolGate::default, |m| m.managed_slack_gate_for(t));
-        let byob = socket.as_ref().map_or_else(SlackToolGate::default, |rt| {
-            let tools = rt.tools();
-            let running = tools
-                .running
-                .iter()
-                .any(|c| c.connection_id == t.connection_id)
-                && tools.manager.tool_team(&t.connection_id).as_ref() == Some(&t.team_id);
-            tools.manager.tool_gate(&t.connection_id, running)
-        });
+        let byob = socket
+            .as_ref()
+            .map_or_else(SlackToolGate::default, |rt| rt.tools().gate_for(t));
         managed.union(byob)
     } else {
         let managed = unified
@@ -177,7 +171,7 @@ mod tests {
                 reply_address: goat2_contracts::ReplyAddress {
                     channel_id: "C000ALPHA".into(),
                     team_id: Some(team.into()),
-                    thread_ts: Some("1.000001".into()),
+                    thread_ts: None,
                     reply_broadcast: false,
                 },
             };

@@ -84,7 +84,7 @@ impl SlackChannelManager {
         opt_ins: SlackToolOptIns,
         now_ms: u64,
     ) -> Result<SlackChannelResult, SlackManagerError> {
-        self.save_team_tool_opt_ins(connection_id, None, opt_ins, now_ms)
+        self.save_team_tool_opt_ins(connection_id, None, None, opt_ins, now_ms)
     }
 
     /// Check the displayed workspace and commit under the same lock as identity changes.
@@ -92,6 +92,7 @@ impl SlackChannelManager {
         &self,
         connection_id: &str,
         team_id: Option<&str>,
+        expected: Option<&SlackToolOptIns>,
         opt_ins: SlackToolOptIns,
         now_ms: u64,
     ) -> Result<SlackChannelResult, SlackManagerError> {
@@ -106,6 +107,11 @@ impl SlackChannelManager {
                 .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
             if let Some(team_id) = team_id {
                 conn.check_team(team_id)?;
+                if expected != Some(&conn.tool_opt_ins) {
+                    return Err(SlackManagerError::InvalidToolOptIns(
+                        "Slack tool settings changed. Reload the workspace and review its permissions before saving.".into()
+                    ));
+                }
             }
             if let Some(store) = &self.config_store {
                 store.set_tool_opt_ins(connection_id, &opt_ins)?;

@@ -64,11 +64,12 @@ describe("createSlackHostPort", () => {
     const teamId = "T02STUDIO01";
     const toolOptIns = { members: true, history: false, historyChannelIds: [], search: true };
     const userToken = ["xoxp", "1", "2", "test"].join("-");
-    await port.saveToolOptIns(connectionId, toolOptIns, teamId);
+    const expectedToolOptIns = { ...toolOptIns, members: false };
+    await port.saveToolOptIns(connectionId, toolOptIns, teamId, expectedToolOptIns);
     await port.saveSearchToken(connectionId, teamId, userToken);
     await port.saveSearchToken(connectionId, teamId, null);
     expect(sent).toStrictEqual([
-      { type: "slack_channel", request: { op: "set_tool_opt_ins", connectionId, teamId, toolOptIns } },
+      { type: "slack_channel", request: { op: "set_tool_opt_ins", connectionId, teamId, toolOptIns, expectedToolOptIns } },
       { type: "slack_channel", request: { op: "set_search_token", connectionId, teamId, userToken } },
       { type: "slack_channel", request: { op: "set_search_token", connectionId, teamId } },
     ]);

@@ -247,7 +247,7 @@ describe("ChannelsSettingsMain", () => {
     expect(save(other.connectionId)?.disabled).toBe(true);
     await act(async () => save(id)?.click());
     expect(slackPort.saveToolOptIns).toHaveBeenCalledTimes(1);
-    expect(slackPort.saveToolOptIns).toHaveBeenCalledWith(id, { ...initial, members: !initial.members }, selected.externalScopeId);
+    expect(slackPort.saveToolOptIns).toHaveBeenCalledWith(id, { ...initial, members: !initial.members }, selected.externalScopeId, initial);
     expect(toggle(id, "Member lookup")?.getAttribute("aria-checked")).toBe(String(!initial.members));
     expect(save(id)?.disabled).toBe(true);
     expect(toggle(other.connectionId, "Member lookup")?.getAttribute("aria-checked")).toBe(String(other.slackToolOptIns.members));

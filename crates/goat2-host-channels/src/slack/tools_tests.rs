@@ -963,3 +963,70 @@ fn slack_lineage_rejects_multiple_conversations_even_with_an_explicit_choice() {
         assert_eq!(result.unwrap_err().code, "slack_workspace_mismatch");
     }
 }
+
+#[tokio::test]
+async fn socket_tools_keep_the_admitted_root_and_recheck_live_access() {
+    use super::tests_support::{T0, configure_ready_connection, new_test_manager};
+    use goat2_contracts::SlackChannelScope;
+    let (_dir, mgr) = new_test_manager();
+    let id = "slack-live";
+    configure_ready_connection(&mgr, id, None);
+    let seq = mgr
+        .start_connection(id, "mac-1", T0)
+        .unwrap()
+        .lease
+        .unwrap()
+        .lease_seq;
+    mgr.auth()
+        .link_user(id, "T01234567", "U_ALICE", "owner", T0)
+        .unwrap();
+    let ts = "1700000200.000001";
+    let event = super::safety_tests::linked_event(id, seq, "EvRoot", ts);
+    let super::SlackIngestOutcome::Accepted(accepted) = mgr.admit_event(event, T0 + 1).unwrap()
+    else {
+        panic!("missing root")
+    };
+    let t = super::tools::accepted_target(&accepted.input_source).unwrap();
+    let io = FakeIo::default();
+    let agent = crate::slack_agent::AgentState::default();
+    let rt =
+        super::tools::SlackToolRuntime::new(&mgr, &io, &agent, [(id.to_owned(), seq)].into_iter());
+    let caller = super::tools::SlackCaller {
+        owner: true,
+        search_ok: true,
+        ..Default::default()
+    };
+    let call = |path, args| rt.run_bound("thr_slack_demo", &caller, path, args, Some(&t));
+    assert!(rt.gate_for(&t).connected);
+    call("slack.thread_read", json!({})).await.unwrap();
+    call("slack.reply", json!({"text":"thread only"}))
+        .await
+        .unwrap();
+    let sent = io.sent();
+    assert_eq!(sent[0].0, "slack/thread_read");
+    assert_eq!(sent[1].0, "slack/tool_post");
+    assert!(sent.iter().all(|(_, p)| p["threadTs"] == ts));
+    mgr.update_routing(
+        id,
+        None,
+        None,
+        None,
+        Some(SlackChannelScope::Listed),
+        Some(vec!["C0OTHER001".into()]),
+        None,
+        T0 + 2,
+    )
+    .unwrap();
+    assert!(!rt.gate_for(&t).connected);
+    for (path, args) in [
+        ("slack.thread_read", json!({})),
+        ("slack.reply", json!({"text":"no"})),
+        ("slack.upload", json!({"path":"no"})),
+    ] {
+        assert_eq!(
+            call(path, args).await.unwrap_err().code,
+            "slack_source_denied"
+        );
+    }
+    assert_eq!(io.sent(), sent);
+}

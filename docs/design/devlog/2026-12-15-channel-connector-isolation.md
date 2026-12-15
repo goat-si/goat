@@ -131,3 +131,25 @@ lease loss on retry and between upload ticket and transfer in fake HTTP.
 - The final PR verification section records the exact-head gate results.
   NOT RUN: live Slack calls, deployment, release or merge. Use fake Slack
   HTTP and isolated host data for repeatable evidence.
+
+## Independent review follow-up
+
+Both reviews of 12eeb26d289b found the missing root on a top-level mention.
+One also flagged revocation of disabled installations, the other stale
+permissions and current sender and channel admission. The first regression
+run returned no root and retained a revoked grant. The routing test posted
+through a removed channel. Three Web assertions reproduced the missing
+previous settings on save.
+
+- Save the canonical reply address and reconstruct the root for old records.
+  GOAT 1 at 916b5ccc1b2 did this in
+  `apps/server/src/channels/slack/slackEventMapping.ts:280,314-325`.
+  Admitted root messages now exercise the Socket Mode and managed executors.
+- Match revocation to the installation even while disabled. Recheck the
+  team under the credential lock and require fresh authorization on reconnect.
+- Compare a card's prior opt-ins under the same lock that persists the update.
+  Reject a stale card and retain legacy teamless writes for old clients.
+  Only show missing feature scopes the managed authorization can request.
+- Reapply the Slack authorization guard to stored targets on discovery and
+  execution, and inside managed retries. The focused channel harness passed
+  295 tests and the two changed Web suites passed 31 tests.

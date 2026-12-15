@@ -15,7 +15,12 @@ use super::{
     chunk_slack_text,
 };
 
-fn linked_event(connection_id: &str, seq: u64, event_id: &str, ts: &str) -> SlackInboundEvent {
+pub(super) fn linked_event(
+    connection_id: &str,
+    seq: u64,
+    event_id: &str,
+    ts: &str,
+) -> SlackInboundEvent {
     SlackInboundEvent {
         connection_id: connection_id.into(),
         holder_machine_id: "mac-1".into(),
@@ -486,4 +491,48 @@ fn permanent_delivery_error_code_redacts_dynamic_signing_secret_in_memory_and_sq
         !reloaded_code.contains(&dynamic_signing_secret),
         "reloaded last_delivery_error.code leaked signing secret: {reloaded_code}"
     );
+}
+
+#[test]
+fn admitted_root_mentions_keep_the_reply_root_even_on_legacy_inputs() {
+    let (_dir, mgr) = new_test_manager();
+    let id = "slack-root";
+    configure_ready_connection(&mgr, id, None);
+    let seq = mgr
+        .start_connection(id, "mac-1", T0)
+        .unwrap()
+        .lease
+        .unwrap()
+        .lease_seq;
+    mgr.auth()
+        .link_user(id, "T01234567", "U_ALICE", "owner", T0)
+        .unwrap();
+    let ts = "1700000200.000001";
+    let mut ev = linked_event(id, seq, "EvRoot", ts);
+    for root in [None, Some("1700000100.000002")] {
+        ev.thread_ts = root.map(str::to_owned);
+        let SlackIngestOutcome::Accepted(mut accepted) =
+            mgr.admit_event(ev.clone(), T0 + 1).unwrap()
+        else {
+            panic!("expected a Slack conversation");
+        };
+        let live = crate::slack_oauth::slack_agent_target(
+            id,
+            &ev,
+            &crate::slack_bridge::conversation_of(&ev).1,
+        );
+        let target = super::tools::accepted_target(&accepted.input_source).unwrap();
+        assert_eq!(target.thread_ts(), Some(root.unwrap_or(ts)));
+        assert_eq!(target, live);
+        if let goat2_contracts::InputSource::Slack { reply_address, .. } =
+            &mut accepted.input_source
+        {
+            assert_eq!(reply_address.thread_ts.as_deref(), live.thread_ts());
+            reply_address.thread_ts = root.map(str::to_owned);
+        }
+        assert_eq!(
+            super::tools::accepted_target(&accepted.input_source),
+            Some(live)
+        );
+    }
 }

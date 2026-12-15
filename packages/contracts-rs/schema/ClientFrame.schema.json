@@ -7085,6 +7085,17 @@
                 "null"
               ]
             },
+            "expectedToolOptIns": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlackToolOptIns"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last committed values seen by the card, absent on legacy clients."
+            },
             "op": {
               "const": "set_tool_opt_ins",
               "type": "string"

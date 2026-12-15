@@ -319,6 +319,10 @@ pub enum SlackChannelOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         team_id: Option<String>,
+        /// Last committed values seen by the card, absent on legacy clients.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_tool_opt_ins: Option<crate::SlackToolOptIns>,
         tool_opt_ins: crate::SlackToolOptIns,
     },
     /// Save the write-only search user token without touching the bridge. Omit it to clear.

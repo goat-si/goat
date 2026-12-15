@@ -1058,7 +1058,15 @@ impl UnifiedBotChannelsManager {
                     .get_connection(cid, now_ms())
                     .map_err(|e| map_slack_err(&self.slack, cid, e))?
                     .ok_or_else(|| UnifiedChannelError::NotFound(cid.to_owned()))?;
-                if self.slack_oauth.load(cid).ok().flatten().is_some() && !cfg.has_app_token {
+                if !cfg.has_app_token {
+                    if self.slack_oauth.load(cid).ok().flatten().is_none_or(|g| {
+                        cfg.team_id.as_ref() != Some(&g.team_id) || g.bot_token.trim().is_empty()
+                    }) {
+                        return Err(UnifiedChannelError::NotAvailable(
+                            "Re-authorize this Slack workspace in Settings > Channels > Slack."
+                                .into(),
+                        ));
+                    }
                     self.slack
                         .update_routing(cid, Some(true), None, None, None, None, None, now_ms())
                         .map_err(|e| map_slack_err(&self.slack, cid, e))?;
@@ -1360,9 +1368,20 @@ impl UnifiedBotChannelsManager {
             });
         let mut view = slack_to_unified_config(cfg, oauth.as_ref());
         if let Some(grant) = oauth.filter(|bundle| !bundle.scopes.is_empty()) {
-            view.scope_report = Some(goat2_contracts::SlackScopeReport::from_header(Some(
-                &grant.scopes.join(","),
-            )));
+            let mut report =
+                goat2_contracts::SlackScopeReport::from_header(Some(&grant.scopes.join(",")));
+            // Reauthorization can only add scopes requested by the managed app.
+            report.missing_feature.retain(|scope| {
+                !matches!(
+                    scope.as_str(),
+                    "assistant:write"
+                        | "chat:write.customize"
+                        | "chat:write.public"
+                        | "mpim:write"
+                        | "team:read"
+                )
+            });
+            view.scope_report = Some(report);
         }
         if view.has_app_token
             && let Some(name) = self.slack.tool_team_name(&view.connection_id)

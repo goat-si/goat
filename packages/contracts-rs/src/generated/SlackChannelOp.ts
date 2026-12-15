@@ -27,7 +27,11 @@ connectionId?: string,
 /**
  * The workspace shown on the settings card. Older clients omit this guard.
  */
-teamId?: string, toolOptIns: SlackToolOptIns, } | { "op": "set_search_token", connectionId: string, teamId: string, userToken?: SecretPlaintext, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, } | { "op": "list_channels",
+teamId?: string,
+/**
+ * Last committed values seen by the card, absent on legacy clients.
+ */
+expectedToolOptIns?: SlackToolOptIns, toolOptIns: SlackToolOptIns, } | { "op": "set_search_token", connectionId: string, teamId: string, userToken?: SecretPlaintext, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, } | { "op": "list_channels",
 /**
  * Absent: this host's one Slack connection.
  */

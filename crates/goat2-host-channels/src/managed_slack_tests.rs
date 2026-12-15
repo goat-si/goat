@@ -21,6 +21,18 @@ fn manager(dir: &Path) -> UnifiedBotChannelsManager {
         mgr.slack()
             .upsert_oauth_connection(cid, team, Some("U00000BOT"), None, now_ms())
             .unwrap();
+        mgr.slack()
+            .update_routing(
+                cid,
+                None,
+                Some(goat2_contracts::SlackAuthMode::Workspace),
+                None,
+                None,
+                None,
+                None,
+                now_ms(),
+            )
+            .unwrap();
         mgr.slack_oauth()
             .save(&SlackOAuthTokenBundle {
                 connection_id: cid.into(),
@@ -40,27 +52,30 @@ fn managed_slack_ingress_requires_matching_team_and_hint() {
     let mgr = manager(dir.path());
     let deps = &mgr.supervisor().deps;
     assert_eq!(
-        resolve_managed_slack_cid(deps, None, TEAM_A).as_deref(),
+        resolve_managed_slack_cid(deps, None, TEAM_A, false).as_deref(),
         Some(A)
     );
     assert_eq!(
-        resolve_managed_slack_cid(deps, Some(A.into()), TEAM_B),
+        resolve_managed_slack_cid(deps, Some(A.into()), TEAM_B, false),
         None
     );
     assert_eq!(
-        resolve_managed_slack_cid(deps, Some("unknown".into()), TEAM_A),
+        resolve_managed_slack_cid(deps, Some("unknown".into()), TEAM_A, false),
         None
     );
-    assert_eq!(resolve_managed_slack_cid(deps, Some(A.into()), ""), None);
+    assert_eq!(
+        resolve_managed_slack_cid(deps, Some(A.into()), "", false),
+        None
+    );
     mgr.slack()
         .update_routing(A, Some(false), None, None, None, None, None, now_ms())
         .unwrap();
     assert_eq!(
-        resolve_managed_slack_cid(deps, Some(A.into()), TEAM_A),
+        resolve_managed_slack_cid(deps, Some(A.into()), TEAM_A, false),
         None
     );
     mgr.slack_oauth().remove(B).unwrap();
-    assert_eq!(resolve_managed_slack_cid(deps, None, TEAM_B), None);
+    assert_eq!(resolve_managed_slack_cid(deps, None, TEAM_B, false), None);
 }
 
 struct UnexpectedInbound;
@@ -160,7 +175,7 @@ fn legacy_one_click_hint_resolves_only_to_the_verified_team_key() {
     let dir = tempfile::tempdir().unwrap();
     let mgr = manager(dir.path());
     let deps = &mgr.supervisor().deps;
-    let resolve = |team| resolve_managed_slack_cid(deps, Some("slack-oauth".into()), team);
+    let resolve = |team| resolve_managed_slack_cid(deps, Some("slack-oauth".into()), team, false);
     assert_eq!(resolve(TEAM_A), None);
     let id = format!("slack-{TEAM_A}");
     mgr.slack()
@@ -187,6 +202,13 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
     let scopes = card.scope_report.unwrap();
     assert_eq!(scopes.holds("users:read"), Some(true));
     assert_eq!(scopes.holds("channels:join"), Some(false));
+    assert!(scopes.missing_feature.iter().any(|s| s == "channels:join"));
+    assert!(
+        !scopes
+            .missing_feature
+            .iter()
+            .any(|s| s == "assistant:write")
+    );
     let source = InputSource::Slack {
         connection_id: A.into(),
         team_id: TEAM_A.into(),
@@ -213,4 +235,36 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
         assert!(rule.contains(needle));
     }
     assert!(!rule.contains(TEAM_B) && !rule.contains("xoxb"));
+}
+
+#[tokio::test]
+async fn disabled_slack_installation_cannot_resume_after_revocation() {
+    use goat2_contracts::BotChannelOp;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let deps = &mgr.supervisor().deps;
+    let sink: Arc<dyn UnifiedChannelInboundSink> = Arc::new(UnexpectedInbound);
+    ensure_slack_lease(deps, A).unwrap();
+    mgr.slack()
+        .update_routing(A, Some(false), None, None, None, None, None, now_ms())
+        .unwrap();
+    assert!(!mgr.managed_slack_gate().connected);
+    let event = json!({"kind":"tokens_revoked","connectionId":A,"externalScopeId":TEAM_A});
+    process_managed_slack_frame(deps, &sink, &event)
+        .await
+        .unwrap();
+    assert!(mgr.slack_oauth().load(A).unwrap().is_none());
+    assert!(mgr.slack_oauth().load(B).unwrap().is_some());
+    let result = mgr
+        .handle_op(
+            BotChannelOp::Reconnect {
+                platform: ChannelPlatform::Slack,
+                connection_id: A.into(),
+            },
+            Default::default(),
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(!mgr.managed_slack_gate().connected);
 }

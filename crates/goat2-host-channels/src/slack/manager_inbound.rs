@@ -177,7 +177,7 @@ impl SlackChannelManager {
             channel_id: &event.channel_id,
             slack_user_id: &event.user_id,
             is_direct_message: event.is_direct_message,
-            requested_runtime_mode: event.requested_runtime_mode,
+            requested_runtime_mode: event.requested_runtime_mode.clone(),
         };
         let (goat_account_id, linked, effective_runtime_mode, bound_bot_id) =
             match self.auth.authorize(&cfg, &auth_req)? {
@@ -211,12 +211,8 @@ impl SlackChannelManager {
         }
 
         // 4. Emit validated InputSource::Slack + AcceptedSlackInput.
-        let reply_address = ReplyAddress {
-            channel_id: event.channel_id.clone(),
-            thread_ts: event.thread_ts.clone(),
-            team_id: Some(event.team_id.clone()),
-            reply_broadcast: event.reply_broadcast,
-        };
+        let (_, mut reply_address) = crate::slack_bridge::conversation_of(&event);
+        reply_address.reply_broadcast = event.reply_broadcast;
         let dedup_keys = SlackDedupKeys {
             connection_id: event.connection_id.clone(),
             event_id: event.event_id.clone(),

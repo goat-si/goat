@@ -55,6 +55,14 @@ async fn fake_slack(on_members: impl Fn() + Send + Sync + Clone + 'static) -> (S
                     {
                         json!({"ok":true})
                     }
+                    "/conversations.replies"
+                        if uri
+                            .query()
+                            .unwrap_or_default()
+                            .contains("ts=1700000000.000100") =>
+                    {
+                        json!({"ok":true,"messages":[{"text":"only the root"}]})
+                    }
                     "/conversations.members"
                         if uri.query().unwrap_or("").contains("channel=C000ALPHA") =>
                     {
@@ -196,7 +204,35 @@ async fn managed_slack_shared_conversation_binds_actions_even_for_a_linked_insta
         lineage_connections: vec![A.into()],
         ..Default::default()
     };
-    let target = target();
+    let deps = &mgr.supervisor().deps;
+    let ev = crate::slack::SlackInboundEvent {
+        connection_id: A.into(),
+        holder_machine_id: deps.holder_id.clone(),
+        lease_seq: ensure_slack_lease(deps, A).unwrap(),
+        event_id: Some("EvRoot".into()),
+        client_msg_id: None,
+        team_id: TEAM_A.into(),
+        channel_id: "C000ALPHA".into(),
+        user_id: "U000ALICE".into(),
+        is_direct_message: false,
+        bot_id: None,
+        app_id: None,
+        thread_ts: None,
+        message_ts: "1700000000.000100".into(),
+        reply_broadcast: false,
+        text: "demo".into(),
+        requested_runtime_mode: None,
+    };
+    mgr.slack()
+        .auth()
+        .link_user(A, TEAM_A, "U000ALICE", "owner", now_ms())
+        .unwrap();
+    let crate::slack::SlackIngestOutcome::Accepted(input) =
+        mgr.slack().admit_event(ev, now_ms()).unwrap()
+    else {
+        panic!("missing root")
+    };
+    let target = crate::slack::tools::accepted_target(&input.input_source).unwrap();
     let run = |path, args| mgr.managed_slack_run(&target, &caller, path, args);
     for (path, args) in [
         ("slack.send", json!({"channelId":"C0000BETA","text":"no"})),
@@ -208,6 +244,13 @@ async fn managed_slack_shared_conversation_binds_actions_even_for_a_linked_insta
         assert!(run(path, args).await.is_err(), "{path}");
     }
     assert!(calls.lock().unwrap().is_empty());
+    let thread = run("slack.thread_read", json!({})).await.unwrap();
+    assert!(
+        thread["untrustedData"]
+            .as_str()
+            .unwrap()
+            .contains("only the root")
+    );
     let reply = run("slack.reply", json!({"text":"done"})).await.unwrap();
     assert_eq!(reply["ts"], "1700000001.000200");
     let reaction = run("slack.react", json!({"name":"eyes"})).await.unwrap();
@@ -215,6 +258,7 @@ async fn managed_slack_shared_conversation_binds_actions_even_for_a_linked_insta
     assert_eq!(
         *calls.lock().unwrap(),
         [
+            ("/conversations.replies".into(), true),
             ("/chat.postMessage".into(), true),
             ("/reactions.add".into(), true)
         ]
@@ -252,3 +296,43 @@ async fn managed_slack_expired_local_lease_cannot_be_reacquired_by_a_read() {
 
 #[path = "managed_slack_action_tests.rs"]
 mod actions;
+
+#[tokio::test]
+async fn managed_slack_rechecks_live_channel_and_sender_before_tool_requests() {
+    use goat2_contracts::{SlackAuthMode, SlackChannelScope};
+    let dir = tempfile::tempdir().unwrap();
+    let (base, calls) = fake_slack(|| {}).await;
+    let mgr = manager(dir.path()).with_slack_api_base(base);
+    ensure_slack_lease(&mgr.supervisor().deps, A).unwrap();
+    let t = target();
+    for (auth, scope) in [
+        (SlackAuthMode::Workspace, SlackChannelScope::Listed),
+        (SlackAuthMode::Linked, SlackChannelScope::All),
+    ] {
+        mgr.slack()
+            .update_routing(
+                A,
+                None,
+                Some(auth),
+                None,
+                Some(scope),
+                Some(vec!["COTHER001".into()]),
+                None,
+                now_ms(),
+            )
+            .unwrap();
+        for (path, args) in [
+            ("slack.reply", json!({"text":"done"})),
+            ("slack.thread_read", json!({})),
+            ("slack.upload", json!({"path":"relative.txt"})),
+        ] {
+            let err = mgr
+                .managed_slack_run(&t, &SlackCaller::default(), path, args)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "slack_source_denied");
+        }
+        assert!(!mgr.managed_slack_gate_for(&t).connected);
+    }
+    assert!(calls.lock().unwrap().is_empty());
+}

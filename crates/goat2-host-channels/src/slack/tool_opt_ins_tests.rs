@@ -427,11 +427,11 @@ fn first_oauth_commit_binds_both_secrets_and_settings_even_when_callbacks_race()
     assert_eq!(tokens.load(CONN).unwrap().unwrap(), grant(team));
     mgr.save_search_token(CONN, team, Some(&user_token()), T0)
         .unwrap();
-    mgr.save_team_tool_opt_ins(CONN, Some(team), all_on(), T0)
+    mgr.save_team_tool_opt_ins(CONN, Some(team), Some(&Default::default()), all_on(), T0)
         .unwrap();
     assert!(mgr.save_search_token(CONN, other, None, T0).is_err());
     assert!(
-        mgr.save_team_tool_opt_ins(CONN, Some(other), Default::default(), T0)
+        mgr.save_team_tool_opt_ins(CONN, Some(other), Some(&all_on()), Default::default(), T0)
             .is_err()
     );
     assert!(
@@ -525,8 +525,14 @@ fn stale_status_cannot_restore_the_previous_workspace_under_a_reused_id() {
     .unwrap();
     assert_eq!(mgr.tool_team(CONN).as_deref(), Some("T2"));
     assert!(
-        mgr.save_team_tool_opt_ins(CONN, Some("T01234567"), all_on(), T0)
-            .is_err()
+        mgr.save_team_tool_opt_ins(
+            CONN,
+            Some("T01234567"),
+            Some(&Default::default()),
+            all_on(),
+            T0
+        )
+        .is_err()
     );
     assert!(
         mgr.save_search_token(CONN, "T01234567", Some(&user_token()), T0)
@@ -534,4 +540,31 @@ fn stale_status_cannot_restore_the_previous_workspace_under_a_reused_id() {
     );
     assert!(!mgr.tool_opt_ins(CONN).members);
     assert!(mgr.user_token(CONN).unwrap().is_none());
+}
+
+#[test]
+fn stale_card_cannot_reenable_revoked_history_by_editing_members() {
+    let (_dir, mgr) = new_test_manager();
+    mgr.upsert_oauth_connection(CONN, "T1", None, None, T0)
+        .unwrap();
+    mgr.save_tool_opt_ins(CONN, all_on(), T0).unwrap();
+    let original = mgr.tool_opt_ins(CONN);
+    let revoked = SlackToolOptIns {
+        history: false,
+        history_channel_ids: Vec::new(),
+        ..original.clone()
+    };
+    mgr.save_team_tool_opt_ins(CONN, Some("T1"), Some(&original), revoked.clone(), T0)
+        .unwrap();
+    let stale = SlackToolOptIns {
+        members: false,
+        ..original.clone()
+    };
+    for previous in [None, Some(&original)] {
+        assert!(
+            mgr.save_team_tool_opt_ins(CONN, Some("T1"), previous, stale.clone(), T0)
+                .is_err()
+        );
+        assert_eq!(mgr.tool_opt_ins(CONN), revoked);
+    }
 }

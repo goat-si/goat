@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
     BotId, ChannelConnectionMode, ChannelConnectionStatus, ChannelPlatform, ChatAttachment,
-    InputSource, ReplyAddress, RuntimeMode, SlackConnectionStatus, ThreadId,
+    InputSource, ReplyAddress, RuntimeMode, ThreadId,
 };
 use goat2_host_kit::push::{credentials as push_creds, sign::PushSigner, sign::node_id};
 use serde_json::Value;
@@ -2694,19 +2694,16 @@ async fn process_managed_slack_frame(
     if v.get("connectionId").is_some() && hint.is_none() {
         return Ok(());
     }
-    let Some(cid) = resolve_managed_slack_cid(deps, hint, &team_id) else {
+    let revoked = matches!(kind, Some("app_uninstalled" | "tokens_revoked"));
+    let Some(cid) = resolve_managed_slack_cid(deps, hint, &team_id, revoked) else {
         tracing::warn!("managed slack frame ignored: no matching enabled slack connection");
         return Ok(());
     };
-    if matches!(kind, Some("app_uninstalled" | "tokens_revoked")) {
-        tracing::warn!(connection_id = %cid, team_id = %team_id, kind = ?kind, "managed slack workspace uninstalled or tokens revoked");
-        let _ = deps.slack_oauth.remove(&cid);
-        let _ = deps.slack.record_error_status(
-            &cid,
-            SlackConnectionStatus::Error,
-            "Slack workspace app uninstalled or tokens revoked",
-        );
-        return Ok(());
+    if revoked {
+        return deps
+            .slack
+            .revoke_oauth_grant(&deps.slack_oauth, &cid, &team_id)
+            .map_err(|_| "Could not persist Slack revocation".to_owned());
     }
     if !matches!(
         kind,
@@ -3181,9 +3178,11 @@ fn resolve_managed_slack_cid(
     deps: &RuntimeDeps,
     hint: Option<String>,
     team_id: &str,
+    revoked: bool,
 ) -> Option<String> {
     let matches_team = |id: &str| {
-        managed_slack::workspace(deps, id).is_some_and(|(_, bundle)| bundle.team_id == team_id)
+        managed_slack::installation(deps, id)
+            .is_some_and(|(cfg, bundle)| (revoked || cfg.enabled) && bundle.team_id == team_id)
     };
     if let Some(cid) = hint {
         // Older bridges stored the initial authorization hint. Resolve that

@@ -359,6 +359,15 @@ impl<'a> SlackToolRuntime<'a> {
             .fold(SlackToolGate::default(), SlackToolGate::union)
     }
 
+    pub fn gate_for(&self, target: &Target) -> SlackToolGate {
+        let id = &target.connection_id;
+        let running = self.running.iter().any(|c| c.connection_id == *id);
+        if !running || !self.manager.allows_tool_source(target) {
+            return SlackToolGate::default();
+        }
+        self.manager.tool_gate(id, true)
+    }
+
     /// The default connection when its bridge runs (the connection the proactive sweep reads).
     pub fn default_running(&self) -> Option<&RunningConnection> {
         let id = crate::slack_oauth::DEFAULT_SLACK_CONNECTION_ID;
@@ -437,6 +446,12 @@ impl<'a> SlackToolRuntime<'a> {
             }
             if !self.manager.tool_gate(id, true).connected {
                 return Err(SlackToolError::not_connected());
+            }
+            if target
+                .as_ref()
+                .is_some_and(|t| !self.manager.allows_tool_source(t))
+            {
+                return Err(source_denied());
             }
             let facts = self.manager.tool_connection(id);
             let user_token = if path == "slack.search"
@@ -573,7 +588,55 @@ pub fn accepted_target(source: &goat2_contracts::InputSource) -> Option<Target> 
         user_id: user_id.clone(),
         message_ts: message_ts.clone(),
         inbound_thread_ts: thread_ts.clone(),
-        conversation_thread_ts: reply_address.thread_ts.clone(),
+        // Before canonical reply addresses, top-level mentions persisted no
+        // thread_ts. Never turn that absence into permission to read history.
+        conversation_thread_ts: (!channel_id.starts_with('D')).then(|| {
+            thread_ts
+                .as_ref()
+                .or(reply_address.thread_ts.as_ref())
+                .unwrap_or(message_ts)
+                .clone()
+        }),
         is_dm: channel_id.starts_with('D'),
     })
+}
+
+pub(crate) fn source_denied() -> SlackToolError {
+    SlackToolError::refused(
+        "slack_source_denied",
+        "This Slack sender or channel is no longer allowed. Review workspace access in Settings > Channels > Slack.",
+    )
+}
+
+impl SlackChannelManager {
+    /// Recheck the accepted message against today's routing and live account
+    /// links. An existing conversation or a child does not preserve access.
+    pub fn allows_tool_source(&self, target: &Target) -> bool {
+        let Ok(Some(cfg)) =
+            self.get_connection(&target.connection_id, crate::unified_manager::now_ms())
+        else {
+            return false;
+        };
+        self.authorizes_tool_target(&cfg, target)
+    }
+
+    pub(crate) fn authorizes_tool_target(
+        &self,
+        cfg: &goat2_contracts::SlackConnectionConfig,
+        target: &Target,
+    ) -> bool {
+        let req = super::auth::SlackAuthRequest {
+            team_id: &target.team_id,
+            channel_id: &target.channel_id,
+            slack_user_id: &target.user_id,
+            is_direct_message: target.is_dm,
+            requested_runtime_mode: None,
+        };
+        cfg.connection_id == target.connection_id
+            && target.is_dm == target.channel_id.starts_with('D')
+            && matches!(
+                self.auth().authorize(cfg, &req),
+                Ok(super::auth::SlackAuthDecision::Allowed { .. })
+            )
+    }
 }

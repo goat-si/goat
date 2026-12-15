@@ -475,6 +475,33 @@ impl SlackChannelManager {
         self.build_public_config(&stored, now_ms)
     }
 
+    /// Serialize the final identity check with callback replacement and removal.
+    pub(crate) fn revoke_oauth_grant(
+        &self,
+        tokens: &SlackOAuthTokenStore,
+        id: &str,
+        team: &str,
+    ) -> Result<(), SlackManagerError> {
+        let mut map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = map.get_mut(id) else {
+            return Ok(());
+        };
+        if entry.team_id.as_deref() != Some(team)
+            || self.has_secret(&app_token_secret_name(id))?
+            || tokens.load(id)?.is_none_or(|b| b.team_id != team)
+        {
+            return Ok(());
+        }
+        tokens.remove(id)?;
+        entry.enabled = false;
+        entry.status = SlackConnectionStatus::Error;
+        entry.last_error = Some("Slack app uninstalled or authorization revoked. Re-authorize this workspace in Settings > Channels > Slack.".into());
+        if let Some(store) = &self.config_store {
+            store.upsert(&entry.to_persisted())?;
+        }
+        Ok(())
+    }
+
     /// Updates routing and access-control fields on an existing Slack connection (works for both
     /// BYOB Socket Mode and OAuth Managed workspaces without altering stored credentials).
     #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason mirrors BotChannelOp::UpdateRouting fields directly

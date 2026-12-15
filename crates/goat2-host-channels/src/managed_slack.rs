@@ -30,8 +30,16 @@ pub(super) fn workspace(
     deps: &RuntimeDeps,
     id: &str,
 ) -> Option<(SlackConnectionConfig, SlackOAuthTokenBundle)> {
+    installation(deps, id).filter(|(cfg, _)| cfg.enabled)
+}
+
+/// A disabled installation can still be revoked, but cannot serve tools.
+pub(super) fn installation(
+    deps: &RuntimeDeps,
+    id: &str,
+) -> Option<(SlackConnectionConfig, SlackOAuthTokenBundle)> {
     let cfg = deps.slack.get_connection(id, now_ms()).ok()??;
-    if !cfg.enabled || cfg.has_app_token || cfg.connection_id != id {
+    if cfg.has_app_token || cfg.connection_id != id {
         return None;
     }
     let bundle = deps.slack_oauth.load(id).ok()??;
@@ -106,7 +114,7 @@ impl UnifiedBotChannelsManager {
 
     pub fn managed_slack_gate_for(&self, target: &Target) -> SlackToolGate {
         active(&self.supervisor().deps, &target.connection_id)
-            .filter(|w| w.grant.team_id == target.team_id)
+            .filter(|w| self.slack().authorizes_tool_target(&w.cfg, target))
             .map(|w| SlackToolGate::new(true, &w.cfg.tool_opt_ins, w.cfg.has_user_token))
             .unwrap_or_default()
     }
@@ -164,7 +172,12 @@ impl UnifiedBotChannelsManager {
         if target.is_some_and(|t| t.team_id != grant.team_id) {
             return Err(workspace_mismatch());
         }
-        let owner = caller.owner && target.is_none_or(|t| t.is_dm);
+        if target.is_some_and(|t| !deps.slack.authorizes_tool_target(&cfg, t)) {
+            return Err(tools::source_denied());
+        }
+        let owner = caller.owner
+            && target
+                .is_none_or(|t| t.is_dm && deps.slack.is_owner_linked(id, &t.team_id, &t.user_id));
         let search_ok = owner && caller.search_ok;
         let user_token = if path == "slack.search" && search_ok && cfg.tool_opt_ins.search {
             deps.slack
@@ -207,6 +220,7 @@ impl UnifiedBotChannelsManager {
             seq,
             grant.bot_token,
             user_token.clone(),
+            target.cloned().map(|t| (t, owner)),
         );
         tools::run(&io, &call, path, args).await
     }
@@ -226,6 +240,7 @@ impl ManagedIo {
         seq: u64,
         token: String,
         user_token: Option<Arc<SecretToken>>,
+        target: Option<(Target, bool)>,
     ) -> Self {
         let token = Arc::new(SecretToken::new(token));
         let mut ctx = ApiCtx::new(http, token.clone());
@@ -245,6 +260,10 @@ impl ManagedIo {
             let id = &cfg.connection_id;
             if let Some(w) = active(&deps, id)
                 && w.seq == seq
+                && target.as_ref().is_none_or(|(t, owner)| {
+                    deps.slack.authorizes_tool_target(&w.cfg, t)
+                        && (!owner || deps.slack.is_owner_linked(id, &t.team_id, &t.user_id))
+                })
                 && w.cfg.team_id == cfg.team_id
                 && w.cfg.bot_user_id == cfg.bot_user_id
                 && w.cfg.tool_opt_ins == cfg.tool_opt_ins

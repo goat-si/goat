@@ -56,12 +56,19 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
         SlackChannelOp::SetToolOptIns {
             connection_id,
             team_id,
+            expected_tool_opt_ins,
             tool_opt_ins,
         } => {
             let id = legacy_id(&rt, connection_id.as_deref());
             let (m, cid) = (rt.manager.clone(), id.clone());
             blocking(move || {
-                m.save_team_tool_opt_ins(&cid, team_id.as_deref(), tool_opt_ins, now_ms())
+                m.save_team_tool_opt_ins(
+                    &cid,
+                    team_id.as_deref(),
+                    expected_tool_opt_ins.as_ref(),
+                    tool_opt_ins,
+                    now_ms(),
+                )
             })
             .await
             .map_err(|e| manager_error(&rt, &id, e))?
