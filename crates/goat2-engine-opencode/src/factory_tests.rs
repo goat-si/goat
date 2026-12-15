@@ -152,6 +152,35 @@ fn static_answers_match_the_helper_factory() {
     ));
 }
 
+#[tokio::test]
+async fn external_outage_does_not_request_cli_repair() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Disconnect before replying to generation selection.
+    tokio::spawn(async move { drop(listener.accept().await.unwrap()) });
+    let probe = OpencodeFactory::new()
+        .probe_instance(&target(Some(&url), None, None))
+        .await
+        .unwrap();
+    assert!(probe.installed);
+    assert_eq!(probe.cli, None);
+    assert_eq!(
+        probe.auth.status,
+        goat2_contracts::ServerProviderAuthStatus::Unknown
+    );
+    assert_eq!(probe.status, ServerProviderState::Warning);
+    assert_eq!(
+        probe.auth.login_state,
+        Some(goat2_contracts::ProviderLoginState::Error)
+    );
+    assert!(
+        probe
+            .message
+            .unwrap()
+            .contains("Check that the server is running")
+    );
+}
+
 #[test]
 fn external_probe_failures_use_fixed_texts() {
     let auth = external_probe_failure(
