@@ -21,3 +21,9 @@ The machine socket opens through the Rust bridge by default when the app can rec
 NOT RUN: physical cellular handoff and energy measurements. Component or host-double timings do not measure those outcomes.
 
 A transient write failure during the foreground health check could misclassify the next launch as a crash. The regression expected a single outstanding retry and found zero on the initial fix. The new check permits one retry only and cancels it on transition to background. The five affected suites passed 54 tests. The roaming fixture depends only on the public socket interface.
+
+## Integrated launch checks
+
+On `fa07c79ad83` the iOS Dev Release Hermes build linked the shared direct-address store. A cold launch against an isolated paired Replay host logged the Rust machine open, followed in the same process by three live native profiles. The selected main conversation displayed the seeded messages and composer. The one simulator observation was 3,300 ms from process start to populated roster and 21 ms from props to that frame. It is not a comparative benchmark. The earlier missing-roster incident has no confirmed device root cause.
+
+The integration review identified a second transient write case. When storage refused a healthy marker while the app went inactive, the timer was already cancelled. The test expected two writes across suspension and resume and observed one. The foreground hook now clears the outstanding marker when the health window has no running timer, without scheduling any background work. The six connection suites passed 93 tests, including the resumed write and the two-crash recovery guard. Mobile type checking and scoped lint passed.

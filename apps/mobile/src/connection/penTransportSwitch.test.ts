@@ -230,6 +230,29 @@ describe("penTransportSwitch", () => {
     expect(penTransportLaunch(deps).rolledBack).toBe(true);
   });
 
+  it("clears a failed background health write on resume without waking the suspended app", () => {
+    vi.useFakeTimers();
+    const kv = createMemoryKvBackend();
+    const deps = { kv, isDurable: () => true };
+    penTransportLaunch(deps);
+    expect(markPenTransportRustActivated()).toBe(true);
+    const write = vi.spyOn(kv, "setStringSync").mockImplementationOnce(() => {
+      throw new Error("storage locked");
+    });
+    notifyPenTransportAppBackgrounded();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(PEN_TRANSPORT_HEALTH_WINDOW_MS * 2);
+    expect(write).toHaveBeenCalledTimes(1);
+    notifyPenTransportAppForegrounded();
+    notifyPenTransportAppForegrounded();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(JSON.parse(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)!)).toMatchObject({
+      pendingActivation: false,
+      crashes: 0,
+    });
+  });
+
   it("promotes health cleanly on background transition after activation", () => {
     const kv = createMemoryKvBackend();
     const deps = { kv, isDurable: () => true };

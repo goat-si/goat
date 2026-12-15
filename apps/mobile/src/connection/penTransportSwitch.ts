@@ -171,7 +171,14 @@ export function markPenTransportRustHealthy(): void {
 }
 
 export function notifyPenTransportAppForegrounded(): void {
-  if (slot.__GOAT_PEN_TRANSPORT_LAUNCH__?.phase === "background") markPenTransportRustActivated();
+  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
+  if (rt?.phase === "background") {
+    markPenTransportRustActivated();
+  } else if (rt?.phase === "armed" && rt.timer === null) {
+    // Suspension cancelled the timer but storage rejected the healthy marker.
+    // Retry on this wake only, leaving a running activation window alone.
+    markPenTransportRustHealthy();
+  }
 }
 
 export function notifyPenTransportAppBackgrounded(): void {
