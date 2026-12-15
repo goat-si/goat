@@ -1,3 +1,4 @@
+import { DeferredBotsTabScreen, loadBotsTabScreen } from "./loadBotsTab.android";
 import { WorkspaceTabBody } from "./WorkspaceTabBody";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
@@ -8,12 +9,10 @@ import {
 } from "./deferred-workspace-parts.android";
 import { useNavigation } from "@react-navigation/native";
 import {
-  createElement,
   useCallback,
   useEffect,
   useMemo,
   useState,
-  type ComponentType,
   type ReactNode,
 } from "react";
 import { View } from "react-native";
@@ -21,7 +20,7 @@ import { useKeyboardState } from "react-native-keyboard-controller";
 import { parseWorkspaceTabLinkPath } from "../../lib/appLinking";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { HomeRouteScreen } from "../home/HomeRouteScreen";
+import { HomeRouteScreen } from "../home/deferredHomeRouteScreen";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { AccountMenuPopover } from "./AccountMenuPopover";
 import { androidFallbackBackTab } from "./android-workspace-tabs";
@@ -40,20 +39,8 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { useConnectionSurfaceTab } from "./connection-surface";
 
 const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
-// The tabs people open most, mounted hidden once the app is idle so their first visit is ready.
-const PREWARM_TABS: ReadonlySet<WorkspaceTab> = new Set(["threads", "bots"]);
-
-type BotsTabProps = { readonly onOpenAccountMenu: () => void };
-let botsTabScreenComponent: ComponentType<BotsTabProps> | undefined;
-function loadBotsTabScreen(): ComponentType<BotsTabProps> {
-  botsTabScreenComponent ??= (
-    require("./BotsTabScreen") as { readonly BotsTabScreen: ComponentType<BotsTabProps> }
-  ).BotsTabScreen;
-  return botsTabScreenComponent;
-}
-function DeferredBotsTabScreen(props: BotsTabProps) {
-  return createElement(loadBotsTabScreen(), props);
-}
+// A hidden Bots pane would now mount its roster readers. Only warm its module off-screen.
+const PREWARM_TABS: ReadonlySet<WorkspaceTab> = new Set(["threads"]);
 
 export function WorkspaceRootScreen(props: {
   readonly route?: { readonly params?: { readonly tab?: WorkspaceTab } };
@@ -88,7 +75,7 @@ export function WorkspaceRootScreen(props: {
   const showsComposer = !workspace.settingsOpen && (tab === "bots" || tab === "threads");
   useConnectionSurfaceTab(tab, workspace.settingsOpen);
   const shouldPreloadBots = !workspace.settingsOpen && tab !== "bots" && enabled.includes("bots");
-  // oxlint-disable-next-line goat/react-effect-budget -- warms BotsTabScreen during idle time after Android launches on Threads
+  // oxlint-disable-next-line goat/react-effect-budget -- warms BotsTabScreen during idle time when a link opened another tab
   useEffect(() => {
     if (!shouldPreloadBots) return;
     return scheduleWorkspaceTabPreload("bots", loadBotsTabScreen);

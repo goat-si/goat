@@ -2,7 +2,7 @@
 // (a remote member's card comes over the existing Pen 2 card subscription; the board subscribes to nothing). Per machine:
 // each member's status, tokens, the reason it needs you and its open pull requests, with Open and Force stop (this
 // machine: thread.force_stop's hard teardown) or Stop (another machine: the ordinary stop, relayed to it).
-import { CardPreview } from "../CardPreview.tsx";
+import { SummaryPreview } from "../CardPreview.tsx";
 import { useState } from "react";
 import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
 import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
@@ -165,7 +165,7 @@ function BoardMemberRow({ member, stopping, onFocus, onStop }: { readonly member
       {card?.needsYou ? (
         <p data-board-needs-you="" className="flex min-w-0 items-start gap-1 text-xs text-foreground">
           <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-info-foreground" />
-          <span className="min-w-0 break-words"><CardPreview text={card.needsYou.summary} /></span>
+          <span className="min-w-0 break-words"><SummaryPreview text={card.needsYou.summary} /></span>
         </p>
       ) : null}
       {prs.length > 0 ? (

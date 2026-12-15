@@ -1,5 +1,6 @@
 // Pure inbox view-model helpers: category classification, search/filter, decision/approval/question
 // payload enrichment (merging SubscribeInbox with live watched thread data), and host command submission.
+import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import type { DecisionItem as HostDecisionItem, MachineRef } from "@goat2/contracts-rs";
 import type { DecisionItem } from "../lib/decisionInboxAtoms";
 import type { HostClient } from "../host/client.ts";
@@ -100,7 +101,8 @@ export function itemSummary(item: DecisionItem, t: WebTranslate): string {
     return item.request.detail ?? item.request.reason ?? t("inbox.kind.approval");
   }
   if (item.kind === "user_input") {
-    return item.request.questions[0]?.question.split("\n")[0] ?? t("inbox.kind.question");
+    const question = item.request.questions[0]?.question;
+    return question === undefined ? t("inbox.kind.question") : previewPrefix(question).split("\n", 1)[0] ?? "";
   }
   if (item.kind === "decision") {
     return item.decision.title;

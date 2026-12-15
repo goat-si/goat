@@ -1,11 +1,11 @@
 import { mobilePoolObserver } from "./mobilePoolOwner";
 import {
-  type HostStatus,
   buildProactiveActionFrame,
   DEFAULT_PROACTIVE_BOT_SETTINGS,
   extractProactiveStatusFromFrame,
   sha256HexUtf8,
 } from "@goat2/client";
+import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import { MAIN_BOT_ID, type EnvironmentId } from "@goat2/contracts";
 import type * as Socket from "effect/socket/Socket";
 import { useSyncExternalStore } from "react";
@@ -115,10 +115,7 @@ type OutboundWireFrame =
     };
 
 interface InboundHostFrameLike {
-  readonly subId?: unknown;
   readonly type: string;
-  readonly environmentId?: unknown;
-  readonly scopes?: unknown;
   readonly machine?: unknown;
   readonly settings?: { readonly proactiveBot?: ProactiveBotSettings };
   readonly reqId?: unknown;
@@ -157,12 +154,10 @@ export type ProactiveCommandResponse<T = ProactiveActionResult> =
   | { readonly ok: false; readonly code: string; readonly message: string };
 
 interface TrackedSocket {
-  readonly pool: ReturnType<typeof mobilePoolObserver>;
   readonly socket: Socket.WebSocketLike;
   environmentId: string | null;
-  readonly nodeId: string | null;
-  ready: boolean;
-  isMainSession: boolean;
+  settings?: ProactiveBotSettings;
+  status?: ProactiveStatusSnapshot;
   scopes: ReadonlyArray<string> | undefined;
 }
 
@@ -183,7 +178,7 @@ interface MutableEnvStore {
 }
 
 const envStores = new Map<string, MutableEnvStore>();
-const trackedSockets = new Set<TrackedSocket>();
+const appliedSockets = new Map<string, TrackedSocket>();
 const pendingRequests = new Map<string, PendingRequest>();
 const listeners = new Set<() => void>();
 const testOverrides = new Map<string, ProactiveEnvState>();
@@ -201,22 +196,9 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function socketsForEnv(environmentId: string): TrackedSocket[] {
-  const out: TrackedSocket[] = [];
-  for (const entry of trackedSockets) {
-    if (entry.environmentId === environmentId && entry.ready && entry.socket.readyState === 1) {
-      out.push(entry);
-    }
-  }
-  return out;
-}
-
-function pickBestSocket(environmentId: string): TrackedSocket | null {
-  const candidates = socketsForEnv(environmentId);
-  if (candidates.length === 0) return null;
-  const mainSockets = candidates.filter((entry) => entry.isMainSession);
-  const pool = mainSockets.length > 0 ? mainSockets : candidates;
-  return pool[pool.length - 1] ?? null;
+function appliedSocket(environmentId: string): TrackedSocket | null {
+  const active = appliedSockets.get(environmentId);
+  return active?.socket.readyState === 1 ? active : null;
 }
 
 function hasScope(scopes: ReadonlyArray<string> | undefined, required: string): boolean {
@@ -224,7 +206,7 @@ function hasScope(scopes: ReadonlyArray<string> | undefined, required: string): 
 }
 
 function buildSnapshot(environmentId: string, store: MutableEnvStore): ProactiveEnvState {
-  const active = pickBestSocket(environmentId);
+  const active = appliedSocket(environmentId);
   const connected = active !== null;
   const scopes = active?.scopes;
   return {
@@ -284,8 +266,12 @@ function applyProactiveResult(environmentId: string, result: ProactiveActionResu
   refreshEnvSnapshot(environmentId);
 }
 
+// Pen sends compact frames with a leading type. The primary wire already decodes
+// all of them. Only skip known unrelated envelopes here, never search nested text.
+const IGNORED_DATA_FRAME = /^\{"type":"(?:card_changed|cards_changed|thread_event|thread_event_batch|fleet_delta|page)"/;
+
 function handleInboundFrame(tracked: TrackedSocket, raw: unknown): void {
-  if (typeof raw !== "string") return;
+  if (typeof raw !== "string" || IGNORED_DATA_FRAME.test(raw)) return;
   let frame: InboundHostFrameLike;
   try {
     frame = JSON.parse(raw) as InboundHostFrameLike;
@@ -294,39 +280,18 @@ function handleInboundFrame(tracked: TrackedSocket, raw: unknown): void {
   }
   if (typeof frame !== "object" || frame === null || typeof frame.type !== "string") return;
 
-  if (frame.type === "host_status") tracked.pool.status(frame as HostStatus);
-  if (frame.type === "error") tracked.pool.failure(frame.subId);
-  if (frame.type === "phone_hello") {
-    tracked.pool.hello(frame.environmentId);
-    if (typeof frame.environmentId === "string" && frame.environmentId.length > 0) {
-      tracked.environmentId = frame.environmentId;
-    }
-    tracked.scopes = Array.isArray(frame.scopes)
-      ? frame.scopes.filter((s): s is string => typeof s === "string")
-      : undefined;
-    tracked.ready = true;
-    if (tracked.environmentId) {
-      refreshEnvSnapshot(tracked.environmentId);
-    }
-    return;
-  }
-
   const envId = tracked.environmentId;
   if (!envId) return;
+  const active = appliedSocket(envId) === tracked;
 
-  if (frame.type === "settings") {
-    tracked.isMainSession = true;
-    if (frame.machine === undefined) {
-      const store = getOrCreateStore(envId);
-      store.settings = frame.settings?.proactiveBot ?? DEFAULT_PROACTIVE_BOT_SETTINGS;
+  // Settings may arrive before the supervisor selects a winner. Never let a
+  // candidate change the displayed state or answer another session's request.
+  if (frame.type === "settings" && frame.machine === undefined) {
+    tracked.settings = frame.settings?.proactiveBot ?? DEFAULT_PROACTIVE_BOT_SETTINGS;
+    if (active) {
+      getOrCreateStore(envId).settings = tracked.settings;
       refreshEnvSnapshot(envId);
     }
-    return;
-  }
-
-  if (frame.type === "cards_caught_up") {
-    tracked.isMainSession = true;
-    refreshEnvSnapshot(envId);
     return;
   }
 
@@ -334,18 +299,20 @@ function handleInboundFrame(tracked: TrackedSocket, raw: unknown): void {
     frame as Parameters<typeof extractProactiveStatusFromFrame>[0],
   );
   if (proactiveStatus !== null) {
-    tracked.isMainSession = true;
-    const store = getOrCreateStore(envId);
-    store.status = proactiveStatus;
-    refreshEnvSnapshot(envId);
+    tracked.status = proactiveStatus;
+    if (active) {
+      getOrCreateStore(envId).status = proactiveStatus;
+      refreshEnvSnapshot(envId);
+    }
     return;
   }
 
+  if (!active) return;
   if (frame.type === "command_result" || frame.type === "error") {
     const reqId = frame.reqId;
     if (typeof reqId !== "string") return;
     const pending = pendingRequests.get(reqId);
-    if (!pending) return;
+    if (pending?.socket !== tracked) return;
     pendingRequests.delete(reqId);
     clearTimeout(pending.timer);
     if (frame.type === "error") {
@@ -379,28 +346,24 @@ function handleInboundFrame(tracked: TrackedSocket, raw: unknown): void {
 export function attachMobileProactiveSocket(
   socket: Socket.WebSocketLike,
   environmentId?: string | null,
-  nodeId?: string | null,
+  _nodeId?: string | null,
 ): () => void {
-  const tracked: TrackedSocket = {
-    pool: mobilePoolObserver(environmentId),
-    socket,
-    environmentId: environmentId && environmentId.length > 0 ? environmentId : null,
-    nodeId: nodeId && nodeId.length > 0 ? nodeId : null,
-    ready: false,
-    isMainSession: false,
-    scopes: undefined,
-  };
-  trackedSockets.add(tracked);
-
+  const pool = mobilePoolObserver(environmentId);
+  const tracked: TrackedSocket = { socket, environmentId: null, scopes: undefined };
+  let retired = false;
   const onMessage = (event: Socket.WebSocketEvent) => {
-    if ("data" in event) {
-      handleInboundFrame(tracked, event.data);
-    }
+    if (!retired && "data" in event) handleInboundFrame(tracked, event.data);
   };
   const onClose = () => {
-    tracked.pool.close();
-    tracked.ready = false;
-    trackedSockets.delete(tracked);
+    if (retired) return;
+    retired = true;
+    socket.removeEventListener("message", onMessage);
+    socket.removeEventListener("close", onClose);
+    detach();
+    const id = tracked.environmentId;
+    const active = id && appliedSockets.get(id) === tracked;
+    if (active) appliedSockets.delete(id);
+    pool.close();
     for (const [reqId, pending] of pendingRequests) {
       if (pending.socket === tracked) {
         pendingRequests.delete(reqId);
@@ -412,23 +375,36 @@ export function attachMobileProactiveSocket(
         });
       }
     }
-    if (tracked.environmentId) {
-      refreshEnvSnapshot(tracked.environmentId);
-    }
+    if (active) refreshEnvSnapshot(id);
   };
-
+  const detach = EnvironmentSupervisor.observePenSocket(socket, {
+    identified(id, scopes) {
+      if (retired || (environmentId && environmentId !== id)) return;
+      tracked.environmentId = id;
+      tracked.scopes = scopes;
+      pool.hello(id);
+    },
+    status: pool.status,
+    apply() {
+      const id = tracked.environmentId;
+      if (!id || retired || socket.readyState !== 1 || appliedSockets.get(id) === tracked) return;
+      appliedSockets.set(id, tracked);
+      const store = getOrCreateStore(id);
+      if (tracked.settings) store.settings = tracked.settings;
+      if (tracked.status) store.status = tracked.status;
+      pool.apply();
+      refreshEnvSnapshot(id);
+    },
+    retire: onClose,
+  });
   socket.addEventListener("message", onMessage);
   socket.addEventListener("close", onClose);
-  return () => {
-    socket.removeEventListener("message", onMessage);
-    socket.removeEventListener("close", onClose);
-    onClose();
-  };
+  return onClose;
 }
 
 export function hasActiveProactiveSocket(environmentId: EnvironmentId | null): boolean {
   if (environmentId === null) return false;
-  return pickBestSocket(environmentId) !== null;
+  return appliedSocket(environmentId) !== null;
 }
 
 export function getProactiveEnvState(environmentId: EnvironmentId | null): ProactiveEnvState {
@@ -452,7 +428,7 @@ function sendSocketCommand(
   buildFrame: (reqId: string, clientRequestId: string) => OutboundWireFrame,
   timeoutMs = 15_000,
 ): Promise<ProactiveCommandResponse<ProactiveActionResult>> {
-  const tracked = pickBestSocket(environmentId);
+  const tracked = appliedSocket(environmentId);
   if (!tracked) {
     return Promise.resolve({
       ok: false,
@@ -663,6 +639,6 @@ export function resetProactiveClientForTests(): void {
     clearTimeout(pending.timer);
   }
   pendingRequests.clear();
-  trackedSockets.clear();
+  appliedSockets.clear();
   notifyListeners();
 }

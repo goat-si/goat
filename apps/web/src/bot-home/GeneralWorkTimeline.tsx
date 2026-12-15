@@ -1,3 +1,4 @@
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useRef, useState, type ReactNode } from "react";
 import type { TurnItemKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
@@ -89,7 +90,7 @@ export function GeneralWorkTimeline(props: {
       {result && (
         <button type="button" className="gw-result" aria-haspopup="dialog" onClick={() => reveal("result")}>
           <strong>{result.files.join(", ") || copy.result}</strong>
-          {result.text && <span>{result.text}</span>}
+          {result.text && <span>{goatBotPreviewText(result.text)}</span>}
         </button>
       )}
       {props.stop}

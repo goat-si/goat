@@ -254,6 +254,14 @@ export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | n
   return useAtomValue(ref === null ? EMPTY_PROJECT_ATOM : environmentProjects.projectAtom(ref));
 }
 
+/** A Bot row displays activity during a run and the final excerpt after it settles. */
+export function useBotRowShell(ref: ScopedThreadRef | null, visible: boolean) {
+  return useAtomValueWhileVisible(
+    ref === null ? EMPTY_THREAD_SHELL_ATOM : environmentThreadShells.quietThreadShellAtom(ref),
+    visible,
+  );
+}
+
 export function useThreadShell(
   ref: ScopedThreadRef | null,
   visible = true,

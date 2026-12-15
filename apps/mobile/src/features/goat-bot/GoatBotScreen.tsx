@@ -70,9 +70,8 @@ const LazyGoatBotMediaPreviewModal = lazy(() =>
     default: module.GoatBotMediaPreviewModal,
   })),
 );
-const LazyGoatBotNativeFeed = lazy(() =>
-  import("./GoatBotNativeFeed").then((module) => ({ default: module.GoatBotNativeFeed })),
-);
+// Resolve only when native drawing is available, in the same commit as the chat.
+import { NativeChatFeed } from "./nativeChatFeedLoader";
 import { GoatBotConnectionSweep } from "./GoatBotConnectionSweep";
 import { MobileProactiveBriefingCard } from "./MobileProactiveBriefingCard";
 import { matchesProactiveBotId, useMobileProactiveState } from "./proactiveClient";
@@ -407,7 +406,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // from, so there the cards stay as the only way to that work. A task's own view has its card above.
   const homeListsTasks = session.supportsTaskThreads && session.homeListsWork;
   const hidesTaskCards = taskId !== undefined || homeListsTasks;
-  const sweepStatusKey = `${session.historyEnvironmentId ?? ""}:${session.threadId ?? ""}:${taskId ?? ""}`;
+  const displayEnvironment = session.historyEnvironmentId ?? session.previewTarget?.environmentId;
+  const displayThread = session.threadId ?? session.previewTarget?.sessionThreadId;
+  const sweepStatusKey = `${displayEnvironment ?? ""}:${displayThread ?? ""}:${taskId ?? ""}`;
   const selectMessages = useMemo(() => createBotMessageSelector(), [sweepStatusKey]);
   const visibleRows = useMemo(
     () => selectMessages(hidesTaskCards
@@ -433,7 +434,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // them (it keeps to its end only within GOAT_BOT_AT_END_FRACTION) and a pill points down.
   const newBelow = useGoatBotNewBelow(
     visibleRows,
-    JSON.stringify([session.historyEnvironmentId, session.threadId, taskId ?? null]),
+    JSON.stringify([displayEnvironment, displayThread, taskId ?? null]),
   );
   // The chat owns its file opener.
   const opener = useBotFileOpener(
@@ -834,35 +835,33 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     needsRnHistory ? (
       rnFeed()
     ) : (
-      <Suspense fallback={null}>
-        <LazyGoatBotNativeFeed
-          key={sweepStatusKey}
-          fallback={rnFeed}
-          contentInsetTop={feedTopOverlayOffset}
-          handleRef={nativeFeedRef}
-          items={unread.items}
-          environmentId={session.historyEnvironmentId}
-          threadId={session.threadId}
-          streaming={streaming}
-          streamingSources={session.streamingReplySources}
-          captions={modelPolicy.captions}
-          renderDocked={(item) => renderItem({ item })}
-          onSelectThread={onSelectThread}
-          onOpenEvent={onOpenEvent}
-          resolveProposal={session.resolveProposal}
-          released={nativeFeedReleasedFor === sweepStatusKey}
-          onShownChange={setNativeFeedShown}
-          onPinnedChange={(pinned) => {
-            earlierHistory.onNativePinnedChange(pinned);
-            onNewBelowScroll(pinned);
-          }}
-          canPage={canPage}
-          renderEarlier={renderEarlier}
-          history={historyControls && { ...historyControls, onLoadEarlier: earlierHistory.loadEarlier }}
-          pullRefresh={effectivePullRefresh}
-          footer={listFooterComponent}
-        />
-      </Suspense>
+      <NativeChatFeed
+        key={sweepStatusKey}
+        fallback={rnFeed}
+        contentInsetTop={feedTopOverlayOffset}
+        handleRef={nativeFeedRef}
+        items={unread.items}
+        environmentId={session.historyEnvironmentId}
+        threadId={session.threadId}
+        streaming={streaming}
+        streamingSources={session.streamingReplySources}
+        captions={modelPolicy.captions}
+        renderDocked={(item) => renderItem({ item })}
+        onSelectThread={onSelectThread}
+        onOpenEvent={onOpenEvent}
+        resolveProposal={session.resolveProposal}
+        released={nativeFeedReleasedFor === sweepStatusKey}
+        onShownChange={setNativeFeedShown}
+        onPinnedChange={(pinned) => {
+          earlierHistory.onNativePinnedChange(pinned);
+          onNewBelowScroll(pinned);
+        }}
+        canPage={canPage}
+        renderEarlier={renderEarlier}
+        history={historyControls && { ...historyControls, onLoadEarlier: earlierHistory.loadEarlier }}
+        pullRefresh={effectivePullRefresh}
+        footer={listFooterComponent}
+      />
     );
   return (
     <GoatBotFilesProvider

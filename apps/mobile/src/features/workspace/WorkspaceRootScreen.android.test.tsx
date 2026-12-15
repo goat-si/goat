@@ -68,7 +68,10 @@ vi.mock("./navigation-tabs", () => ({
   useEnabledNavigationTabs: () => mocks.enabledTabs,
 }));
 vi.mock("./AccountMenuPopover", () => ({ AccountMenuPopover: () => null }));
-vi.mock("./BotsTabScreen", () => ({ BotsTabScreen: () => null }));
+vi.mock("./loadBotsTab.android", () => ({
+  DeferredBotsTabScreen: () => <div data-testid="bot-list" />,
+  loadBotsTabScreen: vi.fn(),
+}));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => null }));
 vi.mock("./WorkspaceTabPanes", () => ({
@@ -98,7 +101,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     systemColorsActive: false,
   }),
 }));
-vi.mock("../home/HomeRouteScreen", () => ({
+vi.mock("../home/deferredHomeRouteScreen", () => ({
   HomeRouteScreen: ({ onNewTerminal }: { onNewTerminal?: () => void }) => (
     <div data-testid={onNewTerminal ? "phone-home" : "native-home"} />
   ),
@@ -161,6 +164,7 @@ it.each(["threads", "inbox", "library"] as const)(
 it("leaves Back to Bots itself and to an open search", async () => {
   {
     using _root = await renderRoot(selected("bots"));
+    expect(_root.container.querySelector('[data-testid="bot-list"]')).not.toBeNull();
     expect(pressBack()).toBe(false);
   }
   using _root = await renderRoot(selected("threads", true));

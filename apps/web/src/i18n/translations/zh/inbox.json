@@ -21,7 +21,7 @@
   "inbox.decision.optionsAria": "决策选项",
   "inbox.detailAria": "已选请求详情",
   "inbox.dismiss": "关闭",
-  "inbox.emptyDescription": "已连接的环境中没有待处理的线程请求。当智能体需要审批、输入或登录时，可随时在这里打开等待中的线程。",
+  "inbox.emptyDescription": "暂无待处理的请求。",
   "inbox.emptyTitle": "已全部处理",
   "inbox.error.notConnected": "未连接到主机。请重新连接后再提交回复。",
   "inbox.error.submitFailed": "主机未接受此回复。",

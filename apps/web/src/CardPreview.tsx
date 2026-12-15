@@ -1,3 +1,4 @@
+import { expandableSummary } from "@goat2/client/goat-bot-preview-text";
 import { useId, useState } from "react";
 import { useWebT } from "./i18n/index.ts";
 import { observeResize } from "./lib/observeResize.ts";
@@ -8,7 +9,13 @@ export function CardPreview({ text }: { readonly text: string }) {
   return <MeasuredPreview key={text} text={text} />;
 }
 
-function MeasuredPreview({ text }: { readonly text: string }) {
+/** Only Markdown summaries opt in. Preserve plain multiline bodies and the complete expanded text. */
+export function SummaryPreview({ text }: { readonly text: string }) {
+  const collapsed = expandableSummary(text);
+  return <MeasuredPreview key={text} text={text} collapsed={collapsed} />;
+}
+
+function MeasuredPreview({ text, collapsed = text }: { readonly text: string; readonly collapsed?: string }) {
   const t = useWebT();
   const id = useId();
   const [clipped, setClipped] = useState(false);
@@ -30,9 +37,9 @@ function MeasuredPreview({ text }: { readonly text: string }) {
           return observeResize(node, measure);
         }}
       >
-        {text}
+        {expanded ? text : collapsed}
       </span>
-      {clipped || expanded ? (
+      {clipped || expanded || collapsed !== text ? (
         <button
           type="button"
           aria-expanded={expanded}

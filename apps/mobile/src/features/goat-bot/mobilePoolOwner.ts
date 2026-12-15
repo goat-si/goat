@@ -33,6 +33,17 @@ export function sameOwner(a?: ExpectedPoolOwner, b?: ExpectedPoolOwner) {
   );
 }
 
+function sameRoster(a: ReadyOwner, b: ReadyOwner) {
+  return a === b || (sameOwner(a, b) &&
+    Object.keys(a.roster).length === Object.keys(b.roster).length &&
+    Object.entries(a.roster).every(([key, value]) => b.roster[key] === value));
+}
+
+function sameStatus(a: Status, b: Status) {
+  return a === b || (!!a && !!b && a.mainId === b.mainId &&
+    a.remoteBots === b.remoteBots && sameRoster(a.owner, b.owner));
+}
+
 // phone_machine returns MachineRef.nodeId as phone_hello.environmentId. Pen's transport node id is unrelated.
 function status(environmentId: string, frame: HostStatus): Status {
   const owner = readyPoolOwner(frame);
@@ -43,10 +54,9 @@ function status(environmentId: string, frame: HostStatus): Status {
   return main ? { owner, mainId: main.botId, remoteBots: frame.remoteBots === true } : null;
 }
 
-type Readings = ReadonlyMap<string, { readonly socket: number; readonly value: Status }>;
+type Readings = ReadonlyMap<string, { readonly session: symbol; readonly value: Status }>;
 let readings: Readings = new Map();
 const listeners = new Set<() => void>();
-let serial = 0;
 export function subscribePoolOwners(listener: () => void) {
   listeners.add(listener);
   return () => {
@@ -58,46 +68,54 @@ function changed() {
   for (const notify of listeners) notify();
 }
 
-// Observe the existing Pen session. No second connection or host_status subscription.
+// A candidate can receive several readings before its path is accepted. Stage
+// only its latest decision, including a denial, until the supervisor applies it.
 export function mobilePoolObserver(expectedId?: string | null) {
-  const socket = ++serial;
-  let environmentId: string | null = null;
+  const session = Symbol();
+  let environmentId: string | undefined;
+  let value: Status = null;
   let pooled = false;
-  let subscription: string | undefined;
-  function publish(value: Status) {
-    if (!environmentId) return;
+  let applied = false;
+  let retired = false;
+
+  function publish() {
+    if (!environmentId || !applied || retired) return;
     const prior = readings.get(environmentId);
-    if (prior && prior.socket > socket) return;
-    if (prior?.socket === socket && JSON.stringify(prior.value) === JSON.stringify(value)) return;
-    readings = new Map(readings).set(environmentId, { socket, value });
+    if (prior?.session === session && sameStatus(prior.value, value)) return;
+    readings = new Map(readings).set(environmentId, { session, value });
     changed();
   }
+
   return {
-    hello(actual: unknown) {
-      if (typeof actual !== "string" || !actual || (expectedId && actual !== expectedId)) return;
+    hello(actual: string) {
+      if (!actual || (expectedId && actual !== expectedId) || environmentId || retired) return;
       environmentId = actual;
-      // An auxiliary dial must not replace the live session until it receives its own status.
-      if (!readings.has(actual)) publish(null);
     },
-    status(frame: HostStatus) {
-      if (!environmentId) return;
-      subscription = frame.subId;
-      const next = status(environmentId, frame);
-      // A partial status after an applied owner cannot turn this connection into
-      // a standalone writer. A new session may legitimately advertise opt-out.
-      pooled ||= "poolOwner" in frame;
-      publish(pooled && next === undefined ? null : next);
+    apply() {
+      if (!environmentId || retired || applied) return;
+      applied = true;
+      publish();
     },
-    failure(subId: unknown) {
-      if (subscription && subId === subscription) publish(null);
+    status(frame: HostStatus | null) {
+      if (!environmentId || retired || (applied && readings.get(environmentId)?.session !== session)) return;
+      if (frame) {
+        // Once this session has shown Pool membership a partial reply cannot
+        // authorize standalone writes. A new session can advertise opt-out.
+        pooled ||= "poolOwner" in frame || "poolMain" in frame;
+        const next = status(environmentId, frame);
+        value = pooled && next === undefined ? null : next;
+      } else {
+        value = null;
+      }
+      publish();
     },
     close() {
-      if (environmentId && readings.get(environmentId)?.socket === socket) {
-        // A disconnected standalone still has its own offline summaries. A known
-        // Pool member stays fenced until the new session supplies fresh status.
-        if (readings.get(environmentId)?.value !== undefined) publish(null);
+      // Offline summaries remain available on a known standalone connection.
+      if (environmentId && readings.get(environmentId)?.session === session && value !== undefined) {
+        value = null;
+        publish();
       }
-      environmentId = null;
+      retired = true;
     },
   };
 }
@@ -121,14 +139,7 @@ export function mobilePoolRoute(
   }
   if (!target?.connected || target.refused || !target.supportsChannelLedger) return null;
   const applied = snapshot.get(target.environmentId)?.value;
-  if (
-    !applied ||
-    applied.mainId ||
-    !sameOwner(owner, applied.owner) ||
-    Object.keys(owner.roster).length !== Object.keys(applied.owner.roster).length ||
-    Object.entries(owner.roster).some(([key, value]) => applied.owner.roster[key] !== value)
-  )
-    return null;
+  if (!applied || applied.mainId || !sameRoster(owner, applied.owner)) return null;
   return { ...status, sourceId: source.environmentId, environmentId: target.environmentId };
 }
 
@@ -173,10 +184,11 @@ export function routeStillLive(route: MobilePoolRoute | undefined, destination: 
   return (
     local?.value != null &&
     source?.value != null &&
-    (route.owner.nodeId === destination ||
-      (source.value.remoteBots === true && source.value.mainId === route.mainId)) &&
-    sameOwner(local.value.owner, route.owner) &&
-    sameOwner(source.value.owner, route.owner)
+    route.environmentId === destination &&
+    source.value.mainId === route.mainId &&
+    (route.owner.nodeId === destination || source.value.remoteBots === true) &&
+    sameRoster(local.value.owner, route.owner) &&
+    sameRoster(source.value.owner, route.owner)
   );
 }
 

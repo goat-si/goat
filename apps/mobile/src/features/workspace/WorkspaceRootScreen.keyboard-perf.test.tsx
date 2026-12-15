@@ -76,7 +76,7 @@ vi.mock("../showcase/mobilePreviewDemo", () => ({
   useMobilePreviewDemoState: () => ({ enabled: false, accountName: "G" }),
 }));
 const body = vi.hoisted(() => ({ live: 0, mounts: 0 }));
-vi.mock("../home/HomeRouteScreen", () => ({
+vi.mock("../home/deferredHomeRouteScreen", () => ({
   HomeRouteScreen() {
     const [id] = useState(() => ++body.mounts);
     useEffect(() => {

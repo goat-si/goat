@@ -1,11 +1,22 @@
+import { previewPrefix, threadAnswerPreview } from "@goat2/client/goat-bot-preview-text";
 import {
   ChatAttachment,
   isGoatBotSessionThreadId,
+  MessageId,
   ModelSelection,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2TurnItem,
+  OrchestrationV2AppThread,
+  OrchestrationV2Checkpoint,
+  OrchestrationV2CheckpointScope,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2RuntimeRequest,
   ThreadTokenUsageSnapshot,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2RunStatus,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   type OrchestrationV2TurnItemStatus,
   type ProviderApprovalDecision,
   type ProviderRequestKind,
@@ -39,6 +50,7 @@ import { GOAT2_PLAN_MODE_ENABLED } from "@goat2/client/plan-mode-switch";
 import { recordGoat2ProjectionClientRequestIds, recordGoat2ProjectionFollowUpMode } from "@goat2/client/thread-confirmation";
 import {
   buildSpecialRequestCard,
+  decodeTurnItemOption,
   projectCheckpoints,
   projectExecutionEntities,
   projectProviderSessionsAndThreads,
@@ -320,6 +332,18 @@ const RUNTIME_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-a
 const decodeAttachment = Schema.decodeUnknownOption(ChatAttachment);
 const decodeModel = Schema.decodeUnknownOption(ModelSelection);
 const decodeUsage = Schema.decodeUnknownOption(ThreadTokenUsageSnapshot);
+const decodeProjectionEnvelope = Schema.decodeUnknownSync(
+  Schema.Struct({
+    thread: OrchestrationV2AppThread,
+    runs: Schema.Array(OrchestrationV2Run),
+    providerSessions: Schema.Array(OrchestrationV2ProviderSession),
+    providerThreads: Schema.Array(OrchestrationV2ProviderThread),
+    runtimeRequests: Schema.Array(OrchestrationV2RuntimeRequest),
+    checkpointScopes: Schema.Array(OrchestrationV2CheckpointScope),
+    checkpoints: Schema.Array(OrchestrationV2Checkpoint),
+    updatedAt: Schema.DateTimeUtc,
+  }),
+);
 
 const compact = (obj: Record<string, unknown>): Record<string, unknown> => {
   const out: Record<string, unknown> = {};
@@ -387,7 +411,7 @@ const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string)
   meta.interactionMode = (c.interactionMode ?? c.engine.interactionMode) === "plan" ? "plan" : "default";
   meta.branch = optNull(c.workspace?.branch); meta.worktreePath = optNull(c.workspace?.worktreePath);
   applyLineageMeta(meta, threadId, c.parent, c.forkedFrom); meta.sideChatOf = optNull(c.sideChatOf);
-  meta.latestAnswerExcerpt = c.latestAnswerExcerpt.slice(0, 160);
+  meta.latestAnswerExcerpt = c.latestAnswerExcerpt;
   if (meta.createdAt === null) meta.createdAt = parseDate(c.createdAt);
   meta.updatedAt = parseDate(c.updatedAt) ?? meta.updatedAt;
   meta.archivedAt = parseDate(c.archivedAt);
@@ -448,7 +472,7 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
       meta.goal = null;
       break;
     case "item.completed":
-      if (isKnownTurnItem(line.item) && line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
+      if (isKnownTurnItem(line.item) && line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = previewPrefix(line.item.text);
       break;
   }
   return at;
@@ -858,10 +882,17 @@ const mapReqKind = (k: string, item: TurnItem | undefined): ProviderRequestKind 
     : k === "question" || k === "decision" || k === "resend" ? "user_input"
     : k === "signin" ? "auth_refresh" : null;
 
-export const overlayOutput = (item: OrchestrationV2TurnItem, out: Goat2ToolOutput | undefined): OrchestrationV2TurnItem =>
-  out === undefined ? item
-    : item.type === "command_execution" && out.kind === "command_output" && item.output === undefined ? { ...item, output: out.text, outputOmitted: undefined }
-    : item.type === "file_change" && out.kind === "file_change_output" && item.diffStr === undefined ? { ...item, diffStr: out.text } : item;
+export const overlayOutput = (item: OrchestrationV2TurnItem, out: Goat2ToolOutput | undefined): OrchestrationV2TurnItem => {
+  if (out === undefined) return item;
+  if (item.type === "command_execution" && out.kind === "command_output" && item.output === undefined) {
+    const { outputOmitted: _omitted, ...rest } = item;
+    return { ...rest, output: out.text };
+  }
+  if (item.type === "file_change" && out.kind === "file_change_output" && item.diffStr === undefined) {
+    return { ...item, diffStr: out.text };
+  }
+  return item;
+};
 
 const makeBaseItem = (id: string, threadId: string, runId: string | null, ordinal: number, status: OrchestrationV2TurnItemStatus, startedAt: DateTime.Utc, completedAt: DateTime.Utc | null, updatedAt: DateTime.Utc, title: string | null = null) => ({
   id, threadId, runId, nodeId: null, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
@@ -1122,7 +1153,7 @@ export function projectGoat2Thread(
           postResultCompletedKeys.add(key);
         }
         if (isKnownTurnItem(line.item)) {
-          if (line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
+          if (line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = previewPrefix(line.item.text);
           if (line.item.type === "user_message") {
             const matchedInput = inputs.get(line.item.messageId);
             if (!matchedInput?.isChildWake) {
@@ -1440,7 +1471,7 @@ export function projectGoat2Thread(
     if (entry.kind === "session_cleared") {
       const itemId = allocId(`session_cleared:${entry.reason}:${entry.seq}`, null);
       maxOrdinal += 1;
-      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+      const decoded = decodeTurnItemOption({
         ...makeBaseItem(itemId, threadId, null, maxOrdinal, "completed", entry.at, entry.at, entry.at, null),
         type: "system_notice",
         message: entry.reason === "bot_session_reset" ? "Bot session reset" : "Context cleared",
@@ -1457,7 +1488,7 @@ export function projectGoat2Thread(
       if (heldBackgroundStop) continue;
       const itemId = allocId(`interrupt-result:${entry.runId}`, entry.runId);
       maxOrdinal += 1;
-      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+      const decoded = decodeTurnItemOption({
         ...makeBaseItem(itemId, threadId, entry.runId, maxOrdinal, "interrupted", entry.at, entry.at, entry.at, null),
         type: "run_interrupt_result",
         message: "Run interrupted",
@@ -1512,7 +1543,7 @@ export function projectGoat2Thread(
         entry.notified.at,
         entry.notified.at,
       );
-      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+      const decoded = decodeTurnItemOption({
         ...base,
         ...(isHostNotice(entry.notified)
           ? { type: "system_notice", message: entry.notified.text, severity: "info" }
@@ -1570,7 +1601,7 @@ export function projectGoat2Thread(
           ? "steer"
           : "turn_start";
       const readAt = isPendingQueued ? null : input.readAt;
-      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(compact({
+      const decoded = decodeTurnItemOption(compact({
         ...makeBaseItem(
           itemId,
           threadId,
@@ -1634,7 +1665,7 @@ export function projectGoat2Thread(
       const raw = kind === "reasoning_text" || kind === "reasoning_summary_text" ? { ...base, type: "reasoning", text, streaming: true }
         : kind === "plan_text" ? { ...base, type: "proposed_plan", planId: itemId, markdown: text, streaming: true }
         : { ...base, type: "assistant_message", messageId: itemId, text, streaming: true };
-      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(raw);
+      const decoded = decodeTurnItemOption(raw);
       if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
     }
 
@@ -1643,7 +1674,7 @@ export function projectGoat2Thread(
       const itemId = allocId(rawId, activeRunId);
       maxOrdinal += 1;
       const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);
-      const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(out.kind === "file_change_output" ? { ...base, type: "file_change", fileName: "file", diffStr: out.text } : { ...base, type: "command_execution", input: "", output: out.text });
+      const decoded = decodeTurnItemOption(out.kind === "file_change_output" ? { ...base, type: "file_change", fileName: "file", diffStr: out.text } : { ...base, type: "command_execution", input: "", output: out.text });
       if (Option.isSome(decoded)) projectedItems.push({ item: decoded.value, synthetic: false });
     }
   }
@@ -1754,7 +1785,7 @@ export function projectGoat2Thread(
                 prompt: isSignin ? nonBlank(req.opened.summary, "Sign in required") : req.opened.summary,
                 reason: req.opened.context,
               });
-          const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(raw);
+          const decoded = decodeTurnItemOption(raw);
           if (Option.isSome(decoded)) {
             card =
               decoded.value.type === "approval_request"
@@ -1803,7 +1834,7 @@ export function projectGoat2Thread(
     const unresponsiveAt = parseDate(activeRunStop.unresponsiveAt);
     const itemId = allocId(`run-interrupt-request:${activeRunStop.runId}`, activeRunStop.runId);
     maxOrdinal += 1;
-    const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)(
+    const decoded = decodeTurnItemOption(
       compact({
         ...makeBaseItem(
           itemId,
@@ -1824,17 +1855,6 @@ export function projectGoat2Thread(
     if (Option.isSome(decoded)) {
       projectedItems.push({ item: decoded.value, synthetic: true });
     }
-  }
-
-  const messages: Array<Record<string, unknown>> = [];
-  const seenMsgIds = new Set<string>();
-  for (const { item } of projectedItems) {
-    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
-    const msgId = seenMsgIds.has(item.messageId) ? item.id : item.messageId;
-    seenMsgIds.add(msgId);
-    messages.push(item.type === "user_message"
-      ? compact({ id: msgId, threadId, runId: item.runId, nodeId: null, role: "user", text: item.text, attachments: item.attachments, streaming: false, createdBy: item.createdBy, creationSource: item.creationSource, senderThreadId: item.senderThreadId, createdAt: item.startedAt ?? item.updatedAt, updatedAt: item.updatedAt })
-      : { id: msgId, threadId, runId: item.runId, nodeId: null, role: "assistant", text: item.text, attachments: item.attachments ?? [], streaming: item.streaming, createdBy: "agent", creationSource: "provider", createdAt: item.startedAt ?? item.updatedAt, updatedAt: item.updatedAt });
   }
 
   const decodedUsage = latestUsage !== undefined ? decodeUsage(latestUsage) : Option.none();
@@ -1889,14 +1909,16 @@ export function projectGoat2Thread(
     effectiveUpdatedAt,
   });
 
-  const projection = Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
+  // `turnItems`, `attempts`, `nodes`, `providerTurns`, and `subagents` are already schema-decoded above;
+  // validate only the remaining envelope fields once instead of re-decoding every TurnItem 3 extra times.
+  const envelope = decodeProjectionEnvelope({
     thread: compact({
       createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId,
       title: meta.title, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection,
       runtimeMode: meta.runtimeMode, interactionMode: GOAT2_PLAN_MODE_ENABLED ? (meta.interactionMode ?? "default") : "default", branch: meta.branch, worktreePath: meta.worktreePath,
       activeProviderThreadId, launchedBy,
       lineage: { parentThreadId, relationshipToParent: meta.relationshipToParent, rootThreadId: parentThreadId ?? threadId },
-      latestAnswerExcerpt: meta.latestAnswerExcerpt, sideChatOf: scopeRelated(meta.sideChatOf), forkedFrom: meta.forkedFrom && { ...meta.forkedFrom, threadId: scopeRelated(meta.forkedFrom.threadId) },
+      latestAnswerExcerpt: threadAnswerPreview(meta.latestAnswerExcerpt), sideChatOf: scopeRelated(meta.sideChatOf), forkedFrom: meta.forkedFrom && { ...meta.forkedFrom, threadId: scopeRelated(meta.forkedFrom.threadId) },
       createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, archivedAt: meta.archivedAt,
       settledOverride: meta.settledOverride, settledAt: meta.settledAt, unsettledAt: meta.unsettledAt,
       snoozedUntil: meta.snoozedUntil, snoozedAt: meta.snoozedAt, lastSnoozeWakeAt: meta.lastSnoozeWakeAt,
@@ -1966,17 +1988,85 @@ export function projectGoat2Thread(
         }];
       }),
     ],
+    providerSessions,
+    providerThreads,
+    runtimeRequests,
+    checkpointScopes,
+    checkpoints,
+    updatedAt: effectiveUpdatedAt,
+  });
+
+  const validatedThreadId = envelope.thread.id;
+  const messages: Array<OrchestrationV2ConversationMessage> = [];
+  const seenMsgIds = new Set<string>();
+  const visibleTurnItems: Array<OrchestrationV2ProjectedTurnItem> = new Array(projectedItems.length);
+  for (let position = 0; position < projectedItems.length; position += 1) {
+    const entry = projectedItems[position]!;
+    const { item } = entry;
+    visibleTurnItems[position] = {
+      position,
+      visibility: entry.synthetic ? "synthetic" : "local",
+      sourceThreadId: validatedThreadId,
+      sourceItemId: item.id,
+      item,
+    };
+    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+    const msgId = seenMsgIds.has(item.messageId) ? MessageId.make(item.id) : item.messageId;
+    seenMsgIds.add(msgId);
+    if (item.type === "user_message") {
+      messages.push({
+        id: msgId,
+        threadId: validatedThreadId,
+        runId: item.runId,
+        nodeId: null,
+        role: "user",
+        text: item.text,
+        attachments: item.attachments,
+        streaming: false,
+        createdBy: item.createdBy,
+        creationSource: item.creationSource,
+        ...(item.senderThreadId !== undefined ? { senderThreadId: item.senderThreadId } : {}),
+        createdAt: item.startedAt ?? item.updatedAt,
+        updatedAt: item.updatedAt,
+      });
+    } else {
+      messages.push({
+        id: msgId,
+        threadId: validatedThreadId,
+        runId: item.runId,
+        nodeId: null,
+        role: "assistant",
+        text: item.text,
+        attachments: item.attachments ?? [],
+        streaming: item.streaming,
+        createdBy: "agent",
+        creationSource: "provider",
+        createdAt: item.startedAt ?? item.updatedAt,
+        updatedAt: item.updatedAt,
+      });
+    }
+  }
+
+  const projection: OrchestrationV2ThreadProjection = {
+    thread: envelope.thread,
+    runs: envelope.runs,
     attempts: [...executionEntities.attempts],
     nodes: [...executionEntities.nodes],
     subagents,
-    providerSessions,
-    providerThreads,
+    providerSessions: envelope.providerSessions,
+    providerThreads: envelope.providerThreads,
     providerTurns: [...executionEntities.providerTurns],
-    runtimeRequests, messages, plans: [], turnItems,
-    checkpointScopes, checkpoints, contextHandoffs: [], contextTransfers: [],
-    visibleTurnItems: projectedItems.map((e, position) => ({ position, visibility: e.synthetic ? "synthetic" : "local", sourceThreadId: threadId, sourceItemId: e.item.id, item: e.item })),
-    updatedAt: effectiveUpdatedAt,
-  });
+    runtimeRequests: envelope.runtimeRequests,
+    messages,
+    plans: [],
+    turnItems,
+    checkpointScopes: envelope.checkpointScopes,
+    checkpoints: envelope.checkpoints,
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems,
+    updatedAt: envelope.updatedAt,
+  };
   const confirmedClientRequestIds = new Set<string>();
   if (meta.followUpMode !== undefined) recordGoat2ProjectionFollowUpMode(projection, meta.followUpMode, options?.environmentId, threadId);
   for (const input of inputs.values()) {

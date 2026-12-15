@@ -71,9 +71,9 @@ export function MobileBotRoster(props: {
   const { botRef: saved, poolRoute } = useMobileGoatBotHomeMode();
   const main = roster.groups.main;
   const botRef = useMemo(() => mainBotChat(poolRoute, saved, main), [poolRoute, saved, main]);
-  const preview = useMobileBotPreview(botRef, poolRoute !== undefined);
-  const mainReadable = useComputerReadable(botRef?.environmentId ?? null);
-  const rosterReadable = useComputerReadable(roster.environmentId);
+  const preview = useMobileBotPreview(botRef, poolRoute !== undefined, poolRoute?.owner);
+  const mainReadable = useComputerReadable(botRef?.environmentId ?? null, false, poolRoute?.owner);
+  const rosterReadable = useComputerReadable(roster.environmentId, false, poolRoute?.owner);
   const mainName = goatBotName(roster.groups.main);
   const manage = useMobileBotManage(roster.environmentId, mainName);
   // A sheet or menu belongs to the roster computer it was opened on.

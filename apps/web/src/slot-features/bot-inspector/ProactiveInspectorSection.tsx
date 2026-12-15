@@ -1,5 +1,6 @@
 // Bot Inspector Activity tab section for Proactive Bot Briefings and pending channel drafts.
 // Collapses completely when proactive is disabled and no briefings or pending drafts exist.
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type {
   ProactiveBriefing,
@@ -220,7 +221,7 @@ export function ProactiveInspectorSection(): ReactNode {
                 whiteSpace: "nowrap",
               }}
             >
-              {draft.sourceExcerpt}
+              {goatBotPreviewText(draft.sourceExcerpt)}
             </div>
           </div>
         ))}
@@ -283,7 +284,7 @@ export function ProactiveInspectorSection(): ReactNode {
                 whiteSpace: "nowrap",
               }}
             >
-              {briefing.summary}
+              {goatBotPreviewText(briefing.summary)}
             </div>
           </div>
         ))}

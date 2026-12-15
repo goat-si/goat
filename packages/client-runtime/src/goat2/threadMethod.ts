@@ -719,11 +719,23 @@ export function subscribeGoat2Thread(
           input.afterSequence !== undefined
             ? cursorStore.get(envId, input.threadId)
             : undefined;
-        const canResume =
+        const savedValid =
           saved !== undefined &&
           saved.cursor !== null &&
-          saved.lastSequence === input.afterSequence;
-        let candidateBaseline: Goat2ThreadBaseline | undefined = options?.initialState;
+          saved.state.threadId === input.threadId &&
+          saved.state.cursor !== null &&
+          threadCursorEquals(saved.state.cursor, saved.cursor);
+        const canResume = savedValid && saved.lastSequence === input.afterSequence;
+        // Reuse a warm in-memory cursorStore entry as a delta baseline when the caller's
+        // afterSequence lagged behind (e.g. threadRetention eviction + older SQLite snapshot):
+        // skips async disk loadBaseline and avoids an after: null full Pen replay while still
+        // emitting an authoritative caught-up snapshot (`resumed = false`).
+        const memoryBaseline =
+          !canResume && savedValid && options?.initialState === undefined ? saved : undefined;
+        let candidateBaseline: Goat2ThreadBaseline | undefined =
+          memoryBaseline !== undefined
+            ? { cursor: memoryBaseline.cursor, state: memoryBaseline.state }
+            : options?.initialState;
         if (!canResume && candidateBaseline === undefined && loadBaselineHook !== undefined) {
           candidateBaseline = yield* Effect.tryPromise({
             try: async () => {
@@ -738,7 +750,12 @@ export function subscribeGoat2Thread(
           }).pipe(Effect.orElseSucceed(() => undefined));
         }
         let persistedCursor: ThreadCursor | null = null;
-        if (!canResume && candidateBaseline !== undefined && loadCursorHook !== undefined) {
+        if (
+          !canResume &&
+          memoryBaseline === undefined &&
+          candidateBaseline !== undefined &&
+          loadCursorHook !== undefined
+        ) {
           persistedCursor = yield* Effect.tryPromise({
             try: async () => {
               const loaded = loadCursorHook(envId, input.threadId);
@@ -762,7 +779,18 @@ export function subscribeGoat2Thread(
           : restoredBaseline !== undefined
             ? restoredBaseline.state
             : emptyThreadState(input.threadId);
-        let sequence = canResume ? saved.lastSequence : 0;
+        let sequence = canResume
+          ? saved.lastSequence
+          : memoryBaseline !== undefined
+            ? Math.max(
+                memoryBaseline.lastSequence,
+                input.afterSequence !== undefined &&
+                  Number.isSafeInteger(input.afterSequence) &&
+                  input.afterSequence >= 0
+                  ? input.afterSequence
+                  : 0,
+              )
+            : 0;
         let resumed = canResume;
         let replayChanged = false;
         let live = false;
@@ -837,8 +865,12 @@ export function subscribeGoat2Thread(
             recordTurnItemAttachments(runningItem);
           }
         };
+        let initialSyncedLines: Goat2ThreadState["lines"] | null = null;
+        let initialSyncedRunning: Goat2ThreadState["running"] | null = null;
         if (state.lines.length > 0 || Object.keys(state.running).length > 0) {
           syncStateAttachments(state);
+          initialSyncedLines = state.lines;
+          initialSyncedRunning = state.running;
         }
         const streamCache = createIncrementalThreadStreamCache(input.threadId);
         // Bot threads, as read by the latest full projection: live assistant text of a run that already delivered its
@@ -1309,7 +1341,9 @@ export function subscribeGoat2Thread(
                 const clearedOverlayWithoutCard =
                   frame.card === undefined &&
                   (state.checkpointCard?.startHold !== undefined ||
-                    state.checkpointCard?.runStop !== undefined);
+                    state.checkpointCard?.runStop !== undefined ||
+                    lastProjectedOwnCard?.startHold !== undefined ||
+                    lastProjectedOwnCard?.runStop !== undefined);
                 const cardChanged =
                   clearedOverlayWithoutCard ||
                   (frame.card !== undefined &&
@@ -1339,13 +1373,22 @@ export function subscribeGoat2Thread(
                   // including a providers frame that arrived during the replay.
                   const switchKey = goat2ProviderSwitchKey(wire);
                   const liveOwnCard = getGoat2ThreadCard(wire, input.threadId) ?? null;
+                  // On a fresh wire reconnect, subscribe_thread can catch up before subscribe_cards
+                  // populates threadRegistry (`liveOwnCard === null`). Diff against `frame.card`
+                  // instead of `null` so an unchanged thread does not emit two spurious snapshots
+                  // (now with `threadCard: null`, then again when `card_changed` arrives).
+                  const effectiveResumedCard = liveOwnCard ?? frame.card ?? null;
                   if (
                     replayChanged ||
                     (switchKey !== "unloaded" && switchKey !== projectedSwitchKey) ||
-                    ownCardAffectsProjection(lastProjectedOwnCard, liveOwnCard, state)
+                    (effectiveResumedCard !== null &&
+                      ownCardAffectsProjection(lastProjectedOwnCard, effectiveResumedCard, state))
                   ) {
                     emit(emitSnapshot());
-                  } else {
+                  } else if (
+                    state.lines !== initialSyncedLines ||
+                    state.running !== initialSyncedRunning
+                  ) {
                     syncStateAttachments(state);
                   }
                   emit({ kind: "synchronized" });

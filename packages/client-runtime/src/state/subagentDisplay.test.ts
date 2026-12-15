@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ProviderDriverKind } from "@goat2/contracts";
-import { resolveSubagentMetadata, subagentDetailPreview } from "./subagentDisplay.ts";
+import { resolveSubagentMetadata, subagentCardDetail, subagentDetailPreview } from "./subagentDisplay.ts";
 
 describe("subagent model labels", () => {
   it.each([
@@ -29,6 +29,12 @@ describe("subagent model labels", () => {
 });
 
 describe("subagentDetailPreview", () => {
+  it("keeps fenced code and following prose in a mobile worker preview", () => {
+    const detail = subagentDetailPreview({ status: "completed", result: "```sh\necho ok\n```\n완료" });
+    expect(subagentCardDetail(detail)).toBe("echo ok 완료");
+    const comment = subagentDetailPreview({ status: "completed", result: "```sh\n# keep\n```\n완료" });
+    expect(subagentCardDetail(comment)).toBe("# keep 완료");
+  });
   it("prefers progress for live work and results for settled work", () => {
     const details = { progress: "Reading files", result: "Found two\n  problems" };
     expect(subagentDetailPreview({ ...details, status: "running" })).toBe("Reading files");

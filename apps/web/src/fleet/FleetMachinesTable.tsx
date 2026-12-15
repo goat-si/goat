@@ -1,10 +1,11 @@
 import { HostMachineConnection, MachineConnectionStatus } from "./MachineConnection.tsx";
 import { useState, type CSSProperties } from "react";
-import type { HostSample, MachineDecommissionRecord, MachineStatus } from "@goat2/contracts-rs";
+import type { MachineDecommissionRecord, MachineStatus } from "@goat2/contracts-rs";
 import type { FleetMachineOf as FleetMachine } from "@goat2/client/fleet-rows";
 import { useWebT } from "../i18n/index.ts";
 import { knownMachinePath } from "./machinePath.ts";
 import { decommissionPill } from "./fleetDecommissionClient.ts";
+import { machineLoadPercent } from "./hostMetrics";
 import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
@@ -91,9 +92,6 @@ function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly co
 
 const percent = (used: number, total: number) =>
   total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : null;
-
-const loadPercent = (sample: HostSample) =>
-  sample.loadPerCore === null ? null : Math.min(100, Math.round(sample.loadPerCore * 100));
 
 const ROW_HEIGHT = 50;
 
@@ -303,6 +301,12 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
       ? [selectedRow]
       : ordered;
 
+  const hasCpu = filteredMachines.some((machine) => view.samples.get(machine.id)?.loadPerCore === null);
+  const hasLoad = filteredMachines.some((machine) => view.samples.get(machine.id)?.loadPerCore != null);
+  const cpuLabel = webT("fleet.analysis.colCpu");
+  const loadLabel = webT("fleet.table.colLoad");
+  const columnLabel = !hasCpu ? loadLabel : hasLoad ? `${webT("settings.machines.card.load")} / ${cpuLabel}` : cpuLabel;
+
   const renderRow = (machine: FleetMachine) => {
     const sample = view.samples.get(machine.id);
     const versions = props.versions?.get(machine.id);
@@ -388,9 +392,12 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           </>
         ) : (
           <>
-            <div role="cell" style={{ minWidth: 0 }}>
-              <Bar value={loadPercent(sample)} dim={!answering} />
-            </div>
+            <Tooltip>
+              <TooltipTrigger render={<div role="cell" style={{ minWidth: 0 }} />}>
+                <Bar value={Math.min(100, machineLoadPercent(sample))} dim={!answering} />
+              </TooltipTrigger>
+              <TooltipPopup>{sample.loadPerCore == null ? cpuLabel : loadLabel}</TooltipPopup>
+            </Tooltip>
             <div role="cell" style={{ minWidth: 0 }}>
               <Bar value={percent(sample.memoryUsedBytes, sample.memoryTotalBytes)} dim={!answering} />
             </div>
@@ -572,7 +579,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           >
             <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colMachine")}</div>
             <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line, textAlign: "right" }}>{webT("fleet.table.colRunning")}</div>
-            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colLoad")}</div>
+            <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{columnLabel}</div>
             <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colMemory")}</div>
             <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colDisk")}</div>
             <div role="columnheader" style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.colVersion")}</div>

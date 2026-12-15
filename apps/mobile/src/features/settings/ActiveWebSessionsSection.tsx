@@ -5,7 +5,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import type { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -86,8 +86,14 @@ export function ActiveWebSessionsSection(props: {
   const [pendingRevokeNotice, setPendingRevokeNotice] = useState<string | null>(null);
   const [liveAlert, setLiveAlert] = useState<TemporaryWebSessionAlert | null>(null);
   const [nowMs, setNowMs] = useState(() => deps.nowMs());
+  const sessionRead = useRef(0);
+  const loadError = gt("Could not load active web sessions.");
+  const queuedNotice = gt(
+    "Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest.",
+  );
 
   const loadSessions = useCallback(async () => {
+    const read = ++sessionRead.current;
     setLoading(true);
     setError(null);
     const stateLoader =
@@ -98,29 +104,33 @@ export function ActiveWebSessionsSection(props: {
     try {
       if (stateLoader) {
         const result = await stateLoader(props.target);
+        if (read !== sessionRead.current) return;
         setSessions(result.sessions);
         if (hasPendingRevocation(result.pendingRevokeAll, result.pendingRevocations)) {
-          setPendingRevokeNotice(
-            gt("Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest."),
-          );
+          setPendingRevokeNotice(queuedNotice);
         } else {
           setPendingRevokeNotice(null);
         }
         if (result.storageBroken) {
-          setError(gt("Could not load active web sessions."));
+          setError(loadError);
         }
       } else {
         const next = await deps.listActiveWebSessions(props.target);
+        if (read !== sessionRead.current) return;
         setSessions(next);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : gt("Could not load active web sessions."));
+      if (read !== sessionRead.current) return;
+      setError(err instanceof Error ? err.message : loadError);
     }
     setLoading(false);
-  }, [deps, gt, props.target]);
+  }, [deps, loadError, props.target, queuedNotice]);
 
   useEffect(() => {
     void loadSessions();
+    return () => {
+      sessionRead.current++;
+    };
   }, [loadSessions, props.refreshNonce]);
 
   useEffect(() => {
@@ -146,6 +156,13 @@ export function ActiveWebSessionsSection(props: {
     return undefined;
   }, [client, deps.subscribeAlerts, loadSessions]);
 
+  // A list started before the host accepted a revoke can still contain the old
+  // rows or omit the pending notice. Let the next fresh list reconcile them.
+  const retireSessionRead = () => {
+    sessionRead.current++;
+    setLoading(false);
+  };
+
   const handleRevokeOne = async (sessionId: string) => {
     if (revokingId !== null || revokingAll) return;
     setRevokingId(sessionId);
@@ -154,10 +171,9 @@ export function ActiveWebSessionsSection(props: {
     setPendingRevokeNotice(null);
     try {
       const res = await deps.revokeActiveWebSession(props.target, { sessionId });
+      retireSessionRead();
       if (res.status === "pending_revoke") {
-        setPendingRevokeNotice(
-          gt("Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest."),
-        );
+        setPendingRevokeNotice(queuedNotice);
       } else {
         setStatusNotice(gt("Temporary web session revoked."));
         setSessions((prev) => prev.filter((item) => item.sessionId !== sessionId));
@@ -177,10 +193,9 @@ export function ActiveWebSessionsSection(props: {
     setPendingRevokeNotice(null);
     try {
       const res = await deps.revokeActiveWebSession(props.target, { all: true });
+      retireSessionRead();
       if (res.status === "pending_revoke") {
-        setPendingRevokeNotice(
-          gt("Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest."),
-        );
+        setPendingRevokeNotice(queuedNotice);
       } else {
         setStatusNotice(gt("All temporary web sessions revoked."));
         setSessions([]);
@@ -264,7 +279,7 @@ export function ActiveWebSessionsSection(props: {
         {error ? (
           <View className="gap-2 border-t border-border-subtle pt-3">
             <Text accessibilityRole="alert" className="text-xs text-danger-foreground">
-              {formatSettingsError(error, gt("Could not load active web sessions."))}
+              {formatSettingsError(error, loadError)}
             </Text>
             <Pressable
               accessibilityRole="button"

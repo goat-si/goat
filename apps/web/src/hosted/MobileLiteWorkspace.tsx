@@ -1,5 +1,5 @@
 // M6 Mobile (<768px) Opt-In Lite Emergency Workspace — Recessed Precision / Layered Neutral (#364 §3, #443).
-import { CardPreview } from "../CardPreview.tsx";
+import { SummaryPreview } from "../CardPreview.tsx";
 import { useState, type CSSProperties, type FormEvent } from "react";
 import "../auth/recessedOnboarding.css";
 import "./mobileLiteThread.css";
@@ -260,7 +260,7 @@ export function MobileLiteWorkspace({
                           {thread.updatedLabel}
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: MUTED, lineHeight: "17px" }}><CardPreview text={thread.preview} /></div>
+                      <div style={{ fontSize: 12, color: MUTED, lineHeight: "17px" }}><SummaryPreview text={thread.preview} /></div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: MUTED }}>
                         <span>{thread.hostName}</span>
                         <span

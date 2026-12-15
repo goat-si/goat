@@ -44,6 +44,7 @@ import {
   type SupervisorConnectionState,
 } from "./model.ts";
 import * as RpcSession from "../rpc/session.ts";
+import { applyPenSession, retirePenSession } from "../goat2/session.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
@@ -60,6 +61,8 @@ import {
   usableRoutes,
   type ReportedEndpoint,
 } from "./routes.ts";
+
+export { observePenSocket, type PenSessionObserver } from "../goat2/session.ts";
 
 let supervisorInstanceSequence = 0;
 
@@ -418,8 +421,23 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ),
     );
 
+  // Publish the winner before retiring the previous observer. The old scope may
+  // close later and must never clear a replacement or insert a disconnected gap.
+  const publishSession = (next: RpcSession.RpcSession) =>
+    SubscriptionRef.update(session, (current) => {
+      if (Option.isSome(current) && current.value === next) return current;
+      applyPenSession(next);
+      if (Option.isSome(current)) retirePenSession(current.value);
+      return Option.some(next);
+    });
   const clearLease = Effect.all(
-    [SubscriptionRef.set(session, Option.none()), SubscriptionRef.set(prepared, Option.none())],
+    [
+      SubscriptionRef.update(session, (current) => {
+        if (Option.isSome(current)) retirePenSession(current.value);
+        return Option.none<RpcSession.RpcSession>();
+      }),
+      SubscriptionRef.set(prepared, Option.none()),
+    ],
     { discard: true },
   );
   /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
@@ -1183,7 +1201,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     const published = yield* SubscriptionRef.get(session);
     if (Option.isNone(published) || published.value !== active.lease.session) {
       yield* SubscriptionRef.set(prepared, Option.some(active.lease.prepared));
-      yield* SubscriptionRef.set(session, Option.some(active.lease.session));
+      yield* publishSession(active.lease.session);
     }
     if (options?.learnRoutes !== undefined) {
       yield* learnRoutesFrom(options.learnRoutes, connectedLease).pipe(Effect.forkScoped);
@@ -1238,7 +1256,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         !(yield* Ref.get(suspended))
       ) {
         yield* SubscriptionRef.set(prepared, Option.some(held.value.connection.prepared));
-        yield* SubscriptionRef.set(session, Option.some(held.value.connection.session));
+        yield* publishSession(held.value.connection.session);
         yield* Ref.set(handingOver, true);
       }
       return {

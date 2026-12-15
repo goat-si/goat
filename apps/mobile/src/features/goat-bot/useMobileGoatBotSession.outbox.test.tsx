@@ -15,6 +15,7 @@ import {
   unmountSession,
   view,
 } from "./useMobileGoatBotSession.testHarness";
+import { conversation } from "./useMobileGoatBotSession.fixtures";
 import * as botSessions from "./useMobileGoatBotSession";
 
 const kept = vi.hoisted(() => ({
@@ -216,6 +217,53 @@ const healthyStatus: HostStatus = {
   admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
 };
 
+it.each(["confirm", "mismatch", "lost"] as const)(
+  "shows the authorized Hub reply while status is pending without granting sends (%s)",
+  async (outcome) => {
+    const hub = EnvironmentId.make("early-" + outcome);
+    const owner = {
+      clusterId: "early", nodeId: hub, generation: "1", rosterRevision: "2",
+      v: 1 as const, phase: "ready" as const, roster: { "origin/goat": "mapped-main" },
+    };
+    const observer = mobilePoolObserver(hub);
+    observer.hello(hub);
+    observer.apply();
+    observer.status({ ...healthyStatus, poolOwner: owner });
+    const status = Promise.withResolvers<unknown>();
+    harness.environments = [environment(hub)];
+    harness.poolRoute = { environmentId: hub, sourceId: hub, owner };
+    view.main = { environmentId: hub, sessionThreadId: "bot", botId: "mapped-main", role: "main", state: "active" } as typeof view.main;
+    harness.items = conversation({ environmentId: hub, threadId: "worker-1" }).slice(0, 2).map(({ item, ...row }) => ({
+      ...row, item: { ...item, channel: undefined },
+    }));
+    harness.run.mockImplementation(() => status.promise);
+    try {
+      await render();
+      expect(harness.run).toHaveBeenCalledTimes(1);
+      expect(harness.itemReads[0]).toBe("bot");
+      expect(view.session.rows).toContainEqual(expect.objectContaining({ kind: "bot", text: "Checking now." }));
+      expect(view.session.sendThreadId).toBeNull();
+      expect(view.session.onSend("premature")).toBe(false);
+      expect(view.session.onAnswer("premature")).toBe(false);
+      expect(kept.saves).toBe(0);
+      if (outcome === "lost") {
+        observer.close();
+        harness.poolRoute = null;
+        await render();
+        expect(harness.itemReads.at(-1)).toBeNull();
+      }
+      await act(async () => status.resolve({ _tag: "Success", value: {
+        bot: outcome === "mismatch" ? { ...bot(hub), threadId: "different" } : bot(hub),
+      } }));
+      expect(view.session.canSend).toBe(outcome === "confirm");
+      expect(harness.itemReads.at(-1)).toBe(outcome === "confirm" ? "bot" : null);
+      expect(harness.run).toHaveBeenCalledTimes(1);
+    } finally {
+      observer.close();
+    }
+  },
+);
+
 it("routes through the elected computer without changing the saved pick and fences every queued send", async () => {
   const secondary = EnvironmentId.make("paired-secondary");
   const hub = EnvironmentId.make("paired-hub");
@@ -227,11 +275,14 @@ it("routes through the elected computer without changing the saved pick and fenc
   };
   const observer = mobilePoolObserver(hub);
   observer.hello(hub);
+  observer.apply();
   observer.status({ ...healthyStatus, poolOwner: owner });
   const source = mobilePoolObserver(secondary);
   source.hello(secondary);
+  source.apply();
   source.status({ ...healthyStatus, poolOwner: owner, poolMain: { nodeId: hub, botId: "mapped-main" } });
-  harness.poolRoute = { environmentId: hub, sourceId: secondary, owner };
+  harness.poolRoute = mobilePoolRoute(harness.environments, environment(secondary));
+  expect(harness.poolRoute).toMatchObject({ environmentId: hub, sourceId: secondary, owner, mainId: "mapped-main" });
   view.main = { environmentId: hub, sessionThreadId: "bot", botId: "mapped-main", role: "main", state: "active" } as typeof view.main;
   await render();
   expect(harness.run.mock.calls[0]?.[2]).toMatchObject({ environmentId: hub, input: { botId: "mapped-main" } });
@@ -267,6 +318,7 @@ it("does not rebind a held send when the same Hub returns at a later generation"
   kept.loadGate = gate.promise;
   const observer = mobilePoolObserver(hub);
   observer.hello(hub);
+  observer.apply();
   const update = (generation: string) => {
     const owner = {
       clusterId: "cluster", generation, rosterRevision: "9", nodeId: hub,
@@ -299,6 +351,7 @@ it("keeps a secondary-only phone on its authorized session for Hub chat and stop
   };
   const source = mobilePoolObserver(secondary);
   source.hello(secondary);
+  source.apply();
   const frame = { ...healthyStatus, poolOwner: owner, poolMain: { nodeId: owner.nodeId, botId: "mapped-main" } };
   source.status({ ...frame, remoteBots: true });
   const threadId = ThreadId.make("goat2-remote:remote-hub:bot");

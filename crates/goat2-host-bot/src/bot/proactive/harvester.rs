@@ -230,7 +230,13 @@ fn classify_thread_card(
     let updated_ms = parse_rfc3339_ms(&card.updated_at).unwrap_or(0);
     let title_clean = truncate_chars(card.title.trim(), 96);
 
-    if let Some(needs) = &card.needs_you {
+    // A question whose words ask nothing ("NEEDS INPUT: none", "없음") is no reason to call the
+    // person: it falls through to the thread's other states.
+    let asks_nothing = card.needs_you.as_ref().is_some_and(|needs| {
+        needs.kind == goat2_contracts::RequestKind::Question
+            && goat2_host_ports::bot::empty_prompt::EmptyPromptFilter::asks_nothing(&needs.summary)
+    });
+    if let Some(needs) = card.needs_you.as_ref().filter(|_| !asks_nothing) {
         let state_hash =
             sha256_hex(format!("needs_you:{}:{}", card.updated_at, needs.summary).as_bytes());
         let item = ProactiveBriefingItem {
@@ -1409,5 +1415,58 @@ mod tests {
         advance_iso_cursor(&mut cursor, &mut ties, "2026-12-12T08:01:00Z", "pr:12");
         assert_eq!(cursor.as_deref(), Some("2026-12-12T08:01:00Z"));
         assert_eq!(ties, vec!["pr:12"]);
+    }
+    fn needs_card(kind: &str, summary: &str) -> ThreadCard {
+        serde_json::from_value(serde_json::json!({
+            "appliedSeq": 1,
+            "botId": null,
+            "cardSeq": 1,
+            "children": { "running": 0, "total": 0 },
+            "engine": {
+                "providerInstanceId": "fake",
+                "modelSelection": { "instanceId": "fake", "model": "example" },
+                "runtimeMode": "auto",
+                "cwd": "example"
+            },
+            "engineRef": null,
+            "epoch": "example",
+            "followUpMode": "steer",
+            "id": "thr_1",
+            "kind": "user",
+            "needsYou": { "kind": kind, "summary": summary },
+            "parent": null,
+            "projectId": null,
+            "status": "needs_you",
+            "title": "Fix the build",
+            "updatedAt": "2026-12-12T10:00:00Z",
+            "latestAnswerExcerpt": "",
+            "archivedAt": null
+        }))
+        .expect("card")
+    }
+
+    /// A question that asks nothing ("NEEDS INPUT: none" and its translations) never surfaces as
+    /// Needs You; a real question, and any approval, still does.
+    #[test]
+    fn an_empty_needs_input_question_is_not_needs_you() {
+        let names = HashMap::new();
+        for nothing in ["NEEDS INPUT: none", "없음", "**NEEDS INPUT:** なし", "n/a"] {
+            let found = classify_thread_card(&needs_card("question", nothing), "p", &names);
+            assert!(
+                !matches!(found, Some((_, StructuredThreadState::NeedsYou))),
+                "{nothing}"
+            );
+        }
+        for (kind, summary) in [
+            ("question", "NEEDS INPUT: which branch should I deploy?"),
+            ("approval", "none"),
+            ("question", ""),
+        ] {
+            let found = classify_thread_card(&needs_card(kind, summary), "p", &names);
+            assert!(
+                matches!(found, Some((_, StructuredThreadState::NeedsYou))),
+                "{kind} {summary:?}"
+            );
+        }
     }
 }

@@ -16,4 +16,5 @@ Pod::Spec.new do |s|
   s.frameworks = 'UIKit', 'WebKit'
   s.swift_version = '5.9'
   s.dependency 'ExpoModulesCore'
+  s.dependency 'ReactNativeEnrichedMarkdown'
 end

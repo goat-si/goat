@@ -102,7 +102,7 @@ vi.mock("../../native/native-layout-metrics", () => ({
   useNativeColumnLayoutMetrics: () => null,
   useNativeLayoutMetrics: () => null,
 }));
-vi.mock("../home/HomeRouteScreen", () => ({
+vi.mock("../home/deferredHomeRouteScreen", () => ({
   HomeRouteScreen: ({ onNewTerminal }: { onNewTerminal?: () => void }) =>
     createElement("div", { "data-testid": onNewTerminal ? "phone-home" : "native-home" }),
 }));

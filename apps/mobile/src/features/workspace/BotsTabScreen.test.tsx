@@ -49,6 +49,8 @@ const mocks = vi.hoisted(() => ({
     }>,
   },
   roster: {
+    waitingForRoster: false,
+    homeBotRef: null as { readonly environmentId: string; readonly threadId: string } | null,
     environmentId: "env-uuid-mac" as string | null,
     computerLabel: "Mac Studio" as string | null,
     supportsMembers: true,
@@ -82,7 +84,6 @@ const mocks = vi.hoisted(() => ({
   },
   inboxItems: [] as Array<Record<string, unknown>>,
   threads: [] as Array<Record<string, unknown>>,
-  homeBotRef: null as { readonly environmentId: string; readonly threadId: string } | null,
   inboxAtom: Symbol("inboxAtom"),
   inboxSummaryAtom: Symbol("inboxSummaryAtom"),
   threadsAtom: Symbol("threadsAtom"),
@@ -269,7 +270,7 @@ vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
 vi.mock("../../state/entities", () => ({
-  useThreadShell: (ref: { readonly environmentId: string; readonly threadId: string } | null) =>
+  useBotRowShell: (ref: { readonly environmentId: string; readonly threadId: string } | null) =>
     ref === null
       ? null
       : (mocks.threads.find(
@@ -278,7 +279,7 @@ vi.mock("../../state/entities", () => ({
 }));
 vi.mock("../goat-bot/useMobileGoatBotHomeMode", async () => ({
   mainBotChat: (await import("../goat-bot/mobilePoolOwner")).mainBotChat,
-  useMobileGoatBotHomeMode: () => ({ botRef: mocks.homeBotRef }),
+  useMobileGoatBotHomeMode: () => ({ botRef: mocks.roster.homeBotRef }),
 }));
 vi.mock("react-native-reanimated", () => {
   const chain = { duration: () => chain, reduceMotion: () => chain };
@@ -309,6 +310,7 @@ vi.mock("../goat-bot/useMobileGoatBotMemberModel", () => ({
 vi.mock("../goat-bot/useMobileBotAvatarActions", () => ({
   useMobileBotAvatarActions: () => undefined,
 }));
+vi.mock("./deferredBotHomeParts", async () => import("./BotsTabNewBotSheet"));
 vi.mock("../goat-bot/MobileNewBotModel", () => ({
   MobileNewBotModel: () => <span data-testid="new-bot-model" />,
 }));
@@ -472,6 +474,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.computerLabel = "Mac Studio";
     mocks.roster.supportsMembers = true;
     mocks.roster.membersUnknown = false;
+    mocks.roster.waitingForRoster = false;
     mocks.roster.listedBots = [];
     mocks.roster.retryBots = vi.fn();
     mocks.roster.connected = true;
@@ -481,7 +484,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
     mocks.threads = [];
-    mocks.homeBotRef = null;
+    mocks.roster.homeBotRef = null;
   });
 
   it("updates a mounted member row, pinned tile and chat title across photo edits and removal", async () => {
@@ -553,6 +556,30 @@ describe("BotsTabScreen live production data", () => {
       act(() => strip?.querySelector("button")?.click());
       if (connected) expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
       else expect(mocks.openSettings).toHaveBeenCalledOnce();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("explains the pending roster when eight peers are online but Bot Home has no owner", () => {
+    mocks.workspace.environments = Array.from({ length: 10 }, (_, i) => ({
+      environmentId: "peer-" + i,
+      environmentLabel: "Peer " + i,
+      connectionState: i < 8 ? "connected" : "disconnected",
+    }));
+    mocks.roster.waitingForRoster = true;
+    mocks.roster.environmentId = null;
+    mocks.roster.connected = false;
+    const screen = renderBots();
+    try {
+      expect(screen.host.querySelector('[data-testid="bots-machine-pill"]')?.textContent).toContain("8/10");
+      expect(screen.host.textContent).toContain("Syncing your bots and recent activity.");
+      expect(screen.host.textContent).not.toContain("offline");
+      const manage = screen.host.querySelector<HTMLButtonElement>('button[aria-label="Manage machines"]');
+      expect(manage).not.toBeNull();
+      act(() => manage?.click());
+      expect(mocks.openSettings).toHaveBeenCalledOnce();
+      expect(mocks.roster.retryBots).not.toHaveBeenCalled();
     } finally {
       screen.unmount();
     }
@@ -819,7 +846,7 @@ describe("BotsTabScreen live production data", () => {
       { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
     ];
     mocks.roster.bots = [{ kind: "main", profile: null }];
-    mocks.homeBotRef = { environmentId: "env-uuid-mac", threadId: "t-home" };
+    mocks.roster.homeBotRef = { environmentId: "env-uuid-mac", threadId: "t-home" };
     mocks.inboxItems = [
       {
         id: "dec-home",

@@ -409,6 +409,60 @@ class FeedPerformanceAndSemanticsTest {
   }
 
   @Test
+  fun mathJobsFollowVisibleBlockBindingsAndKeepMetricsAcrossReuse() {
+    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    val body = FeedMarkdownBlocks(activity)
+    val theme = FeedTheme.FALLBACK
+    val source = "One \$1/B\$"
+    fun bind(id: String, text: String) {
+      body.boundRow = id
+      body.render(FeedMarkdown.parse(text), theme, theme.assistantPalette, 0, true)
+      body.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), 0)
+      body.layout(0, 0, 400, body.measuredHeight)
+    }
+    fun span(label: TextView) = (label.text as android.text.Spanned)
+      .getSpans(0, label.text.length, FeedMathSpan::class.java).single()
+    bind("a", source)
+    val label = body.getChildAt(0) as TextView
+    assertTrue(label.isTextSelectable)
+    assertEquals(source, label.text.toString())
+    val first = span(label)
+    val jobs = ArrayList<Runnable>()
+    val result = FormulaImage(null, 0f, 0f, 0f)
+    val renderer = FeedMath({ jobs.add(it) }) { _, _ -> result }
+    val key = FormulaKey("1/B", false, 40, label.textSize, label.currentTextColor)
+    renderer.image(key, first)
+    assertTrue("offscreen", jobs.isEmpty())
+    activity.setContentView(FrameLayout(activity).apply {
+      addView(body, FrameLayout.LayoutParams(400, ViewGroup.LayoutParams.WRAP_CONTENT))
+    })
+    idle()
+    bind("a", source)
+    val live = span(label)
+    val height = body.measuredHeight
+    assertSame(label, live.current())
+    repeat(10) { renderer.image(key, live) }
+    assertEquals("one worker for duplicate requests", 1, jobs.size)
+    renderer.image(key.copy(width = 50), live)
+    bind("a", "changed")
+    assertNull("old content", live.current())
+    bind("b", source)
+    val next = span(label)
+    assertNull("recycled row", live.current())
+    jobs.removeAt(0).run()
+    idle()
+    assertTrue("discarded stale queued work", jobs.isEmpty())
+    assertSame("reuse cached failure", result, renderer.image(key, next))
+    assertEquals(height, body.measuredHeight)
+    assertTrue(jobs.isEmpty())
+    bind("b", "\$\$x^2\$\$")
+    val display = body.getChildAt(0) as HorizontalScrollView
+    bind("b", "\\[y\\]")
+    assertSame(display, body.getChildAt(0))
+    assertEquals("\\[y\\]", (display.getChildAt(0) as TextView).text.toString())
+  }
+
+  @Test
   fun markdownCacheExactRehitConcatImmutabilityOpenFenceAndCrlf() {
     // 1. Exact re-hit on unchanged 1-paragraph message must return same List and full unchangedPrefix
     val singleCache = MarkdownCache()

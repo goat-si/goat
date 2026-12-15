@@ -73,7 +73,7 @@ vi.mock("../showcase/mobilePreviewDemo", () => ({
   setMobilePreviewDemoState: () => {},
   useMobilePreviewDemoState: () => ({ enabled: false, accountName: "G" }),
 }));
-vi.mock("../home/HomeRouteScreen", () => ({
+vi.mock("../home/deferredHomeRouteScreen", () => ({
   HomeRouteScreen: ({ onNewTerminal }: { onNewTerminal?: () => void }) => (
     <div data-testid={onNewTerminal ? "phone-home" : "native-home"} />
   ),

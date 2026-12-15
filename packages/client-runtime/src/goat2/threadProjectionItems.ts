@@ -1,7 +1,7 @@
 import {
   ChatAttachment,
   ModelSelection,
-  OrchestrationV2TurnItem,
+  type OrchestrationV2TurnItem,
   type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2TurnItemStatus,
   type ProviderApprovalDecision,
@@ -13,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
+  decodeTurnItemSync,
   projectScreenCellItem,
   projectWorkspacePreparationItem,
 } from "./threadProjectionDetails.ts";
@@ -451,7 +452,7 @@ export function projectTurnItem(item: TurnItem): OrchestrationV2TurnItem | null 
   }
 
   try {
-    return Schema.decodeUnknownSync(OrchestrationV2TurnItem)({ ...base, ...body });
+    return decodeTurnItemSync({ ...base, ...body });
   } catch {
     return null;
   }

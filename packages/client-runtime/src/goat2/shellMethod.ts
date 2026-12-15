@@ -28,6 +28,7 @@ import {
   applyGoat2BotChanged,
   applyGoat2BotRemoved,
   beginGoat2BotsSync,
+  goat2HubRoster,
   clearGoat2Bots,
   endGoat2BotsSync,
   markGoat2BotsSnapshotReady,
@@ -349,7 +350,18 @@ export function subscribeGoat2Shell(
   input: OrchestrationV2SubscribeShellInput,
   options?: SubscribeGoat2ShellOptions,
 ): Stream.Stream<OrchestrationV2ShellStreamItem, unknown> {
-  return Stream.callback<OrchestrationV2ShellStreamItem, unknown>(
+  // Claim on subscription, before Stream.callback forks its producer or loads persistence.
+  const claim = Effect.acquireRelease(
+    Effect.sync(() => {
+      beginGoat2BotsSync(wire);
+      return goat2HubRoster(wire).open();
+    }),
+    ({ answer }) => Effect.sync(() => {
+      answer.close();
+      endGoat2BotsSync(wire);
+    }),
+  );
+  return Stream.unwrap(Effect.map(claim, roster => Stream.callback<OrchestrationV2ShellStreamItem, unknown>(
     (queue) =>
       Effect.gen(function* () {
         const hello = yield* wire.hello;
@@ -360,8 +372,6 @@ export function subscribeGoat2Shell(
         const cursorStore = options?.cursorStore ?? defaultShellCursorStore;
         const batchMs = Math.max(0, options?.cardUpdateBatchMs ?? CARD_UPDATE_BATCH_MS);
         const includeRemote = options?.includeRemote ?? false;
-        // Claim the shell before loading persistence. Otherwise a concurrent
-        // bot-list read bootstraps its own unbounded cards subscription.
         let closed = false;
         // Fence a terminal read behind live changes already queued on this
         // shell. A separate Promise consumer can otherwise outrun mergeAll.
@@ -374,7 +384,6 @@ export function subscribeGoat2Shell(
         });
         const pages = yield* Effect.acquireRelease(
           Effect.sync(() => {
-            beginGoat2BotsSync(wire);
             return bindProjectPages(envId, wire, includeRemote, run, drainLive, batch => {
               if (closed) return;
               takeCards(batch, true);
@@ -385,7 +394,6 @@ export function subscribeGoat2Shell(
             Effect.sync(() => {
               closed = true;
               binding.close();
-              endGoat2BotsSync(wire);
             }),
         );
 
@@ -810,7 +818,7 @@ export function subscribeGoat2Shell(
               .subscribe({
                 type: "subscribe_cards", after: subscribeAfter, includeRemote,
                 ...(subscribeAfter === null ? { projectPage: { kind: "initial" as const, sort: "settled" } } : {}),
-              })
+              }, roster.cards)
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),
             Stream.fromQueue(completions).pipe(Stream.map((done): Signal => ({ source: "page-end", done }))),
             optional("projects"),
@@ -1014,6 +1022,7 @@ export function subscribeGoat2Shell(
                 return;
               } else if (f.type === "bot_changed") {
                 applyGoat2BotChanged(wire, f.bot);
+                roster.answer.applied(f.bot);
                 return;
               } else if (f.type === "bot_removed") {
                 applyGoat2BotRemoved(wire, f.botId);
@@ -1021,6 +1030,7 @@ export function subscribeGoat2Shell(
               } else if (f.type === "cards_caught_up") {
                 pages.caughtUp();
                 markGoat2BotsSnapshotReady(wire);
+                roster.answer.caughtUp(f);
                 const cursor = applyCardCursorCaughtUp(lastCursor, f.cursor, f.delta);
                 if (live) {
                   lastCursor = cursor;
@@ -1117,7 +1127,7 @@ export function subscribeGoat2Shell(
         );
       }),
     { bufferSize: Infinity },
-  );
+  )));
 }
 
 export const registerGoat2Methods = () => ({

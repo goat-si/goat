@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS, sha256HexUtf8 } from "@goat2/client";
 import type { EnvironmentId } from "@goat2/contracts";
+import { attachTestSocket } from "./proactiveSocket.test-support";
 import type * as Socket from "effect/socket/Socket";
 
 let seq = 0;
@@ -65,17 +66,44 @@ afterEach(() => {
 });
 
 describe("mobile proactiveClient", () => {
+  it("never sends a command to an unadopted socket even after hello, settings and cards", async () => {
+    const socket = new FakeSocket();
+    attachMobileProactiveSocket(socket, ENV_ID);
+    socket.emitMessage({ type: "phone_hello", environmentId: ENV_ID });
+    socket.emitMessage({ type: "settings", settings: {} });
+    socket.emitMessage({ type: "cards_caught_up" });
+    const result = runProactiveAction(ENV_ID, { action: "get_status" });
+    socket.close();
+    expect(socket.sent).toHaveLength(0);
+    expect(await result).toMatchObject({ ok: false, code: "not_connected" });
+  });
+
+  it("does not decode high-volume cards, replies and fleet frames again for bot settings", () => {
+    const socket = new FakeSocket();
+    const session = attachTestSocket(socket, ENV_ID);
+    session.apply(["orchestration:read"]);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      for (const type of ["card_changed", "cards_changed", "thread_event", "thread_event_batch", "fleet_delta", "page"]) {
+        socket.emitMessage({ type, subId: "a", rows: [{ type: "settings" }] });
+      }
+      expect(parse).not.toHaveBeenCalled();
+      // JSON member ordering is not part of the protocol.
+      socket.emitMessage({ subId: "settings", type: "settings", settings: {} });
+      expect(parse).toHaveBeenCalledOnce();
+    } finally {
+      parse.mockRestore();
+      session.retire();
+    }
+  });
+
   it("tracks phone_hello scopes, settings.proactiveBot, and live proactive_changed frames", () => {
     const socket = new FakeSocket();
-    attachMobileProactiveSocket(socket, ENV_ID, "node-1");
+    const session = attachTestSocket(socket, ENV_ID);
 
     expect(hasActiveProactiveSocket(ENV_ID)).toBe(false);
 
-    socket.emitMessage({
-      type: "phone_hello",
-      environmentId: ENV_ID,
-      scopes: ["orchestration:read", "orchestration:operate", "settings:write"],
-    });
+    session.apply(["orchestration:read", "orchestration:operate", "settings:write"]);
     expect(hasActiveProactiveSocket(ENV_ID)).toBe(true);
     expect(getProactiveEnvState(ENV_ID)).toMatchObject({
       connected: true,
@@ -122,12 +150,8 @@ describe("mobile proactiveClient", () => {
 
   it("sends proactive_action frames, binds SHA-256 on confirmed draft send, and updates settings", async () => {
     const socket = new FakeSocket();
-    attachMobileProactiveSocket(socket, ENV_ID, "node-1");
-    socket.emitMessage({
-      type: "phone_hello",
-      environmentId: ENV_ID,
-      scopes: ["orchestration:read", "orchestration:operate", "settings:write"],
-    });
+    const session = attachTestSocket(socket, ENV_ID);
+    session.apply(["orchestration:read", "orchestration:operate", "settings:write"]);
 
     const prepPromise = prepareProactiveDraftSend(ENV_ID, "drf_1");
     expect(socket.sent).toHaveLength(1);
@@ -224,8 +248,8 @@ describe("mobile proactiveClient", () => {
 
   it("rejects in-flight requests cleanly when the socket closes", async () => {
     const socket = new FakeSocket();
-    attachMobileProactiveSocket(socket, ENV_ID, "node-1");
-    socket.emitMessage({ type: "phone_hello", environmentId: ENV_ID });
+    const session = attachTestSocket(socket, ENV_ID);
+    session.apply();
 
     const pending = runProactiveAction(ENV_ID, { action: "get_status" });
     socket.close();
@@ -250,25 +274,25 @@ it("a secondary resolves only a live paired owner with the same applied roster",
   const owner = { v: 1, phase: "ready", clusterId: "cluster", nodeId: "paired-hub",
     generation: "9007199254740993", rosterRevision: "2", roster: { "a/goat": "goat-b" } };
   const remote = { type: "host_status", poolOwner: owner, poolMain: { nodeId: "paired-hub", botId: "goat-b" } };
-  attachMobileProactiveSocket(secondary, ENV_ID);
-  attachMobileProactiveSocket(hub, id);
+  const source = attachTestSocket(secondary, ENV_ID);
+  const target = attachTestSocket(hub, id);
   try {
-    secondary.emitMessage({ type: "phone_hello", environmentId: ENV_ID });
-    hub.emitMessage({ type: "phone_hello", environmentId: id });
-    secondary.emitMessage(remote);
+    source.apply();
+    target.apply();
+    source.status(remote);
     expect(pick()).toBeUndefined();
-    hub.emitMessage({ type: "host_status", poolOwner: { ...owner, rosterRevision: "1" } });
+    target.status({ type: "host_status", poolOwner: { ...owner, rosterRevision: "1" } });
     expect(pick()).toBeUndefined();
-    hub.emitMessage({ type: "host_status", poolOwner: owner });
+    target.status({ type: "host_status", poolOwner: owner });
     expect(pick()).toBe(id);
     entries[1]!.connected = false;
     expect(pick()).toBeUndefined();
     entries[1]!.connected = true;
     for (const change of [{ phase: "preparing" }, { phase: "unavailable" }, { v: 2 }, { phase: "future" }]) {
-      secondary.emitMessage({ ...remote, poolOwner: { ...owner, ...change } });
+      source.status({ ...remote, poolOwner: { ...owner, ...change } });
       expect(pick()).toBeUndefined();
     }
-    secondary.emitMessage(remote);
+    source.status(remote);
     hub.close();
     expect(pick()).toBeUndefined();
   } finally {
@@ -289,24 +313,48 @@ it("ignores superseded socket frames and refuses an unpaired, denied or conflict
   };
   const ready = { type: "host_status", poolOwner: owner };
   const pick = () => pickMobileGoatBotHomeEnvironment([paired], null, id);
-  for (const socket of [older, active]) {
-    attachMobileProactiveSocket(socket, id);
-    socket.emitMessage({ type: "phone_hello", environmentId: id });
-  }
+  const oldSession = attachTestSocket(older, id);
+  const current = attachTestSocket(active, id);
+  oldSession.apply();
+  current.apply();
+  oldSession.retire();
   try {
-    active.emitMessage(ready);
+    current.status(ready);
     expect(pick()).toBe(paired);
     expect(pickMobileGoatBotHomeEnvironment([{ ...paired, refused: true }], null, id)).toBeNull();
-    active.emitMessage({ ...ready, poolOwner: { ...owner, generation: "0" } });
-    older.emitMessage(ready);
+    current.status({ ...ready, poolOwner: { ...owner, generation: "0" } });
+    oldSession.status(ready);
     expect(pick()).toBeNull();
-    active.emitMessage({ ...ready, poolMain: { nodeId: "third", botId: "mapped" } });
+    current.status({ ...ready, poolMain: { nodeId: "third", botId: "mapped" } });
     expect(pick()).toBeNull();
-    active.emitMessage(ready);
+    current.status(ready);
     older.close();
     expect(pick()).toBe(paired);
   } finally {
     active.close();
     older.close();
   }
+});
+
+it("keeps command results, grants and settings on the applied session through handover", async () => {
+  const active = new FakeSocket();
+  const candidate = new FakeSocket();
+  const first = attachTestSocket(active, ENV_ID);
+  const next = attachTestSocket(candidate, ENV_ID);
+  first.apply(["orchestration:operate"]);
+  candidate.emitMessage({ type: "phone_hello", environmentId: ENV_ID });
+  candidate.emitMessage({ type: "settings", settings: { proactiveBot: DEFAULT_PROACTIVE_BOT_SETTINGS } });
+  const pending = runProactiveAction(ENV_ID, { action: "get_status" });
+  expect(active.sent).toHaveLength(1);
+  expect(candidate.sent).toHaveLength(0);
+  expect(getProactiveEnvState(ENV_ID).settings).toBeNull();
+  const { reqId } = JSON.parse(active.sent[0]!);
+  candidate.emitMessage({ type: "command_result", reqId, ok: true, value: {} });
+  next.apply([]);
+  first.retire();
+  expect(await pending).toMatchObject({ ok: false, code: "connection_closed" });
+  expect(getProactiveEnvState(ENV_ID)).toMatchObject({ connected: true, canOperate: false });
+  candidate.close();
+  expect(hasActiveProactiveSocket(ENV_ID)).toBe(false);
+  active.close();
 });

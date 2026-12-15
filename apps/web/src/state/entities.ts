@@ -270,6 +270,7 @@ interface QuietCardKey {
   readonly snoozedUntil: string | null | undefined;
   readonly snoozedAt: string | null | undefined;
   readonly autoSettleDisabledAt: string | null | undefined;
+  readonly activeRunId: string | undefined;
   readonly activeRunStartedAt: string | null | undefined;
   readonly unread: boolean | undefined;
   readonly fencedAt: string | undefined;
@@ -324,6 +325,7 @@ function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
     snoozedUntil: card.snoozedUntil,
     snoozedAt: card.snoozedAt,
     autoSettleDisabledAt: card.autoSettleDisabledAt,
+    activeRunId: card.activeRunId,
     activeRunStartedAt: card.activeRunStartedAt,
     unread: card.unread,
     fencedAt: card.fenced?.at,
@@ -364,7 +366,8 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.projectId === b.projectId &&
     a.status === b.status &&
     a.archivedAt === b.archivedAt &&
-    a.latestAnswerExcerpt === b.latestAnswerExcerpt &&
+    // Keep the current preview while streaming. Status and run changes still publish the new shell.
+    (a.status === "running" || a.latestAnswerExcerpt === b.latestAnswerExcerpt) &&
     a.sideChatOf === b.sideChatOf &&
     a.pinnedAt === b.pinnedAt &&
     a.pinOrderKey === b.pinOrderKey &&
@@ -374,6 +377,7 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.snoozedUntil === b.snoozedUntil &&
     a.snoozedAt === b.snoozedAt &&
     a.autoSettleDisabledAt === b.autoSettleDisabledAt &&
+    a.activeRunId === b.activeRunId &&
     a.activeRunStartedAt === b.activeRunStartedAt &&
     a.unread === b.unread &&
     a.fencedAt === b.fencedAt &&

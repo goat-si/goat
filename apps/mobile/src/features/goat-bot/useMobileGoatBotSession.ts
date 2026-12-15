@@ -102,6 +102,7 @@ import {
   useWorkRefused,
 } from "./useKeptWhileOffline";
 
+const NO_ITEMS: ReturnType<typeof useGoatBotTimelineVisibleTurnItems> = [];
 const NO_TASK_IDS: ReadonlyArray<string> = [];
 // A chat with no conversation to read has no history on its way.
 const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
@@ -912,11 +913,17 @@ export function useMobileGoatBotSession(
     sessionTarget === null || chatThreadId === null
       ? sessionTarget
       : { ...sessionTarget, threadId: chatThreadId };
-  // Held through a reply's plain streamed text: each streaming reply's row reads its own text.
-  const visibleTurnItems = useGoatBotTimelineVisibleTurnItems({
-    environmentId: visible ? (target?.environmentId ?? null) : null,
-    threadId: visible ? (target?.threadId ?? null) : null,
+  // The live roster already authorized the main preview. Let that same conversation paint
+  // while the separate status check runs. Never substitute it for an action or outbox target.
+  const firstRead = visible && target === null && member === null && !requestedTaskId &&
+    !chatThreadId && connected && canOperate && connectionKey !== null && !sessionPending &&
+    (ensure.state === "idle" || ensure.state === "pending") &&
+    route && main && routeStillLive(route, main.environmentId) ? main : null;
+  const displayItems = useGoatBotTimelineVisibleTurnItems({
+    environmentId: visible ? (target?.environmentId ?? firstRead?.environmentId ?? null) : null,
+    threadId: visible ? (target?.threadId ?? firstRead?.sessionThreadId ?? null) : null,
   });
+  const visibleTurnItems = firstRead ? NO_ITEMS : displayItems;
   // Where the conversation's history stands: "empty" before anything arrived, "synchronizing"
   // while a snapshot loads. Read for the same thread and lifetime as the items above.
   const historyEnvironmentId = visible ? (target?.environmentId ?? null) : null;
@@ -997,6 +1004,13 @@ export function useMobileGoatBotSession(
     [allPending, targetThreadId, hostShownKeys],
   );
   const gt = useSafeGT();
+  // Only plain, settled messages can be shown without their interactive context.
+  const preview = useMemo(() => firstRead && displayItems.every(({ item }) =>
+    (item.type === "assistant_message" && !item.streaming && item.channel === undefined) ||
+    (item.type === "user_message" && item.attachments.length === 0 && item.channel === undefined)
+  ) ? displayItems : null, [firstRead, displayItems]);
+  const rowItems = preview ?? visibleTurnItems;
+  const rowPending = preview ? EMPTY_PENDING : pendingInputs;
   const rows = useMemo(
     () =>
       buildGoatBotTimeline({
@@ -1005,8 +1019,8 @@ export function useMobileGoatBotSession(
           update: gt("Update from another thread"),
           closed: gt("Question closed"),
         },
-        visibleTurnItems,
-        pendingInputs,
+        visibleTurnItems: rowItems,
+        pendingInputs: rowPending,
         readers: goatBotItemReaders,
         knownTaskIds,
         ...(taskId === undefined ? {} : { taskId }),
@@ -1015,7 +1029,7 @@ export function useMobileGoatBotSession(
         // A question card sends its answer with the question, so the server's record decides.
         answerReferences: true,
       }),
-    [visibleTurnItems, pendingInputs, taskId, knownTaskIds, supportsTaskThreads, gt],
+    [rowItems, rowPending, taskId, knownTaskIds, supportsTaskThreads, gt],
   );
   const replyingSince = useMemo(
     () => goatBotReplyingSince({ visibleTurnItems, readers: goatBotItemReaders }),
@@ -1226,6 +1240,7 @@ export function useMobileGoatBotSession(
   );
   return {
     rows,
+    previewTarget: preview ? firstRead : null,
     draftScope: route === undefined ? undefined : {
       account: home.account ?? null,
       owner: route ? JSON.stringify(expectedOwner(route.owner)) : null,

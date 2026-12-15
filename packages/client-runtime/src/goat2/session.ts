@@ -65,7 +65,7 @@ import {
   ConnectionTransientError,
   type PreparedConnection,
 } from "../connection/model.ts";
-import { registerGoat2BotMethods } from "./botMethods.ts";
+import { goat2HubRoster, registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2BotChannelMethods } from "./botChannelMethods.ts";
 import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
 import { registerGoat2PoolBrainMethods } from "./poolBrainMethods.ts";
@@ -915,6 +915,33 @@ export const goat2Methods: Record<
   registerGoat2RemoteLiveAccessMethods(),
 );
 
+/** A socket can finish authentication and receive status while it is still a candidate.
+ * Only the supervisor publishes a session. Probes never have an observer. */
+export interface PenSessionObserver {
+  identified(environmentId: string, scopes: readonly string[] | undefined): void;
+  status(frame: Extract<HostFrame, { type: "host_status" }> | null): void;
+  apply(): void;
+  retire(): void;
+}
+
+const socketObservers = new WeakMap<Socket.WebSocketLike, PenSessionObserver>();
+const sessionObservers = new WeakMap<RpcSession, PenSessionObserver>();
+
+export function observePenSocket(socket: Socket.WebSocketLike, observer: PenSessionObserver) {
+  socketObservers.set(socket, observer);
+  return () => socketObservers.delete(socket);
+}
+
+export function applyPenSession(session: RpcSession) {
+  sessionObservers.get(session)?.apply();
+}
+
+export function retirePenSession(session: RpcSession) {
+  const observer = sessionObservers.get(session);
+  sessionObservers.delete(session);
+  observer?.retire();
+}
+
 export const makeGoat2RpcSession = (
   connection: PreparedConnection,
   socket: Socket.WebSocketLike,
@@ -998,6 +1025,7 @@ export const makeGoat2RpcSession = (
         ...(retryAfterMillis !== undefined ? { retryAfterMillis } : {}),
       });
     };
+    const observer = options.recordIdentity === false ? undefined : socketObservers.get(socket);
     const getHello = yield* wire.hello.pipe(
       Effect.mapError(mapError),
       Effect.flatMap((h) =>
@@ -1010,6 +1038,7 @@ export const makeGoat2RpcSession = (
             )
           : Effect.succeed(h),
       ),
+      Effect.tap((hello) => Effect.sync(() => observer?.identified(hello.environmentId, hello.scopes))),
       Effect.cached,
     );
     const sessionScope = yield* Scope.Scope;
@@ -1056,7 +1085,12 @@ export const makeGoat2RpcSession = (
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteSideChatForkCapability(hello.environmentId, wire)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearRemoteThreadCommandsCapability(hello.environmentId, wire)));
           yield* Effect.addFinalizer(() => Effect.sync(() => clearPoolBrainStatus(hello.environmentId, wire)));
-          yield* wire.subscribe({ type: "subscribe_host_status" }).pipe(
+          // The wire invokes this synchronously for this subId alone, including errors and teardown.
+          const roster = goat2HubRoster(wire);
+          yield* wire.subscribe({ type: "subscribe_host_status" }, (frame) => {
+            roster.status(frame);
+            observer?.status(frame?.type === "host_status" ? frame : null);
+          }).pipe(
             Stream.runForEach((frame) => Effect.sync(() => {
               if (frame.type !== "host_status") return;
               setRemotePanelCapability(hello.environmentId, wire, frame.remotePanels === true);
@@ -1076,7 +1110,7 @@ export const makeGoat2RpcSession = (
     // reading too; a second one doubled every host_status frame on the phone's socket.
     if (options.recordIdentity === false) {
       yield* getHello.pipe(
-        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }).pipe(Stream.runDrain)),
+        Effect.andThen(wire.subscribe({ type: "subscribe_host_status" }, goat2HubRoster(wire).status).pipe(Stream.runDrain)),
         Effect.catch(() => Effect.void),
         Effect.forkIn(sessionScope),
       );
@@ -1412,5 +1446,6 @@ export const makeGoat2RpcSession = (
       awaitingReply: Effect.sync(() => wire.awaitingReply),
       closed,
     };
+    if (observer) sessionObservers.set(session, observer);
     return session;
   });

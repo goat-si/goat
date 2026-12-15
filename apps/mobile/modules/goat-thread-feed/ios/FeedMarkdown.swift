@@ -2,7 +2,7 @@ import Foundation
 
 /// Inline run of a markdown block.
 struct MarkdownRun: Equatable, Sendable {
-  enum Kind: String, Sendable { case text, code, link, image }
+  enum Kind: String, Sendable { case text, code, link, image, math }
   let kind: Kind
   let text: String
   var url: String? = nil
@@ -277,7 +277,7 @@ enum FeedMarkdown {
     if text.isEmpty { return [] }
     var hasMarker = false
     for byte in text.utf8 {
-      if byte == 0x2A || byte == 0x5F || byte == 0x7E || byte == 0x60 || byte == 0x5B {
+      if byte == 0x2A || byte == 0x5F || byte == 0x7E || byte == 0x60 || byte == 0x5B || byte == 0x24 || byte == 0x5C {
         hasMarker = true
         break
       }
@@ -293,6 +293,20 @@ enum FeedMarkdown {
 
     func slice(_ start: Int, _ end: Int) -> String {
       String(String.UnicodeScalarView(chars[start..<end]))
+    }
+
+    func formula(_ start: Int, _ end: Int, _ width: Int) -> Bool {
+      guard (1...4096).contains(end - start - 2 * width) else { return false }
+      let body = slice(start + width, end - width)
+      guard !body.allSatisfy(\.isWhitespace), !body.contains("`"),
+            !body.hasPrefix("**"), !body.hasPrefix("__"), !body.hasPrefix("~~") else { return false }
+      if width == 1 {
+        if chars[start + 1].properties.isWhitespace || chars[end - 2].properties.isWhitespace || body.contains("\n") { return false }
+        if end < chars.count, chars[end].isASCII, CharacterSet.alphanumerics.contains(chars[end]) || chars[end] == "_" { return false }
+        if body.range(of: #"^(?:loop|cxc-loop|goat:[\w-]+|[A-Z_][A-Z0-9_]+)(?:\s+[a-zA-Z]+)*$"#, options: .regularExpression) != nil { return false }
+      }
+      tokens.append(Token(start: start, end: end, run: MarkdownRun(kind: .math, text: slice(start, end))))
+      return true
     }
 
     func delimiter(_ start: Int, _ end: Int) {
@@ -326,7 +340,11 @@ enum FeedMarkdown {
     while at < chars.count {
       let c = chars[at]
       if c == "\\", at + 1 < chars.count {
-        if let close = ends[at] { at = close + 1; continue }
+        if let close = ends[at] {
+          _ = formula(at, close + 1, 2)
+          at = close + 1
+          continue
+        }
         at = "*_~`".unicodeScalars.contains(chars[at + 1]) ? runEnd(chars, at + 1) : at + 2
         continue
       }
@@ -337,6 +355,10 @@ enum FeedMarkdown {
         let next = close + end - at
         if c == "`" {
           tokens.append(Token(start: at, end: next, run: MarkdownRun(kind: .code, text: slice(end, close))))
+        } else if !(end - at <= 2 && formula(at, next, end - at)), chars[close - 1].properties.isWhitespace ||
+                  (!chars[end..<close].contains("`") && !["**", "__", "~~"].contains(slice(end, min(end + 2, close)))) {
+          at = end
+          continue
         }
         at = next
         continue

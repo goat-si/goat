@@ -465,6 +465,43 @@ export interface ChannelConnectionItemProps {
   readonly onReauthorize?: ((connectionId: string) => void) | undefined;
 }
 
+function ChannelOwnerTools({ connection }: { readonly connection: ChannelConnectionConfig }) {
+  const t = useWebT();
+  const telegram = connection.platform === "telegram";
+  const managed = connection.mode === "oauthManaged";
+  const bound = Boolean(connection.externalScopeId);
+  // The routing editor has unsaved state. Only describe the scope returned by the host.
+  const scope = () => {
+    if (managed && !bound) return t("settings.channels.tools.unbound");
+    if (connection.channelScope === "listed") {
+      return t(telegram ? "settings.channels.tools.listedChats" : "settings.channels.tools.listedChannels", {
+        count: connection.allowedScopeIds.length,
+      });
+    }
+    if (telegram) return t(managed ? "settings.channels.tools.thisChat" : "settings.channels.tools.knownChats");
+    return t(bound ? "settings.channels.tools.thisServer" : "settings.channels.tools.joinedServers");
+  };
+  const files = () => {
+    if (managed) return t(telegram ? "settings.channels.tools.telegramFiles" : "settings.channels.tools.discordFiles");
+    const { inboundDirect, outboundDirect } = connection.attachmentCapability;
+    if (!inboundDirect || !outboundDirect) return t("settings.channels.tools.filesUnavailable");
+    // The agent upload limit in goat2-host-channels/src/channel_tools.rs applies only to BYOB uploads.
+    return <>{t("settings.channels.capability.fullDirect")} {t("settings.channels.tools.uploadLimit", { mib: 10 })}</>;
+  };
+  return (
+    <dl style={{ ...colGap(6), margin: 0, ...text(12, MUTED) }}>
+      <div data-channel-owner-tools={connection.platform}>
+        <dt style={text(12, INK, 600)}>{t("settings.channels.tools.owner")}</dt>
+        <dd style={{ margin: 0 }}>{scope()}{telegram ? <> · {t("settings.channels.tools.history")}</> : null}</dd>
+      </div>
+      <div data-channel-capability={connection.platform}>
+        <dt style={text(12, INK, 600)}>{t("settings.channels.capability.label")}</dt>
+        <dd style={{ margin: 0 }}>{files()}</dd>
+      </div>
+    </dl>
+  );
+}
+
 export function ChannelConnectionCard({
   connection, port, slackPort, availableBots, onUpdated, onRemoved, onReauthorize,
 }: ChannelConnectionItemProps) {
@@ -592,16 +629,26 @@ export function ChannelConnectionCard({
       <div style={rowBetween}>
         <div style={{ ...colGap(3), minWidth: 0 }}>
           <div style={rowCenter}>
-            <span style={text(14, INK, 600)}>{label}</span>
+            {connection.platform === "slack" ? <span style={text(14, INK, 600)}>{label}</span> : (
+              <bdi style={{ ...text(14, INK, 600), overflowWrap: "anywhere" }}>{label}</bdi>
+            )}
             <ChannelModePill platform={connection.platform} mode={connection.mode} />
           </div>
-          <div style={rowCenter}>
-            {connection.externalScopeId && (connection.platform !== "slack" || connection.externalScopeId !== label) ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.externalScopeId}</span> : null}
-            {connection.botHandle && (connection.platform !== "slack" || connection.botHandle !== label) ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.botHandle}</span> : null}
-            {connection.platform === "slack" ? (
+          {connection.platform === "slack" ? (
+            <div style={rowCenter}>
+              {connection.externalScopeId && connection.externalScopeId !== label ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.externalScopeId}</span> : null}
+              {connection.botHandle && connection.botHandle !== label ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.botHandle}</span> : null}
               <span style={text(12, MUTED)}>{t(connection.authMode === "linked" ? "settings.slack.authMode.linked.heading" : "settings.slack.authMode.workspace.heading")}</span>
-            ) : null}
-          </div>
+            </div>
+          ) : (
+            <div style={{ ...rowCenter, ...text(12, MUTED), overflowWrap: "anywhere" }}>
+              {connection.botHandle && connection.botHandle.trim() !== label ? <bdi>{connection.botHandle}</bdi> : null}
+              {connection.externalScopeId ? (
+                <span>{t(isTg ? "settings.channels.tools.chatId" : "settings.channels.tools.serverId")} <bdi dir="ltr" style={{ fontFamily: MONO }}>{connection.externalScopeId}</bdi></span>
+              ) : null}
+              <span>{t("settings.channels.tools.connectionId")} <bdi dir="ltr" style={{ fontFamily: MONO }}>{connection.connectionId}</bdi></span>
+            </div>
+          )}
         </div>
         <ChannelStatusPill status={connection.status} />
       </div>
@@ -615,7 +662,11 @@ export function ChannelConnectionCard({
         </div>
       ) : null}
       {connection.platform === "slack" ? <SlackScopeNotice report={connection.scopeReport} managed={connection.mode === "oauthManaged"} /> : null}
-      <ChannelCapabilityNote platform={connection.platform} capability={connection.attachmentCapability} botHandle={connection.botHandle} />
+      {connection.platform === "slack" ? (
+        <ChannelCapabilityNote platform={connection.platform} capability={connection.attachmentCapability} botHandle={connection.botHandle} />
+      ) : (
+        <ChannelOwnerTools connection={connection} />
+      )}
       {connection.lastError ? <ChannelNotice tone="error" dataAttr={{ "data-channel-connection-error": "" }}><HostErrorText message={connection.lastError} /></ChannelNotice> : null}
       {connection.remoteRevokeWarning ? <ChannelNotice tone="muted">{connection.remoteRevokeWarning}</ChannelNotice> : null}
 

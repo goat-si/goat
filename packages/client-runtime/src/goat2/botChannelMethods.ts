@@ -1,3 +1,4 @@
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import {
   CHANNEL_GATEWAY_WS_METHODS,
   CHANNEL_LIST_TASKS_MAX_LIMIT,
@@ -177,6 +178,7 @@ function toChannelTask(work: BotWorkCard, environmentId: string): ChannelTask | 
   const { bot, card } = work;
   const status = goat2CardTaskStatus(card);
   const updatedAt = iso(card.updatedAt) ?? work.lastActivityAt;
+  const preview = TERMINAL.has(status) ? goatBotPreviewText(card.latestAnswerExcerpt) : "";
   const completedAt = TERMINAL.has(status) ? iso(card.latestRunCompletedAt) : undefined;
   const host = card.machine?.name.trim() || undefined;
   try {
@@ -209,9 +211,7 @@ function toChannelTask(work: BotWorkCard, environmentId: string): ChannelTask | 
         ...(card.activeRunId !== undefined ? { runId: card.activeRunId } : {}),
         ...(host !== undefined ? { host } : {}),
       },
-      ...(card.latestAnswerExcerpt.trim().length > 0 && TERMINAL.has(status)
-        ? { resultSummary: card.latestAnswerExcerpt }
-        : {}),
+      ...(preview ? { resultSummary: preview } : {}),
       openQuestions: [],
       createdAt: iso(card.createdAt) ?? updatedAt,
       updatedAt,

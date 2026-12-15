@@ -748,6 +748,8 @@ impl Actor {
                         .is_some()
                         .then_some((memory_generation, memory_ceiling_at_build));
                     let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
+                    let has_skill =
+                        |name: &str| session_skills.built_in_skills.iter().any(|s| s == name);
                     let mut instr_ctx = crate::core::instructions::SessionInstructionsContext {
                         has_goat_tools,
                         is_bot: is_bot_thread,
@@ -758,25 +760,13 @@ impl Actor {
                             spec.engine.model_selection.options.as_deref(),
                         ),
                         native_subagents: spec.native_subagent_limit != Some(0),
-                        screen_code: session_skills
-                            .built_in_skills
-                            .iter()
-                            .any(|s| s == "screen-code"),
+                        screen_code: has_skill("screen-code"),
                         screen_code_skill_path: session_skills.screen_code_skill_path.clone(),
-                        browser: session_skills
-                            .built_in_skills
-                            .iter()
-                            .any(|s| s == "browser"),
+                        browser: has_skill("browser"),
                         browser_skill_path: session_skills.browser_skill_path.clone(),
-                        computer_use: session_skills
-                            .built_in_skills
-                            .iter()
-                            .any(|s| s == "computer-use"),
+                        computer_use: has_skill("computer-use"),
                         computer_use_skill_path: session_skills.computer_use_skill_path.clone(),
-                        phone_use: session_skills
-                            .built_in_skills
-                            .iter()
-                            .any(|s| s == "phone-use")
+                        phone_use: has_skill("phone-use")
                             && crate::core::actor::phone_device_access(&host, &spec.thread_id)
                                 .await,
                         phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
@@ -786,17 +776,16 @@ impl Actor {
                             crate::channels::slack_runtime::runtime(&host)
                                 .as_ref()
                                 .map(|rt| rt.tools()),
-                            host.bot_channels().as_deref(),
+                            host.bot_channels()
+                                .as_deref()
+                                .filter(|_| host.bot_channels_enabled()),
                             goat2_host_ports::core::slack_origin::resolve(
                                 host.store().as_ref(),
                                 &spec.thread_id,
                             )
                             .source(),
                         ),
-                        artifacts: session_skills
-                            .built_in_skills
-                            .iter()
-                            .any(|s| s == "artifacts"),
+                        artifacts: has_skill("artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
                         memory_block,
                         worktree_block:

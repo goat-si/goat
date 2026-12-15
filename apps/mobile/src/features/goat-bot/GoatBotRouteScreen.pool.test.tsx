@@ -6,7 +6,7 @@ import { encodeRemoteMachineThreadId, type HostStatus } from "@goat2/client";
 import { EnvironmentId, type BotProfile } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -14,8 +14,40 @@ import { GoatBotRouteScreen } from "./GoatBotRouteScreen";
 import { connectionRefusedAtom, keptAtom } from "./keptPerComputerStore";
 import { mobilePoolObserver, poolOwnerSnapshot } from "./mobilePoolOwner";
 
-vi.mock("react-native", () => ({ Text: "span", View: "div", Alert: {} }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+import { WorkspaceTabBody } from "../workspace/WorkspaceTabBody";
+import { BotsTabScreen } from "../workspace/BotsTabScreen";
+import { channelEnvironment } from "../../state/channels";
+
+const select = vi.fn();
+vi.mock("react-native", () => ({
+  Text: "span", View: ({ children }: { children: ReactNode }) => <div>{children}</div>, Alert: {}, Platform: { OS: "ios" }, AppState: { currentState: "active" },
+  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Pressable: (p: { children: ReactNode; onPress: () => void; accessibilityLabel: string }) =>
+    <button aria-label={p.accessibilityLabel} onClick={p.onPress}>{p.children}</button>,
+}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../workspace/useSelectWorkspaceDetail", () => ({ useSelectWorkspaceDetail: () => select }));
+vi.mock("../workspace/WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: () => null, WorkspaceTabHeaderButton: () => null, WorkspaceTabHeaderTitle: () => null,
+}));
+vi.mock("../workspace/WorkspaceMuseDock", () => ({ museDockBottomClearance: () => 110 }));
+vi.mock("../workspace/deferredBotHomeParts", () => ({ BotsTabNewBotSheet: () => null }));
+vi.mock("../workspace/WorkspaceBotGlyph", () => ({ WorkspaceBotGlyph: () => null }));
+vi.mock("../fleet/fleetModel", () => ({ useFleetUiState: () => ({ selectedEnvironmentId: null }) }));
+vi.mock("../fleet/MachinePill", () => ({ MachinePill: () => null }));
+vi.mock("../fleet/useFleetMachines", () => ({ useFleetMachines: () => [{ status: "online", waitingCount: 0 }] }));
+vi.mock("../showcase/mobilePreviewDemo", () => ({ useMobilePreviewDemoState: () => ({ enabled: false }) }));
+vi.mock("../settings/settings-navigation", () => ({ openSettings: vi.fn() }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
+vi.mock("./MobileBotSvgChips", () => ({ MobileBotSvgIcon: () => null }));
+vi.mock("./MobileBotProfileAvatar", () => ({ MobileBotProfileAvatar: () => null }));
+vi.mock("./mobileBotPinned", () => ({ useMobileBotPinnedIds: () => null }));
+vi.mock("./useMobileGoatBotFace", () => ({ useMobileGoatBotFace: () => ({ state: "idle" }) }));
+vi.mock("../../state/use-visible-minute-clock", () => ({ useVisibleNowMinuteMs: () => 0 }));
+vi.mock("../../state/use-visible-atom-value", () => ({ useAtomValueWhileVisible: () => ({ items: [] }) }));
+vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [{ environmentId: "desk" }] }) }));
+vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true, useNavigation: () => ({}) }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => true,
   useAppForeground: () => true,
@@ -26,10 +58,10 @@ vi.mock("../../components/motion/PerceivedLatencySkeleton", () => ({
 vi.mock("./MobileBotTemplateRetry", () => ({ MobileBotTemplateRetry: () => null }));
 vi.mock("./mobileGoatBotAlertRoute", () => ({ MobileGoatBotAlertTask: () => null }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
-vi.mock("../../state/threads", () => ({ threadEnvironment: { visit: "visit", interruptTurn: "stop" } }));
+vi.mock("../../state/threads", () => ({ decisionInbox: { itemsAtom: null }, threadEnvironment: { visit: "visit", interruptTurn: "stop" } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => visit }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
-vi.mock("../../state/entities", () => ({ useThreadShell: () => shell }));
+vi.mock("../../state/entities", () => ({ useThreadShell: () => shell, useBotRowShell: () => shell }));
 vi.mock("../../state/use-thread-detail", () => ({
   useThreadVisibleTurnItems: ({ threadId }: { threadId: string | null }) => threadId ? items : [],
 }));
@@ -90,9 +122,9 @@ vi.mock("../../state/channels", async () => {
   const listings = Atom.family((key: string) => {
     const owner = JSON.parse(key).expectedPoolOwner;
     const generation = owner?.generation ?? "1";
-    const bots = ["goat", "reviewer"].map((name) => ({
+    const bots = ["goat", "reviewer", "writer"].map((name) => ({
       botId: name + generation,
-      role: name === "goat" ? "main" : "member",
+      purpose: "", role: name === "goat" ? "main" : "member",
       name,
       state: "active",
       environmentId: "desk",
@@ -100,7 +132,7 @@ vi.mock("../../state/channels", async () => {
         ? encodeRemoteMachineThreadId("studio", name + "-chat-" + generation)
         : name + "-chat-" + generation,
     }));
-    return Atom.make(AsyncResult.success({ bots }));
+    return Atom.make(generation === "9" ? AsyncResult.initial(true) : AsyncResult.success({ bots }));
   });
   return {
     channelEnvironment: {
@@ -146,7 +178,7 @@ function frame(generation: string, nodeId = "desk"): HostStatus {
       generation,
       rosterRevision: "1",
       phase: "ready",
-      roster: { "origin/goat": "goat" + generation, "origin/reviewer": "reviewer" + generation },
+      roster: { "origin/goat": "goat" + generation, "origin/reviewer": "reviewer" + generation, "origin/writer": "writer" + generation },
     },
   };
 }
@@ -161,6 +193,7 @@ function mountRoute(status: HostStatus, botId?: string) {
   const root = createRoot(host);
   const source = mobilePoolObserver(env);
   source.hello(env);
+  source.apply();
   source.status(status);
   const props = {
     route: { params: { botId, rosterEnvironmentId: env } },
@@ -227,6 +260,81 @@ it("shows a refused member's computer while its Pool route is unavailable", asyn
     expect(host.textContent).toBe("reviewer-chat-1");
     await act(async () => registry.set(connectionRefusedAtom(env), true));
     expect(host.textContent).toBe("GOAT on Desktop did not accept this device");
+  } finally {
+    await unmount();
+  }
+});
+
+it("publishes all three real buttons at roster readiness without a frame barrier and removes them on refusal", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+  const source = mobilePoolObserver(env);
+  source.hello(env);
+  source.apply();
+  const registry = AtomRegistry.make();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const open = () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open "]')];
+  const owner = { clusterId: "fleet", generation: "9", rosterRevision: "1", nodeId: "desk" };
+  const response = channelEnvironment.listBots({
+    environmentId: env, input: { includeDeleted: true, expectedPoolOwner: owner },
+  }) as Atom.Writable<unknown>;
+  try {
+    await act(async () => root.render(
+      <RegistryContext.Provider value={registry}>
+        <WorkspaceTabBody tab="bots" onOpenAccountMenu={() => {}}>
+          <BotsTabScreen onOpenAccountMenu={() => {}} />
+        </WorkspaceTabBody>
+      </RegistryContext.Provider>,
+    ));
+    expect(host.textContent).not.toContain("reviewer");
+    expect(host.textContent).toContain("Syncing your bots and recent activity.");
+    await act(async () => source.status(frame("9")));
+    expect(host.textContent).not.toContain("reviewer");
+    const bots = ["goat", "reviewer", "writer"].map((name) => ({
+      botId: name + "9", name, purpose: "", state: "active", role: name === "goat" ? "main" : "member",
+      environmentId: env, sessionThreadId: name + "-chat-9",
+    }));
+    await act(async () => registry.set(response, AsyncResult.success({ bots })));
+    expect(open().map((row) => row.textContent)).toEqual(["goat", "reviewer", "writer"]);
+    expect(frames).toHaveLength(0);
+    expect(host.textContent).not.toContain("Syncing your bots");
+    for (const row of open()) act(() => row.click());
+    expect(select.mock.calls.map(([detail]) => detail.params.botId)).toEqual([undefined, "reviewer9", "writer9"]);
+    await act(async () => registry.set(connectionRefusedAtom(env), true));
+    expect(host.textContent).not.toContain("reviewer");
+    expect(host.textContent).not.toContain("writer");
+  } finally {
+    await act(async () => root.unmount());
+    source.close();
+    registry.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("can recover a deep-linked member from a partial answer without opening main", async () => {
+  const { host, registry, show, unmount } = mountRoute(frame("9"), "writer9");
+  const owner = { clusterId: "fleet", generation: "9", rosterRevision: "1", nodeId: "desk" };
+  const response = channelEnvironment.listBots({
+    environmentId: env, input: { includeDeleted: true, expectedPoolOwner: owner },
+  }) as Atom.Writable<unknown>;
+  const bots = ["goat", "reviewer", "writer"].map((name) => ({
+    botId: name + "9", name, purpose: "", state: "active", role: name === "goat" ? "main" : "member",
+    environmentId: env, sessionThreadId: name + "-chat-9",
+  }));
+  try {
+    await show();
+    await act(async () => registry.set(response, AsyncResult.success({ bots: bots.slice(0, 1) })));
+    expect(visit).not.toHaveBeenCalled();
+    const retry = host.querySelector<HTMLButtonElement>('button[aria-label="Try again"]');
+    expect(retry).not.toBeNull();
+    const refresh = vi.spyOn(registry, "refresh");
+    act(() => retry?.click());
+    expect(refresh).toHaveBeenCalledWith(response);
+    await act(async () => registry.set(response, AsyncResult.success({ bots })));
+    expect(host.textContent).toBe("writer-chat-9");
+    expect(visit).toHaveBeenCalledTimes(1);
   } finally {
     await unmount();
   }

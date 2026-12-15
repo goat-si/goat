@@ -3,7 +3,7 @@
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { CommonActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -130,24 +130,44 @@ export function SettingsAccountRouteScreen() {
   const [revealId, setRevealId] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const statusRead = useRef<{ target: Goat2PenConnectionTarget; connected: boolean } | null>(null);
+  const lastTarget = useRef<Goat2PenConnectionTarget | null>(null);
+  const environmentId = primaryEnv?.environmentId;
+  const connected = primaryEnv?.connection.phase === "connected";
+  const loadError = gt("Could not load account status.");
 
   const loadStatus = useCallback(async () => {
-    if (!primaryEnv || !target) return;
+    if (!environmentId || !target) {
+      lastTarget.current = null;
+      return;
+    }
+    // Include connection state in the read itself. The release compiler can drop
+    // a dependency used only in the callback array, losing the reconnect refresh.
+    const read = { target, connected };
+    statusRead.current = read;
     setLoading(true);
     setError(null);
-    setRefreshNonce((prev) => prev + 1);
+    // The sessions section already loads on mount and when its target changes.
+    if (lastTarget.current === target) setRefreshNonce((prev) => prev + 1);
+    lastTarget.current = target;
     try {
-      const next = await fetchMobileAccountStatus(target);
-      cacheMobileAccountStatus(primaryEnv.environmentId, next);
+      const next = await fetchMobileAccountStatus(read.target);
+      if (read !== statusRead.current) return;
+      cacheMobileAccountStatus(environmentId, next);
     } catch (err) {
-      setError(formatSettingsError(err, gt("Could not load account status.")));
+      if (read !== statusRead.current) return;
+      setError(formatSettingsError(err, loadError));
     }
+    statusRead.current = null;
     setLoading(false);
-  }, [gt, primaryEnv, target]);
+  }, [connected, environmentId, loadError, target]);
 
   useFocusEffect(
     useCallback(() => {
       void loadStatus();
+      return () => {
+        statusRead.current = null;
+      };
     }, [loadStatus]),
   );
 
@@ -166,6 +186,13 @@ export function SettingsAccountRouteScreen() {
       .catch(() => undefined);
   };
 
+  const invalidateStatusRead = () => {
+    if (statusRead.current?.target.environmentId === environmentId) {
+      statusRead.current = null;
+      setLoading(false);
+    }
+  };
+
   const handleSignOut = () => {
     if (!primaryEnv || !target || busyAction !== null) return;
     const displayName = status?.account?.displayName || status?.account?.email || gt("this account");
@@ -179,10 +206,12 @@ export function SettingsAccountRouteScreen() {
       cancelText: gt("Cancel"),
       destructive: true,
       onConfirm: () => {
+        invalidateStatusRead();
         setBusyAction("logout");
         setError(null);
         void logoutMobileAccount(target)
           .then((next) => {
+            invalidateStatusRead();
             cacheMobileAccountStatus(primaryEnv.environmentId, next);
           })
           .catch((err: unknown) => {
@@ -205,10 +234,12 @@ export function SettingsAccountRouteScreen() {
       cancelText: gt("Cancel"),
       destructive: true,
       onConfirm: () => {
+        invalidateStatusRead();
         setBusyAction("unbind");
         setError(null);
         void unbindMobileAccount(target)
           .then(async (next) => {
+            invalidateStatusRead();
             cacheMobileAccountStatus(primaryEnv.environmentId, next);
             if (deletedNotice) {
               setMobileAccountDeletedNotice({ ...deletedNotice, meshStillBound: next.meshBound });
@@ -444,6 +475,7 @@ export function SettingsAccountRouteScreen() {
                 {target ? (
                   <>
                     <ActiveWebSessionsSection
+                      key={JSON.stringify([primaryEnv.environmentId, status.account.accountId])}
                       environmentId={primaryEnv.environmentId}
                       target={target}
                       refreshNonce={refreshNonce}

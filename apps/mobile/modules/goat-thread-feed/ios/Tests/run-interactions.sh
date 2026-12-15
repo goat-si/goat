@@ -12,7 +12,7 @@ for file in "$module"/ios/*.swift; do
   sources+=("$out/$(basename "$file")")
 done
 sdk=$(xcrun --sdk macosx --show-sdk-path)
-xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-ios16.1-macabi" \
+xcrun swiftc -D GOAT_FEED_TEST -parse-as-library -swift-version 5 -target "$(uname -m)-apple-ios16.1-macabi" \
   -sdk "$sdk" -F "$sdk/System/iOSSupport/System/Library/Frameworks" "${sources[@]}" \
   "$module"/tests/ios/{ViewTests,ExpoStubs,FeedCoreTests,TestFeedReducerBackend}.swift \
   "$module"/ios/Tests/FeedInteractionTests.swift -o "$out/tests"

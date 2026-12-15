@@ -66,6 +66,19 @@ pub async fn notes_change(host: &Host, caller: &Caller, args: BotNotesChangeArgs
             false,
         );
     }
+    // Internal work (board or bot-to-bot) never writes the person's memory.
+    if !super::guards::reply_sink::may_deliver(
+        host,
+        &caller.run_id,
+        super::guards::reply_sink::DeliveryTarget::PersonalMemory,
+    ) {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "internal_execution",
+            "this run does internal work for the bot; it cannot change the person's notes",
+            false,
+        );
+    }
     let path = notes::resolved_notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let day = crate::util::now_rfc3339();
     // Every saved note names the call that asked (v1 "(asked in <input id>)"): a retry with the

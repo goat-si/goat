@@ -27,7 +27,8 @@ enum MarkdownPaletteKind: UInt8 {
 /// Evicted on row removal/update, theme change, Dynamic Type change, resetWindow, off-screen stream, and memory pressure.
 final class FeedMarkdownRenderCache {
   enum StyledBlock {
-    case text(attributed: NSAttributedString, links: [(url: String, image: Bool)], quoted: Bool)
+    case text(attributed: NSAttributedString, links: [(url: String, image: Bool)], quoted: Bool, formulas: [FeedMathAttachment])
+    case formula(FeedMathAttachment)
     case code(lang: String, code: String)
     case rule
   }
@@ -177,6 +178,9 @@ final class FeedTextView: UILabel {
   var links: [(url: String, image: Bool)] = []
   var onLink: ((FeedLinkTarget) -> Void)?
   var textContainerInset: UIEdgeInsets = .zero
+  var formulas: [FeedMathAttachment] = []
+  var formulaRow: ExactRowID?
+  var formulaVersion: UInt64 = 0
   private var quoted = false
   private var lastTap: CGPoint = .zero
 
@@ -208,7 +212,15 @@ final class FeedTextView: UILabel {
     super.touchesEnded(touches, with: event)
   }
 
-  override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: textContainerInset)) }
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil && !formulas.isEmpty { setNeedsDisplay() }
+  }
+
+  override func drawText(in rect: CGRect) {
+    let inner = rect.inset(by: textContainerInset)
+    if formulas.isEmpty { super.drawText(in: inner) } else { drawFormulaText(in: inner) }
+  }
 
   override func sizeThatFits(_ size: CGSize) -> CGSize {
     let horizontal = textContainerInset.left + textContainerInset.right
@@ -244,7 +256,8 @@ enum FeedAttributed {
   static func runs(_ runs: [MarkdownRun], font: UIFont, line: CGFloat, palette: MarkdownPalette, theme: FeedTheme,
                    links: inout [(url: String, image: Bool)],
                    paragraphStyle: NSParagraphStyle? = nil,
-                   headingLevel: Int? = nil) -> NSAttributedString {
+                   headingLevel: Int? = nil,
+                   formulas: inout [FeedMathAttachment]) -> NSAttributedString {
     let styles = theme.styles
     let paragraph: NSParagraphStyle
     if let paragraphStyle {
@@ -276,6 +289,13 @@ enum FeedAttributed {
       var text = run.text
       var mono = false
       switch run.kind {
+      case .math:
+        if theme.mathRenderingEnabled {
+          let attachment = FeedMathAttachment(run, font: font, ink: palette.body)
+          formulas.append(attachment)
+          attributes[.attachment] = attachment
+          text = "\u{FFFC}"
+        }
       case .text:
         if run.bold { attributes[.foregroundColor] = palette.strong }
       case .code:
@@ -548,6 +568,7 @@ final class FeedCodeBlockView: UIView {
 /// blocks that changed; every other block keeps its view and cached height (no Auto Layout pass over
 /// the whole message).
 final class FeedMarkdownView: UIView {
+  var boundRow: ExactRowID?
   private var stableBlocks: [MarkdownBlock] = []
   private var tailBlocks: [MarkdownBlock] = []
   var rendered: [MarkdownBlock] { stableBlocks + tailBlocks }
@@ -601,7 +622,7 @@ final class FeedMarkdownView: UIView {
       if !force, index < prevTotal, index < blockViews.count, prevBlockAt(index) == block { continue }
       lastTouched += 1
       mutated = true
-      let view = blockView(at: index, for: block)
+      let view = blockView(at: index, for: block, theme: theme)
       style(view, block: block, theme: theme, palette: palette)
       dirty.insert(index)
     }
@@ -637,11 +658,14 @@ final class FeedMarkdownView: UIView {
       for (index, styled) in entry.styledBlocks.enumerated() {
         let view: UIView
         switch styled {
-        case .text(let attributed, let links, let quoted):
+        case .formula(let formula):
+          view = blockViewForKind(at: index, wantsCode: false, wantsRule: false, wantsFormula: true)
+          (view as? FeedFormulaView)?.bind(formula, row: rowId)
+        case .text(let attributed, let links, let quoted, let formulas):
           view = blockViewForKind(at: index, wantsCode: false, wantsRule: false)
           if let tv = view as? FeedTextView {
             tv.setQuoteStyle(quoted ? palette : nil)
-            tv.attributedText = attributed
+            tv.bindFormulaText(attributed, attachments: formulas, row: rowId)
             tv.links = links
           }
         case .code(let lang, let code):
@@ -687,7 +711,7 @@ final class FeedMarkdownView: UIView {
     for index in 0..<totalCount {
       let block = index < stable.count ? stable[index] : tail[index - stable.count]
       lastTouched += 1
-      let view = blockView(at: index, for: block)
+      let view = blockView(at: index, for: block, theme: theme)
       let styled = styleAndCapture(view, block: block, theme: theme, palette: palette)
       styledBlocks.append(styled)
       dirty.insert(index)
@@ -794,23 +818,27 @@ final class FeedMarkdownView: UIView {
     ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
   }
 
-  private func blockView(at index: Int, for block: MarkdownBlock) -> UIView {
+  private func blockView(at index: Int, for block: MarkdownBlock, theme: FeedTheme) -> UIView {
     switch block {
+    case .paragraph(let runs) where theme.mathRenderingEnabled && runs.count == 1 && runs[0].displayFormula:
+      return blockViewForKind(at: index, wantsCode: false, wantsRule: false, wantsFormula: true)
     case .code: return blockViewForKind(at: index, wantsCode: true, wantsRule: false)
     case .rule: return blockViewForKind(at: index, wantsCode: false, wantsRule: true)
     default: return blockViewForKind(at: index, wantsCode: false, wantsRule: false)
     }
   }
 
-  private func blockViewForKind(at index: Int, wantsCode: Bool, wantsRule: Bool) -> UIView {
+  private func blockViewForKind(at index: Int, wantsCode: Bool, wantsRule: Bool, wantsFormula: Bool = false) -> UIView {
     if index < blockViews.count {
       let existing = blockViews[index]
-      let fits = wantsCode ? existing is FeedCodeBlockView : wantsRule ? existing is FeedRuleView : existing is FeedTextView
+      let fits = wantsFormula ? existing is FeedFormulaView : wantsCode ? existing is FeedCodeBlockView : wantsRule ? existing is FeedRuleView : existing is FeedTextView
       if fits { return existing }
       existing.removeFromSuperview()
     }
     let view: UIView
-    if wantsCode {
+    if wantsFormula {
+      view = FeedFormulaView()
+    } else if wantsCode {
       let code = FeedCodeBlockView()
       code.onCopy = { [weak self] text in self?.onCopyCode?(text) }
       view = code
@@ -844,7 +872,13 @@ final class FeedMarkdownView: UIView {
       rule.backgroundColor = palette.rule
       return .rule
     }
+    if let display = view as? FeedFormulaView, case .paragraph(let runs) = block {
+      let formula = FeedMathAttachment(runs[0], font: theme.styles.bodyFont, ink: palette.body, standalone: true)
+      display.bind(formula, row: boundRow)
+      return .formula(formula)
+    }
     guard let text = view as? FeedTextView else { return .rule }
+    var formulas: [FeedMathAttachment] = []
     var links: [(url: String, image: Bool)] = []
     var isQuoted = false
     text.setQuoteStyle(nil)
@@ -853,19 +887,19 @@ final class FeedMarkdownView: UIView {
     case .paragraph(let runs):
       attributed = FeedAttributed.runs(runs, font: theme.styles.bodyFont, line: theme.body.line,
                                        palette: palette, theme: theme, links: &links,
-                                       paragraphStyle: theme.styles.bodyProseParagraph)
+                                       paragraphStyle: theme.styles.bodyProseParagraph, formulas: &formulas)
     case .heading(let level, let runs):
       let idx = max(0, min(5, level - 1))
       attributed = FeedAttributed.runs(runs, font: theme.styles.headingFonts[idx], line: ceil(theme.headings[idx] * 1.3),
                                        palette: palette, theme: theme, links: &links,
                                        paragraphStyle: theme.styles.headingProseParagraphs[idx],
-                                       headingLevel: level)
+                                       headingLevel: level, formulas: &formulas)
     case .quote(let runs):
       isQuoted = true
       text.setQuoteStyle(palette)
       attributed = FeedAttributed.runs(runs, font: theme.styles.bodyFont, line: theme.body.line,
                                        palette: palette, theme: theme, links: &links,
-                                       paragraphStyle: theme.styles.bodyProseParagraph)
+                                       paragraphStyle: theme.styles.bodyProseParagraph, formulas: &formulas)
     case .list(let ordered, let start, let items):
       let result = NSMutableAttributedString()
       let markerAttrs: [NSAttributedString.Key: Any] = [
@@ -878,7 +912,7 @@ final class FeedMarkdownView: UIView {
         result.append(NSAttributedString(string: marker, attributes: markerAttrs))
         result.append(FeedAttributed.runs(item, font: theme.styles.bodyFont, line: theme.body.line,
                                           palette: palette, theme: theme, links: &links,
-                                          paragraphStyle: theme.styles.listItemParagraph))
+                                          paragraphStyle: theme.styles.listItemParagraph, formulas: &formulas))
         if index < items.count - 1 {
           result.append(NSAttributedString(string: "\n", attributes: markerAttrs))
         }
@@ -887,9 +921,9 @@ final class FeedMarkdownView: UIView {
     case .code, .rule:
       attributed = NSAttributedString()
     }
-    text.attributedText = attributed
+    text.bindFormulaText(attributed, attachments: formulas, row: boundRow)
     text.links = links
-    return .text(attributed: attributed, links: links, quoted: isQuoted)
+    return .text(attributed: attributed, links: links, quoted: isQuoted, formulas: formulas)
   }
 }
 

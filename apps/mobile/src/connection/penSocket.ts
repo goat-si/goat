@@ -19,7 +19,7 @@ import {
   penTransportLaunch,
 } from "./penTransportSwitch";
 import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
-import type { SocketClientCoreSession } from "./client-core";
+import type { attachMobileClientCore, resolveClientCoreNative, SocketClientCoreSession } from "./client-core";
 import {
   clientWsZstdNative,
   localOffer,
@@ -65,7 +65,9 @@ export interface PenSocketOptions {
   /** The machine's environment id, used when routing subscriptions to the Rust client core. */
   environmentId?: string;
   /** Attach the linked Rust core to machine sockets. A missing hook or null session keeps JS routing. */
-  attachClientCore?: (socketId: string, environmentId: string) => Promise<SocketClientCoreSession | null>;
+  attachClientCore?: typeof attachMobileClientCore;
+  /** Optional module lookup only. Attaching still needs the live socket ID. */
+  resolveClientCore?: typeof resolveClientCoreNative;
   /**
    * Advertise `client_ws.zstd/1` (`dict:09b78446ef28d6cc`) during transport negotiation when true.
    * Falls back cleanly to uncompressed JSON when the host or build does not grant it.
@@ -562,9 +564,14 @@ export class PenSocket implements Socket.WebSocketLike {
       if (this.options.preferDirect === true && this.options.isForeground?.() === false) {
         throw new Error("upgrade dial skipped: the app is in the background");
       }
+      const resolveCore =
+        this.options.attachClientCore && this.options.purpose !== "pairing" &&
+        !this.options.racing && !this.options.preferDirect && this.options.isForeground?.() === true
+          ? this.options.resolveClientCore
+          : undefined;
       this.native = Pen;
       this.opening = true;
-      const socketId = await Pen.openSocket({
+      const dial = Pen.openSocket({
         nodeId: this.options.nodeId,
         noisePub: this.options.noisePub,
         relays,
@@ -578,6 +585,10 @@ export class PenSocket implements Socket.WebSocketLike {
         // A racing socket may take the one slot past the native machine socket cap (goat-pen openSocket racer).
         ...(this.options.racing === true ? { racer: true } : {}),
       });
+      // The native dial is in flight. Resolve the optional module once, without opening an engine
+      // or waiting on it if the dial fails. As in attachMobileClientCore, lookup failure keeps JS routing.
+      const core = resolveCore ? Promise.resolve().then(resolveCore).catch(() => null) : undefined;
+      const socketId = await dial;
       this.opening = false;
       if (this.readyState !== 0) {
         await Pen.closeSocket(socketId, 1000, "");
@@ -586,7 +597,16 @@ export class PenSocket implements Socket.WebSocketLike {
       this.socketId = socketId;
       if (this.options.purpose !== "pairing" && this.options.attachClientCore !== undefined) {
         const session = await this.options
-          .attachClientCore(socketId, this.options.environmentId ?? this.options.nodeId)
+          .attachClientCore(
+            socketId,
+            this.options.environmentId ?? this.options.nodeId,
+            core && {
+              resolveNative: async () => {
+                const module = await core;
+                return this.readyState === 0 ? module : null;
+              },
+            },
+          )
           .catch(() => null);
         if (this.readyState !== 0) {
           session?.detach();

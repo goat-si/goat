@@ -1,3 +1,4 @@
+import { SummaryPreview } from "../CardPreview";
 import { agentName as agentTitleName } from './agentTitle'
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { AgentEntry } from './model'
@@ -739,7 +740,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
         </div>
       </div>
     )}
-    {state.kind === 'unavailable' && <div className="flex-1 overflow-y-auto p-4 text-sm text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">{tr('agents.detail.delegatedTask')}</dt><dd className="whitespace-pre-wrap">{agent.task || tr('agents.detail.noTaskRecorded')}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">{tr('agents.detail.lastUpdate')}</dt><dd className="whitespace-pre-wrap">{agent.summary}</dd></div>}</dl></div>}
+    {state.kind === 'unavailable' && <div className="flex-1 overflow-y-auto p-4 text-sm text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">{tr('agents.detail.delegatedTask')}</dt><dd className="whitespace-pre-wrap">{agent.task || tr('agents.detail.noTaskRecorded')}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">{tr('agents.detail.lastUpdate')}</dt><dd className="whitespace-pre-wrap"><SummaryPreview text={agent.summary} /></dd></div>}</dl></div>}
     {state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded underline outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
     {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} scrollToEndDock={nativeMain ? null : scrollToEndDock} />}
     {/* A fixed band between the timeline and the composer, where the Scroll to end pill shows, never on the timeline's

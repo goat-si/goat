@@ -605,8 +605,11 @@ export function cancelPreparedConversations(): void {
  */
 export function prepareConversation(input: PrepareConversationInput): ConversationLease | null {
   if (conversationLeases.isStale(input.generation)) return null;
-  if (input.destination === "thread") recordMachineFocus(appAtomRegistry, input.environmentId);
-  void hydrateEnvironmentThreadTailCache(input.environmentId, { registry: appAtomRegistry });
+  // The chat lease loads its own cached snapshot. The broader SQLite page is for Threads only.
+  if (input.destination === "thread") {
+    recordMachineFocus(appAtomRegistry, input.environmentId);
+    void hydrateEnvironmentThreadTailCache(input.environmentId, { registry: appAtomRegistry });
+  }
   return conversationLeases.prepare(input);
 }
 

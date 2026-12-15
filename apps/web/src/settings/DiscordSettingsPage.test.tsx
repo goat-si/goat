@@ -103,6 +103,36 @@ function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPo
 }
 
 describe("DiscordSettingsPage", () => {
+  it("shows server identity, saved owner scope and upload limits before opening routing", async () => {
+    setWebLocaleForTest("en");
+    const host = await mount(createElement(DiscordSettingsPage, {
+      port: makePort(),
+      connections: [
+        discordConn({ channelScope: "listed", allowedScopeIds: ["123", "456"] }),
+        discordConn({ connectionId: "custom-bot", externalScopeId: "", mode: "byob",
+          attachmentCapability: { inboundDirect: true, outboundDirect: true } }),
+      ],
+      onUpsertConnection: vi.fn(),
+      onRemoveConnection: vi.fn(),
+    }));
+    const card = host.querySelector('[data-channel-connection="discord-srv-1"]');
+    for (const value of ["GOAT Labs Server", "Server ID", "118293847561029384", "GOAT#0001", "Connection ID", "discord-srv-1", "1-Click OAuth"]) {
+      expect(card?.textContent).toContain(value);
+    }
+    const tools = card?.querySelector("[data-channel-owner-tools]");
+    expect(tools?.textContent).toContain("Owner only");
+    expect(tools?.textContent).toContain("Listed channels only (2)");
+    expect(tools?.querySelector("button, input")).toBeNull();
+    expect(card?.textContent).toContain("active interaction");
+    expect(card?.textContent).toContain("Tool uploads require a BYOB");
+    const custom = host.querySelector('[data-channel-connection="custom-bot"]');
+    expect(custom?.textContent).not.toContain("Server ID");
+    expect(custom?.textContent).toContain("servers the bot has joined");
+    expect(custom?.textContent).toContain("Direct inbound and outbound");
+    expect(custom?.textContent).toContain("Tool uploads are limited to 10 MiB per file");
+    expect(card?.textContent).not.toContain("10 MiB");
+  });
+
   it("builds a least-privilege OAuth2 invite URL only for valid Discord snowflake application IDs", () => {
     const url = buildDiscordInviteUrl("123456789012345678");
     expect(url).toContain("client_id=123456789012345678");

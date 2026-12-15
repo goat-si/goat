@@ -5,7 +5,8 @@ import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } fro
 import { decodeBotAttentionRequest, goatBotName, goatBotRefusedText } from "@goat2/client-runtime/goatBot";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
 import { lazy, Suspense, useEffect, useMemo } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
+import { useSafeGT } from "../../i18n/safeGT";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { useAppActive, useAppForeground } from "../../lib/appState";
 import { useThreadShell } from "../../state/entities";
@@ -57,7 +58,8 @@ export function GoatBotRouteScreen({
   const seen = focused && active;
   const { botRef: saved, environments, poolRoute } = useMobileGoatBotHomeMode();
   const botId = route.params?.botId;
-  const { member, main, listedBots, missing, refusedBy } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
+  const { member, main, listedBots, missing, refusedBy, retryMember } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
+  const gt = useSafeGT();
   const taskId = route.params?.taskId;
   const recovery = useBotDraftRoute(
     JSON.stringify([botId, taskId, route.params?.rosterEnvironmentId]),
@@ -75,7 +77,7 @@ export function GoatBotRouteScreen({
   const environmentId = botRef?.environmentId;
   // Visit only the conversation shown by this route.
   const chat = mainChat ? botRef : memberChat;
-  const chatPreview = useMobileBotPreview(chat, poolRoute !== undefined);
+  const chatPreview = useMobileBotPreview(chat, poolRoute !== undefined, poolRoute?.owner);
   const unreadAt = chatPreview?.unread ? chatPreview.at : null;
   const ref = useMemo(() => chat ? scopeThreadRef(chat.environmentId, chat.threadId) : null, [chat]);
   const shell = useThreadShell(ref);
@@ -155,10 +157,21 @@ export function GoatBotRouteScreen({
   if (botId !== undefined && member === null)
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-screen px-6">
-        {!missing && !refusedBy ? <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" /> : null}
+        {!missing && !refusedBy && !retryMember ? <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" /> : null}
         <Text className="text-center text-foreground-muted">
-          {refusedBy ? goatBotRefusedText(refusedBy) : missing ? "This bot isn't available." : "Loading…"}
+          {refusedBy ? goatBotRefusedText(refusedBy) : missing ? "This bot isn't available." : retryMember
+            ? gt("Syncing your bots and recent activity.") : gt("Loading…")}
         </Text>
+        {retryMember && !refusedBy && !missing ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Try again")}
+            className="min-h-12 min-w-12 justify-center rounded-full bg-subtle-strong px-4 active:opacity-70"
+            onPress={retryMember}
+          >
+            <Text className="font-goat-medium text-foreground">{gt("Try again")}</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   return (

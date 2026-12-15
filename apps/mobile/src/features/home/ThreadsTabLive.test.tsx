@@ -69,7 +69,7 @@ vi.mock("../../native/native-layout-metrics", () => ({
   useNativeColumnLayoutMetrics: () => null,
   useNativeLayoutMetrics: () => null,
 }));
-vi.mock("./HomeRouteScreen", () => ({
+vi.mock("./deferredHomeRouteScreen", () => ({
   HomeRouteScreen: () => <div data-testid="home-route-screen">Live Threads</div>,
 }));
 vi.mock("../keyboard/hardwareKeyboardCommands", () => ({

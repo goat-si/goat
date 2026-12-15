@@ -52,7 +52,7 @@ vi.mock("./navigation-tabs", () => ({
   useEnabledNavigationTabs: () => ["bots", "threads", "inbox", "library"],
 }));
 vi.mock("./AccountMenuPopover", () => ({ AccountMenuPopover: () => null }));
-vi.mock("./BotsTabScreen", () => ({ BotsTabScreen: () => null }));
+vi.mock("./loadBotsTab.android", () => ({ DeferredBotsTabScreen: () => null, loadBotsTabScreen: vi.fn() }));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("./WorkspaceTabPanes", () => ({
   WorkspaceTabPanes: () => {
@@ -85,7 +85,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     systemColorsActive: false,
   }),
 }));
-vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
+vi.mock("../home/deferredHomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
 
 import { WorkspaceRootScreen } from "./WorkspaceRootScreen.android";
 

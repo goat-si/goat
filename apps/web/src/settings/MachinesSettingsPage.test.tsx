@@ -3,6 +3,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetMachine, FleetSnapshot, HostSample, HostSettings } from "@goat2/contracts-rs";
+import { defaultFakeHostSettings } from "../host/fake-host/helpers.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { OutboxEntry } from "../host/outbox.ts";
@@ -111,46 +112,6 @@ function makeMachine(
   };
 }
 
-function makeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
-  return {
-    goatBotAlerts: "needs_you",
-    newWorktreesStartFromOrigin: true,
-    textGenerationModelSelection: { instanceId: "codex", model: "default" },
-    sourceControlWritingStyle: "repo_conventions",
-    githubAccountChoices: {},
-    sourceControlCustomInstructions: "",
-    followChangeRequestTemplates: true,
-    threadTitleInstructions: "",
-    disabledGlobalSkills: [],
-    agentToolListing: "core",
-    enableAgentThemeWrites: false,
-    mcpLazyStartServers: [],
-    mcpEagerServers: [],
-    disabledBuiltInSkills: [],
-    mcpServers: {},
-    storageCleanup: {
-      worktreeKeepWhen: "always",
-      worktreeAfterDays: 14,
-      worktreeSettledAfterDays: 7,
-      worktreeOnMerge: true,
-      worktreeOnDelete: true,
-      worktreeUnchanged: true,
-      worktreeOnArchive: false,
-      worktreeSnapshotChanges: false,
-      worktreeKeepRecent: 5,
-      worktreeCleanupPreview: true,
-      worktreeSnapshotDays: 14,
-    },
-    snoozePresets: [],
-    snoozeLimitedThreads: false,
-    autoResumeLimitedThreads: false,
-    sidebarAutoSettleOnMerge: true,
-    sidebarAutoSettleKeepPullRequests: false,
-    keepAwakeWhileAgentsWork: true,
-    ...overrides,
-  };
-}
-
 const cleanups: Array<() => void> = [];
 
 beforeEach(() => {
@@ -249,6 +210,22 @@ function findMachineRow(container: HTMLElement, name: string): HTMLButtonElement
 }
 
 describe("Settings › Machines", () => {
+  it.each([
+    [null, "CPU", "CPU22%"],
+    [0, "Load", "Load0%per core"],
+    [1.25, "Load", "Load125%per core"],
+  ] as const)("labels a machine with load %s using the measured quantity", (loadPerCore, label, expected) => {
+    const sample = { ...baseSample, loadPerCore };
+    const { container } = mountMachines(
+      { machines: [makeMachine("peer", "Peer", { sample })] },
+      { initialMachineId: "peer" },
+    );
+    const card = [...container.querySelectorAll("div")].find(
+      (el) => el.firstElementChild?.textContent === label && el.childElementCount === 2,
+    );
+    expect(card?.textContent).toBe(expected);
+  });
+
   it("shows a Mac's memory as Activity Monitor's available memory, cached files included", () => {
     // macmini-ts, 2026-12-05 (crates/goat2-fleet/src/memory/fixtures/macos-active-cache.txt): 32 GB, 22 GB of build
     // output cached on the active list. The host now reports Memory Used as app + wired + compressed (7.0 GiB), so
@@ -628,7 +605,9 @@ describe("Settings › Machines", () => {
   });
 
   it("reads a machine switched Off here as switched off, never online, though the host still reports it online (#4778)", () => {
-    const off = makeMachine("remote-off", "Laptop", { state: "online", enabled: false, link: { phase: "idle" } });
+    const off = makeMachine("remote-off", "Laptop", {
+      state: "online", enabled: false, link: { phase: "idle" }, sample: { ...baseSample, loadPerCore: null },
+    });
     const machines = [makeMachine("local-0", "Studio Box"), off, makeMachine("remote-on", "Mini", { state: "online", enabled: true, link: { phase: "connected" } })];
     const { container } = mountMachines({ machines }, { initialMachineId: "remote-off" });
     const rows = [...(container.querySelector('nav[aria-label="Machines"]')?.querySelectorAll("button") ?? [])].map((b) => b.textContent ?? "");
@@ -637,6 +616,8 @@ describe("Settings › Machines", () => {
     const status = container.querySelector('[role="status"]')?.textContent ?? "";
     expect(status).toContain("Switched off");
     expect(status).not.toContain("Online");
+    expect(container.textContent).toContain("Load\u2014");
+    expect(container.textContent).not.toContain("CPU22%");
     expect(container.querySelector('[data-peer-connect="remote-off"]')).toBeNull();
   });
 
@@ -697,7 +678,7 @@ describe("Settings › Machines", () => {
         transport.emit({
           type: "settings",
           subId: settingsSub.subId,
-          settings: makeHostSettings({ newWorktreesStartFromOrigin: true }),
+          settings: defaultFakeHostSettings({ newWorktreesStartFromOrigin: true }),
         });
       }
       await Promise.resolve();

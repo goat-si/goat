@@ -65,6 +65,8 @@ vi.mock("./openAsksRead", async () => {
   const idle = Atom.make(AsyncResult.initial());
   return { openAsks: () => idle };
 });
+import { buildGoatBotTimeline, goatBotConversationPreview, goatBotItemReaders } from "@goat2/client-runtime/goatBot";
+import { conversation } from "./useMobileGoatBotSession.fixtures";
 import { useMobileBotPreview } from "./useMobileBotPreview";
 import {
   followKeptPerComputerCatalog,
@@ -477,4 +479,38 @@ it("removed and added again while its config is not loaded yet, the main tile sh
   expect(tile.line).toBeNull();
   await tile.show();
   expect(tile.line).toBe("The build is waiting on you.");
+});
+
+it("agrees with the full chat for ties, out-of-order replies, private notices and work cards", async () => {
+  const answer = message("bot", "assistant_message", "An answer");
+  const input = message("user", "user_message", "Latest question");
+  const old = DateTime.makeUnsafe("2026-10-12T10:00:00Z");
+  const earlier = { ...answer, item: { ...answer.item, startedAt: old } };
+  const hidden = message("silent", "assistant_message", "NO_REPLY");
+  const notice = message("notice", "user_message", "<remote_reports>private");
+  for (const items of [
+    [], [input, earlier, hidden], [earlier, hidden, notice], [answer, input, hidden], [input, answer, notice], [hidden, notice],
+    [answer, hidden, notice], [answer, message("u", "user_message", "   ")],
+    conversation({ environmentId: "env", threadId: "worker" }),
+  ]) {
+    const rows = buildGoatBotTimeline({
+      visibleTurnItems: items, pendingInputs: [], readers: goatBotItemReaders, taskId: null, answerReferences: true,
+    });
+    expect(await previewOf(items)).toEqual(goatBotConversationPreview({
+      rows, lastVisitedAt: "2026-10-12T11:00:00.000Z", active: false,
+    }));
+  }
+});
+
+it("does not build a second full display timeline for a plain chat preview", async () => {
+  const reader = vi.spyOn(goatBotItemReaders, "message");
+  try {
+    const items = Array.from({ length: 220 }, (_, i) =>
+      message(String(i), i % 2 ? "assistant_message" : "user_message", "Message " + i),
+    );
+    expect(await previewOf(items)).toMatchObject({ text: "Message 219", unread: true });
+    expect(reader.mock.calls.length).toBe(2);
+  } finally {
+    reader.mockRestore();
+  }
 });

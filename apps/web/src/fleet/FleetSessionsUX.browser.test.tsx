@@ -81,7 +81,7 @@ const snapshot: FleetSnapshot = {
     },
     {
       status: { machine: { nodeId: "cc-13", name: "cc-13" }, state: "online", path: "direct", version: "1.0.0" },
-      sample: makeSample(0, 0.14, 6, 32),
+      sample: { ...makeSample(0, 0.14, 6, 32), loadPerCore: null, cpuPercent: 0 },
       work: { running: 0, attention: 0, agents: [] },
     },
     {
@@ -234,6 +234,7 @@ describe("FleetSessionsUX Chromium browser test", () => {
     // 4. Selecting cc-13 shows empty state; pressing Escape clears it.
     await userEvent.click(document.querySelector<SVGGElement>('[data-fleet-machine-node="cc-13"]')!);
     await expect.poll(() => document.querySelector('[data-fleet-sessions-state="empty"]')).not.toBeNull();
+    expect(document.querySelector('[data-fleet-machine-sessions="cc-13"]')?.textContent).toContain("CPU 0%");
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => document.querySelector("[data-fleet-machine-sessions]")).toBeNull();
 

@@ -163,6 +163,7 @@ vi.mock("../../i18n/I18nProvider", () => ({
         )
       : source,
 }));
+vi.mock("../../components/ProjectFavicon", () => ({ ProjectFavicon: () => null }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: [] }) }));
 vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("../../state/entities", () => ({

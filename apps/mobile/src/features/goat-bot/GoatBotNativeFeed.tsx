@@ -254,7 +254,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const gt = useSafeGT();
   const navigation = useNavigation();
   const workspace = useWorkspaceState();
-  const { themeVariables, appearance } = useAppearancePreferences();
+  const { themeVariables, appearance, mathRenderingEnabled } = useAppearancePreferences();
   const [mode, setMode] = useState<Mode>("pending");
   const [heldLiveText, setLiveText] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [settledProposals, setSettledProposals] = useState<ReadonlySet<string>>(() => new Set());
@@ -486,7 +486,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
       <View testID="goat-bot-native-feed" style={{ flex: 1 }}>
         <GoatThreadFeedView
           ref={handleRef}
-          theme={theme.theme}
+          theme={{ ...theme.theme, mathRenderingEnabled }}
           contentInsetTop={top + (reserve ? height : 0)}
           {...(canPage ? {
             historyMode: paging ? "earlier" : refresh ? (refresh.refreshing ? "refreshing" : "refresh") : "none",

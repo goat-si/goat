@@ -55,7 +55,7 @@ const snapshot = {
         link: { phase: "reconnecting", reason: "timeout", retryAt: 1800000000000 },
         version: "goat2-v0.1.0-nightly.20261206.440",
       },
-      sample,
+      sample: { ...sample, loadPerCore: null },
       work: { running: 1, attention: 0, agents: [] },
     },
     {
@@ -201,6 +201,11 @@ describe("FleetMachinesTable layout geometry (Settings-pane 1000px & full 1380px
 
       const rows = [...table!.querySelectorAll<HTMLElement>("[data-fleet-machine-row]")];
       expect(rows.length).toBe(3);
+      const meters = (id: string) =>
+        [...table!.querySelectorAll(`[data-fleet-machine-row="${id}"] [data-fleet-percent]`)].map((el) => el.textContent);
+      expect(headers[2]?.textContent).toBe("Load / CPU");
+      expect(meters("local-studio")).toEqual(["42%", "75%", "74%"]);
+      expect(meters("remote-mini")).toEqual(["28%", "75%", "74%"]);
 
       // Zero vertical overlap between adjacent rows.
       for (let i = 0; i < rows.length - 1; i++) {

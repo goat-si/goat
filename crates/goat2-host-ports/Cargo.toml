@@ -19,6 +19,7 @@ layer = 4
 test-support = []
 
 [dependencies]
+goat2-board.workspace = true
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-api.workspace = true

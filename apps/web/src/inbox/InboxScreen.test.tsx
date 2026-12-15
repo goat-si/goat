@@ -55,6 +55,22 @@ function setNativeInputValue(input: HTMLInputElement, value: string) {
 beforeAll(loadDeferredSurfaces);
 
 describe("InboxScreen at fleet scale", () => {
+  it("presents the same plain summary to sighted and screen reader users", () => {
+    const card = { ...waitingCard("child", "2026-12-05T00:00:00Z"),
+      needsYou: { kind: "approval" as const, summary: "**검토** [PR](url) check || stop __dirname" } };
+    setGoat2InboxSource({ connected: true, waiting: [], unwatched: [card.id], cards: { child: card }, threads: {} });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      act(() => root.render(createElement(InboxScreen, { onOpenThread: vi.fn() })));
+      const row = container.querySelector("[data-inbox-card]");
+      expect(row?.querySelector(".goat2-inbox-row-summary")?.textContent).toBe("검토 PR check || stop __dirname");
+      expect(row?.getAttribute("aria-label")).toContain("검토 PR check || stop __dirname");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it("shows update guidance for an outdated remote peer without clickable row button", () => {
     const machine = { nodeId: "peer", name: "Peer" };
     const card = waitingCard("old", "2026-12-05T00:00:00Z", machine);
@@ -602,10 +618,13 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
     // Search with no matches shows filtered empty state & Clear filters resets
     act(() => setNativeInputValue(searchInput, "nonexistent-xyz"));
     expect(container.querySelector("[data-inbox-filtered-empty]")).not.toBeNull();
+    const railList = container.querySelector("[data-inbox-sidebar] .goat2-inbox-list-scroll");
+    expect(Array.from(railList!.querySelectorAll("p"), (p) => p.textContent)).toEqual(["No matches"]);
+    expect(railList?.querySelector("button")?.textContent).toBe("Clear filters");
     act(() => (container.querySelector("[data-inbox-clear-filters]") as HTMLButtonElement).click());
     expect(container.querySelectorAll("[data-inbox-item]")).toHaveLength(2);
 
-    // Clearing all inbox items renders calm All caught up empty state
+    // An empty inbox stays one line in every category.
     act(() => {
       setGoat2InboxSource({
         connected: true,
@@ -616,6 +635,10 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
       });
     });
     expect(container.querySelector("[data-inbox-empty]")?.textContent).toContain("All caught up");
+    for (const filter of ["all", "decisions", "approvals", "questions"]) {
+      act(() => container.querySelector<HTMLButtonElement>(`[data-inbox-filter="${filter}"]`)!.click());
+      expect(railList?.textContent).toBe("All caught up");
+    }
 
     act(() => root.unmount());
     client.close();

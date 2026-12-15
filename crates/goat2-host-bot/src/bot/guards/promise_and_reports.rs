@@ -308,11 +308,17 @@ pub fn watch_child_report(
     input: &InputId,
     run: Option<RunId>,
 ) {
+    // A reply the person is owed may have waited for this worker ([super::reply_sink]).
+    super::reply_sink::work_finished(host, &outcome.child_thread_id);
     let summary = super::super::silent_recap::resolve_fallback_summary(
         host,
         &outcome.child_thread_id,
         &outcome.summary,
     );
+    // A closing "NEEDS INPUT: none" footer asks the person nothing; it never reaches them.
+    let summary =
+        goat2_host_ports::bot::empty_prompt::EmptyPromptFilter::strip_empty_footer(&summary)
+            .into_owned();
     host.bot_services()
         .guards
         .lock()

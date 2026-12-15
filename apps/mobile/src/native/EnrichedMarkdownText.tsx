@@ -1,3 +1,4 @@
+import { nativeMathMarkdown } from "./nativeMathMarkdown";
 import {
   GOAT_CONTEXT_CLIPBOARD_ATTRIBUTE,
   GOAT_CONTEXT_CLIPBOARD_UTI,
@@ -141,6 +142,10 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     props.preserveLeadingWhitespace,
     fileEmbedLabel,
   ]);
+  const displayMarkdown = useMemo(
+    () => mathRenderingEnabled ? nativeMathMarkdown(markdown) : markdown,
+    [markdown, mathRenderingEnabled],
+  );
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
   const onLinksChange = useCallback((links: MarkdownLinkOccurrence[]) => {
     const urls = [...new Set(links.map((link) => link.url))];
@@ -329,7 +334,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         <OpenFenceCodeContext value={openCode}>
           <EnrichedMarkdownText
             key={imageRouteKey}
-            markdown={markdown}
+            markdown={displayMarkdown}
             markdownStyle={markdownStyle}
             writingDirection={props.writingDirection}
             onLinksChange={onLinksChange}

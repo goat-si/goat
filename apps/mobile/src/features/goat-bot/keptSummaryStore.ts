@@ -146,6 +146,66 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     if (!pending.has(id)) await invalidation.clear(id);
   }
 
+  async function allSettledValues<const T extends readonly Promise<unknown>[]>(
+    promises: T,
+  ): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+    const settled = await Promise.allSettled(promises);
+    for (const result of settled) {
+      if (result.status === "rejected") throw result.reason;
+    }
+    return settled.map((result) => (result as PromiseFulfilledResult<unknown>).value) as {
+      -readonly [K in keyof T]: Awaited<T[K]>;
+    };
+  }
+
+  async function recoverInvalidations(id: EnvironmentId) {
+    if (!invalidation) return;
+    const [globalMarked, envMarked] = await allSettledValues([
+      invalidation.has(null),
+      invalidation.has(id),
+    ]);
+    if (globalMarked) {
+      await storage.deleteSummaries(null);
+      if (!pending.has(null)) await invalidation.clear(null);
+    }
+    if (envMarked) {
+      await storage.deleteSummaries(id);
+      if (!pending.has(id)) await invalidation.clear(id);
+    }
+  }
+
+  async function readKind<K extends KeptKind>(
+    lease: ReadLease,
+    kind: K,
+    scopes: ReadonlyArray<string>,
+    now: number,
+  ): Promise<KeptSummary<K> | null> {
+    if (scopes.length === 0) return null;
+    const raws = await allSettledValues(
+      scopes.map((scope) => storage.read(lease.id, kind, scope)),
+    );
+    if (!isCurrent(lease)) return null;
+    let newest: KeptSummary<K> | null = null;
+    const staleScopes: Array<string> = [];
+    for (let index = 0; index < scopes.length; index += 1) {
+      const scope = scopes[index]!;
+      const raw = raws[index] ?? null;
+      if (raw === null) continue;
+      const entry = Option.getOrNull(decoders[kind](raw));
+      if (entry === null || entry.scope !== scope || now >= entry.readAt + KEPT_SUMMARY_TTL) {
+        staleScopes.push(scope);
+      } else if (newest === null || entry.readAt > newest.readAt) {
+        newest = entry;
+      }
+    }
+    if (staleScopes.length > 0) {
+      await allSettledValues(
+        staleScopes.map((scope) => storage.remove(lease.id, kind, scope)),
+      );
+    }
+    return isCurrent(lease) ? newest : null;
+  }
+
   function purge(id: EnvironmentId | null) {
     if (id === null) leases.clear();
     else leases.delete(id);
@@ -193,22 +253,38 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       return serialized(async () => {
         if (!isCurrent(lease)) return null;
         await reconcile();
-        await recoverInvalidation(null);
-        await recoverInvalidation(lease.id);
+        await recoverInvalidations(lease.id);
         if (!isCurrent(lease)) return null;
-        let newest: KeptSummary<K> | null = null;
-        for (const scope of scopes) {
-          const raw = await storage.read(lease.id, kind, scope);
-          if (!isCurrent(lease)) return null;
-          if (raw === null) continue;
-          const entry = Option.getOrNull(decoders[kind](raw));
-          if (entry === null || entry.scope !== scope || now >= entry.readAt + KEPT_SUMMARY_TTL) {
-            await storage.remove(lease.id, kind, scope);
-          } else if (newest === null || entry.readAt > newest.readAt) {
-            newest = entry;
-          }
+        return readKind(lease, kind, scopes, now);
+      });
+    },
+    restorePair(
+      lease: ReadLease,
+      scopes: ReadonlyArray<string>,
+      now: number,
+      options?: { readonly onBots?: (bots: KeptSummary<"bots">) => void },
+    ): Promise<{
+      readonly bots: KeptSummary<"bots"> | null;
+      readonly asks: KeptSummary<"asks"> | null;
+    }> {
+      return serialized(async () => {
+        if (!isCurrent(lease)) return { bots: null, asks: null };
+        await reconcile();
+        await recoverInvalidations(lease.id);
+        if (!isCurrent(lease)) return { bots: null, asks: null };
+        const botsPromise = readKind(lease, "bots", scopes, now).then((bots) => {
+          // Multiple credentials may disagree on the newest scope. Resolve that conflict first.
+          if (bots !== null && scopes.length === 1 && isCurrent(lease)) options?.onBots?.(bots);
+          return bots;
+        });
+        const asksPromise = readKind(lease, "asks", scopes, now);
+        let [bots, asks] = await allSettledValues([botsPromise, asksPromise]);
+        if (!isCurrent(lease)) return { bots: null, asks: null };
+        if (bots !== null && asks !== null && bots.scope !== asks.scope) {
+          if (bots.readAt >= asks.readAt) asks = await readKind(lease, "asks", [bots.scope], now);
+          else bots = await readKind(lease, "bots", [asks.scope], now);
         }
-        return isCurrent(lease) ? newest : null;
+        return isCurrent(lease) ? { bots, asks } : { bots: null, asks: null };
       });
     },
     keep<K extends KeptKind>(
@@ -222,8 +298,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       return serialized(async () => {
         if (!isCurrent(lease)) return;
         await reconcile();
-        await recoverInvalidation(null);
-        await recoverInvalidation(lease.id);
+        await recoverInvalidations(lease.id);
         const times = lease.writtenAt[kind];
         if (!isCurrent(lease) || readAt < (times.get(scope) ?? 0)) return;
         await storage.write(lease.id, kind, payload, scope);

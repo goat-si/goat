@@ -1,3 +1,4 @@
+import { attachTestSocket } from "./proactiveSocket.test-support";
 import { sha256HexUtf8 } from "@goat2/client";
 import { MAIN_BOT_ID, type EnvironmentId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
@@ -72,7 +73,6 @@ vi.mock("react-native", () => ({
 
 import { MobileProactiveBriefingCard } from "./MobileProactiveBriefingCard";
 import {
-  attachMobileProactiveSocket,
   resetProactiveClientForTests,
   type ProactiveBriefing,
   type ProactiveDraft,
@@ -183,8 +183,8 @@ function setupSocket() {
       }
     },
   };
-  attachMobileProactiveSocket(socket as never, ENV_ID, "node-1");
-  socket.emit({ type: "phone_hello", environmentId: ENV_ID });
+  const session = attachTestSocket(socket as never, ENV_ID);
+  session.apply();
   return socket;
 }
 

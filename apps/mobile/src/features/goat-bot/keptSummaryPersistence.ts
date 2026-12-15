@@ -99,28 +99,26 @@ const penRoute = (target: Goat2PenConnectionTarget) =>
     ]),
   );
 
-async function penScope(target: Goat2PenConnectionTarget, capture = false): Promise<string | null> {
+async function penScope(target: Goat2PenConnectionTarget): Promise<string | null> {
   const records = penMachineRecords(secureStore);
-  // For an admitted draft, issue every identity read now. A disconnect must
-  // never cause a lookup of the replacement route or its new phone key.
-  const [machine, capturedKey, capturedIds] = capture
-    ? await Promise.all([
-        records.read(target.nodeId),
-        nativeSecretStore.getItemAsync(target.phoneKeyRef),
-        records.ids(),
-      ])
-    : [await records.read(target.nodeId), null, null] as const;
+  // Issue every identity read in one parallel wave so a disconnect never triggers
+  // a late lookup of a replacement route or its new phone key, and cold start avoids
+  // three sequential keychain roundtrips.
+  const [machine, key, ids] = await Promise.all([
+    records.read(target.nodeId),
+    nativeSecretStore.getItemAsync(target.phoneKeyRef),
+    records.ids(),
+  ]);
   if (
     !machine ||
+    !key ||
     machine.refusedAt !== undefined ||
     machine.environmentId !== target.environmentId ||
     machine.noisePub !== target.noisePub ||
     machine.phoneKeyRef !== target.phoneKeyRef ||
-    !(capturedIds ?? await records.ids()).includes(target.nodeId)
+    !ids.includes(target.nodeId)
   )
     return null;
-  const key = capture ? capturedKey : await nativeSecretStore.getItemAsync(machine.phoneKeyRef);
-  if (!key) return null;
   const route = penRoute(target);
   const proof = await fingerprint(JSON.stringify([route, machine.pairedAt, key]));
   return route + "." + proof;
@@ -159,8 +157,8 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
     const pairingFingerprint = (kind: string, secret: string) =>
       Effect.promise(() => fingerprint(JSON.stringify([input.id, kind, secret])));
 
-    const penScopes: string[] = [];
-    const secrets = new Set<string>();
+    const penTargets: Array<Goat2PenConnectionTarget> = [];
+    const bearerSourceIds: Array<string> = [];
     let hasRelayRoute = false;
     for (const route of connectionRoutes(entry)) {
       const target = route.target;
@@ -172,8 +170,7 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
             penRoute(prepared.target) !== penRoute(target))
         )
           continue;
-        const scope = yield* Effect.promise(() => penScope(target));
-        if (scope !== null) penScopes.push(scope);
+        penTargets.push(target);
         continue;
       }
       const profile = Option.getOrNull(route.profile);
@@ -205,7 +202,24 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
         hasRelayRoute = true;
         continue;
       }
-      const credential = yield* credentials.get(credentialConnectionId(sourceId));
+      bearerSourceIds.push(sourceId);
+    }
+    const [rawPenScopes, rawCredentials] = yield* Effect.all(
+      [
+        Effect.forEach(penTargets, (target) => Effect.promise(() => penScope(target)), {
+          concurrency: 2,
+        }),
+        Effect.forEach(
+          bearerSourceIds,
+          (sourceId) => credentials.get(credentialConnectionId(sourceId)),
+          { concurrency: 2 },
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    const penScopes = rawPenScopes.filter((scope): scope is string => scope !== null);
+    const secrets = new Set<string>();
+    for (const credential of rawCredentials) {
       if (Option.isSome(credential)) secrets.add(credential.value.token);
     }
     if (
@@ -356,7 +370,7 @@ export function createMobileKeptSummaryPersistence() {
           peer._tag === "Goat2PenConnectionTarget" && penRoute(peer) === penRoute(target),
         );
         if (target.environmentId !== id || !matches) return null;
-        [scope] = await Promise.all([penScope(target, true), observed]);
+        [scope] = await Promise.all([penScope(target), observed]);
         if ((await readAccount()) !== (await accountFingerprint(account))) return null;
       } else {
         // Non-Pen transports require the same live prepared connection throughout.
@@ -379,9 +393,12 @@ export function createMobileKeptSummaryPersistence() {
       const observed = accountWork;
       await observed;
       const account = registry.get(accountAtom);
-      const savedAccount = await readAccount();
+      const [savedAccount, expectedAccount] = await Promise.all([
+        readAccount(),
+        accountFingerprint(account),
+      ]);
       // An account active in the previous process must be observed before restoring its cache.
-      if (savedAccount !== (await accountFingerprint(account))) return [];
+      if (savedAccount !== expectedAccount) return [];
       const result = await resolveScopes.run(registry, { id, live });
       if (accountWork !== observed || registry.get(accountAtom) !== account) return [];
       if (live && registry.get(environmentSession.preparedConnectionValueAtom(id)) !== prepared)

@@ -29,7 +29,7 @@ import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
 } from "../../native/v5-workspace-context";
-import { useThreadShell } from "../../state/entities";
+import { useBotRowShell } from "../../state/entities";
 import { decisionInbox } from "../../state/threads";
 import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 import { useWorkspaceState } from "../../state/workspace";
@@ -47,7 +47,7 @@ import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
 import { setMobileBotPinnedIds, useMobileBotPinnedIds } from "../goat-bot/mobileBotPinned";
 import { isComputerReadable } from "../goat-bot/useKeptPerComputer";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
-import { mainBotChat, useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
+import { mainBotChat } from "../goat-bot/mobilePoolOwner";
 import { whereNow } from "../goat-bot/whereNow";
 import { openSettings } from "../settings/settings-navigation";
 import {
@@ -55,7 +55,7 @@ import {
   useMobilePreviewDemoState,
   type DemoBotItem,
 } from "../showcase/mobilePreviewDemo";
-import { BotsTabNewBotSheet } from "./BotsTabNewBotSheet";
+import { BotsTabNewBotSheet } from "./deferredBotHomeParts";
 import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
@@ -207,7 +207,7 @@ function useBotStatus(input: {
   readonly visible: boolean;
 }): { readonly needsYou: boolean; readonly working: boolean; readonly subtitle: string } {
   const gt = useSafeGT();
-  const shell = useThreadShell(input.sessionRef, input.visible);
+  const shell = useBotRowShell(input.sessionRef, input.visible);
   const session =
     shell !== null && shell.archivedAt === null && shell.deletedAt === null ? shell : null;
   const sessionWaiting = session !== null && isThreadWaitingForUser(session);
@@ -246,6 +246,18 @@ interface BotEntryProps {
   readonly onPress: () => void;
 }
 
+// Keep the live face subscription outside the list, including for a custom main avatar.
+function MainBotFace(props: {
+  readonly chat: ScopedThreadRef | null;
+  readonly entry: BotRosterEntry;
+  readonly environmentId: EnvironmentId | null;
+  readonly needsYou: boolean;
+}) {
+  const face = useMobileGoatBotFace(null, props.chat);
+  return <RosterFace entry={props.entry} environmentId={props.environmentId}
+    size={66} needsYou={props.needsYou} state={face.state} />;
+}
+
 function RosterFace(props: {
   readonly entry: BotRosterEntry;
   readonly environmentId: EnvironmentId | null;
@@ -276,7 +288,7 @@ function RosterFace(props: {
 /** A pinned bot face; the only bot also shows its status line under its name. */
 function PinnedBotFace(
   props: BotEntryProps & {
-    readonly mainFaceState: GoatBotFaceState;
+    readonly mainChat: ScopedThreadRef | null;
     readonly showStatus: boolean;
     readonly onUnpin?: (() => void) | undefined;
   },
@@ -302,8 +314,12 @@ function PinnedBotFace(
         onPress={props.onPress}
         className="w-full items-center gap-2.5 active:opacity-80"
       >
-        <RosterFace entry={props.entry} environmentId={props.environmentId} size={66}
-          needsYou={needsYou} state={props.entry.kind === "main" ? props.mainFaceState : "idle"} />
+        {props.entry.kind === "main" ? (
+          <MainBotFace chat={props.mainChat} entry={props.entry}
+            environmentId={props.environmentId} needsYou={needsYou} />
+        ) : (
+          <RosterFace entry={props.entry} environmentId={props.environmentId} size={66} needsYou={needsYou} />
+        )}
         <View className="items-center gap-0.5">
           <Text numberOfLines={1} className="font-goat-medium text-[14px] text-foreground">
             {label}
@@ -404,19 +420,17 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const selectDetail = useSelectWorkspaceDetail();
+  const selectDetail = useSelectWorkspaceDetail("GoatBot");
   const isFocused = useIsFocused();
   const primaryColumn = use(NativePrimaryColumnContext);
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : isFocused && tabActive;
   const workspace = useWorkspaceState(onScreen);
   const fleetUi = useFleetUiState();
-  const roster = useMobileBotRoster();
+  const roster = useMobileBotRoster({ includeSlack: false });
   const mainName = goatBotName(roster.groups.main);
   const manage = useMobileBotManage(roster.environmentId, mainName);
-  const home = useMobileGoatBotHomeMode();
-  const botRef = mainBotChat(home.poolRoute, home.botRef, roster.groups.main);
-  const mainFace = useMobileGoatBotFace(null, botRef);
+  const botRef = mainBotChat(roster.poolRoute, roster.homeBotRef, roster.groups.main);
   const inboxState = useAtomValueWhileVisible(decisionInbox.itemsAtom, onScreen);
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();
@@ -557,8 +571,9 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const homeOffline = roster.environmentId !== null && roster.connected === false;
   const listFailed = roster.connected && !!roster.error;
-  const retryList = listFailed && roster.canRetryBots;
-  const loadingHome = roster.connected && roster.membersUnknown;
+  const retryList = roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots;
+  const loadingHome = (roster.connected && roster.membersUnknown) ||
+    (roster.waitingForRoster && onlineMachines > 0 && workspace.state?.networkStatus !== "offline");
   const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   const fleetNeedsYouCount = fleetMachines.reduce((sum, machine) => sum + machine.waitingCount, 0);
   const activeMachineLabel =
@@ -707,7 +722,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
                 machineLabelFor={machineLabelFor}
                 nowMs={nowMs}
                 visible={onScreen}
-                mainFaceState={mainFace.state}
+                mainChat={homeRef}
                 showStatus={onlyBot}
                 onPress={() => openBotEntry(entry)}
                 onUnpin={entry.kind === "member" ? () => unpinMember(id) : undefined}

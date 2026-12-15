@@ -79,6 +79,7 @@ pub struct TelegramBotApiClient {
     base_url: String,
     client: reqwest::Client,
     request_timeout: Duration,
+    pub(super) strict_transport: bool,
 }
 
 impl Default for TelegramBotApiClient {
@@ -97,11 +98,12 @@ impl TelegramBotApiClient {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .no_proxy()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .build();
+        let strict_transport = client.is_ok();
         Self {
+            strict_transport,
             base_url: base_url.into().trim_end_matches('/').to_owned(),
-            client,
+            client: client.unwrap_or_else(|_| reqwest::Client::new()),
             request_timeout,
         }
     }
@@ -112,6 +114,30 @@ impl TelegramBotApiClient {
 
     fn endpoint(&self, bot_token: &str, method: &str) -> String {
         format!("{}/bot{}/{method}", self.base_url, bot_token.trim())
+    }
+
+    /// Only fixed Telegram tool methods. Raw URLs and caller headers never enter this path.
+    pub(super) async fn tool_post(
+        &self,
+        token: &str,
+        method: &'static str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, TelegramApiError> {
+        let response = self
+            .client
+            .post(self.endpoint(token, method))
+            .timeout(self.request_timeout)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| network_err(e, token))?;
+        if !response.status().is_success() && response.status().as_u16() != 429 {
+            return Err(TelegramApiError::Api {
+                status_code: response.status().as_u16(),
+                description: "Telegram request failed".into(),
+            });
+        }
+        parse_api_response(response, token).await
     }
 
     /// Calls `getMe` to validate a BYOB bot token live and discover `bot_id` and `username`.

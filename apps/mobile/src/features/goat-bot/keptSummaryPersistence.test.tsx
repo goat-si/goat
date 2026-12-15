@@ -1198,6 +1198,44 @@ it("a plain 4401 keeps the Bots Home kept from that machine, also after a relaun
   await roster.rendered;
 });
 
+it("verifies a Pen pairing's keychain records in one parallel wave rather than three serial reads", async () => {
+  const SecureStore = await import("expo-secure-store");
+  using device = phone();
+  const records = penMachineRecords(secureStore);
+  const machine = {
+    nodeId: "a".repeat(26),
+    noisePub: "fixture-public",
+    phoneKeyRef: "goat.pen.key.parallel",
+    label: "Studio Parallel",
+    relays: ["wss://relay.example"],
+    pairedAt: now,
+    environmentId: env,
+  };
+  const target = penMachineTarget(machine, env, machine.label);
+  const catalog = { isReady: true, entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]) };
+  await records.set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private-key");
+  await using app = device.open();
+  app.registry.set(environmentCatalog.catalogValueAtom as never, catalog as never);
+
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const spy = vi.spyOn(SecureStore, "getItemAsync").mockImplementation(async (key: string) => {
+    inFlight += 1;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    await Promise.resolve();
+    inFlight -= 1;
+    return fixture.secureItems.get(key) ?? null;
+  });
+  try {
+    const scopes = await app.persistence.scopes(app.registry, env, false);
+    expect(scopes).toHaveLength(1);
+    expect(maxConcurrent).toBeGreaterThanOrEqual(3);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("restores the latest safe profile after an edit, never a stale photo or private fields", async () => {
   using device = phone();
   const path = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";

@@ -450,7 +450,7 @@ const loadGoatBotRouteScreen = () =>
 // Compose the two features here so the bot screen never imports Inbox or its navigation tree.
 const BotQuestions = deferredScreen(() => loadDecisionsRouteScreen().MobileBotQuestions);
 type BotRouteProps = ComponentProps<ReturnType<typeof loadGoatBotRouteScreen>["GoatBotRouteScreen"]>;
-const BotPage = pageScreen(() => loadGoatBotRouteScreen().GoatBotRouteScreen);
+const BotPage = deferredScreen(() => loadGoatBotRouteScreen().GoatBotRouteScreen);
 export function GoatBotRouteScreen(props: Omit<BotRouteProps, "questionCards">) {
   return createElement(BotPage, { ...props, questionCards: BotQuestions });
 }

@@ -28,6 +28,7 @@ class FeedTheme(
   val small: Pair<Float, Float>,
   val headings: List<Float>,
   val code: Pair<Float, Float>,
+  val mathRenderingEnabled: Boolean = true,
 ) {
   private val fallbackColor: Int = if (dark) Color.WHITE else Color.BLACK
 
@@ -168,7 +169,7 @@ class FeedTheme(
       val headings = typography["headings"]?.array?.mapNotNull { it.number?.toFloat() } ?: return null
       if (headings.size != 6) return null
       return FeedTheme(root["scheme"]?.string == "dark", colors, style("body") ?: return null, style("small") ?: return null,
-        headings, style("code") ?: return null)
+        headings, style("code") ?: return null, root["mathRenderingEnabled"]?.bool != false)
     }
   }
 }

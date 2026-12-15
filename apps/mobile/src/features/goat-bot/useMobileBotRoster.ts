@@ -35,16 +35,18 @@ function useMobileBotProfiles(botId?: string) {
       ? null
       : poolRoute
         ? home.environments.find((env) => env.environmentId === poolRoute.environmentId)
-        : (pickMobileGoatBotHomeEnvironment(
-          home.environments,
-          home.botRef,
-          home.pickedEnvironmentId,
-        ) ??
-        (home.botRef == null &&
-        home.pickedEnvironmentId == null &&
-        (sole?.homeTarget?.settingsLoaded === false || sole?.supportsChannelLedger)
-          ? sole
-          : null));
+        : (("source" in home && home.source !== undefined
+            ? home.source
+            : pickMobileGoatBotHomeEnvironment(
+                home.environments,
+                home.botRef,
+                home.pickedEnvironmentId,
+              )) ??
+          (home.botRef == null &&
+          home.pickedEnvironmentId == null &&
+          (sole?.homeTarget?.settingsLoaded === false || sole?.supportsChannelLedger)
+            ? sole
+            : null));
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
   const capabilities =
@@ -90,7 +92,12 @@ function useMobileBotProfiles(botId?: string) {
   // paired Hub has a different list query from an ordinary computer preview.
   // Never let those two answers overwrite each other on every cache update.
   const { data: listed, display: kept } = useKeptRead(
-    "bots", environmentId, profiles, !connected, poolRoute === undefined ? "normal" : "live-only",
+    "bots",
+    environmentId,
+    profiles,
+    !connected,
+    poolRoute === undefined ? "normal" : "live-only",
+    owner,
   );
   // A pending refresh still exposes the prior answer. Keep the chat mounted only if this
   // hook saw that exact answer settle under the same owner and it still passes the read gate.
@@ -112,13 +119,19 @@ function useMobileBotProfiles(botId?: string) {
     if (!poolRoute) return listed?.bots;
     return live && listed ? poolProfiles(poolRoute, live) : undefined;
   }, [supportsProfiles, listed, live, poolRoute]);
+  // A relay can return the main profile while a mapped member is still absent.
+  // Only the elected owner's full set can establish that a member is missing.
+  const incomplete = owner !== undefined && bots !== undefined &&
+    bots.length < Object.keys(owner.roster).length;
   // A refused pairing removes the route. Keep its label for the denial only,
   // without using it as a roster or chat destination.
   const refusal = poolRoute === null
     ? home.environments.find((entry) => entry.environmentId === home.pickedEnvironmentId && entry.refused)
     : undefined;
   return {
+    homeBotRef: home.botRef,
     poolRoute,
+    owner,
     refusal,
     selected,
     environmentId,
@@ -128,15 +141,20 @@ function useMobileBotProfiles(botId?: string) {
     profiles,
     kept,
     bots,
+    incomplete,
     active,
     loadingHome: home.prefsLoading,
   };
 }
 
 /** Disk rows are display metadata only. Only full answers can authorize chat or management. */
-export function useMobileBotRoster() {
+export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }) {
+  const includeSlack = options?.includeSlack !== false;
   const {
+    homeBotRef,
     poolRoute,
+    owner,
+    refusal,
     selected,
     environmentId,
     capabilities,
@@ -145,6 +163,7 @@ export function useMobileBotRoster() {
     profiles,
     kept,
     bots,
+    incomplete,
     active,
     loadingHome,
   } = useMobileBotProfiles();
@@ -158,62 +177,91 @@ export function useMobileBotRoster() {
       !denied,
     true,
   );
-  const summary: OfflineBotSummary | null | undefined =
-    poolRoute === undefined && kept && environmentId && capabilities?.goatBotProfiles !== false
-      ? {
-          environmentId,
-          bots: {
-            kind: "bots",
-            scope: kept.scope,
-            readAt: kept.readAt,
-            data: summarize.bots(kept.value),
-          },
-          asks: null,
-        }
-      : restored;
-  const full = botRoster({ supportsProfiles: capabilities?.goatBotProfiles !== false, bots });
-  const display = summary?.bots
-    ? { summary, bots: summaryEntries(summary.bots.data) }
-    : { summary: null, bots: summary === undefined || loadingHome ? [] : full };
-  const readable = useComputerReadable(environmentId);
-  const restarting = useComputerStartingOver(profiles.error != null ? environmentId : null);
+  const summary: OfflineBotSummary | null | undefined = useMemo(
+    () =>
+      poolRoute === undefined && kept && environmentId && capabilities?.goatBotProfiles !== false
+        ? {
+            environmentId,
+            bots: {
+              kind: "bots",
+              scope: kept.scope,
+              readAt: kept.readAt,
+              data: summarize.bots(kept.value),
+            },
+            asks: null,
+          }
+        : restored,
+    [poolRoute, kept, environmentId, capabilities?.goatBotProfiles, restored],
+  );
+  const supportsProfilesFlag = capabilities?.goatBotProfiles !== false;
+  const groups = useMemo(() => botRosterGroups(bots ?? EMPTY_LISTED_BOTS), [bots]);
+  const full = useMemo(
+    () => botRoster({ supportsProfiles: supportsProfilesFlag, bots }),
+    [supportsProfilesFlag, bots],
+  );
+  const display = useMemo(
+    () =>
+      summary?.bots
+        ? { summary, bots: summaryEntries(summary.bots.data) }
+        : { summary: null, bots: summary === undefined || loadingHome ? [] : full },
+    [summary, loadingHome, full],
+  );
+  const readable = useComputerReadable(environmentId, false, owner);
+  const restarting = useComputerStartingOver(
+    profiles.error != null ? environmentId : null,
+    owner,
+  );
   const retried = useRef<string | null>(null);
+  const retryKey = environmentId === null ? null :
+    JSON.stringify([environmentId, owner ? expectedOwner(owner) : null]);
   const retry =
-    (readable || restarting) && !denied && profiles.error !== null && !profiles.isPending
+    (readable || restarting) && !denied && (profiles.error !== null || incomplete) && !profiles.isPending
       ? profiles.refresh
       : null;
-  const settled = profiles.successResult !== null;
-  // oxlint-disable-next-line goat/react-effect-budget -- One retry per active Home after a transport failure. Cancel on background, unmount or refusal.
+  const settled = profiles.successResult !== null && !incomplete;
+  // A previous Hub's answer may be entirely filtered out on cutover. Never
+  // schedule work for the new owner on the strength of those unrelated rows.
+  const automaticRetry = incomplete && !groups.main ? null : retry;
+  // oxlint-disable-next-line goat/react-effect-budget -- Retry an incomplete or failed read once per active Home and revision. Cancel on background, unmount or refusal.
   useEffect(() => {
     if (!active || !connected || settled) {
       retried.current = null;
       return;
     }
-    if (!retry || !environmentId || retried.current === environmentId) return;
+    if (!automaticRetry || !retryKey || retried.current === retryKey) return;
     const timer = setTimeout(() => {
-      retried.current = environmentId;
-      retry();
+      retried.current = retryKey;
+      automaticRetry();
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [active, connected, environmentId, retry, settled]);
+  }, [active, connected, retryKey, automaticRetry, settled]);
   // oxlint-disable-next-line goat/react-effect-budget -- Keep the environment's send queue to the members the roster lists as active.
   useEffect(() => {
     if (environmentId !== null && supportsMembers && bots !== undefined)
       syncMobileGoatBotMembers(environmentId, bots);
   }, [environmentId, supportsMembers, bots]);
   const slack = useEnvironmentQuery(
-    environmentId !== null && connected && capabilities?.slackChannel === true
+    includeSlack && environmentId !== null && connected && capabilities?.slackChannel === true
       ? channelEnvironment.slackSettings({ environmentId, input: {} })
       : null,
   );
+  const offlineRows = useMemo(
+    () =>
+      !connected && bots !== undefined ? full.flatMap((row) => row.profile ?? []) : undefined,
+    [connected, bots, full],
+  );
   return {
     ...display,
+    homeBotRef,
+    poolRoute,
     // The read-only panel can paint warm profiles before its separate ask summary arrives.
-    offlineRows:
-      !connected && bots !== undefined ? full.flatMap((row) => row.profile ?? []) : undefined,
+    offlineRows,
     restoring: summary === undefined || loadingHome,
+    // Fleet presence is independent of the selected Home and its owner-bound read.
+    waitingForRoster: !refusal && !denied &&
+      (incomplete || poolRoute === null || (profiles.isPending && !summary?.bots && bots === undefined)),
     readable,
-    groups: botRosterGroups(bots ?? []),
+    groups,
     supportsMembers,
     supportsTemplates: capabilities?.goatBotTemplates === true,
     supportsPackages: capabilities?.goatBotPackages === true,
@@ -223,7 +271,8 @@ export function useMobileBotRoster() {
     connecting: selected?.connecting === true,
     computerLabel: selected?.label ?? null,
     environmentId,
-    slackEnabled: readable && slack.data?.some((connection) => connection.enabled) === true,
+    slackEnabled:
+      includeSlack && readable && slack.data?.some((connection) => connection.enabled) === true,
     error: profiles.isPending ? null : profiles.error,
     canRetryBots: retry !== null,
     /** Every bot the list holds, hidden and deleted included; null before it has answered. */
@@ -244,7 +293,7 @@ const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
  * once the roster has answered, so it never falls back to main.
  */
 export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironmentId?: string) {
-  const { selected, environmentId, capabilities, profiles, bots, connected, poolRoute, refusal } = useMobileBotProfiles(botId);
+  const { selected, environmentId, capabilities, profiles, bots, connected, poolRoute, refusal, incomplete } = useMobileBotProfiles(botId);
   // Hold a logical selection while the elected owner remaps physical ids. A different
   // cluster or a missing mapping must never silently open a namesake.
   const request = JSON.stringify([rosterEnvironmentId, botId]);
@@ -271,6 +320,8 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
       : (listedBots.find((bot) => bot.role === "member" && bot.botId === physical) ?? null);
   return {
     member,
+    retryMember: connected && !moved && !refused && !refusal && !unsupported &&
+      !profiles.isPending && (incomplete || profiles.error != null) ? profiles.refresh : null,
     main: botRosterGroups(listedBots).main,
     listedBots,
     refusedBy: refusal && (!rosterEnvironmentId || rosterEnvironmentId === refusal.environmentId || previous)
@@ -281,6 +332,6 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
       member === null &&
       (unsupported ||
         (moved && environmentId !== null) ||
-        (bots !== undefined && (!connected || (!profiles.isPending && profiles.isSuccess)))),
+        (bots !== undefined && !incomplete && (!connected || (!profiles.isPending && profiles.isSuccess)))),
   };
 }

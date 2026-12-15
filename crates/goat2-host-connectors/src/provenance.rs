@@ -77,19 +77,13 @@ pub fn is_person_composed_input(
         && creation_source != Some(&goat2_contracts::CreationSource::Mcp)
 }
 
-/// Effective send mode for MCP and agent-to-agent `thread.send` calls: preserves explicit
-/// `Interrupt` and leaves unknown modes untouched so validation still rejects them, while
-/// coercing omitted/`Followup`/`Collect` modes to `Steer`.
+/// Effective send mode for MCP and agent-to-agent `thread.send` calls: an omitted mode steers
+/// into an active turn; explicit `Followup`, `Collect` and `Interrupt` stay as asked, and unknown
+/// modes stay untouched so validation still rejects them.
 pub fn agent_send_mode(
     requested: Option<goat2_contracts::InputMode>,
 ) -> Option<goat2_contracts::InputMode> {
-    match requested {
-        Some(goat2_contracts::InputMode::Interrupt) => Some(goat2_contracts::InputMode::Interrupt),
-        Some(goat2_contracts::InputMode::Unknown(u)) => {
-            Some(goat2_contracts::InputMode::Unknown(u))
-        }
-        _ => Some(goat2_contracts::InputMode::Steer),
-    }
+    Some(requested.unwrap_or(goat2_contracts::InputMode::Steer))
 }
 
 /// Classifies the initial turn provenance for a run batch from host-authoritative input metadata.

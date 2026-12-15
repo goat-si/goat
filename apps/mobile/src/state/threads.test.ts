@@ -655,6 +655,14 @@ describe("environmentThreadDetails", () => {
         );
 
         h.availableThreads.add(threadId);
+        // Bot screens read the chosen conversation. Only a Thread tap needs the broader page.
+        const prepared = h.threads.prepareConversation({
+          destination: "bot", environmentId, chatThreadId: threadId,
+        });
+        yield* h.observe((value) => value.status === "live");
+        yield* settle;
+        expect(prepared?.target.threadId).toBe(threadId);
+        expect(tailQueries).toBe(0);
         // Calling twice for the same environment must run only one bounded SQLite tail query.
         h.threads.startOpeningEnvironmentThread(environmentId, threadId);
         h.threads.startOpeningEnvironmentThread(environmentId, threadId);

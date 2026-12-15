@@ -94,6 +94,7 @@ import { MOBILE_ONE_HOP_DEMAND_ENABLED, isMobileOneHopDemandEnabled } from "./on
 import { entryHostFirstTargetStoreLayer } from "./one-hop-boot-order";
 import { mobileOneHopDemand } from "./one-hop-demand-instance";
 import * as ConnectionPlatform from "./platform";
+import { forkLayerInScope, withBootConnectivityCoalescing } from "./runtime-boot";
 
 export const MOBILE_PING_INTERVAL = "45 seconds" as const;
 export {
@@ -776,29 +777,31 @@ type ConnectionLayerSource =
 
 const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   Layer.provideMerge(
-    Connection.layerWithOptions({
-      drainIo: Effect.callback<void>((resume) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const immediate = setImmediate(() => {
-          timer = setTimeout(() => resume(Effect.void), 0);
-        });
-        return Effect.sync(() => {
-          clearImmediate(immediate);
-          if (timer !== undefined) clearTimeout(timer);
-        });
-      }),
-      usageLimitSources: true,
-      usageLimitsCommand: true,
-      providerCatalogsOnDemand: true,
-      providerCatalogDigests: true,
-      // Keep cellular RRC radio idle: 1 keepalive @ 45s on Socket #1 (<= 2 frames/min).
-      pingInterval: MOBILE_PING_INTERVAL,
-      // Use Full Jitter reconnect backoff (300ms..30s, reset after >=30s healthy uptime or network change).
-      useFullJitterReconnectBackoff: true,
-      // Demand-gated registry (1-hop, D6): boot dials only the entry host; peers join on demand
-      // (<= 1 entry + 1 peer). EXPO_PUBLIC_GOAT_MOBILE_ONE_HOP=0 restores dial-everything boot.
-      maxConcurrentConnections: resolveMobileMaxConcurrentConnections(),
-    }).pipe(Layer.provide(entryHostFirstTargetStoreLayer())),
+    withBootConnectivityCoalescing(
+      Connection.layerWithOptions({
+        drainIo: Effect.callback<void>((resume) => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const immediate = setImmediate(() => {
+            timer = setTimeout(() => resume(Effect.void), 0);
+          });
+          return Effect.sync(() => {
+            clearImmediate(immediate);
+            if (timer !== undefined) clearTimeout(timer);
+          });
+        }),
+        usageLimitSources: true,
+        usageLimitsCommand: true,
+        providerCatalogsOnDemand: true,
+        providerCatalogDigests: true,
+        // Keep cellular RRC radio idle: 1 keepalive @ 45s on Socket #1 (<= 2 frames/min).
+        pingInterval: MOBILE_PING_INTERVAL,
+        // Use Full Jitter reconnect backoff (300ms..30s, reset after >=30s healthy uptime or network change).
+        useFullJitterReconnectBackoff: true,
+        // Demand-gated registry (1-hop, D6): boot dials only the entry host; peers join on demand
+        // (<= 1 entry + 1 peer). EXPO_PUBLIC_GOAT_MOBILE_ONE_HOP=0 restores dial-everything boot.
+        maxConcurrentConnections: resolveMobileMaxConcurrentConnections(),
+      }).pipe(Layer.provide(entryHostFirstTargetStoreLayer())),
+    ),
   ),
   Layer.provideMerge(
     Layer.mergeAll(
@@ -835,7 +838,13 @@ const layerOneHopDemand = Layer.effectDiscard(
   }).pipe(Effect.forkScoped),
 );
 
-const layerConnection = Layer.mergeAll(BackgroundActivity.layerReporter, layerOneHopDemand).pipe(
+const layerConnection = Layer.mergeAll(
+  forkLayerInScope(
+    BackgroundActivity.layerReporter,
+    "Mobile background activity reporter failed during startup.",
+  ),
+  layerOneHopDemand,
+).pipe(
   Layer.provideMerge(layerProvidedClientConnection),
 );
 

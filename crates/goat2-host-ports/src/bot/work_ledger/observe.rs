@@ -425,6 +425,31 @@ impl WorkLedger {
         self.stops.len() != before
     }
 
+    /// [Self::resume] at `now_ms`, remembered for the stop cooldown: a stop the host's store
+    /// shows on a worker of the key from before now no longer blocks it
+    /// ([super::super::dispatch_safety]). Returns whether a stop record was lifted.
+    pub fn resume_at(&mut self, bot: &BotId, work_key: &str, now_ms: i64) -> bool {
+        let key = normalize_work_key(work_key);
+        self.resumes
+            .retain(|r| !(&r.bot_id == bot && r.work_key == key));
+        self.resumes.push(ResumeRecord {
+            bot_id: bot.clone(),
+            work_key: key.clone(),
+            resumed_at_ms: now_ms,
+        });
+        self.resume(bot, &key)
+    }
+
+    /// When the person last resumed `work_key` of `bot` ([Self::resume_at]).
+    pub fn resumed_at(&self, bot: &BotId, work_key: &str) -> Option<i64> {
+        let key = normalize_work_key(work_key);
+        self.resumes
+            .iter()
+            .filter(|r| &r.bot_id == bot && r.work_key == key)
+            .map(|r| r.resumed_at_ms)
+            .max()
+    }
+
     /// The person stopped work at `now_ms`: its key is blocked for `config.stop_cooldown_ms`
     /// (STOPPED_AGAIN), and nothing else changes: a worker that went on with a later run keeps
     /// its lane ([crate::bot::watchdog]). Returns until when.
@@ -445,6 +470,9 @@ impl WorkLedger {
     /// Drop stop records that ran out.
     pub fn prune(&mut self, now_ms: i64) {
         self.stops.retain(|s| s.until_ms > now_ms);
+        // A resume matters only against a stop that can still be in force.
+        let horizon = now_ms.saturating_sub(self.config.stop_cooldown_ms);
+        self.resumes.retain(|r| r.resumed_at_ms > horizon);
     }
 
     /// Read the ledger; a missing file is an empty ledger.

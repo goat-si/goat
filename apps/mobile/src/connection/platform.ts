@@ -3,7 +3,7 @@ import { setMobileFleetHidden } from "@goat2/client/fleet-interest";
 import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat2/client-runtime/platform";
-import { attachMobileClientCore } from "./client-core";
+import { attachMobileClientCore, resolveClientCoreNative } from "./client-core";
 import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
@@ -121,6 +121,7 @@ export function createMobilePenSocket(
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
     environmentId: target.environmentId ?? target.nodeId,
     attachClientCore: attachMobileClientCore,
+    resolveClientCore: resolveClientCoreNative,
     ...(target.environmentId !== undefined
       ? { onNotListed: () => void revocation.refused(target.environmentId, target.phoneKeyRef) }
       : {}),

@@ -744,6 +744,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    collectionView.retryFormulaPaints()
     if scrollView.contentOffset.y + insetTop > 160 { earlierArmed = true }
     // Self-sizing and our own offset changes move contentOffset too; only a finger may unpin.
     let user = !programmaticScroll && (scrollView.isDragging || scrollView.isDecelerating)
@@ -922,6 +923,13 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
 /// Reports content size changes (self-sizing cells settle after layout, not only on batches).
 final class FeedCollectionView: UICollectionView {
+  var deferredFormulas: [ObjectIdentifier: FeedFormulaTarget] = [:]
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    retryFormulaPaints()
+  }
+
   var onContentSizeChange: (() -> Void)?
 
   // Explicit UIKit jumps measure new cells before returning. A synchronous

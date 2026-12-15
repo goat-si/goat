@@ -3,6 +3,7 @@
 // latest humanized step, a live elapsed time), a Stop that says what stays, the result first once it ends, and the
 // activity anchored to the bottom-most latest work with tool batches collapsed by default, plus "Open in Threads" for the
 // full log. Loading, out of reach, a missing task and a failed load each say so (UX-STATE-01).
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import * as P from "../paper/parts.tsx";
@@ -33,7 +34,7 @@ import { GeneralWorkTimeline } from "./GeneralWorkTimeline.tsx";
 type Outcome = { readonly label: string; readonly detail: string | null; readonly next: string | null };
 
 function outcomeOf(card: ThreadCard, ranBefore: boolean, copy: BotHomeCopy): Outcome | null {
-  const excerpt = card.latestAnswerExcerpt.trim() || null;
+  const excerpt = card.latestAnswerExcerpt || null;
   if (card.status === "needs_you") return { label: copy.peekOutcomeNeedsYou, detail: card.needsYou?.summary ?? excerpt, next: null };
   if (card.status === "failed" || card.latestRunOutcome === "failed") return { label: copy.peekOutcomeFailed, detail: excerpt, next: copy.peekFailedNext };
   // goat2_p7_host_events S1: the bot's tools were narrowed; the host's run.finished reason says so (v1
@@ -543,7 +544,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
       {outcome ? (
         <Section label={copy.peekResult} data-worker-result="">
           <div data-worker-result-outcome="" className="bh-worker-body" style={{ fontVariationSettings: '"wght" 600', fontWeight: 600 }}>{outcome.label}</div>
-          {outcome.detail ? <div className="bh-worker-body bh-worker-clamp-4">{outcome.detail}</div> : null}
+          {outcome.detail ? <div className="bh-worker-body bh-worker-clamp-4">{goatBotPreviewText(outcome.detail)}</div> : null}
           {outcome.next ? <div className="bh-worker-note">{outcome.next}</div> : null}
         </Section>
       ) : null}
