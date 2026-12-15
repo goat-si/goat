@@ -100,3 +100,38 @@ test("Light / Dark / System repaint rail, bot home, thread and settings at once"
   await page.emulateMedia({ colorScheme: "light" });
   await expect(async () => expectPainted(page, "settings", "light")).toPass({ timeout: 3000 });
 });
+
+test("dark brightness previews on the default theme and survives a reload into chat", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/?fake=2R-1");
+  await expect(page.getByLabel("Message Reviewer")).toBeVisible();
+  const openAppearance = async () => {
+    await page.getByRole("button", { name: "Account and settings" }).click();
+    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    await page.locator("[data-settings-nav]").getByText("Appearance", { exact: true }).click();
+  };
+  const slider = page.getByRole("slider", { name: "Dark mode brightness" });
+  const html = page.locator("html");
+  await openAppearance();
+  await expect(slider).toHaveValue("0");
+  const settings = page.locator('[data-settings-page="appearance"]');
+  await expect(settings).toHaveCSS("background-color", "rgb(23, 27, 34)");
+  await slider.press("End");
+  await expect(html).toHaveAttribute("data-dark-brightness", "100");
+  await expect(settings).not.toHaveCSS("background-color", "rgb(23, 27, 34)");
+  await page.getByRole("button", { name: "Back to Reviewer (Esc)" }).click();
+  await expect(page.getByLabel("Message Reviewer")).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Message Reviewer")).toBeVisible();
+  await expect(html).toHaveAttribute("data-dark-brightness", "100");
+  await openAppearance();
+  await expect(slider).toHaveValue("100");
+  await page.locator('[data-theme-option="light"]').click();
+  await expect(html).not.toHaveAttribute("data-dark-brightness");
+  await page.locator('[data-theme-option="dark"]').click();
+  await expect(slider).toHaveValue("100");
+  await page.getByRole("button", { name: "Reset dark mode brightness to default" }).click();
+  await expect(slider).toHaveValue("0");
+  await expect(html).not.toHaveAttribute("data-dark-brightness");
+  await expect(settings).toHaveCSS("background-color", "rgb(23, 27, 34)");
+});

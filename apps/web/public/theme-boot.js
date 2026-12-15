@@ -32,6 +32,14 @@
     }
     if (reason) {
       root.setAttribute("data-safe-appearance", reason === "crash-loop" ? "crash-loop" : "requested");
+    } else if (!custom && root.classList.contains("dark")) {
+      // Match hooks/useDarkBrightness.ts before the first stylesheet paints.
+      const raw = Number(local.getItem("goat2:dark-brightness"));
+      const level = Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : 0;
+      if (level) {
+        root.dataset.darkBrightness = String(level);
+        root.style.setProperty("--dark-lift", level + "%");
+      }
     } else if (custom) {
       // Cleared by the app once it has run 10 seconds; three unfinished boots in a row mean safe mode.
       local.setItem("goat2:appearance-boot-strikes", String(strikes + 1));

@@ -5,7 +5,7 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "./i18n/groups/settings.ts";
 import "./hooks/localFontsFallback";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
   DEFAULT_CLIENT_SETTINGS,
@@ -13,6 +13,8 @@ import {
   type ClientSettings,
 } from "@goat2/contracts";
 import { useWebT } from "./i18n/index.ts";
+import { setDarkBrightness, useDarkBrightness } from "./hooks/useDarkBrightness.ts";
+import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import { useFoldLongBotAnswers, writeFoldLongBotAnswers } from "./ui-state/botAnswerFold.ts";
 import { discoverInstalledFonts } from "./components/settings/FontFamilyPicker";
 import { TypographySection } from "./components/settings/TypographySettings";
@@ -231,6 +233,7 @@ export function AppearanceSettingsScreen() {
   const { theme, resolvedTheme, systemDark, setAppearanceMode } = useTheme();
   const settings = useClientSettings();
   const reducedMotion = useReducedMotion();
+  const brightness = useDarkBrightness();
   const foldLongBotAnswers = useFoldLongBotAnswers();
   const { activePaletteId, customThemes, environmentTheme } = useAppearancePaletteState();
 
@@ -328,6 +331,10 @@ export function AppearanceSettingsScreen() {
   const handleSelectTheme = (next: ThemeMode) => {
     const persisted = setAppearanceMode(next);
     setStorageWarning(persisted ? null : webT("settings.appearance.storageWarning"));
+  };
+
+  const changeBrightness = (value: number) => {
+    setStorageWarning(setDarkBrightness(value) ? null : webT("settings.appearance.storageWarning"));
   };
 
   const handleSelectPalette = (nextId: string) => {
@@ -497,6 +504,45 @@ export function AppearanceSettingsScreen() {
                 })}
               </div>
             </SettingsRow>
+
+            {resolvedTheme === "dark" && activePaletteId === DEFAULT_THEME_PALETTE_ID && !isSafeAppearance() ? (
+              <SettingsRow
+                id="dark-brightness"
+                title={webT("settings.appearance.darkBrightness.title")}
+                description={webT("settings.appearance.darkBrightness.description")}
+                resetAction={brightness > 0 ? (
+                  <SettingResetButton
+                    label={webT("settings.appearance.darkBrightness.resetLabel")}
+                    onClick={() => changeBrightness(0)}
+                  />
+                ) : null}
+                control={
+                  <div className="flex w-full items-center gap-3 sm:w-52">
+                    <output
+                      className="min-w-12 rounded-md bg-muted px-2 py-1 text-center font-mono text-xs font-medium tabular-nums text-foreground"
+                      htmlFor="dark-brightness-slider"
+                    >
+                      {brightness}%
+                    </output>
+                    <input
+                      id="dark-brightness-slider"
+                      aria-label={webT("settings.appearance.darkBrightness.title")}
+                      aria-valuetext={brightness + "%"}
+                      className="settings-slider min-w-0 flex-1"
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={brightness}
+                      onChange={(event) => changeBrightness(event.currentTarget.valueAsNumber)}
+                      style={{
+                        "--settings-slider-progress": brightness + "%",
+                        "--settings-slider-fill-offset": (0.5 - brightness / 100) + "rem",
+                      } as CSSProperties}
+                    />
+                  </div>
+                }
+              />
+            ) : null}
 
             <SettingsRow
               id="color-palette"

@@ -34,8 +34,10 @@ import {
   ACTIVE_THEME_PALETTE_STORAGE_KEY,
   CUSTOM_THEMES_STORAGE_KEY,
   __resetThemePaletteForTests,
+  applyDarkBrightness,
   applyThemePaletteToDom,
 } from "../appearanceThemeImport.ts";
+import { DARK_BRIGHTNESS_KEY, __resetDarkBrightnessForTests, reloadDarkBrightness, subscribeDarkBrightness } from "./useDarkBrightness.ts";
 import { ENVIRONMENT_THEME_STORAGE_KEY } from "../appearanceBootCache.ts";
 import { getClientSettings, subscribeClientSettings, updateClientSettings } from "./useSettings.ts";
 import {
@@ -55,6 +57,7 @@ const reducedMotionListeners = new Set<() => void>();
 let cachedReducedMotion: boolean | null = null;
 let clientSettingsUnsubscribe: (() => void) | null = null;
 let renderedAppearanceUnsubscribe: (() => void) | null = null;
+let brightnessUnsubscribe: (() => void) | null = null;
 let storageListenerBound = false;
 
 function readStoredReducedMotion(): boolean {
@@ -202,6 +205,7 @@ export function applyAppearanceDom(): void {
 registerAppearanceDomHooks({ applyDom: applyAppearanceDom });
 
 function handleStorageEvent(event: StorageEvent): void {
+  if (event.key === null || event.key === DARK_BRIGHTNESS_KEY) reloadDarkBrightness();
   if (event.key === null || event.key === REDUCED_MOTION_STORAGE_KEY) {
     cachedReducedMotion = event.key === null ? readStoredReducedMotion() : event.newValue === "true";
     applyAppearanceDom();
@@ -245,6 +249,9 @@ export function initializeAppearance(): void {
     });
   }
   if (!storageListenerBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    brightnessUnsubscribe = subscribeDarkBrightness(() => {
+      applyDarkBrightness(document.documentElement, getRenderedAppearance() === "dark");
+    });
     window.addEventListener("storage", handleStorageEvent);
     window.addEventListener(LOCAL_STORAGE_CHANGE_EVENT, handleLocalStorageChangeEvent);
     storageListenerBound = true;
@@ -261,6 +268,8 @@ export function __resetAppearancePrefsForTests(): void {
     renderedAppearanceUnsubscribe = null;
   }
   if (storageListenerBound && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+    brightnessUnsubscribe?.();
+    brightnessUnsubscribe = null;
     window.removeEventListener("storage", handleStorageEvent);
     window.removeEventListener(LOCAL_STORAGE_CHANGE_EVENT, handleLocalStorageChangeEvent);
     storageListenerBound = false;
@@ -271,6 +280,7 @@ export function __resetAppearancePrefsForTests(): void {
   __resetThemePaletteForTests();
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;
+    __resetDarkBrightnessForTests();
     root.style.removeProperty("font-size");
     root.style.removeProperty("--font-sans");
     root.style.removeProperty("--font-mono");

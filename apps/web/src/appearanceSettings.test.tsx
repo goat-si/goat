@@ -218,33 +218,50 @@ describe("Settings › Appearance", () => {
   it("previews and resets dark brightness and follows System and other windows", async () => {
     const media = installMatchMediaMock(true);
     const container = await renderAppearanceScreen();
-    const slider = container.querySelector<HTMLInputElement>('input[aria-label="Dark mode brightness"]');
-    expect(slider?.value).toBe("0");
+    const slider = () => container.querySelector<HTMLInputElement>('input[aria-label="Dark mode brightness"]');
+    expect(slider()?.value).toBe("0");
     const root = document.documentElement;
     const key = "goat2:dark-brightness";
     expect(root.dataset.darkBrightness).toBeUndefined();
     expect(localStorage.getItem(key)).toBeNull();
     act(() => {
       // Use the native setter so React observes the same value change as a drag.
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "75");
-      slider!.dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), "75");
+      slider()!.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(root.dataset.darkBrightness).toBe("75");
     expect(localStorage.getItem(key)).toBe("75");
     act(() => media.setMatches(false));
     expect(root.dataset.darkBrightness).toBeUndefined();
+    expect(slider()).toBeNull();
     act(() => media.setMatches(true));
     expect(root.dataset.darkBrightness).toBe("75");
     act(() => {
       localStorage.setItem(key, "50");
       window.dispatchEvent(new StorageEvent("storage", { key, newValue: "50" }));
     });
-    expect(slider?.value).toBe("50");
+    expect(slider()?.value).toBe("50");
     expect(root.dataset.darkBrightness).toBe("50");
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Reset dark mode brightness to default"]')!.click());
-    expect(slider?.value).toBe("0");
+    expect(slider()?.value).toBe("0");
     expect(root.dataset.darkBrightness).toBeUndefined();
     expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("keeps the live preview and warns when brightness cannot be saved", async () => {
+    installMatchMediaMock(true);
+    const container = await renderAppearanceScreen();
+    const slider = container.querySelector<HTMLInputElement>('input[aria-label="Dark mode brightness"]')!;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    });
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "65");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.documentElement.dataset.darkBrightness).toBe("65");
+    expect(localStorage.getItem("goat2:dark-brightness")).toBeNull();
+    expect(container.textContent).toContain("browser storage is unavailable");
   });
 
   it("switches Light / Dark / System live and syncs store + DOM classes", async () => {

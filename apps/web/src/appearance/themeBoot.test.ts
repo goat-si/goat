@@ -86,11 +86,13 @@ describe("cached boot colours", () => {
     root().removeAttribute("data-theme-palette");
   }
 
-  it.each([["42", "42"], ["101", "100"], ["-1", undefined], ["bad", undefined], ["Infinity", undefined]])(
+  it.each([
+    ["42", "42"], ["101", "100"], ["-1", undefined], ["bad", undefined], ["Infinity", undefined],
+  ] as const)(
     "bounds dark brightness %s before first paint and after reload",
     (stored, expected) => {
       localStorage.setItem("goat2:theme", "dark");
-      localStorage.setItem("goat2:dark-brightness", stored!);
+      localStorage.setItem("goat2:dark-brightness", stored);
       boot();
       expect(root().dataset.darkBrightness).toBe(expected);
       initializeAppearance();

@@ -1,6 +1,7 @@
 // Helper for Appearance settings: built-in palette selection, editor/native theme JSON import,
 // localStorage cache persistence, strict WCAG contrast & alpha checks, and live CSS custom property
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
+import { getDarkBrightness } from "./hooks/useDarkBrightness.ts";
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import { syncPaletteScope } from "./appearancePaletteScope.ts";
 import { DEFAULT_THEME_COLOR, paletteDeclarations, syncThemeColorMeta, toHexColor } from "./appearancePaletteTokens.ts";
@@ -727,6 +728,23 @@ function resolvePaletteCss(
   return environmentTheme?.id === paletteId ? environmentTheme.css : undefined;
 }
 
+/** Update only the dark ladder and Desktop chrome on drag, without rebuilding font or palette styles. */
+export function applyDarkBrightness(root: HTMLElement, dark: boolean): void {
+  const active = dark && !root.hasAttribute("data-theme-palette") && !isSafeAppearance();
+  const level = active ? getDarkBrightness() : 0;
+  if (level) {
+    root.dataset.darkBrightness = String(level);
+    root.style.setProperty("--dark-lift", level + "%");
+    // Desktop keeps #rrggbb. Match the shell's 20-channel sRGB lift in app.css.
+    const lift = 20 * level / 100;
+    syncThemeColorMeta(toHexColor({ r: (14 + lift) / 255, g: (17 + lift) / 255, b: (23 + lift) / 255 }));
+  } else {
+    root.removeAttribute("data-dark-brightness");
+    root.style.removeProperty("--dark-lift");
+    if (active) syncThemeColorMeta(DEFAULT_THEME_COLOR.dark);
+  }
+}
+
 /** Applies (or clears) the selected palette CSS custom properties (both [data-v1] and --goat2-* shell chrome) on documentElement. */
 export function applyThemePaletteToDom(
   requestedPaletteId: string,
@@ -752,14 +770,16 @@ export function applyThemePaletteToDom(
   syncThemeCss(colors ? resolvePaletteCss(paletteId, customThemes, environmentTheme) : undefined);
   if (!colors) {
     root.removeAttribute("data-theme-palette");
+    applyDarkBrightness(root, appearance === "dark");
     syncPaletteScope([]);
     // The default look reports its own background, so Desktop replaces the kept palette colour; safe mode leaves the
     // theme colour as it is.
-    if (!isSafeAppearance()) syncThemeColorMeta(DEFAULT_THEME_COLOR[appearance]);
+    if (appearance === "light" && !isSafeAppearance()) syncThemeColorMeta(DEFAULT_THEME_COLOR.light);
     return;
   }
 
   root.setAttribute("data-theme-palette", paletteId);
+  applyDarkBrightness(root, false);
   // Every applied token, also written once for the [data-v1] boundaries below (appearancePaletteScope.ts).
   const scoped: Array<readonly [string, string]> = [];
   for (const [prop, value] of paletteDeclarations(colors, appearance)) {
@@ -779,6 +799,7 @@ export function __resetThemePaletteForTests(): void {
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;
     root.removeAttribute("data-theme-palette");
+    applyDarkBrightness(root, false);
     for (const prop of APPLIED_CSS_PROPERTIES) {
       root.style.removeProperty(prop);
     }

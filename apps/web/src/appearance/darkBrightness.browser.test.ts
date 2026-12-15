@@ -3,7 +3,7 @@ import "../index.css";
 import "../lift-entry.css";
 import { afterEach, expect, it } from "vitest";
 import { __resetAppearancePrefsForTests, initializeAppearance } from "../hooks/useAppearancePrefs.ts";
-import { __resetThemeStoreForTests } from "../hooks/useTheme.ts";
+import { __resetThemeStoreForTests, setTheme } from "../hooks/useTheme.ts";
 
 const key = "goat2:dark-brightness";
 const root = document.documentElement;
@@ -50,7 +50,7 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
   initializeAppearance();
   const ladder = () => ["--surface-shell", "--surface-sidebar", "--surface-well", "--surface-bevel-inner",
     "--surface-popover", "--goat2-bot-bubble-user"].map((name) => color(name));
-  expect(ladder()).toEqual([[14,17,23], [17,21,28], [23,27,34], [31,37,47], [39,45,56], [47,53,64]]);
+  expect(ladder()).toEqual([[14, 17, 23], [17, 21, 28], [23, 27, 34], [31, 37, 47], [39, 45, 56], [47, 53, 64]]);
   let previous = ladder().map(luminance);
   for (let level = 1; level <= 100; level++) {
     localStorage.setItem(key, String(level));
@@ -65,6 +65,8 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
     expect(color("--background", boundary)).toEqual(steps[2]);
     expect(color("--card", boundary)).toEqual(steps[3]);
     expect(color("--goat2-composer")).toEqual(steps[3]);
+    expect(color("--surface-code-well")).toEqual([31, 37, 47]);
+    expect((luminance(color("--fg-faint")) + 0.05) / (current[3]! + 0.05)).toBeGreaterThanOrEqual(4.5);
     expect(color("--goat2-sidebar")).toEqual(steps[1]);
     expect(color("--muted-foreground", boundary)).toEqual(color("--fg-muted"));
     for (const token of ["--fg-primary", "--fg-muted", "--goat2-muted", "--goat2-input-border", "--border-strong"]) {
@@ -72,11 +74,13 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
       expect(ratio, token + " at " + level).toBeGreaterThanOrEqual(token.includes("border") ? 3 : 4.5);
     }
   }
-  expect(ladder()).toEqual([[34,37,43], [41,45,52], [50,54,62], [61,66,75], [70,75,85], [80,85,95]]);
+  expect(ladder()).toEqual([[34, 37, 43], [41, 45, 52], [50, 54, 62], [61, 66, 75], [70, 75, 85], [80, 85, 95]]);
   root.setAttribute("data-high-contrast", "true");
   expect((luminance(color("--input", boundary, ladder()[5])) + 0.05) / (previous[5]! + 0.05)).toBeGreaterThanOrEqual(3);
   localStorage.clear();
   window.dispatchEvent(new StorageEvent("storage"));
   expect(root.dataset.darkBrightness).toBeUndefined();
-  expect(color("--surface-well")).toEqual([23,27,34]);
+  // Storage clear also resets the mode to System. Select dark again to check its default.
+  setTheme("dark");
+  expect(color("--surface-well")).toEqual([23, 27, 34]);
 });
