@@ -28,11 +28,8 @@ const layerRelayDpopSigner = Layer.effect(
       },
     );
     const loadProofKey = Cache.get(proofKeyCache, undefined);
-    // The proof key is loaded on first use, as in GOAT 1: the first thumbprint or proof reads, validates or creates
-    // it, and concurrent first callers join that one lookup. Validating a stored key derives its P-256 public key
-    // synchronously on the JS thread (about 600 ms in a Release Hermes simulator trace), so building the layer at
-    // launch must not start it: a Pen-only launch never signs a managed relay request. A failed load is not cached
-    // (timeToLive above), so the next use reads again.
+    // A Pen-only launch needs no relay proof. Validation runs synchronously on the JS thread,
+    // so start it on the first thumbprint or proof request. Both share the same lookup.
     return ManagedRelay.ManagedRelayDpopSigner.of({
       thumbprint: loadProofKey.pipe(
         Effect.map((proofKey) => proofKey.thumbprint),

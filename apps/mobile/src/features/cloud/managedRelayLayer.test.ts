@@ -89,6 +89,15 @@ function storedProofKeys() {
   return [...secureStore.entries()].filter(([key]) => key.includes("dpop"));
 }
 
+function holdProofKeyRead() {
+  const gate = Promise.withResolvers<void>();
+  heldRead = gate.promise;
+  return () => {
+    heldRead = undefined;
+    gate.resolve();
+  };
+}
+
 // Let runnable fibers settle, including any speculative lookup started by the layer.
 const idle = TestClock.adjust("250 millis");
 
@@ -159,10 +168,24 @@ describe("managed relay DPoP signer", () => {
       yield* idle;
       assert.equal(reads, 0);
 
-      const [first, proof, second] = yield* Effect.all(
-        [signer.thumbprint, signer.createProof(PROOF_TARGET), signer.thumbprint],
-        { concurrency: "unbounded" },
-      );
+      const release = holdProofKeyRead();
+      let started = 0;
+      const begin = Effect.sync(() => { started++; });
+      const pending = yield* Effect.forkChild(Effect.all([
+        Effect.andThen(begin, signer.thumbprint),
+        Effect.andThen(begin, signer.createProof(PROOF_TARGET)),
+        Effect.andThen(begin, signer.thumbprint),
+      ], { concurrency: "unbounded" }));
+      try {
+        yield* waitFor(() => {
+          assert.equal(started, 3);
+          assert.equal(reads, 1);
+        });
+        assert.deepStrictEqual({ writes, derives }, { writes: 0, derives: 0 });
+      } finally {
+        release();
+      }
+      const [first, proof, second] = yield* Fiber.join(pending);
       // One lookup: the key and its legacy name were each read once, one key was generated and stored.
       assert.deepStrictEqual({ reads, writes, derives }, { reads: 2, writes: 1, derives: 1 });
       assert.equal(second, first);
@@ -250,17 +273,13 @@ describe("managed relay DPoP signer", () => {
       reads = 0;
       writes = 0;
       derives = 0;
-      let release!: () => void;
-      heldRead = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const release = holdProofKeyRead();
 
       yield* Effect.gen(function* () {
         const signer = yield* ManagedRelay.ManagedRelayDpopSigner;
         const pending = yield* Effect.forkChild(signer.thumbprint);
         yield* waitFor(() => assert.equal(reads, 1));
         yield* Fiber.interrupt(pending);
-        heldRead = undefined;
         release();
         yield* idle;
 
