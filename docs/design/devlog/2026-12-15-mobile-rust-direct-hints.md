@@ -146,3 +146,61 @@ NOT RUN: every check in the verification plan above (Build has not started).
 1. Grant from the parent for Build, including the pen/mobile file (Desk A) and the one-line GoatPenModule path move
    (coordinate with Astra), or the duplicated-path fallback.
 2. Relay winners stay process-lifetime in both transports (parity with Go; not persisted by design).
+
+## Build grant and trait spec (P amendment, 2026-12-15)
+
+Parent grant (reported by the parent thread, 2026-12-15): Build after an independent Astra design check on the new
+native trait; include pen/mobile and the conformance fixture; one shared cache-path helper used by OnCreate and the
+wrapper (no repeated literal); no unconditional 300 ms wait when authenticated candidates are already available; guard
+a late forget after re-pair as well as writes; callback order and epoch; no runtime started for an unused backend; no
+disk on the UI thread; verify the Swift/Kotlin/Go binding shapes or ask for an integration check; push only this branch
+after red/green, an independent Check review and area tests.
+
+### Native trait (crates/goat2-client-ffi/src/pen_direct_hints_ffi.rs)
+
+Strings cross the boundary as Go already speaks them (newline-separated lists, one JSON answer), so the Swift and
+Kotlin adapters only forward and Rust parses strictly.
+
+    #[uniffi::export(with_foreign)]
+    pub trait PenDirectHintStore: Send + Sync {
+        // {"epoch":i64,"direct":[bare ip:port],"relays":[...],"ageMs":u64,"relaysAgeMs":u64}; empty lists when the
+        // node has no entry for this key. May wait for Go's file read (bounded by Go at 300 ms).
+        fn load(&self, node_id: String, noise_pub_b64: String) -> Result<String, PenHintStoreError>;
+        // Go's cache generation; never waits for the file.
+        fn epoch(&self) -> Result<i64, PenHintStoreError>;
+        fn store(&self, epoch: i64, node_id: String, noise_pub_b64: String, direct: String, relays: String)
+            -> Result<bool, PenHintStoreError>;
+        fn drop_raced(&self, epoch: i64, node_id: String, noise_pub_b64: String, raced: String)
+            -> Result<bool, PenHintStoreError>;
+        // The node refused this phone (4401, not "unregistered"): forget only when epoch is current and the entry
+        // (if any) is for this key, so a refusal from before an unpair + re-pair cannot wipe the new pairing's hints.
+        fn forget_refused(&self, epoch: i64, node_id: String, noise_pub_b64: String) -> Result<bool, PenHintStoreError>;
+        fn forget(&self, node_id: String) -> Result<(), PenHintStoreError>;
+        fn clear(&self) -> Result<(), PenHintStoreError>;
+    }
+    PenTransportManager::set_direct_hint_store(store: Option<Arc<dyn PenDirectHintStore>>)
+
+Rules:
+
+- **Set lazily.** GoatPenTransportBridge.ensureManager (Swift/Kotlin) sets the store right after it creates the manager.
+  A Go launch never creates the manager, so it never starts a Rust runtime and never reads the Go cache file.
+- **Ordered writes.** store, drop_raced, forget_refused, forget and clear go through one bounded FIFO per manager. A
+  single Tokio task drains it and runs each call on the blocking pool under catch_unwind, so the calls reach Go in the
+  order Rust decided them. The FIFO holds 64 operations; when it is full the operation is dropped (hints only; every
+  candidate still needs the Noise handshake). The queue is created on the first operation, inside the runtime that the
+  first open started.
+- **Reads off the dial's critical path when possible.** load and epoch run directly on the blocking pool, outside the
+  FIFO. When Rust already holds an entry for (node, key), the dial does not wait: it fetches Go's epoch in the
+  background. Only when Rust holds nothing does the dial await load, at most 300 ms. A late or failed answer is ignored,
+  and that dial then mirrors nothing (it has no Go epoch).
+- **Fences.** Rust's (global, node) epoch, captured in open_socket, fences the import, Rust's own writes and Rust's own
+  refused-forget (which moves from an unconditional forget_node to forget_if_current with the dial's key). Go refuses
+  a write or refused-forget whose epoch is stale. Rust's forget_direct_addrs and clear_direct_addrs enqueue Go
+  forget/clear behind any write already queued, so the end state after an unpair is empty even if JS's direct Go
+  forget raced ahead of a queued write.
+- **Go side (pen/mobile/direct_addrs_share.go).** SharedHints, StoreShared, DropRacedShared and ForgetRefused
+  canonicalize the key (ident.DecodeKey and then ident.B64) and the candidates (parseDirectCandidate, same IP policy,
+  maxDirectCandidates), filter relays through relays.Allowed and translate ws://ip:port to the bare form. wss://
+  candidates are left out. Go's own ObserveDial 4401 path uses the same ForgetRefused fence (late forget after re-pair).
+- **No disk on the UI thread.** Swift/Kotlin adapters are called only from Rust's blocking pool; the shared path helper
+  (GoatPenDirectHints) is called there and from GoatPen's OnCreate (Kotlin: lifecycle executor, as today).
