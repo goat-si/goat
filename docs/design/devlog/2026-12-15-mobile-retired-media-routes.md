@@ -260,5 +260,9 @@ Android on lidge (29561d3c1c): PEN_CHANNEL=dev build-pen-mobile.sh android, expo
 shared Gradle cache was touched; the run removed its own outputs (android/, the aar and sources jar, the module's
 build/).
 
+Load proof (lidge, 16 cores): the two pool tests now hold the account dial on a gate the test opens after the commit
+(no sleep decides the order); go test -race binary, -test.count=50 -test.cpu=4 for the ten owner/proxy tests with 4
+busy loops: 50/50 PASS each, loops reaped.
+
 NOT RUN: iOS compile (parent owns), simulator/device, :app compile with goat-pen-rs linked, Release Hermes simulator
 proof (parent owns the PR evidence).

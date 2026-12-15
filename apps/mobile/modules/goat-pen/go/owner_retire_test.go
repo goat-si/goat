@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,6 +331,22 @@ func TestLateSweepLeavesTheNewGenerationsWork(t *testing.T) {
 	}
 }
 
+// gateDials holds every dial with idAcc until the returned release is called: the test decides when the dial completes,
+// not a sleep.
+func gateDials(p *sessionPool, h *fakeTunnelHost, idAcc *mobile.Identity) (release func(), started *atomic.Int32) {
+	gate := make(chan struct{})
+	started = &atomic.Int32{}
+	p.dialFn = func(a *mobile.DialAttempt, id *mobile.Identity, node *mobile.Node, service string, timeoutMs int) (penStream, error) {
+		if id == idAcc {
+			started.Add(1)
+			<-gate
+		}
+		return h.dial(a, id, node, service, timeoutMs)
+	}
+	var once sync.Once
+	return func() { once.Do(func() { close(gate) }) }, started
+}
+
 // The HTTP tunnel's pool: a request tagged with the account owner waits for a dial; retiring the owner fails it at once,
 // the dial that completes later is closed instead of kept, and the self-paired key's idle session stays in the pool.
 func TestRetireFailsTheOwnersPoolWaitersAndClosesTheLateDial(t *testing.T) {
@@ -341,7 +358,8 @@ func TestRetireFailsTheOwnersPoolWaitersAndClosesTheLateDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	selfKey := tunnelPoolKey(idSelf, node, "goat2")
-	h.dialDelay = 300 * time.Millisecond
+	release, started := gateDials(p, h, idAcc)
+	defer release()
 
 	owner := testOwner(t)
 	g := PenOwnerGeneration(owner)
@@ -354,12 +372,13 @@ func TestRetireFailsTheOwnersPoolWaitersAndClosesTheLateDial(t *testing.T) {
 		_, err := op.FetchToSink(idAcc, node, "goat2", http.MethodGet, "/acct", "", filepath.Join(t.TempDir(), "s"), 0, 10_000)
 		done <- err
 	}()
-	waitFor(t, "the account dial to start", func() bool { return h.dials.Load() == 2 })
+	waitFor(t, "the account dial to start", func() bool { return started.Load() == 1 })
 	next := CommitPenOwnerRetirement(owner)
 	SweepPenOwner(owner, next)
 	if err := waitErr(t, "the account request", done); !errors.Is(err, errOwnerRetired) {
 		t.Fatalf("the account request = %v, want errOwnerRetired", err)
 	}
+	release() // the dial comes up only now, after the retirement
 	waitFor(t, "the late account session to close", func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -379,7 +398,6 @@ func TestRetireFailsTheOwnersPoolWaitersAndClosesTheLateDial(t *testing.T) {
 	if selfIdle != 1 {
 		t.Fatalf("the self-paired idle session was dropped (idle %d)", selfIdle)
 	}
-	h.dialDelay = 0
 	if _, _, err := fetchText(t, idSelf, node, "/self2"); err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +422,8 @@ func TestCommitAloneFencesTheTunnelPool(t *testing.T) {
 	if err := stale.SetOwner(owner, g); err != nil {
 		t.Fatal(err)
 	}
-	h.dialDelay = 300 * time.Millisecond
+	release, started := gateDials(p, h, idAcc)
+	defer release()
 	op := NewOp()
 	if err := op.SetOwner(owner, g); err != nil {
 		t.Fatal(err)
@@ -414,8 +433,9 @@ func TestCommitAloneFencesTheTunnelPool(t *testing.T) {
 		_, err := op.FetchToSink(idAcc, node, "goat2", http.MethodGet, "/a", "", filepath.Join(t.TempDir(), "s"), 0, 10_000)
 		done <- err
 	}()
-	waitFor(t, "the dial to start", func() bool { return h.dials.Load() == 1 })
+	waitFor(t, "the dial to start", func() bool { return started.Load() == 1 })
 	CommitPenOwnerRetirement(owner)
+	release() // the dial succeeds after the commit
 	if err := waitErr(t, "the waiter", done); !errors.Is(err, errOwnerRetired) {
 		t.Fatalf("the waiter = %v, want errOwnerRetired", err)
 	}
