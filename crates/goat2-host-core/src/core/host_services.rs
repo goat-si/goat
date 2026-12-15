@@ -489,7 +489,8 @@ impl Host {
 
     pub(crate) fn start_memory_v2_subsystems(&self) {
         use crate::memory::dream::{
-            DreamActiveProviderHint, fresh_memory_probe, memory_probes_current,
+            DreamActiveProviderHint, await_memory_inventory, memory_inventory,
+            memory_probes_current,
         };
         use goat2_engine_api::{ProbeOptions, ProviderTarget};
         use tokio::time::{Duration, Instant};
@@ -522,15 +523,10 @@ impl Host {
                 {
                     tracing::warn!("Memory provider refresh unavailable");
                 }
+                await_memory_inventory(providers.subscribe()).await;
             }
             fn list_provider_statuses(&self) -> Vec<goat2_contracts::ServerProviderEntry> {
-                self.0
-                    .upgrade()
-                    .and_then(|h| h.providers.current())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(fresh_memory_probe)
-                    .collect()
+                memory_inventory(self.0.upgrade().and_then(|h| h.providers.current()))
             }
             fn factory_for_start(
                 &self,

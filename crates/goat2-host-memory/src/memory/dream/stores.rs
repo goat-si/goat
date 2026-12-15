@@ -213,6 +213,13 @@ impl Default for DreamCursor {
 }
 
 impl DreamCursor {
+    fn resume_after_append(&mut self) {
+        if self.consecutive_stalled_sweeps >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
+            self.consecutive_stalled_sweeps = 0;
+            self.backlog_remaining = true;
+        }
+    }
+
     /// Returns `true` when the automatic dreaming gate is satisfied:
     /// - Either active backlog drain (`backlog_remaining && consecutive_stalled_runs < 3`) has
     ///   passed its durable `next_eligible_at` cooldown/backoff, OR
@@ -357,10 +364,7 @@ impl DreamCursorStore {
     /// Increments the non-incognito completed session counter persisted in `.dream/cursor.json`.
     pub fn record_completed_session(&self) -> Result<u32, MemoryError> {
         let cursor = self.update(|c| {
-            if c.consecutive_stalled_sweeps >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
-                c.consecutive_stalled_sweeps = 0;
-                c.backlog_remaining = true;
-            }
+            c.resume_after_append();
             c.completed_sessions_since_dream = c.completed_sessions_since_dream.saturating_add(1);
         })?;
         Ok(cursor.completed_sessions_since_dream)
@@ -419,6 +423,9 @@ pub(super) fn commit_cursor_snapshot(
         fresh.completed_sessions_since_dream = run_cursor
             .completed_sessions_since_dream
             .saturating_add(settled_during_run);
+        if settled_during_run > 0 {
+            fresh.resume_after_append();
+        }
         fresh.last_pressure_dream_at = pressure_stamp;
         fresh.dream_epoch = epoch;
     })

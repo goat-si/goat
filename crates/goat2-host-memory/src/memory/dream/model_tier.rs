@@ -402,6 +402,51 @@ pub(crate) fn ready_for_memory(entry: &goat2_contracts::ServerProviderEntry) -> 
         )
 }
 
+/// Claude's picker includes unreported manifest choices. Only a model confirmed
+/// during initialization is a generation candidate for this account.
+pub fn memory_inventory(
+    rows: Option<Vec<goat2_contracts::ServerProviderEntry>>,
+) -> Vec<goat2_contracts::ServerProviderEntry> {
+    rows.unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut row| {
+            if row.driver == "claudeAgent" {
+                row.probe
+                    .models
+                    .retain(|m| m.supports_text_generation == Some(true));
+            }
+            fresh_memory_probe(&row).then_some(row)
+        })
+        .collect()
+}
+
+/// Antigravity returns before its disposable catalog check ends. Wait on the
+/// existing publications, without polling or blocking when another route is live.
+pub async fn await_memory_inventory(
+    mut rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
+) {
+    let settled = |snapshot: &Option<Vec<goat2_contracts::ServerProviderEntry>>| {
+        let rows = snapshot.as_deref().unwrap_or_default();
+        rows.iter().any(fresh_memory_probe)
+            || !rows.iter().any(|r| {
+                r.driver == "antigravity"
+                    && r.enabled
+                    && r.probe.installed
+                    && r.probe.auth.status
+                        != goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+                    && (r.probe.status == goat2_contracts::ServerProviderState::Warning
+                        || r.probe.catalog_freshness
+                            == Some(goat2_contracts::CatalogFreshness::Cached))
+            })
+    };
+    if tokio::time::timeout(Duration::from_secs(20), rx.wait_for(settled))
+        .await
+        .is_err()
+    {
+        tracing::warn!("Antigravity catalog still unavailable for Memory");
+    }
+}
+
 pub fn memory_probes_current(rows: &[goat2_contracts::ServerProviderEntry]) -> bool {
     rows.iter().any(fresh_memory_probe)
         && rows
@@ -430,7 +475,11 @@ pub fn fresh_memory_probe(entry: &goat2_contracts::ServerProviderEntry) -> bool 
             .as_deref()
             .is_some_and(recent)
         && ready_for_memory(entry)
-        && !entry.probe.models.is_empty()
+        && entry.probe.models.iter().any(|m| {
+            usable_memory_model(m)
+                && is_chat_model_id(&m.slug)
+                && (entry.driver != "claudeAgent" || m.supports_text_generation == Some(true))
+        })
 }
 
 pub(crate) fn usable_memory_model(m: &goat2_contracts::ServerProviderModel) -> bool {

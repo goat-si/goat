@@ -329,11 +329,24 @@ fn pick_lightweight_from_providers(
 }
 
 /// Bridges [`DreamFactoryLookup`] into [`EpisodicLlmExtractor`].
-pub struct BridgedEpisodicLlmExtractor<L: DreamFactoryLookup>(Arc<L>);
+pub struct BridgedEpisodicLlmExtractor<L: DreamFactoryLookup> {
+    lookup: Arc<L>,
+    service: Option<std::sync::Weak<crate::memory::MemoryService>>,
+}
 
 impl<L: DreamFactoryLookup> BridgedEpisodicLlmExtractor<L> {
     pub fn new(lookup: Arc<L>) -> Self {
-        Self(lookup)
+        Self {
+            lookup,
+            service: None,
+        }
+    }
+
+    pub(crate) fn for_service(lookup: Arc<L>, service: &Arc<crate::memory::MemoryService>) -> Self {
+        Self {
+            lookup,
+            service: Some(Arc::downgrade(service)),
+        }
     }
 }
 
@@ -352,16 +365,33 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
             return Err("stage1_cancelled".to_owned());
         }
         let store = DreamModelConsentStore::new(memory_root.to_path_buf());
+        let service = self.service.as_ref().and_then(std::sync::Weak::upgrade);
+        let generation = service.as_ref().map(|s| s.policy_generation());
         let load = || {
-            store
+            let mut consent = store
                 .load()
-                .map_err(|_| "stage1_policy_unavailable".to_owned())
+                .map_err(|_| "stage1_policy_unavailable".to_owned())?;
+            if let Some(svc) = &service {
+                if !svc.is_enabled() || Some(svc.policy_generation()) != generation {
+                    return Err("stage1_disabled".to_owned());
+                }
+                let policy = DreamModelPolicy::from_contract(&svc.dream_model_config());
+                if policy != DreamModelPolicy::Auto
+                    && consent.policy != DreamModelPolicy::DeterministicOnly
+                {
+                    consent.policy = policy;
+                }
+            } else if self.service.is_some() {
+                return Err("stage1_disabled".to_owned());
+            }
+            Ok(consent)
         };
         let consent = load()?;
         if consent.policy == DreamModelPolicy::DeterministicOnly {
             return Ok(None);
         }
-        self.0.refresh_for_memory().await;
+        self.lookup.refresh_for_memory().await;
+        let consent = load()?;
         let eligible = |p: &ServerProviderEntry, cfg: &DreamModelConsentConfig| {
             ready_for_memory(p)
                 && driver_supports_tool_disabled_text_generation(&p.driver)
@@ -369,7 +399,7 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
                 && cfg.is_provider_authorized(p.instance_id.as_str())
         };
         let providers: Vec<_> = self
-            .0
+            .lookup
             .list_provider_statuses()
             .into_iter()
             .filter(|p| eligible(p, &consent))
@@ -380,8 +410,8 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
             &providers,
             &consent,
             None,
-            |pid| self.0.factory_for_start(pid).is_some(),
-            |m| self.0.model_price_and_context(m),
+            |pid| self.lookup.factory_for_start(pid).is_some(),
+            |m| self.lookup.model_price_and_context(m),
         );
         if routes.is_empty() {
             return Ok(None);
@@ -390,7 +420,10 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
         let mut last_err = String::new();
         for route in routes.into_iter().take(2) {
             let current = load()?;
-            let Some(provider) = self.0.list_provider_statuses().into_iter().find(|p| {
+            if current.policy != consent.policy {
+                return Ok(None);
+            }
+            let Some(provider) = self.lookup.list_provider_statuses().into_iter().find(|p| {
                 p.instance_id.as_str() == route.instance_id
                     && eligible(p, &current)
                     && is_model_usable(p, &route.model)
@@ -400,7 +433,7 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
             if cancel.load(Ordering::SeqCst) {
                 return Err("stage1_cancelled".to_owned());
             }
-            let Some((factory, target)) = self.0.factory_for_start(&route.instance_id) else {
+            let Some((factory, target)) = self.lookup.factory_for_start(&route.instance_id) else {
                 continue;
             };
             let scratch = EmptyExtractScratchDir::create()?;
@@ -426,9 +459,15 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
                 }
                 res = tokio::time::timeout(STAGE1_LLM_TIMEOUT, generate) => res,
             };
+            let current = load()?;
+            if current.policy != consent.policy
+                || !current.is_provider_authorized(&route.instance_id)
+            {
+                return Ok(None);
+            }
             match answer_res {
                 Ok(Ok(val)) => {
-                    if !self.0.validate_schema(schema, &val) {
+                    if !self.lookup.validate_schema(schema, &val) {
                         last_err = format!("stage1_schema_mismatch:{}", route.model);
                         continue;
                     }
@@ -585,6 +624,9 @@ pub async fn extract_digest_with_llm_async(
                     thread_id = %digest.thread_id,
                     "stage 1 LLM extraction unavailable; using deterministic offline fallback"
                 );
+            }
+            Err(reason) if reason == "stage1_disabled" => {
+                return Ok(ExtractionOutcome::skipped("memory_disabled"));
             }
             Err(reason) => {
                 if cancel.load(Ordering::SeqCst) {

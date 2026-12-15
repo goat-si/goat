@@ -912,7 +912,18 @@ pub fn check_antigravity_provider_with(
     } else if factory.flavor().observed_account().is_none() {
         start_catalog(factory, config, &runtime.executable, Claim::Due);
     }
-    let observed = factory.flavor().observed_account();
+    let inventory = factory
+        .flavor()
+        .antigravity_accounts()
+        .and_then(|a| a.observed_catalog(&factory.flavor().account_profile()));
+    let (observed, fetched_at, check) = match inventory {
+        Some((account, stamp, check)) => (Some(account), stamp, check),
+        None => (
+            factory.flavor().observed_account(),
+            None,
+            CatalogCheck::Idle,
+        ),
+    };
     match observed {
         // v1 onSessionStarted + applyCheck: ready, no message.
         Some(ObservedAccount::SignedIn {
@@ -927,6 +938,16 @@ pub fn check_antigravity_provider_with(
                 .unwrap_or_else(|| label.to_owned());
             ProviderProbeResult {
                 version: version.or(known_version),
+                catalog_freshness: Some(
+                    if fetched_at.is_none()
+                        || matches!(check, CatalogCheck::Running | CatalogCheck::Failed { .. })
+                    {
+                        goat2_contracts::CatalogFreshness::Cached
+                    } else {
+                        goat2_contracts::CatalogFreshness::Live
+                    },
+                ),
+                catalog_fetched_at: fetched_at,
                 models,
                 slash_commands: Some(
                     factory
@@ -1425,7 +1446,11 @@ mod tests {
                 checking.catalog_freshness,
                 Some(goat2_contracts::CatalogFreshness::Cached)
             );
-            accounts.end_catalog(&profile_dir, claim, Err("offline".into()));
+            assert!(
+                accounts
+                    .end_catalog(&profile_dir, claim, Err("offline".into()))
+                    .is_none()
+            );
             let failed = check_antigravity_provider(&factory, &config);
             assert_eq!(
                 failed.catalog_freshness,

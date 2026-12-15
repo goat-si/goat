@@ -88,7 +88,9 @@ pub fn install_memory_llm_bridge<L: dream::DreamFactoryLookup + 'static>(
     lookup: std::sync::Arc<L>,
 ) {
     dream::install_dream_bridge(service.dream_engine(), std::sync::Arc::clone(&lookup));
-    service.set_episodic_llm_extractor(Some(std::sync::Arc::new(
-        extract::BridgedEpisodicLlmExtractor::new(lookup),
-    )));
+    if let Some(owner) = service.upgrade_arc() {
+        service.set_episodic_llm_extractor(Some(std::sync::Arc::new(
+            extract::BridgedEpisodicLlmExtractor::for_service(lookup, &owner),
+        )));
+    }
 }
