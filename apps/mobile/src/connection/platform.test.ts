@@ -111,6 +111,10 @@ vi.mock("../lib/runtime", async () => {
 });
 
 import { Connectivity, Wakeups } from "@goat2/client-runtime/connection";
+import { readPhoneHello } from "@goat2/client/phone-hello";
+import { Exit, Scope } from "effect";
+import { makeGoat2Wire } from "../../../../packages/client-runtime/src/goat2/wire.ts";
+import * as modules from "../native/lazyNativeModules";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -157,6 +161,11 @@ async function waitForOpen(socket: {
 }
 
 describe("mobile connection platform PenSocket governor gating", () => {
+  const coldTarget = {
+    nodeId: "cold-node", noisePub: "pub", phoneKeyRef: "key", environmentId: "cold-env",
+    relays: ["wss://unlisted.example", "wss://relay.example"],
+  };
+
   beforeEach(() => {
     let seq = 0;
     native.openSocket.mockReset().mockImplementation(async () => `native-sock-${++seq}`);
@@ -165,6 +174,187 @@ describe("mobile connection platform PenSocket governor gating", () => {
     native.closeSocket.mockReset().mockResolvedValue(undefined);
     native.onSocketMessage.mockReset().mockImplementation(() => ({ remove() {} }));
     native.onSocketClose.mockReset().mockImplementation(() => ({ remove() {} }));
+  });
+
+  it.each([15, 60, 0])("overlaps a %i ms core lookup with a 40 ms machine dial before phone_hello", async (lookupMs) => {
+    const dialStarted = Promise.withResolvers<void>();
+    const expo = await modules.loadExpo();
+    core.attachSocket.mockClear();
+    const lookup = vi.spyOn(modules, "loadExpo");
+    const scope = Effect.runSync(Scope.make());
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const elapsed = () => Date.now() - start;
+      // Only the dial and module load take simulated time. The bridge already queued the hello at open.
+      // discipline-allow: test-fixed-sleep fake timers model native completion, no wall-clock wait
+      const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+      lookup.mockImplementationOnce(async () => {
+        if (lookupMs > 0) await delay(lookupMs);
+        return expo;
+      });
+      native.openSocket.mockImplementationOnce(async () => {
+        dialStarted.resolve();
+        await delay(40);
+        return "cold";
+      });
+      native.onSocketMessage.mockImplementationOnce((socketId, receive) => {
+        receive({ socketId, text: JSON.stringify({
+          type: "phone_hello", environmentId: "cold-env", label: "Computer", phoneId: "paaaaaaaaaaaaaaaaaaaaaaaaa",
+          hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+        }) });
+        return { remove() {} };
+      });
+      const socket = createMobilePenSocket(coldTarget);
+      const wire = Effect.runSync(Scope.provide(scope)(makeGoat2Wire(socket)));
+      const hello = readPhoneHello(socket);
+      const acceptedAt = Effect.runPromise(wire.hello).then(() => elapsed());
+      await dialStarted.promise;
+      await vi.advanceTimersByTimeAsync(39);
+      expect(core.attachSocket).not.toHaveBeenCalled();
+      expect(socket.readyState).toBe(0);
+      await vi.advanceTimersByTimeAsync(1 + lookupMs);
+      expect((await hello).environmentId).toBe("cold-env");
+      expect(native.openSocket).toHaveBeenCalledOnce();
+      expect(native.openSocket).toHaveBeenCalledWith(expect.objectContaining({ relays: ["wss://relay.example"] }));
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(native.openSocket).toHaveBeenCalledBefore(lookup);
+      expect(core.attachSocket).toHaveBeenCalledWith("cold");
+      expect(await acceptedAt).toBe(Math.max(40, lookupMs));
+    } finally {
+      Effect.runSync(Scope.close(scope, Exit.void));
+      native.onSocketClose.mock.calls[0]?.[1]({ code: 1000, reason: "", clean: true });
+      lookup.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not attach a prepared core when the dial is cancelled and returns a late socket", async () => {
+    const dial = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    native.openSocket.mockImplementationOnce(() => {
+      started.resolve();
+      return dial.promise;
+    });
+    native.closeSocket.mockImplementationOnce(async () => closed.resolve());
+    const lookup = vi.spyOn(modules, "loadExpo");
+    const socket = createMobilePenSocket(coldTarget);
+    try {
+      await started.promise;
+      socket.close();
+      dial.resolve("late");
+      await closed.promise;
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(native.cancelOpen).toHaveBeenCalledOnce();
+      expect(core.attachSocket).not.toHaveBeenCalledWith("late");
+      expect(socket.readyState).toBe(3);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it("keeps a dial refusal authoritative if the optional module also fails", async () => {
+    const refused = Object.assign(new Error("refused"), { code: "ERR_PEN_REFUSED" });
+    const lookup = vi.spyOn(modules, "loadExpo").mockRejectedValueOnce(new Error("unavailable"));
+    native.openSocket.mockRejectedValueOnce(refused);
+    const socket = createMobilePenSocket(coldTarget);
+    try {
+      await expect(waitForOpen(socket)).rejects.toThrow("refused");
+      expect(socket.failure).toBe(refused);
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(native.openSocket).toHaveBeenCalledOnce();
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it("skips attachment when closed after the dial but before lookup completes", async () => {
+    const expo = await modules.loadExpo();
+    const pending = Promise.withResolvers<typeof expo>();
+    const lookup = vi.spyOn(modules, "loadExpo").mockReturnValueOnce(pending.promise);
+    const closed = Promise.withResolvers<void>();
+    native.closeSocket.mockImplementationOnce(async () => closed.resolve());
+    native.openSocket.mockResolvedValueOnce("cancel-core");
+    const socket = createMobilePenSocket(coldTarget);
+    try {
+      await vi.dynamicImportSettled();
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(socket.readyState).toBe(0);
+      socket.close();
+      pending.resolve(expo);
+      await closed.promise;
+      expect(native.cancelOpen).not.toHaveBeenCalled();
+      expect(core.attachSocket).not.toHaveBeenCalledWith("cancel-core");
+      expect(native.closeSocket).toHaveBeenCalledOnce();
+    } finally {
+      pending.resolve(expo);
+      lookup.mockRestore();
+    }
+  });
+
+  it("keeps JS routing on a successful dial if the optional lookup rejects", async () => {
+    const lookup = vi.spyOn(modules, "loadExpo").mockRejectedValueOnce(new Error("unavailable"));
+    const socket = createMobilePenSocket(coldTarget);
+    try {
+      await waitForOpen(socket);
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(socket.clientCoreAttached()).toBe(false);
+      expect(native.openSocket).toHaveBeenCalledOnce();
+    } finally {
+      socket.close();
+      native.onSocketClose.mock.calls[0]?.[1]({ code: 1000, reason: "", clean: true });
+      lookup.mockRestore();
+    }
+  });
+
+  it.each([{ racing: true }, { racing: true, preferDirect: true }])(
+    "keeps replacement lookup after dial success for %o",
+    async (options) => {
+      const lookup = vi.spyOn(modules, "loadExpo");
+      native.openSocket.mockRejectedValueOnce(new Error("replacement failed"));
+      try {
+        const socket = createMobilePenSocket(coldTarget, options);
+        await expect(waitForOpen(socket)).rejects.toThrow("replacement failed");
+        expect(lookup).not.toHaveBeenCalled();
+
+        const dial = Promise.withResolvers<string>();
+        native.openSocket.mockReturnValueOnce(dial.promise);
+        const replacement = createMobilePenSocket(coldTarget, options);
+        try {
+          await vi.dynamicImportSettled();
+          expect(native.openSocket).toHaveBeenCalledTimes(2);
+          expect(lookup).not.toHaveBeenCalled();
+          dial.resolve("replacement");
+          await waitForOpen(replacement);
+          expect(lookup).toHaveBeenCalledOnce();
+          expect(replacement.clientCoreAttached()).toBe(true);
+        } finally {
+          replacement.close();
+          native.onSocketClose.mock.calls[0]?.[1]({ code: 1000, reason: "", clean: true });
+        }
+      } finally {
+        lookup.mockRestore();
+      }
+    },
+  );
+
+  it("does no early lookup on background opens or rejected relay lists", async () => {
+    const lookup = vi.spyOn(modules, "loadExpo");
+    try {
+      const blocked = createMobilePenSocket({ ...coldTarget, relays: ["wss://unlisted.example"] });
+      await expect(waitForOpen(blocked)).rejects.toThrow("no allowed Pen relays");
+      expect(native.openSocket).not.toHaveBeenCalled();
+
+      platformHooks.currentAppState = "background";
+      native.openSocket.mockRejectedValueOnce(new Error("offline"));
+      await expect(waitForOpen(createMobilePenSocket(coldTarget))).rejects.toThrow("offline");
+      expect(native.openSocket).toHaveBeenCalledOnce();
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      platformHooks.currentAppState = "active";
+      lookup.mockRestore();
+    }
   });
 
   it("attaches the linked core when a machine socket opens and detaches on close", async () => {

@@ -188,7 +188,11 @@ function rehypePreserveImageSourceMeta() {
       if (node.type === "element" && node.tagName === "img") {
         node.properties = {
           ...node.properties,
-          ...(typeof src === "string" && isWindowsDrivePathHref(src) ? { dataLocalSrc: src } : {}),
+          ...(typeof src === "string" && isWindowsDrivePathHref(src)
+            ? // A Markdown destination arrives with each backslash percent-encoded as %5C, which the media resolver
+              // rejects as an unsafe separator; keep the path as authored, as for a raw <img src>.
+              { dataLocalSrc: src.replace(/%5C/gi, "\\") }
+            : {}),
           ...(typeof title === "string" ? { dataMarkdownTitle: title } : {}),
         };
       }
