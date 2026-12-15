@@ -33,3 +33,24 @@ preference needs no shared contract, host write or mobile edit.
    and seeded chat captures. Check affected Vitest and Playwright suites, catalogs, recursive types,
    oxlint, ratchets, i18n, web build and entry budget, discipline and diff, then independent head review.
    One branch and one Ready PR. No cap changes, labels, waiver or merge.
+
+## Build and evidence
+
+- Gate D-1 on 54685d391b passed with zero P0/P1. Applied the review notes. The regular user
+  bubble follows the card fill, only the bot chat user bubble uses the top rung, and syntax wells
+  keep the original fill for the luminance bound in apps/web/src/lib/readableSyntaxTheme.ts:14.
+  High Contrast gets a separate strong input outline.
+- Red at 6e22396ddc on the unmodified renderer. The Appearance and theme boot tests had four failures
+  (missing control, two ignored levels, stale Desktop color). The Chromium test measured the input
+  edge at 1.45:1 at the requested first step.
+- Implementation 458446ca90 keeps the slider in default dark and System resolved dark. The preference
+  lives in apps/web/src/hooks/useDarkBrightness.ts. The existing appearance subscriber calls the palette
+  applier for only the affected tokens. An initial shell import exceeded the frontend layer budget.
+  Separating storage from paint passed scripts/check-frontend-layers.py without an allowance.
+- Observed on 458446ca90 in apps/web. Vitest unit and unit-compiled (Appearance settings, boot,
+  host sync, dark surfaces, CSP and catalog groups) passed 62 tests. Chromium (dark brightness,
+  theme CSS, imported CSS and OS design) passed 22, including all 100 adjusted levels. Playwright
+  e2e/appearance-modes.spec.ts passed both tests including the round trip from Settings to chat,
+  reload and reset. Clearing storage also resets mode, so the test reselects dark before checking
+  the original canvas. The control is looked up again after System changes remount it.
+- NOT RUN: Native Desktop packaging and mobile builds. The only runtime change is in the shared Web renderer.
