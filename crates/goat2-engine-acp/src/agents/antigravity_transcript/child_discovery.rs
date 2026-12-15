@@ -403,6 +403,16 @@ fn batch_role_matches(request: &UnboundSubagent, descriptor: &str) -> bool {
         .is_some_and(|worker| worker.eq_ignore_ascii_case(name.trim().trim_start_matches('@')))
 }
 
+/// The number is synthetic for unnamed swarm workers. The optional role suffix is real.
+fn unnamed_worker(request: &UnboundSubagent) -> Option<(usize, &str)> {
+    if !request.batch.as_ref()?.swarm {
+        return None;
+    }
+    let label = request.role.strip_prefix("Swarm worker ")?;
+    let (number, role) = label.split_once(' ').unwrap_or((label, ""));
+    Some((number.parse().ok()?, role))
+}
+
 /// Match unbound running subagents against unclaimed descriptors on disk, ignoring every child id
 /// in `excluded`.
 ///
@@ -410,7 +420,8 @@ fn batch_role_matches(request: &UnboundSubagent, descriptor: &str) -> bool {
 /// - If any unexcluded sibling descriptor or inbox cannot be read cleanly (or directory exceeds
 ///   [MAX_SUBAGENT_DESCRIPTORS]), return empty so partial/oversized state never guesses.
 /// 1. Exact child inbox launch id, plus worker identity for a shared launch id, with
-///    bidirectional uniqueness (v1 `AntigravityChildWork.ts:657-710`).
+///    bidirectional uniqueness or a complete set of interchangeable unnamed swarm workers
+///    (v1 `AntigravityChildWork.ts:657-710`).
 /// 2. Role/prompt fallback (only for candidates whose inbox declares no launch id):
 ///    - If only one remaining unbound request and one unclaimed fallback candidate carry that
 ///      role, bind only if the candidate's transcript prompt (when present) does not contradict
@@ -438,7 +449,10 @@ pub fn resolve_subagent_children(
         if matches!(scan, InboxScan::Unreadable) {
             return Vec::new();
         }
-        inbox_cache.insert(entry.child_id.clone(), scan);
+        // Two filename spellings of the same UUID cannot count as two siblings.
+        if inbox_cache.insert(entry.child_id.clone(), scan).is_some() {
+            return Vec::new();
+        }
     }
 
     let mut prompt_cache: HashMap<String, Option<String>> = HashMap::new();
@@ -446,10 +460,13 @@ pub fn resolve_subagent_children(
     let mut resolved = Vec::new();
 
     // Pass 1: exact launch `toolCall.id` match via child inbox (bidirectional uniqueness).
-    let mut inbox_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut match_groups = HashMap::<Vec<usize>, Vec<usize>>::new();
+    let mut candidate_degree = vec![0; candidates.len()];
     let mut inbox_evidence = HashSet::new();
-    let mut conflicting = HashSet::new();
     for (req_idx, req) in unbound.iter().enumerate() {
+        let mut matches = Vec::new();
+        let mut conflicting = false;
+        let unnamed = unnamed_worker(req).is_some();
         let call_id = req
             .batch
             .as_ref()
@@ -463,7 +480,7 @@ pub fn resolve_subagent_children(
             };
             inbox_evidence.insert(req_idx);
             if launches.len() != 1 {
-                conflicting.insert(req_idx);
+                conflicting = true;
                 continue;
             }
             if let Some(batch) = &req.batch {
@@ -473,7 +490,6 @@ pub fn resolve_subagent_children(
                 // An unnamed swarm can get runtime-generated labels. Legacy Subagents can
                 // reuse a role. In either case only an exact prompt may distinguish siblings.
                 let role_matches = batch_role_matches(req, &entry.role);
-                let unnamed = batch.swarm && req.role.starts_with("Swarm worker ");
                 if !role_matches && !unnamed {
                     continue;
                 }
@@ -489,20 +505,51 @@ pub fn resolve_subagent_children(
                     }
                 }
             }
-            inbox_pairs.push((req_idx, cand_idx));
+            matches.push(cand_idx);
+            candidate_degree[cand_idx] += 1;
+        }
+        if !matches.is_empty() && !conflicting {
+            match_groups.entry(matches).or_default().push(req_idx);
         }
     }
-    let mut inbox_req_deg: HashMap<usize, usize> = HashMap::new();
-    let mut inbox_cand_deg: HashMap<usize, usize> = HashMap::new();
-    for &(r, c) in &inbox_pairs {
-        *inbox_req_deg.entry(r).or_insert(0) += 1;
-        *inbox_cand_deg.entry(c).or_insert(0) += 1;
-    }
-    for (r, c) in inbox_pairs {
-        if !conflicting.contains(&r)
-            && inbox_req_deg.get(&r) == Some(&1)
-            && inbox_cand_deg.get(&c) == Some(&1)
+    // Group requests with exactly the same candidates. A group can only claim all of its
+    // children together, and no other request may have an edge into it.
+    let mut groups: Vec<_> = match_groups.into_iter().collect();
+    groups.sort_unstable_by_key(|(_, requests)| requests[0]);
+    for (mut children, mut requests) in groups {
+        if requests.len() != children.len()
+            || children
+                .iter()
+                .any(|&c| candidate_degree[c] != requests.len())
         {
+            continue;
+        }
+        if requests.len() > 1 {
+            let first = &unbound[requests[0]];
+            let Some((_, role)) = unnamed_worker(first) else {
+                continue;
+            };
+            // Only the synthetic ordinal may differ. A truncated tail or a role match alone
+            // cannot establish interchangeability, even with the right number of inboxes.
+            let mut numbers = HashSet::new();
+            if requests.iter().any(|&r| {
+                let req = &unbound[r];
+                req.batch != first.batch
+                    || req.prompt != first.prompt
+                    || !unnamed_worker(req)
+                        .is_some_and(|(n, suffix)| suffix == role && numbers.insert(n))
+            }) || children.iter().any(|&c| {
+                prompt_cache
+                    .get(&candidates[c].child_id)
+                    .and_then(Option::as_deref)
+                    != Some(first.prompt.trim())
+            }) {
+                continue;
+            }
+            requests.sort_by_key(|&r| unnamed_worker(&unbound[r]).map(|(n, _)| n));
+            children.sort_by_key(|&c| (candidates[c].spawn_step, &candidates[c].child_id));
+        }
+        for (r, c) in requests.into_iter().zip(children) {
             let child_id = candidates[c].child_id.clone();
             claimed.insert(child_id.clone());
             resolved.push((unbound[r].native_task_id.clone(), child_id));

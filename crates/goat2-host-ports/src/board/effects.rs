@@ -40,7 +40,7 @@ pub struct BoardEffectHub {
     listeners: RwLock<Listeners>,
     next_id: AtomicU64,
     // At most one timer entry per board, even when a member repeatedly replaces a wait.
-    deadlines: Mutex<HashMap<BoardId, u64>>,
+    deadlines: Mutex<HashMap<BoardId, (u64, bool)>>,
     changed: tokio::sync::Notify,
 }
 
@@ -82,9 +82,24 @@ impl BoardEffectHub {
         listeners.len() != before
     }
 
+    /// A live import needs the same reconciliation as startup. Preserve that request
+    /// when an ordinary timer or retry also arrives for this board.
+    pub fn schedule_check(&self, board_id: &BoardId, at_ms: u64, recover: bool) {
+        self.deadlines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(board_id.clone())
+            .and_modify(|(at, pending)| {
+                *at = (*at).min(at_ms);
+                *pending |= recover;
+            })
+            .or_insert((at_ms, recover));
+        self.changed.notify_one();
+    }
+
     /// Only the actor wake task consumes this queue. A concurrent park can move the
     /// alarm earlier. A stale alarm merely causes a fresh check under the board lock.
-    pub async fn next_due_board(&self) -> BoardId {
+    pub async fn next_due_board(&self) -> (BoardId, bool) {
         loop {
             let delay = {
                 let mut deadlines = self
@@ -92,14 +107,14 @@ impl BoardEffectHub {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 let now = crate::thread_rules::now_ms().max(0) as u64;
-                let first = deadlines.iter().min_by_key(|(_, at)| **at);
+                let first = deadlines.iter().min_by_key(|(_, (at, _))| *at);
                 match first {
-                    Some((board, at)) if *at <= now => {
+                    Some((board, &(at, recover))) if at <= now => {
                         let board = board.clone();
                         deadlines.remove(&board);
-                        return board;
+                        return (board, recover);
                     }
-                    Some((_, at)) => Some(Duration::from_millis(at - now)),
+                    Some((_, (at, _))) => Some(Duration::from_millis(at - now)),
                     None => None,
                 }
             };
@@ -168,13 +183,7 @@ impl BoardEffectHub {
 
 impl BoardEffects for BoardEffectHub {
     fn waiter_parked(&self, board_id: &BoardId, expires_at_ms: u64) {
-        self.deadlines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(board_id.clone())
-            .and_modify(|at| *at = (*at).min(expires_at_ms))
-            .or_insert(expires_at_ms);
-        self.changed.notify_one();
+        self.schedule_check(board_id, expires_at_ms, false);
     }
 
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome) {

@@ -1026,6 +1026,9 @@ impl AcpFlavor for Antigravity {
     fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
         antigravity_subagent::subagent_update(tool)
     }
+    fn is_provisional_subagent_tool(&self, tool: &ToolState) -> bool {
+        antigravity_subagent::provisional_swarm_add(tool)
+    }
     fn subagent_batch(
         &self,
         tool: &ToolState,

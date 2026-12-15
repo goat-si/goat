@@ -1246,3 +1246,58 @@ async fn hub_freeze_refuses_person_ws_post_before_commit() {
     assert_eq!(reply["error"]["retryable"], true, "{reply}");
     assert_eq!(rig.host.board().store().summary(&board).unwrap(), before);
 }
+
+#[test]
+fn review_wait_cancelled_mcp_call_keeps_hub_admission_until_commit() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let rig = Rig::new().await;
+        let (worker, board, post) = frozen_board(&rig).await;
+        let gate = rig.host.bot_admission();
+        gate.thaw(rig._data.path()).unwrap();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            ready.send(()).unwrap();
+            let _ = held.recv_timeout(Duration::from_secs(30));
+        });
+        started.await.unwrap();
+        {
+            let call = rig.direct(&worker, "board.post", post);
+            tokio::pin!(call);
+            assert!(futures_util::poll!(&mut call).is_pending());
+        }
+        let freeze = gate.freeze(rig._data.path());
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        assert!(
+            freeze.is_err(),
+            "cancelled call released the Hub ticket before the write"
+        );
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tick.tick().await;
+                if rig
+                    .host
+                    .board()
+                    .store()
+                    .summary(&board)
+                    .unwrap()
+                    .unwrap()
+                    .high_water
+                    >= 3
+                    && gate.freeze(rig._data.path()).is_ok()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("post commits and releases the Hub ticket");
+    });
+}

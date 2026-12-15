@@ -865,3 +865,52 @@ fn answer_wait_recovery_keeps_the_original_broadcast_recipients() {
     assert!(f.store.summary(&f.board).unwrap().is_some());
     assert_eq!(f.store.wait_edge_count(), 2);
 }
+
+#[test]
+fn review_wait_leave_on_another_board_preserves_crossed_wait_guard() {
+    let f = fixture();
+    let (a, a_member) = f.child("thr_a");
+    let (b, b_member) = f.child("thr_b");
+    let other = f
+        .store
+        .create_board(
+            &ThreadId::new("thr_other"),
+            goat2_contracts::BoardTrustPartition::Personal,
+            goat2_board::BoardEffectiveWakePolicy::Always,
+        )
+        .unwrap();
+    f.store
+        .add_child(
+            &other.board_id,
+            &a_member.thread_key,
+            goat2_contracts::BoardTrustPartition::Personal,
+        )
+        .unwrap();
+    let mut ask = f.input(BoardEventKind::Ask, "branch?", "question");
+    ask.to = vec![b_member.member_id];
+    let asked = f.post_input(&a, ask).unwrap().result.event;
+    let mut wait = wait_input(&f, asked.seq);
+    wait.until_answer_to = Some(asked.event_id);
+    assert!(matches!(
+        f.store.wait(&a, &wait).unwrap(),
+        BoardWaitResult::Parked { .. }
+    ));
+    f.store
+        .leave(
+            &a,
+            &BoardLeaveInput {
+                board_id: other.board_id,
+            },
+        )
+        .unwrap();
+    assert_eq!(f.store.wait_edge_count(), 1);
+    let mut back = f.input(BoardEventKind::Ask, "which test?", "back");
+    back.to = vec![a_member.member_id];
+    let asked = f.post_input(&b, back).unwrap().result.event;
+    let mut wait = wait_input(&f, asked.seq);
+    wait.until_answer_to = Some(asked.event_id);
+    assert!(matches!(
+        f.store.wait(&b, &wait),
+        Err(BoardError::CrossedDeadlock { .. })
+    ));
+}

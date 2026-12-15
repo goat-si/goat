@@ -54,21 +54,29 @@ pub(crate) fn start(h: &Host) {
     });
     spawn(h.clone(), async move {
         loop {
-            let board = effects.next_due_board().await;
+            let (board, recover) = effects.next_due_board().await;
             let Some(host) = weak.upgrade() else { break };
-            match host
+            let retry = || {
+                let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
+                effects.schedule_check(&board, now + 1_000, recover);
+            };
+            let Ok(write) = crate::api::WsHost::begin_board_write(&host, &board).await else {
+                retry();
+                continue;
+            };
+            let due = host
                 .board()
-                .due_wakes(board.clone(), host.store().clone())
-                .await
-            {
+                .due_wakes(board.clone(), host.store().clone(), recover)
+                .await;
+            drop(write);
+            match due {
                 Ok(wakes) if !wakes.is_empty() => {
                     spawn(host.clone(), async move { hand_over(&host, wakes).await });
                 }
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(%e, "board deadline check failed");
-                    let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
-                    effects.waiter_parked(&board, now + 1_000);
+                    retry();
                 }
             }
         }

@@ -69,6 +69,17 @@ struct SwarmCall {
     mcp: bool,
 }
 
+impl SwarmCall {
+    fn is_native_add(&self) -> bool {
+        self.tool == "swarm"
+            && !self.mcp
+            && self
+                .action
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case("add"))
+    }
+}
+
 /// v1 `identifyAntigravitySwarmToolCall` (AntigravitySwarmProtocol.ts:41-120).
 fn identify_swarm_tool_call(tool: &ToolState) -> Option<SwarmCall> {
     let meta = tool.meta.as_ref();
@@ -118,9 +129,7 @@ pub fn is_subagent_tool_call(tool: &ToolState) -> bool {
         return false;
     }
     if let Some(swarm) = identify_swarm_tool_call(tool) {
-        return swarm.tool == "swarm"
-            && !swarm.mcp
-            && swarm.action.is_some_and(|a| a.eq_ignore_ascii_case("add"));
+        return swarm.is_native_add();
     }
     let title_matches = tool
         .title
@@ -140,6 +149,18 @@ pub fn is_subagent_tool_call(tool: &ToolState) -> bool {
         .and_then(|m| m.get("is_mcp_tool_call"))
         .and_then(Value::as_bool)
         != Some(true)
+}
+
+/// Before the dispatch acknowledgement a single apparent swarm worker can still expand
+/// into a batch. Do not let disk discovery or a partial acknowledgement claim worker 1.
+pub(super) fn provisional_swarm_add(tool: &ToolState) -> bool {
+    !matches!(tool.status.as_deref(), Some("completed" | "failed"))
+        && identify_swarm_tool_call(tool).is_some_and(|call| call.is_native_add())
+        && tool
+            .raw_input
+            .as_ref()
+            .and_then(swarm_add_launches)
+            .is_none_or(|workers| workers.len() == 1)
 }
 
 /// v1 `AntigravityChildLaunch`.
@@ -606,6 +627,7 @@ mod tests {
             "Run swarm",
             json!({"action": "add", "name": "@fix", "role": "tester", "brief": "Brief", "tasks": ["one", "two"], "model": "m"}),
         );
+        assert!(!provisional_swarm_add(&add));
         add.raw_output = Some(json!({"conversation_id": "c1"}));
         let update = subagent_update(&add).unwrap();
         assert_eq!(
@@ -639,6 +661,24 @@ mod tests {
                 .unwrap()
                 .len(),
             64
+        );
+    }
+
+    #[test]
+    fn swarm_single_dispatch_is_provisional_until_acknowledged() {
+        let mut add = tool("Run swarm", json!({"action":"add","brief":"audit"}));
+        assert!(provisional_swarm_add(&add));
+        add.status = Some("completed".into());
+        add.raw_output = Some(json!({"conversation_id":"child"}));
+        assert!(!provisional_swarm_add(&add));
+        let update = subagent_update(&add).unwrap();
+        assert_eq!(update.child_session_id.as_deref(), Some("child"));
+        assert!(subagent_batch(&add, &update).is_none());
+        add.status = Some("failed".into());
+        assert!(!provisional_swarm_add(&add));
+        assert_eq!(
+            subagent_update(&add).unwrap().status,
+            TurnItemStatus::Failed
         );
     }
 

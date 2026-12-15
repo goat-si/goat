@@ -552,17 +552,37 @@ fn outliving_capacity_eviction_marks_had_expired() {
 
 #[tokio::test]
 async fn swarm_inboxes_staggered_keep_parent_live_until_both_finish() {
-    swarm_inboxes(true).await;
+    swarm_inboxes(SwarmCase::Staggered).await;
 }
 
 #[tokio::test]
 async fn swarm_inboxes_simultaneous_keep_parent_live_until_both_finish() {
-    swarm_inboxes(false).await;
+    swarm_inboxes(SwarmCase::Simultaneous).await;
+}
+
+#[tokio::test]
+async fn swarm_inboxes_identical_unnamed_workers_release_parent() {
+    swarm_inboxes(SwarmCase::Identical).await;
+}
+
+#[tokio::test]
+async fn swarm_inboxes_late_batch_input_and_replay_keep_worker_identity() {
+    swarm_inboxes(SwarmCase::LateInput).await;
+}
+
+#[derive(PartialEq)]
+enum SwarmCase {
+    Staggered,
+    Simultaneous,
+    Identical,
+    LateInput,
 }
 
 // Exercise the real session notification, disk watch, and prompt settlement paths. No mock
 // process or timer-based ordering: the second worker finishes only after the first item arrives.
-async fn swarm_inboxes(staggered: bool) {
+async fn swarm_inboxes(case: SwarmCase) {
+    let staggered = matches!(case, SwarmCase::Staggered | SwarmCase::LateInput);
+    let identical = case == SwarmCase::Identical;
     use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
     use crate::agents::antigravity_auth::AntigravityProfile;
     const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
@@ -614,21 +634,49 @@ async fn swarm_inboxes(staggered: bool) {
             }),
         )
     };
+    let prompt = json!({"step_index":0,"type":"USER_INPUT","content":"audit"});
     let done = |id: &str, answer: &str| {
-        write(
-            brain(id).join("logs/transcript.jsonl"),
-            json!({
-                "step_index":1, "type":"PLANNER_RESPONSE","status":"DONE","content":answer,"tool_calls":[]
-            }),
-        )
+        let response = json!({
+            "step_index":1, "type":"PLANNER_RESPONSE","status":"DONE","content":answer,"tool_calls":[]
+        });
+        if identical {
+            std::fs::write(
+                brain(id).join("logs/transcript.jsonl"),
+                format!("{prompt}\n{response}\n"),
+            )
+            .unwrap();
+        } else {
+            write(brain(id).join("logs/transcript.jsonl"), response);
+        }
     };
-    for (id, role) in [(CHILD_A, "audit-1"), (CHILD_B, "audit-2")] {
+    let (roles, titles) = if identical {
+        (["red", "blue"], ["Swarm worker 1", "Swarm worker 2"])
+    } else {
+        (["audit-1", "audit-2"], ["@audit-1", "@audit-2"])
+    };
+    for (index, id) in [CHILD_A, CHILD_B].into_iter().enumerate() {
+        if identical {
+            write(brain(id).join("logs/transcript.jsonl"), prompt.clone());
+        }
+        let role = roles[index];
         write(
             brain(PARENT).join(format!("subagents/{id}.json")),
             json!({
-                "conversationId":id, "subagentDescriptor":{"role":format!("Swarm Worker ({role})")}
+                "conversationId":id, "spawnStepIndex":index,
+                "subagentDescriptor":{"role":format!("Swarm Worker ({role})")}
             }),
         );
+    }
+    let notify = |update: Value| {
+        shared.on_notification(
+            "session/update",
+            json!({"sessionId":PARENT,"update":update}),
+        );
+    };
+    let partial = json!({"sessionUpdate":"tool_call","toolCallId":"batch","title":"Run swarm",
+        "kind":"other","status":"in_progress","rawInput":{"action":"add","name":"audit"}});
+    if case == SwarmCase::LateInput {
+        notify(partial.clone());
     }
     // Worker 2 wins the race despite sorting second by descriptor.
     launch(CHILD_B);
@@ -636,16 +684,46 @@ async fn swarm_inboxes(staggered: bool) {
         launch(CHILD_A);
     }
     done(CHILD_B, "second answer");
-    for update in [
+    if case == SwarmCase::LateInput {
+        // Run a discovery pass synchronously before the task list arrives.
+        let mut guard = shared.state.lock().unwrap();
+        let tracker = &mut guard.subagents;
+        if let Some(due) = tracker.idle_watch_due("turn-1", i64::MAX, 0) {
+            for (task, child) in shared.flavor.resolve_subagent_children(
+                PARENT,
+                &due.unbound,
+                &due.excluded_children,
+            ) {
+                tracker.bind_discovered_child(
+                    shared.flavor.as_ref(),
+                    "turn-1",
+                    &task,
+                    &child,
+                    &mut None,
+                    &mut Vec::new(),
+                );
+            }
+        }
+    }
+    let input = if identical {
+        json!({"action":"add","n":2,"brief":"audit"})
+    } else {
+        json!({"action":"add","name":"audit","tasks":["first","second"]})
+    };
+    let full = if case == SwarmCase::LateInput {
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","rawInput":input})
+    } else {
         json!({"sessionUpdate":"tool_call","toolCallId":"batch","title":"Run swarm",
-               "kind":"other","status":"in_progress","rawInput":{
-                   "action":"add","name":"audit","tasks":["first","second"]}}),
-        json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","status":"completed"}),
-    ] {
-        shared.on_notification(
-            "session/update",
-            json!({"sessionId":PARENT,"update":update}),
-        );
+               "kind":"other","status":"in_progress","rawInput":input})
+    };
+    notify(full.clone());
+    let completed =
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","status":"completed"});
+    notify(completed.clone());
+    if case == SwarmCase::LateInput {
+        notify(full);
+        notify(partial);
+        notify(completed);
     }
     let first = next_subagent_item(&mut rx).await;
     // A normal launch alongside the swarm still uses agy's complete-on-turn-end rule.
@@ -664,7 +742,7 @@ async fn swarm_inboxes(staggered: bool) {
             .expect("worker 1 must still hold the parent");
         assert!(turn.prompt_settled.is_some() && deferred_work(&guard, turn));
     }
-    assert_eq!(first.title.as_deref(), Some("@audit-2"));
+    assert_eq!(first.title.as_deref(), Some(titles[1]));
     assert!(
         matches!(&first.body, TurnItemBody::Subagent {child_session_id: Some(id), result: Some(result), ..}
         if id == CHILD_B && result == "second answer")
@@ -675,7 +753,7 @@ async fn swarm_inboxes(staggered: bool) {
     done(CHILD_A, "first answer");
     let last = next_subagent_item(&mut rx).await;
     assert_ne!(first.id, last.id);
-    assert_eq!(last.title.as_deref(), Some("@audit-1"));
+    assert_eq!(last.title.as_deref(), Some(titles[0]));
     assert!(
         matches!(&last.body, TurnItemBody::Subagent {child_session_id: Some(id), result: Some(result), ..}
         if id == CHILD_A && result == "first answer")

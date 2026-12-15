@@ -211,10 +211,25 @@ fn capture_attachments(
     Ok(attachments)
 }
 
+const EXPANSION_ERROR: &str = "Hub board attachment expansion exceeds budget";
+
 fn charge(remaining: &mut u64, size: u64) -> ResultOf<()> {
-    *remaining = remaining
-        .checked_sub(size.max(4096))
-        .ok_or("Hub board attachment expansion exceeds budget")?;
+    *remaining = size
+        .max(1)
+        .checked_next_multiple_of(4096)
+        .and_then(|allocated| remaining.checked_sub(allocated))
+        .ok_or(EXPANSION_ERROR)?;
+    Ok(())
+}
+
+/// History can spend all of install's MAX_BYTES. Of the separate 4 × manifest + 16 MiB
+/// reservation, use one copy of the board hex payload plus 1 MiB for block rounding
+/// across the entire move. Count every installed handle, even when its digest is shared.
+fn check_expansion(blobs: &BTreeMap<String, String>, remaining: u64) -> ResultOf<()> {
+    let encoded: u64 = blobs.values().map(|hex| hex.len() as u64).sum();
+    if MAX_BYTES as u64 - remaining > encoded + 1024 * 1024 {
+        return Err(EXPANSION_ERROR.into());
+    }
     Ok(())
 }
 
@@ -301,6 +316,7 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Opt
     if boards.is_empty() {
         return Ok(None);
     }
+    check_expansion(&blobs, remaining)?;
     let ids: BTreeSet<_> = boards.keys().map(BoardId::for_owner).collect();
     let data = &host.options().data_dir;
     let outbox = BoardWakeOutbox::at(data)
@@ -407,6 +423,7 @@ impl Boards {
         if used.len() != self.blobs.len() {
             return Err("unreferenced Hub board blob".into());
         }
+        check_expansion(&self.blobs, remaining)?;
         let owners: BTreeSet<_> = self.boards.keys().map(BoardId::for_owner).collect();
         if self
             .outbox
@@ -470,7 +487,29 @@ impl Boards {
             .map_err(|_| "cannot keep moved board wakes")?;
         BoardWakeReceipts::at(data)
             .import(receipts.collect())
-            .map_err(|_| "cannot keep moved board wake receipts".into())
+            .map_err(|_| "cannot keep moved board wake receipts")?;
+
+        // Installation runs under INSTALL, before registration. Wait for that
+        // operation to finish before offering local work to the live host.
+        let boards: Vec<_> = self
+            .boards
+            .keys()
+            .map(|id| BoardId::for_owner(&map.threads[id]))
+            .collect();
+        let bots: Vec<_> = map.bots.values().cloned().collect();
+        let weak = host.downgrade();
+        host.track(&tokio::task::spawn_blocking(move || {
+            let Ok(_installed) = INSTALL.lock() else {
+                return;
+            };
+            let Some(host) = weak.upgrade() else { return };
+            if bots.iter().all(|id| host.bot(id).is_some()) {
+                for board in boards {
+                    host.board().effects().schedule_check(&board, 0, true);
+                }
+            }
+        }));
+        Ok(())
     }
 
     /// History has created a new thread. Publish only this board's files, then the two v1
@@ -541,6 +580,53 @@ impl Boards {
 
 #[cfg(test)]
 #[test]
+fn board_expansion_cannot_spend_the_chat_reserve() {
+    let map = Mapping {
+        threads: BTreeMap::from([
+            (ThreadId::new("a"), ThreadId::new("moved_a")),
+            (ThreadId::new("b"), ThreadId::new("moved_b")),
+        ]),
+        bots: BTreeMap::new(),
+        roster: BTreeMap::new(),
+    };
+    let snapshot = |size: usize, handles: usize| {
+        let digest = hash(&vec![b'x'; size]);
+        let mut lines = vec![json!({"v":1,"kind":"header"})];
+        let mut attachments = BTreeMap::new();
+        for index in 0..handles {
+            let id = format!("att_{index}");
+            lines.push(json!({"v":1,"kind":"event","event":{"attachmentIds":[id]}}));
+            attachments.insert(id, json!({
+                "request":{"type":"file","name":"a.txt","mimeType":"text/plain","sizeBytes":size},
+                "extension":"txt","sha256":digest
+            }));
+        }
+        let board = json!({
+            "lines":lines, "sha256":hash(&encode(&lines).unwrap()), "attachments":attachments
+        });
+        serde_json::from_value::<Boards>(json!({
+            "v":1, "blobs":{(digest):"78".repeat(size)}, "boards":{"a":board,"b":board}
+        }))
+        .unwrap()
+    };
+    // Two boards install 18 files, exactly 128 KiB of hex plus the 1 MiB allowance.
+    snapshot(65536, 9).validate(&map).unwrap();
+    assert!(snapshot(65536, 10).validate(&map).is_err());
+    // 20 MiB of distinct files from a single 64 KiB blob, still below MAX_BYTES.
+    let expanded = snapshot(65536, 160);
+    assert!(canonical(&expanded).unwrap().len() < 512 * 1024);
+    assert_eq!(
+        expanded.validate(&map).unwrap_err(),
+        "Hub board attachment expansion exceeds budget"
+    );
+    // The rounding allowance is shared across both boards. Each tiny file costs a block.
+    snapshot(1, 128).validate(&map).unwrap();
+    assert!(snapshot(1, 129).validate(&map).is_err());
+    assert!(snapshot(4097, 65).validate(&map).is_err());
+}
+
+#[cfg(test)]
+#[test]
 fn board_move_requires_exact_upload_coverage_and_charges_reused_bytes_per_post() {
     let owner = ThreadId::new("source");
     let map = Mapping {
@@ -591,3 +677,53 @@ fn board_move_requires_exact_upload_coverage_and_charges_reused_bytes_per_post()
 #[cfg(test)]
 #[path = "boards_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn review_wait_live_install_rearms_parked_owner_without_restart() {
+    use goat2_contracts::{BoardWaitInput, BoardWaitResult, LogEvent};
+    use goat2_host_ports::board::{BoardCaller, BoardStore as _};
+    use std::time::Duration;
+
+    let (_src, source) = tests::desk().await;
+    let (_dst, dest) = tests::desk().await;
+    let (owner, epoch, _) = tests::busy_board(&source).await;
+    let store = source.board().store();
+    let board_id = BoardId::for_owner(&owner);
+    let after_seq = store.summary(&board_id).unwrap().unwrap().high_water;
+    // Model an already sealed journal. The source timer cannot race this transfer.
+    let wait = BoardWaitInput {
+        board_id,
+        epoch,
+        after_seq,
+        filter: Default::default(),
+        timeout_ms: Some(50),
+        until_answer_to: None,
+    };
+    let BoardWaitResult::Parked { waiter } = store
+        .wait(&BoardCaller::personal_thread(owner), &wait)
+        .unwrap()
+    else {
+        panic!("owner should park");
+    };
+    let roster = BTreeMap::from([("A/goat".to_owned(), "goat".to_owned())]);
+    let bytes = export(&source, &roster).await.unwrap();
+    let map = stage(&dest, "wait-move", &bytes).await.unwrap();
+    activate(&dest, "wait-move").await.unwrap();
+    let moved = dest
+        .bot(&BotId::new(&map["A/goat"]))
+        .unwrap()
+        .session_thread_id;
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            tick.tick().await;
+            if dest.store().read_after(&moved, 0).unwrap().into_iter().any(|l|
+                matches!(l.event, LogEvent::InputAccepted(i) if i.client_request_id.ends_with(waiter.waiter_id.as_str()) && i.text.contains("timed out"))) {
+                break;
+            }
+        }
+    }).await.expect("the live destination must wake the moved owner");
+    source.shutdown().await;
+    dest.shutdown().await;
+}

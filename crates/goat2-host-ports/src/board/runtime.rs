@@ -100,6 +100,7 @@ impl HostBoardRuntime {
         &self,
         board: BoardId,
         threads: Arc<dyn crate::store::ThreadStore>,
+        recover: bool,
     ) -> BoardServiceResult<Vec<goat2_board::BoardWake>> {
         let key = board.clone();
         let (local, next) = self
@@ -112,6 +113,13 @@ impl HostBoardRuntime {
                     } else {
                         store.confirm_wake(&wake)?;
                     }
+                }
+                if recover {
+                    let due: std::collections::HashSet<_> =
+                        local.iter().map(|w| w.request_id.clone()).collect();
+                    local.extend(store.owed_wakes(&key)?.into_iter().filter(|wake| {
+                        !due.contains(&wake.request_id) && threads.card(&wake.thread).is_some()
+                    }));
                 }
                 Ok((local, next))
             })

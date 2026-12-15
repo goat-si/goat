@@ -544,8 +544,15 @@ impl SubagentTracker {
             return ToolRoute::Handled;
         };
         // v1 :2519-2526: a subagent tool without its input yet is not projected.
-        if native_children && flavor.is_provisional_subagent_tool(&normalized) {
-            self.held_tools.insert(id, merged);
+        if extraction && flavor.is_provisional_subagent_tool(&normalized) {
+            // A replayed partial notification must not replace an expanded launch's input.
+            if !self.subagents.iter().any(|s| {
+                s.batch
+                    .as_ref()
+                    .is_some_and(|batch| batch.tool_call_id == id)
+            }) {
+                self.held_tools.insert(id, merged);
+            }
             return ToolRoute::Handled;
         }
         // v1 :2618-2621: a poll of a background task this turn registered resembles subagent

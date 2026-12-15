@@ -92,7 +92,8 @@ impl FileBoardStore {
     fn reopen(&self, layout: BoardLayout, owner: &ThreadId) -> BoardResult<Shared> {
         let mut handle = BoardHandle::open(layout, owner, &self.stats)?;
         let mut graph = self.graph()?;
-        if let Err(error) = handle.restore_wait_edges(&mut graph, &self.stats) {
+        if let Err(error) = handle.restore_wait_edges(&mut graph, self.clock.now_ms(), &self.stats)
+        {
             graph.remove_board(&handle.board_id);
             return Err(error);
         }
@@ -470,7 +471,7 @@ impl BoardStore for FileBoardStore {
             let thread = caller.thread_key().cloned();
             let (result, _) = board.leave(caller, now, at)?;
             if let Some(thread) = thread {
-                self.graph()?.remove_waiter(&thread);
+                self.graph()?.remove_on_board(&thread, &board.board_id);
             }
             Ok(result)
         })
@@ -507,7 +508,7 @@ impl BoardStore for FileBoardStore {
                 .filter(|waiter| waiter.until_answer_to.is_some())
             {
                 if let Some(member) = handle.state.members.get(&waiter.member_id) {
-                    graph.remove_waiter(&member.thread_key);
+                    graph.remove_on_board(&member.thread_key, board);
                 }
             }
             Ok(expired)
@@ -537,7 +538,7 @@ impl BoardStore for FileBoardStore {
                 });
             }
             if let Ok(mut graph) = self.graph.lock() {
-                graph.remove_waiter(caller_thread);
+                graph.remove_on_board(caller_thread, &board.board_id);
             }
         }
     }
@@ -641,7 +642,7 @@ impl BoardStore for FileBoardStore {
             let sync_thread = handle.sync_waiters.get(waiter_id).cloned();
             let closed = handle.close_waiter(waiter_id, reason)?;
             if let Some(thread) = sync_thread {
-                self.graph()?.remove_waiter(&thread);
+                self.graph()?.remove_on_board(&thread, board);
             }
             Ok(closed)
         })

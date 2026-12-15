@@ -1387,6 +1387,46 @@ fn swarm_inboxes_reject_foreign_ambiguous_and_mixed_launches() {
     )
     .unwrap();
     assert_eq!(resolve(&unnamed), [("launch".into(), A.into())]);
+
+    let sibling = UnboundSubagent {
+        native_task_id: "launch:worker:2".into(),
+        role: "Swarm worker 2".into(),
+        ..unnamed.clone()
+    };
+    let pair = |other: &UnboundSubagent| {
+        resolve_subagent_children(
+            profile.path(),
+            PARENT,
+            &[other.clone(), unnamed.clone()],
+            &Default::default(),
+        )
+    };
+    assert!(pair(&sibling).is_empty(), "only one prompt has flushed");
+    let logs = brain.join(B).join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("transcript.jsonl"),
+        lines(&[json!({"type":"USER_INPUT", "content":"first"})]),
+    )
+    .unwrap();
+    add(B, "Swarm Worker (blue)", A, "launch", "swarm");
+    assert!(pair(&sibling).is_empty(), "foreign sibling");
+    add(B, "Swarm Worker (blue)", PARENT, "launch", "swarm");
+    assert!(resolve(&unnamed).is_empty(), "extra matching child");
+    let different = UnboundSubagent {
+        role: "Swarm worker 2 (reviewer)".into(),
+        ..sibling.clone()
+    };
+    assert!(pair(&different).is_empty(), "different worker roles");
+    assert_eq!(
+        pair(&sibling),
+        [
+            ("launch".into(), A.into()),
+            ("launch:worker:2".into(), B.into())
+        ],
+        "worker order is independent of request order"
+    );
+    add(B, "Swarm Worker (audit-1)", PARENT, "launch", "swarm");
     std::fs::write(
         brain
             .join(A)
@@ -1398,6 +1438,7 @@ fn swarm_inboxes_reject_foreign_ambiguous_and_mixed_launches() {
     )
     .unwrap();
     assert!(resolve(&unnamed).is_empty(), "conflicting launch ids");
+    assert!(pair(&sibling).is_empty(), "conflicting sibling launch ids");
     assert!(
         resolve(&request).is_empty(),
         "conflict cannot make B unique"

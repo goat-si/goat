@@ -53,14 +53,32 @@ impl WaitGraph {
                 }
             }
         }
+        self.restore(waiter, targets, request_id, board_id);
+        Ok(())
+    }
+
+    /// Recovery replays previously admitted waits. Even a legacy cycle must not
+    /// prevent the board from opening to process its answers and deadlines.
+    pub(crate) fn restore(
+        &mut self,
+        waiter: &ThreadId,
+        targets: &[ThreadId],
+        request_id: &BoardEventId,
+        board_id: &BoardId,
+    ) {
         self.edges.extend(targets.iter().map(|target| WaitEdge {
             waiter: waiter.clone(),
             target: target.clone(),
             request_id: request_id.clone(),
             board_id: board_id.clone(),
         }));
-        Ok(())
     }
+
+    pub(crate) fn remove_on_board(&mut self, waiter: &ThreadId, board: &BoardId) {
+        self.edges
+            .retain(|e| &e.waiter != waiter || &e.board_id != board);
+    }
+
     pub fn remove_request(&mut self, id: &BoardEventId) -> usize {
         let old = self.edges.len();
         self.edges.retain(|e| &e.request_id != id);

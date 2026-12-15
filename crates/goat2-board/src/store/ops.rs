@@ -630,7 +630,7 @@ impl BoardHandle {
         }
         // A thread's synchronous edges all sit on one board (nested waits are refused), so they were here.
         if had_sync && let Ok(mut graph) = graph.lock() {
-            graph.remove_waiter(&thread_key);
+            graph.remove_on_board(&thread_key, &self.board_id);
         }
         let mut added_edges = false;
         if let Some(ask_id) = &input.until_answer_to {
@@ -645,7 +645,7 @@ impl BoardHandle {
             waiter: probe.clone(),
         }) {
             if added_edges && let Ok(mut graph) = graph.lock() {
-                graph.remove_waiter(&thread_key);
+                graph.remove_on_board(&thread_key, &self.board_id);
             }
             return Err(error);
         }
@@ -661,12 +661,16 @@ impl BoardHandle {
     pub(super) fn restore_wait_edges(
         &mut self,
         graph: &mut WaitGraph,
+        now_ms: u64,
         stats: &StatsCounters,
     ) -> BoardResult<()> {
         if self.state.tombstoned {
             return Ok(());
         }
         for waiter in self.state.waiters.values() {
+            if waiter.expires_at_ms <= now_ms {
+                continue;
+            }
             let Some(ask) = &waiter.until_answer_to else {
                 continue;
             };
@@ -681,7 +685,7 @@ impl BoardHandle {
                 Err(BoardError::InvalidInput(_) | BoardError::HistoryBlocked) => continue,
                 Err(error) => return Err(error),
             };
-            graph.try_add(thread, &targets, ask, &self.board_id)?;
+            graph.restore(thread, &targets, ask, &self.board_id);
             self.sync_waiters
                 .insert(waiter.waiter_id.clone(), thread.clone());
         }
