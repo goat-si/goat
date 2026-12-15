@@ -1,10 +1,31 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+// @vitest-environment jsdom
+// @effect-diagnostics nodeBuiltinImport:off - intercept the Expo view's lazy CommonJS require.
+import { createRequire, Module } from "node:module";
+import { EnvironmentId } from "@goat2/contracts";
+import { act, useLayoutEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import type { RosterModel } from "../../../modules/goat-bot-roster";
+import * as picture from "./goatBotAvatarPicture";
+import type { MobileBotRosterNativeProps, MobileBotRosterNativeRow } from "./MobileBotRosterNativeView";
 
-vi.mock("react-native", () => ({ useWindowDimensions: () => ({ width: 390, fontScale: 1 }) }));
+const display = { width: 390, fontScale: 1, color: "#FFFFFF" };
+vi.mock("react-native", () => ({ useWindowDimensions: () => display }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
-vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}), withUniwind: <T,>(component: T) => component }));
+vi.mock("uniwind", () => ({
+  useResolveClassNames: () => ({ color: display.color, backgroundColor: display.color, borderColor: display.color }),
+  withUniwind: <T,>(component: T) => component,
+}));
+const resolutions: Array<(uri: string | null) => void> = [];
+vi.mock("./useMobileBotAvatarUri", () => ({
+  useMobileBotAvatarUri() {
+    const [uri, resolve] = useState<string | null>(null);
+    useLayoutEffect(() => { resolutions.push(resolve); }, []);
+    return uri;
+  },
+}));
 
-const { mobileBotRosterAvatar } = await import("./MobileBotRosterNativeView");
+const { MobileBotRosterNative, mobileBotRosterAvatar } = await import("./MobileBotRosterNativeView");
 const { GOAT_BOT_HEAD_PATH } = await import("@goat2/client-runtime/goatBot");
 const { SHAPES, COLORS } = await import("@goat2/bot-face/shapes");
 
@@ -97,5 +118,177 @@ describe("mobileBotRosterAvatar", () => {
     });
     expect(avatar.frame.radius).toBe(33);
     expect(avatar.content).toMatchObject({ kind: "picture", text: "A" });
+  });
+});
+
+interface NativeProps {
+  modelJson: string;
+  style: { height: number };
+  onRosterAction: (event: { nativeEvent: { epoch: string; kind: "open"; botId: string } }) => void;
+  onFirstPopulatedDisplay: (event: { nativeEvent: { rows: number } }) => void;
+  onUnsupported: (event: { nativeEvent: { reason: string } }) => void;
+}
+
+const commits: NativeProps[] = [];
+function Native(props: NativeProps) {
+  useLayoutEffect(() => { commits.push(props); });
+  return null;
+}
+
+const path = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+const row = (changes?: Partial<MobileBotRosterNativeRow>): MobileBotRosterNativeRow => ({
+  id: "atlas", name: "Atlas", section: "list", subtitle: "Ready", label: "Open Atlas",
+  showSubtitle: false, status: "plain", needsYouDot: false, faceState: "idle",
+  profile: member(), pin: { label: "Pin Atlas", enabled: true }, unpin: null, ...changes,
+});
+const photo = () => row({ profile: member({ avatarImageUrl: path, sessionThreadId: "thread" }) });
+const last = () => commits.at(-1)!;
+const model = (props = last()): RosterModel => JSON.parse(props.modelJson);
+const uri = (props = last()) => model(props).rows[0]?.avatar.photo?.uri ?? null;
+
+const nativeRequire = createRequire(import.meta.url);
+const expoPath = nativeRequire.resolve("expo");
+const originalExpo = nativeRequire.cache[expoPath];
+
+function mount() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const expo = new Module(expoPath);
+  expo.exports = { requireNativeView: () => Native };
+  expo.loaded = true;
+  nativeRequire.cache[expoPath] = expo;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const rosterSession = {};
+  const render = async (changes: Partial<MobileBotRosterNativeProps> = {}) => {
+    act(() => root.render(
+      <MobileBotRosterNative
+        rosterSession={rosterSession} environmentId={EnvironmentId.make("home")} epoch="1"
+        populated source="live" listHeader="Bots" more={{ label: "More" }} rows={[row()]}
+        fallback="Fallback" onAction={vi.fn()} {...changes}
+      />,
+    ));
+    await act(async () => { await vi.dynamicImportSettled(); });
+  };
+  return { render, container, unmount: () => act(() => root.unmount()) };
+}
+
+afterEach(() => {
+  if (originalExpo) nativeRequire.cache[expoPath] = originalExpo;
+  else delete nativeRequire.cache[expoPath];
+  resolutions.length = commits.length = 0;
+  display.fontScale = 1;
+  display.color = "#FFFFFF";
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("MobileBotRosterNative", () => {
+  it("reuses prepared avatars and serialized models across fresh equivalent rows and keeps callbacks fresh", async () => {
+    const app = mount();
+    try {
+      const stringify = vi.spyOn(JSON, "stringify");
+      const prepare = vi.spyOn(picture, "goatBotPictureFontSize");
+      const models = () => stringify.mock.calls.filter(([value]) => value?.pinIcon);
+      const onAction = vi.fn();
+      const onFirstPopulatedDisplay = vi.fn();
+      await app.render();
+      expect(models()).toHaveLength(1);
+      await app.render();
+      await app.render({ onAction, onFirstPopulatedDisplay, fallback: "Updated fallback" });
+      const nativeEvent = { epoch: "1", kind: "open" as const, botId: "atlas" };
+      last().onRosterAction({ nativeEvent });
+      expect(onAction).toHaveBeenCalledWith(nativeEvent);
+      last().onFirstPopulatedDisplay({ nativeEvent: { rows: 1 } });
+      expect(onFirstPopulatedDisplay).toHaveBeenCalledWith({ rows: 1 });
+      expect(models()).toHaveLength(1);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      await app.render({ rows: [row({ subtitle: "Working" })], fallback: "Updated fallback" });
+      expect(model().rows[0]?.subtitle).toBe("Working");
+      expect(models()).toHaveLength(2);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      act(() => last().onUnsupported({ nativeEvent: { reason: "unsupported" } }));
+      expect(app.container.textContent).toBe("Updated fallback");
+    } finally { app.unmount(); }
+  });
+
+  it("updates labels, pin actions, face, theme, scale and epoch", async () => {
+    const app = mount();
+    try {
+      await app.render();
+      await app.render({ rows: [row({ label: "Open bot" })] });
+      expect(model().rows[0]?.label).toBe("Open bot");
+      await app.render();
+      await app.render({ rows: [row({ pin: { label: "Pin Atlas", enabled: false } })] });
+      expect(model().rows[0]?.pin?.enabled).toBe(false);
+      await app.render();
+      await app.render({ rows: [row({ profile: member({ avatar: "🐙" }) })] });
+      expect(model().rows[0]?.avatar.content).toMatchObject({ text: "🐙" });
+      await app.render();
+      display.color = "#121212";
+      await app.render();
+      expect(model().theme.screen).toBe(display.color);
+      display.fontScale = 1.5;
+      await app.render();
+      expect(model().fontScale).toBe(1.5);
+      await app.render({ epoch: "2" });
+      expect(model().epoch).toBe("2");
+      await app.render({ epoch: "2", source: "kept", populated: false, more: null });
+      expect(model()).toMatchObject({ source: "kept", populated: false, more: null });
+    } finally { app.unmount(); }
+  });
+
+  it("uses a positive split width for height only", async () => {
+    const app = mount();
+    try {
+      const rows = ["a", "b", "c"].map(id => row({ id, section: "pinned" }));
+      await app.render({ rows });
+      const full = last().style.height;
+      await app.render({ rows, rosterWidth: 200 });
+      expect(last().style.height).toBeGreaterThan(full);
+      await app.render({ rows, rosterWidth: 0 });
+      expect(last().style.height).toBe(full);
+    } finally { app.unmount(); }
+  });
+
+  it.each(["pending", "settled"])("never commits a %s prior session photo at the same path", async (status) => {
+    const app = mount();
+    try {
+      await app.render({ rows: [photo()] });
+      const resolveA = resolutions[0]!;
+      if (status === "settled") {
+        act(() => resolveA("file:///a"));
+        expect(uri()).toBe("file:///a");
+      }
+      commits.length = 0;
+      await app.render({ rows: [photo()], rosterSession: { privateMarker: "session-B" } });
+      act(() => resolveA("file:///late-a"));
+      expect(commits.length).toBeGreaterThan(0);
+      expect(commits.every(commit => uri(commit) === null && !commit.modelJson.includes("session-B"))).toBe(true);
+      expect(resolutions).toHaveLength(2);
+      act(() => resolutions[1]!("file:///b"));
+      expect(uri()).toBe("file:///b");
+      act(() => resolutions[1]!(null));
+      expect(uri()).toBeNull();
+    } finally { app.unmount(); }
+  });
+
+  it.each(["removal", "lost authority"])("rechecks a returning photo after %s", async (reason) => {
+    const app = mount();
+    try {
+      const rows = [photo(), { ...photo(), id: "other" }];
+      await app.render({ rows });
+      act(() => resolutions[0]!("file:///old"));
+      expect(uri()).toBe("file:///old");
+      await app.render({ rows: [photo()] });
+      expect(uri()).toBe("file:///old");
+      expect(resolutions).toHaveLength(1);
+      await app.render(reason === "removal" ? {} : { rows, environmentId: null });
+      expect(uri()).toBeNull();
+      commits.length = 0;
+      await app.render({ rows: [photo()] });
+      expect(commits.map(commit => uri(commit))).toEqual([null]);
+      act(() => resolutions[1]!("file:///fresh"));
+      expect(uri()).toBe("file:///fresh");
+    } finally { app.unmount(); }
   });
 });

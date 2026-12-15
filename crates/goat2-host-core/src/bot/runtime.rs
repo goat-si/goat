@@ -38,10 +38,21 @@ use crate::engine::EngineInput;
 /// Builds one host's bot runtime (`HostOptions.bot_runtime`): every `Host::open` gets its own.
 pub type BotRuntimeFactory = fn() -> Arc<dyn BotRuntime>;
 
+pub use goat2_host_ports::thread_rules::{BoardWakeAdmit, BoardWakeTicket};
+
 /// The bot services host-core calls (see the module docs). Implemented by
 /// `goat2_host_bot::BotService`.
 #[async_trait]
 pub trait BotRuntime: Send + Sync + 'static {
+    /// Admit board work before it enters the target actor.
+    async fn board_wake_admit(
+        &self,
+        _host: &Host,
+        _wake: &goat2_host_ports::thread_rules::BoardWake,
+    ) -> BoardWakeAdmit {
+        BoardWakeAdmit::Deliver(None)
+    }
+
     /// The implementing value, for the runtime's own state.
     fn as_any(&self) -> &dyn Any;
 

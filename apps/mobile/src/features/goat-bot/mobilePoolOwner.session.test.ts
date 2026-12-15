@@ -14,7 +14,7 @@ import { awaitState, makeHarness } from "../../../../../packages/client-runtime/
 import { makeHostDouble } from "../../../../../packages/client-runtime/src/goat2/testing/hostDouble";
 import * as RpcHttp from "../../../../../packages/client-runtime/src/rpc/http";
 import * as RpcSession from "../../../../../packages/client-runtime/src/rpc/session";
-import { expectedOwner, mobilePoolRoute, poolOwnerSnapshot, routeStillLive, subscribePoolOwners } from "./mobilePoolOwner";
+import { expectedOwner, mobilePoolRoute, poolOwnerSnapshot, poolReadingsCurrent, routeStillLive, subscribePoolOwners } from "./mobilePoolOwner";
 import { attachMobileProactiveSocket, hasActiveProactiveSocket } from "./proactiveClient";
 
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "request" }));
@@ -126,6 +126,7 @@ it("keeps A through a losing relay upgrade and accepts its next generation", asy
     expect(route()?.owner.generation).toBe("2");
     expect(during).toBe(before);
     expect(after).toBe(before);
+    expect(poolReadingsCurrent(before, id, id)).toBe(false);
 
     // Open the bot on the surviving session using the refreshed mobile grant.
     const expectedPoolOwner = expectedOwner(route()!.owner);
@@ -264,6 +265,8 @@ it("requires the replacement's own grant even for the same owner and counters", 
     const { hosts, race, refresh } = yield* connect("direct", false);
     refresh("4");
     const grant = route()!;
+    const before = poolOwnerSnapshot();
+    expect(poolReadingsCurrent(before, id, id)).toBe(true);
     expect(routeStillLive(grant, id)).toBe(true);
     yield* race;
     expect(route()).toBeNull();
@@ -272,6 +275,7 @@ it("requires the replacement's own grant even for the same owner and counters", 
     const subscription = next.sent.find((f) => f.type === "subscribe_host_status")!;
     next.push({ type: "host_status", subId: subscription.subId, poolOwner: owner("4") });
     expect(route()?.owner.generation).toBe("4");
+    expect(poolReadingsCurrent(before, id, id)).toBe(false);
     expect(routeStillLive(route()!, id)).toBe(true);
   })).pipe(Effect.provide(TestClock.layer())));
 });

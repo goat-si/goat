@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   BACKGROUND_QUIESCE_DIRECT_CLOSE_MS,
@@ -11,6 +11,13 @@ import {
 } from "./background-ergonomics";
 import { DIRECT_SOCKET_BACKGROUND_CLOSE_MS } from "./mobile-socket-governor";
 import { MOBILE_BACKGROUND_PEER_RELEASE_MS } from "./one-hop-demand-loop";
+
+vi.mock("../features/agent-awareness/penLiveActivityBridge", () => {
+  throw new Error("Reading battery policy must not initialize Live Activities");
+});
+vi.mock("../features/watch/watchCompanionBridge", () => {
+  throw new Error("Reading battery policy must not initialize the Watch bridge");
+});
 
 const IOS_QUIESCE_PATH = fileURLToPath(
   new URL(
@@ -66,15 +73,19 @@ describe("background ergonomics, iOS quiesce, and widget presence gate", () => {
       appState: "background",
     });
 
-    expect(normal.liveActivityCoalesceMs).toBeGreaterThanOrEqual(2_000);
+    expect(normal.liveActivityCoalesceMs).toBe(2_000);
+    expect(normal.watchSyncMinIntervalMs).toBe(5_000);
+    expect(normal.widgetRefreshMinIntervalMs).toBe(30_000);
     expect(normal.allowSpeculativePrefetch).toBe(true);
 
-    expect(lowPower.liveActivityCoalesceMs).toBeGreaterThan(normal.liveActivityCoalesceMs);
-    expect(lowPower.widgetRefreshMinIntervalMs).toBeGreaterThan(normal.widgetRefreshMinIntervalMs);
-    expect(lowPower.watchSyncMinIntervalMs).toBeGreaterThan(normal.watchSyncMinIntervalMs);
+    expect(lowPower.liveActivityCoalesceMs).toBe(5_000);
+    expect(lowPower.widgetRefreshMinIntervalMs).toBe(120_000);
+    expect(lowPower.watchSyncMinIntervalMs).toBe(15_000);
     expect(lowPower.allowSpeculativePrefetch).toBe(false);
 
-    expect(background.widgetRefreshMinIntervalMs).toBeGreaterThan(normal.widgetRefreshMinIntervalMs);
+    expect(background.liveActivityCoalesceMs).toBe(5_000);
+    expect(background.watchSyncMinIntervalMs).toBe(30_000);
+    expect(background.widgetRefreshMinIntervalMs).toBe(300_000);
     expect(background.allowSpeculativePrefetch).toBe(false);
   });
 

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
+import type { HostStatus } from "@goat2/client";
 import {
   BotProfile,
   ChannelListOpenAsksResult,
@@ -16,12 +17,14 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";
 import {
+  connectionRefusedAtom,
   installKeptSummaryPersistence,
   refuseConnection,
 } from "./keptPerComputerStore";
 import { createKeptSummaryStore } from "./keptSummaryStore";
 import { followKeptPerComputerCatalog, resetKeptPerComputerForTests } from "./useKeptPerComputer";
-import { useMobileBotRoster } from "./useMobileBotRoster";
+import { mobilePoolObserver } from "./mobilePoolOwner";
+import { useMobileBotRoster, useMobileGoatBotMember } from "./useMobileBotRoster";
 import { useMobileGoatBotModeWithOfflineSummary } from "./useMobileGoatBotHomeMode";
 import { useMobileOpenAsks } from "./useMobileOpenAsks";
 
@@ -187,6 +190,189 @@ afterEach(() => {
 });
 
 describe("mobile bot roster first-open performance and #6039 live path", () => {
+  it.each(["direct", "source", "destination", "secondary"])(
+    "fences a replacement %s session even with identical owner counters and shared query data",
+    async (path) => {
+      const registry = AtomRegistry.make();
+      const secondary = path === "secondary";
+      const sourceId = EnvironmentId.make("a-source-" + path);
+      const hub = path === "direct" ? sourceId : EnvironmentId.make("z-hub-" + path);
+      const destination = secondary ? sourceId : hub;
+      const ids = [...new Set([sourceId, destination])];
+      registry.set(catalogAtom, { isReady: true, entries: new Map(ids.map((id) => [id, { enabled: true }])) });
+      registry.set(presentationsAtom, new Map(ids.map((id) => [id, {
+        connection: { phase: "connected" },
+        serverConfig: { environment: { capabilities: { channelLedger: true, goatBotProfiles: true, goatBotMembers: true } } },
+      }])));
+      const observers: ReturnType<typeof mobilePoolObserver>[] = [];
+      let scoutId = "scout";
+      const connect = (id: EnvironmentId) => {
+        const probe = mobilePoolObserver(id);
+        observers.push(probe);
+        probe.hello(id);
+        const frame: HostStatus = {
+          type: "host_status", subId: "status", remoteBots: true,
+          pressure: { level: "ok", since: at, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+          disk: { level: "ok", since: at, availableBytes: 100, totalBytes: 200 },
+          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+          ...(id === hub ? {} : { poolMain: { nodeId: hub, botId: "main" } }),
+          poolOwner: { v: 1, phase: "ready", clusterId: "fleet", nodeId: hub, generation: "1",
+            rosterRevision: "1", roster: { "a/main": "main", "a/scout": scoutId, "a/echo": "echo" } },
+        };
+        probe.status(frame);
+        probe.apply();
+      };
+      ids.forEach(connect);
+      const answer = { bots: seededBots.bots.map((row) => ({
+        ...row, environmentId: destination,
+        sessionThreadId: (secondary ? "goat2-remote:" + hub + ":" + row.sessionThreadId : row.sessionThreadId) as typeof row.sessionThreadId,
+      })) };
+      let current!: ReturnType<typeof useMobileBotRoster>;
+      let member!: ReturnType<typeof useMobileGoatBotMember>;
+      let target = "scout";
+      function Home() {
+        current = useMobileBotRoster({ retainForDisplay: true });
+        member = useMobileGoatBotMember(target, destination);
+        return member.member ? <input aria-label={member.member.name} /> : null;
+      }
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      const renderHome = () => act(async () => root.render(<RegistryContext value={registry}><Home /></RegistryContext>));
+      try {
+        await renderHome();
+        expect(current.poolRoute?.sourceId).toBe(sourceId);
+        expect(current.environmentId).toBe(destination);
+        expect(fixture.listBotAtoms.size).toBe(1);
+        const query = [...fixture.listBotAtoms.values()][0]!;
+        const settle = () => act(async () => registry.set(query, AsyncResult.success(answer)));
+        await settle();
+        const prior = current;
+        expect(prior.bots).toHaveLength(3);
+        expect(prior.isRosterCurrent()).toBe(true);
+        const refresh = vi.spyOn(registry, "refresh");
+        const reads = () => refresh.mock.calls.filter(([atom]) => atom === query).length;
+        const retired = registry.get(query);
+        const replace = () => connect(path === "destination" ? destination : sourceId);
+        await act(async () => {
+          registry.set(fixture.foreground, false);
+          replace();
+          expect(prior.isRosterCurrent()).toBe(false);
+        });
+        expect(current.rosterSession).not.toBe(prior.rosterSession);
+        expect(current.bots).toEqual([]);
+        expect(current.canRetryBots).toBe(true);
+        expect(member.retryMember).toBeTypeOf("function");
+        expect(member.member).toBeNull();
+        expect(reads()).toBe(0);
+        // No status or directory update follows the reconnect. The two readers
+        // must start just one live read on return, without adopting the old one.
+        await act(async () => registry.set(fixture.foreground, true));
+        expect(reads()).toBe(1);
+        expect(registry.get(query).waiting).toBe(true);
+        expect(current.bots).toEqual([]);
+        expect(current.listedBots).toBeNull();
+        expect(current.isRosterCurrent()).toBe(false);
+        expect(member.member).toBeNull();
+        await act(async () => registry.set(query, retired));
+        await renderHome();
+        expect(reads()).toBe(1);
+        expect(current.canRetryBots).toBe(true);
+        expect(current.bots).toEqual([]);
+        expect(member.member).toBeNull();
+        await settle();
+        expect(current.bots).toHaveLength(3);
+        expect(current.isRosterCurrent()).toBe(true);
+        await act(async () => replace());
+        expect(reads()).toBe(2);
+        expect(current.bots).toEqual([]);
+        expect(member.member).toBeNull();
+        await settle();
+        // A different mapping can reuse the query key. Its rows cannot
+        // trigger the reconnect retry, even with the same owner counters.
+        scoutId = "other";
+        await act(async () => ids.forEach(connect));
+        expect(current.poolRoute?.owner.roster["a/scout"]).toBe("other");
+        expect(current.bots).toEqual([]);
+        expect(member.member).toBeNull();
+        expect(reads()).toBe(2);
+        scoutId = "scout";
+        await act(async () => ids.forEach(connect));
+        expect(reads()).toBe(3);
+        await settle();
+        target = "echo";
+        await renderHome();
+        expect(member.member?.name).toBe("Echo");
+        target = "scout";
+        await renderHome();
+        const settled = current;
+        const composer = container.querySelector("input");
+        if (!composer) throw new Error("Missing settled member");
+        composer.value = "in progress";
+        await act(async () => {
+          registry.set(query, AsyncResult.success(answer, { waiting: true }));
+          expect(settled.isRosterCurrent()).toBe(secondary);
+        });
+        expect(current.rosterSession).toBe(settled.rosterSession);
+        expect(current.displayOnlyRefresh).toBe(!secondary);
+        expect(current.bots).toHaveLength(3);
+        expect(member.member?.name).toBe("Scout");
+        expect(member.main?.name).toBe("GOAT");
+        expect(member.directRoster?.refreshing).toBe(secondary ? undefined : true);
+        expect(member.listedBots).toHaveLength(secondary ? 3 : 0);
+        expect(container.querySelector("input")).toBe(composer);
+        expect(composer.value).toBe("in progress");
+        await settle();
+        expect(container.querySelector("input")).toBe(composer);
+        expect(composer.value).toBe("in progress");
+        await act(async () => registry.set(query, AsyncResult.success(answer, { waiting: true })));
+        await act(async () => replace());
+        expect(reads()).toBe(3);
+        expect(current.rosterSession).not.toBe(settled.rosterSession);
+        expect(current.bots).toEqual([]);
+        expect(current.rosterPending).toBe(true);
+        expect(current.listedBots).toBeNull();
+        expect(member.member).toBeNull();
+        expect(container.querySelector("input")).toBeNull();
+        await settle();
+        expect(current.bots).toHaveLength(3);
+        expect(current.isRosterCurrent()).toBe(true);
+        if (!secondary) {
+          await act(async () => registry.set(query, AsyncResult.success(answer, { waiting: true })));
+          target = "echo";
+          await renderHome();
+          expect(container.querySelector("input")).toBeNull();
+          expect(member.member).toBeNull();
+          expect(member.main).toBeNull();
+          await settle();
+          expect(member.member?.name).toBe("Echo");
+        }
+        const active = current;
+        await act(async () => {
+          const prior = registry.get(environmentPresentations.presentationsAtom);
+          registry.set(presentationsAtom, new Map(prior).set(destination, {
+            ...prior.get(destination)!,
+            serverConfig: null,
+          }));
+          expect(active.isRosterCurrent()).toBe(false);
+          registry.set(presentationsAtom, prior);
+          expect(active.isRosterCurrent()).toBe(true);
+          registry.set(connectionRefusedAtom(sourceId), true);
+          expect(active.isRosterCurrent()).toBe(false);
+          replace();
+        });
+        expect(reads()).toBe(3);
+        expect(current.bots).toEqual([]);
+        await act(async () => registry.set(query, AsyncResult.failure(Cause.fail({ code: "permission_denied" }))));
+        expect(container.querySelector("input")).toBeNull();
+        expect(current.refusedBy).toBe(destination);
+        expect(current.rosterPending).toBe(false);
+      } finally {
+        await act(async () => root.unmount());
+        for (const probe of observers) probe.close();
+        registry.dispose();
+      }
+    },
+  );
   it("renders real main+member names immediately without waiting for slow asks restore", async () => {
     vi.useFakeTimers({ now, toFake: ["Date", "setTimeout", "clearTimeout"] });
     const registry = AtomRegistry.make();
@@ -547,6 +733,43 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
       await act(async () => root.unmount());
       stop();
       uninstall();
+      registry.dispose();
+    }
+  });
+
+  it("coalesces the immediate mapped-main retry across two mounted readers", async () => {
+    const registry = AtomRegistry.make();
+    fixture.poolRoute = { environmentId: env, sourceId: env, owner: {
+      clusterId: "c", nodeId: env, generation: "1", rosterRevision: "1",
+      roster: { "a/goat": "main", "a/echo": "echo" },
+    } };
+    registry.set(catalogAtom, { isReady: true, entries: new Map([[env, { enabled: true }]]) });
+    registry.set(presentationsAtom, new Map([[env, {
+      connection: { phase: "connected" },
+      serverConfig: { environment: { capabilities: { goatBotProfiles: true, goatBotMembers: true } } },
+    }]]));
+    function Reader() {
+      useMobileBotRoster();
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () =>
+        root.render(<RegistryContext value={registry}><Reader /><Reader /></RegistryContext>),
+      );
+      const query = [...fixture.listBotAtoms.values()][0]!;
+      const refresh = vi.spyOn(registry, "refresh");
+      const partial = () => act(async () => {
+        registry.set(query, AsyncResult.success({ bots: seededBots.bots.slice(0, 1) }));
+      });
+      await partial();
+      expect(registry.get(query).waiting).toBe(true);
+      expect(refresh.mock.calls.filter(([atom]) => atom === query)).toHaveLength(1);
+      await partial();
+      expect(registry.get(query).waiting).toBe(false);
+      expect(refresh.mock.calls.filter(([atom]) => atom === query)).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
       registry.dispose();
     }
   });

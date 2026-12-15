@@ -7,8 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_board::store::{BoardStore, FileBoardStore};
-use goat2_board::{BoardEffectiveWakePolicy, BoardResult, Clock, SystemClock};
-use goat2_contracts::{BoardSummary, BoardTrustPartition, ThreadId};
+use goat2_board::{
+    AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, Clock, SystemClock,
+};
+use goat2_contracts::{
+    BoardId, BoardMembersInput, BoardSummary, BoardTrustPartition, ParentWakePolicy, ThreadId,
+};
 
 use super::{
     AttachmentBlobIndex, BoardEffectHub, BoardService, BoardServiceResult, StoreBoardService,
@@ -99,6 +103,39 @@ impl HostBoardRuntime {
     ) -> BoardServiceResult<BoardSummary> {
         self.with_store(move |store| store.create_board(&owner, partition, wake))
             .await
+    }
+
+    /// A thread this host launched on another machine (`child`, acting in `child_partition`) uses
+    /// the board of the thread that launched it (`owner`, in `owner_partition`): like a local
+    /// child it is enrolled once, and the board is created when the owner has none yet. A child that
+    /// was a member and left is not enrolled again (the store refuses; it joins explicitly), and one
+    /// in another partition than the board is refused by the store.
+    pub async fn enrol_remote_child(
+        &self,
+        owner: ThreadId,
+        child: ThreadId,
+        (child_partition, owner_partition): (BoardTrustPartition, BoardTrustPartition),
+    ) -> BoardServiceResult<()> {
+        self.with_store(move |store| {
+            let board_id = BoardId::for_owner(&owner);
+            let roster = BoardMembersInput {
+                board_id: board_id.clone(),
+                include_inactive: true,
+            };
+            match store.members(&AuthenticatedPrincipal::System, &roster) {
+                Ok(found) if found.members.iter().any(|m| m.thread_key == child) => return Ok(()),
+                Ok(_) => {}
+                Err(BoardError::NotFound) => {
+                    let wake = BoardEffectiveWakePolicy::from_parent(&ParentWakePolicy::default());
+                    store.create_board(&owner, owner_partition, wake)?;
+                }
+                Err(error) => return Err(error),
+            }
+            store
+                .add_child(&board_id, &child, child_partition)
+                .map(drop)
+        })
+        .await
     }
 
     /// Writes every open board's snapshot (clean shutdown). The journal is already durable, so a

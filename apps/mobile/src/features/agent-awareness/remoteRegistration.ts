@@ -55,6 +55,7 @@ import {
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 import { supportsAgentAwarenessPush } from "./capabilities";
 import { makeRelayDeviceRegistrationRequest, resolveApsEnvironment } from "./registrationPayload";
+import { bindRelayTokenProviderCleanup } from "./relayTokenProviderCleanup";
 
 const REMOTE_ACTIVITY_REGISTRATION_RETRY_MS = 15_000;
 
@@ -242,6 +243,8 @@ export function releaseAgentAwarenessRelayTokenProvider(): void {
     activeLiveActivityRegistrationRetry = null;
   }
 }
+
+bindRelayTokenProviderCleanup(releaseAgentAwarenessRelayTokenProvider);
 
 function iosMajorVersion(): number {
   const version = Platform.Version;

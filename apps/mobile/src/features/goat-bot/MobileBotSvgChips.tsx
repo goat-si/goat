@@ -318,7 +318,7 @@ export function MobileBotMetaChip(props: {
 }
 
 /**
- * Neutral hairline pill action button (44pt minimum touch target, monochrome icon, zero chromatic
+ * Neutral hairline pill action button (44pt / 48dp minimum touch target, monochrome icon, zero chromatic
  * fill per FE-COLOR-RESTRAINT-01). Replaces bare underlined links across bot Home and Library.
  */
 export function MobileBotActionChip(props: {
@@ -339,13 +339,15 @@ export function MobileBotActionChip(props: {
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       onPress={props.onPress}
-      className="min-h-[44px] flex-row items-center justify-center gap-1.5 self-start rounded-full border border-border bg-grouped-card px-3.5 py-2 active:opacity-75"
+      className="min-h-[44px] min-w-[44px] self-start justify-center active:opacity-75 android:min-h-[48px] android:min-w-[48px]"
     >
-      {props.leading ?? null}
-      {props.icon ? (
-        <MobileBotSvgIcon name={props.icon} size={15} colorClassName="accent-icon" />
-      ) : null}
-      <Text className="text-sm font-medium text-foreground">{props.label}</Text>
+      <View className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-grouped-card px-3.5 py-2">
+        {props.leading ?? null}
+        {props.icon ? (
+          <MobileBotSvgIcon name={props.icon} size={15} colorClassName="accent-icon" />
+        ) : null}
+        <Text className="text-sm font-medium text-foreground">{props.label}</Text>
+      </View>
     </Pressable>
   );
 }

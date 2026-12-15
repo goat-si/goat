@@ -269,6 +269,12 @@ struct Mesh {
 
 impl Mesh {
     async fn new() -> Self {
+        Self::with(true).await
+    }
+
+    /// `enrol`: the test adds the launched worker to the coordinator's board itself; without it the
+    /// worker's first board call over Pen 2 enrols it on A.
+    async fn with(enrol: bool) -> Self {
         let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let members = ["peer-a", "peer-b"];
         let a = Node::open("peer-a", &members, manual(), dirs.0.path()).await;
@@ -316,11 +322,13 @@ impl Mesh {
             .await
             .unwrap();
         let (id, kid) = (board.board_id.clone(), child.clone());
-        a.host
-            .board()
-            .with_store(move |s| s.add_child(&id, &kid, PERSONAL))
-            .await
-            .unwrap();
+        if enrol {
+            a.host
+                .board()
+                .with_store(move |s| s.add_child(&id, &kid, PERSONAL))
+                .await
+                .unwrap();
+        }
         Self {
             a,
             b,
@@ -849,6 +857,251 @@ async fn receivers_refuse_older_hub_generations_unbound_threads_and_expired_wake
     .await;
     assert_eq!(refused(&expired), "expired");
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 1);
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+async fn remote_worker_grant(mesh: &Mesh) -> goat2_host::api::McpGrant {
+    until("the first worker turn finishes", async || {
+        mesh.b
+            .host
+            .store()
+            .read_after(&mesh.child, 0)
+            .unwrap_or_default()
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::RunFinished(_)))
+    })
+    .await;
+    mesh.b.fake.set_script(manual());
+    mesh.b
+        .host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "remote-board-run".into(),
+            client_request_id: "remote-board-run".into(),
+            thread_id: mesh.child.clone(),
+            text: "use the board".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            expected_pool_owner: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        for call in mesh.b.fake.calls().into_iter().rev() {
+            if let FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } = call
+                && thread_id == mesh.child
+                && let Some(grant) = mesh.b.host.mcp().grant(&mcp_token)
+                && mesh.b.host.mcp().caller(&grant).await.is_ok()
+            {
+                return grant;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "worker did not start"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll for the active worker grant
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn remote_mcp_call(
+    mesh: &Mesh,
+    grant: goat2_host::api::McpGrant,
+    path: &str,
+    args: serde_json::Value,
+) -> SurfaceResult {
+    let service = goat2_host::mcp::Service::for_test(Arc::new(
+        goat2_host_mcp_dispatch::McpSurface(mesh.b.host.clone()),
+    ));
+    let breaker =
+        goat2_host::mcp::circuit_breaker::McpCircuitBreaker::new(Default::default()).unwrap();
+    service
+        .call(
+            &breaker,
+            grant,
+            "surface.call",
+            serde_json::json!({"path":path,"args":args}),
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_board_mcp_post_and_read() {
+    // The worker was never enrolled by hand: its first board call over Pen 2 enrols it on A.
+    let mesh = Mesh::with(false).await;
+    let grant = remote_worker_grant(&mesh).await;
+    let before = mesh.high_water().await;
+    let post = serde_json::json!({"boardId":mesh.id(), "kind":"progress", "text":"from remote MCP", "clientRequestId":"remote-mcp-post"});
+    let result = remote_mcp_call(&mesh, grant.clone(), "board.post", post).await;
+    assert!(matches!(result, SurfaceResult::Ok { .. }), "{result:?}");
+    assert!(mesh.high_water().await > before);
+    let stored = mesh
+        .a
+        .host
+        .board()
+        .service()
+        .read(
+            &BoardCaller::Person,
+            goat2_contracts::BoardReadInput {
+                board_id: mesh.id(),
+                after_seq: None,
+                epoch: None,
+                limit: None,
+                query: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        stored
+            .events
+            .iter()
+            .any(|event| event.text == "from remote MCP")
+    );
+    let read = serde_json::json!({"boardId":mesh.id()});
+    let result = remote_mcp_call(&mesh, grant.clone(), "board.read", read).await;
+    assert!(
+        format!("{result:?}").contains("from remote MCP"),
+        "{result:?}"
+    );
+    // A remote leave is final: the next call is not enrolled again behind the worker's back.
+    let left = remote_mcp_call(
+        &mesh,
+        grant.clone(),
+        "board.leave",
+        serde_json::json!({"boardId":mesh.id()}),
+    )
+    .await;
+    assert!(matches!(left, SurfaceResult::Ok { .. }), "{left:?}");
+    let post = serde_json::json!({"boardId":mesh.id(), "kind":"progress", "text":"after leaving", "clientRequestId":"remote-mcp-after-leave"});
+    match remote_mcp_call(&mesh, grant, "board.post", post).await {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "not_member", "{error:?}"),
+        other => panic!("a worker that left posted again: {other:?}"),
+    }
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+struct BoardlessOrigin {
+    closed: Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
+}
+
+#[async_trait]
+impl PeerDialer for BoardlessOrigin {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        use futures_util::{SinkExt, StreamExt};
+        use goat2_contracts::{HostFrame, MeshHello};
+        use tokio_tungstenite::tungstenite::Message;
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let done = self.closed.lock().unwrap().take().unwrap();
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec!["remote_dispatch/1".into()],
+                    host_version: "older".into(),
+                },
+                machine: serde_json::from_value(
+                    serde_json::json!({"nodeId":"peer-a","name":"peer-a"}),
+                )
+                .unwrap(),
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            let mut frames = 0;
+            while let Some(Ok(message)) = ws.next().await {
+                if matches!(message, Message::Text(_)) {
+                    frames += 1;
+                }
+            }
+            let _ = done.send(frames);
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "peer-a".into(),
+            peer_name: "peer-a".into(),
+            expect_device: Some("peer-a".into()),
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_board_mcp_refuses_peer_without_board_capability() {
+    let mesh = Mesh::new().await;
+    let grant = remote_worker_grant(&mesh).await;
+    let before = mesh.high_water().await;
+    let (done, closed) = tokio::sync::oneshot::channel();
+    mesh.b.host.set_peer_dialer(Arc::new(BoardlessOrigin {
+        closed: Mutex::new(Some(done)),
+    }));
+    let post = serde_json::json!({"boardId":mesh.id(), "kind":"progress", "text":"must not arrive", "clientRequestId":"unsupported-peer"});
+    let result = remote_mcp_call(&mesh, grant, "board.post", post).await;
+    match result {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.reason, "unsupported_peer");
+            assert!(!error.retryable);
+        }
+        other => panic!("expected unsupported_peer: {other:?}"),
+    }
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), closed)
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    assert_eq!(mesh.high_water().await, before);
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_board_mcp_wait_parks_and_wakes() {
+    let mesh = Mesh::new().await;
+    let grant = remote_worker_grant(&mesh).await;
+    let wait = serde_json::json!({"boardId":mesh.id(), "epoch":mesh.board.epoch, "afterSeq":mesh.high_water().await, "timeoutMs":600000});
+    let result = remote_mcp_call(&mesh, grant, "board.wait", wait).await;
+    let SurfaceResult::Ok { value, .. } = result else {
+        panic!("remote wait: {result:?}")
+    };
+    let BoardWaitResult::Parked { waiter } = serde_json::from_value(value).unwrap() else {
+        panic!("wait did not park")
+    };
+    mesh.post("remote-mcp-wake").await;
+    until("remote waiter wakes", async || {
+        wakes(&mesh.b.host, &mesh.child)
+            .iter()
+            .any(|text| text.contains(waiter.waiter_id.as_str()))
+    })
+    .await;
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_board_mcp_refuses_synchronous_wait_before_dial() {
+    let mesh = Mesh::new().await;
+    let grant = remote_worker_grant(&mesh).await;
+    mesh.to_a.unregister("peer-a");
+    let wait = serde_json::json!({"boardId":mesh.id(), "epoch":mesh.board.epoch, "afterSeq":mesh.high_water().await, "untilAnswerTo":"bev_question"});
+    let result = remote_mcp_call(&mesh, grant, "board.wait", wait).await;
+    match result {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "invalid_params"),
+        other => panic!("expected a local synchronous wait refusal: {other:?}"),
+    }
     mesh.a.close().await;
     mesh.b.close().await;
 }

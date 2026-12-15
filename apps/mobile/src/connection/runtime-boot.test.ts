@@ -362,6 +362,7 @@ describe("forkLayerInScope", () => {
       );
       return EnvironmentRegistry.EnvironmentRegistry.of({
         entries,
+        networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
         run: (_id: EnvironmentId, effect: Effect.Effect<unknown, unknown, unknown>) => effect as never,
       } as never);
     });
@@ -373,8 +374,9 @@ describe("forkLayerInScope", () => {
       const envId = EnvironmentId.make("env-scope-after");
       const registry = yield* makeFakeRegistry(envId);
       const deviceIdGate = yield* Deferred.make<string>();
+      const readDeviceId = vi.fn(() => Deferred.await(deviceIdGate));
       const storage = MobileStorage.MobileStorage.of({
-        loadOrCreateAgentAwarenessDeviceId: Deferred.await(deviceIdGate),
+        loadOrCreateAgentAwarenessDeviceId: Effect.suspend(readDeviceId),
       } as never);
 
       const scope = yield* Scope.make();
@@ -390,16 +392,17 @@ describe("forkLayerInScope", () => {
         ),
         scope,
       );
-      expect(reporterProbes.appStateListeners.size).toBe(0);
-
-      // Resolve deviceId; reporter attaches listeners and emits initial debounced presence:
-      yield* Deferred.succeed(deviceIdGate, "dev-after");
-      yield* Effect.yieldNow;
-      yield* Effect.yieldNow;
+      yield* TestClock.adjust("0 millis");
+      yield* TestClock.adjust("249 millis");
+      expect(readDeviceId).not.toHaveBeenCalled();
       expect(reporterProbes.appStateListeners.size).toBe(1);
       expect(reporterProbes.quiesceListeners.size).toBe(1);
       expect(reporterProbes.lowPowerListeners.size).toBe(1);
 
+      yield* TestClock.adjust("1 millis");
+      expect(readDeviceId).toHaveBeenCalledTimes(1);
+      expect(reporterProbes.reports).toHaveLength(0);
+      yield* Deferred.succeed(deviceIdGate, "dev-after");
       yield* TestClock.adjust("300 millis");
       expect(reporterProbes.reports).toHaveLength(1);
       expect(reporterProbes.reports[0]?.clientId).toBe("mobile-dev-after");
@@ -412,14 +415,17 @@ describe("forkLayerInScope", () => {
     }),
   );
 
-  it.effect("interrupts pending BackgroundActivity build on early Scope.close with zero listener leak", () =>
+  it.effect("interrupts pending BackgroundActivity device ID read on early Scope.close with zero listener leak", () =>
     Effect.gen(function* () {
       resetReporterProbes();
       const envId = EnvironmentId.make("env-scope-early");
       const registry = yield* makeFakeRegistry(envId);
       const deviceIdGate = yield* Deferred.make<string>();
+      const interrupted = vi.fn();
       const storage = MobileStorage.MobileStorage.of({
-        loadOrCreateAgentAwarenessDeviceId: Deferred.await(deviceIdGate),
+        loadOrCreateAgentAwarenessDeviceId: Deferred.await(deviceIdGate).pipe(
+          Effect.onInterrupt(() => Effect.sync(interrupted)),
+        ),
       } as never);
 
       const scope = yield* Scope.make();
@@ -434,9 +440,12 @@ describe("forkLayerInScope", () => {
         ),
         scope,
       );
-      yield* Effect.yieldNow;
+      yield* TestClock.adjust("0 millis");
+      yield* TestClock.adjust("300 millis");
+      expect(reporterProbes.appStateListeners.size).toBe(1);
       // Close scope BEFORE Keychain read resolves:
       yield* Scope.close(scope, Exit.void);
+      expect(interrupted).toHaveBeenCalledTimes(1);
       // Resolving afterward must NOT attach any listeners or emit any reports:
       yield* Deferred.succeed(deviceIdGate, "dev-late");
       yield* Effect.yieldNow;

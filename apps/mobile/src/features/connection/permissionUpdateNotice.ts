@@ -1,6 +1,7 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { sessionHasLegacyPermissions } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
+import { AppState, Platform } from "react-native";
 import { nativeSecretStore } from "../../persistence/namespaced-secure-store";
 
 import { whenProtectedDataAvailable } from "../../lib/protectedData";
@@ -24,9 +25,12 @@ const legacyPermissionEnvironmentsAtom = Atom.make((get) =>
   ),
 ).pipe(Atom.withLabel("mobile:legacy-permission-environments"));
 
-async function loadDismissedEnvironmentIds(): Promise<Set<string>> {
+async function loadDismissedEnvironmentIds(
+  shouldSkipRead: () => boolean,
+): Promise<Set<string> | null> {
   try {
     await whenProtectedDataAvailable();
+    if (shouldSkipRead()) return null;
     const raw = await nativeSecretStore.getItemAsync(storageKey);
     const value: unknown = raw === null ? [] : JSON.parse(raw);
     return new Set(
@@ -43,19 +47,58 @@ async function loadDismissedEnvironmentIds(): Promise<Set<string>> {
  */
 export function installPermissionUpdateNotice(): () => void {
   let dismissed: Set<string> | null = null;
+  let loadingDismissed = false;
+  let activation: ReturnType<typeof AppState.addEventListener> | undefined;
   const shownThisLaunch = new Set<string>();
   let showing = false;
   let disposed = false;
 
+  const hasCandidateTarget = () =>
+    appAtomRegistry
+      .get(legacyPermissionEnvironmentsAtom)
+      .some(({ environmentId }) => !shownThisLaunch.has(environmentId));
+
+  // The startup protection promise can already be resolved when iOS locks again.
+  // Only a notice with a real subject needs a one-shot activation listener.
+  const waitForActivation = () => {
+    if (Platform.OS !== "ios" || AppState.currentState === "active") return false;
+    activation ??= AppState.addEventListener("change", (state) => {
+      if (state !== "active") return;
+      activation?.remove();
+      activation = undefined;
+      presentNext();
+    });
+    return true;
+  };
+
+  const ensureDismissedLoaded = () => {
+    if (disposed || dismissed !== null || loadingDismissed || !hasCandidateTarget()) {
+      return;
+    }
+    loadingDismissed = true;
+    void loadDismissedEnvironmentIds(() => disposed || !hasCandidateTarget() || waitForActivation()).then((ids) => {
+      loadingDismissed = false;
+      if (disposed || activation || (hasCandidateTarget() && waitForActivation())) return;
+      if (ids !== null) {
+        dismissed = ids;
+      }
+      presentNext();
+    });
+  };
+
   const presentNext = () => {
-    if (disposed || dismissed === null || showing) return;
+    if (disposed || showing || activation) return;
+    if (dismissed === null) {
+      ensureDismissedLoaded();
+      return;
+    }
     const known = dismissed;
     const environment = appAtomRegistry
       .get(legacyPermissionEnvironmentsAtom)
       .find(
         ({ environmentId }) => !known.has(environmentId) && !shownThisLaunch.has(environmentId),
       );
-    if (!environment) return;
+    if (!environment || waitForActivation()) return;
     showing = true;
     shownThisLaunch.add(environment.environmentId);
     const dismiss = () => {
@@ -75,12 +118,9 @@ export function installPermissionUpdateNotice(): () => void {
   const unsubscribe = appAtomRegistry.subscribe(legacyPermissionEnvironmentsAtom, presentNext, {
     immediate: true,
   });
-  void loadDismissedEnvironmentIds().then((ids) => {
-    dismissed = ids;
-    presentNext();
-  });
   return () => {
     disposed = true;
+    activation?.remove();
     unsubscribe();
   };
 }

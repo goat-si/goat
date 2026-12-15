@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { useMemo, type ComponentType } from "react";
 import type { NativeSyntheticEvent, StyleProp, ViewStyle } from "react-native";
 
 import type {
@@ -60,10 +60,11 @@ export interface GoatBotRosterViewProps {
 /** Draws the Bot Home pinned grid and bot rows natively. Only call it when goatBotRosterLinked() is true. */
 export function GoatBotRosterView(props: GoatBotRosterViewProps) {
   const Native = resolveNativeView();
-  const { onAction, onFirstPopulatedDisplay, onUnsupported } = props;
+  const { model, onAction, onFirstPopulatedDisplay, onUnsupported } = props;
+  const modelJson = useMemo(() => JSON.stringify(model), [model]);
   return (
     <Native
-      modelJson={JSON.stringify(props.model)}
+      modelJson={modelJson}
       style={{ height: props.estimatedHeight }}
       onRosterAction={(event) => onAction(event.nativeEvent)}
       onFirstPopulatedDisplay={(event) => onFirstPopulatedDisplay?.(event.nativeEvent)}

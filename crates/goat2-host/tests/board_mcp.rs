@@ -464,7 +464,10 @@ async fn tree_board_lazy_creation_lineage_and_forged_fields() {
 async fn sidebar_reparent_grants_nothing_until_join_and_leave_revokes_waits_and_replays() {
     let rig = Rig::new().await;
     let wakes = Arc::new(Wakes::default());
-    rig.host.board().effects().register(wakes.clone());
+    rig.host
+        .board()
+        .effects()
+        .register_wake_listener(wakes.clone());
     let owner = rig.start("owner", None).await;
     let moved = rig.start("moved", None).await;
     let board = board_of(&owner);
@@ -1054,8 +1057,18 @@ async fn a_wait_parks_only_when_board_wakes_are_delivered() {
     rig.post(&owner, &board, "start", "start").await;
     let (high, epoch) = rig.high_water(&child, &board).await;
 
-    // Nothing delivers board wakes yet: a wait with nothing ready parks nothing and says so.
-    assert_eq!(rig.host.board().effects().listener_count(), 0);
+    // A started host delivers board wakes: the actor-wake lane registers its wake listener at start.
+    assert!(rig.host.board().effects().has_wake_listener());
+    // A host whose wake delivery is not running: a wait with nothing ready parks nothing and says so,
+    // even with a live view listening (a WebSocket board subscription registers a plain listener),
+    // since live views wake nobody.
+    assert!(rig.host.board().effects().take_wake_listeners() >= 1);
+    let viewer = rig
+        .host
+        .board()
+        .effects()
+        .register(Arc::new(Wakes::default()));
+    assert!(!rig.host.board().effects().has_wake_listener());
     let (why, _) = rig
         .refused(
             &child,
@@ -1064,6 +1077,7 @@ async fn a_wait_parks_only_when_board_wakes_are_delivered() {
         )
         .await;
     assert_eq!(why, "board_wake_unavailable");
+    assert!(rig.host.board().effects().unregister(viewer));
     rig.post(&owner, &board, "no waiter is owed this", "owed-check")
         .await;
     let owed = rig
@@ -1085,7 +1099,10 @@ async fn a_wait_parks_only_when_board_wakes_are_delivered() {
 
     // With wake delivery registered the wait parks, and a matching post wakes the child.
     let wakes = Arc::new(Wakes::default());
-    rig.host.board().effects().register(wakes.clone());
+    rig.host
+        .board()
+        .effects()
+        .register_wake_listener(wakes.clone());
     let (high, _) = rig.high_water(&child, &board).await;
     let parked = rig
         .ok(

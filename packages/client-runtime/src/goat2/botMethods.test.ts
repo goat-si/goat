@@ -15,6 +15,7 @@ import {
   createGoat2Bot,
   ensureGoat2Bot,
   getGoat2BotStatus,
+  getGoat2CachedBots,
   listGoat2BotNotes,
   listGoat2Bots,
   registerGoat2BotMethods,
@@ -79,6 +80,52 @@ const BOT_CARD: ThreadCard = {
 };
 
 describe("GOAT 2 bot frames and channel bot methods", () => {
+  it("rejects a stale initial roster overtaken by an update_bot reply before its first row", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const subscriptions = yield* Queue.unbounded<string>();
+      const updated = { ...MAIN_BOT, name: "Updated" };
+      const host = makeHostDouble({
+        onSend(frame) {
+          if (frame.type === "subscribe_cards") Queue.offerUnsafe(subscriptions, frame.subId);
+        },
+        command: () => ({ type: "command_result", ok: true, value: { bot: updated } }),
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const first = yield* listGoat2Bots(wire, {}).pipe(Effect.forkScoped);
+      const subId = yield* Queue.take(subscriptions);
+      const reply = yield* updateGoat2Bot(wire, { botId: BotId.make("main"), name: "Updated" });
+      expect(reply.bot.name).toBe("Updated");
+      host.push({ type: "bot_changed", subId, bot: MAIN_BOT });
+      host.push({ type: "cards_caught_up", subId, cursor: { epoch: "old", cardSeq: 1 } });
+      expect(yield* Effect.flip(Fiber.join(first))).toMatchObject({ reason: "delivery_failed" });
+      expect(getGoat2CachedBots(wire)).toEqual([updated]);
+      const retry = yield* listGoat2Bots(wire, {}).pipe(Effect.forkScoped);
+      const fresh = yield* Queue.take(subscriptions);
+      host.push({ type: "bot_changed", subId: fresh, bot: updated });
+      host.push({ type: "cards_caught_up", subId: fresh, cursor: { epoch: "new", cardSeq: 2 } });
+      expect((yield* Fiber.join(retry)).bots.map(bot => bot.name)).toEqual(["Updated"]);
+    })));
+  });
+
+  it("rejects a malformed secondary member without replacing the local roster", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        command: () => ({
+          type: "command_result", ok: true,
+          value: { bots: [MAIN_BOT, { ...MEMBER_BOT, defaultModelSelection: { instanceId: "codex", model: "" } }] },
+        }),
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      applyGoat2BotsSnapshot(wire, [{ ...MAIN_BOT, name: "Local" }]);
+      const expectedPoolOwner = { nodeId: "hub", clusterId: "cluster", generation: "1", rosterRevision: "2" };
+      expect(yield* Effect.flip(listGoat2Bots(wire, { expectedPoolOwner }))).toMatchObject({ reason: "delivery_failed" });
+      expect((yield* listGoat2Bots(wire, {})).bots.map(b => b.name)).toEqual(["Local"]);
+      expect(host.sent.filter(f => f.type === "list_bots")).toEqual([
+        expect.objectContaining({ machine: { nodeId: "hub", name: "hub" } }),
+      ]);
+    })));
+  });
+
   it("reads the main bot's notes under the host's own main bot id (Library > Memory sends no id)", async () => {
     // A GOAT 2 host names its main bot "goat" (goat2-host-core bot/registry.rs) and refuses any other id with
     // bot_not_found, which the phone showed as "Couldn't load GOAT Bot's notes".
@@ -476,6 +523,8 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
           const wire = yield* makeGoat2Wire(host.socket);
           yield* wire.hello;
 
+          // A command reply updates one row. Start with an authoritative roster.
+          applyGoat2BotsSnapshot(wire, [MAIN_BOT, MEMBER_BOT]);
           const archivedRes = yield* archiveGoat2Bot(wire, { botId: BotId.make("bot-ops") });
           const afterArchive = yield* listGoat2Bots(wire, {});
           const restoredRes = yield* restoreGoat2Bot(wire, { botId: BotId.make("bot-ops") });

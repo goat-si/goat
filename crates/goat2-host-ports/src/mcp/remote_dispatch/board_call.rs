@@ -12,6 +12,8 @@ use goat2_host_peer::rpc::{BoardPeerCall, admit_board_call, board_call_answer};
 use crate::board::{BoardCaller, BoardService, BoardTool, dispatch_tool};
 
 /// Runs `call` for `caller` when the asker may dispatch here and this host launched `caller` on it.
+/// `enrol` (the caller's first use of the board of the thread that launched it) runs first, once
+/// the call is admitted; on a Hub bot's board only under the Hub's write admission.
 ///
 /// `hub_write` is the Hub's write admission when the board belongs to a Hub bot: a write on such a
 /// board is a Hub write, so it runs under that admission (which marks the Hub's copy to replicate),
@@ -23,8 +25,10 @@ pub async fn serve_board_call<G>(
     call: BoardPeerCall,
     (may_dispatch, launched, full_peer): (bool, bool, bool),
     hub_write: Option<impl Future<Output = Result<G, String>>>,
+    enrol: Option<impl Future<Output = ()>>,
 ) -> SurfaceResult {
     let writes = call.writes();
+    let hub_board = hub_write.is_some();
     let (caller, partition, path, args) =
         match admit_board_call(caller, call, may_dispatch, launched, full_peer) {
             Ok(admitted) => admitted,
@@ -43,6 +47,11 @@ pub async fn serve_board_call<G>(
         },
         _ => None,
     };
+    if let Some(enrol) = enrol
+        && (!hub_board || _write.is_some())
+    {
+        enrol.await;
+    }
     let caller = BoardCaller::thread(caller, partition);
     board_call_answer(
         dispatch_tool(service, &caller, tool, args)

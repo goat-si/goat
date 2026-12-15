@@ -182,6 +182,15 @@ async fn registered_listeners_see_posts_and_tombstones_after_commit() {
     let panics = runtime.effects().register(Arc::new(Panics));
     let counted = runtime.effects().register(counts.clone());
     assert_eq!(runtime.effects().listener_count(), 3);
+    // None of them delivers board wakes: a live view or a nudger never lets a wait park.
+    assert!(!runtime.effects().has_wake_listener());
+    let waking = runtime
+        .effects()
+        .register_wake_listener(Arc::new(Counts::default()));
+    assert!(runtime.effects().has_wake_listener());
+    assert_eq!(runtime.effects().listener_count(), 4);
+    assert!(runtime.effects().unregister(waking));
+    assert!(!runtime.effects().has_wake_listener());
 
     let board = owner_board(&runtime, "thr_owner").await;
     *recorder.journal.lock().unwrap() = Some(dir.path().join("thr_owner/board/board.jsonl"));
@@ -502,4 +511,75 @@ fn thread_blobs_admit_nothing_without_a_link_free_open() {
         b"plain build notes",
     );
     assert!(admitted(dir.path(), &blobs, "thr_owner", "att_notes").is_none());
+}
+#[tokio::test]
+async fn a_remote_child_is_enrolled_once_on_its_launchers_board_and_never_after_leaving() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = runtime(&dir.path().join("threads"));
+    let (owner, child) = (
+        ThreadId::new("thr_launcher"),
+        ThreadId::new("thr_remote_child"),
+    );
+    let personal = BoardTrustPartition::Personal;
+    let board = BoardId::for_owner(&owner);
+    let roster = |runtime: &HostBoardRuntime| {
+        let input = goat2_contracts::BoardMembersInput {
+            board_id: BoardId::for_owner(&ThreadId::new("thr_launcher")),
+            include_inactive: true,
+        };
+        runtime
+            .store()
+            .members(&goat2_board::AuthenticatedPrincipal::System, &input)
+    };
+    // The owner has no board yet: the first use creates it in the owner's partition and enrols.
+    runtime
+        .enrol_remote_child(owner.clone(), child.clone(), (personal, personal))
+        .await
+        .unwrap();
+    let members = roster(&runtime).unwrap().members;
+    let enrolled: Vec<_> = members.iter().filter(|m| m.thread_key == child).collect();
+    assert_eq!(enrolled.len(), 1);
+    assert!(enrolled[0].active);
+    assert_eq!(
+        enrolled[0].origin,
+        goat2_contracts::BoardMembershipOrigin::ImplicitChild
+    );
+    // Again: nothing changes.
+    runtime
+        .enrol_remote_child(owner.clone(), child.clone(), (personal, personal))
+        .await
+        .unwrap();
+    assert_eq!(roster(&runtime).unwrap().members.len(), members.len());
+    // After the child leaves, it is never enrolled again implicitly: enrolment leaves the roster
+    // alone, so the call that follows is refused as not a member.
+    let me = BoardCaller::thread(child.clone(), personal);
+    dispatch_tool(
+        runtime.service().as_ref(),
+        &me,
+        BoardTool::Leave,
+        json!({"boardId": board}),
+    )
+    .await
+    .unwrap();
+    runtime
+        .enrol_remote_child(owner.clone(), child.clone(), (personal, personal))
+        .await
+        .unwrap();
+    let active = roster(&runtime)
+        .unwrap()
+        .members
+        .into_iter()
+        .filter(|m| m.thread_key == child && m.active)
+        .count();
+    assert_eq!(active, 0);
+    // A worker machine's child acts in the external partition: its posts are untrusted data there.
+    let outsider = ThreadId::new("thr_worker_child");
+    let external = BoardTrustPartition::External;
+    runtime
+        .enrol_remote_child(owner, outsider.clone(), (external, personal))
+        .await
+        .unwrap();
+    let members = roster(&runtime).unwrap().members;
+    let worker = members.iter().find(|m| m.thread_key == outsider).unwrap();
+    assert_eq!(worker.trust_partition, external);
 }

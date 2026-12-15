@@ -31,6 +31,7 @@ private func spin(until condition: () -> Bool) {
 
 func runViewTests() {
   testLayout()
+  testHitFrames()
   testHeightRequests()
   testAccessibility()
   testTaps()
@@ -85,6 +86,31 @@ private func testLayout() {
   // An empty roster still reserves the grid's padding.
   let empty = makeView(RosterFixtures.model(rows: []))
   check(approx(empty.measuredHeight, 32), "empty roster is pt-3 + mb-5")
+}
+
+private func testHitFrames() {
+  let view = makeView(RosterFixtures.model(more: "…"), width: 320)
+  view.frame.size.height = view.measuredHeight
+  view.layoutIfNeeded()
+  let tile = view.tiles["b1"]!
+  let target = tile.unpin.frame
+  check(target.height == 48 && target.width >= 48, "unpin reserves a 48pt target")
+  check(approx(target.minY - tile.button.frame.maxY, 4), "unpin starts after the 4pt gap")
+  check(approx(target.maxY, tile.bounds.maxY), "tile includes the full target")
+  check(approx(target.midX, tile.bounds.midX), "unpin stays centred in its column")
+  check(tile.unpinPill.frame.height == 36 && tile.unpinPill.frame.midY == 24, "compact pill centred in target")
+  check(approx(tile.unpinText.frame.midY, tile.unpin.bounds.midY), "unpin text is centred")
+  func hit(_ x: CGFloat, _ y: CGFloat) -> UIView? {
+    view.hitTest(tile.convert(CGPoint(x: x, y: y), to: view), with: nil)
+  }
+  check(hit(target.midX, tile.button.frame.maxY - 1) === tile.button, "last point of open stays open")
+  check(hit(target.midX, target.minY - 1) !== tile.unpin, "gap does not unpin")
+  check(hit(target.minX - 1, target.midY) !== tile.unpin, "no sideways expansion")
+  check(hit(target.minX + 1, target.minY + 1) === tile.unpin, "unpin top edge")
+  check(hit(target.maxX - 1, target.maxY - 1) === tile.unpin, "unpin bottom edge")
+  let more = view.more.frame
+  check(more.width >= 48 && more.height == 48, "short more label keeps a 48pt target")
+  check(view.hitTest(CGPoint(x: more.maxX - 1, y: more.maxY - 1), with: nil) === view.more, "more bottom edge")
 }
 
 private func testHeightRequests() {
@@ -153,7 +179,6 @@ private func testTaps() {
   check(sent.map { $0["kind"] as? String } == ["open", "unpin", "pin", "toggleMore"], "tap kinds")
   check(sent.map { $0["botId"] as? String } == ["main", "b1", "b2", nil], "tap bot ids")
   check(sent.allSatisfy { $0["epoch"] as? String == "e7" }, "taps carry the epoch")
-  check(view.tiles["b1"]!.unpin.point(inside: CGPoint(x: -5, y: -5), with: nil), "unpin hit slop 6")
 }
 
 private func testReuseAndFailure() {

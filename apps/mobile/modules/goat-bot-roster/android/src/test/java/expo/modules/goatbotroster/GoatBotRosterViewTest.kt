@@ -3,6 +3,8 @@ package expo.modules.goatbotroster
 import android.app.Activity
 import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
@@ -157,7 +159,15 @@ class GoatBotRosterViewTest {
         assertEquals("rows stack", scout.bottom.toFloat(), echo.top.toFloat(), 2f)
         assertEquals("height ends at mb-4", dp(view, echo.bottom) + 16f, view.measuredHeightDp.toFloat(), 1.5f)
         val pin = view.rows.getValue("b2").pin
-        assertTrue("pin keeps pr-3", dp(view, pin.right) <= width - 12 + 2 + 0.5f)
+        assertEquals("pin keeps pr-3", 12f, dp(view, view.width - pin.right), 0.5f)
+        assertEquals("pin owns its column", scout.right, pin.left)
+        assertEquals(48f, dp(view, pin.width), 0.5f)
+        assertEquals(48f, dp(view, pin.height), 0.5f)
+        val unpin = view.tiles.getValue("b1").unpin
+        assertEquals(4f, dp(view, unpin.top - atlas.bottom), 0.5f)
+        assertEquals(48f, dp(view, unpin.height), 0.5f)
+        assertTrue(unpin.width >= pin.width && unpin.left >= atlas.left && unpin.right <= atlas.right)
+        assertEquals((atlas.left + atlas.right) / 2f, (unpin.left + unpin.right) / 2f, 1f)
       }
     }
   }
@@ -212,7 +222,34 @@ class GoatBotRosterViewTest {
     assertEquals(listOf("open", "unpin", "pin", "toggleMore"), actions.map { it["kind"] })
     assertEquals(listOf("main", "b1", "b2", null), actions.map { it["botId"] })
     assertTrue(actions.all { it["epoch"] == "e7" })
-    assertEquals("unpin hit slop 6dp", 6f, dp(view, view.tiles.getValue("b1").unpin.hitSlop), 0.5f)
+  }
+
+  @Test
+  fun routesEdgeTapsWithoutStealingOpenOrGapTaps() {
+    val view = mount(model(more = "…"), widthDp = 320, heightDp = 600)
+    val tile = view.tiles.getValue("b1")
+    val row = view.rows.getValue("b2")
+    assertTrue(view.more.width >= row.pin.width)
+    assertEquals(48f, dp(view, view.more.height), 0.5f)
+    fun tap(x: Int, y: Int) {
+      val now = SystemClock.uptimeMillis()
+      for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+        val event = MotionEvent.obtain(now, now, action, x.toFloat(), y.toFloat(), 0)
+        view.dispatchTouchEvent(event)
+        event.recycle()
+      }
+      shadowOf(Looper.getMainLooper()).idle()
+    }
+    val midX = (tile.unpin.left + tile.unpin.right) / 2
+    tap(midX, tile.button.bottom - 1)
+    tap(midX, tile.unpin.top - 1)
+    tap(tile.unpin.left, tile.unpin.top)
+    tap(tile.unpin.right - 1, tile.unpin.bottom - 1)
+    tap(row.button.right - 1, row.pin.top)
+    tap(row.pin.left, row.pin.top)
+    tap(view.more.right - 1, view.more.bottom - 1)
+    val kinds = view.events.filter { it.first == "onRosterAction" }.map { it.second["kind"] }
+    assertEquals(listOf("open", "unpin", "unpin", "open", "pin", "toggleMore"), kinds)
   }
 
   @Test

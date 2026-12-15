@@ -20,7 +20,7 @@ const probes = vi.hoisted(() => ({
   deviceIdReadStarted: false,
   penKeyReads: 0,
   relayReads: 0,
-  resolveDeviceId: null as ((value: string | null) => void) | null,
+  reporterListeners: new Set<() => void>(),
   openSocketCalls: [] as Array<{ nodeId: string }>,
   appStateListeners: new Set<(state: string) => void>(),
 }));
@@ -88,13 +88,19 @@ vi.mock("expo-network", () => ({
   }),
 }));
 
+vi.mock("./background-ergonomics", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./background-ergonomics")>()),
+  subscribeLowPowerMode: (listener: () => void) => {
+    probes.reporterListeners.add(listener);
+    return () => probes.reporterListeners.delete(listener);
+  },
+}));
+
 vi.mock("expo-secure-store", () => ({
   getItemAsync: vi.fn(async (key: string) => {
     if (key.includes("goat.agent-awareness.device-id")) {
       probes.deviceIdReadStarted = true;
-      const gate = deferred<string | null>();
-      probes.resolveDeviceId = gate.resolve;
-      return gate.promise;
+      return "fixture";
     }
     if (key === "goat.pen.key.boot-test") {
       probes.penKeyReads += 1;
@@ -185,7 +191,7 @@ function resetProbes() {
   probes.networkStateCalls.length = 0;
   probes.networkStateListeners.clear();
   probes.deviceIdReadStarted = false;
-  probes.resolveDeviceId = null;
+  probes.reporterListeners.clear();
   probes.openSocketCalls.length = 0;
   probes.appStateListeners.clear();
 }
@@ -256,14 +262,14 @@ describe("mobile cold-launch connection runtime boot path", () => {
         await waitFor(() => probes.networkStateCalls.length > 0, "connectivity");
         probes.networkStateCalls[0]!.resolve({ isConnected: true, type: "WIFI" });
         await waitFor(() => registry.get(environmentCatalog.catalogValueAtom).isReady, "catalog ready");
-        await waitFor(() => probes.deviceIdReadStarted, "deferred reporter");
+        await waitFor(() => probes.reporterListeners.size === 1, "background reporter attached");
         const paired = mode === "multiple";
         if (paired) await waitFor(() => probes.openSocketCalls.length > 0, "entry host");
         expect(probes.openSocketCalls).toEqual(paired ? [{ nodeId: "a".repeat(26) }] : []);
         expect(probes.penKeyReads).toBe(paired ? 1 : 0);
         expect(probes.relayReads).toBe(paired ? 1 : 0);
+        expect(probes.deviceIdReadStarted).toBe(false);
       } finally {
-        probes.resolveDeviceId?.("fixture");
         unmount();
         registry.dispose();
       }
@@ -271,7 +277,7 @@ describe("mobile cold-launch connection runtime boot path", () => {
   }
 
   it(
-    "starts the first Pen host dial after a single connectivity IPC and publishes catalog readiness without waiting for BackgroundActivity Keychain I/O",
+    "starts the first Pen host dial after a single connectivity IPC and publishes catalog readiness without reading the reporter device ID",
     { timeout: 10_000 },
     async () => {
       vi.resetModules();
@@ -295,29 +301,19 @@ describe("mobile cold-launch connection runtime boot path", () => {
         await waitFor(() => probes.openSocketCalls.length > 0, "first dial after one native connectivity read", 1_000);
         expect(probes.openSocketCalls).toEqual([{ nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa" }]);
 
-        // BackgroundActivity.layerReporter's Keychain read for goat.agent-awareness.device-id
-        // is intentionally still pending; catalog readiness MUST NOT block on it.
         await waitFor(
           () => registry.get(environmentCatalog.catalogValueAtom).isReady,
-          "environmentCatalog.catalogValueAtom.isReady while BackgroundActivity Keychain read is pending",
+          "catalog ready after the first connectivity read",
           1_000,
         );
         expect(registry.get(environmentCatalog.catalogValueAtom).entries.has(envId)).toBe(true);
-        // Wait for the forked BackgroundActivity fiber to reach its Keychain read while still unresolved.
-        await waitFor(
-          () => probes.deviceIdReadStarted,
-          "BackgroundActivity Keychain read started in background",
-          1_000,
-        );
+        await waitFor(() => probes.reporterListeners.size === 1, "background reporter attached");
+        expect(probes.deviceIdReadStarted).toBe(false);
         expect(registry.get(environmentCatalog.catalogValueAtom).isReady).toBe(true);
-
-        // Resolving the Keychain read lets BackgroundActivity finish attaching in the background.
-        probes.resolveDeviceId?.("device-id-boot");
       } finally {
         for (const call of probes.networkStateCalls) {
           call.resolve({ isConnected: true, type: "WIFI" });
         }
-        probes.resolveDeviceId?.("device-id-boot");
         unmount();
         registry.dispose();
       }
@@ -349,8 +345,8 @@ describe("mobile cold-launch connection runtime boot path", () => {
           1_000,
         );
         expect(registry.get(environmentCatalog.catalogValueAtom).entries.has(envId)).toBe(true);
-        // Both boot services have reached their parked states before we allow a network change.
-        await waitFor(() => probes.deviceIdReadStarted, "offline reporter is parked on Keychain");
+        await waitFor(() => probes.reporterListeners.size === 1, "offline reporter attached");
+        expect(probes.deviceIdReadStarted).toBe(false);
         expect(probes.openSocketCalls).toHaveLength(0);
         expect(probes.penKeyReads).toBe(0);
         expect(probes.relayReads).toBe(0);
@@ -368,30 +364,20 @@ describe("mobile cold-launch connection runtime boot path", () => {
         await waitFor(() => probes.openSocketCalls.length > 0, "first dial after offline to online", 1_500);
         expect(probes.openSocketCalls).toEqual([{ nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa" }]);
 
-        // Wait for BackgroundActivity's deferred Keychain read, record AppState listeners before it
-        // attaches, resolve it, verify it adds its AppState listener, then dispose and assert 0 leaks.
-        await waitFor(
-          () => probes.deviceIdReadStarted,
-          "BackgroundActivity Keychain read started during offline boot",
-          1_000,
-        );
-        const appStateListenersBeforeReporter = probes.appStateListeners.size;
-        probes.resolveDeviceId?.("device-id-offline-boot");
-        await waitFor(
-          () => probes.appStateListeners.size > appStateListenersBeforeReporter,
-          "BackgroundActivity AppState listener attached after Keychain resolved",
-          1_000,
-        );
+        expect(probes.reporterListeners.size).toBe(1);
+        expect(probes.deviceIdReadStarted).toBe(false);
       } finally {
         for (const call of probes.networkStateCalls) {
           call.resolve({ isConnected: true, type: "WIFI" });
         }
-        probes.resolveDeviceId?.("device-id-offline-boot");
         unmount();
         registry.dispose();
       }
       await waitFor(
-        () => probes.networkStateListeners.size === 0 && probes.appStateListeners.size === 0,
+        () =>
+          probes.networkStateListeners.size === 0 &&
+          probes.appStateListeners.size === 0 &&
+          probes.reporterListeners.size === 0,
         "all native listeners cleaned up on runtime dispose",
         1_000,
       );

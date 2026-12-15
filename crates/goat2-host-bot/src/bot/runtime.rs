@@ -3,7 +3,8 @@
 //! forwards to it from the same `crate::bot::<module>::<fn>` paths it always called.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
@@ -13,7 +14,8 @@ use goat2_contracts::{
     QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
 };
 use goat2_host_core::bot::runtime::{
-    BotRuntime, BotRuntimeFactory, BriefHandle, ChildLane, PendingBrief, RemoteLane,
+    BoardWakeAdmit, BoardWakeTicket, BotRuntime, BotRuntimeFactory, BriefHandle, ChildLane,
+    PendingBrief, RemoteLane,
 };
 
 use super::brief::HandoffContext;
@@ -36,6 +38,7 @@ use crate::engine::EngineInput;
 #[derive(Debug, Default)]
 pub struct BotService {
     state: BotState,
+    board_wake_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl BotService {
@@ -128,8 +131,75 @@ fn lane(
     hold.map(|h| h.map(|h| goat2_host_core::bot::work_ledger::LaneHold::new(Box::new(h))))
 }
 
+struct BoardWakeGuard {
+    prepared: Option<Box<dyn BoardWakeTicket>>,
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl BoardWakeTicket for BoardWakeGuard {
+    fn sent(self: Box<Self>, input: &InputId) {
+        if let Some(prepared) = self.prepared {
+            prepared.sent(input);
+        }
+    }
+}
+
+impl BoardWakeTicket for super::board_collab::Prepared {
+    fn sent(self: Box<Self>, input: &InputId) {
+        (*self).sent(input);
+    }
+}
+
 #[async_trait]
 impl BotRuntime for BotService {
+    async fn board_wake_admit(
+        &self,
+        host: &Host,
+        wake: &goat2_host_ports::thread_rules::BoardWake,
+    ) -> BoardWakeAdmit {
+        // Only a bot's conversation takes board work through a flow: every other wake goes in as
+        // before, with no lock and no read (the actor's own request-id check keeps it one input).
+        if !super::board_collab::is_bot_conversation(host, &wake.thread) {
+            return BoardWakeAdmit::Deliver(None);
+        }
+        let lock = {
+            let mut locks = self
+                .board_wake_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            locks.retain(|_, lock| lock.strong_count() != 0);
+            match locks.get(&wake.request_id).and_then(Weak::upgrade) {
+                Some(lock) => lock,
+                None => {
+                    let lock = Arc::new(tokio::sync::Mutex::new(()));
+                    locks.insert(wake.request_id.clone(), Arc::downgrade(&lock));
+                    lock
+                }
+            }
+        };
+        let guard = lock.lock_owned().await;
+        let store = host.store().clone();
+        let thread = wake.thread.clone();
+        let request = wake.request_id.clone();
+        let prior = tokio::task::spawn_blocking(move || store.read_after(&thread, 0).map(|lines| {
+            lines.iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == request))
+        })).await;
+        let admitted = match prior {
+            Ok(Ok(true)) => BoardWakeAdmit::Deliver(None),
+            Ok(Ok(false)) => super::board_collab::admit_board_wake(host, wake).await,
+            _ => BoardWakeAdmit::Hold,
+        };
+        match admitted {
+            BoardWakeAdmit::Deliver(prepared) => {
+                BoardWakeAdmit::Deliver(Some(Box::new(BoardWakeGuard {
+                    prepared,
+                    _lock: guard,
+                })))
+            }
+            other => other,
+        }
+    }
+
     async fn switch_hub(
         &self,
         host: &Host,
@@ -192,7 +262,13 @@ impl BotRuntime for BotService {
         from: &InputSource,
         text: &str,
     ) {
-        super::input_accepted(host, card, input, from, text)
+        super::input_accepted(host, card, input, from, text);
+        if card.kind == ThreadKind::Bot
+            && *from == InputSource::System
+            && text.starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
+        {
+            super::board_collab::input_accepted(host, &card.id, input);
+        }
     }
 
     async fn output_allowed(&self, host: &Host, thread: &ThreadId) -> Result<(), String> {

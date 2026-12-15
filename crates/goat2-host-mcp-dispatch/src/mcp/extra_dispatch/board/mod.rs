@@ -9,13 +9,15 @@
 //! under the owner only in the sidebar (`organizedParentThreadId`) is never enrolled; it calls
 //! `board.join` and sees only events posted after that.
 //!
-//! A parked `board.wait` is only kept while something delivers board wakes (a listener on
-//! `host.board().effects()`, which the actor-wake lane registers). Without one, a wait with nothing
-//! ready is closed again and refused with `board_wake_unavailable`, so no thread ends its turn on a
-//! wake that never comes; a wait with events ready answers as usual.
+//! A parked `board.wait` is only kept while something delivers board wakes (a wake listener on
+//! `host.board().effects()`, which the actor-wake lane registers with `register_wake_listener`; a
+//! WebSocket live view never counts). Without one, a wait with nothing ready is closed again and
+//! refused with `board_wake_unavailable`, so no thread ends its turn on a wake that never comes; a
+//! wait with events ready answers as usual.
 
 mod access;
 mod errors;
+mod remote;
 
 use goat2_contracts::{BoardId, BoardPostResult, BoardWaitResult};
 use goat2_host_ports::board::{BoardError, BoardServiceError, BoardTool, dispatch_tool};
@@ -49,6 +51,9 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
             None,
         );
     };
+    if let Some(node) = remote::owner_peer(host, caller, &board_id) {
+        return remote::forward(host, caller, &node, path, args).await;
+    }
     let access = match Access::resolve(host, caller, &board_id) {
         Ok(access) => access,
         Err(error) => return errors::surface(error, None),
@@ -70,7 +75,7 @@ async fn refuse_unwakeable_park(host: &Host, board: &BoardId, value: Value) -> S
     let Ok(BoardWaitResult::Parked { waiter }) = serde_json::from_value(value.clone()) else {
         return SurfaceResult::ok(value);
     };
-    if host.board().effects().listener_count() > 0 {
+    if host.board().effects().has_wake_listener() {
         return SurfaceResult::ok(value);
     }
     let (board, waiter_id) = (board.clone(), waiter.waiter_id.clone());
@@ -132,7 +137,29 @@ async fn run(
                 let _membership = MEMBERSHIP.lock().await;
                 access.ensure_tree_membership(host).await?;
             }
-            dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
+            // A bot's post is a hand-off of this run: the wakes it causes are checked against the
+            // run's bot-to-bot flow, so the host records the run before the post commits, and takes
+            // the record back when the post committed nothing new.
+            let key = (tool == BoardTool::Post)
+                .then(|| args.get("clientRequestId").and_then(Value::as_str))
+                .flatten()
+                .map(str::to_owned);
+            let (thread, run) = (&caller.thread_id, &caller.run_id);
+            let noted = key.as_deref().is_some_and(|key| {
+                goat2_host_bot::bot::board_collab::note_post(host, &access.board, key, thread, run)
+            });
+            let done = dispatch_tool(service.as_ref(), &access.principal, tool, args).await;
+            let committed = done.as_ref().is_ok_and(|v| v["replayed"] != true);
+            if let (true, false, Some(key)) = (noted, committed, key.as_deref()) {
+                goat2_host_bot::bot::board_collab::forget_post(
+                    host,
+                    &access.board,
+                    key,
+                    thread,
+                    run,
+                );
+            }
+            done?
         }
     };
     if tool == BoardTool::Post {

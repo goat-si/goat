@@ -554,6 +554,11 @@ function useResidentThreadProjection(ref: ScopedThreadRef | null) {
   return thread?.projection ?? null;
 }
 
+export interface DirectRosterAccess {
+  readonly refreshing: boolean;
+  readonly isCurrent: () => boolean;
+}
+
 /**
  * GOAT Bot's conversation on this phone. With a member, the same environment session sends to
  * that member's own conversation once the environment's bot is confirmed.
@@ -565,6 +570,7 @@ export function useMobileGoatBotSession(
   /** One of the bot's chat tabs (#4246) the screen shows instead of its session thread; null = the session thread. */
   chatThreadId: ThreadId | null = null,
   main: BotProfile | null = null,
+  directRoster?: DirectRosterAccess,
 ) {
   const home = useMobileGoatBotHomeMode();
   const route = home.poolRoute;
@@ -671,7 +677,12 @@ export function useMobileGoatBotSession(
   const homeReady = home.loaded && mapped && (!!route || !selection.supported || goatBotHomeReadBack(selection));
   const connectionKey =
     connected && capable && mapped ? goatBotSessionKey({ environmentId, generation, homeKey }) : null;
+  // Keep the confirmed history and draft address while a direct roster read
+  // revalidates the member. It cannot authorize a send, including a late tap.
+  const refreshingRoster = directRoster?.refreshing === true;
+  const isRosterCurrent = directRoster?.isCurrent;
   const canOperate =
+    !refreshingRoster &&
     !refused &&
     canEnsure &&
     canIngest &&
@@ -735,6 +746,7 @@ export function useMobileGoatBotSession(
       !homeReady ||
       waiting ||
       connectionKey === null ||
+      refreshingRoster ||
       !canEnsure ||
       current.machine.ensure.state !== "idle"
     )
@@ -829,6 +841,7 @@ export function useMobileGoatBotSession(
     connectionKey,
     canOperate,
     canEnsure,
+    refreshingRoster,
     home.loaded,
     route,
     main?.botId,
@@ -1135,7 +1148,7 @@ export function useMobileGoatBotSession(
       (member === null || memberActive) &&
       refusedBy === null &&
       !permissionDenied &&
-      (availability === "connecting" ||
+      (availability === "connecting" || (refreshingRoster && confirmedBot !== null) ||
         (resolved.kind === "ready" && (!homeReady || confirmedBot === null))));
   const sessionSendBot =
     confirmedBot === null || member === null ? confirmedBot : memberBotRef(member, confirmedBot);
@@ -1167,7 +1180,7 @@ export function useMobileGoatBotSession(
       attachments: ReadonlyArray<DraftComposerAttachment> = [],
       routeTo?: GoatBotRouteTo,
     ) => {
-      if (!sendOwner || liveOwner.current !== sendOwner || !sendBot) return false;
+      if (!sendOwner || liveOwner.current !== sendOwner || !sendBot || isRosterCurrent?.() === false) return false;
       if (!text.trim() && attachments.length === 0) return false;
       if (!queue || !session) return false;
       if (selectedDestination.current?.connectionKey !== connectionKey ||
@@ -1181,7 +1194,7 @@ export function useMobileGoatBotSession(
       session.retain(key, attachments);
       return true;
     },
-    [sendOwner, liveOwner, sendBot, queue, session, taskId, connectionKey, route, selectedDestination],
+    [sendOwner, liveOwner, sendBot, queue, session, taskId, connectionKey, route, selectedDestination, isRosterCurrent],
   );
   // Bot chat tabs (#4246): open, close or reopen one of a bot's chats on the bot's own computer.
   const onChatTab = useCallback(
@@ -1189,7 +1202,7 @@ export function useMobileGoatBotSession(
       bot: Pick<BotProfile, "botId" | "environmentId">,
       action: MobileBotChatTabAction,
     ): Promise<{ readonly threadId: ThreadId } | { readonly error: string }> => {
-      if (relayed || !localBotCommandsAllowed(bot.environmentId)) {
+      if (relayed || isRosterCurrent?.() === false || !localBotCommandsAllowed(bot.environmentId)) {
         return { error: gt("Unavailable") };
       }
       const result = await runAtomCommand(appAtomRegistry, channelEnvironment.botChatTab, {
@@ -1200,11 +1213,12 @@ export function useMobileGoatBotSession(
         ? { threadId: (result.value as { readonly threadId: ThreadId }).threadId }
         : { error: botManageFailure(squashAtomCommandFailure(result)) };
     },
-    [gt, relayed],
+    [gt, relayed, isRosterCurrent],
   );
   const onAnswer = useCallback(
     (answer: string, answerTask?: ChannelTaskId, questionId?: ChannelQuestionId) => {
       if (!sendOwner || liveOwner.current !== sendOwner || !sendBot || !queue || !session) return false;
+      if (isRosterCurrent?.() === false) return false;
       if (selectedDestination.current?.connectionKey !== connectionKey ||
           !routeStillLive(session.route, sendBot.environmentId)) return false;
       const target = answerTask ?? taskId ?? undefined;
@@ -1213,13 +1227,13 @@ export function useMobileGoatBotSession(
       session.retain(queue.submit(answer, sendBot, [], target, asked), []);
       return true;
     },
-    [sendOwner, liveOwner, sendBot, queue, session, taskId, connectionKey, selectedDestination],
+    [sendOwner, liveOwner, sendBot, queue, session, taskId, connectionKey, selectedDestination, isRosterCurrent],
   );
   const onRetryInput = useCallback(
     (key: string) => {
-      if (sendOwner && liveOwner.current === sendOwner) queue?.retry(key);
+      if (sendOwner && liveOwner.current === sendOwner && isRosterCurrent?.() !== false) queue?.retry(key);
     },
-    [sendOwner, queue],
+    [sendOwner, queue, isRosterCurrent],
   );
   const onRetryAvailability = useCallback(() => {
     if (environmentId === null) return;

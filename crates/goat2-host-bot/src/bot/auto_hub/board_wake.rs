@@ -45,7 +45,7 @@ fn now_ms() -> u64 {
 
 /// Sends one board frame to the Pen member `node` within `wait`. A peer that does not advertise
 /// `board/1` is sent nothing ([BoardPeerError::UnsupportedPeer]).
-pub(crate) async fn board_peer_rpc(
+pub async fn board_peer_rpc(
     host: &Host,
     node: &str,
     body: PeerRpcBody,

@@ -355,6 +355,19 @@ pub fn is_external_boundary(host: &Host, thread_id: &ThreadId) -> bool {
     thread_capabilities(host, thread_id).1
 }
 
+/// A thread's board trust partition on this host: external for a channel conversation or a lineage
+/// that crosses an external boundary (a channel, a bot that is not the owner's, a remote launch).
+pub fn board_partition(host: &Host, thread: &ThreadId) -> goat2_contracts::BoardTrustPartition {
+    let id = thread.as_str();
+    match goat2_contracts::is_external_channel_thread_id(id)
+        || goat2_contracts::is_untrusted_channel_thread_id(id)
+        || is_external_boundary(host, thread)
+    {
+        true => goat2_contracts::BoardTrustPartition::External,
+        false => goat2_contracts::BoardTrustPartition::Personal,
+    }
+}
+
 /// [thread_capabilities]; with `through_own_remote_launch`, the remote launch of `thread_id`
 /// itself (its launch edge and the creation ceiling that launch forced) is not a boundary
 /// ([remote_launch_is_the_only_context_boundary]).

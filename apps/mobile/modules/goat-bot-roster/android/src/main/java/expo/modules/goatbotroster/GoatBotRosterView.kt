@@ -33,7 +33,7 @@ internal class RosterTile(context: Context, loader: RosterImageLoader) {
   val subtitle = rosterLabel(context)
   val unpin = RosterControl(context)
   val unpinIcon = RosterIconView(context)
-  val unpinText = rosterLabel(context)
+  val unpinText = rosterLabel(context).apply { gravity = Gravity.CENTER }
 }
 
 /** A listed bot: the open button (face, name, status line or chip, chevron) and its Pin button. */
@@ -93,7 +93,7 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
   internal val rows = LinkedHashMap<String, RosterRow>()
   internal val header = rosterLabel(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES }
   internal val more = RosterControl(context).apply { testId = "bots-show-more" }
-  private val moreText = rosterLabel(context)
+  private val moreText = rosterLabel(context).apply { gravity = Gravity.CENTER }
   private val frames = HashMap<View, Rect>()
 
   /** Height this view last measured for its width, in dp; what it asks Yoga for. */
@@ -310,11 +310,6 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
     frames[view] = Rect(dp(x), dp(y), dp(x) + dp(w), dp(y) + dp(h))
   }
 
-  private fun putControl(control: RosterControl, x: Double, y: Double, w: Double, h: Double) {
-    val slop = control.hitSlop
-    frames[control] = Rect(dp(x) - slop, dp(y) - slop, dp(x) + dp(w) + slop, dp(y) + dp(h) + slop)
-  }
-
   /** Frames every child for this width (dp) and returns the content height in dp (the React Native classes). */
   internal fun layoutContent(width: Double): Double {
     val model = model ?: return 0.0
@@ -371,19 +366,20 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
         } else {
           tile.button.place(tile.subtitle, 0, 0, 0, 0)
         }
-        putControl(tile.button, innerX, gridY, inner, buttonHeight)
+        put(tile.button, innerX, gridY, inner, buttonHeight)
         var tileHeight = buttonHeight
         if (row.unpin != null) {
           style(tile.unpinText, 13.0, 400, scale)
-          tile.unpin.hitSlop = dp(6.0)
           val textHeight = ceil(17 * scale)
-          val pillWidth = min(tileWidth, 2 + 10 + 14 + 4 + textWidthDp(tile.unpinText, row.unpin.text) + 10)
+          val pillWidth = min(tileWidth, max(48.0, 2 + 10 + 14 + 4 + textWidthDp(tile.unpinText, row.unpin.text) + 10))
           val pillHeight = max(36.0, textHeight + 8 + 2)
+          val targetHeight = max(48.0, pillHeight)
+          tile.unpin.fillInsetY = dp((targetHeight - pillHeight) / 2)
           tile.unpin.fill.cornerRadius = (dp(pillHeight) / 2f)
-          tile.unpin.place(tile.unpinIcon, dp(11.0), dp((pillHeight - 14) / 2), dp(14.0), dp(14.0))
-          tile.unpin.place(tile.unpinText, dp(29.0), dp((pillHeight - textHeight) / 2), dp(max(0.0, pillWidth - 40)), dp(textHeight))
-          putControl(tile.unpin, x + (tileWidth - pillWidth) / 2, gridY + buttonHeight + 4, pillWidth, pillHeight)
-          tileHeight += 4 + pillHeight
+          tile.unpin.place(tile.unpinIcon, dp(11.0), dp((targetHeight - 14) / 2), dp(14.0), dp(14.0))
+          tile.unpin.place(tile.unpinText, dp(29.0), dp((targetHeight - textHeight) / 2), dp(pillWidth - 40), dp(textHeight))
+          put(tile.unpin, x + (tileWidth - pillWidth) / 2, gridY + buttonHeight + 4, pillWidth, targetHeight)
+          tileHeight += 4 + targetHeight
         }
         lineHeight = max(lineHeight, tileHeight)
         x += tileWidth + around
@@ -403,7 +399,7 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
         val view = rows.getValue(row.id)
         style(view.name, 16.0, 600, scale)
         style(view.subtitle, 13.0, 400, scale, tabular = true)
-        val pinWidth = if (row.pin == null) 0.0 else 44.0
+        val pinWidth = if (row.pin == null) 0.0 else 48.0
         val buttonWidth = max(0.0, width - 12 - pinWidth)
         val textX = 20.0 + 34 + 14
         val textWidth = max(0.0, buttonWidth - 8 - 12 - 14 - textX)
@@ -430,22 +426,24 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
         view.button.place(view.subtitle, dp(textX), dp(subtitleY), dp(textWidth), dp(subtitleHeight))
         view.button.place(view.chip, dp(textX), dp(subtitleY), dp(chipWidth), dp(subtitleHeight))
         view.button.place(view.chevron, dp(buttonWidth - 8 - 12), dp((rowHeight - 12) / 2), dp(12.0), dp(12.0))
-        putControl(view.button, 0.0, y, buttonWidth, rowHeight)
-        view.pin.hitSlop = dp(2.0)
-        view.pin.place(view.pinIcon, dp(14.5), dp(14.5), dp(15.0), dp(15.0))
-        view.pin.fill.cornerRadius = dp(22.0).toFloat()
-        putControl(view.pin, width - 12 - 44, y + (rowHeight - 44) / 2, 44.0, 44.0)
+        put(view.button, 0.0, y, buttonWidth, rowHeight)
+        if (row.pin != null) {
+          val inset = dp((pinWidth - 15) / 2)
+          view.pin.place(view.pinIcon, inset, inset, dp(15.0), dp(15.0))
+          view.pin.fill.cornerRadius = dp(pinWidth) / 2f
+          put(view.pin, buttonWidth, y + (rowHeight - pinWidth) / 2, pinWidth, pinWidth)
+        }
         y += rowHeight
       }
       if (more.visibility == View.VISIBLE) {
         style(moreText, 14.0, 500, scale)
         val lineHeight = ceil(19 * scale)
-        val moreHeight = max(44.0, lineHeight + 16 + 2)
-        val moreWidth = min(max(0.0, width - 40), 2 + 14 + textWidthDp(moreText, model.more) + 14)
+        val moreHeight = max(48.0, lineHeight + 16 + 2)
+        val moreWidth = min(max(0.0, width - 40), max(48.0, 2 + 14 + textWidthDp(moreText, model.more) + 14))
         y += 8
         more.fill.cornerRadius = dp(moreHeight) / 2f
         more.place(moreText, dp(15.0), dp((moreHeight - lineHeight) / 2), dp(max(0.0, moreWidth - 30)), dp(lineHeight))
-        putControl(more, 20.0, y, moreWidth, moreHeight)
+        put(more, 20.0, y, moreWidth, moreHeight)
         y += moreHeight
       }
       y += 16

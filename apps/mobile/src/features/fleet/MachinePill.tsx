@@ -50,7 +50,10 @@ export function MachinePill(props: MachinePillProps) {
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ selected: props.active }}
       onPress={props.onPress}
-      className="min-h-[44px] justify-center active:opacity-70"
+      className={cn(
+        "min-h-[44px] min-w-[44px] justify-center active:opacity-70 android:min-h-[48px] android:min-w-[48px]",
+        !props.compact && "shrink",
+      )}
     >
       <Chip
         label={countText ? `${label} · ${countText}` : label}

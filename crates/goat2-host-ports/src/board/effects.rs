@@ -10,6 +10,11 @@
 //! and waiter wakes stay in [goat2_board::store::BoardStore::pending_deliveries] and
 //! [goat2_board::store::BoardStore::pending_wakes] until the host confirms them, and a live view
 //! re-reads the board after the last `seq` it showed.
+//!
+//! A listener that delivers board wakes to threads registers with [BoardEffectHub::register_wake_listener];
+//! only such a listener lets a `board.wait` park ([BoardEffectHub::has_wake_listener]). A live view
+//! (a WebSocket board subscription) or an outbox nudger registers with [BoardEffectHub::register]: it
+//! hears every change but wakes nobody, so it never makes a parked waiter look wakeable.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +29,8 @@ use super::BoardEffects;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BoardEffectListenerId(u64);
 
-type Listeners = Vec<(BoardEffectListenerId, Arc<dyn BoardEffects>)>;
+/// One registered listener: its id, whether it delivers board wakes, and the listener.
+type Listeners = Vec<(BoardEffectListenerId, bool, Arc<dyn BoardEffects>)>;
 
 /// Fans each committed board change out to every registered listener, in registration order.
 #[derive(Default)]
@@ -39,13 +45,24 @@ impl BoardEffectHub {
     }
 
     /// Adds a listener. It hears changes whose notification starts after it registered (best
-    /// effort; see the module docs for how a consumer reconciles).
+    /// effort; see the module docs for how a consumer reconciles). It does not count as a wake
+    /// listener ([Self::has_wake_listener]).
     pub fn register(&self, listener: Arc<dyn BoardEffects>) -> BoardEffectListenerId {
+        self.add(false, listener)
+    }
+
+    /// Adds a listener that delivers board wakes to threads (the actor-wake lane). While one is
+    /// registered, [Self::has_wake_listener] is true and a `board.wait` may park.
+    pub fn register_wake_listener(&self, listener: Arc<dyn BoardEffects>) -> BoardEffectListenerId {
+        self.add(true, listener)
+    }
+
+    fn add(&self, wakes: bool, listener: Arc<dyn BoardEffects>) -> BoardEffectListenerId {
         let id = BoardEffectListenerId(self.next_id.fetch_add(1, Ordering::Relaxed));
         self.listeners
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((id, listener));
+            .push((id, wakes, listener));
         id
     }
 
@@ -56,15 +73,39 @@ impl BoardEffectHub {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         let before = listeners.len();
-        listeners.retain(|(listener_id, _)| *listener_id != id);
+        listeners.retain(|(listener_id, _, _)| *listener_id != id);
         listeners.len() != before
     }
 
+    /// Every registered listener, wake listeners and live views alike.
     pub fn listener_count(&self) -> usize {
         self.listeners
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .len()
+    }
+
+    /// Whether a listener that delivers board wakes is registered: the gate for parking a
+    /// `board.wait`. A live view alone never makes this true.
+    pub fn has_wake_listener(&self) -> bool {
+        self.listeners
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(_, wakes, _)| *wakes)
+    }
+
+    /// Takes every wake listener off the hub and answers how many there were (tests: a host whose
+    /// wake delivery is not running, with its live views still listening).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_wake_listeners(&self) -> usize {
+        let mut listeners = self
+            .listeners
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = listeners.len();
+        listeners.retain(|(_, wakes, _)| !*wakes);
+        before - listeners.len()
     }
 
     /// Calls `each` for every listener, outside the lock (a listener may register or unregister), and
@@ -75,7 +116,7 @@ impl BoardEffectHub {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .map(|(_, listener)| Arc::clone(listener))
+            .map(|(_, _, listener)| Arc::clone(listener))
             .collect();
         for listener in listeners {
             if catch_unwind(AssertUnwindSafe(|| each(listener.as_ref()))).is_err() {

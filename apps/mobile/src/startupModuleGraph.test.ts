@@ -342,26 +342,17 @@ const LAZY_NATIVE_FILES = [
   "apps/mobile/modules/goat-pen/index.ts",
   "apps/mobile/src/native/lazy/penNative.ts",
 ];
-// These still start through other modules: composerImages only through composerContextClipboard
-// (attachmentUpload, composer-attachment-uploads and composerCameraRecovery are now deferred);
-// expo-notifications only through CloudAuthProvider -> remoteRegistration (notificationNavigation
-// is now deferred past Frame-0).
 const SHARED_STARTUP_IMPORTERS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
-  [
-    "expo-notifications",
-    ["apps/mobile/src/features/agent-awareness/remoteRegistration.ts"],
-  ],
   [
     "apps/mobile/src/features/fleet/FleetSwitcherSheet.tsx",
     ["apps/mobile/src/features/home/ThreadListFilters.tsx"],
   ],
-  [
-    "apps/mobile/src/lib/composerImages.ts",
-    ["apps/mobile/src/lib/composerContextClipboard.ts"],
-  ],
 ];
 
 const DEFERRED_WORKSPACE_AND_NAV_FILES = [
+  "apps/mobile/src/features/agent-awareness/remoteRegistration.ts",
+  "apps/mobile/src/features/agent-awareness/penLiveActivityBridge.ts",
+  "apps/mobile/src/features/watch/watchCompanionBridge.ts",
   "apps/mobile/src/features/home/HomeRouteScreen.tsx",
   "apps/mobile/src/features/workspace/BotsTabNewBotSheet.tsx",
   // Non-initial workspace tabs, conditional chrome, and modals stay off synchronous app start.
@@ -386,6 +377,10 @@ const DEFERRED_WORKSPACE_AND_NAV_FILES = [
   "apps/mobile/src/features/threads/ThreadArrangementHost.tsx",
 ];
 const DEFERRED_IOS_ONLY_WORKSPACE_FILES = [
+  "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
+  "apps/mobile/src/features/goat-bot/MobileBotRosterPanel.tsx",
+  "apps/mobile/src/features/threads/CustomSnoozeSheet.ios.tsx",
+  "apps/mobile/src/lib/composerImages.ts",
   "apps/mobile/src/features/workspace/WorkspaceSidebarTabs.ios.tsx",
   "apps/mobile/src/lib/highlights.ts",
   "apps/mobile/src/features/settings/SettingsMemoryEntryPoints.tsx",
@@ -394,10 +389,15 @@ const DEFERRED_ANDROID_ONLY_WORKSPACE_FILES = [
   "apps/mobile/src/features/workspace/BotsTabScreen.tsx",
 ];
 const DEFERRED_STARTUP_PACKAGES = [
+  "expo-notifications",
+  "expo-widgets",
   "expo-quick-actions",
 ];
 const DEFERRED_IOS_STARTUP_PACKAGES = [
   ...DEFERRED_STARTUP_PACKAGES,
+  "@expo/ui",
+  "@legendapp/list",
+  "@react-native-menu/menu",
   "expo-audio",
   "expo-video",
   "react-native-enriched-markdown",

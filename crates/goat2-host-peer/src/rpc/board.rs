@@ -407,9 +407,20 @@ pub fn launched_on<'a>(
     node: &str,
     thread: &ThreadId,
 ) -> bool {
+    launch_origin(dispatched, node, thread).is_some()
+}
+
+/// The thread here that launched `thread` on `node` (this host's dispatch ledger), if this host
+/// launched it there.
+pub fn launch_origin<'a>(
+    dispatched: impl IntoIterator<Item = &'a DispatchedThread>,
+    node: &str,
+    thread: &ThreadId,
+) -> Option<ThreadId> {
     dispatched
         .into_iter()
-        .any(|d| d.remote_peer_node_id == node && d.remote_thread_id.as_ref() == Some(thread))
+        .find(|d| d.remote_peer_node_id == node && d.remote_thread_id.as_ref() == Some(thread))
+        .map(|d| d.origin_thread_id.clone())
 }
 
 /// `node` launched this host's `thread` (its launch bindings).

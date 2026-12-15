@@ -64,6 +64,18 @@ export function subscribePoolOwners(listener: () => void) {
   };
 }
 export const poolOwnerSnapshot = () => readings;
+
+// Each applied reading is immutable and replaced on any change of session, grant or
+// mapping. Compare only this route's two ends so an unrelated peer cannot retire it.
+export function poolReadingsCurrent(
+  snapshot: Readings,
+  source: string,
+  target: string | null,
+) {
+  return readings.get(source) === snapshot.get(source) &&
+    (target === null || readings.get(target) === snapshot.get(target));
+}
+
 function changed() {
   for (const notify of listeners) notify();
 }

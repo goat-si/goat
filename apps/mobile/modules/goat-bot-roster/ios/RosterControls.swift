@@ -5,8 +5,6 @@ import UIKit
 class RosterControl: UIControl {
   var pressedAlpha: CGFloat = 1
   var pressedBackground: UIColor?
-  /// Extra touch area around the frame (React Native hitSlop).
-  var hitSlop: CGFloat = 0
   var onTap: (() -> Void)?
 
   override init(frame: CGRect) {
@@ -38,7 +36,7 @@ class RosterControl: UIControl {
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    bounds.insetBy(dx: -hitSlop, dy: -hitSlop).contains(point)
+    bounds.contains(point)
   }
 
   /// Accessibility frame follows the button's frame, not its subviews.
@@ -94,6 +92,7 @@ final class RosterTileView: UIView {
   let name = UILabel()
   let subtitle = UILabel()
   let unpin = RosterControl()
+  let unpinPill = UIView()
   let unpinIcon = RosterIconView()
   let unpinText = UILabel()
 
@@ -110,10 +109,12 @@ final class RosterTileView: UIView {
       button.addSubview(label)
     }
     unpin.pressedAlpha = 0.75
-    unpin.hitSlop = 6
-    unpin.layer.borderWidth = 1
+    unpinPill.isUserInteractionEnabled = false
+    unpinPill.layer.borderWidth = 1
+    unpin.addSubview(unpinPill)
     unpin.addSubview(unpinIcon)
     unpinText.isAccessibilityElement = false
+    unpinText.textAlignment = .center
     unpin.addSubview(unpinText)
     addSubview(unpin)
   }

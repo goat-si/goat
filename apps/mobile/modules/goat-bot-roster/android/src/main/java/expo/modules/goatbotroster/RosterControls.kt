@@ -34,11 +34,12 @@ class RosterControl(context: Context) : ViewGroup(context) {
       field = value
       if (!isPressed) alpha = value
     }
-  /**
-   * Extra touch area around the visual frame in px (React Native hitSlop): the roster lays this control out
-   * that much larger on every side, and the fill and children sit inset by it.
-   */
-  var hitSlop = 0
+  /** Keep a compact pill inside the full control without changing its touch or child frames. */
+  var fillInsetY = 0
+    set(value) {
+      field = value
+      invalidate()
+    }
   var testId: String? = null
   var onTap: (() -> Unit)? = null
   val frames = HashMap<View, Rect>()
@@ -71,7 +72,7 @@ class RosterControl(context: Context) : ViewGroup(context) {
 
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
     for ((child, frame) in frames) {
-      child.layout(frame.left + hitSlop, frame.top + hitSlop, frame.right + hitSlop, frame.bottom + hitSlop)
+      child.layout(frame.left, frame.top, frame.right, frame.bottom)
     }
   }
 
@@ -87,7 +88,7 @@ class RosterControl(context: Context) : ViewGroup(context) {
   }
 
   override fun onDraw(canvas: Canvas) {
-    fill.setBounds(hitSlop, hitSlop, width - hitSlop, height - hitSlop)
+    fill.setBounds(0, fillInsetY, width, height - fillInsetY)
     fill.draw(canvas)
     super.onDraw(canvas)
   }

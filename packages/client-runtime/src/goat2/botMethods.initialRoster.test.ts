@@ -69,7 +69,7 @@ const sessionSetup = Effect.gen(function* () {
   });
   const list = (expectedPoolOwner = expected) =>
     client[channels.listBots]({ expectedPoolOwner, includeDeleted: true }).pipe(Effect.forkScoped);
-  return { sync, standalone: Queue.take(local), changed: Queue.take(changes), client, host, open, status, statusId, list };
+  return { sync, standalone: Queue.take(local), changed: Queue.take(changes), changes, client, host, open, status, statusId, list };
 });
 
 const expectUnavailable = (read: Fiber.Fiber<unknown, unknown>) =>
@@ -547,6 +547,147 @@ it.effect("a queued old catch-up cannot complete a reset that has only one row",
 function cardsFor(host: ReturnType<typeof makeHostDouble>) {
   return host.sent.filter(frame => frame.type === "subscribe_cards");
 }
+
+it.effect("ordinary standalone reads never return an incomplete main, even on the next call", () =>
+  Effect.gen(function* () {
+    const { client, host, standalone, changed } = yield* sessionSetup;
+    for (const count of [1, 2]) {
+      const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+      yield* flush;
+      expect(cardsFor(host)).toHaveLength(count);
+      const subId = yield* standalone;
+      host.push({ type: "bot_changed", subId, bot: main });
+      yield* changed;
+      yield* expectUnavailable(read);
+      expect(host.sent.some(f => f.type === "unsubscribe" && f.subId === subId)).toBe(true);
+    }
+  }));
+
+for (const source of ["standalone", "shell"]) {
+  it.effect("ordinary solo recovery excludes an abandoned " + source + " member", () =>
+    Effect.gen(function* () {
+      const { client, host, standalone, changed, changes, open } = yield* sessionSetup;
+      const abandoned = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+      const old = yield* standalone;
+      host.push({ type: "bot_changed", subId: old, bot: member });
+      yield* changed;
+      yield* Fiber.interrupt(abandoned);
+      const shell = source === "shell" ? yield* open : undefined;
+      const read = yield* client[channels.listBots]({ includeDeleted: true }).pipe(Effect.forkScoped);
+      yield* flush;
+      expect(cardsFor(host)).toHaveLength(2);
+      expect(read.pollUnsafe()).toBeUndefined();
+      if (shell) {
+        shell.bot(main);
+        shell.caught();
+      } else {
+        const subId = yield* standalone;
+        host.push({ type: "bot_changed", subId, bot: main });
+        host.push({ type: "cards_caught_up", subId, cursor: { epoch: "fresh", cardSeq: 1 } });
+      }
+      expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped"]);
+      yield* flush;
+      // One event for the main and one for dropping the abandoned member.
+      expect(yield* Queue.size(changes)).toBe(2);
+      expect((yield* client[channels.listBots]({})).bots.map(b => b.botId)).toEqual(["mapped"]);
+      expect(cardsFor(host)).toHaveLength(2);
+    }));
+}
+
+it.effect("a status command can use its known target but that row does not prove a subsequent list", () =>
+  Effect.gen(function* () {
+    const { client, host, standalone, changed } = yield* sessionSetup;
+    const status = yield* client[channels.getBotStatus]({ botId: BotId.make(member.botId) }).pipe(Effect.forkScoped);
+    const old = yield* standalone;
+    host.push({ type: "bot_changed", subId: old, bot: member });
+    yield* changed;
+    yield* TestClock.adjust("3 seconds");
+    expect((yield* Fiber.join(status)).bot?.threadId).toBe(member.sessionThreadId);
+    const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+    yield* flush;
+    expect(cardsFor(host)).toHaveLength(2);
+    const subId = yield* standalone;
+    host.push({ type: "bot_changed", subId, bot: main });
+    host.push({ type: "cards_caught_up", subId, cursor: { epoch: "fresh", cardSeq: 1 } });
+    expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped"]);
+  }));
+
+it.effect("a canceled direct refresh cannot overwrite a completed ordinary roster", () =>
+  Effect.gen(function* () {
+    const { client, host, standalone, status, list, changed } = yield* sessionSetup;
+    const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+    const subId = yield* standalone;
+    host.push({ type: "bot_changed", subId, bot: main });
+    host.push({ type: "cards_caught_up", subId, cursor: { epoch: "first", cardSeq: 1 } });
+    yield* changed;
+    yield* Fiber.join(read);
+    status(owner);
+    const refresh = yield* list();
+    const pending = yield* standalone;
+    host.push({ type: "bot_changed", subId: pending, bot: { ...main, name: "Unconfirmed" } });
+    yield* flush;
+    yield* Fiber.interrupt(refresh);
+    expect((yield* client[channels.listBots]({})).bots.map(b => b.name)).toEqual(["Hub"]);
+  }));
+
+it.effect("ordinary shell reads fail on timeout and recover at genuine solo catch-up", () =>
+  Effect.gen(function* () {
+    const { client, host, bot, caught, changed, sync } = yield* setup;
+    bot(main);
+    yield* changed;
+    yield* expectUnavailable(yield* client[channels.listBots]({}).pipe(Effect.forkScoped));
+    caught();
+    yield* Queue.take(sync);
+    expect((yield* client[channels.listBots]({})).bots.map(b => b.botId)).toEqual(["mapped"]);
+    expect(cardsFor(host)).toHaveLength(1);
+  }));
+
+for (const code of ["permission_denied", "not_authorized"]) {
+  it.effect("ordinary reads honor " + code + " before catch-up and do not retry", () =>
+    Effect.gen(function* () {
+      const { client, host, standalone, changed } = yield* sessionSetup;
+      const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+      const subId = yield* standalone;
+      host.push({ type: "bot_changed", subId, bot: main });
+      yield* changed;
+      host.push({ type: "error", subId, code, message: "denied" });
+      expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "forbidden" });
+      expect(yield* Effect.flip(client[channels.listBots]({}))).toMatchObject({ reason: "forbidden" });
+      expect(cardsFor(host)).toHaveLength(1);
+    }));
+}
+
+it.effect("a status refusal ends an ordinary read without waiting for cards or timeout", () =>
+  Effect.gen(function* () {
+    const { client, host, statusId, standalone } = yield* sessionSetup;
+    const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+    const subId = yield* standalone;
+    host.push({ type: "error", subId: statusId, code: "permission_denied", message: "denied" });
+    yield* flush;
+    expect(read.pollUnsafe()?._tag).toBe("Failure");
+    expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "forbidden" });
+    expect(host.sent.some(f => f.type === "unsubscribe" && f.subId === subId)).toBe(true);
+  }));
+
+it.effect("a status refusal takes precedence over an ordinary complete answer", () =>
+  Effect.gen(function* () {
+    const { client, host, statusId, bot, caught, sync } = yield* setup;
+    bot(main);
+    caught();
+    yield* Queue.take(sync);
+    host.push({ type: "error", subId: statusId, code: "permission_denied", message: "denied" });
+    expect(yield* Effect.flip(client[channels.listBots]({}))).toMatchObject({ reason: "forbidden" });
+  }));
+
+it.effect("ordinary projection cannot turn a malformed member into a solo success", () =>
+  Effect.gen(function* () {
+    const { client, bot, caught, sync } = yield* setup;
+    bot(main);
+    bot({ ...member, face: null });
+    caught();
+    yield* Queue.take(sync);
+    expect(yield* Effect.flip(client[channels.listBots]({}))).toMatchObject({ reason: "delivery_failed" });
+  }));
 
 for (const first of ["direct", "ordinary"]) {
   it.effect(first + " standalone read shares one complete local answer with concurrent readers", () =>

@@ -9,11 +9,13 @@ const mocks = vi.hoisted(() => ({
   openSettings: vi.fn(),
   selectTab: vi.fn(),
   selectDetail: vi.fn(),
+  preloadPolicy: vi.fn(),
   alert: vi.fn(),
   uuidCount: 0,
   colorEditable: false,
   readable: true,
   appState: "active",
+  focused: true,
   navState: { index: 0, routes: [{ key: "workspace" }] } as {
     index: number;
     routes: Array<{ key: string; params?: object }>;
@@ -42,6 +44,7 @@ const mocks = vi.hoisted(() => ({
     accountEmail: "",
   },
   workspace: {
+    state: { isLoadingConnections: false as boolean },
     environments: [] as Array<{
       readonly environmentId: string;
       readonly environmentLabel: string;
@@ -50,6 +53,11 @@ const mocks = vi.hoisted(() => ({
   },
   roster: {
     waitingForRoster: false,
+    rosterPending: false,
+    displayOnlyRefresh: false,
+    refusedBy: null as string | null,
+    rosterSession: {},
+    isRosterCurrent: (): boolean => true,
     homeBotRef: null as { readonly environmentId: string; readonly threadId: string } | null,
     environmentId: "env-uuid-mac" as string | null,
     computerLabel: "Mac Studio" as string | null,
@@ -225,7 +233,7 @@ vi.mock("@legendapp/list/react-native", () => ({
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => mocks.focused,
   useNavigation: () => ({
     navigate: mocks.navigate,
     getParent: () => undefined,
@@ -369,7 +377,10 @@ vi.mock("./AccountMenuPopover", () => ({
   ),
 }));
 vi.mock("./useSelectWorkspaceDetail", () => ({
-  useSelectWorkspaceDetail: () => mocks.selectDetail,
+  useSelectWorkspaceDetail: (...args: unknown[]) => {
+    mocks.preloadPolicy(...args);
+    return mocks.selectDetail;
+  },
 }));
 vi.mock("./useSelectWorkspaceTab", () => ({
   useSelectWorkspaceTab: () => mocks.selectTab,
@@ -498,6 +509,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.uuidCount = 0;
     mocks.colorEditable = false;
     mocks.readable = true;
+    mocks.focused = true;
     mocks.appState = "active";
     mocks.navState = { index: 0, routes: [{ key: "workspace" }] };
     mocks.manage.canCreate = true;
@@ -508,6 +520,11 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.supportsMembers = true;
     mocks.roster.membersUnknown = false;
     mocks.roster.waitingForRoster = false;
+    mocks.roster.rosterPending = false;
+    mocks.roster.displayOnlyRefresh = false;
+    mocks.roster.refusedBy = null;
+    mocks.roster.rosterSession = {};
+    mocks.roster.isRosterCurrent = () => true;
     mocks.roster.listedBots = [];
     mocks.roster.retryBots = vi.fn();
     mocks.roster.connected = true;
@@ -616,6 +633,22 @@ describe("BotsTabScreen live production data", () => {
       act(() => manage?.click());
       expect(mocks.openSettings).toHaveBeenCalledOnce();
       expect(mocks.roster.retryBots).not.toHaveBeenCalled();
+    } finally {
+      screen.unmount();
+    }
+  });
+
+  it("explains lost Home access even while another machine is online", () => {
+    mocks.workspace.environments = [{ environmentId: "peer", environmentLabel: "Peer", connectionState: "connected" }];
+    mocks.roster.environmentId = null;
+    mocks.roster.connected = false;
+    mocks.roster.refusedBy = "Home";
+    mocks.roster.bots = [];
+    const screen = renderBots();
+    try {
+      expect(screen.host.textContent).toContain("GOAT on Home did not accept this device");
+      expect(screen.host.textContent).not.toContain("Try again");
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
     } finally {
       screen.unmount();
     }
@@ -988,6 +1021,23 @@ describe("BotsTabScreen live production data", () => {
     });
 
     unmount();
+  });
+
+  it("waits for the connection catalog before offering first-time pairing", () => {
+    mocks.workspace.state.isLoadingConnections = true;
+    const screen = renderBots();
+    try {
+      expect(screen.host.textContent).not.toContain("Pair your GOAT machine");
+      expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", true);
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).not.toBeNull();
+      mocks.workspace.state.isLoadingConnections = false;
+      screen.redraw();
+      expect(screen.host.textContent).toContain("Pair your GOAT machine");
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+    } finally {
+      mocks.workspace.state.isLoadingConnections = false;
+      screen.unmount();
+    }
   });
 
   it("keeps the Pen 2 QR pairing card when no machines are paired", () => {
@@ -1767,6 +1817,188 @@ describe("BotsTabScreen live production data", () => {
       screen.unmount();
     });
 
+    it("does not park idle route work on an offline or unpaired Home with unknown capabilities", () => {
+      mocks.roster.membersUnknown = true;
+      mocks.roster.connected = false;
+      mocks.roster.environmentId = null;
+      const screen = renderBots();
+      try {
+        expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", false);
+        mocks.workspace.environments = [
+          { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "offline" },
+        ];
+        mocks.roster.environmentId = "env-uuid-mac";
+        screen.redraw();
+        expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", false);
+      } finally {
+        screen.unmount();
+      }
+    });
+
+    it.each([true, false])("keeps the grid footprint without a false solo during owner checks (native %s)", (linked) => {
+      mocks.nativeLinked = linked;
+      setRoster(4);
+      const screen = renderBots();
+      try {
+        mocks.roster.bots = [];
+        mocks.roster.rosterPending = true;
+        mocks.roster.waitingForRoster = true;
+        mocks.roster.canRetryBots = false;
+        screen.redraw();
+        const slots = screen.host.querySelector('[data-testid="bots-roster-pending"]');
+        expect(slots?.querySelectorAll('[data-testid="bots-pending-tile"]')).toHaveLength(3);
+        expect(slots?.querySelectorAll('[data-testid="bots-pending-row"]')).toHaveLength(2);
+        expect(screen.host.querySelector('[data-testid="native-roster"]')).toBeNull();
+        expect(screen.host.querySelector('button[aria-label^="Open "]')).toBeNull();
+        expect(screen.host.querySelector('[data-testid="bots-connection-status-strip"]')).toBeNull();
+        expect(screen.host.textContent).not.toContain("Member 1");
+        expect(screen.host.textContent).toContain("Syncing your bots and recent activity.");
+        mocks.roster.rosterPending = false;
+        mocks.roster.waitingForRoster = false;
+        setRoster(0);
+        screen.redraw();
+        expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+        if (linked) expect(latest().model.rows.map(row => row.id)).toEqual(["main"]);
+        else expect(screen.host.querySelectorAll('button[aria-label^="Open GOAT"]')).toHaveLength(1);
+      } finally {
+        screen.unmount();
+      }
+    });
+
+    it("preserves visible profiles during a refresh without accepting actions from the old proof", () => {
+      mocks.nativeLinked = true;
+      setRoster(3);
+      const screen = renderBots();
+      const before = latest();
+      try {
+        mocks.roster.displayOnlyRefresh = true;
+        screen.redraw();
+        const during = latest();
+        expect(during.model.rows.map(row => row.name)).toEqual(before.model.rows.map(row => row.name));
+        expect(during.model.epoch).not.toBe(before.model.epoch);
+        expect(during.model.populated).toBe(false);
+        expect(screen.host.querySelector('[data-testid="bots-connection-status-strip"]')).toBeNull();
+        for (const view of [before, during]) {
+          act(() => view.onAction({ kind: "open", botId: "bot-1", epoch: view.model.epoch }));
+          act(() => view.onAction({ kind: "pin", botId: "bot-3", epoch: view.model.epoch }));
+        }
+        expect(mocks.selectDetail).not.toHaveBeenCalled();
+        mocks.roster.displayOnlyRefresh = false;
+        screen.redraw();
+        expect(latest().model.rows.filter(row => row.section === "pinned")).toHaveLength(3);
+        const renewed = latest();
+        mocks.roster.rosterSession = {};
+        screen.redraw();
+        expect(latest().model.epoch).not.toBe(renewed.model.epoch);
+        act(() => renewed.onAction({ kind: "open", botId: "bot-1", epoch: renewed.model.epoch }));
+        expect(mocks.selectDetail).not.toHaveBeenCalled();
+      } finally {
+        screen.unmount();
+      }
+    });
+
+    it.each([true, false])("checks the current grant before opening or pinning (native %s)", (linked) => {
+      mocks.nativeLinked = linked;
+      setRoster(3);
+      let current = true;
+      mocks.roster.isRosterCurrent = () => current;
+      const screen = renderBots();
+      try {
+        current = false;
+        if (linked) {
+          const view = latest();
+          for (const kind of ["open", "pin"]) {
+            act(() => view.onAction({ kind, botId: "bot-3", epoch: view.model.epoch }));
+          }
+        } else {
+          for (const label of ["Open Member 3", "Pin Member 3"]) {
+            const button = screen.host.querySelector<HTMLButtonElement>('button[aria-label^="' + label + '"]');
+            expect(button).not.toBeNull();
+            act(() => button?.click());
+          }
+        }
+        expect(mocks.selectDetail).not.toHaveBeenCalled();
+        expect(defaultHotShellKvStore.getStringSync(MOBILE_BOT_PINNED_KEY)).toBeFalsy();
+      } finally {
+        screen.unmount();
+      }
+    });
+
+    it("does not flash recovery actions while a paired Home is loading", () => {
+      vi.useFakeTimers();
+      setRoster(2);
+      mocks.roster.waitingForRoster = true;
+      mocks.roster.canRetryBots = false;
+      mocks.roster.bots = [];
+      const screen = renderBots();
+      try {
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        act(() => vi.advanceTimersByTime(1_500));
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        mocks.focused = false;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(10_000));
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        mocks.focused = true;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(8_000));
+        expect(screen.host.textContent).toContain("Manage machines");
+        mocks.roster.waitingForRoster = false;
+        setRoster(2);
+        screen.redraw();
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        expect(botButtonLabels(screen.host)).toHaveLength(3);
+      } finally {
+        screen.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the same rows and gives feedback for a slow refresh without flashing on fast refresh", () => {
+      vi.useFakeTimers();
+      setRoster(3);
+      const screen = renderBots();
+      const label = "Syncing your bots and recent activity.";
+      try {
+        const grid = screen.host.querySelector('[data-testid="bots-pinned-grid"]');
+        mocks.roster.displayOnlyRefresh = true;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(100));
+        expect(screen.host.textContent).not.toContain(label);
+        mocks.roster.displayOnlyRefresh = false;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(500));
+        expect(screen.host.textContent).not.toContain(label);
+        mocks.roster.displayOnlyRefresh = true;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(300));
+        expect(screen.host.textContent).toContain(label);
+        expect(screen.host.querySelector('[data-testid="bots-pinned-grid"]')).toBe(grid);
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        mocks.roster.displayOnlyRefresh = false;
+        screen.redraw();
+        expect(screen.host.textContent).not.toContain(label);
+        expect(mocks.selectDetail).not.toHaveBeenCalled();
+      } finally {
+        screen.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps an explicit retry immediately usable during an incomplete answer", () => {
+      setRoster(3);
+      mocks.roster.bots = [];
+      mocks.roster.waitingForRoster = true;
+      mocks.roster.canRetryBots = true;
+      const screen = renderBots();
+      try {
+        act(() => screen.host.querySelector<HTMLButtonElement>('button[aria-label="Try again"]')?.click());
+        expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
+      } finally {
+        screen.unmount();
+      }
+    });
+
     it("counts only real roster data as populated", () => {
       mocks.nativeLinked = true;
       mocks.workspace.environments = [
@@ -1774,7 +2006,13 @@ describe("BotsTabScreen live production data", () => {
       ];
       mocks.roster.waitingForRoster = true;
       const waiting = renderBots();
-      expect(latest().model.populated).toBe(false);
+      expect(mocks.nativeViews).toHaveLength(0);
+      expect(waiting.host.querySelector('[data-testid="bots-roster-pending"]')).not.toBeNull();
+      expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", true);
+      setRoster(2);
+      waiting.redraw();
+      expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", false);
+      mocks.roster.bots = [{ kind: "main", profile: null }];
       waiting.unmount();
       mocks.roster.waitingForRoster = false;
       const settled = renderBots();

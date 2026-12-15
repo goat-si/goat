@@ -69,3 +69,10 @@ posting its withheld answer. The Bot guard now marks the internal run on the
 active firing under the thread fence. The watcher checks that exact run ID
 before any fallback. Dropping the firing clears the decision. The marker stays
 in memory and changes no persisted or wire format.
+
+## PR 6108 base update
+
+Merged `d38beb6538e35222866b26a84d1ec98b7bf49737` into `a13ebc585dffd8e32174dc814eafa24438aae9c2`.
+Both branches appended tests to `crates/goat2-host/tests/board_bot_collab.rs`.
+Compared the three Git stages and verified the resolution is byte-for-byte the
+upstream file followed by the PR's internal-steer test. All 11 tests remain.

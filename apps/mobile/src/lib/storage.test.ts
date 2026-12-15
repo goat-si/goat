@@ -43,8 +43,8 @@ const mocks = vi.hoisted(() => {
           run({ execAsync: () => Promise.resolve() }),
       ),
       getFirstAsync: vi.fn((sql: string) => {
-        if (sql.includes("PRAGMA user_version")) {
-          return Promise.resolve({ user_version: 1 });
+        if (sql.includes("pragma_user_version")) {
+          return Promise.resolve({ user_version: 1, required_objects: 0 });
         }
         if (loadPreferencesFails) {
           return Promise.reject(new Error("database unavailable"));

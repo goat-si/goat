@@ -632,6 +632,571 @@ async fn a_worker_started_by_board_work_reports_back_internally() {
 }
 
 #[tokio::test]
+async fn board_person_post_wakes_bot_as_internal_root() {
+    use goat2_contracts::{BoardEventKind, BoardPostInput, BoardTrustPartition};
+    use goat2_host_ports::board::{
+        AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardService, BoardStore,
+    };
+    let t = setup().await;
+    let (a, b, _) = bots(&t);
+    let store = t.host.board().store();
+    let board = store
+        .create_board(
+            &a,
+            BoardTrustPartition::Personal,
+            BoardEffectiveWakePolicy::Always,
+        )
+        .unwrap()
+        .board_id;
+    let member = store
+        .add_child(&board, &b, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    t.host
+        .board()
+        .service()
+        .post(
+            &AuthenticatedPrincipal::Person,
+            BoardPostInput {
+                board_id: board,
+                kind: BoardEventKind::Instruction,
+                text: "person board root".into(),
+                to: vec![member],
+                broadcast: false,
+                reply_to: None,
+                urgent: false,
+                attachment_ids: vec![],
+                client_request_id: "person-root".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let cb = caller(&t, &b).await;
+    assert_eq!(
+        reply_sink::run_sink(&t.host, &cb.run_id),
+        ReplySink::InternalBoard
+    );
+    eventually("the root was taken", || {
+        flows(&t)
+            .flows
+            .iter()
+            .any(|f| f.hops.iter().any(|h| h.hop == 0 && h.taken))
+    })
+    .await;
+    let person = t
+        .host
+        .mcp()
+        .user_send(
+            &cb,
+            UserSendArgs {
+                kind: NotifyKind::Ack,
+                text: "private board work".into(),
+            },
+        )
+        .await;
+    assert_eq!(refused(&person), "internal_board_run");
+    let channel = t
+        .host
+        .mcp()
+        .telegram_tool(
+            &cb,
+            "telegram.send",
+            serde_json::json!({"text": "private board work"}),
+        )
+        .await;
+    assert_eq!(refused(&channel), "internal_board_run");
+    assert!(person_lines(&t, &b).is_empty());
+    t.host.shutdown().await;
+}
+
+async fn post_to_board(
+    t: &T,
+    board: &goat2_contracts::BoardId,
+    from: goat2_host_ports::board::AuthenticatedPrincipal,
+    to: &goat2_contracts::BoardMemberId,
+    key: &str,
+) -> goat2_contracts::BoardEventId {
+    use goat2_contracts::{BoardEventKind, BoardPostInput};
+    use goat2_host_ports::board::{AuthenticatedPrincipal, BoardService};
+    // A thread posts the way its agent does: board.post through the MCP board handler, from its
+    // active run (which records the run that wrote the post).
+    if let AuthenticatedPrincipal::Thread { thread_key, .. } = &from {
+        let author = caller(t, thread_key).await;
+        let args = serde_json::json!({"boardId": board, "kind": "instruction", "text": key, "to": [to], "clientRequestId": key});
+        let posted = t
+            .host
+            .mcp()
+            .dispatch_extra(&author, "board.post", args)
+            .await
+            .expect("board.post is a host extra path");
+        let SurfaceResult::Ok { value, .. } = posted else {
+            panic!("board.post {key}: {posted:?}");
+        };
+        let id = value["event"]["eventId"].as_str().unwrap();
+        return goat2_contracts::BoardEventId::new(id);
+    }
+    t.host
+        .board()
+        .service()
+        .post(
+            &from,
+            BoardPostInput {
+                board_id: board.clone(),
+                kind: BoardEventKind::Instruction,
+                text: key.into(),
+                to: vec![to.clone()],
+                broadcast: false,
+                reply_to: None,
+                urgent: false,
+                attachment_ids: vec![],
+                client_request_id: key.into(),
+            },
+        )
+        .await
+        .unwrap()
+        .event
+        .event_id
+}
+
+async fn caller_at_hop(t: &T, thread: &ThreadId, hop: u32) -> Caller {
+    let caller = caller(t, thread).await;
+    eventually("the run took its board hop", || {
+        board_collab::run_cursor(&t.host, &caller.run_id).is_some_and(|cursor| cursor.hop == hop)
+    })
+    .await;
+    caller
+}
+
+#[tokio::test]
+async fn board_posts_refuse_a_three_bot_ring() {
+    use goat2_contracts::{BoardMembersInput, BoardTrustPartition};
+    use goat2_host_ports::board::{
+        AuthenticatedPrincipal as Principal, BoardEffectiveWakePolicy as Wake, BoardStore,
+    };
+    let t = setup().await;
+    let (a, b, c) = bots(&t);
+    let store = t.host.board().store();
+    let board = store
+        .create_board(&a, BoardTrustPartition::Personal, Wake::Always)
+        .unwrap()
+        .board_id;
+    let mb = store
+        .add_child(&board, &b, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let mc = store
+        .add_child(&board, &c, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let ma = store
+        .members(
+            &Principal::Person,
+            &BoardMembersInput {
+                board_id: board.clone(),
+                include_inactive: false,
+            },
+        )
+        .unwrap()
+        .members
+        .into_iter()
+        .find(|m| m.thread_key == a)
+        .unwrap()
+        .member_id;
+    post_to_board(&t, &board, Principal::Person, &ma, "ring-root").await;
+    caller_at_hop(&t, &a, 0).await;
+    post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(a.clone()),
+        &mb,
+        "ring-ab",
+    )
+    .await;
+    caller_at_hop(&t, &b, 1).await;
+    post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(b.clone()),
+        &mc,
+        "ring-bc",
+    )
+    .await;
+    caller_at_hop(&t, &c, 2).await;
+    let event = post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(c.clone()),
+        &ma,
+        "ring-ca",
+    )
+    .await;
+    eventually("ring wake confirmed as refused", || {
+        store
+            .owed_wakes(&board)
+            .unwrap()
+            .iter()
+            .all(|w| !w.request_id.contains(event.as_str()))
+    })
+    .await;
+    assert_eq!(inputs_with(&t, &a, event.as_str()), 0);
+    assert!(person_lines(&t, &a).is_empty());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn board_posts_stop_at_the_hop_cap() {
+    use goat2_contracts::{BoardMembersInput, BoardTrustPartition};
+    use goat2_host_ports::board::{
+        AuthenticatedPrincipal as Principal, BoardEffectiveWakePolicy as Wake, BoardStore,
+    };
+    let t = setup().await;
+    let (a, b, _) = bots(&t);
+    let store = t.host.board().store();
+    let board = store
+        .create_board(&a, BoardTrustPartition::Personal, Wake::Always)
+        .unwrap()
+        .board_id;
+    let mb = store
+        .add_child(&board, &b, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let ma = store
+        .members(
+            &Principal::Person,
+            &BoardMembersInput {
+                board_id: board.clone(),
+                include_inactive: false,
+            },
+        )
+        .unwrap()
+        .members
+        .into_iter()
+        .find(|m| m.thread_key == a)
+        .unwrap()
+        .member_id;
+    post_to_board(&t, &board, Principal::Person, &ma, "cap-root").await;
+    let mut ca = caller_at_hop(&t, &a, 0).await;
+    post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(a.clone()),
+        &mb,
+        "cap-1",
+    )
+    .await;
+    let mut cb = caller_at_hop(&t, &b, 1).await;
+    for (hop, sender, target, member) in [(2, &b, &a, &ma), (3, &a, &b, &mb), (4, &b, &a, &ma)] {
+        let old = if target == &a {
+            ca.run_id.clone()
+        } else {
+            cb.run_id.clone()
+        };
+        let event = post_to_board(
+            &t,
+            &board,
+            Principal::personal_thread(sender.clone()),
+            member,
+            &format!("cap-{hop}"),
+        )
+        .await;
+        eventually("hop accepted", || {
+            inputs_with(&t, target, event.as_str()) == 1
+        })
+        .await;
+        assert!(t.fake.finish_turn(target, "internal"));
+        eventually("next run started", || {
+            active_run(&t, target).is_some_and(|r| r != old) && t.fake.active_turn(target).is_some()
+        })
+        .await;
+        if target == &a {
+            ca = caller(&t, &a).await;
+        } else {
+            cb = caller(&t, &b).await;
+        }
+        eventually("hop taken", || {
+            board_collab::run_cursor(&t.host, if target == &a { &ca.run_id } else { &cb.run_id })
+                .is_some_and(|c| c.hop == hop)
+        })
+        .await;
+    }
+    let event = post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(a.clone()),
+        &mb,
+        "cap-5",
+    )
+    .await;
+    eventually("hop cap refusal confirmed", || {
+        store
+            .owed_wakes(&board)
+            .unwrap()
+            .iter()
+            .all(|w| !w.request_id.contains(event.as_str()))
+    })
+    .await;
+    assert_eq!(inputs_with(&t, &b, event.as_str()), 0);
+    assert!(flows(&t).flows.iter().any(|f| f.halted));
+    t.host.shutdown().await;
+}
+
+/// A bot's post whose writing run the host has no record of (it was not posted from a run through
+/// board.post, as after a restart) is never re-rooted: the bot it addresses is not woken and the
+/// wake is closed, so no hop, ring or boundary check is skipped.
+#[tokio::test]
+async fn a_bot_post_without_its_run_on_record_wakes_no_bot() {
+    use goat2_contracts::{BoardEventKind, BoardPostInput, BoardTrustPartition};
+    use goat2_host_ports::board::{
+        AuthenticatedPrincipal as Principal, BoardEffectiveWakePolicy as Wake, BoardService,
+        BoardStore,
+    };
+    let t = setup().await;
+    let (a, b, _) = bots(&t);
+    let store = t.host.board().store();
+    let board = store
+        .create_board(&a, BoardTrustPartition::Personal, Wake::Always)
+        .unwrap()
+        .board_id;
+    let mb = store
+        .add_child(&board, &b, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let before = accepted_board_wakes(&t, &b);
+    t.host
+        .board()
+        .service()
+        .post(
+            &Principal::personal_thread(a.clone()),
+            BoardPostInput {
+                board_id: board.clone(),
+                kind: BoardEventKind::Instruction,
+                text: "no run on record".into(),
+                to: vec![mb],
+                broadcast: false,
+                reply_to: None,
+                urgent: false,
+                attachment_ids: vec![],
+                client_request_id: "unrecorded".into(),
+            },
+        )
+        .await
+        .unwrap();
+    eventually("the unattributed wake is closed", || {
+        store.pending_deliveries(&board).unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(accepted_board_wakes(&t, &b), before);
+}
+
+/// Board wakes `thread` accepted (every one a system input, never a person's message).
+fn accepted_board_wakes(t: &T, thread: &ThreadId) -> usize {
+    t.host
+        .store()
+        .read_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(input)
+                if input.client_request_id.starts_with("board-wake:") =>
+            {
+                assert_eq!(
+                    input.from,
+                    InputSource::System,
+                    "a board wake is a system input"
+                );
+                Some(())
+            }
+            _ => None,
+        })
+        .count()
+}
+
+/// A post straight through the board service (no MCP handler, so no run is recorded for it).
+async fn service_post(
+    t: &T,
+    board: &goat2_contracts::BoardId,
+    from: goat2_host_ports::board::AuthenticatedPrincipal,
+    to: &goat2_contracts::BoardMemberId,
+    key: &str,
+) -> goat2_contracts::BoardEventId {
+    use goat2_contracts::{BoardEventKind, BoardPostInput};
+    use goat2_host_ports::board::BoardService;
+    let input = BoardPostInput {
+        board_id: board.clone(),
+        kind: BoardEventKind::Instruction,
+        text: key.into(),
+        to: vec![to.clone()],
+        broadcast: false,
+        reply_to: None,
+        urgent: false,
+        attachment_ids: vec![],
+        client_request_id: key.into(),
+    };
+    let posted = t.host.board().service().post(&from, input).await.unwrap();
+    posted.event.event_id
+}
+
+/// The ring is refused even when the closing post's wake is handed over after its run ended: the
+/// wake is checked against where the run stood when it posted (its flow place and internal mark),
+/// which the run's end clears.
+#[tokio::test]
+async fn a_ring_post_handed_over_after_its_run_ended_is_still_refused() {
+    use goat2_contracts::{BoardMembersInput, BoardTrustPartition};
+    use goat2_host_ports::board::{
+        AuthenticatedPrincipal as Principal, BoardEffectiveWakePolicy as Wake, BoardStore,
+    };
+    let t = setup().await;
+    let (a, b, c) = bots(&t);
+    let store = t.host.board().store();
+    let board = store
+        .create_board(&a, BoardTrustPartition::Personal, Wake::Always)
+        .unwrap()
+        .board_id;
+    let mb = store
+        .add_child(&board, &b, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let mc = store
+        .add_child(&board, &c, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let input = BoardMembersInput {
+        board_id: board.clone(),
+        include_inactive: false,
+    };
+    let ma = store
+        .members(&Principal::Person, &input)
+        .unwrap()
+        .members
+        .into_iter()
+        .find(|m| m.thread_key == a)
+        .unwrap()
+        .member_id;
+    post_to_board(&t, &board, Principal::Person, &ma, "late-root").await;
+    caller_at_hop(&t, &a, 0).await;
+    post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(a.clone()),
+        &mb,
+        "late-ab",
+    )
+    .await;
+    caller_at_hop(&t, &b, 1).await;
+    post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(b.clone()),
+        &mc,
+        "late-bc",
+    )
+    .await;
+    let cc = caller_at_hop(&t, &c, 2).await;
+    // C's run posts (the handler records it), then ends before the wake is handed over.
+    assert!(board_collab::note_post(
+        &t.host, &board, "late-ca", &c, &cc.run_id
+    ));
+    finish(&t, &c, "done").await;
+    eventually("C's run left its flow", || {
+        board_collab::run_cursor(&t.host, &cc.run_id).is_none()
+    })
+    .await;
+    let event = service_post(
+        &t,
+        &board,
+        Principal::personal_thread(c.clone()),
+        &ma,
+        "late-ca",
+    )
+    .await;
+    eventually("the late ring wake is closed", || {
+        store
+            .owed_wakes(&board)
+            .unwrap()
+            .iter()
+            .all(|w| !w.request_id.contains(event.as_str()))
+    })
+    .await;
+    assert_eq!(inputs_with(&t, &a, event.as_str()), 0);
+    t.host.shutdown().await;
+}
+
+/// A post's writing run stays on record: a later note for the same key (a replay from another run)
+/// never replaces it, and a refused post leaves no record.
+#[tokio::test]
+async fn a_posts_run_on_record_is_never_replaced_and_a_refused_post_leaves_none() {
+    use goat2_contracts::BoardTrustPartition;
+    use goat2_host_ports::board::{
+        AuthenticatedPrincipal as Principal, BoardEffectiveWakePolicy as Wake, BoardStore,
+    };
+    let t = setup().await;
+    let (a, b, _) = bots(&t);
+    let store = t.host.board().store();
+    let board = store
+        .create_board(&a, BoardTrustPartition::Personal, Wake::Always)
+        .unwrap()
+        .board_id;
+    let mb = store
+        .add_child(&board, &b, BoardTrustPartition::Personal)
+        .unwrap()
+        .member_id;
+    let input = goat2_contracts::BoardMembersInput {
+        board_id: board.clone(),
+        include_inactive: false,
+    };
+    let ma = store
+        .members(&Principal::Person, &input)
+        .unwrap()
+        .members
+        .into_iter()
+        .find(|m| m.thread_key == a)
+        .unwrap()
+        .member_id;
+    // A person's post wakes A: its run is the one that posts.
+    post_to_board(&t, &board, Principal::Person, &ma, "kept-root").await;
+    let ca = caller_at_hop(&t, &a, 0).await;
+    post_to_board(
+        &t,
+        &board,
+        Principal::personal_thread(a.clone()),
+        &mb,
+        "kept",
+    )
+    .await;
+    assert_eq!(
+        board_collab::posting_run(&t.host, &board, "kept", &a),
+        Some(ca.run_id.clone())
+    );
+    let other = RunId::new("run-replaying");
+    assert!(!board_collab::note_post(
+        &t.host, &board, "kept", &a, &other
+    ));
+    assert_eq!(
+        board_collab::posting_run(&t.host, &board, "kept", &a),
+        Some(ca.run_id.clone())
+    );
+    let refused = t
+        .host
+        .mcp()
+        .dispatch_extra(
+            &ca,
+            "board.post",
+            serde_json::json!({"boardId": board, "kind": "instruction", "text": "x", "to": ["bmb_nobody"], "clientRequestId": "refused"}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(refused, SurfaceResult::Error { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(
+        board_collab::posting_run(&t.host, &board, "refused", &a),
+        None
+    );
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_internal_steer_withholds_the_scheduled_result() {
     use goat2_host::scheduled_tasks::{CreateTaskRequest, LastRunStatus};
 

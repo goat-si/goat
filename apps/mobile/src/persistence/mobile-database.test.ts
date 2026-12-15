@@ -9,6 +9,14 @@ vi.mock("./mobile-database-migration", () => ({ openMigratedMobileDatabase: open
 
 vi.mock("expo-sqlite", () => ({ openDatabaseAsync }));
 
+vi.mock("expo-file-system", () => ({
+  Paths: { document: "file:///documents" },
+  Directory: class {
+    readonly exists = false;
+  },
+  File: class {},
+}));
+
 import * as MobileDatabase from "./mobile-database";
 
 describe("mobile database legacy cache migration", () => {
@@ -330,6 +338,7 @@ describe("SQLite maintenance and space reclamation", () => {
     openDatabaseAsync.mockResolvedValueOnce(database);
     const size = (path: string) => (existsSync(path) ? statSync(path).size : 0);
     return {
+      sqlite,
       statements,
       database,
       path: file,
@@ -338,6 +347,87 @@ describe("SQLite maintenance and space reclamation", () => {
       remove: () => rmSync(folder, { recursive: true, force: true }),
     };
   }
+
+  // Start each case from the schema actually installed by the app, then close and reopen the file.
+  async function restart(
+    change: string | { drop: string },
+    expectedTransactions: 0 | 1,
+    expectedVersion = 2,
+  ) {
+    const files = await fileDatabase();
+    const { sqlite, database, statements } = files;
+    try {
+      await Effect.gen(function* () {
+        const db = yield* MobileDatabase.make;
+        yield* db.savePreferencesJson('{"theme":"dark"}', 123);
+        yield* db.saveNoteOutbox(environmentId, "draft.md", "pending", 456);
+      }).pipe(Effect.scoped, Effect.runPromise);
+      sqlite.open();
+      const schema = () =>
+        sqlite.prepare("SELECT type, name, tbl_name FROM sqlite_master ORDER BY name").all();
+      const installed = schema();
+      const dropped = typeof change === "string" ? undefined : change.drop;
+      sqlite.exec(typeof change === "string" ? change : `DROP ${change.drop}`);
+      statements.length = 0;
+      const exclusive = vi.spyOn(database, "withExclusiveTransactionAsync");
+      const read = vi.spyOn(database, "getFirstAsync");
+      openDatabaseAsync.mockResolvedValueOnce(database);
+      await Effect.gen(function* () {
+        const db = yield* MobileDatabase.make;
+        expect(exclusive).toHaveBeenCalledTimes(expectedTransactions);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(read.mock.calls[0]?.[0]).toMatch(/pragma_user_version/i);
+        expect(read.mock.calls[0]?.[0]).toMatch(/sqlite_master/i);
+        expect(sqlite.prepare("PRAGMA user_version").get()).toMatchObject({
+          user_version: expectedVersion,
+        });
+        if (dropped) expect(schema()).toEqual(installed);
+        if (expectedTransactions === 0) {
+          expect(statements.join(" ")).not.toMatch(/CREATE|PRAGMA user_version/i);
+        }
+        if (dropped !== "TABLE client_preferences") {
+          expect(yield* db.loadPreferencesJson).toEqual(
+            Option.some({ payload: '{"theme":"dark"}', updatedAt: 123 }),
+          );
+        }
+        if (dropped !== "TABLE note_outbox") {
+          expect(yield* db.loadNoteOutbox).toEqual(["pending"]);
+        }
+        expect(statements).toContain("PRAGMA optimize=0x10002;");
+      }).pipe(Effect.scoped, Effect.runPromise);
+      expect(statements.at(-1)).toBe("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
+    } finally {
+      if (sqlite.isOpen) sqlite.close();
+      files.remove();
+    }
+  }
+
+  it("opens a complete v2 schema without an exclusive transaction or DDL", () =>
+    restart("CREATE TABLE unrelated (id INTEGER)", 0));
+
+  it.each([
+    "TABLE client_cache",
+    "TABLE shell_cache_rows",
+    "TABLE note_outbox",
+    "TABLE client_preferences",
+    "INDEX client_cache_environment_updated",
+    "INDEX client_cache_kind_env_updated",
+    "INDEX client_cache_kind_lru",
+  ])("repairs a v2 database missing %s", (drop) => restart({ drop }, 1));
+
+  it.each([0, 1, 3])(
+    "runs schema setup for complete version %i without downgrading",
+    (version) => restart(`PRAGMA user_version = ${version}`, 1, Math.max(2, version)),
+  );
+
+  it("does not count a view in place of a table", () =>
+    restart("DROP TABLE shell_cache_rows; CREATE VIEW shell_cache_rows AS SELECT 1", 1));
+
+  it("does not count an index attached to a different table", () =>
+    restart(
+      "DROP INDEX client_cache_kind_lru; CREATE INDEX client_cache_kind_lru ON note_outbox(path)",
+      1,
+    ));
 
   it.effect("plans query statistics when it opens, and checkpoints the WAL when it closes", () =>
     Effect.gen(function* () {

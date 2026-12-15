@@ -11,9 +11,9 @@ import {
   encodeWatchApplicationContext,
   type WatchSnapshotInput,
 } from "./watchPayload";
+import { WATCH_SYNC_LOW_POWER_INTERVAL_MS, WATCH_SYNC_MIN_INTERVAL_MS } from "./watchSyncIntervals";
 
-export const WATCH_SYNC_MIN_INTERVAL_MS = 5_000;
-export const WATCH_SYNC_LOW_POWER_INTERVAL_MS = 15_000;
+export { WATCH_SYNC_LOW_POWER_INTERVAL_MS, WATCH_SYNC_MIN_INTERVAL_MS };
 
 export interface WatchTimerDriver {
   readonly setTimeout: (fn: () => void, ms: number) => unknown;

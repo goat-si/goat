@@ -1,5 +1,5 @@
-import { TransitionRows } from "../../components/ui/TransitionRows";
-import { goatBotName, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
+import { BotsRosterPending, RosterWait, RosterSyncStatus } from "./BotsRosterPending";
+import { goatBotName, goatBotRefusedText, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
@@ -9,19 +9,21 @@ import { useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   createElement,
   use,
-  useDeferredValue,
   useContext,
   useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
   type ComponentType,
+  type ReactNode,
 } from "react";
 import { Alert, AppState, Platform, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   MAX_PINNED_BOTS,
+  DEFAULT_PINNED_BOTS,
+  COLLAPSED_UNPINNED_BOTS,
   goatBotRosterLinked,
   rosterSections,
   type RosterActionEvent,
@@ -267,11 +269,12 @@ function PinnedBotFace(
           accessibilityRole="button"
           accessibilityLabel={gt("Unpin {name}", { name: label })}
           onPress={props.onUnpin}
-          hitSlop={6}
-          className="mt-1 min-h-[36px] flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-75"
+          className="mt-1 min-h-12 min-w-12 items-center justify-center active:opacity-75"
         >
-          <MobileBotSvgIcon name="pin" size={14} colorClassName="accent-icon-muted" />
-          <Text className="text-xs text-foreground-muted">{gt("Unpin")}</Text>
+          <View className="min-h-9 flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2.5 py-1">
+            <MobileBotSvgIcon name="pin" size={14} colorClassName="accent-icon-muted" />
+            <Text className="text-xs text-foreground-muted">{gt("Unpin")}</Text>
+          </View>
         </Pressable>
       ) : null}
     </View>
@@ -326,9 +329,8 @@ function BotRow(
           accessibilityState={{ disabled: props.canPin === false }}
           disabled={props.canPin === false}
           onPress={props.onPin}
-          hitSlop={Platform.OS === "android" ? 2 : undefined}
           className={cn(
-            "min-h-[44px] min-w-[44px] items-center justify-center rounded-full active:opacity-70",
+            "min-h-12 min-w-12 items-center justify-center rounded-full active:opacity-70",
             props.canPin === false && "opacity-40",
           )}
         >
@@ -337,6 +339,11 @@ function BotRow(
       ) : null}
     </View>
   );
+}
+
+// Construct the fallback row elements only when the JS list is actually mounted.
+function RosterFallback({ render }: { render: () => ReactNode }) {
+  return render();
 }
 
 type NativeRosterRow = ComponentProps<typeof MobileBotRosterNative>["rows"][number];
@@ -411,18 +418,17 @@ function NativeBotRoster(
  *   Inbox, and the work a bot started is in that bot's home, so no thread rows appear here
  * - QR pairing card when no machines are paired yet
  */
-export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void }) {
+export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; readonly rosterWidth?: number }) {
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const selectDetail = useSelectWorkspaceDetail("GoatBot");
   const isFocused = useIsFocused();
   const primaryColumn = use(NativePrimaryColumnContext);
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : isFocused && tabActive;
   const workspace = useWorkspaceState(onScreen);
   const fleetUi = useFleetUiState();
-  const roster = useMobileBotRoster({ includeSlack: false });
+  const roster = useMobileBotRoster({ includeSlack: false, retainForDisplay: true });
   const mainName = goatBotName(roster.groups.main);
   const manage = useMobileBotManage(roster.environmentId, mainName);
   const botRef = mainBotChat(roster.poolRoute, roster.homeBotRef, roster.groups.main);
@@ -430,6 +436,29 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
+  const populated = roster.bots.some((entry) => entry.profile !== null);
+  const hasAnyMachine = demoEnabled ? demo.machineCount > 0 : workspace.environments.length > 0;
+  const loadingCatalog = !demoEnabled && !hasAnyMachine && workspace.state?.isLoadingConnections === true;
+  const totalMachines = demoEnabled ? demo.machineCount : fleetMachines.length;
+  const onlineMachines = demoEnabled
+    ? demo.onlineMachineCount
+    : fleetMachines.filter((machine) => machine.status === "online").length;
+  const homeOffline = roster.environmentId !== null && roster.connected === false;
+  const failure = roster.refusedBy ? goatBotRefusedText(roster.refusedBy) : roster.error;
+  const listFailed = !!failure;
+  const retryList = !roster.refusedBy && roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots;
+  const loadingHome = (roster.connected && roster.membersUnknown) || roster.waitingForRoster;
+  const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
+  const checking = !demoEnabled && hasAnyMachine && !listFailed &&
+    workspace.state?.networkStatus !== "offline" && Boolean(loadingHome || syncing || roster.restoring);
+  const pending = !populated && (loadingCatalog || checking);
+  const awaitingFirstRoster = onScreen && pending && workspace.state?.networkStatus !== "offline" &&
+    (loadingCatalog || roster.restoring || !!syncing || roster.connected);
+  const offerRecovery = retryList || (roster.environmentId === null && !roster.restoring);
+  const showStatus = listFailed || (!checking && (onlineMachines === 0 || homeOffline));
+  const recoveryLabel = retryList ? gt("Try again") : gt("Manage machines");
+  const recoverHome = retryList ? roster.retryBots : () => openSettings(navigation, "SettingsEnvironments");
+  const selectDetail = useSelectWorkspaceDetail("GoatBot", awaitingFirstRoster);
   const nowMs = useVisibleNowMinuteMs(onScreen);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [showAllBots, setShowAllBots] = useState(false);
@@ -465,7 +494,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     gt("Paired machine");
 
   const selectedEnvId = fleetUi.selectedEnvironmentId;
-  const switchingMachine = useDeferredValue(selectedEnvId) !== selectedEnvId;
   const homeRef = botRef && botRef.environmentId === roster.environmentId && roster.readable !== false
     ? scopeThreadRef(botRef.environmentId, botRef.threadId)
     : null;
@@ -546,10 +574,21 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     showAllBots,
     canPinMore,
     roster.error ?? null,
+    roster.displayOnlyRefresh,
+    roster.rosterPending,
+    !!roster.summary,
   ]);
-  const [structure, setStructure] = useState({ key: structureKey, generation: 0 });
-  const generation = structure.key === structureKey ? structure.generation : structure.generation + 1;
-  if (structure.key !== structureKey) setStructure({ key: structureKey, generation });
+  const [structure, setStructure] = useState({
+    key: structureKey, session: roster.rosterSession, generation: 0,
+    pinned: DEFAULT_PINNED_BOTS, rows: 0, more: false,
+  });
+  const changed = structure.key !== structureKey || structure.session !== roster.rosterSession;
+  const generation = structure.generation + Number(changed);
+  const pinned = populated ? pinnedEntries.length : structure.pinned;
+  const rows = populated ? Math.min(visibleUnpinned.length, COLLAPSED_UNPINNED_BOTS) : structure.rows;
+  const more = populated ? sections.collapsible : structure.more;
+  if (changed || structure.pinned !== pinned || structure.rows !== rows || structure.more !== more)
+    setStructure({ key: structureKey, session: roster.rosterSession, generation, pinned, rows, more });
   const rosterEpoch = rosterEpochToken(`${rosterEpochSession}:${generation}`);
   // Native events can be queued across commits. A captured handler must check
   // the currently displayed conversation and the live read gate at dispatch.
@@ -565,8 +604,10 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     const current = mount.current;
     if (!current.mounted || !current.onScreen || AppState.currentState !== "active") return;
     if (action.epoch !== rosterEpoch || current.rosterEpoch !== rosterEpoch) return drop("the roster changed");
+    if (roster.displayOnlyRefresh || roster.rosterPending || roster.refusedBy) return;
     const id = current.environmentId;
-    if (id && (!isComputerReadable(registry, id, false, roster.poolRoute?.owner) ||
+    if (!id && (roster.poolRoute === null || action.kind !== "open" || action.botId !== "main")) return;
+    if (id && (!roster.isRosterCurrent() || !isComputerReadable(registry, id, false, roster.poolRoute?.owner) ||
       roster.poolRoute === null || !routeStillLive(roster.poolRoute, id))) return drop("access changed");
     const pinned = pinnedEntries.find((item) => item.id === action.botId);
     const listed = visibleUnpinned.find((item) => item.id === action.botId);
@@ -591,17 +632,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
       ]
     : [];
 
-  const hasAnyMachine = demoEnabled ? demo.machineCount > 0 : workspace.environments.length > 0;
-  const totalMachines = demoEnabled ? demo.machineCount : fleetMachines.length;
-  const onlineMachines = demoEnabled
-    ? demo.onlineMachineCount
-    : fleetMachines.filter((machine) => machine.status === "online").length;
-  const homeOffline = roster.environmentId !== null && roster.connected === false;
-  const listFailed = roster.connected && !!roster.error;
-  const retryList = roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots;
-  const loadingHome = (roster.connected && roster.membersUnknown) ||
-    (roster.waitingForRoster && onlineMachines > 0 && workspace.state?.networkStatus !== "offline");
-  const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   const fleetNeedsYouCount = fleetMachines.reduce((sum, machine) => sum + machine.waitingCount, 0);
   const activeMachineLabel =
     selectedEnvId !== null
@@ -612,6 +642,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
 
   // Why `+` cannot add a bot right now, in the roster's words; null when it can.
   const newBotUnavailable = (): string | null => {
+    if (pending || roster.displayOnlyRefresh) return gt("Syncing your bots and recent activity.");
     const computer = roster.computerLabel ?? gt("its computer");
     if (roster.environmentId === null)
       return gt("Unavailable until a computer with GOAT Bot connects");
@@ -623,6 +654,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     return null;
   };
   const openNewBot = () => {
+    if (loadingCatalog) return;
     if (!hasAnyMachine) {
       openSettings(navigation, "SettingsEnvironmentNew");
       return;
@@ -677,7 +709,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     </Pressable>
   );
 
-  const rnRoster = (
+  const renderFallback = () => (
     <>
       <View
         testID="bots-pinned-grid"
@@ -695,8 +727,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             visible={onScreen}
             mainChat={homeRef}
             showStatus={onlyBot}
-            onPress={() => openBotEntry(entry)}
-            onUnpin={entry.kind === "member" ? () => unpinMember(id) : undefined}
+            onPress={() => onRosterAction({ kind: "open", botId: id, epoch: rosterEpoch })}
+            onUnpin={entry.kind === "member" ? () => onRosterAction({ kind: "unpin", botId: id, epoch: rosterEpoch }) : undefined}
           />
         ))}
       </View>
@@ -715,9 +747,9 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
               machineLabelFor={machineLabelFor}
               nowMs={nowMs}
               visible={onScreen}
-              onPress={() => openBotEntry(entry)}
+              onPress={() => onRosterAction({ kind: "open", botId: id, epoch: rosterEpoch })}
               canPin={canPinMore}
-              onPin={entry.kind === "member" ? () => pinMember(id) : undefined}
+              onPin={entry.kind === "member" ? () => onRosterAction({ kind: "pin", botId: id, epoch: rosterEpoch }) : undefined}
             />
           ))}
           {sections.collapsible ? (
@@ -725,7 +757,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
               <MobileBotActionChip
                 testID="bots-show-more"
                 label={moreLabel}
-                onPress={() => setShowAllBots((current) => !current)}
+                onPress={() => onRosterAction({ kind: "toggleMore", botId: null, epoch: rosterEpoch })}
               />
             </View>
           ) : null}
@@ -733,6 +765,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
       ) : null}
     </>
   );
+
+  const rnRoster = <RosterFallback render={renderFallback} />;
 
   return (
     <View className="flex-1 bg-screen">
@@ -762,7 +796,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
         }
       />
 
-      {switchingMachine ? <TransitionRows /> : (
       <ScrollView
         className="flex-1"
         contentContainerStyle={{ paddingBottom: bottomClearance }}
@@ -801,35 +834,60 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             </View>
           ) : null}
           </>
-        ) : nativeRoster ? (
-          <NativeBotRoster
-            items={[
-              ...pinnedEntries.map((item) => ({ ...item, section: "pinned" as const })),
-              ...visibleUnpinned.map((item) => ({ ...item, section: "list" as const })),
-            ]}
-            sessionRefs={sessionRefs}
-            ownedAsksAt={ownedAsksAt}
-            machineLabelFor={machineLabelFor}
-            nowMs={nowMs}
-            visible={onScreen}
-            mainChat={homeRef}
-            onlyBot={onlyBot}
-            canPinMore={canPinMore}
-            environmentId={roster.environmentId}
-            epoch={rosterEpoch}
-            populated={roster.bots.some((entry) => entry.profile !== null)}
-            source={roster.summary ? "kept" : roster.bots.length > 0 ? "live" : "none"}
-            listHeader={unpinnedEntries.length > 0 ? gt("Bots") : null}
-            more={sections.collapsible ? { label: moreLabel } : null}
-            onAction={onRosterAction}
-            fallback={rnRoster}
-          />
+        ) : pending ? (
+          <BotsRosterPending pinned={pinned} rows={rows} more={more} />
         ) : (
-          rnRoster
+          <View
+            pointerEvents={roster.displayOnlyRefresh ? "none" : "auto"}
+            accessibilityState={{ busy: roster.displayOnlyRefresh }}
+            accessibilityElementsHidden={roster.displayOnlyRefresh}
+            importantForAccessibility={roster.displayOnlyRefresh ? "no-hide-descendants" : "auto"}
+          >
+            {nativeRoster ? (
+              <NativeBotRoster
+                items={[
+                  ...pinnedEntries.map((item) => ({ ...item, section: "pinned" as const })),
+                  ...visibleUnpinned.map((item) => ({ ...item, section: "list" as const })),
+                ]}
+                sessionRefs={sessionRefs}
+                ownedAsksAt={ownedAsksAt}
+                machineLabelFor={machineLabelFor}
+                nowMs={nowMs}
+                visible={onScreen}
+                mainChat={homeRef}
+                onlyBot={onlyBot}
+                canPinMore={canPinMore}
+                environmentId={roster.environmentId}
+                rosterSession={roster.rosterSession}
+                rosterWidth={props.rosterWidth}
+                epoch={rosterEpoch}
+                populated={populated && !roster.displayOnlyRefresh}
+                source={roster.summary || roster.displayOnlyRefresh ? "kept" : populated ? "live" : "none"}
+                listHeader={unpinnedEntries.length > 0 ? gt("Bots") : null}
+                more={sections.collapsible ? { label: moreLabel } : null}
+                onAction={onRosterAction}
+                fallback={rnRoster}
+              />
+            ) : rnRoster}
+          </View>
         )}
 
         {/* The fleet can be online while the selected Bot Home is unreachable. */}
-        {!demoEnabled && hasAnyMachine && (onlineMachines === 0 || homeOffline || loadingHome || listFailed) ? (
+        {roster.displayOnlyRefresh && !demoEnabled && onScreen ? (
+          <RosterWait delay={200}><RosterSyncStatus /></RosterWait>
+        ) : null}
+        {pending && hasAnyMachine && onScreen ? (
+          <RosterWait delay={offerRecovery ? 0 : 8_000}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={recoveryLabel}
+              onPress={recoverHome}
+              className="min-h-12 items-center justify-center self-center rounded-full px-4 active:bg-row-hover"
+            >
+              <Text className="font-goat-medium text-[13px] text-foreground">{recoveryLabel}</Text>
+            </Pressable>
+          </RosterWait>
+        ) : !demoEnabled && hasAnyMachine && showStatus ? (
           <View
             testID="bots-connection-status-strip"
             accessibilityLiveRegion="polite"
@@ -844,8 +902,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
               />
               <View className="min-w-0 flex-1 gap-0.5">
                 <Text className="font-goat-semibold text-[15px] text-foreground">
-                  {listFailed || loadingHome ? roster.computerLabel ?? gt("GOAT Bot") : syncing
-                    ? gt("Connecting to your machine…")
+                  {listFailed ? roster.computerLabel ?? gt("GOAT Bot")
                     : workspace.state?.networkStatus === "offline"
                       ? gt("You are offline")
                       : homeOffline && roster.computerLabel
@@ -853,27 +910,25 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
                         : gt("Paired machine is offline")}
                 </Text>
                 <Text className="text-[13px] leading-5 text-foreground-muted">
-                  {listFailed ? roster.error : syncing || loadingHome
-                    ? gt("Syncing your bots and recent activity.")
-                    : gt("Check that GOAT Desktop is awake and reachable, or open Machines to inspect connection status.")}
+                  {listFailed ? failure : gt("Check that GOAT Desktop is awake and reachable, or open Machines to inspect connection status.")}
                 </Text>
               </View>
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={retryList ? gt("Try again") : gt("Manage machines")}
-              onPress={retryList ? roster.retryBots : () => openSettings(navigation, "SettingsEnvironments")}
-              className="min-h-11 self-start items-center justify-center rounded-full bg-subtle-strong px-4 py-2 active:opacity-70"
+              accessibilityLabel={recoveryLabel}
+              onPress={recoverHome}
+              className="min-h-12 self-start items-center justify-center rounded-full bg-subtle-strong px-4 py-2 active:opacity-70"
             >
               <Text className="text-sm font-goat-medium text-foreground">
-                {retryList ? gt("Try again") : gt("Manage machines")}
+                {recoveryLabel}
               </Text>
             </Pressable>
           </View>
         ) : null}
 
         {/* Clean QR Pairing Card when no machines are connected yet */}
-        {!demoEnabled && !hasAnyMachine ? (
+        {!demoEnabled && !loadingCatalog && !hasAnyMachine ? (
           <View className="mx-4 mt-4 rounded-[20px] border border-border bg-card p-5">
             <View className="mb-3 flex-row items-center gap-2.5">
               <View className="size-9 items-center justify-center rounded-full bg-grouped-card">
@@ -911,7 +966,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
           </View>
         ) : null}
       </ScrollView>
-      )}
 
       {fleetSheetOpen
         ? createElement(loadFleetSwitcherSheet(), {
@@ -934,7 +988,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
           environmentId={newBotOn}
           manage={manage}
           mainName={mainName}
-          takenNames={roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ? [{ name: entry.profile.name }] : [])}
+          takenNames={roster.displayOnlyRefresh ? [] : roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ? [{ name: entry.profile.name }] : [])}
           // A sheet closes only itself: an older sheet's late answer leaves a newer one open.
           onClose={() => setNewBotOn((current) => (current === newBotOn ? null : current))}
           openIfStillHere={() => openIfStillHere(newBotOn)}

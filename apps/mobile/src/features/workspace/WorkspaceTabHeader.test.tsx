@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
+  platform: { OS: "ios" },
   insets: { top: 47, right: 0, bottom: 34, left: 0 },
   demo: { enabled: false, accountName: "Jun", threads: [] as Array<unknown> },
   dispatch: vi.fn(),
@@ -21,15 +22,18 @@ const mocks = vi.hoisted(() => ({
 
 type MockViewProps = {
   readonly children?: ReactNode;
+  readonly className?: string;
   readonly testID?: string;
   readonly style?: unknown;
 };
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: mocks.platform,
+  Text: (props: MockViewProps) => <span>{props.children}</span>,
   Keyboard: { dismiss: vi.fn() },
   View: (props: MockViewProps) => (
     <div
+      className={props.className}
       data-testid={props.testID}
       data-style={props.style === undefined ? undefined : JSON.stringify(props.style)}
     >
@@ -39,12 +43,14 @@ vi.mock("react-native", () => ({
   ScrollView: (props: MockViewProps) => <div>{props.children}</div>,
   Pressable: (props: {
     children?: ReactNode;
+    className?: string;
     testID?: string;
     accessibilityLabel?: string;
     onPress?: () => void;
   }) => (
     <button
       type="button"
+      className={props.className}
       data-testid={props.testID}
       aria-label={props.accessibilityLabel}
       onClick={props.onPress}
@@ -52,6 +58,11 @@ vi.mock("react-native", () => ({
       {props.children}
     </button>
   ),
+}));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: { label: string }) => <span>{props.label}</span>,
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => mocks.insets,
@@ -143,6 +154,8 @@ vi.mock("./WorkspaceTabsContext", () => ({
   }),
 }));
 
+import { MachinePill } from "../fleet/MachinePill";
+import { MobileBotActionChip } from "../goat-bot/MobileBotSvgChips";
 import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
 import {
@@ -208,12 +221,74 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mocks.platform.OS = "ios";
   act(() => root?.unmount());
   root = null;
   container.remove();
 });
 
 describe("WorkspaceTabHeader", () => {
+  it("puts the full-slot action outside the clipping glass, anchored at the outer edge", () => {
+    render(<ThreadsTabHeader onOpenAccountMenu={vi.fn()} />);
+    const action = container.querySelector('button[aria-label="Search threads"]')!;
+    expect(action.querySelector('[data-testid="glass"]')?.querySelector("[data-symbol]")).toBeTruthy();
+    expect([...action.classList]).toEqual(
+      expect.arrayContaining(["size-full", "items-end", "justify-center"]),
+    );
+  });
+
+  it("fits 48dp Android targets without moving the edges or reducing the narrow title space", async () => {
+    mocks.platform.OS = "android";
+    vi.resetModules();
+    const { WorkspaceTabHeader: Header } = await import("./WorkspaceTabHeader");
+    render(<Header onOpenAccountMenu={vi.fn()} title="Inbox" trailing={null} />);
+    expect(headerLayout()).toEqual({
+      ...EXPECTED_LAYOUT,
+      row: { ...EXPECTED_LAYOUT.row, gap: 4 },
+      leading: { ...EXPECTED_LAYOUT.leading, width: 48, height: 48 },
+      trailing: { ...EXPECTED_LAYOUT.trailing, width: 48, height: 48 },
+    });
+  });
+
+  const minimumTarget = [
+    "min-h-[44px]",
+    "min-w-[44px]",
+    "android:min-h-[48px]",
+    "android:min-w-[48px]",
+  ];
+
+  it("lets the machine selector shrink within the title down to the platform minimum", () => {
+    render(
+      <WorkspaceTabHeader
+        onOpenAccountMenu={vi.fn()}
+        title={
+          <MachinePill machineName="Long machine name" onlineCount={1} totalCount={2} onPress={vi.fn()} />
+        }
+        trailing={null}
+      />,
+    );
+    const pill = container.querySelector('[data-testid="workspace-tab-header-title"] button')!;
+    expect([...pill.classList]).toEqual(expect.arrayContaining([...minimumTarget, "shrink"]));
+  });
+
+  it("keeps compact machine filters at their natural width in horizontal scroll rows", () => {
+    render(<MachinePill compact machineName="Mac" onlineCount={1} totalCount={2} onPress={vi.fn()} />);
+    const pill = container.querySelector("button")!;
+    expect([...pill.classList]).toEqual(expect.arrayContaining(minimumTarget));
+    expect(pill.classList.contains("shrink")).toBe(false);
+  });
+
+  it("keeps the 44pt show-more face inside its full platform target", () => {
+    const more = vi.fn();
+    render(<MobileBotActionChip testID="more" label="Show more" onPress={more} />);
+    const action = container.querySelector<HTMLButtonElement>('button[data-testid="more"]')!;
+    expect([...action.classList]).toEqual(expect.arrayContaining(minimumTarget));
+    expect(action.firstElementChild?.classList.contains("min-h-[44px]")).toBe(true);
+    expect(action.firstElementChild?.classList.contains("rounded-full")).toBe(true);
+    act(() => action.click());
+    expect(more).toHaveBeenCalledOnce();
+  });
+
   it("owns the top safe area, a fixed top row and equal 44pt avatar and trailing slots", () => {
     render(
       <WorkspaceTabHeader
