@@ -10,7 +10,7 @@ import { useWebT } from "~/sidebar/webI18n";
  * The scope picker itself is passed in: its combobox state lives with the rest
  * of the sidebar's scope logic.
  */
-import { PlusIcon, SearchIcon, XIcon } from "~/components/solar";
+import { ArrowUpFromLineIcon, PlusIcon, SearchIcon, XIcon } from "~/components/solar";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -75,7 +75,14 @@ export function SidebarThreadHeader({
     : newChatLabel;
 
   return (
-    <div className="@container/sidebar-header flex flex-col gap-1.5">
+    <div className="@container/sidebar-header relative flex flex-col gap-1.5">
+      <div
+        data-thread-unparent-dock=""
+        className="absolute inset-x-0 inset-y-1 z-10 hidden items-center justify-center gap-2 rounded-lg border border-(--border-strong) bg-(--surface-bevel-inner) px-2 text-center text-xs font-medium text-(--fg-primary) data-[thread-unparent-dropzone]:flex"
+      >
+        <ArrowUpFromLineIcon aria-hidden className="size-4 shrink-0" />
+        <span className="text-balance">{t("sidebar.move.dropTop")}</span>
+      </div>
       {/* Row 1: Search input + Folder project scope toggle */}
       <div className="flex items-center gap-1">
         <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:focus-within:bg-sidebar-row-hover redesign:focus-within:text-sidebar-foreground redesign:focus-within:ring-1 redesign:focus-within:ring-inset redesign:focus-within:ring-ring/70">

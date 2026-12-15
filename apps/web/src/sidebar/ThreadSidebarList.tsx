@@ -907,7 +907,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
           {/* Pinned sits at the very top, BEFORE Priority (PRD §8.4). */}
           {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
+            <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2"><span className="text-xs font-medium text-sidebar-foreground">{tl("sidebar.list.pinned")}</span></li>
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}

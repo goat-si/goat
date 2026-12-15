@@ -8,7 +8,7 @@ import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { readEnvironmentScope } from "../state/session.ts";
 import { cardEnvironmentId, type Goat2SidebarCard as Card } from "./cardShell.ts";
-import { canNestThread, isParentRow } from "./threadParent.ts";
+import { canNestThread, hasDisplayParent, isParentRow } from "./threadParent.ts";
 
 const ThreadParentPicker = lazy(() => import("./ThreadParentPicker.tsx"));
 
@@ -57,10 +57,15 @@ export function useThreadParent(
 
   // The document sensor can outlive the row. Resolve both ends again on release, including
   // after scrolling, a card update, or an access change while the pointer was down.
-  const drag = useStableCallback((key: string, parentKey: string, drop: boolean) => {
+  const drag = useStableCallback((key: string, parentKey: string | null, drop: boolean) => {
     const source = rows.get(key);
-    const target = rows.get(parentKey);
-    if (!source || !target || !allowed(source) || !accepts(source, target)) return false;
+    if (!source || !allowed(source)) return false;
+    if (parentKey === null) {
+      if (!hasDisplayParent(source)) return false;
+    } else {
+      const target = rows.get(parentKey);
+      if (!target || !accepts(source, target)) return false;
+    }
     if (drop) void move(key, parentKey);
     return true;
   });

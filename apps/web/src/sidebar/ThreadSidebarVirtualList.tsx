@@ -110,6 +110,7 @@ export function SidebarSnoozedRow({
     >
       <button
         type="button"
+        data-sidebar-unparent-target=""
         data-sidebar-row="shelf:snoozed"
         data-sidebar-parent="shelf:settled"
         data-testid="sidebar-snoozed-shelf-toggle"
@@ -533,7 +534,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
           if (item.kind === "pinned-header") {
             return (
               <ul role="presentation" className="m-0 list-none p-0 pb-px">
-                <li data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+                <li data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
                   <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.list.pinned")}</span>
                 </li>
               </ul>

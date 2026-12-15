@@ -38,6 +38,7 @@ export interface ThreadContextDragGhost {
   readonly y: number;
   readonly title: string;
   readonly count: number;
+  readonly action?: "nest" | "top" | undefined;
 }
 
 let ghost: ThreadContextDragGhost | null = null;
@@ -72,7 +73,8 @@ function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
 
 export function moveThreadContextDrag(
   point: { x: number; y: number },
-  label: { title: string; count: number },
+  label: Omit<ThreadContextDragGhost, "x" | "y">,
+  ghostX = point.x,
 ) {
   const target = findDropTarget(point);
   if (target !== overTarget) {
@@ -80,7 +82,7 @@ export function moveThreadContextDrag(
     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
     overTarget = target;
   }
-  setGhost({ x: point.x, y: point.y, ...label });
+  setGhost({ x: ghostX, y: point.y, ...label });
 }
 
 export function endThreadContextDrag() {

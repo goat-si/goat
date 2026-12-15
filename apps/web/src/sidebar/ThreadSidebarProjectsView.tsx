@@ -676,7 +676,7 @@ export function ThreadSidebarProjectsView({
     >
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {effectivePinnedRows.length > 0 ? (
-        <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+        <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
           <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.projects.pinned")}</span>
         </li>
       ) : null}
@@ -686,6 +686,7 @@ export function ThreadSidebarProjectsView({
       {orderedBuckets.length >= 2 ? (
         <li
           key="projects-header"
+          data-sidebar-unparent-target=""
           data-testid="sidebar-projects-header"
           className="mx-0.5 flex h-8 list-none items-center gap-0.5 pr-1 pl-2"
         >
@@ -727,6 +728,7 @@ export function ThreadSidebarProjectsView({
               <button
                 type="button"
                 aria-expanded={expanded}
+                data-sidebar-unparent-target=""
                 data-project-group-toggle={bucket.key}
                 onClick={() => toggleProject(bucket)}
                 className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium text-sidebar-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
@@ -879,6 +881,7 @@ export function ThreadSidebarProjectsView({
         <li key="projects-snoozed-group" data-projects-snoozed="" className="mt-2 list-none">
           <button
             type="button"
+            data-sidebar-unparent-target=""
             data-projects-snoozed-toggle=""
             aria-expanded={snoozedOpen}
             onClick={toggleSnoozed}

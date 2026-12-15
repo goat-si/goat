@@ -33,6 +33,7 @@ export function SortableSidebarMarker(props: {
   return (
     <li
       ref={setNodeRef}
+      data-sidebar-unparent-target={props.marker === "priority-header" ? "" : undefined}
       data-thread-selection-safe
       data-testid={props["data-testid"]}
       className={cn("list-none", props.className)}
@@ -142,6 +143,7 @@ export function SidebarSectionHeader(props: {
         <SidebarThreadUndoNotice className="absolute inset-x-0 bottom-full bg-sidebar surface-grain" />
       ) : null}
       <CollapsibleSectionHeader
+        data-sidebar-unparent-target=""
         data-sidebar-row={`shelf:${shelf}`}
         onClick={props.toggle.onToggle}
         expanded={props.toggle.expanded}

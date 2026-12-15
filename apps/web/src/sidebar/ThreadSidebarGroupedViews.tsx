@@ -270,6 +270,7 @@ function SnoozedFooter(props: {
     <li key="grouped-snoozed-group" data-projects-snoozed="" className="mt-2 list-none">
       <button
         type="button"
+        data-sidebar-unparent-target=""
         data-projects-snoozed-toggle=""
         aria-expanded={props.snoozedOpen}
         onClick={props.onToggleSnoozed}
@@ -486,7 +487,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     >
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {pinned.length > 0 ? (
-        <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+        <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
           <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
         </li>
       ) : null}
@@ -498,7 +499,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
       {sections.map((bucket) =>
         bucket.rows > 0 || (bucket.total ?? 0) > 0 ? (
           <li key={bucket.id} data-status-group={bucket.id} className="list-none">
-            <div className="mx-0.5 flex h-8 items-center justify-between gap-2 px-2">
+            <div data-sidebar-unparent-target="" className="mx-0.5 flex h-8 items-center justify-between gap-2 px-2">
               <span className="text-xs font-medium text-sidebar-muted-foreground">{bucket.label}</span>
               {bucket.total !== null ? (
                 <span data-status-count="" className="text-xs tabular-nums text-sidebar-muted-foreground/80">
@@ -570,7 +571,7 @@ export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
     >
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {pinned.length > 0 ? (
-        <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+        <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
           <span className="text-xs font-medium text-sidebar-foreground">{t("sidebar.list.pinned")}</span>
         </li>
       ) : null}
