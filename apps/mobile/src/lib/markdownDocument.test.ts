@@ -374,3 +374,13 @@ describe("formulas that cross block or cell boundaries", () => {
     );
   });
 });
+
+describe("dollars the math scan skips", () => {
+  it.each([
+    ["- $x$와\n    **확률 $p$**로", "<m>x</m>와**확률 <m>p</m>**로"],
+    ["- $x$와\n    $값_{i}+{x}_값$", "<m>x</m>와<m>값_{i}+{x}_값</m>"],
+  ])("leaves a list continuation's formulas to MD4C: %j", async (markdown, expected) => {
+    expect(nativeMathMarkdown(markdown)).not.toContain("\u2060");
+    expect(await displayed(markdown)).toBe(expected);
+  });
+});

@@ -1,4 +1,4 @@
-import { findSafeSettledPrefixEnd } from "../lib/markdownDocument";
+import { findSafeSettledPrefixEnd, tailStartsWithSafeNonContinuation } from "../lib/markdownDocument";
 import { nativeDollarTextMarkdown, nativeMathMarkdown, nativeMathSettles } from "./nativeMathMarkdown";
 
 type SettledDisplay = { readonly math: boolean; readonly source: string; readonly output: string };
@@ -23,8 +23,13 @@ export function nativeDisplayMarkdown(
     return mathRenderingEnabled ? nativeMathMarkdown(markdown, false) : markdown;
   }
   const transform = mathRenderingEnabled ? nativeMathMarkdown : nativeDollarTextMarkdown;
+  // As in the native stream cache, a settled prefix holds only when the next line starts a new
+  // block (a list continuation would reopen the last one).
   const index = settled.findIndex(
-    (entry) => entry.math === mathRenderingEnabled && markdown.startsWith(entry.source),
+    (entry) =>
+      entry.math === mathRenderingEnabled &&
+      markdown.startsWith(entry.source) &&
+      tailStartsWithSafeNonContinuation(markdown, entry.source.length),
   );
   let entry = index < 0 ? undefined : settled.splice(index, 1)[0];
   const from = entry?.source.length ?? 0;

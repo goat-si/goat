@@ -54,7 +54,8 @@ function applyEdits(source: string, edits: Edit[]): string {
 
 /** With math off MD4C reads every dollar as text, so emphasis beside one closes as on web. */
 export function nativeDollarTextMarkdown(source: string): string {
-  return source.includes("$") ? applyEdits(source, commonMarkCjkEmphasisEdits(source, [])) : source;
+  if (!source.includes("$")) return source;
+  return applyEdits(source, commonMarkCjkEmphasisEdits(source, { formulas: [], textDollars: "all" }));
 }
 
 function scan(source: string) {
@@ -63,7 +64,11 @@ function scan(source: string) {
   let open: { at: number; mark: string; close: string } | undefined;
   const edits: Edit[] = [];
   const formulas: Array<MarkdownFormula & { mark: string }> = [];
+  // Dollars escaped here reach MD4C as text. Ones the scan skips (an indented line, a link
+  // destination) stay unclassified: MD4C may still typeset them.
+  const textDollars = new Set<number>();
   function literal(at: number, mark: string) {
+    if (mark.startsWith("$")) for (let i = 0; i < mark.length; i++) textDollars.add(at + i);
     edits.push({ start: at, end: at + mark.length, text: mark.startsWith("$") ? "\\$".repeat(mark.length) : "\\" + mark });
   }
   function reject() {
@@ -110,7 +115,7 @@ function scan(source: string) {
     } else literal(at, mark);
   }
   reject();
-  return { edits, formulas, settled: !fence && !ticks };
+  return { edits, formulas, textDollars, settled: !fence && !ticks };
 }
 
 /** Whether the scan ends outside code, so text after it is scanned the same way on its own. */
@@ -125,11 +130,11 @@ export function nativeMathSettles(source: string): boolean {
  */
 export function nativeMathMarkdown(source: string, repairEmphasis = true): string {
   if (!/\$|\\[()[\]]/.test(source)) return source;
-  const { edits, formulas } = scan(source);
+  const { edits, formulas, textDollars } = scan(source);
   if (formulas.length === 0 && edits.length === 0) return source;
   // Emphasis around a formula before a CJK particle (**확률 $p$**로) needs a joiner beside
   // the formula. Only typeset formulas are opaque; every other dollar reaches MD4C as text.
-  const emphasis = repairEmphasis ? commonMarkCjkEmphasisEdits(source, formulas) : [];
+  const emphasis = repairEmphasis ? commonMarkCjkEmphasisEdits(source, { formulas, textDollars }) : [];
   const startsAt = new Map(emphasis.map((edit) => [edit.start, edit.text]));
   const endsAt = new Map(emphasis.map((edit) => [edit.end, edit.text]));
   for (const formula of formulas) {

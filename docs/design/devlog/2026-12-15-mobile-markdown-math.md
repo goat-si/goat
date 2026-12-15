@@ -92,8 +92,9 @@ Decisions:
 
 - nativeMathMarkdown passes the formulas it hands MD4C to the shared repair
   (`commonMarkCjkEmphasisEdits(markdown, formulas)`). The repair parses a same-length masked copy: a
-  one-line formula becomes an opaque `%x…x%` atom (pipes kept for table cells), every other dollar is
-  text, and blocks that hold a formula over several lines stay as authored.
+  one-line formula becomes an opaque `%x…x%` atom (pipes kept for table cells), a dollar the scan escaped
+  is text, a dollar the scan skips (an indented list continuation, a link destination) keeps the cautious
+  formula rules, and blocks that hold a formula over several lines stay as authored.
 - A dollar formula whose final neighbour MD4C would reject (a letter, a mark, the joiner) switches to bracket
   math, which MD4C resolves before emphasis with no flanking rule; never when the body holds the bracket
   closer (enrmrkd.c:3161).
@@ -105,21 +106,24 @@ Decisions:
   supplementary ideograph (𠮷$x$) becomes an inline attachment (P1).
 - `nativeDisplayMarkdown` reuses the settled prefix of a streamed reply at the boundaries the native stream
   cache already uses, transforms the whole reply whenever that cache must (a reference definition), and
-  settles a prefix only where the math scan has no code span or fence open. The scan keeps #6066's
+  settles a prefix only where the math scan has no code span or fence open; like the native stream
+  cache, it reuses a prefix only when the next line starts a new block. The scan keeps #6066's
   code-span pairing; a lookahead tried in round 2 disagreed with its escape tokens (final review P1).
 
 Review (codex gpt-6.3-astra, high, default tier): round 1 on 0e96888003 found the notes P1 plus masking,
 performance and test-helper P2/P3s; round 2 on 69395a0b42 found two notes and cache P1s; a fresh final
 review on 0d1014d206 found two P1s from the round-2 backtick lookahead (a notes label and a streamed code
 span), fixed by reverting it; a second final review on 02c5de3084 found the notes path still used the new
-bracket rule (𠮷$x$), fixed by restoring #6066's rule there. Every repro is pinned in note-markdown.test.ts, markdownDocument.test.ts or
+bracket rule (𠮷$x$), fixed by restoring #6066's rule there; a third on d496309d5b found skipped dollars
+masked as text and a cached prefix reused before a list continuation. Every repro is pinned in note-markdown.test.ts, markdownDocument.test.ts or
 nativeDisplayMarkdown.test.ts. Fail-before: 11 of the first display tests failed on 09774ab723, and the
-final reviews' repros failed on 0d1014d206 and 02c5de3084, all with assertion mismatches. The notes test
+final reviews' repros failed on 0d1014d206, 02c5de3084 and d496309d5b, all with assertion mismatches. The notes test
 helper now reads an inline formula as U+FFFC, as both native task taps do.
 
 Follow-ups: with math off, notes draw their source unchanged and goat2 already accepts a tap on a
-code-hidden spoiler task such as `||$HOME$||` that matches a later task (predates this change). Open P2/P3
-from the final review: an escaped table pipe beside a formula can leave emphasis unrepaired, and iOS Copy as
+code-hidden spoiler task such as `||$HOME$||` that matches a later task (predates this change). Bold around a formula on
+an indented list continuation line still leaks as on goat2, since the scan does not classify those
+dollars. Open P2/P3 from the final reviews: an escaped table pipe beside a formula can leave emphasis unrepaired, and iOS Copy as
 Markdown keeps the joiners (as it already did for other CJK repairs).
 
 NOT RUN: paired Release Hermes iPhone 17 screenshot of IMG_3409 (agent device access is off for this lane's

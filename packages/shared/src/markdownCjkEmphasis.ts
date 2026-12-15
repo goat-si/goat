@@ -96,6 +96,14 @@ type Mark = {
 type Edit = { start: number; end: number; text: string };
 /** A closed formula that a math-enabled display parser typesets verbatim, with its delimiter widths. */
 export type MarkdownFormula = { start: number; end: number; open: number; close: number };
+/**
+ * What a display parser typesets: its closed formulas, and the dollars it reads as text
+ * (offsets into markdown, or "all" with math off). Any other dollar may still start a formula.
+ */
+export type MarkdownMath = {
+  formulas: ReadonlyArray<MarkdownFormula>;
+  textDollars: ReadonlySet<number> | "all";
+};
 
 function charBefore(text: string, index: number): string {
   const low = text.charCodeAt(index - 1);
@@ -288,17 +296,24 @@ function needsRepair(source: string): boolean {
   return false;
 }
 
-// MD4C reads a typeset formula as one punctuation-bounded atom and every other
-// dollar as text. Give remark the same view at the same offsets. Pipes stay, so
-// table cells split where MD4C splits them. A formula over several lines keeps
-// its block syntax (a list or quote line inside it still counts) and its blocks
-// stay as authored.
-function maskFormulas(source: string, offset: number, formulas: ReadonlyArray<MarkdownFormula>) {
+// MD4C reads a typeset formula as one punctuation-bounded atom and a known text
+// dollar as text. Give remark the same view at the same offsets; a dollar of
+// neither kind stays, so the paragraph keeps the cautious formula rules. Pipes
+// stay, so table cells split where MD4C splits them. A formula over several lines
+// keeps its block syntax (a list or quote line inside it still counts) and its
+// blocks stay as authored.
+function maskFormulas(source: string, offset: number, math: MarkdownMath) {
   const parts: string[] = [];
   const multiline: Array<[number, number]> = [];
   const ends = new Map<number, number>();
+  const text = (from: number, to: number) =>
+    source
+      .slice(from, to)
+      .replace(/\$/g, (dollar, at: number) =>
+        math.textDollars === "all" || math.textDollars.has(from + at + offset) ? "%" : dollar,
+      );
   let cursor = 0;
-  for (const formula of formulas) {
+  for (const formula of math.formulas) {
     const start = formula.start - offset;
     const end = formula.end - offset;
     if (start < cursor || end > source.length || start + formula.open > end - formula.close) continue;
@@ -307,30 +322,30 @@ function maskFormulas(source: string, offset: number, formulas: ReadonlyArray<Ma
     if (lines) multiline.push([start, end]);
     else ends.set(start, end);
     parts.push(
-      source.slice(cursor, start).replaceAll("$", "%"),
+      text(cursor, start),
       "%".repeat(formula.open),
       lines ? body : body.replace(/[^\s|]/g, "x"),
       "%".repeat(formula.close),
     );
     cursor = end;
   }
-  parts.push(source.slice(cursor).replaceAll("$", "%"));
+  parts.push(text(cursor, source.length));
   return { masked: parts.join(""), multiline, ends };
 }
 
 /**
  * Edits that adapt only parsed CJK boundaries in MD4C's display copy, at offsets into markdown.
  * Without formulas a dollar may start a formula, so paragraphs where one could overlap emphasis
- * stay as authored. A math-enabled display copy passes the sorted formulas it hands to MD4C:
- * they become opaque and other dollars are text. Edits never fall inside a formula.
+ * stay as authored. A display copy that knows what MD4C typesets passes it: the sorted formulas
+ * become opaque and its text dollars are text. Edits never fall inside a formula.
  */
 export function commonMarkCjkEmphasisEdits(
   markdown: string,
-  formulas?: ReadonlyArray<MarkdownFormula>,
+  math?: MarkdownMath,
 ): Edit[] {
   const offset = markdown.startsWith("\uFEFF") ? 1 : 0;
   const authored = markdown.slice(offset);
-  const mask = formulas ? maskFormulas(authored, offset, formulas) : undefined;
+  const mask = math ? maskFormulas(authored, offset, math) : undefined;
   const source = mask ? mask.masked : authored;
   if (!needsRepair(source)) return [];
   const edits: Edit[] = [];

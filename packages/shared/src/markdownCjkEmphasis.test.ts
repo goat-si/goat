@@ -118,12 +118,15 @@ describe("CJK emphasis around typeset formulas", () => {
     ["한**$x$**와", [{ start: 3, end: 3, text: "\u2060" }, { start: 6, end: 6, text: "\u2060" }]],
   ])("repairs emphasis beside an opaque formula: %s", (markdown, edits) => {
     expect(commonMarkCjkEmphasisEdits(markdown)).toEqual([]);
-    expect(commonMarkCjkEmphasisEdits(markdown, formulas(markdown))).toEqual(edits);
+    const math = { formulas: formulas(markdown), textDollars: new Set<number>() };
+    expect(commonMarkCjkEmphasisEdits(markdown, math)).toEqual(edits);
   });
 
-  it("reads every other dollar as text", () => {
-    expect(commonMarkCjkEmphasisEdits("**가격 $5(세금)**를", [])).toEqual([
-      { start: 11, end: 11, text: "\u2060" },
-    ]);
+  it("reads known text dollars as text and keeps the others cautious", () => {
+    const price = "**가격 $5(세금)**를";
+    const joiner = [{ start: 11, end: 11, text: "\u2060" }];
+    expect(commonMarkCjkEmphasisEdits(price, { formulas: [], textDollars: "all" })).toEqual(joiner);
+    expect(commonMarkCjkEmphasisEdits(price, { formulas: [], textDollars: new Set([5]) })).toEqual(joiner);
+    expect(commonMarkCjkEmphasisEdits(price, { formulas: [], textDollars: new Set() })).toEqual([]);
   });
 });
