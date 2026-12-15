@@ -479,6 +479,16 @@ impl MemoryDreamEngine {
                 };
                 let stale_memory_pending =
                     target_path == "MEMORY.md" && current_pending_run_id != prior_pending_run_id;
+                // Agentic edits use the on-disk base, so replacing a prior proposal
+                // would silently discard it. Keep both the proposal and the new source.
+                let awaiting_approval = executed_mode == "agentic"
+                    && existing_items
+                        .iter()
+                        .any(|p| p.path.as_deref().unwrap_or("MEMORY.md") == target_path);
+                if awaiting_approval {
+                    skipped_paths.insert(target_path);
+                    continue;
+                }
                 if sha256_str_hex(&live_mem) != pending.base_sha256 || stale_memory_pending {
                     skipped_paths.insert(target_path.clone());
                     conflicts.push(MemoryDreamConflict {
@@ -595,7 +605,6 @@ impl MemoryDreamEngine {
             (0, true)
         } else {
             cursor.dream_epoch = run_epoch;
-            cursor.last_dream_at = Some(ts_str.clone());
             // Advance cleanup_migration_version ONLY when the migration pass actually completed
             // without transient agentic failure, in-loop rejections, or skipped cleanup paths.
             let had_agentic_rejections = agentic_telemetry
@@ -642,14 +651,21 @@ impl MemoryDreamEngine {
             let has_more_unconsumed = bounded || consumed_count < entries.len();
             let last_scanned_id = entries.last().map(|e| e.entry_id.clone());
             let last_scanned_sort_key = entries.last().map(entry_sort_key);
-            cursor.record_run_progress(
-                now,
-                unique_consumed_count,
-                has_more_unconsumed,
-                reached_tail,
-                last_scanned_sort_key,
-                last_scanned_id,
-            );
+            if unique_consumed_count > 0 {
+                cursor.last_dream_at = Some(ts_str.clone());
+            }
+            let cleanup_stalled = needs_cleanup_migration
+                && cursor.cleanup_migration_version < DREAM_CLEANUP_MIGRATION_VERSION;
+            if !entries.is_empty() || cleanup_stalled {
+                cursor.record_run_progress(
+                    now,
+                    unique_consumed_count,
+                    has_more_unconsumed || cleanup_stalled,
+                    reached_tail,
+                    last_scanned_sort_key,
+                    last_scanned_id,
+                );
+            }
             // Keep cursor bounded cleanly if very large.
             while cursor.consumed_entry_ids.len() > 50_000 {
                 if let Some(first) = cursor.consumed_entry_ids.iter().next().cloned() {
@@ -667,7 +683,7 @@ impl MemoryDreamEngine {
                 .await
                 .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
             }
-            (consumed_count, has_more_unconsumed)
+            (consumed_count, has_more_unconsumed || cleanup_stalled)
         };
 
         // Remove committed staging dir.

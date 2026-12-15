@@ -630,3 +630,61 @@ async fn live_fallback_never_consumes_beyond_prompt_budget() {
             .contains("01JLIVE0000000000000000179")
     );
 }
+
+#[tokio::test]
+async fn live_fallback_rechecks_revocation_and_discards_failed_edits() {
+    struct RevokeRunner {
+        store: DreamModelConsentStore,
+        calls: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl DreamAgenticRunner for RevokeRunner {
+        async fn run_agentic_dream(
+            &self,
+            req: AgenticDreamRequest,
+        ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+            let label = resolved_model_for_tier(&req.tier).unwrap();
+            self.calls.lock().unwrap().push(label.clone());
+            if label == "codex/gpt-6-luna" {
+                req.sandbox.propose_edit("entities/uncommitted.md".into(),"# Failed attempt\n\n## Current\n- Always run cargo test before deployment.\n".into(),None).await.unwrap();
+                self.store
+                    .set_authorized_providers(["!*", "codex"])
+                    .unwrap();
+                return Err(DreamSemanticError::ModelFailure {
+                    reason: "429".into(),
+                });
+            }
+            assert!(req.sandbox.snapshot_staged_edits().is_empty());
+            req.sandbox
+                .propose_edit(
+                    "entities/sibling.md".into(),
+                    "# Sibling\n\n## Current\n- Always run cargo test before deployment.\n".into(),
+                    None,
+                )
+                .await
+                .unwrap();
+            Ok(AgenticDreamOutput::default())
+        }
+    }
+    let (_dir, svc, _) = live_service("all");
+    let runner = Arc::new(RevokeRunner {
+        store: svc.dream_engine().model_consent_store(),
+        calls: Mutex::default(),
+    });
+    svc.dream_engine().set_agentic_runner(runner.clone());
+    seed_live(&svc, 1);
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        *runner.calls.lock().unwrap(),
+        ["codex/gpt-6-luna", "codex/other-chat"]
+    );
+    assert_eq!(out.resolved_model.as_deref(), Some("codex/other-chat"));
+    assert!(!svc.memory_root().join("entities/uncommitted.md").exists());
+    assert!(svc.memory_root().join("entities/sibling.md").exists());
+}

@@ -1947,6 +1947,12 @@ async fn refresh_status_now_populates_all_v2_runtime_fields_and_stage_subscriber
         let _ = seen_stage_tx.send(seen);
     });
 
+    // The counter drains only with durable progress. Give these completed sessions
+    // real work so the status transition exercises a successful commit.
+    let ep = svc.memory_root().join("episodic/2026-12-13");
+    fs::create_dir_all(&ep).unwrap();
+    fs::write(ep.join("dev.md"), "# Episodic Log — 2026-12-13 (device: dev)\n\n## 10:00 UTC · thread:status\n<!-- e:01JSTATUS00000000000000001 src:user observed:2026-12-13 scope:shared -->\n- Always check formatting before a release.\n").unwrap();
+
     // Use a custom leader oracle that briefly yields in Stage 4 so the stage transition task
     // reliably observes a non-None stage.
     struct YieldingLeaderOracle;
@@ -1977,6 +1983,7 @@ async fn refresh_status_now_populates_all_v2_runtime_fields_and_stage_subscriber
         .expect("run dream");
     assert_eq!(dream_res.report.status, MemoryDreamStatus::Completed);
 
+    assert_eq!(dream_res.entries_consumed, 1);
     let seen_stage = seen_stage_rx.await.expect("collector result");
     collector.await.expect("collector join");
     assert!(

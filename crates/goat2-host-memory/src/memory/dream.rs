@@ -314,6 +314,7 @@ pub struct MemoryDreamEngine {
     running_tx: watch::Sender<bool>,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
+    auto_check: Arc<Notify>,
     stage_tx: watch::Sender<Option<DreamStage>>,
     leader_oracle: Mutex<Arc<dyn DreamLeaderOracle>>,
     provider_pool: Mutex<Arc<dyn DreamProviderPool>>,
@@ -348,6 +349,7 @@ impl MemoryDreamEngine {
             running_tx,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(Notify::new()),
+            auto_check: Arc::default(),
             stage_tx,
             leader_oracle: Mutex::new(Arc::new(LocalStandaloneLeaderOracle::new("local"))),
             provider_pool: Mutex::new(Arc::new(EmptyDreamProviderPool)),
@@ -422,7 +424,15 @@ impl MemoryDreamEngine {
             );
         }
         let candidates = self.provider_pool().list_candidates();
-        let consent = self.model_consent_store().load().unwrap_or_default();
+        let Ok(consent) = self.model_consent_store().load() else {
+            return (
+                DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("memory_policy_unavailable".into()),
+                },
+                "deterministic",
+            );
+        };
         let resolution = resolve_agentic_dream_model(&policy, &consent, &candidates);
         let mode = match resolution.tier {
             DreamExecutionTier::Tier0Deterministic => "deterministic",
@@ -486,6 +496,10 @@ impl MemoryDreamEngine {
     /// Returns the `.dream/cursor.json` sidecar store.
     pub fn cursor_store(&self) -> DreamCursorStore {
         DreamCursorStore::new(self.memory_root.clone())
+    }
+
+    pub(crate) fn request_auto_check(&self) {
+        self.auto_check.notify_one();
     }
 
     /// Returns the engine's configured memory root directory.

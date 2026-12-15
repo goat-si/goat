@@ -104,7 +104,10 @@ impl MemoryService {
         now: DateTime<Utc>,
     ) -> Result<TransactionalDreamResult, MemoryError> {
         let outcome = self.dream.run_transactional_dream(self, now, &opts).await?;
-        if !opts.dry_run && !outcome.cancelled {
+        if !opts.dry_run
+            && !outcome.cancelled
+            && outcome.report.status == goat2_contracts::MemoryDreamStatus::Completed
+        {
             // Memory v3: resolved tasks move to History, and external folders catch up once per
             // cycle (the only periodic pass they get; there is no watcher or timer of their own).
             if let Err(e) = self.archive_resolved_task_pages().await {

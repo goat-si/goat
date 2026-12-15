@@ -283,6 +283,14 @@ impl EngineFactory for StubTextGenFactory {
         .expect("capabilities")
     }
 
+    async fn generate_text_isolated(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        self.generate_text(target, request).await
+    }
+
     async fn generate_text(
         &self,
         _target: &ProviderTarget,
@@ -956,4 +964,16 @@ async fn live_fallback_append_wakes_automatic_dream_before_hourly_tick() {
             .is_empty()
     );
     svc.shutdown();
+}
+
+#[tokio::test]
+async fn live_fallback_single_isolated_provider_tries_sibling_on_failure() {
+    for driver in ["claudeAgent", "antigravity"] {
+        let calls = extract_live(
+            providers(&[(driver, driver, &["live-chat-mini", "live-chat-pro"])]),
+            None,
+        )
+        .await;
+        assert_eq!(calls, ["live-chat-mini", "live-chat-pro"]);
+    }
 }

@@ -80,7 +80,6 @@ impl MemoryDreamEngine {
 
         if !service.is_enabled() {
             let report = skipped_report(run_id, &ts_str);
-            self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
                 report,
                 dream_epoch: 0,
@@ -111,7 +110,6 @@ impl MemoryDreamEngine {
                 service.request_sync_now(leader.leader_device.clone());
             }
             let report = skipped_report(run_id, &ts_str);
-            self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
                 report,
                 dream_epoch: leader.raft_term.unwrap_or(0),
@@ -216,6 +214,15 @@ impl MemoryDreamEngine {
                 || !cursor.consumed_entry_ids.is_empty()
                 || has_legacy_dream_pollution(&self.memory_root));
 
+        // Bootstrap the first useful batch on a standalone Hub. Preserve subsequent cadence
+        // and multi-machine consensus thresholds.
+        let min_sessions = if cursor.last_dream_at.is_none()
+            && (leader.raft_term.is_none() || leader.reason == "zero_bound_peers_local_home")
+        {
+            opts.auto_min_sessions.min(1)
+        } else {
+            opts.auto_min_sessions
+        };
         if opts.pressure_only {
             let Some(stamped) = self
                 .admit_pressure_dream(&cursor_store, now, &ts_str)
@@ -224,16 +231,14 @@ impl MemoryDreamEngine {
                 let mut res = cancelled_transactional_result(run_id, &ts_str, cursor.dream_epoch);
                 res.cancelled = false;
                 res.note = Some("pressure_spacing_not_met".to_owned());
-                self.store_last_report(res.report.clone());
                 return Ok(res);
             };
             cursor = stamped;
         } else if !opts.force
-            && !needs_cleanup_migration
-            && !cursor.should_auto_dream(now, true, opts.auto_interval_secs, opts.auto_min_sessions)
+            && (!needs_cleanup_migration || cursor.next_eligible_at.is_some())
+            && !cursor.should_auto_dream(now, true, opts.auto_interval_secs, min_sessions)
         {
             let report = skipped_report(run_id, &ts_str);
-            self.store_last_report(report.clone());
             return Ok(TransactionalDreamResult {
                 report,
                 dream_epoch: cursor.dream_epoch,
@@ -270,7 +275,7 @@ impl MemoryDreamEngine {
         let start_after_sort_key = cursor.last_attempted_sort_key.clone();
         let start_after = cursor.last_attempted_after_id.clone();
         let pressure_only = opts.pressure_only;
-        let (entries, bounded, reached_tail, tombstones, consent_cfg) =
+        let (mut entries, mut bounded, mut reached_tail, tombstones, consent_cfg) =
             tokio::task::spawn_blocking(move || {
                 // A Pressure Dream maintains L1 only: it never consumes episodic entries.
                 let (entries, bounded, reached_tail) = if pressure_only {
@@ -347,32 +352,53 @@ impl MemoryDreamEngine {
             && !project_batch
             && agentic_runner.is_configured()
         {
-            let pool_candidates = self.provider_pool().list_candidates();
-            let resolution =
-                resolve_agentic_dream_model(&effective_policy, &consent_cfg, &pool_candidates);
-            if matches!(resolution.tier, DreamExecutionTier::Tier0Deterministic) {
-                agentic_fallback_reason = resolution.fallback_reason;
-            } else {
-                let digests = build_agentic_episodic_digests(&entries, &tombstones);
-                let digest_bullets: u32 = digests
-                    .iter()
-                    .map(|d| u32::try_from(d.bullets.len()).unwrap_or(u32::MAX))
-                    .sum();
-                if digests.is_empty() && !needs_cleanup_migration {
-                    agentic_fallback_reason = Some("no_clean_episodic_signal".to_owned());
-                } else if let Some(svc_arc) = service.upgrade_arc() {
-                    let user_l1_chars = match service.read_file("USER.md".to_owned(), false).await {
-                        Ok(doc) => doc.content.chars().count(),
-                        Err(_) => 0,
+            let pool = self.provider_pool();
+            let mut digests = build_agentic_episodic_digests(&entries, &tombstones);
+            let limit = agentic_batch_len(&digests);
+            let omitted = digests.get(limit).map(|d| d.entry_id.clone());
+            digests.truncate(limit);
+            let digest_bullets: u32 = digests
+                .iter()
+                .map(|d| u32::try_from(d.bullets.len()).unwrap_or(u32::MAX))
+                .sum();
+            if digests.is_empty() && !needs_cleanup_migration {
+                agentic_fallback_reason = Some("no_clean_episodic_signal".to_owned());
+            } else if effective_policy == DreamModelPolicy::DeterministicOnly {
+                agentic_fallback_reason = Some("policy_deterministic_only".into());
+            } else if let Some(svc_arc) = service.upgrade_arc() {
+                pool.refresh_for_memory().await;
+                let user_l1_chars = match service.read_file("USER.md".to_owned(), false).await {
+                    Ok(doc) => doc.content.chars().count(),
+                    Err(_) => 0,
+                };
+                let rules_l1_chars = match service.read_file("MEMORY.md".to_owned(), false).await {
+                    Ok(doc) => doc.content.chars().count(),
+                    Err(_) => 0,
+                };
+                let bounds = AgenticDreamBounds::default();
+                let mut failed = None;
+                for _ in 0..2 {
+                    if self.cancel_flag.load(Ordering::SeqCst) {
+                        return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
+                    }
+                    let live = self.model_consent_store().load()?;
+                    if live.policy != consent_cfg.policy || !service.is_enabled() {
+                        agentic_fallback_reason = Some("memory_policy_changed".into());
+                        break;
+                    }
+                    let candidates = pool.list_candidates();
+                    let resolution = match &failed {
+                        None => resolve_agentic_dream_model(&effective_policy, &live, &candidates),
+                        Some(tier) => retry_agentic(&live, candidates, tier),
                     };
-                    let rules_l1_chars =
-                        match service.read_file("MEMORY.md".to_owned(), false).await {
-                            Ok(doc) => doc.content.chars().count(),
-                            Err(_) => 0,
-                        };
-                    let bounds = AgenticDreamBounds::default();
+                    if failed.is_none() {
+                        agentic_fallback_reason = resolution.fallback_reason;
+                    }
+                    if matches!(resolution.tier, DreamExecutionTier::Tier0Deterministic) {
+                        break;
+                    }
                     let sandbox = Arc::new(DreamMemorySandbox::new_with_cleanup(
-                        svc_arc,
+                        Arc::clone(&svc_arc),
                         tombstones.clone(),
                         &bounds,
                         needs_cleanup_migration,
@@ -380,10 +406,17 @@ impl MemoryDreamEngine {
                     let req = AgenticDreamRequest {
                         run_id: run_id.clone(),
                         tier: resolution.tier.clone(),
-                        pinned_options: opts.pinned_options.clone(),
+                        pinned_options: if matches!(
+                            resolution.tier,
+                            DreamExecutionTier::Tier2PinnedOverride { .. }
+                        ) {
+                            opts.pinned_options.clone()
+                        } else {
+                            None
+                        },
                         today: today.clone(),
                         bounds: bounds.clone(),
-                        entries: digests,
+                        entries: digests.clone(),
                         user_l1_chars,
                         rules_l1_chars,
                         sandbox: Arc::clone(&sandbox),
@@ -406,18 +439,45 @@ impl MemoryDreamEngine {
                     }
                     // Give the outer timeout +15s headroom so the inner event loop always runs
                     // `session.interrupt` + `session.shutdown().await` cleanly (no leaked child).
-                    match tokio::time::timeout(
+                    let attempt = tokio::time::timeout(
                         bounds.timeout + Duration::from_secs(15),
                         agentic_runner.run_agentic_dream(req),
                     )
-                    .await
-                    {
+                    .await;
+                    let mut telemetry = sandbox.snapshot_telemetry();
+                    let result = match attempt {
+                        Err(_) => Err(DreamSemanticError::ModelFailure {
+                            reason: "agentic_timeout".into(),
+                        }),
                         Ok(Ok(mut out)) => {
                             if out.staged_edits.is_empty() {
                                 out.staged_edits = sandbox.snapshot_staged_edits();
                             }
-                            if out.tool_calls == 0 {
-                                out.tool_calls = sandbox.tool_call_count();
+                            if out.staged_edits.is_empty()
+                                && !telemetry.has_rejections_or_errors()
+                                && (sandbox.tool_call_count() == 0
+                                    || out.summary.as_deref().is_none_or(|s| s.trim().is_empty()))
+                            {
+                                Err(DreamSemanticError::ModelFailure {
+                                    reason: "empty_output".into(),
+                                })
+                            } else {
+                                Ok(out)
+                            }
+                        }
+                        Ok(Err(e)) => Err(e),
+                    };
+                    match result {
+                        Ok(out) => {
+                            // Only an accepted agent run is limited to its visible prefix.
+                            if let Some(next) = &omitted
+                                && let Some(pos) = entries.iter().position(|e| &e.entry_id == next)
+                            {
+                                reached_tail = entries[..=pos].windows(2).any(|pair| {
+                                    entry_sort_key(&pair[0]) > entry_sort_key(&pair[1])
+                                });
+                                entries.truncate(pos);
+                                bounded = true;
                             }
                             let mut agent_plans = Vec::new();
                             let mut agent_pending_l1 = Vec::new();
@@ -469,7 +529,6 @@ impl MemoryDreamEngine {
                             }
                             let resolved_label = resolved_model_for_tier(&resolution.tier);
                             let usage = Some(out.usage_summary());
-                            let mut telemetry = sandbox.snapshot_telemetry();
                             if telemetry.agent_summary.is_none()
                                 && let Some(ref s) = out.summary
                             {
@@ -489,30 +548,27 @@ impl MemoryDreamEngine {
                                 usage,
                                 telemetry,
                             });
+                            agentic_failed_at_runtime = false;
+                            break;
                         }
-                        Err(_) => {
-                            agentic_failed_at_runtime = true;
-                            let mut tel = sandbox.snapshot_telemetry();
-                            tel.error_reason = Some("agentic_timeout".to_owned());
-                            agentic_failed_telemetry = Some(tel);
-                            agentic_fallback_reason = Some("agentic_timeout".to_owned());
-                        }
-                        Ok(Err(DreamSemanticError::Cancelled)) => {
+                        Err(DreamSemanticError::Cancelled) => {
                             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                         }
-                        Ok(Err(DreamSemanticError::ModelFailure { reason })) => {
+                        Err(error) => {
+                            let retryable =
+                                matches!(error, DreamSemanticError::ModelFailure { .. });
+                            let reason = agentic_failure_code(&error);
+                            telemetry.error_reason = Some(reason.clone());
                             agentic_failed_at_runtime = true;
-                            let mut tel = sandbox.snapshot_telemetry();
-                            tel.error_reason = Some(format!("model_failure:{reason}"));
-                            agentic_failed_telemetry = Some(tel);
-                            agentic_fallback_reason = Some(format!("model_failure:{reason}"));
-                        }
-                        Ok(Err(DreamSemanticError::PolicyViolation { reason })) => {
-                            agentic_failed_at_runtime = true;
-                            let mut tel = sandbox.snapshot_telemetry();
-                            tel.error_reason = Some(format!("policy_violation:{reason}"));
-                            agentic_failed_telemetry = Some(tel);
-                            agentic_fallback_reason = Some(format!("policy_violation:{reason}"));
+                            agentic_failed_telemetry = Some(telemetry);
+                            agentic_fallback_reason = Some(match agentic_fallback_reason {
+                                Some(prior) => format!("{prior}, {reason}"),
+                                None => reason,
+                            });
+                            if !retryable {
+                                break;
+                            }
+                            failed = Some(resolution.tier);
                         }
                     }
                 }
@@ -577,7 +633,7 @@ impl MemoryDreamEngine {
                 tier,
                 "agentic".to_owned(),
                 resolved_label,
-                None,
+                agentic_fallback_reason,
                 turns,
                 usage,
                 Some(telemetry),
@@ -939,37 +995,4 @@ impl MemoryDreamEngine {
         })?;
         Ok(requeued)
     }
-}
-
-/// Estimates `(facts_added, facts_moved_to_history)` for one Agentic Dreaming staged edit.
-fn count_agentic_fact_deltas(before: &str, after: &str) -> (u32, u32) {
-    let old_sections = parse_topic_sections(before);
-    let new_sections = parse_topic_sections(after);
-    let old_hist: BTreeSet<&str> = old_sections
-        .history_lines
-        .iter()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect();
-    let moved_to_history = new_sections
-        .history_lines
-        .iter()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty() && !old_hist.contains(l))
-        .count();
-    let old_lines: BTreeSet<&str> = before
-        .lines()
-        .map(str::trim)
-        .filter(|l| is_bullet_line(l))
-        .collect();
-    let added = after
-        .lines()
-        .map(str::trim)
-        .filter(|l| is_bullet_line(l) && !old_lines.contains(l))
-        .count()
-        .saturating_sub(moved_to_history);
-    (
-        u32::try_from(added).unwrap_or(u32::MAX),
-        u32::try_from(moved_to_history).unwrap_or(u32::MAX),
-    )
 }
