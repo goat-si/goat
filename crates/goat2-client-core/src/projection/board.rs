@@ -40,9 +40,10 @@
 //!   then upserts; receipts of a removed event go with it. A row that left and came back before the drain is sent as
 //!   removed and as an upsert, so the UI drops what went with the old row.
 //! - **Memory**: a scope holds at most about [BOARD_MAX_HELD_EVENTS] events (the oldest settled ones are evicted and
-//!   reported as removed) and [BOARD_MAX_REMOVAL_LOG] removal entries. Answer markers outlive evicted answers (an
-//!   older ask may load later) until they pass twice [BOARD_MAX_HELD_EVENTS], when those for unheld events are
-//!   dropped. [BoardProjector::remove_scope] frees everything.
+//!   reported as removed) and [BOARD_MAX_REMOVAL_LOG] removal entries. Resolution markers (an answer or a resolved
+//!   receipt) outlive their event and the answer, across eviction and resync, so an event that loads again stays
+//!   settled; past an eighth more than [BOARD_MAX_SETTLED_MARKERS], the oldest markers of events not held go first.
+//!   [BoardProjector::remove_scope] frees everything.
 
 mod patch;
 mod scope;
@@ -57,6 +58,9 @@ pub const BOARD_MAX_OUTCOMES: usize = 64;
 pub const BOARD_MAX_HELD_EVENTS: usize = 2_048;
 /// Removal entries a scope keeps for incremental patches; older ones force a full patch.
 pub const BOARD_MAX_REMOVAL_LOG: usize = 8_192;
+/// Resolution markers (an answer or a resolved receipt) a scope keeps for events it no longer holds; past an eighth
+/// more, the oldest go first.
+pub const BOARD_MAX_SETTLED_MARKERS: usize = 4_096;
 
 /// Which board history a scope projects. A different epoch is a different scope.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

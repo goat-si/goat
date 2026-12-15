@@ -36,7 +36,7 @@ thread feed already is (`RowProjector` / `FeedReducer`), so the phone never re-d
 | Divider | `frozen_new_after_seq` is set once on first attach (to `last_read_seq` when unread events exist). `mark_read_up_to` only moves `last_read_seq` forward and clamps it to the high water. A reset of an attached scope keeps both; remove then reset reopens. |
 | Revisions | +1 per change. A new attachment starts above every revision the projector handed out, so a UI revision from an earlier attachment always gets a full patch. |
 | Drain | One drainer per scope. `drain(from)` returns rows with a revision above `from` plus removed ids (removals first, then upserts), or a full patch for `from == 0`, `from` below the removal-log floor, or `from` above the revision; `None` when nothing changed. A drain acknowledges `from`, so removal entries at or below it are dropped. A row removed and back again is sent in both lists. |
-| Memory | At most 2,048 events (evicts once 2,304 are held, oldest settled first, reported as removed, with their receipts), 8,192 removal entries (older ones raise the floor); answer markers survive eviction until they pass 4,096; `remove_scope` frees the scope. |
+| Memory | At most 2,048 events (evicts once 2,304 are held, oldest settled first, reported as removed, with their receipts), 8,192 removal entries (older ones raise the floor); resolution markers (answer or resolved receipt) survive eviction and resync, and past 4,608 the oldest markers of events not held are trimmed to 4,096; `remove_scope` frees the scope. |
 | FFI | JSON size checked (snapshot 8 MiB, update 1 MiB) and decoded before the lock; the snapshot wrapper `{read, members?, plan?, summary?, receipts?, viewerMemberId?, lastReadSeq?}` denies unknown fields; decode errors name only missing schema fields and positions, never values or unknown keys; a poisoned lock refuses later calls with `Poisoned`. |
 
 ## Exported UniFFI surface
@@ -76,3 +76,15 @@ green after the fix).
 | P2 unknown field names echoed into `InvalidJson` | only missing schema fields are named | `malformed_oversized_and_mismatched_json_is_refused_before_any_change` |
 
 My own divider test resynced from a read older than an event it had applied; it now resyncs from a current read.
+
+## Review round 2 (same reviewer, on `5bbc15f649`): FAIL, 1 P1 + 1 P2 left, both fixed
+
+Round 1 findings 1-4 and 7 confirmed fixed. Still open:
+
+| Finding | Fix | Test (red on `5bbc15f649`) |
+|---|---|---|
+| P1 a resolution was kept only through receipts of events in the new window: resolve E, resync from a newer window without E, load E again, E is unresolved | one `settled` map (event id to the sequence that settled it) for answers and resolved receipts, kept across eviction and resync | `a_resolution_survives_a_resync_window_that_leaves_the_event_out` |
+| P2 past 4,096 answer markers, every marker of an unloaded event was dropped at once | trim only the oldest markers of events not held, down to 4,096, once 4,608 are held | `answer_markers_beyond_the_bound_drop_oldest_first` |
+
+The owner's review rule allows two rounds; the round 2 fixes are covered by the red-first tests above and the
+gates below rather than a third round.

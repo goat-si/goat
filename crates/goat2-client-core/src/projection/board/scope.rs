@@ -1,11 +1,11 @@
 //! One board scope: what it holds and the rules that change it (see [super] for the contract).
 
 use super::{
-    BOARD_MAX_HELD_EVENTS, BOARD_MAX_OUTCOMES, BOARD_MAX_REMOVAL_LOG, BoardApplyOutcome,
-    BoardAttentionKind, BoardAuthor, BoardDeliveryState, BoardEventKind, BoardEventRecord,
-    BoardGoalRecord, BoardIgnoreReason, BoardMemberRecord, BoardPlanRecord, BoardReceiptRecord,
-    BoardRejection, BoardScopeKey, BoardSnapshot, BoardSummaryRecord, BoardSystemNote,
-    BoardUpdateInput, ProjectedBoardAttentionEntry, ProjectedBoardOutcome,
+    BOARD_MAX_HELD_EVENTS, BOARD_MAX_OUTCOMES, BOARD_MAX_REMOVAL_LOG, BOARD_MAX_SETTLED_MARKERS,
+    BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardDeliveryState, BoardEventKind,
+    BoardEventRecord, BoardGoalRecord, BoardIgnoreReason, BoardMemberRecord, BoardPlanRecord,
+    BoardReceiptRecord, BoardRejection, BoardScopeKey, BoardSnapshot, BoardSummaryRecord,
+    BoardSystemNote, BoardUpdateInput, ProjectedBoardAttentionEntry, ProjectedBoardOutcome,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,12 +73,11 @@ pub(super) struct ScopeState {
     pub(super) outcomes: Vec<Tracked<ProjectedBoardOutcome>>,
     pub(super) events: BTreeMap<u64, Tracked<BoardEventRecord>>,
     pub(super) seq_by_event: BTreeMap<String, u64>,
-    /// Events an `answer` replies to.
-    pub(super) answered: BTreeSet<String>,
     /// Keyed by (event id, member id).
     pub(super) receipts: BTreeMap<(String, String), Tracked<BoardReceiptRecord>>,
-    /// Events with a `resolved` receipt.
-    pub(super) resolved: BTreeSet<String>,
+    /// Events an `answer` replied to or a receipt resolved, to the sequence that settled them (the answer's, or the
+    /// resolved event's). Kept when the event leaves the scope, so it is still settled if it loads again.
+    pub(super) settled: BTreeMap<String, u64>,
     /// Keyed by thread: the membership at the highest generation.
     pub(super) members: BTreeMap<String, Tracked<BoardMemberRecord>>,
     /// Every member id seen in this scope, to its thread.
@@ -158,9 +157,8 @@ impl ScopeState {
             outcomes: Vec::new(),
             events: BTreeMap::new(),
             seq_by_event: BTreeMap::new(),
-            answered: BTreeSet::new(),
             receipts: BTreeMap::new(),
-            resolved: BTreeSet::new(),
+            settled: BTreeMap::new(),
             members: BTreeMap::new(),
             thread_by_member: BTreeMap::new(),
             attention: BTreeMap::new(),
@@ -258,13 +256,12 @@ impl ScopeState {
             for held in previous.receipts.values() {
                 let _ = state.merge_receipt(held.value.clone(), rev);
             }
-            for target in &previous.answered {
-                if state.answered.insert(target.clone()) {
-                    state.refresh_attention(target, rev);
-                }
+            for (event_id, order) in &previous.settled {
+                state.settle(event_id, *order, rev);
             }
         }
         state.evict(rev);
+        state.trim_settled();
         // A full patch carries no removals.
         state.removals.clear();
 
@@ -392,6 +389,7 @@ impl ScopeState {
         let rev = self.next_rev();
         self.insert_event(event, rev);
         self.evict(rev);
+        self.trim_settled();
         Ok(self.commit(rev))
     }
 
@@ -421,10 +419,34 @@ impl ScopeState {
         };
         self.events.insert(seq, Tracked { value: event, rev });
         self.refresh_attention(&event_id, rev);
-        if let Some(target) = reply_target
-            && self.answered.insert(target.clone())
-        {
-            self.refresh_attention(&target, rev);
+        if let Some(target) = reply_target {
+            self.settle(&target, seq, rev);
+        }
+    }
+
+    /// Marks an event settled (answered or resolved) and takes it out of attention when held.
+    fn settle(&mut self, event_id: &str, order: u64, rev: u64) {
+        if !self.settled.contains_key(event_id) {
+            self.settled.insert(event_id.to_owned(), order);
+            self.refresh_attention(event_id, rev);
+        }
+    }
+
+    /// Past an eighth more than [BOARD_MAX_SETTLED_MARKERS], drops the oldest markers of events the scope does not hold.
+    fn trim_settled(&mut self) {
+        if self.settled.len() <= BOARD_MAX_SETTLED_MARKERS + BOARD_MAX_SETTLED_MARKERS / 8 {
+            return;
+        }
+        let mut unheld: Vec<(u64, String)> = self
+            .settled
+            .iter()
+            .filter(|(event_id, _)| !self.seq_by_event.contains_key(*event_id))
+            .map(|(event_id, order)| (*order, event_id.clone()))
+            .collect();
+        unheld.sort();
+        let excess = self.settled.len() - BOARD_MAX_SETTLED_MARKERS;
+        for (_, event_id) in unheld.into_iter().take(excess) {
+            self.settled.remove(&event_id);
         }
     }
 
@@ -501,7 +523,7 @@ impl ScopeState {
     }
 
     fn is_resolved(&self, event_id: &str) -> bool {
-        self.resolved.contains(event_id) || self.answered.contains(event_id)
+        self.settled.contains_key(event_id)
     }
 
     fn is_pinned(&self, event: &BoardEventRecord) -> bool {
@@ -579,7 +601,9 @@ impl ScopeState {
                 return Err(BoardIgnoreReason::Unchanged);
             }
         }
-        let resolved = receipt.state == BoardDeliveryState::Resolved;
+        let resolved_at = (receipt.state == BoardDeliveryState::Resolved)
+            .then(|| self.seq_by_event.get(&receipt.event_id).copied())
+            .flatten();
         let event_id = receipt.event_id.clone();
         self.receipts.insert(
             key,
@@ -588,8 +612,8 @@ impl ScopeState {
                 rev,
             },
         );
-        if resolved && self.resolved.insert(event_id.clone()) {
-            self.refresh_attention(&event_id, rev);
+        if let Some(order) = resolved_at {
+            self.settle(&event_id, order, rev);
         }
         Ok(())
     }
@@ -688,11 +712,6 @@ impl ScopeState {
         for seq in victims {
             self.remove_event(seq, rev);
         }
-        // Answer markers outlive their answers (an older ask may load later); only a large surplus is trimmed.
-        if self.answered.len() > 2 * BOARD_MAX_HELD_EVENTS {
-            let held = &self.seq_by_event;
-            self.answered.retain(|target| held.contains_key(target));
-        }
     }
 
     /// Takes one event out with its receipts and attention entry, and logs it as removed.
@@ -702,7 +721,6 @@ impl ScopeState {
         };
         let event = held.value;
         self.seq_by_event.remove(&event.event_id);
-        self.resolved.remove(&event.event_id);
         let receipt_keys: Vec<(String, String)> = self
             .receipts
             .range((event.event_id.clone(), String::new())..)

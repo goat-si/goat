@@ -2,11 +2,11 @@
 //! receipts, the frozen "new" divider, attention grouping, compact patches, and memory at scale.
 
 use goat2_client_core::projection::board::{
-    BOARD_MAX_HELD_EVENTS, BOARD_MAX_OUTCOMES, BoardApplyOutcome, BoardAttentionKind, BoardAuthor,
-    BoardDeliveryState, BoardEventKind, BoardEventRecord, BoardIgnoreReason, BoardMemberRecord,
-    BoardMembershipOrigin, BoardOutcomeRecord, BoardPatch, BoardPlanRecord, BoardProjector,
-    BoardReceiptRecord, BoardRejection, BoardScopeKey, BoardSnapshot, BoardSummaryRecord,
-    BoardSystemNote, BoardTrustPartition, BoardUpdateInput,
+    BOARD_MAX_HELD_EVENTS, BOARD_MAX_OUTCOMES, BOARD_MAX_SETTLED_MARKERS, BoardApplyOutcome,
+    BoardAttentionKind, BoardAuthor, BoardDeliveryState, BoardEventKind, BoardEventRecord,
+    BoardIgnoreReason, BoardMemberRecord, BoardMembershipOrigin, BoardOutcomeRecord, BoardPatch,
+    BoardPlanRecord, BoardProjector, BoardReceiptRecord, BoardRejection, BoardScopeKey,
+    BoardSnapshot, BoardSummaryRecord, BoardSystemNote, BoardTrustPartition, BoardUpdateInput,
 };
 
 const BOARD: &str = "brd_thr_owner";
@@ -970,4 +970,67 @@ fn an_answer_keeps_resolving_its_ask_after_the_answer_is_evicted() {
         .expect("older ask");
     let full = projector.full_patch(&scope()).expect("attached");
     assert!(full.attention.is_empty());
+}
+
+#[test]
+fn a_resolution_survives_a_resync_window_that_leaves_the_event_out() {
+    let mut projector = BoardProjector::new();
+    projector
+        .reset(
+            &scope(),
+            snapshot(vec![event(1, BoardEventKind::Ask), progress(2)], 2),
+        )
+        .expect("reset");
+    projector
+        .apply(&scope(), receipt(1, "bmb_w", BoardDeliveryState::Resolved))
+        .expect("resolve");
+    // A newer latest-window read no longer holds the ask.
+    projector
+        .reset(&scope(), snapshot((2..=5).map(progress).collect(), 5))
+        .expect("resync");
+    // The ask loads again as an older event: it stays resolved.
+    projector
+        .apply(&scope(), ev(event(1, BoardEventKind::Ask)))
+        .expect("older ask");
+    let full = projector.full_patch(&scope()).expect("attached");
+    assert!(full.attention.is_empty());
+}
+
+#[test]
+fn answer_markers_beyond_the_bound_drop_oldest_first() {
+    let (mut projector, _) = attached(Vec::new(), 0);
+    let answers = (BOARD_MAX_SETTLED_MARKERS + BOARD_MAX_SETTLED_MARKERS / 8 + 10) as u64;
+    for seq in 1..=answers {
+        let mut answer = event(seq, BoardEventKind::Answer);
+        answer.reply_to = Some(format!("ask_{seq}"));
+        answer.root_event_id = format!("ask_{seq}");
+        projector.apply(&scope(), ev(answer)).expect("answer");
+    }
+    // Seq 1 and 2 were evicted; older asks fill those holes. This ask's answer is among the newest
+    // BOARD_MAX_SETTLED_MARKERS but came before the bound was first passed.
+    let mut recent = event(1, BoardEventKind::Ask);
+    recent.event_id = format!("ask_{}", answers - 4_000);
+    recent.root_event_id = recent.event_id.clone();
+    projector.apply(&scope(), ev(recent)).expect("recent ask");
+    let full = projector.full_patch(&scope()).expect("attached");
+    assert!(
+        full.attention.is_empty(),
+        "the newest answers still resolve"
+    );
+
+    let mut oldest = event(2, BoardEventKind::Ask);
+    oldest.event_id = "ask_1".into();
+    oldest.root_event_id = "ask_1".into();
+    projector.apply(&scope(), ev(oldest)).expect("oldest ask");
+    let full = projector.full_patch(&scope()).expect("attached");
+    let roots: Vec<&str> = full
+        .attention
+        .iter()
+        .map(|g| g.root_event_id.as_str())
+        .collect();
+    assert_eq!(
+        roots,
+        vec!["ask_1"],
+        "only the oldest markers past the bound are gone"
+    );
 }
