@@ -1,4 +1,5 @@
 //! Native Slack conversations checked against helper transcripts recorded on the EH-2 base.
+//! The tools transcript adds the mandatory user-token team check before search.
 //! Volatile fields and the test temporary directory are normalized.
 
 use std::sync::Arc;

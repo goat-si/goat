@@ -479,6 +479,12 @@ impl Exec<'_, '_> {
             } else {
                 "public_channel"
             };
+            channel["kind"] = json!(match kind {
+                "im" => "dm",
+                "mpim" => "group_dm",
+                "private_channel" => "private",
+                _ => "public",
+            });
             let query = args
                 .query
                 .map(|q| non_empty("query", &q, 100))
@@ -495,7 +501,7 @@ impl Exec<'_, '_> {
             let channels: Vec<_> = matches.then_some(channel).into_iter().collect();
             return Ok(untrusted(
                 "slack.channels_list",
-                &json!({"connectionId":target.connection_id,"channels":channels,"currentConversationOnly":true}),
+                &json!({"connectionId":target.connection_id,"channels":channels,"truncated":false,"currentConversationOnly":true}),
             ));
         }
         let mut params = json!({

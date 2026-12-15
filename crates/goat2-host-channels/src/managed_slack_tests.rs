@@ -172,3 +172,45 @@ fn legacy_one_click_hint_resolves_only_to_the_verified_team_key() {
     assert_eq!(resolve(TEAM_A), Some(id));
     assert_eq!(resolve(TEAM_B), None);
 }
+
+#[test]
+fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    let mut grant = mgr.slack_oauth().load(A).unwrap().unwrap();
+    grant.team_name = Some("Studio Demo".into());
+    grant.scopes = vec!["users:read".into()];
+    mgr.slack_oauth().save(&grant).unwrap();
+    let cfg = mgr.slack().get_connection(A, now_ms()).unwrap().unwrap();
+    let card = mgr.slack_to_unified(cfg);
+    assert_eq!(card.display_name.as_deref(), Some("Studio Demo"));
+    let scopes = card.scope_report.unwrap();
+    assert_eq!(scopes.holds("users:read"), Some(true));
+    assert_eq!(scopes.holds("channels:join"), Some(false));
+    let source = InputSource::Slack {
+        connection_id: A.into(),
+        team_id: TEAM_A.into(),
+        channel_id: "C000ALPHA".into(),
+        user_id: "U000ALICE".into(),
+        message_ts: "1.000001".into(),
+        thread_ts: None,
+        reply_address: ReplyAddress {
+            channel_id: "C000ALPHA".into(),
+            thread_ts: Some("1.000001".into()),
+            team_id: Some(TEAM_A.into()),
+            reply_broadcast: false,
+        },
+    };
+    let rule = crate::agent_rule::session_rule(None, Some(&mgr), Some(&source)).unwrap();
+    for needle in [
+        "Studio Demo",
+        A,
+        TEAM_A,
+        "C000ALPHA",
+        "GOAT `slack.*` first",
+        "separate Codex personal connector",
+    ] {
+        assert!(rule.contains(needle));
+    }
+    assert!(!rule.contains(TEAM_B) && !rule.contains("xoxb"));
+}

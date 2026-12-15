@@ -105,3 +105,29 @@ Fence every managed network attempt, even without a limiter. Recheck lease,
 enabled state and grant identity during rate-limit retries, after obtaining
 an upload ticket, before raw file bytes and before completion. Exercise
 lease loss on retry and between upload ticket and transfer in fake HTTP.
+
+## Build and verification record
+
+- Design gates passed at ed35d98bfc89 and f2bf555c63c2 with zero P0/P1.
+  The source audit and revised direction above replace the original launch
+  policy proposal. Provider app toggles and desktop defaults are unchanged.
+- Implementation 30fed5d0647e adds a caller-aware MCP gate and the common
+  executor for both transports. The bridge now uses the verified team key
+  for new authorizations. Legacy slack-oauth events resolve only to the
+  matching per-team installation. Re-authorize after bridge rollout for
+  channels:join and users:read.email. Search still requires a user token
+  from that team and an owner-only audience.
+- Before the fixes, targeted Rust failures covered a foreign workspace
+  override, shared disclosure, wrong-team search, revocation and persistence.
+  Both new card cases failed in ChannelsSettingsPage.test.tsx. The OAuth
+  callback test returned the generic hint in place of the team key.
+- During integration, the focused Slack tool run passed 32 tests. Bridge
+  Vitest passed 53, and the settings and catalog run passed 125. Chromium
+  Light and Dark used synthetic workspaces. The Web build and entry check
+  passed with 1,423,591 gzip bytes. The ratchets measured 91,484 host-core
+  lines and 15,124 resident prompt bytes. The separate check-web-flat.mjs
+  reported three baseline files in apps/web/src/settings/connectors that
+  lack Tailwind coverage. Those files and scanner inputs are unchanged.
+- The final PR verification section records the exact-head gate results.
+  NOT RUN: live Slack calls, deployment, release or merge. Use fake Slack
+  HTTP and isolated host data for repeatable evidence.

@@ -26,7 +26,9 @@ fn context(host: &Host, caller: &Caller) -> Result<(SlackCaller, Option<Target>)
             {
                 return Err(workspace_mismatch());
             }
-            who.owner &= target.is_dm;
+            who.owner &= target.is_dm
+                && crate::bot::capabilities::effective_thread_capabilities(host, id)
+                    .personal_vaults;
             who.search_ok &= who.owner;
             Ok((who, Some(target)))
         }
