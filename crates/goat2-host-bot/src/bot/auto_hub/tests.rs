@@ -187,7 +187,7 @@ pub(crate) async fn move_home(a: &Host, b: &Host) {
 /// Keep Raft delivery up while the application protocol is unavailable.
 pub(crate) async fn with_unavailable_replicas(
     hosts: &BTreeMap<String, Host>,
-    exercise: impl AsyncFnOnce(),
+    exercise: impl AsyncFn(&'static str),
 ) {
     use crate::control_plane::PeerEndpoint;
     let owner = &hosts["first"];
@@ -271,8 +271,23 @@ pub(crate) async fn with_unavailable_replicas(
     n.auto_finish_voters(receipts).await.unwrap();
     assert_eq!(n.metrics_view().voters.len(), 3);
     assert!(transfer::begin(&hosts["second"]).await.is_err());
-    exercise().await;
+    // Lose a non-owner entirely. The other voter still answers Raft but
+    // cannot handle a Fleet Hub RPC (for example during a rolling upgrade).
+    hosts["third"].control_plane().shutdown().await;
+    let inputs = [
+        "initial disconnected turn",
+        "another disconnected turn",
+        "after interrupted seal",
+    ];
+    exercise(inputs[0]).await;
+    let first = state(owner).await.unwrap();
+    assert!(first.dirty.is_some() && first.clean.is_none());
+    exercise(inputs[1]).await;
+    assert_eq!(state(owner).await.unwrap().revision, first.revision);
+    transfer::interrupt_seal(owner).await;
+    exercise(inputs[2]).await;
     let dirty = state(owner).await.unwrap();
+    assert!(dirty.revision > first.revision);
     assert!(dirty.dirty.is_some() && dirty.clean.is_none());
     assert!(transfer::switch(owner, "second", true).await.is_err());
     let peers = Arc::new(hosts.clone());
@@ -287,8 +302,7 @@ pub(crate) async fn with_unavailable_replicas(
         .unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let _ = transfer::tick(owner).await;
-            if state(owner).await.unwrap().clean.is_some() {
+            if transfer::tick(owner).await.is_ok() && state(owner).await.unwrap().clean.is_some() {
                 break;
             }
             tokio::task::yield_now().await;
@@ -298,5 +312,14 @@ pub(crate) async fn with_unavailable_replicas(
     .expect("returning receivers certify the pending revision");
     let clean = state(owner).await.unwrap();
     assert!(clean.dirty.is_none());
-    assert!(!clean.clean.unwrap().receipts.is_empty());
+    let receipts = clean.clean.unwrap().receipts;
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].replica, "second");
+    let body = transfer::replica_bytes(&hosts["second"], &receipts[0]).await;
+    for input in inputs {
+        assert!(
+            body.windows(input.len())
+                .any(|chunk| chunk == input.as_bytes())
+        );
+    }
 }

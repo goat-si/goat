@@ -87,17 +87,59 @@ pub(super) async fn probe(host: &Host, v: &View, peer: &str) -> Outcome<()> {
 }
 
 fn sole_owner(v: &View) -> bool {
-    v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.members.len() == 2
+    v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count == 2
 }
 
 async fn reachable(host: &Host, v: &View) -> BTreeSet<String> {
-    let mut replicas = BTreeSet::new();
-    for m in v.online.iter().filter(|m| **m != v.hub.owner) {
-        if probe(host, v, m).await.is_ok() {
-            replicas.insert(m.clone());
-        }
+    // A handshake can take 30 seconds per old or stalled peer. Probe in
+    // parallel within one election window, never serially on the mailbox.
+    let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
+    futures_util::future::join_all(v.online.iter().filter(|m| **m != v.hub.owner).map(
+        |m| async move {
+            matches!(
+                tokio::time::timeout(budget, probe(host, v, m)).await,
+                Ok(Ok(()))
+            )
+            .then(|| m.clone())
+        },
+    ))
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+pub(super) fn local_owner(v: &View) -> bool {
+    v.me == v.leader
+        && v.me == v.hub.owner
+        && v.hub.ready()
+        && v.member_count >= 3
+        && v.members.len() >= 2
+}
+
+/// These are receipt requirements, not evidence that the peers are online.
+/// The quorum invalidates Clean before the first effect. Probe at seal time
+/// so a slow or older application peer cannot hold up every input and permit.
+pub(super) async fn reserve_local(v: &View, sealed: bool) -> Outcome<()> {
+    v.require_leader()?;
+    let fence = v.fence.ok_or("Hub needs a live lease")?;
+    if !sealed
+        && let Some(d) = &v.hub.dirty
+        && d.fence == fence
+        && !d.replicas.is_empty()
+        && d.replicas.is_subset(&v.members)
+    {
+        return v.apply(HubCommand::Dirty { dirty: d.clone() }).await;
     }
-    replicas
+    let mut replicas = v.members.clone();
+    replicas.remove(&v.hub.owner);
+    if sealed && v.hub.dirty.as_ref().is_some_and(|d| d.replicas == replicas) {
+        // OUT is immutable. A different nonempty set forces a new revision
+        // under the existing CAS, fencing even a delayed complete receipt.
+        require(replicas.len() > 1, "Hub copy awaiting acknowledgment")?;
+        replicas.pop_last();
+    }
+    commit_reservation(v, fence, replicas).await.map(drop)
 }
 
 pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outcome<Option<u64>> {
@@ -122,6 +164,14 @@ pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outc
         }
         require(sole_owner(v), "no independent Hub replica available")?;
     }
+    commit_reservation(v, fence, replicas).await
+}
+
+async fn commit_reservation(
+    v: &View,
+    fence: u64,
+    replicas: BTreeSet<String>,
+) -> Outcome<Option<u64>> {
     if let Some(d) = &v.hub.dirty
         && d.fence == fence
         && d.replicas == replicas
@@ -223,7 +273,7 @@ pub(super) async fn incoming(
     }
 }
 
-async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8>)> {
+pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8>)> {
     let key = v.stream()?;
     let lookup = key.clone();
     let previous = spool(host, move |db| {
@@ -363,7 +413,29 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
 }
 
 pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
-    let reply = seal_once(host, v).await?;
+    let reply = if local_owner(v) {
+        let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
+        let replicas = reachable(host, v).await;
+        v.require_leader()?;
+        if replicas.is_empty() {
+            // Leave the committed revision dirty and the sender unsealed.
+            // A later tick must capture all local turns before certifying it.
+            live(v, dirty.fence).await?;
+            v.require_leader()?;
+            tracing::debug!(
+                revision = v.hub.revision,
+                "Hub replica unavailable, retaining dirty revision"
+            );
+            return Ok(());
+        }
+        if replicas != dirty.replicas {
+            replace_receivers(v, dirty, replicas).await?
+        } else {
+            seal_once(host, v).await?
+        }
+    } else {
+        seal_once(host, v).await?
+    };
     let Reply::Reserved { dirty, index } = reply else {
         return expect_ok(reply);
     };

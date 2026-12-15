@@ -311,7 +311,10 @@ async fn admit(host: Host, id: ThreadId, b: Binding, msg: Inbound, fence: Fence)
     }
     crate::bot::output_still_valid(&host, &id)?;
     match existing {
-        Some(true) => return host.bot_runtime().flush_bot_write(&host).await,
+        Some(true) => {
+            host.bot_runtime().flush_bot_write(&host).await?;
+            return confirm_input(&host, &fence);
+        }
         Some(false) => return Err("Conflicting channel receipt".into()),
         None => (),
     }
@@ -337,7 +340,18 @@ async fn admit(host: Host, id: ThreadId, b: Binding, msg: Inbound, fence: Fence)
     })
     .await
     .map_err(|_| OFFLINE)?;
-    Ok(())
+    confirm_input(&host, &fence)
+}
+
+// A local turn can finish while replication is pending. Never acknowledge
+// an external delivery (including a duplicate) until it is sealed.
+fn confirm_input(host: &Host, fence: &Fence) -> Result<()> {
+    let current = view(host)?;
+    if current.sealed && current.fence == *fence {
+        Ok(())
+    } else {
+        Err(OFFLINE.into())
+    }
 }
 
 // Imported history drops tool records and can therefore renumber the log.

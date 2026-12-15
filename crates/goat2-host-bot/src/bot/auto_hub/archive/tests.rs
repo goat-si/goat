@@ -670,6 +670,15 @@ async fn auto_hub_orphan_channels_do_not_poison_replication() {
             .unwrap();
     }
     verify("missing-db").await;
+    let discord = src.path().join("channels/discord");
+    std::fs::create_dir_all(&discord).unwrap();
+    let wal = discord.join("state.sqlite-wal");
+    std::fs::write(&wal, b"incomplete").unwrap();
+    assert_eq!(
+        export(&a, &roster()).await.unwrap_err(),
+        "unsafe channel state"
+    );
+    std::fs::remove_file(wal).unwrap();
     std::fs::hard_link(&path, folder.join("alias")).unwrap();
     #[cfg(unix)]
     assert_eq!(

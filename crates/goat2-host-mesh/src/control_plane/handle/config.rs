@@ -21,7 +21,7 @@ pub const CONTROL_PLANE_CAMPAIGN_ENV: &str = "GOAT2_CONTROL_PLANE_CAMPAIGN";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ControlTransportMode {
-    /// Derive from voter peer paths via [`ControlTimings::for_voter_paths`] (defaults to direct).
+    /// Derive from voter paths. Automatic formation starts before Pen observes paths.
     #[default]
     Auto,
     /// Force direct (LAN / Tailscale) timings.
@@ -169,6 +169,23 @@ pub enum ControlPlaneMode {
         cluster_id: String,
         bootstrap_single_voter: bool,
     },
+}
+
+impl ControlPlaneMode {
+    fn startup_timings(
+        &self,
+        transport: ControlTransportMode,
+        paths: impl IntoIterator<Item = VoterPath>,
+    ) -> ControlTimings {
+        let mut paths = paths.into_iter().peekable();
+        // Auto forbids static peers and the founder can gain voters without
+        // restarting. An empty list here is not evidence of a direct fleet.
+        if *self == Self::Auto && transport == ControlTransportMode::Auto && paths.peek().is_none()
+        {
+            return ControlTimings::relay();
+        }
+        resolve_control_timings(transport, paths)
+    }
 }
 
 /// Configuration for starting a [`ControlPlaneHandle`].
@@ -337,7 +354,7 @@ impl ControlPlaneConfig {
             .iter()
             .filter(|peer| peer.voter)
             .map(|peer| peer.path);
-        let timings = resolve_control_timings(transport_mode, voter_paths);
+        let timings = mode.startup_timings(transport_mode, voter_paths);
 
         Self {
             data_dir,
@@ -417,7 +434,9 @@ impl ControlPlaneConfig {
                 ControlTimingsPreset::Direct | ControlTimingsPreset::Relay
             )
         {
-            self.timings = resolve_control_timings(self.transport_mode, self.voter_paths());
+            self.timings = self
+                .mode
+                .startup_timings(self.transport_mode, self.voter_paths());
         }
         self
     }
@@ -425,13 +444,13 @@ impl ControlPlaneConfig {
     /// Sets [`ControlTransportMode`] and updates `timings` accordingly.
     pub fn with_transport_mode(mut self, mode: ControlTransportMode) -> Self {
         self.transport_mode = mode;
-        self.timings = resolve_control_timings(mode, self.voter_paths());
+        self.timings = self.mode.startup_timings(mode, self.voter_paths());
         self
     }
 
     /// Selects `timings` dynamically via [`ControlTimings::for_voter_paths`].
     pub fn with_voter_paths(mut self, paths: impl IntoIterator<Item = VoterPath>) -> Self {
-        self.timings = ControlTimings::for_voter_paths(paths);
+        self.timings = self.mode.startup_timings(self.transport_mode, paths);
         self
     }
 

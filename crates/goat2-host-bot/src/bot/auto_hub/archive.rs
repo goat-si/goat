@@ -229,11 +229,19 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<Vec<u8>> {
         ids.sort();
         let mut chats = Vec::new();
         for thread in ids {
+            if history::channel(&thread) && !bot.owns_chat(&thread) {
+                // A channel-only chat needs a route to be in scope on the receiver.
+                // Leave disconnected history on its source, including its dependent rows.
+                let Some(binding) = channels::capture(host, &thread)? else {
+                    tracing::warn!(
+                        "Hub archive left a channel conversation on its source because its database or mapping is missing"
+                    );
+                    continue;
+                };
+                channels.insert(thread.clone(), binding);
+            }
             if !threads.insert(thread.clone()) || threads.len() > MAX_CHATS {
                 return Err("duplicate or excessive Hub chat".into());
-            }
-            if history::channel(&thread) && !bot.owns_chat(&thread) {
-                channels.insert(thread.clone(), channels::capture(host, &thread)?);
             }
             chats.push(history::capture(
                 host,

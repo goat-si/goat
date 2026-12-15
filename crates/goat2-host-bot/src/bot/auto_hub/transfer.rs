@@ -45,6 +45,7 @@ struct View {
     leader: String,
     term: u64,
     hub: HubState,
+    member_count: usize,
     members: BTreeSet<String>,
     voters: BTreeSet<String>,
     online: BTreeSet<String>,
@@ -130,6 +131,7 @@ impl View {
             leader,
             term: metrics.term,
             hub,
+            member_count: status.members.len(),
             members,
             voters,
             online,
@@ -245,14 +247,17 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
         v = View::read(host).await?;
     }
     require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
-    if v.hub.dirty.is_some() {
+    let sealed = if v.hub.dirty.is_some() {
         let key = v.stream()?;
-        require(
-            spool(host, move |db| db.meta(OUT, &key)).await?.is_none(),
-            "Hub copy awaiting acknowledgment",
-        )?;
-    }
-    if v.me == v.leader {
+        spool(host, move |db| db.meta(OUT, &key)).await?.is_some()
+    } else {
+        false
+    };
+    let local = producer.is_some() && local_owner(&v);
+    require(!sealed || local, "Hub copy awaiting acknowledgment")?;
+    if local {
+        reserve_local(&v, sealed).await?;
+    } else if v.me == v.leader {
         reserve(host, &v, None).await?;
     } else {
         let Reply::Reserved { dirty, index } =
@@ -402,4 +407,22 @@ pub(super) async fn stable_rank(host: &Host, cluster: &str) -> Outcome<rank::Ran
         "Hub candidate changed while sampling",
     )?;
     Ok(sampled)
+}
+
+#[cfg(test)]
+pub(super) async fn replica_bytes(host: &Host, receipt: &HubReceipt) -> Vec<u8> {
+    copy(host, receipt).await.unwrap().1
+}
+
+#[cfg(test)]
+pub(super) async fn interrupt_seal(host: &Host) {
+    let v = View::read(host).await.unwrap();
+    let key = v.stream().unwrap();
+    assert!(
+        spool(host, move |db| db.meta(OUT, &key))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    snapshot(host, &v).await.unwrap();
 }

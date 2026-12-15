@@ -1554,6 +1554,22 @@ async fn auto_hub_cold_start_has_relay_budget_before_pen_reports_paths() {
     };
     assert_eq!(cfg.mode, ControlPlaneMode::Auto);
     assert!(cfg.voter_paths().is_empty());
+    assert_eq!(
+        cfg.clone().with_voter_paths([VoterPath::Direct; 3]).timings,
+        ControlTimings::direct()
+    );
+    assert_eq!(
+        cfg.clone()
+            .with_voter_paths([VoterPath::Direct, VoterPath::Relay])
+            .timings,
+        ControlTimings::relay()
+    );
+    assert_eq!(
+        cfg.clone()
+            .with_transport_mode(ControlTransportMode::Direct)
+            .timings,
+        ControlTimings::direct()
+    );
     let cp = ControlPlaneHandle::start(cfg).await.unwrap();
     let node = cp.node().unwrap();
     let timings = node.status().await.unwrap().timings;

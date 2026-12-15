@@ -1324,11 +1324,9 @@ async fn auto_hub_owner_accepts_messages_while_three_voters_lack_replica_rpc() {
         dirs.push(dir);
     }
     let owner = &hosts["first"];
-    crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, async || {
-        for text in ["initial disconnected turn", "another disconnected turn"] {
-            talk_to_main(owner, text).await;
-            assert!(said(&log(owner, &main_of(owner).unwrap()), text));
-        }
+    crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, async |text| {
+        talk_to_main(owner, text).await;
+        assert!(said(&log(owner, &main_of(owner).unwrap()), text));
     })
     .await;
     for host in hosts.values() {

@@ -78,19 +78,21 @@ pub(super) fn validate(bindings: &Bindings) -> ResultOf<()> {
     Ok(())
 }
 
-pub(super) fn capture(host: &Host, id: &ThreadId) -> ResultOf<Binding> {
+pub(super) fn capture(host: &Host, id: &ThreadId) -> ResultOf<Option<Binding>> {
     let machine = host
         .this_machine()
         .ok_or("unknown connector owner")?
         .node_id;
-    let binding = snapshot(&host.options().data_dir, id, machine)?;
+    let Some(binding) = snapshot(&host.options().data_dir, id, machine)? else {
+        return Ok(None);
+    };
     if binding != clean(host, &binding)? {
         return Err("nonportable channel identity".into());
     }
-    Ok(binding)
+    Ok(Some(binding))
 }
 
-fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Binding> {
+fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Binding>> {
     let (platform, table, external) = if id.as_str().starts_with("thr_slack_") {
         ("slack", "slack_conversations", "slack_message_ts")
     } else if id.as_str().starts_with("thr_discord_") {
@@ -106,6 +108,7 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Binding> {
         .canonicalize()
         .map_err(|_| "channel root unavailable")?;
     let dir = directory(&root, &root.join("channels").join(platform), false)?;
+    let mut missing = false;
     for name in [
         "state.sqlite",
         "state.sqlite-shm",
@@ -113,16 +116,20 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Binding> {
         "state.sqlite-journal",
     ] {
         match dir.join(name).symlink_metadata() {
-            Ok(meta) if meta.is_file() =>
-            {
+            Ok(meta) if meta.is_file() && !missing => {
                 #[cfg(unix)]
                 if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
                     return Err("linked channel state".into());
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "state.sqlite" => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing |= name == "state.sqlite";
+            }
             _ => return Err("unsafe channel state".into()),
         }
+    }
+    if missing {
+        return Ok(None);
     }
     let conn = Connection::open_with_flags(
         dir.join("state.sqlite"),
@@ -159,8 +166,9 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Binding> {
             .optional()
             .map_err(|_| "cannot read managed channel mapping")?;
     }
-    let (connection, conversation, notified_seq, address) =
-        row.ok_or("no matching channel mapping")?;
+    let Some((connection, conversation, notified_seq, address)) = row else {
+        return Ok(None);
+    };
     let slack_address = address
         .map(|s| serde_json::from_str::<ReplyAddress>(&s))
         .transpose()
@@ -196,5 +204,5 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Binding> {
         slack_address,
         receipts,
     };
-    Ok(binding)
+    Ok(Some(binding))
 }

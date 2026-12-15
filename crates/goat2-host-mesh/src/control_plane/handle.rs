@@ -616,6 +616,12 @@ impl ControlPlaneHandle {
     /// Computes recommended [`ControlTimings`] from [`ControlTransportMode`] and live observed
     /// voter paths using [`ControlTimings::for_voter_paths`].
     pub fn recommended_timings(&self) -> ControlTimings {
+        // Pen observes only local links. Even an all-direct local sample
+        // cannot establish the paths between other voters. An automatic
+        // restart would still have no fleet-wide path proof.
+        if self.is_auto() && self.transport_mode == ControlTransportMode::Auto {
+            return ControlTimings::relay();
+        }
         let voter_ids = self.voter_node_ids();
         let observed = self
             .observed_voter_paths
