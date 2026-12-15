@@ -16,7 +16,12 @@ real data folder (about 270,000 files before compaction) measures Complete inste
   refuses while a host holds it (crates/goat2-host-cli/src/cli/domains/history_cmd.rs).
 - `host-core-src-lines` had 6 lines of headroom and `goat2-host-src-lines` only shrinks, so the loop
   itself lives in crates/goat2-host-store/src/store/cold_loop.rs (`spawn_cold_maintenance`) and
-  host-core adds one 6-line gate in `host_lifecycle.rs` next to the store flusher.
+  host-core adds one 6-line gate in `Host::start_real_server_services` (host_services.rs).
+- Observed: started from the startup recovery path instead, the loop ran in every test host, also those
+  on a paused tokio clock, where its 15-minute ticks fire back to back. The goat2-host lib suite then
+  failed `server::tests::status_is_running_only_when_the_host_json_server_answers_as_itself` in 4 of 5
+  runs (base `375678fd46`: 5 of 5 passed; the same tree without the spawn: 2 of 2 passed). Real-engine
+  hosts only (production and `goat2 service`) start it now.
 
 ## Decisions
 

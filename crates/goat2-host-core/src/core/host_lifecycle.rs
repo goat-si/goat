@@ -44,12 +44,6 @@ impl Host {
         let settling = settle::settle_interrupted_runs(self, settled).await;
         settling.inspect_err(fail)?;
         self.spawn_flusher();
-        let weak = self.downgrade();
-        self.track(&crate::store::spawn_cold_maintenance(move || {
-            let host = weak.upgrade()?;
-            let busy = crate::store::cold_tick_held_by(&host.pressure().reasons);
-            (!host.is_shutting_down()).then(|| (host.inner.store.clone(), busy))
-        }));
         self.spawn_cursor_flusher();
         self.spawn_external_mailbox_sweeper();
         crate::bot::registry::load_bots(self).inspect_err(fail)?;

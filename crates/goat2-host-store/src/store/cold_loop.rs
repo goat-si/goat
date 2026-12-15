@@ -6,6 +6,10 @@
 //! per tick and never held between ticks, so a host dropped without a shutdown still closes its
 //! store. An aborted task (shutdown) stops the blocking pass at the next thread ([StopOnDrop]).
 //! Logs carry totals only.
+//!
+//! The host starts it with its real-engine services (`Host::start_real_server_services`), never in
+//! fake-engine test hosts: under a paused tokio clock (`start_paused` tests) every tick would come at
+//! once, back to back, and the loop would spin for the whole test.
 
 use std::sync::Arc;
 use std::time::Duration;
