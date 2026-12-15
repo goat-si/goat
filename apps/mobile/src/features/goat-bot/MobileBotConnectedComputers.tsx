@@ -21,7 +21,7 @@ export const MOBILE_BOT_COMPUTER_ROWS = 5;
 function ComputerRow(props: { readonly row: MobileBotComputerRow }) {
   const gt = useSafeGT();
   const { row } = props;
-  const state = mobileBotComputerStateText(row);
+  const state = mobileBotComputerStateText(row, gt);
   const reachable = mobileBotComputerReachable(row);
   const icon = row.via === null ? "laptop" : "server";
   return (

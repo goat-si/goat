@@ -729,9 +729,9 @@ export function MobileBotWork(props: {
         workKey: `${workKey}#${props.workRevision ?? ""}`,
         onManage: openSettings("SettingsEnvironments"),
         onPair: openSettings("SettingsEnvironmentNew"),
-      }),
+      }, gt),
     );
-    homeItems.push(...mobileBotChannelItems({ environmentId, onOpenChannels: openSettings("SettingsChannels") }));
+    homeItems.push(...mobileBotChannelItems({ environmentId, onOpenChannels: openSettings("SettingsChannels") }, gt));
   } else {
     homeItems.push(
       ...mobileBotLibraryItems({
@@ -751,7 +751,7 @@ export function MobileBotWork(props: {
         refreshKey: props.notesRefreshKey,
         wordings,
         onWordingChange: setWording,
-      }),
+      }, gt),
     );
   }
   const routinesIndex = homeItems.findIndex((item) => item.key === "routines");

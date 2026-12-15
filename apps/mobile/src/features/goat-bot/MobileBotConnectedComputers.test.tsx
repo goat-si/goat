@@ -93,7 +93,8 @@ afterEach(async () => {
 async function render() {
   document.body.appendChild(container);
   root ??= createRoot(container);
-  const items = mobileBotComputerItems({
+  const items = mobileBotComputerItems(
+    {
     environmentId: hub,
     connected: true,
     botId: null,
@@ -101,7 +102,9 @@ async function render() {
     workKey: "",
     onManage: state.manage,
     onPair: state.pair,
-  });
+    },
+    (source, options) => source.replace(/\{(\w+)\}/g, (_, key: string) => String(options?.[key] ?? "")),
+  );
   await act(async () =>
     root?.render(
       <>
