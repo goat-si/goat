@@ -9,10 +9,11 @@
 //! under the owner only in the sidebar (`organizedParentThreadId`) is never enrolled; it calls
 //! `board.join` and sees only events posted after that.
 //!
-//! A parked `board.wait` is only kept while something delivers board wakes (a listener on
-//! `host.board().effects()`, which the actor-wake lane registers). Without one, a wait with nothing
-//! ready is closed again and refused with `board_wake_unavailable`, so no thread ends its turn on a
-//! wake that never comes; a wait with events ready answers as usual.
+//! A parked `board.wait` is only kept while something delivers board wakes (a wake listener on
+//! `host.board().effects()`, which the actor-wake lane registers with `register_wake_listener`; a
+//! WebSocket live view never counts). Without one, a wait with nothing ready is closed again and
+//! refused with `board_wake_unavailable`, so no thread ends its turn on a wake that never comes; a
+//! wait with events ready answers as usual.
 
 mod access;
 mod errors;
@@ -70,7 +71,7 @@ async fn refuse_unwakeable_park(host: &Host, board: &BoardId, value: Value) -> S
     let Ok(BoardWaitResult::Parked { waiter }) = serde_json::from_value(value.clone()) else {
         return SurfaceResult::ok(value);
     };
-    if host.board().effects().listener_count() > 0 {
+    if host.board().effects().has_wake_listener() {
         return SurfaceResult::ok(value);
     }
     let (board, waiter_id) = (board.clone(), waiter.waiter_id.clone());

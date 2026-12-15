@@ -82,6 +82,15 @@ impl BoardHandle {
         {
             return Ok(member.clone());
         }
+        // A thread that was a member and left joins again only explicitly (`board.join`, from the
+        // next seq): an implicit child enrolment never brings it back.
+        if origin == BoardMembershipOrigin::ImplicitChild
+            && self.thread_generations.contains_key(thread_key)
+        {
+            return Err(BoardError::Forbidden(
+                "this thread left the board; it can only come back with board.join".into(),
+            ));
+        }
         if origin != BoardMembershipOrigin::Owner {
             check_join_partition(self.partition(), partition)?;
         }

@@ -33,6 +33,8 @@ async fn the_hub_listens_while_it_lives_and_nudges_only_watched_boards() {
     let runtime = runtime(dir.path());
     let hub = BoardHub::new(runtime.clone());
     assert_eq!(runtime.effects().listener_count(), 1);
+    // A live view wakes nobody: it never lets a board.wait park.
+    assert!(!runtime.effects().has_wake_listener());
     let owner = ThreadId::new("thr_owner");
     let board = BoardId::for_owner(&owner);
     let mut watched = hub.watch(&board);

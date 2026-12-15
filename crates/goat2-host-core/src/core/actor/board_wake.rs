@@ -35,7 +35,7 @@ pub(crate) async fn route_child(h: &Host, owner: &ThreadId, o: &ChildOutcome, re
 
 /// Registers the wake listener and hands over every wake the boards still owe (as recovery ends).
 pub(crate) fn start(h: &Host) {
-    (h.board().effects()).register(Arc::new(Listener(h.downgrade())));
+    (h.board().effects()).register_wake_listener(Arc::new(Listener(h.downgrade())));
     let host = h.clone();
     spawn(h.clone(), async move {
         let owed = host.board().with_store(|st| st.all_owed_wakes()).await;

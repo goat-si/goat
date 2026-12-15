@@ -182,6 +182,15 @@ async fn registered_listeners_see_posts_and_tombstones_after_commit() {
     let panics = runtime.effects().register(Arc::new(Panics));
     let counted = runtime.effects().register(counts.clone());
     assert_eq!(runtime.effects().listener_count(), 3);
+    // None of them delivers board wakes: a live view or a nudger never lets a wait park.
+    assert!(!runtime.effects().has_wake_listener());
+    let waking = runtime
+        .effects()
+        .register_wake_listener(Arc::new(Counts::default()));
+    assert!(runtime.effects().has_wake_listener());
+    assert_eq!(runtime.effects().listener_count(), 4);
+    assert!(runtime.effects().unregister(waking));
+    assert!(!runtime.effects().has_wake_listener());
 
     let board = owner_board(&runtime, "thr_owner").await;
     *recorder.journal.lock().unwrap() = Some(dir.path().join("thr_owner/board/board.jsonl"));

@@ -511,6 +511,55 @@ fn membership_join_leave_and_stale_threads() {
 }
 
 #[test]
+fn a_child_that_left_is_never_enrolled_again_implicitly() {
+    let mut f = fixture();
+    let child_id = ThreadId::new("thr_child");
+    let child = AuthenticatedPrincipal::personal_thread(child_id.clone());
+    let personal = goat2_contracts::BoardTrustPartition::Personal;
+    let first = f.store.add_child(&f.board, &child_id, personal).unwrap();
+    // A second implicit enrolment while active returns the same membership.
+    let same = f.store.add_child(&f.board, &child_id, personal).unwrap();
+    assert_eq!(same.member_id, first.member_id);
+    f.store
+        .leave(
+            &child,
+            &BoardLeaveInput {
+                board_id: f.board.clone(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        f.store
+            .add_child(&f.board, &child_id, personal)
+            .unwrap_err(),
+        BoardError::Forbidden(_)
+    ));
+    // The refusal survives a reopen (generations are part of the snapshot and journal).
+    f.reopen();
+    assert!(matches!(
+        f.store
+            .add_child(&f.board, &child_id, personal)
+            .unwrap_err(),
+        BoardError::Forbidden(_)
+    ));
+    // Only an explicit join brings it back, from the next sequence.
+    let again = f
+        .store
+        .join(
+            &child,
+            &BoardJoinInput {
+                board_id: f.board.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(again.membership.membership_generation, 2);
+    assert_eq!(
+        again.membership.origin,
+        goat2_contracts::BoardMembershipOrigin::ExplicitJoin
+    );
+}
+
+#[test]
 fn non_members_and_external_threads_are_kept_apart() {
     let f = fixture();
     let stranger = AuthenticatedPrincipal::personal_thread(ThreadId::new("thr_stranger"));
