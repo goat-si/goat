@@ -117,6 +117,7 @@ fn pack_branched_replay(
         .into_iter()
         .map(|l| l.seq)
         .collect();
+    let pending_input_seqs = tree.pending_active_input_seqs(&all_lines, Some(last));
 
     let mut active_parents: HashSet<Option<RunId>> = HashSet::new();
     active_parents.insert(None);
@@ -159,7 +160,9 @@ fn pack_branched_replay(
         true
     }
 
-    // Tier 1a: Always include the latest BranchSwitched first so the active head is known.
+    // Tier 1a: Always include the latest BranchSwitched first so the active head is known,
+    // followed immediately by any unassigned pending/starting inputs after that switch (e.g.
+    // atomic edit-and-resend `InputAccepted` whose `run.started` permit is still withheld).
     if let Some((line, bytes)) = all_sized
         .iter()
         .rev()
@@ -173,6 +176,20 @@ fn pack_branched_replay(
             *bytes,
             max_bytes,
         );
+    }
+    if !pending_input_seqs.is_empty() {
+        for (line, bytes) in all_sized.iter().rev() {
+            if pending_input_seqs.contains(&line.seq) {
+                let _ = try_pick(
+                    &mut picked_seqs,
+                    &mut selected,
+                    &mut used_bytes,
+                    line,
+                    *bytes,
+                    max_bytes,
+                );
+            }
+        }
     }
 
     // Tier 1b: Essential topology (BranchSwitched, SessionCleared, ThreadCreated, and

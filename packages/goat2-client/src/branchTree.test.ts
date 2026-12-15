@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LogLine } from "@goat2/contracts-rs";
 import { EMPTY_BRANCH_PROJECTION, projectThreadBranches } from "./branchTree.ts";
-import { newestSeqGapBefore } from "./threadSync.ts";
+import { newestSeqGapBefore, recordResolvedGapBefore } from "./threadSync.ts";
 import { planReadOlder } from "./threadCommands.ts";
 
 const TS = "2026-12-16T00:00:00Z";
@@ -214,5 +214,22 @@ describe("projectThreadBranches", () => {
     });
     // Linear threads (including folded settled turns) are unaffected by internal seq gaps.
     expect(newestSeqGapBefore([{ seq: 1 }, { seq: 2 }, { seq: 10 }], [{ fromSeq: 3, toSeq: 9 }])).toBeNull();
+
+    // Skipped unknown event tags inside a gap: once `read_page(before: 50)` returns without seq 49,
+    // `recordResolvedGapBefore` records 50 so pagination advances monotonically instead of looping.
+    const afterSkippedPage = [
+      { seq: 1, type: "thread.created" },
+      { seq: 2, type: "input.accepted" },
+      { seq: 3, type: "run.started" },
+      { seq: 4, type: "run.finished" },
+      { seq: 20, type: "run.finished" },
+      { seq: 50, type: "branch.switched" },
+    ];
+    const cleared1 = recordResolvedGapBefore(afterSkippedPage, 50, undefined);
+    expect(cleared1).toEqual([50]);
+    expect(newestSeqGapBefore(afterSkippedPage, undefined, cleared1)).toBe(20);
+    const cleared2 = recordResolvedGapBefore(afterSkippedPage, 20, cleared1);
+    expect(cleared2).toEqual([50, 20]);
+    expect(newestSeqGapBefore(afterSkippedPage, undefined, cleared2)).toBeNull();
   });
 });

@@ -19,6 +19,7 @@ import {
   applyThreadReset,
   applyThreadUsage,
   DEFAULT_THREAD_PAGE_LIMIT,
+  earlierHistoryBeforeSeq,
   emptyThreadState,
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   hasEarlierThreadHistory,
@@ -2611,4 +2612,86 @@ it("keeps the bot input's agent attribution when a provider echoes it as the use
         createdBy: "user", creationSource: "provider", inputIntent: "turn_start", attachments: [] } },
   ]);
   expect(projectGoat2Thread(state).messages).toMatchObject([{ createdBy: "agent", senderThreadId: "worker" }]);
+});
+
+describe("branched threads on paired mobile read path (threadProjection)", () => {
+  it("projects only the active branch and keeps sparse branched replays starting at seq 1 pageable", () => {
+    const threadId = "t-branched-mobile";
+    let state = applyThreadEvents(emptyThreadState(threadId), threadId, [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Branched thread",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/workspace/app",
+        },
+        followUpMode: "followup",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, { type: "input.accepted", inputId: "in-a", from: { kind: "user" }, mode: "steer", text: "promptA", clientRequestId: "c-a", attachments: [], startsRun: true } as unknown as Extract<LogLine, { type: "input.accepted" }>),
+      makeLine(3, { type: "run.started", runId: "r-a", inputIds: ["in-a"], generation: 1, engineRef: null } as unknown as Extract<LogLine, { type: "run.started" }>),
+      makeLine(4, {
+        type: "item.completed",
+        runId: "r-a",
+        engineLocator: null,
+        item: { ...baseItem("a-msg", 1), threadId, type: "assistant_message", text: "replyA" },
+      } as unknown as Extract<LogLine, { type: "item.completed" }>),
+      makeLine(5, { type: "run.finished", runId: "r-a", outcome: "completed" } as unknown as Extract<LogLine, { type: "run.finished" }>),
+      // Sparse gap between seq 5 and seq 20 (simulating dropped inactive turns while seq 1 is present).
+      makeLine(20, {
+        type: "branch.switched",
+        activeHeadRunId: null,
+        previousHeadRunId: "r-a",
+        rewoundBeforeRunId: "r-a",
+        executionMode: "fresh_root",
+        engineRef: null,
+      } as unknown as Extract<LogLine, { type: "branch.switched" }>),
+      makeLine(21, { type: "input.accepted", inputId: "in-b", from: { kind: "user" }, mode: "steer", text: "promptB", clientRequestId: "c-b", attachments: [], startsRun: true } as unknown as Extract<LogLine, { type: "input.accepted" }>),
+      makeLine(22, { type: "run.started", runId: "r-b", inputIds: ["in-b"], generation: 1, engineRef: null } as unknown as Extract<LogLine, { type: "run.started" }>),
+      makeLine(23, {
+        type: "item.completed",
+        runId: "r-b",
+        engineLocator: null,
+        item: { ...baseItem("b-msg", 1), threadId, type: "assistant_message", text: "replyB" },
+      } as unknown as Extract<LogLine, { type: "item.completed" }>),
+      makeLine(24, { type: "run.finished", runId: "r-b", outcome: "completed" } as unknown as Extract<LogLine, { type: "run.finished" }>),
+      makeLine(25, {
+        type: "branch.switched",
+        activeHeadRunId: "r-a",
+        previousHeadRunId: "r-b",
+        executionMode: "context_carryover",
+        engineRef: null,
+      } as unknown as Extract<LogLine, { type: "branch.switched" }>),
+    ]);
+
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "sub-1",
+      threadId,
+      cursor: { epoch: "ep-1", seq: 25 },
+    });
+
+    const projected = projectGoat2Thread(state);
+    expect(projected.messages.map((m) => m.text)).toEqual(["promptA", "replyA"]);
+    expect(state.oldestSeq).toBe(1);
+    expect(hasEarlierThreadHistory(state)).toBe(true);
+    expect(earlierHistoryBeforeSeq(state)).toBe(20);
+
+    // Exhausting a gap of skipped tags advances cleanly without looping on before=20.
+    const paged = applyThreadPage(
+      state,
+      { type: "page", reqId: "pg-1", threadId, lines: [], hasMore: false },
+      { expand: true, beforeSeq: 20 },
+    );
+    expect(earlierHistoryBeforeSeq(paged)).toBeNull();
+    expect(hasEarlierThreadHistory(paged)).toBe(false);
+  });
 });

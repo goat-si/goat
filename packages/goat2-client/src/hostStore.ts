@@ -20,6 +20,7 @@ import {
   newestSeqGapBefore,
   nextFoldedTurnBefore,
   outputPersisted,
+  recordResolvedGapBefore,
   reopenedNative,
   type FoldPage,
   type ToolOutputKind,
@@ -64,6 +65,8 @@ export interface ThreadView {
   loadedOlder?: boolean;
   /** reqId of the read_page in flight, if any; other page answers are stale. */
   pageReqId: string | null;
+  pageBeforeSeq?: number | undefined;
+  clearedGapBefores?: ReadonlyArray<number> | undefined;
   pageCursor?: InheritedHistoryCursor | undefined;
   pageError?: string | null;
   subscriptionError?: string | null;
@@ -693,7 +696,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const inherited = frame.inheritedHistory;
       return none(withThread(state, frame.threadId, (v) => {
         const folded = frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? frame.foldedTurns : v.foldedTurns;
-        const hasGap = newestSeqGapBefore(v.lines, folded) !== null;
+        const hasGap = newestSeqGapBefore(v.lines, folded, v.clearedGapBefores) !== null;
         return {
           ...v, caughtUp: true, subscriptionError: null, subscriptionErrorCode: null, cursor: frame.cursor,
           childHasOlder: v.childHasOlder || hasGap || inherited?.status === "pending",
@@ -726,13 +729,19 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const page = inherited && keepHeld ? { ...inherited, nextCursor: held } : inherited;
       return none(withThread(state, frame.threadId, (v) => {
         const merged = mergeLines(frame.lines, v.lines);
-        const hasGap = newestSeqGapBefore(merged, v.foldedTurns) !== null;
+        const requestedBefore =
+          prior === undefined
+            ? (v.pageBeforeSeq ?? newestSeqGapBefore(v.lines, v.foldedTurns, v.clearedGapBefores) ?? undefined)
+            : undefined;
+        const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, v.clearedGapBefores);
+        const hasGap = newestSeqGapBefore(merged, v.foldedTurns, clearedGapBefores) !== null;
         return {
           ...v, lines: merged,
+          ...(clearedGapBefores !== undefined ? { clearedGapBefores } : {}),
           ...(page && !stuck ? { inherited: mergeInherited(v.inherited, page), inheritedStatus: inheritedStatus(page) } : stuck ? { inheritedStatus: "error" as const } : {}),
           childHasOlder: frame.hasMore || hasGap || page?.status === "pending",
           hasOlder: stuck || frame.hasMore || hasGap || page?.status === "pending" || page?.nextCursor !== undefined,
-          loadedOlder: true, pageReqId: null, pageCursor: undefined, pageError: stuck ? "History page did not advance." : null,
+          loadedOlder: true, pageReqId: null, pageBeforeSeq: undefined, pageCursor: undefined, pageError: stuck ? "History page did not advance." : null,
         };
       }));
     }
@@ -815,7 +824,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             return none(withThread(state, id, (v) => ({ ...v, foldPages: { ...v.foldPages, [foldRun]: { reqId: null, base, before, error: frame.message || frame.code } } })));
           }
           if (thread && thread.pageReqId === frame.reqId) {
-            return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageCursor: undefined, pageError: frame.message || frame.code, ...(v.inherited ? { inheritedStatus: "error" as const } : {}) })));
+            return none(withThread(state, id, (v) => ({ ...v, pageReqId: null, pageBeforeSeq: undefined, pageCursor: undefined, pageError: frame.message || frame.code, ...(v.inherited ? { inheritedStatus: "error" as const } : {}) })));
           }
         }
       }

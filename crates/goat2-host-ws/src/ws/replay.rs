@@ -657,6 +657,9 @@ pub(super) fn replay_once(
         Some(cursor) if reset.is_none() => Some(cursor.seq),
         _ => None,
     };
+    let mut is_branched = card_fold
+        .as_ref()
+        .is_some_and(|(_, fold)| fold.branch_state.is_some());
     if let Some(seq) = start {
         // The store's cursor contract (subscribe.rs ResetReason::TooFarBehind): more than the replay
         // bound behind answers a fresh tail and a reset instead. `read_after_bounded_sized` stops
@@ -668,6 +671,17 @@ pub(super) fn replay_once(
             limits::REPLAY_MAX_BYTES,
         )? {
             None => {
+                reset = Some(ResetReason::TooFarBehind);
+            }
+            Some(lines)
+                if lines.iter().any(|(l, _)| {
+                    matches!(l.event, goat2_contracts::LogEvent::BranchSwitched(_))
+                }) =>
+            {
+                // A missed branch switch during cursor resume may point at an older branch outside
+                // the client's cached tail: rebuild cleanly from the active branch tail instead of
+                // replaying the switch as a raw delta.
+                is_branched = true;
                 reset = Some(ResetReason::TooFarBehind);
             }
             Some(lines) => {
@@ -685,14 +699,13 @@ pub(super) fn replay_once(
                     snapshot_card: None,
                     snapshot_fold: None,
                     folded: Vec::new(),
-                    sparse_branch: false,
+                    // Cursor resumes cannot prove the client holds the full un-compacted prefix;
+                    // mark branched resumes sparse so subsequent live switches reset cleanly.
+                    sparse_branch: is_branched,
                 });
             }
         }
     }
-    let is_branched = card_fold
-        .as_ref()
-        .is_some_and(|(_, fold)| fold.branch_state.is_some());
     let (lines, sparse_branch) = if is_branched {
         super::replay_branch::scan_branched_fresh_tail(store, id, last, budget)?
     } else {
@@ -824,6 +837,10 @@ pub(super) async fn do_replay(
         }
     };
     let had_reset = replay.reset.is_some();
+    let reset_on_branch_switch = replay.sparse_branch
+        || !replay.folded.is_empty()
+        || (!fresh && !had_reset)
+        || replay.lines.first().is_some_and(|(line, _)| line.seq > 1);
     if let Some(reason) = replay.reset {
         send(
             tx,
@@ -917,5 +934,5 @@ pub(super) async fn do_replay(
             folded_turns: replay.folded,
         },
     );
-    Some((cursor, replay.sparse_branch))
+    Some((cursor, reset_on_branch_switch))
 }

@@ -10310,7 +10310,9 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         json!({"type":"subscribe_thread","subId":"sub_passive","threadId":id,"compactWindow":true}),
     )
     .await;
-    let _ = read_until(&mut passive_ws, |f| f["type"] == "thread_caught_up").await;
+    let caught_up_before_switch =
+        read_until(&mut passive_ws, |f| f["type"] == "thread_caught_up").await;
+    let cursor_before_switch = caught_up_before_switch["cursor"].clone();
     let switched = host
         .store
         .append(
@@ -10329,7 +10331,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         .lines
         .send(ThreadLive::Line(Arc::new(switched.lines[0].clone())));
     let (mut saw_reset, mut saw_r27_input, mut saw_r27_reply) = (false, false, false);
-    loop {
+    let cursor_after_switch = loop {
         let f = read(&mut passive_ws).await;
         if f["type"] == "thread_reset" {
             saw_reset = true;
@@ -10351,11 +10353,126 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                 }
             }
         } else if f["type"] == "thread_caught_up" {
+            break f["cursor"].clone();
+        }
+    };
+    assert!(
+        saw_reset && saw_r27_input && saw_r27_reply,
+        "passive sparse subscriber must reset and receive switched branch payloads: reset={saw_reset} in27={saw_r27_input} reply27={saw_r27_reply}"
+    );
+
+    // Cursor resume that missed a `branch.switched` must reset and rebuild Branch B (never replay as delta).
+    let mut resume_missed_ws = connect(&url).await;
+    write(
+        &mut resume_missed_ws,
+        json!({"type":"subscribe_thread","subId":"sub_resume_missed","threadId":id,"after":cursor_before_switch,"compactWindow":true}),
+    )
+    .await;
+    let (mut missed_reset, mut missed_in27, mut missed_reply27) = (false, false, false);
+    loop {
+        let f = read(&mut resume_missed_ws).await;
+        if f["type"] == "thread_reset" {
+            missed_reset = true;
+        } else if f["type"] == "thread_event" {
+            let line = &f["line"];
+            if line["type"] == "input.accepted" && line["inputId"] == "in27" {
+                missed_in27 = true;
+            }
+            if line["type"] == "item.completed" && line["runId"] == "r27" {
+                missed_reply27 = true;
+            }
+        } else if f["type"] == "thread_event_batch" {
+            for line in f["lines"].as_array().into_iter().flatten() {
+                if line["type"] == "input.accepted" && line["inputId"] == "in27" {
+                    missed_in27 = true;
+                }
+                if line["type"] == "item.completed" && line["runId"] == "r27" {
+                    missed_reply27 = true;
+                }
+            }
+        } else if f["type"] == "thread_caught_up" {
             break;
         }
     }
     assert!(
-        saw_reset && saw_r27_input && saw_r27_reply,
-        "passive sparse subscriber must reset and receive switched branch payloads: reset={saw_reset} in27={saw_r27_input} reply27={saw_r27_reply}"
+        missed_reset && missed_in27 && missed_reply27,
+        "cursor resume across missed branch.switched must reset and deliver Branch B: reset={missed_reset} in27={missed_in27} reply27={missed_reply27}"
+    );
+
+    // Cursor resume at exact cursor (0 deltas) must preserve sparse/reset-on-switch status, AND a
+    // subsequent atomic `BranchSwitched` + `InputAccepted` before `run.started` (withheld permit)
+    // must reset and include BOTH the target ancestor (`in1`) AND the unassigned edit input (`in_edit`).
+    let mut resume_live_ws = connect(&url).await;
+    write(
+        &mut resume_live_ws,
+        json!({"type":"subscribe_thread","subId":"sub_resume_live","threadId":id,"after":cursor_after_switch,"compactWindow":true}),
+    )
+    .await;
+    let _ = read_until(&mut resume_live_ws, |f| f["type"] == "thread_caught_up").await;
+    let edit_rewind = host
+        .store
+        .append(
+            &id,
+            vec![
+                LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                    active_head_run_id: Some(RunId::new("r1")),
+                    previous_head_run_id: Some(RunId::new("r27")),
+                    rewound_before_run_id: Some(RunId::new("r2")),
+                    execution_mode: BranchExecutionMode::ContextCarryover,
+                    engine_ref: None,
+                    restored_checkpoint_turn: None,
+                })),
+                LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("in_edit_withheld"),
+                    client_request_id: "cr_edit_withheld".into(),
+                    from: InputSource::User,
+                    text: "edited prompt while run permit is withheld".into(),
+                    mode: InputMode::Steer,
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    starts_run: true,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    model_override: None,
+                }),
+            ],
+        )
+        .unwrap();
+    for line in &edit_rewind.lines {
+        let _ = host.lines.send(ThreadLive::Line(Arc::new(line.clone())));
+    }
+    let (mut live_reset, mut live_in1, mut live_edit) = (false, false, false);
+    loop {
+        let f = read(&mut resume_live_ws).await;
+        if f["type"] == "thread_reset" {
+            live_reset = true;
+        } else if f["type"] == "thread_event" {
+            let line = &f["line"];
+            if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+                live_in1 = true;
+            }
+            if line["type"] == "input.accepted" && line["inputId"] == "in_edit_withheld" {
+                live_edit = true;
+            }
+        } else if f["type"] == "thread_event_batch" {
+            for line in f["lines"].as_array().into_iter().flatten() {
+                if line["type"] == "input.accepted" && line["inputId"] == "in1" {
+                    live_in1 = true;
+                }
+                if line["type"] == "input.accepted" && line["inputId"] == "in_edit_withheld" {
+                    live_edit = true;
+                }
+            }
+        } else if f["type"] == "thread_caught_up" {
+            break;
+        }
+    }
+    assert!(
+        live_reset && live_in1 && live_edit,
+        "resumed subscriber must reset on live edit-and-resend and include pending unassigned input before run.started: reset={live_reset} in1={live_in1} edit={live_edit}"
     );
 }

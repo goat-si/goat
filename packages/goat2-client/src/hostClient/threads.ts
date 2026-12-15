@@ -147,8 +147,8 @@ export abstract class HostClientThreads extends HostClientCommands {
     const plan = planReadOlder({ thread: t, threadId, machine: this.snapshot.state.cards[threadId]?.machine, reqId: newId(), limit });
     if (!plan) return;
     const next = plan.kind === "unavailable"
-      ? { ...t, pageReqId: null, pageError: plan.error }
-      : { ...t, pageReqId: plan.frame.reqId, pageCursor: plan.cursor, pageError: null, ...(t.inherited ? { inheritedStatus: "loading" as const } : {}) };
+      ? { ...t, pageReqId: null, pageBeforeSeq: undefined, pageError: plan.error }
+      : { ...t, pageReqId: plan.frame.reqId, pageBeforeSeq: plan.cursor ? undefined : plan.frame.before, pageCursor: plan.cursor, pageError: null, ...(t.inherited ? { inheritedStatus: "loading" as const } : {}) };
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
     if (plan.kind === "send") this.send(plan.frame);
   }

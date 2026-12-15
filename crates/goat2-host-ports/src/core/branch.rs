@@ -441,6 +441,60 @@ impl BranchTree {
         }
         out
     }
+
+    /// Returns seqs of unassigned (not yet bound to a `run.started` / accepted delivery) input
+    /// events accepted after the latest `branch.switched` up to `through_seq`, so sparse WS
+    /// resets never drop an edit-and-resend or queued prompt whose run permit is still withheld.
+    pub fn pending_active_input_seqs(
+        &self,
+        lines: &[LogLine],
+        through_seq: Option<u64>,
+    ) -> HashSet<u64> {
+        let sorted = normalized_lines(lines);
+        let latest_switch_seq = sorted
+            .iter()
+            .filter(|line| through_seq.is_none_or(|limit| line.seq <= limit))
+            .filter(|line| matches!(line.event, LogEvent::BranchSwitched(_)))
+            .map(|line| line.seq)
+            .max();
+        let mut pending_ids: HashSet<InputId> = HashSet::new();
+        for line in sorted.iter() {
+            if let Some(limit) = through_seq
+                && line.seq > limit
+            {
+                break;
+            }
+            if let LogEvent::InputAccepted(e) = &line.event
+                && latest_switch_seq.is_none_or(|sw| line.seq > sw)
+                && !self.input_run_by_id.contains_key(&e.input_id)
+            {
+                pending_ids.insert(e.input_id.clone());
+            }
+        }
+        if pending_ids.is_empty() {
+            return HashSet::new();
+        }
+        let mut seqs = HashSet::new();
+        for line in sorted.iter() {
+            if let Some(limit) = through_seq
+                && line.seq > limit
+            {
+                break;
+            }
+            let input_id = match &line.event {
+                LogEvent::InputAccepted(e) => Some(&e.input_id),
+                LogEvent::InputChanged(e) => Some(&e.input_id),
+                LogEvent::InputDelivered(e) => Some(&e.input_id),
+                _ => None,
+            };
+            if let Some(id) = input_id
+                && pending_ids.contains(id)
+            {
+                seqs.insert(line.seq);
+            }
+        }
+        seqs
+    }
 }
 
 /// Convenience helper: filter `lines` to the active branch at `through_seq` (or at `target_head`

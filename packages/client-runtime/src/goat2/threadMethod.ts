@@ -75,6 +75,7 @@ import {
   applyThreadReset,
   applyThreadUsage,
   DEFAULT_THREAD_PAGE_LIMIT,
+  earlierHistoryBeforeSeq,
   emptyThreadState,
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   hasEarlierThreadHistory,
@@ -286,7 +287,7 @@ interface ActiveThreadController {
   readonly isInFlight: () => boolean;
   readonly beginPageLoad: () => { readonly generation: number; readonly loadId: number } | null;
   readonly endPageLoad: (loadId: number) => void;
-  readonly applyLoadedPage: (generation: number, frame: FrameOf<HostFrame, "page">) => boolean;
+  readonly applyLoadedPage: (generation: number, frame: FrameOf<HostFrame, "page">, beforeSeq?: number) => boolean;
 }
 
 const activeThreadControllers = new WeakMap<Goat2Wire, Map<string, ActiveThreadController>>();
@@ -432,7 +433,7 @@ export function readGoat2ThreadPage(
   options: { readonly before?: number; readonly limit?: number } = {},
 ): Effect.Effect<ReadGoat2ThreadPageResult, Goat2WireError | Goat2WireClosedError | Goat2ReadError> {
   const firstSeq = state.lines[0]?.seq;
-  const rawBefore = options.before ?? firstSeq ?? 1;
+  const rawBefore = options.before ?? earlierHistoryBeforeSeq(state) ?? firstSeq ?? 1;
   const before = Number.isFinite(rawBefore) && rawBefore >= 1 ? Math.floor(rawBefore) : 1;
   const limit = clampPageLimit(options.limit);
   return wire.read({ type: "read_page", ...wireThread(state.threadId, wire), before, limit }).pipe(
@@ -442,7 +443,7 @@ export function readGoat2ThreadPage(
       }
       const page = pageForThread(frame, state.threadId);
       if (!page) return Effect.fail(new Goat2WireError({ message: "Page belongs to another thread or machine" }));
-      const nextState = applyThreadPage(state, page);
+      const nextState = applyThreadPage(state, page, { beforeSeq: before });
       return Effect.succeed({
         state: nextState,
         projection: projectGoat2Thread(nextState),
@@ -467,7 +468,8 @@ export function loadEarlierGoat2ThreadHistory(
       return Effect.succeed<ThreadHistoryLoadEarlierResult>({ _tag: "busy" });
     }
     const state = controller.getState();
-    if (!controller.isLive() || !hasEarlierThreadHistory(state) || state.oldestSeq === null) {
+    const before = earlierHistoryBeforeSeq(state);
+    if (!controller.isLive() || !hasEarlierThreadHistory(state) || before === null) {
       return Effect.succeed<ThreadHistoryLoadEarlierResult>({ _tag: "noop" });
     }
     const remaining = MAX_EXPANDED_THREAD_LINES - state.lines.length;
@@ -478,7 +480,6 @@ export function loadEarlierGoat2ThreadHistory(
     if (token === null) {
       return Effect.succeed<ThreadHistoryLoadEarlierResult>({ _tag: "busy" });
     }
-    const before = state.oldestSeq;
     const limit = Math.max(MIN_PAGE_LIMIT, Math.min(clampPageLimit(input.limit ?? DEFAULT_THREAD_PAGE_LIMIT), remaining));
 
     return wire.read({ type: "read_page", ...wireThread(input.threadId, wire), before, limit }).pipe(
@@ -490,11 +491,10 @@ export function loadEarlierGoat2ThreadHistory(
         }
         const page = pageForThread(frame, input.threadId);
         if (!page) return { _tag: "error", message: "Page belongs to another thread or machine." };
-        const prevOldestSeq = state.oldestSeq;
-        if (frame.hasMore && (frame.lines.length === 0 || (prevOldestSeq !== null && frame.lines.every((l) => l.seq >= prevOldestSeq)))) {
+        if (frame.hasMore && (frame.lines.length === 0 || frame.lines.every((l) => l.seq >= before))) {
           return { _tag: "error", message: "History did not advance." };
         }
-        return controller.applyLoadedPage(token.generation, page)
+        return controller.applyLoadedPage(token.generation, page, before)
           ? { _tag: "loaded" }
           : { _tag: "noop" };
       }),
@@ -1115,6 +1115,7 @@ export function subscribeGoat2Thread(
         const emitSnapshot = (): OrchestrationV2ThreadStreamItem => {
           cancelChildCardsFlush();
           const more = hasEarlierThreadHistory(state);
+          const beforeSeq = earlierHistoryBeforeSeq(state);
           projectedSwitchKey = goat2ProviderSwitchKey(wire);
           lastProjectedOwnCard = getGoat2ThreadCard(wire, input.threadId) ?? null;
           const childCards = getGoat2ChildCards(wire, input.threadId);
@@ -1125,7 +1126,7 @@ export function subscribeGoat2Thread(
             snapshotSequence: next(),
             projection,
             hasMoreHistory: more,
-            historyCursor: more && state.oldestSeq !== null ? `goat2:before:${state.oldestSeq}` : null,
+            historyCursor: more && beforeSeq !== null ? `goat2:before:${beforeSeq}` : null,
             ...(state.expanded === true ? { historyExpanded: true } : {}),
           };
         };
@@ -1213,10 +1214,10 @@ export function subscribeGoat2Thread(
           endPageLoad: (loadId) => {
             if (activeLoadId === loadId) activeLoadId = null;
           },
-          applyLoadedPage: (expectedGen, frame) => {
+          applyLoadedPage: (expectedGen, frame, beforeSeq) => {
             if (closed || !live || generation !== expectedGen) return false;
             flushPendingText();
-            state = applyThreadPage(state, frame, { expand: true });
+            state = applyThreadPage(state, frame, { expand: true, ...(beforeSeq !== undefined ? { beforeSeq } : {}) });
             emit(emitSnapshot());
             saveCursor();
             return true;
@@ -1267,7 +1268,7 @@ export function subscribeGoat2Thread(
               }
               const scopedPage = pageForThread(page, input.threadId);
               if (!scopedPage) return Effect.fail(new Goat2WireError({ message: "Page belongs to another thread or machine" }));
-              state = applyThreadPage(state, scopedPage);
+              state = applyThreadPage(state, scopedPage, { beforeSeq: before });
               return Effect.void;
             }),
             Effect.catch((error): Effect.Effect<void, unknown> => {

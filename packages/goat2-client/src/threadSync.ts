@@ -392,23 +392,47 @@ export function foldedTurnsFrom<D extends Pick<FoldedTurnDigest, "toSeq">>(
  * when `lines` has no unloaded gap. Internal gaps (past `seq === 1`) are inspected ONLY on
  * branched threads (which can receive sparse active-branch replays from `replay_branch.rs`),
  * leaving linear & folded-turn threads strictly on the `first.seq > 1` rule.
+ * Any `before` seq already listed in `clearedGapBefores` (e.g. skipped unknown event tags) is
+ * skipped so scroll-back advances monotonically without looping on the same `before` cursor.
  */
 export function newestSeqGapBefore(
   lines: ReadonlyArray<{ readonly seq: number; readonly type?: string }>,
   foldedTurns?: ReadonlyArray<Pick<FoldedTurnDigest, "fromSeq" | "toSeq">> | undefined,
+  clearedGapBefores?: ReadonlyArray<number> | undefined,
 ): number | null {
   if (lines.length === 0) return null;
   const first = lines[0];
-  if (first && first.seq > 1) return first.seq;
+  if (first && first.seq > 1 && !(clearedGapBefores?.includes(first.seq) ?? false)) return first.seq;
   if (!lines.some((line) => line.type === "branch.switched")) return null;
   for (let i = lines.length - 1; i >= 1; i--) {
     const cur = lines[i];
     const prev = lines[i - 1];
     if (!cur || !prev || cur.seq <= prev.seq + 1) continue;
+    if (clearedGapBefores?.includes(cur.seq)) continue;
     const gapStart = prev.seq + 1;
     const gapEnd = cur.seq - 1;
     const insideFold = foldedTurns?.some((d) => gapStart >= d.fromSeq && gapEnd <= d.toSeq) ?? false;
     if (!insideFold) return cur.seq;
   }
   return null;
+}
+
+/**
+ * After `read_page(before)` merges into `merged`, every readable seq immediately below `before`
+ * has already been fetched. If `merged` still has no `before - 1` (skipped unknown event tags or
+ * truncated start), record `before` so subsequent scroll-back skips past it without looping.
+ */
+export function recordResolvedGapBefore(
+  merged: ReadonlyArray<{ readonly seq: number }>,
+  beforeSeq: number | undefined,
+  existing: ReadonlyArray<number> | undefined,
+): ReadonlyArray<number> | undefined {
+  if (beforeSeq === undefined || beforeSeq <= 1) return existing;
+  if (existing?.includes(beforeSeq)) return existing;
+  const idx = merged.findIndex((line) => line.seq === beforeSeq);
+  if (idx < 0) return existing;
+  const prev = idx > 0 ? merged[idx - 1] : undefined;
+  const stillHasGap = prev === undefined ? beforeSeq > 1 : prev.seq < beforeSeq - 1;
+  if (!stillHasGap) return existing;
+  return existing ? [...existing, beforeSeq] : [beforeSeq];
 }

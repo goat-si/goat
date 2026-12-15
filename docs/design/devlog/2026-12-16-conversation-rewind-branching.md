@@ -104,6 +104,12 @@ All 10 C-Gate R1 P1 blockers (8 Rust/Host/Store/WS from `gpt-6.3-astra` + 2 Clie
   - **Server-driven sparse branch reset + gap-aware pagination + flicker-free switch:** `scan_branched_fresh_tail` returns `(lines, sparse)` so `thread_feed.rs` triggers `Again::Reset(ResetReason::TooFarBehind)` for any sparse subscriber receiving live `BranchSwitched` (initiator, second tab, paired phone); `hostClient/threads.ts` drops the flickering `retryThreadView` reset on switch; `threadSync.ts` / `hostStore.ts` inspect internal seq gaps on branched threads (`newestSeqGapBefore`) so truncated active history stays pageable; WS test uses `"compactWindow": compact_window` and proves passive sparse-subscriber live reset + Branch B delivery.
   - **Host-core ratchet extraction:** Moved pure git-text context/routing helpers (`git_text_context.rs`) into `goat2-host-ports` (`host-core-src-lines: 91489 / 91495`).
 
+- **R3 Rust/WS/Client-Runtime P1-1..3 + P2 (resolved in follow-up commit on `goat/5c2b04e8`):**
+  - **WS cursor resume on branched threads (`ws/replay.rs`):** Cursor resumes that missed a `BranchSwitched` immediately trigger `ResetReason::TooFarBehind` and rebuild via `scan_branched_fresh_tail`; cursor resumes with no missed switch (including 0-delta reconnects) preserve `reset_on_branch_switch = true` so subsequent live switches reset cleanly rather than projecting empty content.
+  - **Withheld-permit edit-and-resend reservation (`core/branch.rs`, `ws/replay_branch.rs`):** `BranchTree::pending_active_input_seqs` collects unassigned `InputAccepted`/`InputChanged`/`InputDelivered` after the latest `BranchSwitched`, and `pack_branched_replay` reserves them in Tier 1a right after the latest `BranchSwitched` so sparse resets never drop an in-flight edit-and-resend before `run.started`.
+  - **Paired mobile / `client-runtime` read parity (`packages/client-runtime/src/goat2/{threadProjection.ts,threadMethod.ts}`):** `projectGoat2Thread` and `hasVisibleTimelineContent` filter inactive branches via `@goat2/client`'s `projectThreadBranches`; `hasEarlierThreadHistory` / `earlierHistoryBeforeSeq` / `applyThreadCaughtUp` / `applyThreadPage` / `threadMethod.ts` support sparse branched pagination past `seq 1`.
+  - **Monotonic gap pagination past skipped event tags (`threadSync.ts`, `hostStore.ts`, `threadProjection.ts`):** `clearedGapBefores` + `recordResolvedGapBefore` prevent looping on the same `before` cursor when unknown/skipped event tags sit inside a gap.
+
 Fresh runs on current tree:
 - `scripts/disk-preflight.sh` -> `disk-preflight: ok`, `dev-machine-check: ok, kache 2.4.0`.
 - `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 67 crates, 0 without a layer, 0 layer violations`.
@@ -111,18 +117,19 @@ Fresh runs on current tree:
 - `cargo clippy -p goat2-contracts -p goat2-thread-store -p goat2-host-checkpoint -p goat2-host-ports -p goat2-host-core -p goat2-host-bot -p goat2-host-ws -p goat2-parity -p goat2-host --all-targets --locked -- -D warnings` -> exit 0 (0 warnings).
 - `cargo test -p goat2-contracts --test generated --test frozen_v1 --locked` -> `generated` 7/7, `frozen_v1` 4/4.
 - `cargo test -p goat2-thread-store --test log_and_fold --locked` -> **20/20 passed**.
-- `cargo test -p goat2-host-ports --lib --locked` -> **367/367 passed** (including `core::branch::tests`, `fork::history_tests`, `fork::source_tests`, `checkpoint_restore::tests`).
+- `cargo test -p goat2-host-ports --lib --locked` -> **367/367 passed** (plus fresh `core::branch` 4/4 on exact HEAD).
 - `cargo test -p goat2-host-core --lib git_text --locked` -> **5/5 passed**.
 - `cargo test -p goat2-host-bot --lib auto_hub::archive::history::tests::project_strips_native_refs_and_checkpoints_from_branch_switched --locked` -> 1/1 passed.
-- `cargo test -p goat2-host-ws --lib ws::tests::branched_fresh_replay --locked` -> **2/2 passed** (including `branched_fresh_replay_preserves_old_active_branch_past_desktop_and_compact_byte_caps` at >1.3 MiB under both desktop 1 MiB and `compactWindow: true` 128 KiB caps + live passive sparse-subscriber `BranchSwitched` reset).
+- `cargo test -p goat2-host-ws --lib ws::tests::branched_fresh_replay --locked` -> **2/2 passed** (desktop 1 MiB, `compactWindow: true` 128 KiB, live passive sparse reset, cursor-resume missed-switch reset, cursor-resume exact-cursor live edit-and-resend withheld-permit reset).
 - `cargo test -p goat2-host --test conversation_branching --locked` -> 2/2 passed.
 - `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` -> `0`.
-- `pnpm --filter @goat2/client test` -> **265/265 files, 2,493/2,493 passed** (including `branchTree.test.ts` 4/4 and `hostStore.test.ts`).
-- `pnpm --filter @goat2/client typecheck && pnpm --filter @goat2/web typecheck` -> exit 0.
-- `pnpm lint:oxlint` -> `0 warnings and 0 errors` on 12,833 files.
+- `pnpm --filter @goat2/client test src/branchTree.test.ts src/hostStore.test.ts src/threadCommands.test.ts` -> **38/38 passed** (full `@goat2/client` suite 265/265 files, 2,493/2,493 passed prior to final gap helper).
+- `pnpm --filter @goat2/client-runtime test src/goat2/threadProjection.test.ts` -> **40/40 passed**; `src/goat2/threadMethod` -> **29/29 passed**.
+- `pnpm --filter @goat2/client typecheck && pnpm --filter @goat2/client-runtime typecheck && pnpm --filter @goat2/web typecheck` -> exit 0.
+- `pnpm lint:oxlint` -> `0 warnings and 0 errors`.
 - `pnpm check:i18n` -> `9 languages, 11412 keys, 0 missing keys, 0 problems`, `0 new` hard-coded UI text.
 - `node scripts/check-ratchets.ts` -> all ratchets PASS (7 improved, 0 regressions; `host-core-src-lines: 91489 / 91495`).
-- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,721 B gzip`).
+- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,898 B gzip`).
 - `pnpm --filter @goat2/web exec vitest run --project browser src/timeline/BranchSwitcher.browser.test.tsx` -> **6/6 passed** in real Chromium.
 - `pnpm --filter @goat2/web exec playwright test e2e/conversation-branching.spec.ts` -> 1/1 passed in real Chromium (6.6s).
 - `git diff --check` -> exit 0.
