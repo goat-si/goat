@@ -321,3 +321,11 @@ Round 2 (same reviewer) at b75a23c624: #2, stalled players and file deletion CLO
 
 Verification: go test -race -count=1 (goat-pen go) ok; 15 owner/proxy tests -race -test.count=50 -test.cpu=4 with 4 busy
 loops: 50/50 each. Only media_proxy.go and tests changed since b75a23c624 (no exported API, native or JS change).
+
+Narrow confirmation (same reviewer) at e1116b19da: CONFIRM. Both round-2 P1s CLOSED (media_proxy.go:569-575,596-617
+generation check after the dial and before the first write: a gated established pipe saw zero upstream bytes and 410;
+media_proxy.go:534-552 join and clear: a real HTTP/1.1 loopback reuse repro, -race -cpu=1,4, gave 50/50 account 410s and
+50/50 self-paired GETs on the same sockets with no lost reply). No new P0/P1, deadlock or race report; the hook is set
+only in tests; P2s CLOSED. Pushed goat2_native1215_media for the parent's integration (no PR).
+
+NOT RUN: iOS compile, simulator/device, Release Hermes simulator proof, CI (parent owns these and the PR).
