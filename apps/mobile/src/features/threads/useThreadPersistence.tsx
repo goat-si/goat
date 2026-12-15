@@ -216,8 +216,6 @@ export function useThreadPersistence(
     actions.push({
       key: pending,
       label: pending === "pause" ? gt("Pause") : gt("Resume"),
-      disabled: true,
-      onPress: () => {},
     });
   } else if (pause || resume) {
     const action = pause ? "pause" : "resume";

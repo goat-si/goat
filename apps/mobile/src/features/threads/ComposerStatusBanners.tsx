@@ -136,6 +136,8 @@ function ComposerTasksBanner(props: {
   );
 }
 
+const ACTIVITY_CARD = "mx-4 mb-2 rounded-[20px] border border-border bg-card-alt px-3.5";
+
 function ComposerGoalBanner(props: {
   readonly presentation: ProviderGoalPresentation;
   readonly goalStatus: OrchestrationV2ProviderGoal["status"];
@@ -164,7 +166,7 @@ function ComposerGoalBanner(props: {
   const canPause = props.goalStatus === "active";
 
   return (
-    <View className="mx-4 mb-2 gap-1.5 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5">
+    <View className={`${ACTIVITY_CARD} gap-1.5 py-2.5`}>
       <View className="flex-row items-center gap-2">
         <SymbolView
           name="target"
@@ -292,9 +294,8 @@ export interface ComposerPersistenceBannerModel {
   readonly actions: ReadonlyArray<{
     readonly key: "pause" | "resume" | "stop";
     readonly label: string;
-    /** A pending Pause or Resume keeps its place, disabled, so the row does not shift while it waits. */
-    readonly disabled?: boolean;
-    readonly onPress: () => void;
+    /** A pending action keeps its place, with no callable command until the server confirms. */
+    readonly onPress?: () => void;
   }>;
 }
 
@@ -306,37 +307,36 @@ function ComposerPersistenceBanner(props: { readonly model: ComposerPersistenceB
   return (
     <View
       testID="composer-persistence-banner"
-      className="mx-4 mb-2 flex-row flex-wrap items-center gap-x-2 gap-y-1 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5"
+      className={`${ACTIVITY_CARD} min-h-[48px] flex-row flex-wrap items-center gap-x-2`}
     >
-      <SymbolView
-        name={model.paused ? "pause" : "infinity"}
-        size={14}
-        tintColorClassName="accent-foreground"
-        type="monochrome"
-      />
       <View
         accessible
         accessibilityLiveRegion="polite"
         accessibilityLabel={`${model.title} · ${model.state}`}
-        className="min-w-0 flex-1 basis-40"
+        className="min-w-0 grow shrink basis-[160px] flex-row items-center gap-2 py-2.5"
       >
-        <Text className="text-xs text-foreground-secondary">
+        <SymbolView
+          name={model.paused ? "pause" : "infinity"}
+          size={14}
+          tintColorClassName="accent-foreground"
+          type="monochrome"
+        />
+        <Text className="min-w-0 shrink text-xs text-foreground-secondary">
           <Text className="font-goat-semibold text-xs text-foreground">{model.title}</Text>
           {` · ${model.state}`}
         </Text>
       </View>
       {model.actions.length > 0 ? (
-        <View className="ms-auto shrink-0 flex-row items-center gap-1">
+        <View className="ms-auto max-w-full shrink flex-row flex-wrap items-center justify-end gap-1">
           {model.actions.map((action) => (
             <Pressable
               key={action.key}
               accessibilityRole="button"
               accessibilityLabel={action.label}
-              accessibilityState={{ disabled: action.disabled === true }}
-              disabled={action.disabled === true}
+              accessibilityState={{ disabled: !action.onPress }}
+              disabled={!action.onPress}
               onPress={action.onPress}
-              // A 44pt target that does not grow the card past the Goal banner's height.
-              className={`-my-3.5 min-h-11 min-w-11 items-center justify-center px-1 active:opacity-70 ${action.disabled === true ? "opacity-50" : ""}`}
+              className={`min-h-[48px] min-w-[48px] max-w-full items-center justify-center px-1 active:opacity-70 ${!action.onPress ? "opacity-50" : ""}`}
             >
               <Text className="font-goat-medium text-xs text-foreground">{action.label}</Text>
             </Pressable>

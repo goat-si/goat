@@ -22,7 +22,7 @@ mobile has no composer status banners. The Goal surface on each platform is ther
 |---|---|
 | Core / contracts | None. Eligibility, scope keys, the 15 s confirmation wait and the command paths stay in `useThreadPersistence` on both platforms. |
 | Web | `apps/web/src/composer/PersistenceComposerBanner.tsx` draws the status with `ComposerBanner` Attachment, Root, Row, Icon, Content and Actions and ghost `Button size="xs"`, the primitives of the Goal item. `ThreadColumn.tsx` passes it into `bannerDock` through the stack's attached slot beside the queued messages. That slot is always drawn, so Pause, Resume and Stop never fold behind the stack's peek when Goal or an urgent notice is in front. The floating row and its CSS are gone. |
-| Mobile | `ComposerStatusBanners.tsx` draws `ComposerPersistenceBanner` in `ComposerGoalBanner`'s card, with a monochrome `infinity` symbol (`pause` while paused; Android map in `AppSymbol.tsx`), a semibold title and text actions with 44 pt targets. `useThreadPersistence.tsx` returns a model; `ThreadDetailScreen.tsx` passes it, keeping the draft-mode status and the provider subagent exclusion. |
+| Mobile | `ComposerStatusBanners.tsx` draws `ComposerPersistenceBanner` in `ComposerGoalBanner`'s card, with a monochrome `infinity` symbol (`pause` while paused; Android map in `AppSymbol.tsx`), a semibold title and text actions with 48 pt targets. `useThreadPersistence.tsx` returns a model; `ThreadDetailScreen.tsx` passes it, keeping the draft-mode status and the provider subagent exclusion. |
 
 Order on web: stack peek, persistence, queued messages, front notice such as Goal, composer.
 Order on mobile: background work, Goal, persistence, tasks.
@@ -46,7 +46,7 @@ Regressions that failed on the base layout and pass now:
   `ThreadDetailScreen.parity.test.tsx` (exactly one banner reaches the status banners). Both failed with
   the base mobile files.
 
-Results on the final head:
+Results on the isolated UI branch before integration:
 
 - Web unit: 6 files, 76 tests passed (`planMode.component`, `ThreadComposerBannerStack`,
   `threadComposerBanners`, `persistencePaletteItems`, `ModelChip`, `persistenceTarget`).
@@ -59,6 +59,10 @@ Results on the final head:
   included), `pnpm lint:oxlint`, `pnpm check:i18n`, `check-web-flat.mjs` and
   `scripts/check-discipline.ts` passed.
 
-NOT RUN: iOS Simulator and Android emulator renders (the coordinator owns the paired-simulator proof),
-packaged desktop app, hosted CI.
+## Integration on `3508f97212c`
 
+The earlier mobile button measured 42 pt high on the simulator. The app resolves a rem to 14 logical pixels. The integrated card and actions reserve 48 logical pixels without negative margins. The pending model omits its callback. The tests cover the actual button classes, action dispatch and loss of command availability. Final local web checks ran 87 unit tests and three browser scenarios. Both mobile banner suites passed 22 tests.
+
+The paired harness now accepts `--open-thread persistence`. It selects only Replay and a local protocol fixture with an empty Codex home. `--no-seed`, `--live-turn` and `--live-model` are rejected for this scene. The first smoke showed why an unimplemented Goal read blocks pause. A confirmed empty Goal response lets the real engine verify eligibility. With `--platform none` the harness verified a running turn, a confirmed interruption, resume with a fresh run, rejection of the old run and a normal stop without a resume marker. The host checks and the Pause command have no production exceptions. All 33 harness tests passed.
+
+The PR contains the paired simulator proof on the submitted commit. NOT RUN: live provider, physical phone, Android emulator, packaged desktop or distribution.

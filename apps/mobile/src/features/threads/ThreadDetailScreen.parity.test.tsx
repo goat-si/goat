@@ -266,16 +266,7 @@ vi.mock("./ComposerStatusBanners", () => ({
       failureMessage: string,
     ) => void;
     readonly hasBlockingTopDrawer?: boolean;
-    readonly persistence?: {
-      readonly title: string;
-      readonly state: string;
-      readonly actions: ReadonlyArray<{
-        readonly key: string;
-        readonly label: string;
-        readonly disabled?: boolean;
-        readonly onPress: () => void;
-      }>;
-    } | null;
+    readonly persistence?: import("./ComposerStatusBanners").ComposerPersistenceBannerModel | null;
   }) => {
     mocks.onBannerGoalControl = props.onGoalControl ?? null;
     mocks.hasBlockingTopDrawer = props.hasBlockingTopDrawer;
@@ -290,7 +281,7 @@ vi.mock("./ComposerStatusBanners", () => ({
           ...persistence.actions.map((action) =>
             createElement(
               "button",
-              { key: action.key, "aria-label": action.label, disabled: action.disabled === true, onClick: action.onPress },
+              { key: action.key, "aria-label": action.label, disabled: !action.onPress, onClick: action.onPress },
               action.label,
             ),
           ),

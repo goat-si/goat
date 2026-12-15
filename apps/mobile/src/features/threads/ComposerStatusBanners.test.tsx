@@ -36,6 +36,7 @@ vi.mock("react-native", () => ({
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: (props: {
+    className?: string;
     accessibilityLabel?: string;
     accessibilityState?: { expanded?: boolean; disabled?: boolean };
     disabled?: boolean;
@@ -43,6 +44,7 @@ vi.mock("react-native", () => ({
     onPress?: () => void;
   }) => (
     <button
+      className={props.className}
       aria-label={props.accessibilityLabel}
       aria-expanded={props.accessibilityState?.expanded}
       disabled={props.disabled}
@@ -1330,6 +1332,13 @@ describe("mobile composer status banners", () => {
     expect(text.indexOf("Persistence mode")).toBeGreaterThan(text.indexOf("Ship the release"));
     expect(view.container.querySelectorAll('[data-symbol="infinity"]')).toHaveLength(1);
     expect(view.container.querySelector('[aria-label="Persistence mode · Running"]')).not.toBeNull();
+    // Metro resolves 1rem to 14 logical pixels. min-h-11 would only be 38.5.
+    for (const label of ["Pause", "Stop"]) {
+      const target = view.container.querySelector('button[aria-label="' + label + '"]');
+      expect(target?.classList.contains("min-h-[48px]")).toBe(true);
+      expect(target?.classList.contains("min-w-[48px]")).toBe(true);
+      expect(target?.className).not.toMatch(/-my-/);
+    }
     await act(async () => {
       view.container.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!.click();
       view.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click();
@@ -1342,7 +1351,7 @@ describe("mobile composer status banners", () => {
       title: "Persistence mode",
       state: "Resuming…",
       paused: true,
-      actions: [{ key: "resume", label: "Resume", disabled: true, onPress: pause }],
+      actions: [{ key: "resume", label: "Resume" }],
     }, null));
     expect(alone.container.querySelector('[aria-label="Persistence mode · Resuming…"]')).not.toBeNull();
     expect(alone.container.querySelector('[data-symbol="pause"]')).not.toBeNull();
