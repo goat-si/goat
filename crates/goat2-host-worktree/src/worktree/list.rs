@@ -158,6 +158,12 @@ fn registered_paths(common: &Path) -> Result<(String, Vec<String>), &'static str
     const LINE_BREAK: &str = "a worktree path holds a line break";
     let real = std::fs::canonicalize(common)
         .map_err(|_| "the repository's git folder cannot be resolved")?;
+    // Git for Windows lists plain forward-slash paths even for a canonical local directory.
+    #[cfg(windows)]
+    let real = goat2_engine_api::verbatim::plain_path(&real)
+        .to_string_lossy()
+        .replace('\\', "/");
+    #[cfg(not(windows))]
     let real = real.to_string_lossy();
     let main = real.strip_suffix("/.git").unwrap_or(&real).to_owned();
     if main.contains('\n') {
@@ -402,6 +408,29 @@ mod line_form_tests {
         assert_eq!(unquote_c("plain reason"), "plain reason");
         assert_eq!(unquote_c("\""), "\"");
         assert_eq!(unquote_c("\"\\q\""), "\\q");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_line_form_accepts_only_the_registered_main_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("main folder");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = goat2_host_testkit::git()
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        let listing = git(&LIST_LINES);
+        let (main, linked) = registered_paths(&repo.join(".git")).unwrap();
+        assert!(accept_line_form(&listing, &main, &linked).is_ok());
+        let other = listing.replace("main folder", "other folder");
+        assert!(accept_line_form(&other, &main, &linked).is_err());
     }
 
     #[test]
