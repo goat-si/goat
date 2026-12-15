@@ -387,6 +387,7 @@ async fn online_hub_move_carries_a_busy_board_and_fences_the_old_hub() {
             Err(reason) if started.elapsed() > Duration::from_secs(60) => {
                 panic!("the new Hub never took a Hub write: {reason}")
             }
+            // discipline-allow: test-fixed-sleep bounded poll (60 s) for the new Hub's write admission
             Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
         }
     }
@@ -415,6 +416,7 @@ async fn online_hub_move_carries_a_busy_board_and_fences_the_old_hub() {
         || !outbox.pending().unwrap().is_empty(),
     )
     .await;
+    // discipline-allow: test-fixed-sleep absence check: longer than one 5 s pump pass, which would try the send
     tokio::time::sleep(Duration::from_secs(7)).await;
     let held = outbox.pending().unwrap();
     assert_eq!(held.len(), 1);

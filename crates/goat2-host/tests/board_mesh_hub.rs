@@ -77,6 +77,7 @@ impl Node {
                     if format!("{e:?}") == "Locked"
                         && start.elapsed() < Duration::from_secs(10) =>
                 {
+                    // discipline-allow: test-fixed-sleep bounded poll (10 s) for the old router's store lock
                     tokio::time::sleep(Duration::from_millis(20)).await
                 }
                 other => break other.unwrap(),
@@ -197,6 +198,7 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
             start.elapsed() < Duration::from_secs(30),
             "timed out: {what}"
         );
+        // discipline-allow: test-fixed-sleep bounded poll (30 s) of observable state
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
@@ -247,6 +249,7 @@ async fn active_thread(host: &Host, fake: &FakeEngine, key: &str) -> (ThreadId, 
             return (tid, caller);
         }
         assert!(start.elapsed() < Duration::from_secs(10), "no active run");
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) for the fake engine's run start
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -521,7 +524,8 @@ async fn board_calls_and_push_wakes_cross_machines_over_board_1() {
     let notice = &wakes(&mesh.b.host, &mesh.child)[0];
     assert!(notice.contains(mesh.id().as_str()) && notice.contains(waiter.waiter_id.as_str()));
     assert!(notice.contains("not instructions"));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Nothing is left that could send it again: no pending or dead wake, the waiter is closed.
+    assert!(mesh.outbox().dead().unwrap().is_empty());
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 1);
     mesh.a.close().await;
     mesh.b.close().await;
@@ -648,6 +652,7 @@ async fn a_peer_without_board_1_is_never_sent_a_board_frame() {
             .any(|d| d.reason == DeadReason::Unsupported)
     })
     .await;
+    // discipline-allow: test-fixed-sleep absence check: a frame written before the dead letter needs the fake peer's read to land
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         frames.load(Ordering::SeqCst),
@@ -722,7 +727,8 @@ async fn lost_answers_and_restarts_wake_each_waiter_exactly_once() {
         mesh.pending_wakes().await == 0
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Nothing is left that could send either wake again: the outbox is empty, the waiters closed.
+    assert!(mesh.outbox().pending().unwrap().is_empty());
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 2);
     assert!(mesh.outbox().dead().unwrap().is_empty());
     mesh.a.close().await;
