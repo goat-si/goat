@@ -6,7 +6,7 @@ import {
   preloadConversationRouteScreen,
   type ConversationRouteName,
 } from "../../deferred-route-screens";
-import { expectedPoolOwner, type MobilePoolRoute } from "../../state/goatBotHomeEnvironment";
+import type { MobilePoolRoute } from "../../state/goatBotHomeEnvironment";
 import type { ResolvedGoatBotTarget } from "../../state/prepare-conversation";
 import {
   isEnvironmentConnectionRefused,
@@ -31,7 +31,8 @@ const first = (value: string | readonly string[] | undefined) =>
 function poolRouteKeyOf(route: MobilePoolRoute | null | undefined): string {
   if (route === undefined) return "legacy";
   if (route === null) return "waiting";
-  return JSON.stringify([route.sourceId, route.environmentId, expectedPoolOwner(route.owner)]);
+  const { clusterId, generation, rosterRevision, nodeId } = route.owner;
+  return JSON.stringify([route.sourceId, route.environmentId, clusterId, generation, rosterRevision, nodeId]);
 }
 
 export interface WorkspaceDetailTapSnapshot {
@@ -54,18 +55,12 @@ export function captureWorkspaceDetailTapSnapshot(
     const params = detail.params as
       | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
       | undefined;
-    const context =
-      typeof readPassiveGoatBotTargetContext === "function"
-        ? readPassiveGoatBotTargetContext()
-        : { homeEnvironmentId: null, poolRoute: undefined, poolRouteLive: true, catalog: null };
+    const context = readPassiveGoatBotTargetContext();
     return {
       homeEnvironmentId: context.homeEnvironmentId,
       poolRouteKey: poolRouteKeyOf(context.poolRoute),
       explicitRosterEnvironmentId: params?.rosterEnvironmentId ?? null,
-      resolvedTarget:
-        typeof resolvePassiveBotTarget === "function"
-          ? resolvePassiveBotTarget(params)
-          : { kind: "unresolved" },
+      resolvedTarget: resolvePassiveBotTarget(params),
       threadEnvironmentId: null,
     };
   }
@@ -92,10 +87,9 @@ export function isWorkspaceDetailTapStillValid(
   detail: WorkspaceDetail,
   snapshot: WorkspaceDetailTapSnapshot,
 ): boolean {
-  const context =
-    typeof readPassiveGoatBotTargetContext === "function"
-      ? readPassiveGoatBotTargetContext()
-      : { homeEnvironmentId: null, poolRoute: undefined, poolRouteLive: true, catalog: null };
+  if (detail.name === "PullRequest") return true;
+  if (snapshot.resolvedTarget.kind === "blocked") return false;
+  const context = readPassiveGoatBotTargetContext();
   const catalog = context.catalog;
   if (detail.name === "Thread") {
     const env = snapshot.threadEnvironmentId;
@@ -104,7 +98,6 @@ export function isWorkspaceDetailTapStillValid(
     if (catalog !== null && catalog.isReady && !catalog.entries.has(envId)) return false;
     return !isEnvironmentConnectionRefused(envId);
   }
-  if (detail.name !== "GoatBot") return true;
   if (!context.poolRouteLive) return false;
   const nowPoolRoute = context.poolRoute;
   const nowPoolKey = poolRouteKeyOf(nowPoolRoute);
@@ -125,10 +118,7 @@ export function isWorkspaceDetailTapStillValid(
   const params = detail.params as
     | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
     | undefined;
-  const nowTarget: ResolvedGoatBotTarget =
-    typeof resolvePassiveBotTarget === "function"
-      ? resolvePassiveBotTarget(params)
-      : { kind: "unresolved" };
+  const nowTarget: ResolvedGoatBotTarget = resolvePassiveBotTarget(params);
   if (nowTarget.kind === "blocked") return false;
   if (snapshot.resolvedTarget.kind === "resolved") {
     if (nowTarget.kind !== "resolved") return false;
@@ -170,9 +160,7 @@ export function startOpeningDetail(detail: WorkspaceDetail) {
   }
 }
 
-if (typeof registerWorkspaceDetailPreloader === "function") {
-  registerWorkspaceDetailPreloader(startOpeningDetail);
-}
+registerWorkspaceDetailPreloader(startOpeningDetail);
 
 type IdleRequest = (run: () => void) => unknown;
 
@@ -236,9 +224,7 @@ export function useSelectWorkspaceDetail(preferred?: ConversationRouteName) {
   return (
     selectDetail ??
     ((detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
-      if (typeof noteCommittedDetailPrep === "function" && typeof workspaceDetailPrepKey === "function") {
-        noteCommittedDetailPrep(workspaceDetailPrepKey(detail));
-      }
+      noteCommittedDetailPrep(workspaceDetailPrepKey(detail));
       startOpeningDetail(detail);
       navigation.dispatch(selectWorkspaceDetail(detail, sheet));
     })

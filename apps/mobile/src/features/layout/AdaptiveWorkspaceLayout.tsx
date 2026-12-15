@@ -465,19 +465,10 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
   const handleOpenSettings = useCallback(() => openWorkspaceTab("settings"), [openWorkspaceTab]);
   const handleSelectDetail = useCallback(
     (detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
-      const snapshot =
-        typeof captureWorkspaceDetailTapSnapshot === "function"
-          ? captureWorkspaceDetailTapSnapshot(detail)
-          : null;
+      const snapshot = captureWorkspaceDetailTapSnapshot(detail);
       threadSelectionDeferral.run(
         unlessTabSelectedSince(() => {
-          if (
-            snapshot !== null &&
-            typeof isWorkspaceDetailTapStillValid === "function" &&
-            !isWorkspaceDetailTapStillValid(detail, snapshot)
-          ) {
-            return;
-          }
+          if (!isWorkspaceDetailTapStillValid(detail, snapshot)) return;
           const current = latestRef.current;
           if (Platform.OS === "android") Keyboard.dismiss();
           setFileInspectorPreferredVisible(false);
@@ -486,12 +477,7 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
           if (current.workspace && current.workspace.state.selectedTab !== targetTab) {
             current.workspace.dispatch({ type: "select", tab: targetTab });
           }
-          if (
-            typeof noteCommittedDetailPrep === "function" &&
-            typeof workspaceDetailPrepKey === "function"
-          ) {
-            noteCommittedDetailPrep(workspaceDetailPrepKey(detail));
-          }
+          noteCommittedDetailPrep(workspaceDetailPrepKey(detail));
           startOpeningDetail(detail);
           current.navigation.dispatch(selectWorkspaceDetail(detail, sheet));
         }),

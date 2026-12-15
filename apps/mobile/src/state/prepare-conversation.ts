@@ -158,6 +158,8 @@ export interface GoatBotConversationReads<Route extends PreparedPoolRoute = Prep
   /** The computer whose roster names the members, as the roster and Home pick it. */
   readonly homeEnvironmentId: () => EnvironmentId | null;
   readonly membersSupported: (environmentId: EnvironmentId) => boolean;
+  /** The roster may show a paired member before server capabilities arrive. Navigation only. */
+  readonly pendingMemberSource?: (source: string) => boolean;
   /** The roster this phone last read from that computer, while it may still be shown. */
   readonly keptBots: (environmentId: EnvironmentId) => ReadonlyArray<BotProfile> | null;
   /**
@@ -235,6 +237,13 @@ export function resolveGoatBotTarget<Route extends PreparedPoolRoute = PreparedP
     };
   }
   const environmentId = reads.homeEnvironmentId();
+  if (
+    params?.rosterEnvironmentId !== undefined &&
+    (environmentId === null || params.rosterEnvironmentId === environmentId) &&
+    reads.pendingMemberSource?.(params.rosterEnvironmentId)
+  ) {
+    return { kind: "unresolved" };
+  }
   if (params?.rosterEnvironmentId !== undefined && params.rosterEnvironmentId !== environmentId) {
     return { kind: "blocked" };
   }

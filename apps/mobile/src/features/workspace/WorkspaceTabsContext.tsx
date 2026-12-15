@@ -41,12 +41,12 @@ export function WorkspaceTabsProvider(props: {
   readonly isOverlayRoute?: (route: NavigationState["routes"][number]) => boolean;
 }) {
   const syncedDetail =
-    props.navigationState !== undefined && typeof syncedWorkspaceDetailForState === "function"
+    props.navigationState !== undefined
       ? syncedWorkspaceDetailForState(props.navigationState, props.isOverlayRoute)
       : null;
   const resolvedInitialTab =
     props.initialTab ??
-    (props.navigationState !== undefined && typeof initialWorkspaceTabForState === "function"
+    (props.navigationState !== undefined
       ? initialWorkspaceTabForState(props.navigationState, props.isOverlayRoute)
       : undefined);
   const [state, dispatch] = useReducer(
@@ -57,9 +57,9 @@ export function WorkspaceTabsProvider(props: {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const linkIntent = useSyncExternalStore(
-    typeof subscribeDetailLinkIntent === "function" ? subscribeDetailLinkIntent : () => () => {},
-    typeof detailLinkIntentSnapshot === "function" ? detailLinkIntentSnapshot : () => null,
-    typeof detailLinkIntentSnapshot === "function" ? detailLinkIntentSnapshot : () => null,
+    subscribeDetailLinkIntent,
+    detailLinkIntentSnapshot,
+    detailLinkIntentSnapshot,
   );
   const [lastSyncedToken, setLastSyncedToken] = useState<string | null>(
     () => syncedDetail?.token ?? null,
@@ -87,20 +87,13 @@ export function WorkspaceTabsProvider(props: {
   useEffect(() => {
     if (syncedDetail === null) {
       preparedTokenRef.current = null;
-      if (typeof clearCommittedDetailPrep === "function") clearCommittedDetailPrep();
+      clearCommittedDetailPrep();
       return;
     }
     if (preparedTokenRef.current === syncedDetail.prepToken) return;
     preparedTokenRef.current = syncedDetail.prepToken;
-    if (
-      typeof consumeCommittedDetailPrep === "function" &&
-      consumeCommittedDetailPrep(syncedDetail.prepKey)
-    ) {
-      return;
-    }
-    if (typeof runRegisteredWorkspaceDetailPreloader === "function") {
-      runRegisteredWorkspaceDetailPreloader(syncedDetail.detail);
-    }
+    if (consumeCommittedDetailPrep(syncedDetail.prepKey)) return;
+    runRegisteredWorkspaceDetailPreloader(syncedDetail.detail);
   }, [syncedDetail]);
 
   const activeTab = useRef(state.selectedTab);

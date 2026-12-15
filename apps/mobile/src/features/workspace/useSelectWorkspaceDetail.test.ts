@@ -17,9 +17,6 @@ const mocks = vi.hoisted(() => ({
     | { readonly kind: "blocked" },
 }));
 
-vi.mock("../../state/goatBotHomeEnvironment", () => ({
-  expectedPoolOwner: (o: unknown) => o,
-}));
 vi.mock("../../state/threads", () => ({
   isEnvironmentConnectionRefused: (envId: string) => mocks.refusedEnvs.has(envId),
   prepareGoatBotConversation: mocks.prepareGoatBotConversation,
@@ -63,6 +60,28 @@ beforeEach(() => {
 });
 
 describe("delayed tap revalidation", () => {
+  it("rejects a new owner revision even when the computer and member id still match", () => {
+    const tap = { name: "GoatBot", params: { botId: "scout" } } as const;
+    const route = {
+      sourceId: "env-a",
+      environmentId: "env-a",
+      owner: { clusterId: "cluster", nodeId: "node", generation: 1, rosterRevision: 1 },
+    };
+    mocks.poolRoute = route;
+    const snapshot = captureWorkspaceDetailTapSnapshot(tap);
+    expect(isWorkspaceDetailTapStillValid(tap, snapshot)).toBe(true);
+    mocks.poolRoute = { ...route, owner: { ...route.owner, rosterRevision: 2 } };
+    expect(isWorkspaceDetailTapStillValid(tap, snapshot)).toBe(false);
+  });
+
+  it("does not replay a blocked tap when the same bot id becomes available", () => {
+    const tap = { name: "GoatBot", params: { botId: "scout" } } as const;
+    mocks.resolvedTarget = { kind: "blocked" };
+    const snapshot = captureWorkspaceDetailTapSnapshot(tap);
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-a", threadId: "new-scout" };
+    expect(isWorkspaceDetailTapStillValid(tap, snapshot)).toBe(false);
+  });
+
   it("invalidates normal, explicit-roster, and multi-chat taps on home/owner drift, B->C remap, thread remap, or destination refusal", () => {
     const tap = { name: "GoatBot", params: { botId: "scout" } } as never;
     mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };

@@ -359,6 +359,44 @@ describe("Effect 4.1.3 readValidObservedAtom and fail-closed createAppGoatBotRea
     }
   });
 
+  it.each([null, computerA])("lets a sole offline member open without preparing history while Home is %s", (home) => {
+    mocks.catalogEntries.set(computerA, {});
+    mocks.presentations.set(computerA, { serverConfig: null });
+    mocks.homeEnvId = home;
+    const stop = mountLiveShellAtoms(registry);
+    const tap = { botId: "scout", rosterEnvironmentId: computerA };
+    try {
+      expect(resolvePassiveBotTarget(tap, registry)).toEqual({ kind: "unresolved" });
+      expect(goatBotConversation(tap, createAppGoatBotReads(registry))).toBeNull();
+      expect(resolvePassiveBotTarget({ ...tap, rosterEnvironmentId: computerB }, registry))
+        .toEqual({ kind: "blocked" });
+      mocks.routeLive = false;
+      expect(resolvePassiveBotTarget(tap, registry)).toEqual({ kind: "blocked" });
+      mocks.routeLive = true;
+      registry.set(connectionRefusedAtom(computerA), true);
+      expect(resolvePassiveBotTarget(tap, registry)).toEqual({ kind: "blocked" });
+      expect(mocks.listBotsMountedCalls).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("does not treat a known lack of member support as an offline restore", () => {
+    mocks.homeEnvId = computerA;
+    mocks.catalogEntries.set(computerA, {});
+    mocks.presentations.set(computerA, {
+      serverConfig: { environment: { capabilities: { goatBotMembers: false } } },
+    });
+    const stop = mountLiveShellAtoms(registry);
+    try {
+      const tap = { botId: "scout", rosterEnvironmentId: computerA };
+      expect(resolvePassiveBotTarget(tap, registry)).toEqual({ kind: "blocked" });
+      expect(mocks.listBotsMountedCalls).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
   it("blocks standalone cross-computer member B when B is refused or has live listBots queryDenied", () => {
     mocks.catalogEntries.set(computerA, {});
     mocks.catalogEntries.set(computerB, {});

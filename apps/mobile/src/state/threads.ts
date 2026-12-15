@@ -21,13 +21,13 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@goat2/client-runtime/state/threads";
-import type {
-  BotProfile,
+import {
+  type BotProfile,
   EnvironmentId,
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2ThreadDetailSnapshot,
-  RunId,
-  ThreadId,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadDetailSnapshot,
+  type RunId,
+  type ThreadId,
 } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -671,9 +671,7 @@ function readPassiveSelection(registry: AtomRegistry.AtomRegistry) {
   const direct = Option.getOrNull(readValidObservedAtom(registry, mobileGoatBotSelectionAtom));
   if (direct !== null) return direct;
   const prefs = Option.getOrNull(readValidObservedAtom(registry, mobilePreferencesAtom));
-  return prefs !== null && typeof loadedMobileGoatBotSelection === "function"
-    ? loadedMobileGoatBotSelection(prefs)
-    : null;
+  return prefs !== null ? loadedMobileGoatBotSelection(prefs) : null;
 }
 
 function environmentStampValid(
@@ -766,17 +764,30 @@ export function createAppGoatBotReads(
       )?.environmentId ?? null
     );
   };
+  const canReadStandalone = (environmentId: EnvironmentId) =>
+    routeStillLive(undefined, environmentId) &&
+    environmentReadableBase(registry, environmentId) &&
+    !listBotsPassivelyDenied(registry, environmentId);
   return {
     mainBotRef: () => readPassiveSelection(registry)?.botRef,
     homeEnvironmentId: passiveHomeEnvId,
     poolRoute: passivePoolRoute,
-    membersSupported: (environmentId) =>
-      readPassivePresentations(registry)?.get(environmentId)?.serverConfig?.environment.capabilities
-        ?.goatBotMembers === true,
-    canReadStandalone: (environmentId) => {
-      if (!environmentReadableBase(registry, environmentId)) return false;
-      return !listBotsPassivelyDenied(registry, environmentId);
+    membersSupported: (environmentId) => {
+      const capabilities = readPassivePresentations(registry)?.get(environmentId)?.serverConfig?.environment.capabilities;
+      return capabilities?.goatBotMembers === true && capabilities.goatBotProfiles !== false;
     },
+    pendingMemberSource: (source) => {
+      const environmentId = EnvironmentId.make(source);
+      const presentations = readPassivePresentations(registry);
+      const entry = presentations?.get(environmentId);
+      if (!entry || entry.serverConfig != null || !canReadStandalone(environmentId)) return false;
+      const home = passiveHomeEnvId();
+      if (home !== null) return home === environmentId;
+      const selection = readPassiveSelection(registry);
+      return presentations?.size === 1 && selection != null &&
+        selection.botRef === null && selection.pickedEnvironmentId === null;
+    },
+    canReadStandalone,
     canOperateBot: (environmentId) => {
       if (!environmentReadableBase(registry, environmentId)) return false;
       const catalogState = Option.getOrNull(
