@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -160,6 +161,25 @@ describe("native foreground relay startup", () => {
   const android = "./android/src/main/java/expo/modules/goatpen/";
   const subscriber = read("./ios/GoatPenStartupSubscriber.swift");
   const activity = read(android + "GoatPenStartupPackage.kt");
+
+  it("includes both launch hooks in Expo's resolved input to the native package generators", async () => {
+    // Resolve Expo's own pinned autolinker. The Android package is discovered separately from modules.
+    const app = createRequire(import.meta.url);
+    const expo = createRequire(app.resolve("expo/package.json"));
+    const { queryAutolinkingModulesFromProjectAsync } = expo("expo-modules-autolinking/exports");
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    for (const platform of ["apple", "android"]) {
+      const modules = await queryAutolinkingModulesFromProjectAsync(root, { platform });
+      expect(modules).toContainEqual(expect.objectContaining({
+        packageName: "@goat/mobile-pen-native",
+        ...(platform === "apple"
+          ? { appDelegateSubscribers: expect.arrayContaining(["GoatPenStartupSubscriber"]) }
+          : { projects: expect.arrayContaining([expect.objectContaining({
+              packages: expect.arrayContaining(["expo.modules.goatpen.GoatPenStartupPackage"]),
+            })]) }),
+      }));
+    }
+  });
 
   it("uses the pre-React subscriber and defers a silent iOS launch", () => {
     expect(JSON.parse(read("./expo-module.config.json")).apple.appDelegateSubscribers).toContain("GoatPenStartupSubscriber");
