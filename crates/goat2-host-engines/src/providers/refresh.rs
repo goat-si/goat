@@ -448,7 +448,7 @@ impl Providers {
                             prev.auth.status == ServerProviderAuthStatus::Authenticated
                         }) && probe.auth.status
                             == ServerProviderAuthStatus::Unauthenticated;
-                        let is_antigravity = i.driver == crate::engine::acp::ANTIGRAVITY;
+                        let recycles = super::auth::recycles_sessions_on_auth_change(&i.driver);
                         let mut account_scope_changed = false;
                         if usage_account::note_scope(&mut state.usage_scopes, &id, &probe)
                             || external_signed_out
@@ -459,7 +459,7 @@ impl Providers {
                             // probe read the new state, so its own reading lands in the new epoch
                             // (when no other change raced).
                             account_scope_changed = true;
-                            if is_antigravity {
+                            if recycles {
                                 state.pending_session_recycle.insert(id.clone());
                             }
                             let before = state.usage_epochs.get(&id).copied().unwrap_or(0);
@@ -468,7 +468,7 @@ impl Providers {
                             if before == usage_epoch {
                                 renewed_epoch = state.usage_epochs.get(&id).copied();
                             }
-                        } else if is_antigravity && state.pending_session_recycle.contains(&id) {
+                        } else if recycles && state.pending_session_recycle.contains(&id) {
                             // A prior external account switch/logout recycle timed out: retry on
                             // subsequent probes even when the account state no longer changes.
                             account_scope_changed = true;
@@ -506,9 +506,9 @@ impl Providers {
                     if account_scope_changed {
                         let recycler = host.clone_host();
                         let instance = id.clone();
-                        let is_antigravity = i.driver == crate::engine::acp::ANTIGRAVITY;
+                        let recycles = super::auth::recycles_sessions_on_auth_change(&i.driver);
                         let task = tokio::spawn(async move {
-                            if is_antigravity {
+                            if recycles {
                                 recycler
                                     .providers()
                                     .recycle_with_auth_barrier(&*recycler, &instance)

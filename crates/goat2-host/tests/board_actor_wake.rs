@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BoardEvent, BoardEventKind, BoardId, BoardMemberId, BoardPostInput, BoardReadInput,
-    BoardTrustPartition, BoardWaitInput, BoardWaitResult, ChildResultStatus, ClientFrame,
-    InputAccepted, InputMode, InputSource, LogEvent, ModelSelection, RequestKind, StartMode,
-    ThreadId, ThreadKind,
+    BoardEvent, BoardEventKind, BoardId, BoardMemberId, BoardMembersInput, BoardMembershipOrigin,
+    BoardPostInput, BoardReadInput, BoardTrustPartition, BoardWaitInput, BoardWaitResult,
+    ChildResultStatus, ClientFrame, InputAccepted, InputMode, InputSource, LogEvent,
+    ModelSelection, RequestKind, StartMode, ThreadId, ThreadKind,
 };
 use goat2_host::api::thread_start_input;
 use goat2_host::api::{
@@ -25,6 +25,7 @@ use goat2_host::api::{
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::engine::{EngineEvent, TurnOutcome};
+use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 use goat2_host::pressure::{Sample, Sampler};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
@@ -1027,4 +1028,210 @@ async fn an_explicit_wake_that_cannot_be_kept_refuses_the_launch() {
         SurfaceResult::Error { error } => assert!(error.retryable, "{error:?}"),
         other => panic!("launch must be refused, got {other:?}"),
     }
+}
+
+async fn park_for_answer(t: &T, timeout_ms: u64) -> (ThreadId, ThreadId, BoardPostInput, String) {
+    let owner = start_user_thread(t, "question-owner", None).await;
+    let board_id = create_board(t, &owner, Wake::BoardOnly);
+    let worker = start_user_thread(t, "question-worker", None).await;
+    let recipient = add_member(t, &owner, &worker);
+    let service = t.host.board().service();
+    let caller = AuthenticatedPrincipal::personal_thread(owner.clone());
+    let ask = post_input(
+        &owner,
+        BoardEventKind::Ask,
+        "which branch?",
+        &[&recipient],
+        false,
+        "question",
+    );
+    let asked = service.post(&caller, ask).await.unwrap().event;
+    let summary = store(t).summary(&board_id).unwrap().unwrap();
+    let wait = BoardWaitInput {
+        board_id: board_id.clone(),
+        epoch: summary.epoch,
+        after_seq: asked.seq,
+        filter: Default::default(),
+        timeout_ms: Some(timeout_ms),
+        until_answer_to: Some(asked.event_id.clone()),
+    };
+    let BoardWaitResult::Parked { waiter } = service.wait(&caller, wait).await.unwrap() else {
+        panic!("answer must still be pending");
+    };
+    let mut answer = post_input(&owner, BoardEventKind::Answer, "main", &[], false, "answer");
+    answer.reply_to = Some(asked.event_id);
+    let key = format!("board-wake:{board_id}:waiter:{}", waiter.waiter_id);
+    (owner, worker, answer, key)
+}
+
+#[tokio::test]
+async fn answer_wait_wakes_and_confirms_without_another_call() {
+    let t = setup().await;
+    let (owner, worker, answer, key) = park_for_answer(&t, 60_000).await;
+    assert_eq!(store(&t).wait_edge_count(), 1);
+    let caller = AuthenticatedPrincipal::personal_thread(worker);
+    t.host
+        .board()
+        .service()
+        .post(&caller, answer)
+        .await
+        .unwrap();
+    eventually("answer wake confirmed", || store(&t).wait_edge_count() == 0).await;
+    assert_eq!(accepted(&t, &owner, &key).len(), 1);
+}
+
+#[tokio::test]
+async fn answer_wait_times_out_without_another_call() {
+    let t = setup().await;
+    let (owner, _, _, key) = park_for_answer(&t, 100).await;
+    eventually("deadline clears the wait graph", || {
+        store(&t).wait_edge_count() == 0
+    })
+    .await;
+    let inputs = accepted(&t, &owner, &key);
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].text.contains("timed out"));
+}
+
+#[tokio::test]
+async fn answer_wait_rearms_after_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let (owner, key) = first_generation(keep.path().to_path_buf(), |t| {
+        Box::pin(async move {
+            let (owner, _, _, key) = park_for_answer(&t, 1_000).await;
+            assert_eq!(store(&t).wait_edge_count(), 1);
+            (owner, key)
+        })
+    });
+    let t = open_at(keep.path(), None, 2).await;
+    eventually("restored wait times out", || {
+        !accepted(&t, &owner, &key).is_empty() && store(&t).wait_edge_count() == 0
+    })
+    .await;
+    assert_eq!(accepted(&t, &owner, &key).len(), 1);
+}
+
+/// One `goat_call` by `thread`'s live run through the whole MCP router.
+async fn goat_call(t: &T, thread: &ThreadId, path: &str, args: serde_json::Value) {
+    let _ = caller(t, thread).await;
+    let token = (t.fake.calls().into_iter().rev())
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == thread => Some(mcp_token),
+            _ => None,
+        })
+        .expect("engine started");
+    let grant = t.host.mcp().grant(&token).expect("token valid");
+    let surface = goat2_host_mcp_dispatch::McpSurface(t.host.clone());
+    let service = goat2_host::mcp::Service::for_test(Arc::new(surface));
+    let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
+    let call = serde_json::json!({"path": path, "args": args});
+    match service.call(&breaker, grant, "surface.call", call).await {
+        SurfaceResult::Ok { .. } => {}
+        other => panic!("{path}: {other:?}"),
+    }
+}
+
+/// Hotfix 2026-12-16: a board a thread creates by using it (here `board.plan.update`) is
+/// `board_only`, so a routine result of a child on it goes to the board and wakes nobody.
+#[tokio::test]
+async fn a_board_created_over_mcp_is_board_only_so_a_routine_child_result_stays_on_it() {
+    let t = setup().await;
+    let parent = start_user_thread(&t, "bw-lazy", Some("go")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    let board = BoardId::for_owner(&parent);
+    let goal = serde_json::json!({"title": "Ship", "line": "All green"});
+    let plan = serde_json::json!({"boardId": board.as_str(), "expectedRevision": 0, "goal": goal});
+    goat_call(&t, &parent, "board.plan.update", plan).await;
+    assert_eq!(
+        store(&t).wake_policy(&board).unwrap(),
+        Some(Wake::BoardOnly)
+    );
+    let me = caller(&t, &parent).await;
+    let child = start_child(&t, &me, None).await;
+    eventually("child running", || running(&t, &child)).await;
+    // The child uses the board, which enrols it as a member.
+    let read = serde_json::json!({"boardId": board.as_str()});
+    goat_call(&t, &child, "board.read", read).await;
+    t.fake.finish_turn(&parent, "started the child");
+    eventually("parent idle", || !running(&t, &parent)).await;
+    t.fake.finish_turn(&child, "the child result");
+    eventually("child reported", || reported(&t, &parent) == 1).await;
+    let done = done_events(&t, &parent);
+    assert_eq!(done.len(), 1, "the result is on the board");
+    assert!(done[0].text.contains("the child result"));
+    assert_eq!(child_wakes(&t, &parent), 0, "no child-finished wake");
+    assert_eq!(turns(&t, &parent), 1, "the parent ran no second turn");
+}
+
+/// Hotfix 2026-12-16: a post that is both addressed to a thread and satisfies its parked
+/// `board.wait` wakes it once (here on an `always` board, with typed urgency).
+#[tokio::test]
+async fn a_post_to_a_waiting_owner_wakes_it_once() {
+    let t = setup().await;
+    let owner = start_user_thread(&t, "bw-once-owner", None).await;
+    let board = create_board(&t, &owner, Wake::Always);
+    let member = start_user_thread(&t, "bw-once-member", None).await;
+    add_member(&t, &owner, &member);
+    let summary = store(&t).summary(&board).unwrap().unwrap();
+    let wait = BoardWaitInput {
+        board_id: board.clone(),
+        epoch: summary.epoch,
+        after_seq: summary.high_water,
+        filter: Default::default(),
+        timeout_ms: Some(3_600_000),
+        until_answer_to: None,
+    };
+    let as_owner = AuthenticatedPrincipal::personal_thread(owner.clone());
+    let parked = t
+        .host
+        .board()
+        .service()
+        .wait(&as_owner, wait)
+        .await
+        .unwrap();
+    assert!(matches!(parked, BoardWaitResult::Parked { .. }));
+    let roster = BoardMembersInput {
+        board_id: board.clone(),
+        include_inactive: false,
+    };
+    let members = store(&t).members(&AuthenticatedPrincipal::Person, &roster);
+    let owner_member = (members.unwrap().members.into_iter())
+        .find(|m| m.origin == BoardMembershipOrigin::Owner)
+        .unwrap()
+        .member_id;
+    let ask = post_input(
+        &owner,
+        BoardEventKind::Ask,
+        "which branch?",
+        &[&owner_member],
+        true,
+        "bw-once",
+    );
+    let as_member = AuthenticatedPrincipal::personal_thread(member.clone());
+    t.host
+        .board()
+        .service()
+        .post(&as_member, ask)
+        .await
+        .unwrap();
+    eventually("owner woken", || {
+        !accepted(&t, &owner, "board-wake:").is_empty()
+    })
+    .await;
+    eventually("delivery and waiter confirmed", || {
+        let board_store = store(&t);
+        board_store.owed_wakes(&board).unwrap().is_empty()
+            && board_store.pending_wakes(&board).unwrap().is_empty()
+            && board_store.pending_deliveries(&board).unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        accepted(&t, &owner, "board-wake:").len(),
+        1,
+        "one [board wake] input"
+    );
 }

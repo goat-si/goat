@@ -6,6 +6,7 @@ export const SURFACE_DISABLED_REASONS = {
   pullRequest: "This thread's branch has no pull request yet.",
   pullRequests: "No linked pull requests are available for this thread.",
   device: "Devices are only available from a thread.",
+  board: "Boards are only available for threads on this machine.",
 } as const;
 
 export const SURFACE_UNAVAILABLE_HINTS = {
@@ -16,6 +17,7 @@ export const SURFACE_UNAVAILABLE_HINTS = {
   pullRequest: "No pull request on this branch yet.",
   pullRequests: "No linked pull requests available.",
   device: "Available from a thread.",
+  board: "Available for threads on this machine.",
 } as const;
 
 export type RightPanelLauncherSurface = keyof typeof SURFACE_UNAVAILABLE_HINTS;

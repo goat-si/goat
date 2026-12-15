@@ -150,6 +150,13 @@ impl SubagentTracker {
         }
     }
 
+    /// A dispatched batch stays live even while some workers have no inbox on disk yet.
+    pub(crate) fn batch_blocks_turn(&self, turn_id: &str) -> bool {
+        self.subagents.iter().any(|s| {
+            s.owner_turn_id == turn_id && s.batch.is_some() && blocks_settlement(s.status.clone())
+        })
+    }
+
     /// The bound and unbound running subagents of `turn_id` that an idle watch
     /// ([crate::flavor::SubagentIdleWatch]) should check now.
     ///
@@ -176,6 +183,7 @@ impl SubagentTracker {
             } else if let Some(role) = s.title.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                 watched = true;
                 unbound.push(crate::flavor::UnboundSubagent {
+                    batch: s.batch.clone(),
                     native_task_id: s.native_task_id.clone(),
                     role: role.to_owned(),
                     prompt: s.prompt.clone(),

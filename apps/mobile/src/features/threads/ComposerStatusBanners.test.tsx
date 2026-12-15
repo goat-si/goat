@@ -36,6 +36,7 @@ vi.mock("react-native", () => ({
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   Pressable: (props: {
+    className?: string;
     accessibilityLabel?: string;
     accessibilityState?: { expanded?: boolean; disabled?: boolean };
     disabled?: boolean;
@@ -43,6 +44,7 @@ vi.mock("react-native", () => ({
     onPress?: () => void;
   }) => (
     <button
+      className={props.className}
       aria-label={props.accessibilityLabel}
       aria-expanded={props.accessibilityState?.expanded}
       disabled={props.disabled}
@@ -1296,5 +1298,67 @@ describe("mobile composer status banners", () => {
     expect(onGoalControl).toHaveBeenCalledWith("resume", "Failed to resume goal.");
     expect(onGoalControl).toHaveBeenCalledWith("clear", "Failed to clear goal.");
     expect(onSendGoalCommand).not.toHaveBeenCalled();
+  });
+
+  it("draws persistence status beside the goal with the infinity symbol and its run controls", async () => {
+    const pause = vi.fn();
+    const stop = vi.fn();
+    const banners = (persistence: Parameters<typeof ComposerStatusBanners>[0]["persistence"], goal: OrchestrationV2ProviderGoal | null) => (
+      <ComposerStatusBanners
+        tasks={null}
+        goal={goal}
+        activeThreadBusy={true}
+        canOperateThread={true}
+        pendingBackgroundTasks={[]}
+        backgroundStopPending={false}
+        onOpenBackgroundWork={vi.fn()}
+        onStopBackgroundWork={vi.fn()}
+        onGoalControl={vi.fn()}
+        persistence={persistence}
+      />
+    );
+    await using view = await renderIntoDom(banners({
+      title: "Persistence mode",
+      state: "Running",
+      paused: false,
+      actions: [
+        { key: "pause", label: "Pause", onPress: pause },
+        { key: "stop", label: "Stop", onPress: stop },
+      ],
+    }, { objective: "Ship the release", status: "active" }));
+    const text = view.container.textContent ?? "";
+    // Goal first, then persistence: one stack in the composer dock, no second pill elsewhere.
+    expect(text.indexOf("Ship the release")).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("Persistence mode")).toBeGreaterThan(text.indexOf("Ship the release"));
+    expect(view.container.querySelectorAll('[data-symbol="infinity"]')).toHaveLength(1);
+    expect(view.container.querySelector('[aria-label="Persistence mode · Running"]')).not.toBeNull();
+    // Metro resolves 1rem to 14 logical pixels. min-h-11 would only be 38.5.
+    for (const label of ["Pause", "Stop"]) {
+      const target = view.container.querySelector('button[aria-label="' + label + '"]');
+      expect(target?.classList.contains("min-h-[48px]")).toBe(true);
+      expect(target?.classList.contains("min-w-[48px]")).toBe(true);
+      expect(target?.className).not.toMatch(/-my-/);
+    }
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!.click();
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click();
+    });
+    expect(pause).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+
+    // Persistence alone still mounts the stack and a paused thread shows the pause glyph; with it off nothing is drawn.
+    await using alone = await renderIntoDom(banners({
+      title: "Persistence mode",
+      state: "Resuming…",
+      paused: true,
+      actions: [{ key: "resume", label: "Resume" }],
+    }, null));
+    expect(alone.container.querySelector('[aria-label="Persistence mode · Resuming…"]')).not.toBeNull();
+    expect(alone.container.querySelector('[data-symbol="pause"]')).not.toBeNull();
+    expect(alone.container.querySelector('[data-symbol="infinity"]')).toBeNull();
+    // The pending action keeps its place, disabled.
+    expect(alone.container.querySelector<HTMLButtonElement>('button[aria-label="Resume"]')?.disabled).toBe(true);
+    await using off = await renderIntoDom(banners(null, null));
+    expect(off.container.textContent).toBe("");
   });
 });

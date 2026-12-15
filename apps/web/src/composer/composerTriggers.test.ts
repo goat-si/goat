@@ -600,6 +600,16 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
     expect(
       buildSlashCommandItems({ query: "fo", sideChatAvailable: true, canFork: true }).map((c) => c.command),
     ).toEqual(["fork"]);
+    // /board: only for a thread whose board this host serves.
+    expect(
+      buildSlashCommandItems({ query: "", sideChatAvailable: true, canFork: true, boardAvailable: true }).map((c) => c.command),
+    ).toEqual(["side", "model", "fork", "board", "status"]);
+    expect(
+      buildSlashCommandItems({ query: "boa", sideChatAvailable: true, canFork: true, boardAvailable: true }).map((c) => c.command),
+    ).toEqual(["board"]);
+    expect(
+      buildSlashCommandItems({ query: "boa", sideChatAvailable: true, canFork: true }).map((c) => c.command),
+    ).toEqual([]);
 
     expect(buildPullRequestItems(null, "12")).toEqual([]);
     const prs = buildPullRequestItems(

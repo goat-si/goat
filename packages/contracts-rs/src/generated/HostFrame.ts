@@ -335,6 +335,11 @@ appearanceReview?: boolean,
  */
 storageMeasure?: boolean,
 /**
+ * This host accepts `compact_storage` (Settings > Storage > Compact storage).
+ * Omitted on older hosts.
+ */
+storageCompact?: boolean,
+/**
  * This host sends a person's answer to a secret request of a thread on another machine
  * (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
  * never into a cache or log. Clients send `machine` on it only when this is true. Omitted

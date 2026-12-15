@@ -14,6 +14,9 @@ import { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/con
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
+import { hashSource } from "generaltranslation/id";
+import { SafeGTContext, fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
+import ko from "../../i18n/translations/ko.json";
 import React, { act } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { GoatBotChipFace } from "./GoatBotFace";
@@ -665,6 +668,74 @@ it("subscribes to routines and reads the Library and notes only while the open s
   expect(state.routinesAsked).not.toHaveBeenCalled();
   expect(state.libraryAsked).not.toHaveBeenCalled();
   expect(state.notesAsked).not.toHaveBeenCalled();
+});
+
+function catalogTranslator(catalog: Readonly<Record<string, string>>): SafeGTFn {
+  return (source, options) => {
+    const context = options?.$context;
+    const key = hashSource({ source, ...(typeof context === "string" ? { context } : {}), dataFormat: "ICU" });
+    return fallbackTranslate(catalog[key] ?? source, options);
+  };
+}
+
+const korean = catalogTranslator(ko);
+
+it("renders suggested actions and their accessible labels in Korean", async () => {
+  reset();
+  defaultHotShellKvStore.deleteKeySync(MOBILE_BOT_SUGGESTED_HIDDEN_KEY);
+  forgetMobileBotSuggestedHiddenRead();
+  state.computers = [{ id: "env", label: "Studio", state: "connected", via: null, home: true }];
+  Object.assign(state.routines, { isPending: false, isSuccess: true, data: { tasks: [] } });
+  await renderWork(
+    <SafeGTContext value={korean}>
+      <WorkWithChip visible botName="Scout" onOpenTask={state.openTask} onOpenThread={state.openThread}
+        onOpenSettings={vi.fn()} onDraft={() => true} />
+    </SafeGTContext>,
+  );
+  await press("Work");
+  expect(container.textContent).toContain("추천");
+  expect(container.textContent).toContain("다른 컴퓨터 추가");
+  expect(container.textContent).toContain("컴퓨터 페어링");
+  expect(container.textContent).toContain("루틴 설정");
+  expect(container.textContent).toContain("Scout에게 정해진 시간에 작업을 부탁해 보세요.");
+  expect(container.textContent).toContain("채팅에서 시작");
+  expect(container.querySelector('[aria-label="다른 컴퓨터 추가 추천 숨기기"]')).not.toBeNull();
+});
+
+it("renders Korean work and routine headings and a complete task error with the bot name", async () => {
+  reset();
+  Object.assign(state.task, { error: "failed", isPending: false });
+  await renderWork(
+    <SafeGTContext value={korean}>
+      <WorkWithChip visible botName="Scout" onOpenTask={state.openTask} onOpenThread={state.openThread}
+        onDraft={() => true} onEditBot={vi.fn()} />
+    </SafeGTContext>,
+  );
+  await press("Work");
+  const text = [...container.querySelectorAll("*")].map((item) => item.textContent);
+  expect(text).toContain("작업");
+  expect(text).toContain("루틴");
+  expect(text).toContain("새 루틴");
+  expect(text).toContain("Scout의 작업을 불러오지 못했어요.");
+  expect(text).toContain("다시 시도");
+  expect(text).toContain("닫기");
+  expect(container.querySelector('[aria-label="봇 편집"]')).not.toBeNull();
+  await press("보관함");
+  expect(container.textContent).not.toContain("Scout의 작업을 불러오지 못했어요.");
+  await press("홈");
+  expect(container.textContent).toContain("Scout의 작업을 불러오지 못했어요.");
+});
+
+it("distinguishes the Home tab from the home computer in Chinese", async () => {
+  reset();
+  const { default: zh } = await import("../../i18n/translations/zh.json");
+  await renderWork(
+    <SafeGTContext value={catalogTranslator(zh)}>
+      <WorkWithChip visible onOpenTask={state.openTask} onOpenThread={state.openThread} />
+    </SafeGTContext>,
+  );
+  await press("Work");
+  expect([...container.querySelectorAll("button")].map((item) => item.textContent)).toContain("首页");
 });
 
 it("suggests at most two real next steps, remembers Hide, and leaves the sheet to act", async () => {

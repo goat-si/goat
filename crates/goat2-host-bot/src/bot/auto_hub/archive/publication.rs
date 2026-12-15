@@ -1,10 +1,24 @@
 //! Create-only publication of the operation and its receipts.
+#[cfg(windows)]
+use goat2_host_kit::durable_fs::windows_links;
 use goat2_host_kit::durable_fs::{sync_file_durable, sync_parent_dir};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+fn physical_directory(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
+}
 
 pub fn sync(dir: &Path) -> Result<(), String> {
     sync_parent_dir(dir).map_err(|_| "cannot sync archive directory".into())
@@ -30,7 +44,7 @@ pub fn directory(root: &Path, path: &Path, create: bool) -> Result<PathBuf, Stri
             }
         }
         match dir.symlink_metadata() {
-            Ok(m) if m.is_dir() => (),
+            Ok(m) if physical_directory(&m) => (),
             Err(e) if !create && e.kind() == ErrorKind::NotFound => return Ok(path.to_owned()),
             _ => return Err("unsafe archive directory".into()),
         }
@@ -41,8 +55,12 @@ pub fn directory(root: &Path, path: &Path, create: bool) -> Result<PathBuf, Stri
 // A crash after create-only hard_link can leave exactly two names. Complete
 // the unlink only for our own sibling on the same device and inode. Readers
 // (including the first receipt lookup after restart) still require one link.
-#[cfg(unix)]
-fn finish_publication(path: &Path, target: &fs::Metadata) -> Result<(), String> {
+#[cfg(any(unix, windows))]
+fn finish_publication(
+    path: &Path,
+    #[cfg(unix)] target: &fs::Metadata,
+    #[cfg(windows)] target: windows_links::FileId,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("missing parent")?;
     for entry in fs::read_dir(parent).map_err(|_| "cannot inspect archive directory")? {
         let entry = entry.map_err(|_| "cannot inspect archive entry")?;
@@ -61,8 +79,16 @@ fn finish_publication(path: &Path, target: &fs::Metadata) -> Result<(), String> 
         {
             continue;
         }
+        #[cfg(windows)]
+        if windows_links::remove_matching_second_link(&entry.path(), target)
+            .map_err(|_| "cannot inspect or unlink archive temporary file")?
+        {
+            return sync(parent);
+        }
+        #[cfg(unix)]
         let meta = fs::symlink_metadata(entry.path())
             .map_err(|_| "cannot inspect archive temporary file")?;
+        #[cfg(unix)]
         if meta.is_file()
             && meta.nlink() == 2
             && meta.dev() == target.dev()
@@ -87,6 +113,26 @@ pub fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, String> {
                     return Err("linked archive file".into());
                 }
             }
+            #[cfg(windows)]
+            let file = {
+                let open =
+                    || windows_links::open_read(path).map_err(|_| "cannot inspect archive file");
+                let (file, id, links) = open()?;
+                match links {
+                    1 => file,
+                    2 => {
+                        drop(file);
+                        finish_publication(path, id)?;
+                        let (file, reopened, links) = open()?;
+                        if reopened != id || links != 1 {
+                            return Err("linked or changed archive file".into());
+                        }
+                        file
+                    }
+                    _ => return Err("linked archive file".into()),
+                }
+            };
+            #[cfg(not(windows))]
             let file = File::open(path).map_err(|_| "cannot open archive file")?;
             #[cfg(unix)]
             {
@@ -133,7 +179,7 @@ pub fn publish(path: &Path, data: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn interrupted_publication_recovers_only_the_matching_temporary_link() {
         let dir = tempfile::tempdir().unwrap();

@@ -692,6 +692,13 @@ describe("thread persistence", () => {
       renderCard({ ...card, goal: { objective: "Keep working", status } });
       expect(action("Pause")).toBeUndefined();
       expect(action("Stop")?.disabled).toBe(false);
+      // One persistence banner, attached in the composer's banner dock beside Goal, never folded into the stack's peek.
+      const banners = host.querySelectorAll("[data-persistence-status]");
+      expect(banners).toHaveLength(1);
+      expect(banners[0]!.closest("[data-goat2-composer] [data-slot=composer-banner-attachment]")).not.toBeNull();
+      expect(banners[0]!.closest("[data-composer-banner-stack-expanded-items]")).toBeNull();
+      if (status === "active") expect(host.querySelector("[data-goat2-composer] [data-composer-banner-drawer]")?.textContent).toContain("Keep working");
+      expect(banners[0]!.querySelector("[role=status]")?.textContent).toBe("Persistence mode · Use the goal controls");
     }
     renderCard({ ...card, fenced: { at: card.updatedAt, reason: "log_write_failed" } });
     expect(action("Pause")).toBeUndefined();

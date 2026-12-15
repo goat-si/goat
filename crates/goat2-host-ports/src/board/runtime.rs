@@ -10,13 +10,11 @@ use goat2_board::store::{BoardStore, FileBoardStore};
 use goat2_board::{
     AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, Clock, SystemClock,
 };
-use goat2_contracts::{
-    BoardId, BoardMembersInput, BoardSummary, BoardTrustPartition, ParentWakePolicy, ThreadId,
-};
+use goat2_contracts::{BoardId, BoardMembersInput, BoardSummary, BoardTrustPartition, ThreadId};
 
 use super::{
-    AttachmentBlobIndex, BoardEffectHub, BoardService, BoardServiceResult, StoreBoardService,
-    ThreadBlobAttachments,
+    AttachmentBlobIndex, BoardEffectHub, BoardEffects, BoardService, BoardServiceResult,
+    StoreBoardService, ThreadBlobAttachments,
 };
 
 /// The host's board store, service, effect hub and attachment admission.
@@ -93,6 +91,47 @@ impl HostBoardRuntime {
         self.service.run(op).await
     }
 
+    /// Reconcile just the board whose alarm fired. Pen waiters have no local actor
+    /// and their push wake expires at this same deadline. Local inputs stay owed
+    /// until confirmed, including across a transient refusal or a crash.
+    pub async fn due_wakes(
+        &self,
+        board: BoardId,
+        threads: Arc<dyn crate::store::ThreadStore>,
+        recover: bool,
+    ) -> BoardServiceResult<Vec<goat2_board::BoardWake>> {
+        let key = board.clone();
+        let (local, next) = self
+            .with_store(move |store| {
+                let (wakes, next) = store.deadline_wakes(&key)?;
+                let mut local = Vec::new();
+                for wake in wakes {
+                    if threads.card(&wake.thread).is_some() {
+                        local.push(wake);
+                    } else {
+                        store.confirm_wake(&wake)?;
+                    }
+                }
+                if recover {
+                    let due: std::collections::HashSet<_> =
+                        local.iter().map(|w| w.request_id.clone()).collect();
+                    local.extend(store.owed_wakes(&key)?.into_iter().filter(|wake| {
+                        !due.contains(&wake.request_id) && threads.card(&wake.thread).is_some()
+                    }));
+                }
+                Ok((local, next))
+            })
+            .await?;
+        if let Some(at) = next {
+            self.effects.waiter_parked(&board, at);
+        }
+        if !local.is_empty() {
+            let now = crate::thread_rules::now_ms().max(0) as u64;
+            self.effects.waiter_parked(&board, now + 5_000);
+        }
+        Ok(local)
+    }
+
     /// Creates the owner thread's board (or returns the one it has) with the wake policy chosen for
     /// this run. The policy is stored with the board when it is first created and kept after that.
     pub async fn create_board(
@@ -126,7 +165,7 @@ impl HostBoardRuntime {
                 Ok(found) if found.members.iter().any(|m| m.thread_key == child) => return Ok(()),
                 Ok(_) => {}
                 Err(BoardError::NotFound) => {
-                    let wake = BoardEffectiveWakePolicy::from_parent(&ParentWakePolicy::default());
+                    let wake = BoardEffectiveWakePolicy::for_new_board(None);
                     store.create_board(&owner, owner_partition, wake)?;
                 }
                 Err(error) => return Err(error),

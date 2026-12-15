@@ -59,25 +59,25 @@ export function pairingScreenCopy(
     ? {
         title: gt("Pair a machine"),
         scanHint: gt(
-          "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
+          "In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code.",
         ),
       }
     : intent === "change-hub"
       ? {
           title: gt("Change machine"),
           scanHint: gt(
-            "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code. Your current machine is removed from this phone after the new one connects.",
+            "In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code. Your current machine is removed from this phone after the new one connects.",
           ),
         }
       : intent === "add-server"
         ? {
             title: gt("Pair another machine"),
             scanHint: gt(
-              "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
+              "In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code.",
             ),
           }
         : {
             title: gt("Add route"),
-            scanHint: gt("Scan the code from goat pair or desktop Connections settings"),
+            scanHint: gt("Scan the code from goat pair or open Settings › Machines › Devices that can connect › Pair a device in GOAT Desktop and scan the QR code."),
           };
 }

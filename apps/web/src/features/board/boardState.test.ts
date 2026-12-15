@@ -70,7 +70,10 @@ describe("BoardStore", () => {
   it("preserves the plan draft and retries the current revision after conflict", async () => {
     const f = fake(); const { store, stop } = await started(f); store.beginPlanEdit(); store.updatePlanDraft(d => ({ ...d, goal: { title: "Draft", line: "" } })); f.revision(3);
     expect(await store.savePlan()).toBe(false); expect(store.getSnapshot().plan).toMatchObject({ conflict: true, draft: { baseRevision: 3, goal: { title: "Draft" } } });
-    await store.savePlan(); expect(f.calls.filter(a => a.action === "plan_update").map(a => a.action === "plan_update" && a.input.expectedRevision)).toEqual([1, 3]); stop();
+    expect(await store.savePlan()).toBe(false);
+    expect(await store.savePlan(2)).toBe(false);
+    expect(f.calls.filter(a => a.action === "plan_update")).toHaveLength(1);
+    await store.savePlan(3); expect(f.calls.filter(a => a.action === "plan_update").map(a => a.action === "plan_update" && a.input.expectedRevision)).toEqual([1, 3]); stop();
   });
   it("looks up only exact retained sequences", async () => {
     const f = fake(); const { store, stop } = await started(f); const before = f.calls.length;

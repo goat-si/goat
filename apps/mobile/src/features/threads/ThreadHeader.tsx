@@ -17,6 +17,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { openConversationFind } from "../conversation-find/conversationFindStore";
 import { terminalButtonActive, terminalButtonLabel } from "./ThreadGitControls.logic";
 import { projectScriptMenuLabel } from "@goat2/shared/projectScripts";
+import { boardMenuSubtitle, useBoardEntry } from "../../lib/threadBoardEntry";
 
 export function ThreadHeader(
   props: Parameters<typeof useThreadHeaderOptions>[0] & {
@@ -51,6 +52,11 @@ export function ThreadHeader(
   });
   const environmentId = EnvironmentId.make(props.gitControls.environmentId);
   const threadId = ThreadId.make(props.gitControls.threadId);
+  // The Board lives in this menu (no strip over the conversation); it shows only while the thread's board is available.
+  const board = useBoardEntry(props.draft ? null : scopedThreadKey(environmentId, threadId));
+  const boardSubtitle = board === null ? undefined : boardMenuSubtitle(board, gt);
+  const boardAction: ReadonlyArray<SideChatHeaderAction> =
+    board === null ? [] : [{ id: "board", title: gt("Board"), subtitle: boardSubtitle, onPress: board.open }];
   // Copy thread is first-class (owner 2026-12-10) and works on every thread: here, on a linked machine, behind a hub.
   // It copies a thread chip; pasting it into a composer attaches the thread.
   const copyThreadAction: ReadonlyArray<SideChatHeaderAction> = props.draft
@@ -77,7 +83,8 @@ export function ThreadHeader(
           onPress: () => void props.gitControls.onRunProjectScript(script),
         }))
       : [];
-  const historyActions = [
+  const historyActions: ReadonlyArray<SideChatHeaderAction> = [
+    ...boardAction,
     ...copyThreadAction,
     ...scriptActions,
     ...(props.sideChatActions ?? []),
@@ -115,6 +122,7 @@ export function ThreadHeader(
                 title: "Thread actions",
                 items: historyMenu.items.map((item) => ({
                   label: item.title,
+                  description: item.subtitle,
                   onPress: item.onPress,
                   type: "action" as const,
                 })),
@@ -208,6 +216,8 @@ export function ThreadHeader(
           props.title,
           history.select,
           follow.select,
+          boardSubtitle,
+          board?.open,
         ]}
         menus={historyActions.length ? [historyMenu] : []}
         trailing={

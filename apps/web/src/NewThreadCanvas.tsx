@@ -21,7 +21,7 @@ import { toastManager } from "./components/ui/toast";
 import type { EnvironmentOption } from "./components/BranchToolbar.logic";
 import type { DraftId } from "./composerDraftStore";
 import { V1Boundary } from "./V1Boundary";
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "./environment";
 import { useResolvedKeybindings } from "./keybindingsStore";
 import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, setNewWorktreesStartFromOrigin, useNewThreadDraft } from "./newThreadDraft";
 import "./motion/microMotion.css";
@@ -53,7 +53,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
   const isProject = draft.machine === null && project.id !== GOAT2_SCRATCH_PROJECT_ID;
   const actions = projectScriptActions(hostClient, draft.hostProjects.find((p) => p.id === project.id), draft.hostProjects, draft.projectsUnavailable);
   const environments: ReadonlyArray<EnvironmentOption> = [
-    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" },
+    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: localMachineLabel(), isPrimary: true, machine: "laptop" },
   ];
   return (
     <V1Boundary data-new-thread-canvas="" data-goat-view-enter="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>

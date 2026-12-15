@@ -174,18 +174,8 @@ async fn talk_to(host: &Host, main: &BotProfile, text: &str) {
     talk_on(host, &main.session_thread_id, text).await;
 }
 
-/// A person's message on one chat of a bot (its session thread or a chat tab), answered.
-async fn talk_on(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) {
-    let finished = || {
-        host.store()
-            .read_after(thread, 0)
-            .unwrap()
-            .into_iter()
-            .filter(|l| matches!(l.event, LogEvent::RunFinished(_)))
-            .count()
-    };
-    let before = finished();
-    host.command(ClientFrame::SendInput {
+fn talk_command(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) -> ClientFrame {
+    ClientFrame::SendInput {
         machine: None,
         context_records: None,
         req_id: "r".into(),
@@ -207,9 +197,23 @@ async fn talk_on(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) {
                 })
             }),
         model_override: None,
-    })
-    .await
-    .unwrap();
+    }
+}
+
+/// A person's message on one chat of a bot (its session thread or a chat tab), answered.
+async fn talk_on(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) {
+    let finished = || {
+        host.store()
+            .read_after(thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|l| matches!(l.event, LogEvent::RunFinished(_)))
+            .count()
+    };
+    let before = finished();
+    host.command(talk_command(host, thread, text))
+        .await
+        .unwrap();
     eventually("the bot answered", || finished() > before).await;
 }
 
@@ -1311,11 +1315,16 @@ async fn auto_hub_follower_owner_can_write_without_the_leaders_application_rpc()
     three_voters(true).await;
 }
 
-async fn three_voters(move_leader: bool) {
+async fn solo_hosts(
+    names: &[&str],
+) -> (
+    Vec<tempfile::TempDir>,
+    std::collections::BTreeMap<String, Host>,
+) {
     use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
     let mut dirs = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
-    for name in ["first", "second", "third"] {
+    for &name in names {
         let dir = tempfile::tempdir().unwrap();
         let host = open_host_as(dir.path(), Some(true), Some(name)).await;
         let cp = ControlPlaneHandle::start(ControlPlaneConfig {
@@ -1332,6 +1341,108 @@ async fn three_voters(move_leader: bool) {
         hosts.insert(name.to_owned(), host);
         dirs.push(dir);
     }
+    (dirs, hosts)
+}
+
+#[tokio::test]
+async fn auto_hub_legacy_learner_cannot_lock_out_board_writes() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::legacy_learner(&hosts, async |text| {
+        talk_to_main(&hosts["first"], text).await;
+    })
+    .await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_mixed_learners_keep_the_compatible_board_receipt() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::mixed_learners(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_remote_leader_keeps_the_board_receipt_with_a_legacy_peer() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::remote_leader_keeps_board_receipt(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_remote_leader_keeps_a_legacy_replica_without_boards() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::remote_leader_keeps_a_legacy_replica_without_boards(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_oversized_attachment_cannot_poison_future_writes() {
+    use crate::bot::auto_hub::tests::{clean, connect_learner, join_learners};
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    let (_locks, _) = join_learners(&hosts).await;
+    let _peers = connect_learner(&hosts);
+    let owner = &hosts["first"];
+    let thread = main_of(owner).unwrap().session_thread_id;
+    let size = 33 * 1024 * 1024;
+    let uploads = owner.attachment_uploads();
+    let url = uploads
+        .create(
+            Some(&thread),
+            "large",
+            goat2_contracts::AttachmentUploadRequest::File {
+                name: "large.bin".into(),
+                mime_type: "application/octet-stream".into(),
+                size_bytes: size,
+            },
+        )
+        .unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let file = uploads
+        .put_stream(
+            token,
+            size,
+            futures_util::stream::once(async move { Ok(vec![0; size as usize]) }),
+        )
+        .await
+        .unwrap();
+    clean(owner).await;
+    let mut frame = talk_command(owner, &thread, "oversized");
+    let ClientFrame::SendInput { attachments, .. } = &mut frame else {
+        unreachable!()
+    };
+    *attachments = Some(vec![file]);
+    let refused = owner.command(frame).await.unwrap_err();
+    let next = owner
+        .command(talk_command(owner, &thread, "after refusal"))
+        .await;
+    assert!(
+        next.is_ok(),
+        "first refusal: {refused:?}, later send: {:?}",
+        next.err()
+    );
+    assert_eq!(refused.reason, "payload_too_large");
+    assert!(!said(&log(owner, &main_of(owner).unwrap()), "oversized"));
+    clean(owner).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+async fn three_voters(move_leader: bool) {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
     let owner = &hosts["first"];
     crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, move_leader, async |text| {
         talk_to_main(owner, text).await;

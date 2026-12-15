@@ -394,8 +394,8 @@ struct ActiveTurn {
     /// Entries of `background_command_tasks` keyed by their tool call id because the agent named
     /// no task: no report can match them, so they never hold a finished prompt open.
     unnamed_background_command_tasks: HashSet<String>,
-    /// The finished prompt was held open only for native background commands (a flavor that does
-    /// not defer for subagents, GOAT 1 #3822): running subagents do not hold it further.
+    /// Only native background commands (GOAT 1 #3822) and watched launch batches hold the
+    /// finished prompt open. Ordinary subagents finish with the turn on these flavors.
     background_only_deferral: bool,
     /// `manage_task(kill)` tool call ids already applied to `background_command_tasks`, so
     /// repeated terminal updates for the same call cannot pop an unrelated task.

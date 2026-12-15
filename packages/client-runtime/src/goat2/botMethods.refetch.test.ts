@@ -6,7 +6,7 @@ import {
   ThreadId,
   ORCHESTRATION_V2_WS_METHODS as orchestration,
 } from "@goat2/contracts";
-import { Effect, Fiber, Queue, Stream } from "effect";
+import { Clock, Effect, Fiber, Queue, Stream } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { Goat2PenConnectionTarget } from "../connection/model.ts";
 import { goatBotIngestInput } from "../state/channels.ts";
@@ -30,12 +30,15 @@ const bots = ["mapped", "ops", "dev"].map((botId, index) => ({
 }));
 const cursor = { epoch: "saved", cardSeq: 37 };
 const flush = TestClock.adjust("1 millis");
+const operate = ["orchestration:read", "orchestration:operate"];
 
-const resumed = (scopes?: string[]) => Effect.gen(function* () {
+// cold: no saved cursor, so the shell subscribes for a full answer. sides: false holds projects
+// and inbox until the test calls sides(), so the shell stays unsynchronized after catch-up.
+const resumed = (scopes?: string[], { settle = true, cold = false, sides: early = true } = {}) => Effect.gen(function* () {
   clearDefaultGoat2ShellCursorStoreForTests();
   setDefaultGoat2ShellCursorPersistence({
-    loadCursor: () => cursor,
-    loadBaseline: () => ({ cursor, cards: [] }),
+    loadCursor: () => cold ? null : cursor,
+    loadBaseline: () => cold ? null : { cursor, cards: [] },
     saveCursor: () => undefined,
   });
   yield* Effect.addFinalizer(() => Effect.sync(() => {
@@ -45,6 +48,7 @@ const resumed = (scopes?: string[]) => Effect.gen(function* () {
   const cards = yield* Queue.unbounded<string>();
   const statuses = yield* Queue.unbounded<string>();
   const sync = yield* Queue.unbounded<void>();
+  const sideIds = new Map<string, string>();
   const host = makeHostDouble({
     hello: {
       type: "phone_hello", environmentId: "machine", label: "Machine", phoneId: "abcdefghijklmnopqrstuvwxyz",
@@ -64,14 +68,19 @@ const resumed = (scopes?: string[]) => Effect.gen(function* () {
         } },
         { type: "thread_caught_up", threadId, cursor: { epoch: "thread", seq: 1 } },
       ],
-      subscribe_projects: [{ type: "projects", projects: [] }],
-      subscribe_inbox: [{ type: "inbox", items: [] }],
+      subscribe_projects: early ? [{ type: "projects", projects: [] }] : [],
+      subscribe_inbox: early ? [{ type: "inbox", items: [] }] : [],
     },
     onSend(frame) {
       if (frame.type === "subscribe_cards") Queue.offerUnsafe(cards, frame.subId);
       if (frame.type === "subscribe_host_status") Queue.offerUnsafe(statuses, frame.subId);
+      if (frame.type === "subscribe_projects" || frame.type === "subscribe_inbox") sideIds.set(frame.type, frame.subId);
     },
   });
+  const sides = () => {
+    host.push({ type: "projects", subId: sideIds.get("subscribe_projects"), projects: [] });
+    host.push({ type: "inbox", subId: sideIds.get("subscribe_inbox"), items: [] });
+  };
   const target = new Goat2PenConnectionTarget({
     environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen",
     nodeId: "transport", noisePub: "key", relays: [], phoneKeyRef: "ref",
@@ -90,13 +99,18 @@ const resumed = (scopes?: string[]) => Effect.gen(function* () {
     Effect.forkScoped,
   );
   const live = yield* Queue.take(cards);
-  const requests = () => host.sent.filter(f => f.type === "subscribe_cards");
-  expect(requests()).toEqual([expect.objectContaining({ after: cursor, includeRemote: true })]);
+  // A refresh the setup already proved expired no longer counts toward a later request.
+  const expired = new Set<string>();
+  const expire = (subId: string) => expired.add(subId);
+  const requests = () => host.sent.filter(f => f.type === "subscribe_cards").filter(f => !expired.has(f.subId));
+  expect(requests()).toEqual([expect.objectContaining({ after: cold ? null : cursor, includeRemote: true })]);
   const bot = (subId: string, bot: unknown) => host.push({ type: "bot_changed", subId, bot });
   const caught = (subId: string) => host.push({ type: "cards_caught_up", subId, cursor });
-  caught(live);
-  yield* Queue.take(sync);
-  status(owner);
+  if (settle) {
+    caught(live);
+    yield* Queue.take(sync);
+    status(owner);
+  }
   const list = (expectedPoolOwner = expected) =>
     client[channels.listBots]({ expectedPoolOwner, includeDeleted: true }).pipe(Effect.forkScoped);
   const retry = Effect.gen(function* () {
@@ -111,7 +125,7 @@ const resumed = (scopes?: string[]) => Effect.gen(function* () {
   });
   const unsubscribed = (subId: string) =>
     host.sent.filter(f => f.type === "unsubscribe" && f.subId === subId).length;
-  return { host, client, live, shell, status, list, retry, requests, bot, caught, unsubscribed };
+  return { host, client, live, shell, sync, cards, sides, status, list, retry, requests, expire, bot, caught, unsubscribed };
 });
 
 const message = {
@@ -122,17 +136,26 @@ const message = {
   expectedPoolOwner: expected,
 };
 
-const failed = Effect.gen(function* () {
-  const session = yield* resumed(["orchestration:read", "orchestration:operate"]);
+// The first list refreshes the empty shell at once. Left unanswered, that refresh ends with the
+// list's own deadline and arms the next call exactly as an expired wait did before.
+const failedWith = (scopes = operate) => Effect.gen(function* () {
+  const session = yield* resumed(scopes);
   const first = yield* session.list();
-  yield* TestClock.adjust("2999 millis");
+  yield* flush;
+  expect(session.requests()).toHaveLength(2);
+  const early = yield* Queue.take(session.cards);
+  yield* TestClock.adjust("2998 millis");
   expect(first.pollUnsafe()).toBeUndefined();
+  expect(session.unsubscribed(early)).toBe(0);
   yield* flush;
   expect(yield* Effect.flip(Fiber.join(first))).toMatchObject({ reason: "delivery_failed" });
+  expect(session.unsubscribed(early)).toBe(1);
+  session.expire(early);
   yield* TestClock.adjust("5 seconds");
   expect(session.requests()).toHaveLength(1);
   return session;
 });
+const failed = failedWith();
 
 it.effect("retry after empty persisted catch-up refreshes the live shell and opens and sends to the selected chat once", () =>
   Effect.gen(function* () {
@@ -386,17 +409,24 @@ for (const channel of ["shell", "status"]) {
 
 it.effect("canceling a sent profile command cannot authorize an overlapping retry", () =>
   Effect.gen(function* () {
-    const { client, host, list, requests } = yield* resumed();
+    const { client, host, list, requests, cards, bot, caught } = yield* resumed();
     const first = yield* list();
     const edit = yield* client[channels.updateBot]({ botId: BotId.make("ops"), name: "Edited" }).pipe(Effect.forkScoped);
     yield* flush;
-    expect(host.sent.some(f => f.type === "update_bot")).toBe(true);
+    // The first list refreshed the empty shell before the edit went out. The edit fences that refresh.
+    expect(host.sent.map(f => f.type).filter(t => t === "subscribe_cards" || t === "update_bot"))
+      .toEqual(["subscribe_cards", "subscribe_cards", "update_bot"]);
+    const early = yield* Queue.take(cards);
     yield* Fiber.interrupt(edit);
+    for (const profile of bots) bot(early, profile);
+    caught(early);
+    yield* flush;
+    expect(first.pollUnsafe()).toBeUndefined();
     yield* TestClock.adjust("3 seconds");
     expect(first.pollUnsafe()?._tag).toBe("Failure");
     yield* list();
     yield* flush;
-    expect(requests()).toHaveLength(1);
+    expect(requests()).toHaveLength(2);
   }));
 
 for (const event of ["owner", "removal", "retired", "refused"]) {
@@ -421,10 +451,7 @@ for (const event of ["owner", "removal", "retired", "refused"]) {
 
 it.effect("a read grant can recover a list but cannot send input", () =>
   Effect.gen(function* () {
-    const { host, client, list, retry, bot, caught } = yield* resumed(["orchestration:read"]);
-    const initial = yield* list();
-    yield* TestClock.adjust("3 seconds");
-    expect(initial.pollUnsafe()?._tag).toBe("Failure");
+    const { host, client, retry, bot, caught } = yield* failedWith(["orchestration:read"]);
     const { read, id } = yield* retry;
     for (const profile of bots) bot(id, profile);
     caught(id);
@@ -539,4 +566,255 @@ it.effect("rejects an oversized replacement burst and retains the original strea
     expect(unsubscribed(id)).toBe(1);
     expect(unsubscribed(live)).toBe(0);
     expect(requests()).toHaveLength(2);
+  }));
+
+// Every cards answer lists each current bot before its catch-up. A settled resumed shell with none
+// while Ready maps three cannot be completed by a later status, so the first list refreshes it once.
+// The simulator trace order is "ready and list before catch-up": one list, no second caller.
+for (const order of ["ready before list", "late ready", "ready and list before catch-up"]) {
+  it.effect("the first list after an empty resumed catch-up refreshes once within its deadline: " + order, () =>
+    Effect.gen(function* () {
+      const session = yield* resumed(operate, { settle: order === "ready before list" });
+      const { client, host, live, sync, cards, status, list, requests, bot, caught, unsubscribed } = session;
+      if (order === "late ready") {
+        caught(live);
+        yield* Queue.take(sync);
+      }
+      if (order === "ready and list before catch-up") status(owner);
+      const start = yield* Clock.currentTimeMillis;
+      const read = yield* list();
+      yield* flush;
+      expect(requests()).toHaveLength(order === "ready before list" ? 2 : 1);
+      if (order === "late ready") status(owner);
+      if (order === "ready and list before catch-up") {
+        caught(live);
+        yield* Queue.take(sync);
+      }
+      yield* flush;
+      expect(requests()).toHaveLength(2);
+      const id = yield* Queue.take(cards);
+      expect(requests()[1]).toMatchObject({ after: cursor, includeRemote: true, subId: id });
+      for (const profile of bots) bot(id, profile);
+      caught(id);
+      yield* flush;
+      expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "dev", "ops"]);
+      // The test clock moves only on adjust: the list resolved without waiting out any budget.
+      expect((yield* Clock.currentTimeMillis) - start).toBeLessThan(5);
+      const selected = yield* client[channels.getBotStatus]({ botId: BotId.make("ops"), expectedPoolOwner: expected });
+      expect(selected.bot?.threadId).toBe("home-ops");
+      expect((yield* client[channels.ingest](message)).inputId).toBe("accepted");
+      expect(host.sent.filter(f => f.type === "send_input")).toHaveLength(1);
+      expect(unsubscribed(live)).toBe(1);
+      expect(unsubscribed(id)).toBe(0);
+      expect((yield* Fiber.join(yield* list())).bots).toHaveLength(3);
+      yield* TestClock.adjust("10 seconds");
+      expect(requests()).toHaveLength(2);
+    }));
+}
+
+// A cold full answer, a reset or a removal leaves no resumed empty catch-up to recover.
+for (const kind of ["healthy", "partial", "preparing", "pending edit", "other owner", "no read grant", "refused",
+  "retired cursor", "cold answer", "reset", "removal"]) {
+  it.effect("the first list starts no refresh for a " + kind + " shell", () =>
+    Effect.gen(function* () {
+      const { client, host, live, list, requests, bot, caught, status } =
+        yield* resumed(kind === "no read grant" ? ["settings:write"] : operate, { cold: kind === "cold answer" });
+      if (kind === "healthy") for (const profile of bots) bot(live, profile);
+      if (kind === "partial") bot(live, bots[0]);
+      if (kind === "reset") {
+        host.push({ type: "cards_reset", subId: live, epoch: "new" });
+        caught(live);
+      }
+      if (kind === "removal") {
+        bot(live, bots[0]);
+        host.push({ type: "bot_removed", subId: live, botId: "mapped" });
+      }
+      if (kind === "preparing") status({ ...owner, phase: "preparing" });
+      if (kind === "refused") host.push({ type: "error", subId: live, code: "not_authorized", message: "denied" });
+      // A live answer without a resumable cursor must neither refresh nor spin the wait.
+      if (kind === "retired cursor") retireGoat2ShellCursor("machine");
+      if (kind === "pending edit") {
+        yield* client[channels.updateBot]({ botId: BotId.make("ops"), name: "Edited" }).pipe(Effect.forkScoped);
+      }
+      yield* flush;
+      if (kind === "pending edit") expect(host.sent.some(f => f.type === "update_bot")).toBe(true);
+      const read = yield* list(kind === "other owner" ? { ...expected, generation: "1" } : expected);
+      yield* flush;
+      if (kind === "healthy") {
+        expect((yield* Fiber.join(read)).bots).toHaveLength(3);
+      } else if (kind === "refused") {
+        expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "forbidden" });
+      } else {
+        yield* TestClock.adjust("2998 millis");
+        expect(read.pollUnsafe()).toBeUndefined();
+        yield* flush;
+        expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
+      }
+      expect(requests()).toHaveLength(1);
+    }));
+}
+
+for (const event of ["remove", "mapping", "edit", "refused"]) {
+  it.effect("an early refresh cannot publish after " + event + " and is not repeated within the call", () =>
+    Effect.gen(function* () {
+      const { host, live, list, cards, requests, bot, caught, status, unsubscribed } = yield* resumed(operate);
+      const read = yield* list();
+      yield* flush;
+      const id = yield* Queue.take(cards);
+      for (const profile of bots) bot(id, profile);
+      yield* flush;
+      if (event === "remove") host.push({ type: "bot_removed", subId: live, botId: "ops" });
+      if (event === "mapping") status({ ...owner, roster: { ...owner.roster, "b/ops": "dev", "c/dev": "ops" } });
+      if (event === "edit") bot(live, { ...bots[1], name: "Changed" });
+      if (event === "refused") host.push({ type: "error", subId: live, code: "not_authorized", message: "denied" });
+      status(owner);
+      caught(id);
+      yield* flush;
+      expect(unsubscribed(id)).toBe(1);
+      expect(unsubscribed(live)).toBe(event === "refused" ? 1 : 0);
+      if (event === "refused") {
+        expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "forbidden" });
+      } else {
+        expect(read.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("3 seconds");
+        expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
+      }
+      expect(requests()).toHaveLength(2);
+    }));
+}
+
+it.effect("first lists share one early refresh and the peer survives canceling the first", () =>
+  Effect.gen(function* () {
+    const { list, cards, requests, bot, caught, unsubscribed } = yield* resumed(operate);
+    const first = yield* list();
+    const peer = yield* list();
+    yield* flush;
+    expect(requests()).toHaveLength(2);
+    const id = yield* Queue.take(cards);
+    yield* Fiber.interrupt(first);
+    expect(unsubscribed(id)).toBe(0);
+    for (const profile of bots) bot(id, profile);
+    caught(id);
+    yield* flush;
+    expect((yield* Fiber.join(peer)).bots).toHaveLength(3);
+    expect(requests()).toHaveLength(2);
+  }));
+
+it.effect("canceling the last first list releases its early refresh and a later list still recovers", () =>
+  Effect.gen(function* () {
+    const { list, cards, requests, live, bot, caught, unsubscribed } = yield* resumed(operate);
+    const first = yield* list();
+    const peer = yield* list();
+    yield* flush;
+    const id = yield* Queue.take(cards);
+    yield* Fiber.interrupt(first);
+    yield* Fiber.interrupt(peer);
+    expect(unsubscribed(id)).toBe(1);
+    expect(unsubscribed(live)).toBe(0);
+    yield* TestClock.adjust("10 seconds");
+    expect(requests()).toHaveLength(2);
+    const later = yield* list();
+    yield* flush;
+    expect(requests()).toHaveLength(3);
+    const next = yield* Queue.take(cards);
+    for (const profile of bots) bot(next, profile);
+    caught(next);
+    yield* flush;
+    expect((yield* Fiber.join(later)).bots).toHaveLength(3);
+  }));
+
+// The applied catch-up of a saved cursor authorizes the single empty list refresh while projects and inbox
+// are still missing. The whole shell still synchronizes exactly once, at its ordinary gate.
+for (const gate of ["projects and inbox", "side timeout"]) {
+  it.effect("the first list recovers before the shell synchronizes, which then happens once at " + gate, () =>
+    Effect.gen(function* () {
+      const { client, host, live, cards, sync, sides, status, list, requests, bot, caught, unsubscribed } =
+        yield* resumed(operate, { settle: false, sides: false });
+      status(owner);
+      const start = yield* Clock.currentTimeMillis;
+      const read = yield* list();
+      yield* flush;
+      expect(requests()).toHaveLength(1);
+      caught(live);
+      // Wait on the refresh subscription itself: the merged shell streams need more turns than one tick.
+      const id = yield* Queue.take(cards);
+      expect(requests()).toHaveLength(2);
+      expect(requests()[1]).toMatchObject({ after: cursor, includeRemote: true, subId: id });
+      for (const profile of bots) bot(id, profile);
+      caught(id);
+      yield* flush;
+      expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "dev", "ops"]);
+      expect((yield* Clock.currentTimeMillis) - start).toBeLessThan(5);
+      expect(yield* Queue.size(sync)).toBe(0);
+      expect(unsubscribed(live)).toBe(1);
+      const selected = yield* client[channels.getBotStatus]({ botId: BotId.make("ops"), expectedPoolOwner: expected });
+      expect(selected.bot?.threadId).toBe("home-ops");
+      expect(yield* Queue.size(sync)).toBe(0);
+      if (gate === "projects and inbox") sides();
+      else yield* TestClock.adjust("3 seconds");
+      yield* Queue.take(sync);
+      yield* TestClock.adjust("10 seconds");
+      expect(yield* Queue.size(sync)).toBe(0);
+      expect((yield* Fiber.join(yield* list())).bots).toHaveLength(3);
+      expect(requests()).toHaveLength(2);
+      expect(host.sent.some(f => f.type === "send_input")).toBe(false);
+    }));
+}
+
+for (const event of ["cancel", "refused", "reset", "retired", "removal", "pending edit", "concurrent cursor", "queued cursor"]) {
+  it.effect("an early refresh before the shell synchronizes cannot publish after " + event, () =>
+    Effect.gen(function* () {
+      const { client, host, live, cards, sync, status, list, requests, bot, caught, unsubscribed } =
+        yield* resumed(operate, { settle: false, sides: false });
+      status(owner);
+      caught(live);
+      const read = yield* list();
+      const id = yield* Queue.take(cards);
+      expect(requests()).toHaveLength(2);
+      for (const profile of bots) bot(id, profile);
+      yield* flush;
+      if (event === "cancel") yield* Fiber.interrupt(read);
+      if (event === "refused") host.push({ type: "error", subId: id, code: "not_authorized", message: "denied" });
+      if (event === "reset") host.push({ type: "cards_reset", subId: live, epoch: "new" });
+      if (event === "retired") retireGoat2ShellCursor("machine");
+      if (event === "removal") host.push({ type: "bot_removed", subId: live, botId: "mapped" });
+      if (event === "concurrent cursor") host.push({ type: "cards_caught_up", subId: live, cursor: { ...cursor, cardSeq: 38 } });
+      if (event === "pending edit") {
+        yield* client[channels.updateBot]({ botId: BotId.make("ops"), name: "Edited" }).pipe(Effect.forkScoped);
+      }
+      yield* flush;
+      if (event !== "refused") caught(id);
+      // The replacement has finished arriving, but its handover has not run yet.
+      if (event === "queued cursor") host.push({ type: "cards_caught_up", subId: live, cursor: { ...cursor, cardSeq: 38 } });
+      yield* flush;
+      expect(unsubscribed(id)).toBe(1);
+      expect(unsubscribed(live)).toBe(0);
+      expect(yield* Queue.size(sync)).toBe(0);
+      if (event === "refused") {
+        expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "forbidden" });
+      } else if (event !== "cancel") {
+        expect(read.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("3 seconds");
+        expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
+      }
+      yield* TestClock.adjust("10 seconds");
+      expect(requests()).toHaveLength(2);
+      expect(host.sent.some(f => f.type === "send_input")).toBe(false);
+    }));
+}
+
+// A frame queued on the shell but not yet applied must be applied before any early refresh starts.
+it.effect("the first list waits for queued shell frames before its early refresh", () =>
+  Effect.gen(function* () {
+    const { host, live, cards, list, requests, bot } = yield* resumed(operate);
+    const advanced = { ...cursor, cardSeq: 38 };
+    host.push({ type: "cards_caught_up", subId: live, cursor: advanced });
+    const read = yield* list();
+    const id = yield* Queue.take(cards);
+    expect(requests()).toHaveLength(2);
+    expect(requests()[1]).toMatchObject({ after: advanced, subId: id });
+    for (const profile of bots) bot(id, profile);
+    host.push({ type: "cards_caught_up", subId: id, cursor: advanced });
+    yield* flush;
+    expect((yield* Fiber.join(read)).bots).toHaveLength(3);
   }));

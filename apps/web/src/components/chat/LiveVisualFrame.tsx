@@ -1,3 +1,4 @@
+import { useWindowFileDragActive } from "../../hooks/useWindowFileDragActive";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useWebT } from "../../i18n/index.ts";
 // Part 12 Visualize: 1-time opaque-origin srcdoc streaming widget frame for Web / Desktop.
@@ -54,7 +55,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "~/components/solar";
-import { memo, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   isEnvironmentUrlUnreachableError,
   openEnvironmentUrlExternally,
@@ -104,65 +105,6 @@ export interface LiveVisualFrameProps {
   readonly onFixVisual?: ((request: LiveVisualFixRequest) => void) | undefined;
   readonly onFollowUp?: ((request: LiveVisualFollowUpRequest) => void) | undefined;
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
-}
-
-// Shared window file-drag tracker: disables iframe pointer-events while a file
-// is dragged across the window so dropping attachments onto the chat composer is never intercepted.
-let fileDragDepth = 0;
-let fileDragActive = false;
-let fileDragBound = false;
-const fileDragListeners = new Set<() => void>();
-
-function setFileDragActive(next: boolean): void {
-  if (fileDragActive === next) return;
-  fileDragActive = next;
-  for (const listener of fileDragListeners) listener();
-}
-
-function onWindowDragEnter(): void {
-  fileDragDepth += 1;
-  setFileDragActive(true);
-}
-
-function onWindowDragLeave(): void {
-  fileDragDepth = Math.max(0, fileDragDepth - 1);
-  if (fileDragDepth === 0) setFileDragActive(false);
-}
-
-function onWindowDragEndOrDrop(): void {
-  fileDragDepth = 0;
-  setFileDragActive(false);
-}
-
-function subscribeFileDrag(listener: () => void): () => void {
-  fileDragListeners.add(listener);
-  if (!fileDragBound && typeof window !== "undefined") {
-    window.addEventListener("dragenter", onWindowDragEnter, true);
-    window.addEventListener("dragleave", onWindowDragLeave, true);
-    window.addEventListener("drop", onWindowDragEndOrDrop, true);
-    window.addEventListener("dragend", onWindowDragEndOrDrop, true);
-    fileDragBound = true;
-  }
-  return () => {
-    fileDragListeners.delete(listener);
-    if (fileDragListeners.size === 0 && fileDragBound && typeof window !== "undefined") {
-      window.removeEventListener("dragenter", onWindowDragEnter, true);
-      window.removeEventListener("dragleave", onWindowDragLeave, true);
-      window.removeEventListener("drop", onWindowDragEndOrDrop, true);
-      window.removeEventListener("dragend", onWindowDragEndOrDrop, true);
-      fileDragBound = false;
-      fileDragDepth = 0;
-      fileDragActive = false;
-    }
-  };
-}
-
-export function useWindowFileDragActive(): boolean {
-  return useSyncExternalStore(
-    subscribeFileDrag,
-    () => fileDragActive,
-    () => false,
-  );
 }
 
 interface VisualRuntimeError {

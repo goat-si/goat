@@ -111,6 +111,7 @@ Commands:
   channel list
   channel status
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
+  doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
   storage reclaim [--days <n>] [--cache-dir <path>] [--dry-run | --yes]
   import goat1 [--from <dir>] [--dry-run]
@@ -282,6 +283,9 @@ pub enum ChannelCommand {
 pub enum DoctorCommand {
     /// Rebuild `cards.sqlite` from the thread folders (#5518).
     ReindexThreads,
+    /// Move threads idle for `days` days (default 7) into cold storage: through the running host
+    /// (`compact_storage`) or, when none runs on the data folder, on the store directly.
+    Storage { dry_run: bool, days: Option<u32> },
 }
 
 /// Subcommands for `goat2 import` (alias `goat2 migrate`).

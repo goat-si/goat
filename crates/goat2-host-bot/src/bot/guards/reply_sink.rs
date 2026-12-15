@@ -406,6 +406,9 @@ pub(super) fn finish_internal(host: &Host, thread: &ThreadId, run: &RunId) -> bo
         g.scheduled_runs.remove(run);
         owed
     };
+    // Still under the actor fence. No scheduler fallback may publish an
+    // internal answer after this run's sink has been removed.
+    host.scheduled_tasks().withhold_bot_result(thread, run);
     if owed.is_empty() {
         return true;
     }
@@ -538,16 +541,18 @@ pub fn owed(host: &Host, thread: &ThreadId) -> usize {
 }
 
 /// Whether `thread`'s log after `after_seq` holds a result of `run`.
-fn result_in_log(host: &Host, thread: &ThreadId, run: &RunId, after_seq: u64) -> bool {
-    host.store()
-        .read_after(thread, after_seq)
-        .map(|lines| {
-            lines.iter().any(|l| {
-                matches!(&l.event, LogEvent::UserNotified(n)
+pub(super) fn result_in_log(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    after_seq: u64,
+) -> goat2_host_core::store::StoreResult<bool> {
+    host.store().read_after(thread, after_seq).map(|lines| {
+        lines.iter().any(|l| {
+            matches!(&l.event, LogEvent::UserNotified(n)
                     if n.kind == NotifyKind::Result && n.run_id.as_ref() == Some(run))
-            })
         })
-        .unwrap_or(false)
+    })
 }
 
 /// Host start: reconcile every obligation with what happened while the host was down, then wake
@@ -579,7 +584,7 @@ pub(super) fn start(host: &Host) {
     for (thread, input, run) in pending {
         match (input, run) {
             (_, Some((run, after))) => {
-                if result_in_log(host, &thread, &run, after) {
+                if result_in_log(host, &thread, &run, after).unwrap_or(false) {
                     with_obligations(host, |b| (!b.deliver_run(&run).is_empty(), ()));
                 } else {
                     let waiting = workers_at_work(host, &thread);

@@ -38,7 +38,11 @@ pub const MAX_PENDING_TICKETS: usize = 64;
 const MAX_TICKET_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 const MAX_WALK_DEPTH: usize = 32;
-const MAX_WALK_ENTRIES: usize = 100_000;
+// A real data folder holds about 270,000 files before cold storage packs its tool output.
+const MAX_WALK_ENTRIES: usize = 1_000_000;
+/// A walk that has not finished in this time stops and reports partial totals, as the entry
+/// limit does (the entry limit alone bounded it at 100,000 entries before).
+const MAX_WALK_TIME: Duration = Duration::from_secs(20);
 
 /// Category of a scanned storage area under `<data_dir>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -305,7 +309,7 @@ impl StorageConsentGuard {
 
         let mut items = Vec::new();
         let mut notes = Vec::new();
-        let mut budget = WalkBudget::new(MAX_WALK_ENTRIES);
+        let mut budget = WalkBudget::new(MAX_WALK_ENTRIES, started + MAX_WALK_TIME);
 
         let entries = match fs::read_dir(data_dir) {
             Ok(rd) => {
@@ -470,7 +474,8 @@ impl StorageConsentGuard {
 
         if budget.exhausted {
             notes.push(format!(
-                "storage scan reached entry cap ({MAX_WALK_ENTRIES}); totals may be partial"
+                "storage scan reached its limit ({MAX_WALK_ENTRIES} entries or {} s); totals may be partial",
+                MAX_WALK_TIME.as_secs()
             ));
         }
 
@@ -1045,22 +1050,29 @@ fn is_search_db_name(name: &str) -> bool {
 struct WalkBudget {
     remaining: usize,
     exhausted: bool,
+    deadline: Instant,
+    taken: usize,
 }
 
 impl WalkBudget {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, deadline: Instant) -> Self {
         Self {
             remaining: limit,
             exhausted: false,
+            deadline,
+            taken: 0,
         }
     }
 
     fn take(&mut self) -> bool {
-        if self.remaining == 0 {
+        // The clock is read once every 1,024 entries.
+        let late = self.taken.is_multiple_of(1024) && Instant::now() >= self.deadline;
+        if self.exhausted || self.remaining == 0 || late {
             self.exhausted = true;
             return false;
         }
         self.remaining -= 1;
+        self.taken += 1;
         true
     }
 }

@@ -1,7 +1,8 @@
 //! Search queries over the index (v1 `ThreadSearch.ts` hit rules; see the module docs).
 
+use super::sqlite::ProgressHandlerGuard;
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use goat2_contracts::{ProjectId, ThreadId, ThreadSearchSource};
 use rusqlite::types::Value;
@@ -23,26 +24,6 @@ const TITLE_STRAIGHT: &str = "replace(replace(t.title, '’', ''''), '‘', ''''
 const SEARCH_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// SQLite VM instruction interval between deadline checks in the progress handler.
 const SEARCH_PROGRESS_OPCODES: i32 = 4_096;
-
-/// Clears the SQLite progress handler on drop (before the transaction snapshot rolls back),
-/// ensuring `SearchIndex::read` is always left clean for subsequent queries.
-struct ProgressHandlerGuard<'a> {
-    conn: &'a Connection,
-}
-
-impl<'a> ProgressHandlerGuard<'a> {
-    fn install(conn: &'a Connection, timeout: Duration, opcodes: i32) -> rusqlite::Result<Self> {
-        let deadline = Instant::now() + timeout;
-        conn.progress_handler(opcodes.max(1), Some(move || Instant::now() >= deadline))?;
-        Ok(Self { conn })
-    }
-}
-
-impl Drop for ProgressHandlerGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
-    }
-}
 
 impl SearchIndex {
     /// Search titles and finished messages (v1 `ThreadSearch.search` hit rules, `matchThreads`

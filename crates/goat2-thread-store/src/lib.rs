@@ -50,9 +50,10 @@ pub use limit_auto_resume::{
     NewLimitAutoResumeHold,
 };
 pub use store::{
-    Appended, CardFilter, CardUpdate, CardsRead, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page,
-    Problem, Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store,
-    StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem, data_dir_volume_problem,
+    Appended, CardFilter, CardUpdate, CardsRead, ColdPolicy, ColdReport, Faults, FlushWaker,
+    IndexOutcome, LOCK_WAIT, Page, Problem, Repaired, Settled, SizedPage, Snapshot, StartupReport,
+    StartupTimings, Store, StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem,
+    data_dir_volume_problem,
 };
 
 #[doc(hidden)]

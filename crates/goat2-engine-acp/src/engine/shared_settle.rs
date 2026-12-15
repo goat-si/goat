@@ -161,11 +161,17 @@ impl Shared {
                     .init
                     .get()
                     .is_some_and(|init| self.flavor.defers_finalize_for_initialized_agent(init));
+                // A watched launch batch can still have workers with no inbox on disk. Keep
+                // waiting for those workers without changing how ordinary agy calls settle.
+                let batch = self.subagent_idle_watch.is_some()
+                    && state.subagents.batch_blocks_turn(turn_id)
+                    && !self.flavor.account_profile().as_os_str().is_empty();
                 // GOAT 1 #3822: a command the agent handed to a native background task holds the
                 // run open after `end_turn` until the task reports, on every flavor; running
                 // subagents hold it only where the flavor defers.
                 let background_only = !defers
-                    && (turn.projector.has_deferred_background_work()
+                    && (batch
+                        || turn.projector.has_deferred_background_work()
                         || awaits_background_command_report(turn));
                 if background_only || (defers && deferred_work(state, turn)) {
                     let turn = state.turn.as_mut().expect("turn");
@@ -178,7 +184,7 @@ impl Shared {
                     } else {
                         turn.take_clean_steers_for_finished_prompt(prompt_seq)
                     };
-                    if background_only {
+                    if background_only && !batch {
                         turn.background_hold_armed = true;
                         turn.last_deferred_update = std::time::Instant::now();
                         drop(guard);
@@ -237,7 +243,11 @@ impl Shared {
                 return;
             }
             if deferred_work(state, turn) {
-                if turn.background_only_deferral && !turn.background_hold_armed {
+                // Start the command timeout only once the last batch worker has finished.
+                if turn.background_only_deferral
+                    && !turn.background_hold_armed
+                    && !state.subagents.batch_blocks_turn(&turn.turn_id)
+                {
                     let turn = state.turn.as_mut().expect("turn");
                     turn.background_hold_armed = true;
                     turn.last_deferred_update = std::time::Instant::now();

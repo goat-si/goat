@@ -44,11 +44,11 @@ export function formatRejectedPairingInput(
           );
         case "non-pairing-url":
           return gt(
-            "This link is not a GOAT pairing link. Open Settings → Machines → Devices → Pair a device on GOAT Desktop.",
+            "This link is not a GOAT pairing link. Open Settings › Machines › Devices that can connect › Pair a device on GOAT Desktop.",
           );
         case "not-goat-qr":
           return gt(
-            "Not a GOAT pairing code. Open Settings → Machines → Devices → Pair a device on GOAT Desktop.",
+            "Not a GOAT pairing code. Open Settings › Machines › Devices that can connect › Pair a device on GOAT Desktop.",
           );
       }
   }

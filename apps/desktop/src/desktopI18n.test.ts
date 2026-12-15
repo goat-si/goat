@@ -97,6 +97,39 @@ test("only an accepted catalog update notifies native consumers", async () => {
   assert.equal(calls, 1);
 });
 
+test("all nine catalogs also produce accepted payloads with the Windows and Linux tray notice", async () => {
+  const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  const machineWord = /\{(machineNoun|machineObj|machineSubj|machinePrep|machineGen|machineMid|machineEnd|thisMachine|ThisMachine)\}/g;
+  try {
+    for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
+      const catalog = webCatalog(locale);
+      const strings = Object.fromEntries(Object.keys(DESKTOP_TEXT_EN).map((id) => [id, catalog[`desktop.${id}`]?.replace(machineWord, "PC")]));
+      // Windows and Linux send the system tray notice instead (apps/web/src/desktop/useDesktopStrings.ts).
+      strings.residencyNotice = catalog["residency.firstCloseNoticeTray"];
+      assert.equal(setDesktopUiStrings({ locale, strings }), true, locale + " (tray notice)");
+    }
+  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
+});
+
+test("the English fallback names this computer and its tray as the host platform does (P2-I18N-01)", () => {
+  const source = readFileSync(new URL("./i18n/desktopText.ts", import.meta.url), "utf8");
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const fallback = (platform: string | null): Record<string, string> => {
+    const exports: Record<string, unknown> = {};
+    runInNewContext(js, { exports, module: { exports }, ...(platform === null ? {} : { process: { platform } }) });
+    return exports.DESKTOP_TEXT_EN as Record<string, string>;
+  };
+  assert.equal(fallback("darwin").quitCountOne, "{count} thread running on this Mac will stop");
+  assert.equal(fallback("darwin").residencyNotice, "GOAT is still running in the menu bar · Change in Settings");
+  assert.equal(fallback("win32").quitCountOther, "{count} threads running on this PC will stop");
+  assert.equal(fallback("win32").quitUnknown, "Work running on this PC may stop");
+  assert.equal(fallback("win32").residencyNotice, "GOAT is still running in the system tray · Change in Settings");
+  assert.equal(fallback("linux").quitUnknown, "Work running on this computer may stop");
+  assert.equal(fallback("linux").residencyNotice, "GOAT is still running in the system tray · Change in Settings");
+  // The web app imports this module for its ids, where there is no process.
+  assert.equal(fallback(null).quitUnknown, "Work running on this Mac may stop");
+});
+
 test("all nine catalogs produce payloads accepted by the native validator", async () => {
   const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
   // The renderer fills the machine word ("Mac", "PC", "computer", with each language's grammar) through t() before it

@@ -149,7 +149,7 @@ import {
   goatBotListAtEnd,
 } from "./goatBotListEnd";
 import { MobileBotWork } from "./MobileBotWork";
-import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
+import { mobileBotSettingsParams, type MobileBotSettingsPage } from "./mobileBotSuggestions";
 import { botApprovalRenderer } from "./botApprovalRenderer";
 import { MobileDeletedBotBanner } from "./MobileDeletedBotBanner";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
@@ -192,6 +192,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     chatTabs?.chatThreadId ?? null,
     props.main ?? null,
     props.directRoster,
+    props.ownSheet ?? null,
   );
   const refreshingRoster = props.directRoster?.refreshing === true;
   const onChatTab = session.onChatTab;
@@ -697,7 +698,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     }
     const page = settingsOnDismiss.current;
     settingsOnDismiss.current = null;
-    if (page !== null) navigation.dispatch(StackActions.push(page));
+    if (page !== null) navigation.dispatch(StackActions.push(page, mobileBotSettingsParams(page)));
   }, [navigation, openEdit]);
   // oxlint-disable-next-line goat/react-effect-budget -- Android has no sheet dismissal event: flush pending sheet actions once Home closes.
   useEffect(() => {
@@ -1272,6 +1273,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
           visible={props.visible}
           foreground={props.foreground}
           openerCovered={opener.covered}
+          settingsOwnerId={session.settingsOwnerId}
           homeOpen={homeOpen}
           member={member}
           taskId={taskId}

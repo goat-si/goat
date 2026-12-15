@@ -259,31 +259,50 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
     expect(container.querySelector("[data-mesh-join-request-id]")?.textContent).toBe("8D65 E213");
     expect(container.querySelector("[data-mesh-join-qr-timer]")?.textContent).toContain("1:30");
 
-    // Expired QR hides the SVG and shows expired notice + Refresh QR CTA.
+    // Expired QR hides the SVG and the expired 6-digit verify code plate, showing expired notice + Refresh QR CTA (P2-PAIR-04).
     rerender({ snapshotOverride: { ...snap, nowMs: qrExpiresAt + 1000 } });
     expect(container.querySelector("[data-mesh-join-qr-value]")).toBeNull();
     expect(container.querySelector("[data-mesh-join-qr-expired]")).not.toBeNull();
+    expect(container.querySelector("[data-mesh-join-verify-code-plate]")).toBeNull();
+    expect(container.querySelector("[data-mesh-join-verify-code]")).toBeNull();
 
-    // Refresh QR posts to /api/account/join/qr-refresh and updates the store.
+    // Refresh QR posts to /api/account/join/qr-refresh and rotates qrRequestId without clobbering desktop requestId (P1-PAIR-01).
+    const rotatedQrRequestId1 = "QrReqRotated_00000000002";
+    const rotatedQrRequestId2 = "QrReqRotated_00000000003";
+    const challenge3 = "c".repeat(64);
     const calls: string[] = [];
+    let refreshCount = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       calls.push(url);
       if (url.endsWith("/api/account/join/qr-refresh")) {
-        return new Response(
-          JSON.stringify({
-            requestId: "8D65 E213",
-            qrRequestId,
-            targetMeshId: "mesh_demo_001",
-            accountId: "acct_demo_001",
-            devicePubKeyHash: pubHash,
-            qrApproverNodeId: approverNodeId,
-            qrChallenge: challenge2,
-            qrExpiresAt: nowMs + 180_000,
-            qrVerifyCode: "719 204",
-          }),
-          { status: 200 },
-        );
+        refreshCount += 1;
+        // 1st call tests current host payload shape (both desktop requestId + rotated qrRequestId);
+        // 2nd call tests legacy host payload shape (only requestId carrying rotated QR request ID).
+        const body =
+          refreshCount === 1
+            ? {
+                requestId: "8D65 E213",
+                qrRequestId: rotatedQrRequestId1,
+                targetMeshId: "mesh_demo_001",
+                accountId: "acct_demo_001",
+                devicePubKeyHash: pubHash,
+                qrApproverNodeId: approverNodeId,
+                qrChallenge: challenge2,
+                qrExpiresAt: nowMs + 180_000,
+                qrVerifyCode: "719 204",
+              }
+            : {
+                requestId: rotatedQrRequestId2,
+                targetMeshId: "mesh_demo_001",
+                accountId: "acct_demo_001",
+                devicePubKeyHash: pubHash,
+                qrApproverNodeId: approverNodeId,
+                qrChallenge: challenge3,
+                qrExpiresAt: nowMs + 240_000,
+                qrVerifyCode: "412 889",
+              };
+        return new Response(JSON.stringify(body), { status: 200 });
       }
       return new Response(JSON.stringify(parsed), { status: 200 });
     });
@@ -296,10 +315,14 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
 
     let latestChallenge: string | null | undefined;
     let latestVerifyCode: string | null | undefined;
+    let latestRequestId: string | null | undefined;
+    let latestQrRequestId: string | null | undefined;
     function Probe() {
       const live = useCloudAccountStore(false);
       latestChallenge = live.data?.meshJoin?.qrChallenge;
       latestVerifyCode = live.data?.meshJoin?.qrVerifyCode;
+      latestRequestId = live.data?.meshJoin?.requestId;
+      latestQrRequestId = live.data?.meshJoin?.qrRequestId;
       return null;
     }
     const probeDiv = document.createElement("div");
@@ -323,6 +346,19 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
     expect(calls.some((u) => u.endsWith("/api/account/join/qr-refresh"))).toBe(true);
     expect(latestChallenge).toBe(challenge2);
     expect(latestVerifyCode).toBe("719 204");
+    expect(latestRequestId).toBe("8D65 E213");
+    expect(latestQrRequestId).toBe(rotatedQrRequestId1);
+
+    await act(async () => {
+      await refreshCloudMeshJoinQr();
+    });
+    act(() => {
+      probeRoot.render(<Probe />);
+    });
+    expect(latestChallenge).toBe(challenge3);
+    expect(latestVerifyCode).toBe("412 889");
+    expect(latestRequestId).toBe("8D65 E213");
+    expect(latestQrRequestId).toBe(rotatedQrRequestId2);
   });
 
   it("shows 3-step ConnectProgressRail, copies displayed shortCode, offers non-blocking local start while waiting, and shows Ready confirmation when join completes", async () => {

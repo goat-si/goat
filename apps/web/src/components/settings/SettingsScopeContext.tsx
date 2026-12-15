@@ -6,7 +6,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../../environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../../environment";
 import { goat2SettingsAtom } from "../../providerPort";
 import { usePrimaryEnvironment, type EnvironmentPresentation } from "../../state/environments";
 import {
@@ -47,7 +47,13 @@ export interface SettingsScopeValue {
 }
 
 const FALLBACK_ENTRY: EnvironmentPresentation["entry"] = {
-  target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
+  target: {
+    _tag: "PrimaryConnectionTarget",
+    // A getter: this entry is built once at import, before the chosen language loads.
+    get label() {
+      return localMachineLabel();
+    },
+  },
   profile: Option.none(),
   enabled: true,
 };
@@ -69,7 +75,7 @@ export function useSettingsScope(): SettingsScopeValue {
     : {
         environment: {
           environmentId: GOAT2_ENVIRONMENT_ID,
-          label: GOAT2_ENVIRONMENT_LABEL,
+          label: localMachineLabel(),
           platform: goat2Platform(),
           capabilities: {
             storageUsage: true,
@@ -88,7 +94,7 @@ export function useSettingsScope(): SettingsScopeValue {
 
   const environment: EnvironmentPresentation = {
     environmentId: primary?.environmentId ?? GOAT2_ENVIRONMENT_ID,
-    label: primary?.label ?? GOAT2_ENVIRONMENT_LABEL,
+    label: primary?.label ?? localMachineLabel(),
     displayUrl: primary?.displayUrl ?? null,
     relayManaged: primary?.relayManaged ?? false,
     entry: primary?.entry ?? FALLBACK_ENTRY,

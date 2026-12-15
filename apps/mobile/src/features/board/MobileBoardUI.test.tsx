@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 
-import { act, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import { act, forwardRef, useImperativeHandle, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { BoardPatch } from "../../connection/board-core";
 import { MobileBoardAdaptiveSplit } from "./MobileBoardAdaptiveSplit";
-import { MobileBoardPill } from "./MobileBoardPill";
 import { MobileBoardSheet } from "./MobileBoardSheet";
 import { MobileBoardSteer } from "./MobileBoardSteer";
 import { MobileBoardTimeline } from "./MobileBoardTimeline";
 import { MobileBoardOverview } from "./MobileBoardOverview";
+import { EMPTY_BOARD_STEER, type BoardSteerState } from "./boardSteerDraft";
 import type { MobileBoardController } from "./useMobileBoard";
 
 const layout = vi.hoisted(() => ({
@@ -165,24 +165,6 @@ function render(node: ReactNode) {
   };
 }
 describe("mobile board", () => {
-  it("constrains the pill title and badge in a 320pt container", () => {
-    const view = render(
-      <div style={{ width: 320 }}>
-        <MobileBoardPill summary={base.summary} onPress={() => {}} />
-      </div>,
-    );
-    const title = Array.from(view.container.querySelectorAll("span")).find(
-      (item) => item.textContent === "A long goal",
-    )!;
-    expect(title.dataset.lines).toBe("1");
-    expect(title.dataset.ellipsize).toBe("tail");
-    expect(view.container.querySelector("button")?.style.minHeight).toBe("44px");
-    expect(
-      Array.from(view.container.querySelectorAll("span")).find((item) => item.textContent === "8")
-        ?.style.minWidth,
-    ).toBe("28px");
-    view.cleanup();
-  });
   it("uses 62 percent of the safe usable height", () => {
     const view = render(
       <MobileBoardSheet visible onClose={() => {}}>
@@ -233,15 +215,23 @@ describe("mobile board", () => {
     layout.width = 699;
   });
   it("keeps a held draft and exposes its status", () => {
-    const view = render(
-      <MobileBoardSteer
-        members={[]}
-        controller={controller}
-        disabled={false}
-        draft="draft"
-        setDraft={() => {}}
-      />,
-    );
+    const members = [{ memberId: "m-a", threadKey: "t-a", active: true }] as never;
+    function Steer() {
+      const [state, setState] = useState<BoardSteerState>({
+        ...EMPTY_BOARD_STEER,
+        drafts: { "m-a": "draft" },
+      });
+      return (
+        <MobileBoardSteer
+          members={members}
+          controller={controller}
+          disabled={false}
+          state={state}
+          update={(change) => setState(change)}
+        />
+      );
+    }
+    const view = render(<Steer />);
     act(() =>
       Array.from(view.container.querySelectorAll("button"))
         .find((item) => item.textContent === "Hold")!

@@ -781,16 +781,13 @@ impl Host {
         let persist_result = {
             let data_dir = data_dir.clone();
             let snapshot_dir = snapshot_dir.clone();
-            let thread_id_str = id.as_str().to_owned();
+            let (store, thread_id) = (self.inner.store.clone(), id.clone());
             let card_clone = card.clone();
             let receipt_clone = receipt.clone();
             tokio::task::spawn_blocking(move || -> Result<(), String> {
                 let snapshot_write = (|| -> std::io::Result<()> {
                     std::fs::create_dir_all(&snapshot_dir)?;
-                    let thread_store_dir = data_dir.join("threads").join(&thread_id_str);
-                    if thread_store_dir.is_dir() {
-                        copy_dir_recursive(&thread_store_dir, &snapshot_dir.join("thread-files"))?;
-                    }
+                    copy_thread_dir_held(&*store, &thread_id, &data_dir, &snapshot_dir)?;
                     let bundle = ThreadRestoreBundle {
                         version: RESTORE_BUNDLE_VERSION,
                         card: card_clone,

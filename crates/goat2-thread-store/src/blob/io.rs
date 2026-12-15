@@ -31,7 +31,7 @@ pub fn write_blob(
     })
 }
 
-fn valid_blob_name(name: &str) -> bool {
+pub(super) fn valid_blob_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && !name.starts_with('.')
@@ -41,12 +41,46 @@ fn valid_blob_name(name: &str) -> bool {
 }
 
 /// Read a blob by its `BlobRef.path` (`blobs/<name>`). The blobs directory and the file are opened
-/// without following symlinks.
+/// without following symlinks. A blob whose loose file is gone is read from the thread's cold pack
+/// ([super::pack]) when the pack holds it; otherwise the loose file's error stands.
 pub fn read_blob(thread_dir: &Path, blob_path: &str) -> Result<Vec<u8>> {
-    let mut file = open_blob(thread_dir, blob_path)?;
-    let mut out = Vec::new();
-    file.read_to_end(&mut out)?;
-    Ok(out)
+    match open_blob(thread_dir, blob_path) {
+        Ok(mut file) => {
+            let mut out = Vec::new();
+            file.read_to_end(&mut out)?;
+            Ok(out)
+        }
+        Err(missing) => match packed(thread_dir, blob_path, &missing)? {
+            Some((mut pack, name)) => pack.read(&name)?.ok_or(missing),
+            None => Err(missing),
+        },
+    }
+}
+
+/// The thread's pack and the blob's name when `missing` is the loose file's not-found error and
+/// the pack holds that name. Any other loose-file error (a link, a folder, a bad name) never falls
+/// back to the pack.
+fn packed(
+    thread_dir: &Path,
+    blob_path: &str,
+    missing: &StoreError,
+) -> Result<Option<(super::pack::Pack, String)>> {
+    let StoreError::Io(e) = missing else {
+        return Ok(None);
+    };
+    if e.kind() != std::io::ErrorKind::NotFound {
+        return Ok(None);
+    }
+    let Some(name) = blob_path.strip_prefix("blobs/") else {
+        return Ok(None);
+    };
+    let Some(pack) = super::pack::Pack::open(thread_dir)? else {
+        return Ok(None);
+    };
+    if pack.len_of(name).is_none() {
+        return Ok(None);
+    }
+    Ok(Some((pack, name.to_owned())))
 }
 
 fn open_blob(thread_dir: &Path, blob_path: &str) -> Result<File> {
@@ -61,10 +95,34 @@ fn open_blob(thread_dir: &Path, blob_path: &str) -> Result<File> {
     Ok(file)
 }
 
+/// The bytes of the loose file `blobs/<name>` (opened like [read_blob], never from the pack).
+pub(crate) fn read_loose(thread_dir: &Path, name: &str) -> Result<Vec<u8>> {
+    let mut file = open_blob(thread_dir, &format!("{BLOB_DIR}/{name}"))?;
+    let mut out = Vec::new();
+    file.read_to_end(&mut out)?;
+    Ok(out)
+}
+
 /// Read at most `max_bytes` plus one detection byte and check the recorded length.
 pub fn read_blob_bounded(thread_dir: &Path, blob: &BlobRef, max_bytes: usize) -> Result<Vec<u8>> {
-    let file = open_blob(thread_dir, &blob.path)?;
-    read_bounded(file, blob, max_bytes)
+    match open_blob(thread_dir, &blob.path) {
+        Ok(file) => read_bounded(file, blob, max_bytes),
+        Err(missing) => match packed(thread_dir, &blob.path, &missing)? {
+            Some((mut pack, name)) => {
+                // The index says how long it is: one over the limit is refused before any
+                // decompression, as a loose file is refused after max_bytes + 1 bytes.
+                if pack.len_of(&name).is_some_and(|len| len > max_bytes as u64) {
+                    return Err(StoreError::PayloadTooLarge(format!(
+                        "blob {} exceeds {max_bytes} bytes",
+                        blob.path
+                    )));
+                }
+                let bytes = pack.read(&name)?.ok_or(missing)?;
+                read_bounded(bytes.as_slice(), blob, max_bytes)
+            }
+            None => Err(missing),
+        },
+    }
 }
 
 pub(super) fn read_bounded(
@@ -104,7 +162,7 @@ pub(super) fn read_bounded(
 }
 
 #[cfg(unix)]
-fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File> {
+pub(super) fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File> {
     use std::ffi::CString;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
@@ -138,7 +196,9 @@ fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File> {
         libc::openat(
             dir_fd.as_raw_fd(),
             c_name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            // O_NONBLOCK: a FIFO planted under a blob name must not block the read (and the
+            // thread lock held around it); the caller refuses anything but a regular file.
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         )
     };
     if fd < 0 {
@@ -149,7 +209,7 @@ fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File> {
 }
 
 #[cfg(not(unix))]
-fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File> {
+pub(super) fn open_no_follow(dir: &Path, name: &str, shown: &str) -> Result<File> {
     if fs::symlink_metadata(dir)?.file_type().is_symlink() {
         return Err(StoreError::InvalidBlobPath(shown.to_owned()));
     }

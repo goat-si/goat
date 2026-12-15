@@ -101,6 +101,21 @@ function rowSetButton(input: HTMLInputElement): HTMLButtonElement {
 }
 
 describe("ProviderDetail OpenCode external server settings", () => {
+  it("says why an unreachable external server is not ready, without offering a CLI reinstall (P2-AUTH-09)", () => {
+    const message = "Couldn't reach the configured OpenCode server. Check that the server is running and the URL is correct.";
+    const base = entryFor("opencode", ["serverUrl"]);
+    const outage = {
+      ...base,
+      enabled: true,
+      setup: { ...base.setup, canAuthenticate: false, canInstall: false },
+      probe: { ...base.probe, installed: true, cli: undefined, status: "warning", auth: { status: "unknown", loginState: "error" }, message },
+    } as unknown as ServerProviderEntry;
+    const { container } = mountDetail(outage, makePort(vi.fn().mockResolvedValue(undefined)));
+    expect(container.querySelector("[data-provider-warning-note]")?.textContent).toBe(message);
+    expect(container.querySelector('[role="group"][aria-label="Needs repair"]')).toBeNull();
+    expect(Array.from(container.querySelectorAll("button")).some((button) => /Reinstall/.test(button.textContent ?? ""))).toBe(false);
+  });
+
   it("validates http:// and https:// URLs and rejects invalid schemes or embedded credentials", () => {
     expect(validateOpenCodeServerUrl("")).toBeNull();
     expect(validateOpenCodeServerUrl("http://127.0.0.1:4096")).toBeNull();

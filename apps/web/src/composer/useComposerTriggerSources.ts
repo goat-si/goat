@@ -186,6 +186,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
   readonly canClear?: boolean | undefined;
+  readonly boardAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
   /** Optional active provider driver for `BUILTIN_SKILL_PROVIDER_DRIVERS` gating (Web-S2). */
   readonly providerDriver?: string | null | undefined;
@@ -268,6 +269,7 @@ export function useComposerTriggerSources(
     sideChatAvailable,
     canFork,
     canClear,
+    boardAvailable,
     interactionModeEnabled,
     providerDriver,
     providerSkills,
@@ -501,6 +503,7 @@ export function useComposerTriggerSources(
           sideChatAvailable,
           canFork,
           canClear,
+          boardAvailable,
           interactionModeEnabled,
           showSkillsInSlashMenu,
           catalogSkills: effectiveCatalogSkills,
@@ -546,6 +549,7 @@ export function useComposerTriggerSources(
     sideChatAvailable,
     canFork,
     canClear,
+    boardAvailable,
     interactionModeEnabled,
     showSkillsInSlashMenu,
     expandedOtherHarnesses,

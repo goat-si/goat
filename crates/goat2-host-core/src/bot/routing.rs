@@ -18,8 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{
-    DecisionEscalation, DecisionRoute, InputId, InputSource, RequestKind, RequestOpened,
-    RuntimeMode, ThreadId,
+    DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RuntimeMode, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -194,26 +193,7 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
     ]
     .join("\n");
     let wake = crate::core::commands::ask(&host, &parent, |tx| {
-        Msg::Input(
-            NewInput {
-                context_records: Vec::new(),
-                caller_run: None,
-                from: InputSource::System,
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                text,
-                attachments: Vec::new(),
-                mode: None,
-                client_request_id: format!("decision-route:{id}"),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
-            },
-            tx,
-        )
+        Msg::Input(NewInput::system(text, format!("decision-route:{id}")), tx)
     })
     .await;
     match wake {

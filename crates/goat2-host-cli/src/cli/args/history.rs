@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use super::*;
 
-const DOCTOR_USAGE: &str = "usage: goat2 doctor --reindex-threads";
+const DOCTOR_USAGE: &str =
+    "usage: goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
 const IMPORT_USAGE: &str = "usage: goat2 import goat1 [--from <dir>] [--dry-run]";
 
 pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
@@ -12,8 +13,58 @@ pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, Pa
         [flag] if flag == "--reindex-threads" => {
             Ok(CliCommand::Doctor(DoctorCommand::ReindexThreads))
         }
+        _ if args.iter().any(|a| a == "--storage") => parse_doctor_storage(args, json),
         _ => Err(ParseError::new("invalid_arguments", DOCTOR_USAGE, json)),
     }
+}
+
+/// `goat2 doctor --storage [--dry-run] [--days <n>]`, flags in any order, each at most once.
+fn parse_doctor_storage(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let invalid = |message: String| ParseError::new("invalid_arguments", message, json);
+    let (mut storage, mut dry_run, mut days) = (false, false, None);
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag == "--days" => (flag, Some(value)),
+            _ => (arg, None),
+        };
+        let seen = match flag {
+            "--storage" => std::mem::replace(&mut storage, true),
+            "--dry-run" => std::mem::replace(&mut dry_run, true),
+            "--days" => {
+                let raw = match inline {
+                    Some(value) => value,
+                    None => {
+                        idx += 1;
+                        args.get(idx).map(String::as_str).unwrap_or("")
+                    }
+                };
+                let parsed = raw
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n <= goat2_contracts::STORAGE_COMPACT_MAX_IDLE_DAYS)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "--days must be a whole number of days from 0 to {}",
+                            goat2_contracts::STORAGE_COMPACT_MAX_IDLE_DAYS
+                        ))
+                    })?;
+                days.replace(parsed).is_some()
+            }
+            other => {
+                return Err(invalid(format!(
+                    "unexpected argument: {}; {DOCTOR_USAGE}",
+                    flag_name_only(other)
+                )));
+            }
+        };
+        if seen {
+            return Err(invalid(format!("{flag} is given twice; {DOCTOR_USAGE}")));
+        }
+        idx += 1;
+    }
+    Ok(CliCommand::Doctor(DoctorCommand::Storage { dry_run, days }))
 }
 
 pub(super) fn parse_import(args: &[String], json: bool) -> Result<CliCommand, ParseError> {

@@ -1,6 +1,7 @@
 //! Cursor CLI sign-in (`browser` + remote/headless `api-key` with verify-before-commit,
 //! conditional loopback callback completion, and headless error classification).
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -50,6 +51,7 @@ struct Flow {
 pub struct CursorAuth {
     active: Arc<Mutex<HashMap<String, Flow>>>,
     env_store: Arc<OnceLock<Arc<dyn SignInEnvironmentStore>>>,
+    data_dir: Arc<OnceLock<PathBuf>>,
 }
 
 fn methods() -> Vec<ProviderAuthMethod> {
@@ -120,11 +122,24 @@ async fn stop_flow(flow: Flow) {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum VerifyOutcome {
+    Authenticated,
+    Failed,
+    Cancelled(Option<oneshot::Sender<()>>),
+}
+
 /// Verify authentication via `cursor-agent status` (optionally injecting an in-memory candidate
-/// `CURSOR_API_KEY` before committing anything to disk).
-async fn verify_cursor_status(target: &ProviderTarget, candidate_api_key: Option<&str>) -> bool {
+/// `CURSOR_API_KEY` before committing anything to disk). Bounds BOTH process exit and stdout drain
+/// inside a single timeout and supports cooperative cancellation when `stopped` is provided.
+pub(crate) async fn verify_cursor_status_with_timeout(
+    target: &ProviderTarget,
+    candidate_api_key: Option<&str>,
+    timeout: Duration,
+    stopped: Option<&mut oneshot::Receiver<oneshot::Sender<()>>>,
+) -> VerifyOutcome {
     let Ok(mut launch) = crate::args::instance_command(target, "status") else {
-        return false;
+        return VerifyOutcome::Failed;
     };
     if let Some(key) = candidate_api_key {
         launch
@@ -133,10 +148,10 @@ async fn verify_cursor_status(target: &ProviderTarget, candidate_api_key: Option
         launch.env_set.push((CURSOR_API_KEY_ENV.into(), key.into()));
     }
     let Ok(mut child) = ChildProcess::spawn(&launch) else {
-        return false;
+        return VerifyOutcome::Failed;
     };
     let stdout = child.take_stdout();
-    let reader = tokio::spawn(async move {
+    let mut reader = tokio::spawn(async move {
         let mut buf = Vec::new();
         if let Some(out) = stdout {
             let mut limited = out.take(256 * 1024);
@@ -144,28 +159,72 @@ async fn verify_cursor_status(target: &ProviderTarget, candidate_api_key: Option
         }
         String::from_utf8_lossy(&buf).into_owned()
     });
-    let exited = tokio::time::timeout(STATUS_VERIFY_TIMEOUT, child.wait()).await;
-    let ok = match exited {
-        Ok(Ok(status)) => status.success(),
-        _ => {
-            child.kill_group();
-            let _ = child.wait().await;
-            false
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    let wait_and_read = async {
+        let exited = child.wait().await;
+        let output = (&mut reader).await.unwrap_or_default();
+        (exited, output)
+    };
+    let result = if let Some(stop_rx) = stopped {
+        tokio::select! {
+            res = wait_and_read => Some(res),
+            _ = &mut deadline => {
+                child.kill_group();
+                reader.abort();
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                return VerifyOutcome::Failed;
+            }
+            stop = stop_rx => {
+                child.kill_group();
+                reader.abort();
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                return VerifyOutcome::Cancelled(stop.ok());
+            }
+        }
+    } else {
+        tokio::select! {
+            res = wait_and_read => Some(res),
+            _ = &mut deadline => {
+                child.kill_group();
+                reader.abort();
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                return VerifyOutcome::Failed;
+            }
         }
     };
-    let output = reader.await.unwrap_or_default();
-    if !ok {
-        return false;
+    let Some((Ok(status), output)) = result else {
+        return VerifyOutcome::Failed;
+    };
+    if !status.success() {
+        return VerifyOutcome::Failed;
     }
-    matches!(
+    if matches!(
         crate::probe::parse_status(&output).0,
         ServerProviderAuthStatus::Authenticated
+    ) {
+        VerifyOutcome::Authenticated
+    } else {
+        VerifyOutcome::Failed
+    }
+}
+
+async fn verify_cursor_status(target: &ProviderTarget, candidate_api_key: Option<&str>) -> bool {
+    matches!(
+        verify_cursor_status_with_timeout(target, candidate_api_key, STATUS_VERIFY_TIMEOUT, None)
+            .await,
+        VerifyOutcome::Authenticated
     )
 }
 
 impl CursorAuth {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_shared_data_dir(mut self, data_dir: Arc<OnceLock<PathBuf>>) -> Self {
+        self.data_dir = data_dir;
+        self
     }
 
     pub fn set_environment_store(&self, store: Arc<dyn SignInEnvironmentStore>) {
@@ -287,6 +346,7 @@ impl CursorAuth {
             },
         );
         let active_flows = self.active.clone();
+        let data_dir = self.data_dir.clone();
         let target = target.clone();
         tokio::spawn(async move {
             // Drain output while waiting, so the CLI cannot block on a full pipe.
@@ -302,29 +362,116 @@ impl CursorAuth {
                     None
                 }
             };
-            drop(stopped);
             drain.abort();
             if let Some(result) = result {
                 let stderr = child.stderr_tail();
-                let still_current = {
-                    let mut flows = active_flows.lock().await;
-                    if flows.get(&instance).is_some_and(|flow| flow.id == id) {
-                        flows.remove(&instance);
-                        true
-                    } else {
-                        false
+                let exited_ok = result.is_ok_and(|status| status.success());
+                if !exited_ok {
+                    // Race table lock against stop_flow so cancelling right as the CLI exits never deadlocks.
+                    let still_current = tokio::select! {
+                        mut flows = active_flows.lock() => {
+                            if flows.get(&instance).is_some_and(|flow| flow.id == id) {
+                                flows.remove(&instance);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        stop = &mut stopped => {
+                            let _ = updates.send(state(&target, ProviderAuthPhase::Cancelled, Some(id.clone()), "Cursor sign-in was cancelled."));
+                            if let Ok(ack) = stop { let _ = ack.send(()); }
+                            return;
+                        }
+                    };
+                    drop(stopped);
+                    if still_current {
+                        let update = if let Some(guidance) = classify_headless_auth_error(&stderr) {
+                            state(
+                                &target,
+                                ProviderAuthPhase::Failed,
+                                Some(id),
+                                &format!(
+                                    "{} You can also sign in with a Cursor API key.",
+                                    guidance.message
+                                ),
+                            )
+                        } else {
+                            state(
+                                &target,
+                                ProviderAuthPhase::Failed,
+                                Some(id),
+                                "Cursor sign-in failed. Start sign-in again.",
+                            )
+                        };
+                        let _ = updates.send(update);
+                    }
+                    return;
+                }
+
+                // Keep the flow registered during Verifying so Cancel in the UI remains wired.
+                let still_active = tokio::select! {
+                    flows = active_flows.lock() => flows.get(&instance).is_some_and(|flow| flow.id == id),
+                    stop = &mut stopped => {
+                        let _ = updates.send(state(&target, ProviderAuthPhase::Cancelled, Some(id.clone()), "Cursor sign-in was cancelled."));
+                        if let Ok(ack) = stop { let _ = ack.send(()); }
+                        return;
                     }
                 };
+                if !still_active {
+                    return;
+                }
+                let _ = updates.send(state(
+                    &target,
+                    ProviderAuthPhase::Verifying,
+                    Some(id.clone()),
+                    "Verifying Cursor sign-in…",
+                ));
+                let verified = verify_cursor_status_with_timeout(
+                    &target,
+                    None,
+                    STATUS_VERIFY_TIMEOUT,
+                    Some(&mut stopped),
+                )
+                .await;
+                if let VerifyOutcome::Cancelled(ack) = verified {
+                    let _ = updates.send(state(
+                        &target,
+                        ProviderAuthPhase::Cancelled,
+                        Some(id),
+                        "Cursor sign-in was cancelled.",
+                    ));
+                    if let Some(ack) = ack {
+                        let _ = ack.send(());
+                    }
+                    return;
+                }
+                let still_current = tokio::select! {
+                    mut flows = active_flows.lock() => {
+                        if flows.get(&instance).is_some_and(|flow| flow.id == id) {
+                            flows.remove(&instance);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    stop = &mut stopped => {
+                        let _ = updates.send(state(&target, ProviderAuthPhase::Cancelled, Some(id.clone()), "Cursor sign-in was cancelled."));
+                        if let Ok(ack) = stop { let _ = ack.send(()); }
+                        return;
+                    }
+                };
+                drop(stopped);
                 if still_current {
-                    let exited_ok = result.is_ok_and(|status| status.success());
-                    let update = if exited_ok {
-                        let _ = updates.send(state(
+                    let update = if matches!(verified, VerifyOutcome::Authenticated) {
+                        // Clear any legacy stored SDK browser sign-in so Change account never keeps injecting the previous key.
+                        let cleared = match crate::stored_sign_in::path(
+                            data_dir.get().map(PathBuf::as_path),
                             &target,
-                            ProviderAuthPhase::Verifying,
-                            Some(id.clone()),
-                            "Verifying Cursor sign-in…",
-                        ));
-                        if verify_cursor_status(&target, None).await {
+                        ) {
+                            Some(path) => crate::stored_sign_in::clear(&path),
+                            None => Ok(()),
+                        };
+                        if cleared.is_ok() {
                             state(
                                 &target,
                                 ProviderAuthPhase::Succeeded,
@@ -336,25 +483,15 @@ impl CursorAuth {
                                 &target,
                                 ProviderAuthPhase::Failed,
                                 Some(id),
-                                "Cursor exited without confirming authentication. Try signing in again or use a Cursor API key.",
+                                "Could not replace the previous Cursor sign-in. Try again.",
                             )
                         }
-                    } else if let Some(guidance) = classify_headless_auth_error(&stderr) {
-                        state(
-                            &target,
-                            ProviderAuthPhase::Failed,
-                            Some(id),
-                            &format!(
-                                "{} You can also sign in with a Cursor API key.",
-                                guidance.message
-                            ),
-                        )
                     } else {
                         state(
                             &target,
                             ProviderAuthPhase::Failed,
                             Some(id),
-                            "Cursor sign-in failed. Start sign-in again.",
+                            "Cursor exited without confirming authentication. Try signing in again or use a Cursor API key.",
                         )
                     };
                     let _ = updates.send(update);

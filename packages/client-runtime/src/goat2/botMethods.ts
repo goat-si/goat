@@ -80,6 +80,9 @@ interface RosterRetry {
   readonly invalidated: Deferred.Deferred<void>;
   request?: Fiber.Fiber<void, ChannelGatewayError>;
   readers: number;
+  // Begun by a first list on an empty resumed catch-up: it resumes from the applied cards cursor,
+  // before the shell synchronizes. A retry armed by an expired read needs the whole live shell.
+  readonly early: boolean;
 }
 
 const denied = (code: string) => code === "not_authorized" || code === "permission_denied";
@@ -122,17 +125,37 @@ class HubRoster {
     if (retry) Deferred.doneUnsafe(retry.invalidated, Effect.void);
   }
 
-  // Expiry only arms the next call. A changing or ambiguous shell still uses the live wait.
-  retryFor(wire: Goat2Wire, expected: ExpectedPoolOwner, arm = false) {
+  // A caller without an arm reason can only join or validate an existing attempt.
+  retryFor(wire: Goat2Wire, expected: ExpectedPoolOwner, arm?: "empty-resume" | "after-timeout") {
     if (!arm && !this.retry) return;
+    const early = arm === "empty-resume";
     const writeRevision = wire.botWriteRevision;
     if (this.retry && this.retry.writeRevision !== writeRevision) this.invalidateRetry();
-    if (writeRevision === null) return;
-    const shell = this.current;
-    if (this.refused || this.shells.size !== 1 || !shell?.live || shell.pending || !shell.resume?.() ||
-      !this.owner || !sameOwner(this.owner, expected) || !this.ids.some(id => !shell.rows.has(id))) return;
-    if (arm) this.retry ??= { writeRevision, invalidated: Deferred.makeUnsafe<void>(), readers: 0 };
+    if (writeRevision === null || !this.settledShell(expected, this.retry?.early ?? early)) return;
+    if (arm) this.retry ??= { writeRevision, invalidated: Deferred.makeUnsafe<void>(), readers: 0, early };
     return this.retry;
+  }
+
+  // Every cards answer lists each current bot before its catch-up, so a resumed shell whose
+  // catch-up had none while the owner maps some cannot be completed by a later status. Cold,
+  // reset, partial and since-changed shells keep the live wait.
+  emptyResume(wire: Goat2Wire, expected: ExpectedPoolOwner) {
+    const shell = wire.botWriteRevision === null ? undefined : this.settledShell(expected, true);
+    return shell?.rows.size === 0;
+  }
+
+  cursorOf(shell: CardsBotAnswer, early: boolean) {
+    // Recheck the queue immediately before handover too. The old shell can receive a newer
+    // cursor after the replacement's catch-up arrived but before either consumer runs.
+    if (!early) return shell.resume?.();
+    return shell.unapplied === 0 ? shell.cardsResume?.() : undefined;
+  }
+
+  private settledShell(expected: ExpectedPoolOwner, early: boolean) {
+    const shell = this.current;
+    if (this.refused || this.shells.size !== 1 || !shell?.live || shell.pending || !this.cursorOf(shell, early) ||
+      !this.owner || !sameOwner(this.owner, expected) || !this.ids.some(id => !shell.rows.has(id))) return;
+    return shell;
   }
 
   readonly status = (frame: HostFrame | null) => {
@@ -701,7 +724,7 @@ function refreshShell(
   valid: (answer: CardsBotAnswer, applied: Map<string, Goat2BotProfile>) => boolean,
 ) {
   const live = hub.current;
-  const resume = live?.resume?.();
+  const resume = live && hub.cursorOf(live, retry.early);
   if (!live || !resume) return Effect.void;
   const answer = new CardsBotAnswer();
   const applied = new Map<string, Goat2BotProfile>();
@@ -731,7 +754,7 @@ function refreshShell(
       answer.caughtUp(frame);
       yield* Effect.yieldNow;
       const now = yield* Clock.currentTimeMillis;
-      if (now >= deadline || !answer.live || !retry.readers || live.resume?.()?.after !== resume.after ||
+      if (now >= deadline || !answer.live || !retry.readers || hub.cursorOf(live, retry.early)?.after !== resume.after ||
         frame.cursor?.epoch !== resume.after.epoch || !Number.isSafeInteger(frame.cursor.cardSeq) ||
         frame.cursor.cardSeq < resume.after.cardSeq ||
         hub.retryFor(wire, owner) !== retry || !valid(answer, applied)) return;
@@ -783,9 +806,11 @@ function directHubList(
       return undefined;
     }
   };
+  // One refresh per call: an armed retry, or the first settled empty shell seen within the deadline.
+  let probe = false;
   const ready = Effect.callback<void>(resume => {
     const wake = () => {
-      if (!hub.refused && hub.epoch === epoch && !read()) return;
+      if (!hub.refused && hub.epoch === epoch && !read() && !(probe && hub.emptyResume(wire, owner))) return;
       hub.waiters.delete(wake);
       // Let synchronous ingress finish before the final check (e.g. status then reset).
       resume(Effect.yieldNow);
@@ -814,31 +839,36 @@ function directHubList(
         return { bots: sortBotsMainFirst(result) };
       }
     }
-    const retry = hub.retryFor(wire, owner);
-    if (retry) {
-      const { scopes } = yield* wire.hello;
-      if (scopes !== undefined && !scopes.includes(AuthOrchestrationReadScope)) {
-        return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
-      }
-      const remaining = deadline - (yield* Clock.currentTimeMillis);
-      if (remaining > 0 && hub.retryFor(wire, owner) === retry) {
-        yield* shareRosterRetry(retry, remaining, refreshShell(
-          wire, hub, retry, owner, deadline, (answer, applied) => read(answer, applied) !== undefined,
-        ));
-        if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
-        if (hub.retryFor(wire, owner) === retry) {
-          return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
-        }
-        // Either a live change or the replacement invalidated this attempt. Wait
-        // only on the original shell's application path, within the same deadline.
-      }
-    }
+    let retry = hub.retryFor(wire, owner);
+    const { scopes } = yield* wire.hello;
+    const readable = scopes === undefined || scopes.includes(AuthOrchestrationReadScope);
+    if (retry && !readable) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+    probe = readable && !retry;
     // Catch-up does not drain later bot frames or synchronize the owner status stream.
     // A reset or another frame can invalidate a wake before this fiber resumes. In that
     // case wait for fresh proof, keeping the original budget even after shell takeover.
     while (!hub.refused && hub.epoch === epoch) {
+      if (probe && hub.emptyResume(wire, owner)) {
+        probe = false;
+        retry = hub.retryFor(wire, owner, "empty-resume");
+      }
       const remaining = deadline - (yield* Clock.currentTimeMillis);
       if (remaining <= 0) break;
+      if (retry) {
+        const attempt = retry;
+        retry = undefined;
+        if (hub.retryFor(wire, owner) !== attempt) continue;
+        yield* shareRosterRetry(attempt, remaining, refreshShell(
+          wire, hub, attempt, owner, deadline, (answer, applied) => read(answer, applied) !== undefined,
+        ));
+        if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+        if (!attempt.early && hub.retryFor(wire, owner) === attempt) {
+          return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+        }
+        // A live change or the replacement invalidated this attempt, or an early attempt
+        // failed. Wait only on the original shell's application path, within the same deadline.
+        continue;
+      }
       const woke = yield* Effect.raceAllFirst([
         Effect.as(ready, true),
         Effect.as(Effect.sleep(`${remaining} millis`), false),
@@ -849,7 +879,12 @@ function directHubList(
       if (result) return { bots: sortBotsMainFirst(result) };
     }
     if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
-    if (hub.epoch === epoch) hub.retryFor(wire, owner, true);
+    if (hub.epoch === epoch) {
+      // A later Retry takes the existing full-shell path. A peer still reading keeps its early attempt.
+      const left = hub.retryFor(wire, owner);
+      if (left?.early && !left.readers) hub.invalidateRetry();
+      hub.retryFor(wire, owner, "after-timeout");
+    }
     return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
   });
 }

@@ -314,7 +314,12 @@ fn run_indexer(
             .map_or(INDEXER_TICK, |wait| wait.min(INDEXER_TICK));
         let job = match queue.recv_timeout(wait) {
             Ok(job) => job,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !stopped() {
+                    index.merge_if_idle();
+                }
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
         if stopped() {
@@ -627,6 +632,13 @@ impl ThreadStore for SearchingStore {
     fn write_refusal(&self) -> Option<String> {
         self.inner.write_refusal()
     }
+    fn with_thread_held(
+        &self,
+        id: &ThreadId,
+        read: &mut dyn FnMut(&std::path::Path),
+    ) -> StoreResult<()> {
+        self.inner.with_thread_held(id, read)
+    }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
@@ -653,6 +665,20 @@ impl ThreadStore for SearchingStore {
 
     fn set_flush_waker(&self, waker: crate::store::StoreFlushWaker) -> bool {
         self.inner.set_flush_waker(waker)
+    }
+
+    // Cold storage changes no line or blob a read returns, so the search index has nothing to
+    // follow; forwarded so the host's store is never the trait's empty default.
+    fn cold_candidates(&self, policy: &crate::store::ColdPolicy) -> Vec<ThreadId> {
+        self.inner.cold_candidates(policy)
+    }
+
+    fn compact_cold_thread(
+        &self,
+        id: &ThreadId,
+        policy: &crate::store::ColdPolicy,
+    ) -> StoreResult<crate::store::ColdReport> {
+        self.inner.compact_cold_thread(id, policy)
     }
 }
 

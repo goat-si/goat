@@ -10,6 +10,7 @@ import { mobilePreferencesAtom } from "../state/preferences";
 import { loadLocaleTranslations } from "./localeCatalogs";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
 import {
+  finishTranslation,
   FormattingLocaleContext,
   SafeGTContext,
   useFormattingLocale,
@@ -47,7 +48,9 @@ function SafeGTBridge(props: {
     return () => clearTimeout(timer);
   }, [activeLocale, expectedLocale, syncAttempt, onRetrySync]);
   return (
-    <SafeGTContext value={(source, options) => String(translate(source, options as never))}>
+    <SafeGTContext
+      value={(source, options) => finishTranslation(String(translate(source, options as never)), options)}
+    >
       {props.children}
     </SafeGTContext>
   );

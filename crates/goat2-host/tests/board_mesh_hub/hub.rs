@@ -225,8 +225,9 @@ async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) ->
 }
 
 use goat2_contracts::{
-    BoardEpoch, BoardEventKind, BoardId, BoardMembersInput, BoardPostInput, BoardReadInput,
-    BoardTrustPartition, BoardWaitInput, BoardWaitResult, ThreadId,
+    BoardAttachmentId, BoardEpoch, BoardEventKind, BoardId, BoardMembersInput, BoardPostInput,
+    BoardReadInput, BoardTrustPartition, BoardWaitInput, BoardWaitResult, ThreadId,
+    attachment_upload::AttachmentUploadRequest,
 };
 use goat2_host_ports::board::{
     BoardCaller, BoardEffectiveWakePolicy, BoardService as _, BoardStore as _,
@@ -237,6 +238,30 @@ use goat2_host::mcp::remote_dispatch::{DispatchedThread, RemoteWorkKind};
 use goat2_host_peer::board_wake::BoardWakeOutbox;
 
 const KID: &str = "thr_member_elsewhere";
+const PLAN: &[u8] = b"Board-only delivery notes";
+
+async fn upload_plan(host: &Host, owner: &ThreadId) -> BoardAttachmentId {
+    let uploads = host.attachment_uploads();
+    let request = AttachmentUploadRequest::File {
+        name: "plan.txt".into(),
+        mime_type: "text/plain".into(),
+        size_bytes: PLAN.len() as u64,
+    };
+    let url = uploads.create(Some(owner), "plan-upload", request).unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    uploads
+        .put(token, Some(PLAN.len() as u64), axum::body::Body::from(PLAN))
+        .await
+        .unwrap();
+    assert_eq!(
+        host.asset_service()
+            .read_thread_blob(owner, &url.attachment_id)
+            .unwrap()
+            .0,
+        PLAN
+    );
+    BoardAttachmentId::new(url.attachment_id)
+}
 
 async fn board_events(
     host: &Host,
@@ -312,6 +337,8 @@ async fn online_hub_move_carries_a_busy_board_and_fences_the_old_hub() {
         BoardWaitResult::Parked { waiter } => waiter,
         other => panic!("expected a parked waiter, got {other:?}"),
     };
+    // This upload never appears in a chat input or turn item.
+    let attachment = upload_plan(&b.host, &owner).await;
     let post = BoardPostInput {
         board_id: board.board_id.clone(),
         kind: BoardEventKind::Instruction,
@@ -320,7 +347,7 @@ async fn online_hub_move_carries_a_busy_board_and_fences_the_old_hub() {
         broadcast: false,
         reply_to: None,
         urgent: false,
-        attachment_ids: Vec::new(),
+        attachment_ids: vec![attachment.clone()],
         client_request_id: "plan".into(),
     };
     let me = BoardCaller::thread(owner.clone(), personal);
@@ -434,4 +461,38 @@ async fn online_hub_move_carries_a_busy_board_and_fences_the_old_hub() {
         b.dir.path().to_owned(),
     ));
     tokio::join!(a.host.shutdown(), b.host.shutdown());
+    drop((first, second, a.cp, a.host));
+
+    let path = a.dir.path();
+    let (store, report) = LaneAStore::open(path).unwrap();
+    let mut opts = HostOptions::new(path.into(), 1, "test".into(), path.display().to_string());
+    opts.bot_runtime = Some(BotService::FACTORY);
+    let restarted = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(Default::default())),
+        StallRecorder::open(path).unwrap(),
+    )
+    .unwrap();
+    assert!(report.settled.is_empty());
+    restarted.start(&[]).await.unwrap();
+    let events = board_events(&restarted, &renamed, &board.epoch).await;
+    let post = events.iter().find(|e| e.text == "ship the plan").unwrap();
+    assert_eq!(post.attachment_ids, [attachment]);
+    let id = post.attachment_ids[0].as_str();
+    assert_eq!(
+        restarted
+            .asset_service()
+            .read_thread_blob(&renamed, id)
+            .expect("Board-only attachment bytes after Hub move and restart")
+            .0,
+        PLAN
+    );
+    assert!(
+        restarted
+            .attachment_uploads()
+            .stored_upload(&renamed, id)
+            .is_some()
+    );
+    restarted.shutdown().await;
 }

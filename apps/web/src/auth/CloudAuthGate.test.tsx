@@ -912,4 +912,51 @@ describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
     act(() => link!.click());
     expect(opened, "the link goes through the desktop opener too").toEqual([DEVICE_URL, DEVICE_URL]);
   });
+
+  it("exposes local-only continue on waitlist gate and preserves skippedLocal across status refreshes (P1-ONB-01)", async () => {
+    const waitlistSnap = buildFakeAccountSnapshot("auth-gate-waitlist");
+    __resetCloudAccountStoreForTests({ snapshot: { ...waitlistSnap, fakeMode: null }, config: { baseUrl: "http://127.0.0.1:4193", token: "tok" }, fetchImpl: vi.fn(async () => jsonResponse(waitlistSnap.data)) });
+    const onUnlocked = vi.fn();
+    const { container } = mountGate({ onUnlocked });
+    const skipBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-skip-local]");
+    expect(skipBtn?.textContent).toBe("Start on this computer");
+    act(() => { skipBtn!.click(); });
+    expect(onUnlocked).toHaveBeenCalledTimes(1);
+    const { refreshCloudAccountStatus } = await import("./cloudAccountClient.ts");
+    await act(async () => { await refreshCloudAccountStatus({ silent: true, immediate: true }); });
+    expect(window.localStorage.getItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY)).toBe("1");
+  });
+
+  it("resets penRetryAttempts on manual Retry connection after 503 retries exhaust (P1-ONB-02)", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      __resetCloudAccountStoreForTests({ config: { baseUrl: "http://127.0.0.1:4193", token: "tok" }, fetchImpl: vi.fn(async () => { calls += 1; return jsonResponse({ error: "pen_unavailable", message: "Network service is starting up." }, 503); }) });
+      const { refreshCloudAccountStatus } = await import("./cloudAccountClient.ts");
+      const { container } = mountGate();
+      await act(async () => { void refreshCloudAccountStatus({ silent: false }); await Promise.resolve(); });
+      for (let i = 0; i < 6; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+      expect(container.querySelector("[data-auth-gate-error]")).not.toBeNull();
+      const callsBeforeRetry = calls;
+      const retryBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-retry]");
+      await act(async () => { retryBtn!.click(); await Promise.resolve(); });
+      expect(calls).toBe(callsBeforeRetry + 1);
+      expect(container.querySelector("[data-auth-gate-error]")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+      expect(calls).toBeGreaterThan(callsBeforeRetry + 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("clears loading phase when a silent retry after initial 503 receives 404 or 500", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      __resetCloudAccountStoreForTests({ config: { baseUrl: "http://127.0.0.1:4193", token: "tok" }, fetchImpl: vi.fn(async () => { calls += 1; return calls === 1 ? jsonResponse({ error: "pen_unavailable" }, 503) : jsonResponse({ error: "internal" }, 500); }) });
+      const { refreshCloudAccountStatus } = await import("./cloudAccountClient.ts");
+      const { container } = mountGate();
+      await act(async () => { void refreshCloudAccountStatus({ silent: false }); await Promise.resolve(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+      expect(container.querySelector("[data-auth-gate-error]")).not.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
 });

@@ -434,6 +434,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       else this.emit({ ...this.fail("not_available", "Storage measurement is not available in the demo host."), reqId: frame.reqId });
       return;
     }
+    if (frame.type === "compact_storage") {
+      if (this.storageCompaction !== null) this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { storageCompaction: this.storageCompaction } });
+      else this.emit({ ...this.fail("not_available", "Compact storage is not available in the demo host."), reqId: frame.reqId });
+      return;
+    }
     // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
     if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
       || frame.type === "list_refs") {

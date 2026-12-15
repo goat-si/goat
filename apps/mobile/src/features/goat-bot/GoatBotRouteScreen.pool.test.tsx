@@ -48,7 +48,14 @@ vi.mock("./useMobileGoatBotFace", () => ({ useMobileGoatBotFace: () => ({ state:
 vi.mock("../../state/use-visible-minute-clock", () => ({ useVisibleNowMinuteMs: () => 0 }));
 vi.mock("../../state/use-visible-atom-value", () => ({ useAtomValueWhileVisible: () => ({ items: [] }) }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [{ environmentId: "desk" }] }) }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true, useNavigation: () => ({}) }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({}),
+  useRoute: () => ({ key: "goat-bot" }),
+  useNavigationState: <T,>(select: (state: { index: number; routes: ReadonlyArray<{ key: string; name: string }> }) => T) =>
+    select({ index: 0, routes: [{ key: "goat-bot", name: "GoatBot" }] }),
+}));
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotPresentedSettingsOwner: () => null }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => true,
   useAppForeground: () => true,
@@ -59,7 +66,15 @@ vi.mock("../../components/motion/PerceivedLatencySkeleton", () => ({
 vi.mock("./MobileBotTemplateRetry", () => ({ MobileBotTemplateRetry: () => null }));
 vi.mock("./mobileGoatBotAlertRoute", () => ({ MobileGoatBotAlertTask: () => null }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
-vi.mock("../../state/threads", () => ({ decisionInbox: { itemsAtom: null }, threadEnvironment: { visit: "visit", interruptTurn: "stop" } }));
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const settled = { status: Atom.make("live"), error: Atom.make(null) };
+  return {
+    decisionInbox: { itemsAtom: null },
+    threadEnvironment: { visit: "visit", interruptTurn: "stop" },
+    environmentThreadDetails: { statusAtom: () => settled.status, errorAtom: () => settled.error },
+  };
+});
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => visit }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => shell, useBotRowShell: () => shell }));

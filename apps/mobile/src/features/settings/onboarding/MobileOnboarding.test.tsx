@@ -220,7 +220,7 @@ describe("OnboardingDiagnosticsBanner (mobile)", () => {
 
     expect(container.textContent).toContain("Removed from machine");
     expect(container.textContent).toContain(
-      "Studio no longer lists this phone. Pair it again from Settings › Machines › Devices on Studio.",
+      "Studio no longer lists this phone. Pair it again from Settings › Machines › Devices that can connect › Pair a device on Studio.",
     );
     expect(container.textContent).not.toContain("(it was removed or replaced there)");
   });

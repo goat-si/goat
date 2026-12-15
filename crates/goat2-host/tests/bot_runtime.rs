@@ -1680,6 +1680,57 @@ async fn unbacked_promise_nudges_once_then_notices_and_resets() {
     eventually("new chain guard", || t.host.store().read_after(&id, 0).unwrap().iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id.starts_with("guard:fake-async-promise:"))).count() == 2).await;
 }
 
+/// A bot that registered a wait (`bot.wait_until`) and says it will report later keeps its word
+/// through the wait: the promise guard counts the bot's active waits, so it neither injects a
+/// "nothing is running" turn nor tells the person no watcher runs.
+#[tokio::test]
+async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
+    use goat2_host::api::{BotWaitUntilArgs, WaitCondition};
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "wait-promise-1", "tell me when the file shows up").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let path = t.dir.path().join("arrives-later");
+    let result = t
+        .host
+        .mcp()
+        .bot_wait_until(
+            &me,
+            BotWaitUntilArgs {
+                condition: WaitCondition::FileExists {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                ttl_seconds: None,
+                label: None,
+                client_request_id: Some("wait-promise-wait".into()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(result, SurfaceResult::Ok { ref value, .. } if value["state"] == "watching"),
+        "{result:?}"
+    );
+    t.fake.finish_turn(&id, "I'll check later.");
+    eventually("idle", || !running(&t, &id)).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no guard turn follows the finished run in this window; no fake child, nothing it writes is read back
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputAccepted(i)
+            if i.client_request_id.starts_with("guard:fake-async-promise:"))),
+        "an active wait backs the promise: no guard turn"
+    );
+    assert!(
+        !notified(&t, &id)
+            .iter()
+            .any(|n| n.kind == NotifyKind::Notice),
+        "no 'nothing is running' notice while the wait runs"
+    );
+}
+
 #[tokio::test]
 async fn ack_first_then_result_and_no_second_ack() {
     let t = setup_quiet().await;
@@ -1919,6 +1970,69 @@ async fn without_steering_a_queued_message_gets_the_queued_line_at_20s() {
             .calls()
             .iter()
             .any(|c| matches!(c, FakeCall::Steer { .. }))
+    );
+}
+
+/// Live 20261215.1 (seq 6517-6520): a person's queued message to a bot was cancelled 4 s after it
+/// was accepted, and 16 s later its guard still wrote "I'll start on it as soon as I finish the one
+/// before it" for a message that will never run. A cancelled message gets no host line: not the
+/// 20 s line and not the 55 s line.
+#[tokio::test]
+async fn a_cancelled_queued_message_gets_no_host_line() {
+    let t = setup_steering_opts(false, |o| {
+        o.bot_guards.ack_after = Duration::from_millis(2_000);
+        o.bot_guards.fixed_after = Duration::from_millis(3_000);
+    })
+    .await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "c-1", "start the long thing").await;
+    eventually("running", || running(&t, &id)).await;
+    // Taken before the send: the guard's own clock starts inside it, never earlier.
+    let accepted = Instant::now();
+    say_default(&t, &id, "c-2", "and another thing").await;
+    let queued = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::InputAccepted(input) if input.client_request_id == "c-2" => {
+                Some(input.input_id)
+            }
+            _ => None,
+        })
+        .expect("c-2 accepted");
+    command(
+        &t,
+        serde_json::json!({"type":"cancel_queued", "reqId":"cancel-c-2",
+            "clientRequestId":"cancel-c-2", "threadId":id, "inputId":queued}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        accepted.elapsed() < Duration::from_millis(2_000),
+        "the cancel must land before the 20 s line is due for the test to mean anything"
+    );
+    assert!(
+        t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputChanged(c)
+                if c.input_id == queued && c.cancelled == Some(true))),
+        "the queued message is cancelled in the log"
+    );
+    // Past both the 20 s (2 s) and 55 s (3 s) lines of the cancelled message.
+    tokio::time::sleep_until((accepted + Duration::from_millis(3_800)).into()).await;
+    let lines: Vec<_> = notified(&t, &id)
+        .into_iter()
+        .filter(|n| n.run_id.is_none())
+        .collect();
+    assert!(
+        lines.is_empty(),
+        "no host line for a cancelled queued message: {lines:?}"
     );
 }
 
@@ -6708,4 +6822,126 @@ async fn a_completed_run_with_no_reply_and_no_work_says_so() {
             (NotifyKind::Result, no_reply, fixed),
         ]
     );
+}
+
+async fn scheduled_bot_result(answer: Option<&str>, explicit: Option<&str>) -> Vec<UserNotified> {
+    use goat2_host::scheduled_tasks::{
+        CreateTaskRequest, LastRunStatus, StoredNotificationPolicy, StoredSchedule,
+    };
+
+    let t = setup_opts(|opts| {
+        quiet(opts);
+        opts.scheduler_runner = Some(Arc::new(goat2_host_scheduler::SchedulerDispatch));
+    })
+    .await;
+    let (_, id) = bot(&t);
+    let task = t
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Report".into(),
+            prompt: "Report progress".into(),
+            enabled: true,
+            bound_thread_id: Some(id.to_string()),
+            schedule: StoredSchedule::Interval {
+                every_ms: 3_600_000,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            ..Default::default()
+        })
+        .unwrap();
+    let task_id = task.scheduled_task_id;
+    let firing = t.host.run_scheduled_task_now(&task_id, None).await.unwrap();
+    assert_eq!(firing.dispatch_status, "accepted");
+    eventually("scheduled turn", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    if let Some(text) = explicit {
+        assert!(
+            send_to_user(&t, &me, NotifyKind::Result, text)
+                .await
+                .is_ok()
+        );
+        let again = send_to_user(&t, &me, NotifyKind::Result, "Duplicate").await;
+        assert!(
+            matches!(again, SurfaceResult::Error { ref error } if error.reason == "already_sent")
+        );
+    }
+    match answer {
+        Some(text) => assert!(t.fake.finish_turn(&id, text)),
+        None => assert!(t.fake.crash(&id, "test failure")),
+    }
+    let view = || {
+        t.host
+            .scheduled_tasks()
+            .get_task_view(&task_id)
+            .unwrap()
+            .unwrap()
+    };
+    eventually("watcher settlement", || {
+        !matches!(
+            view().last_run_status,
+            LastRunStatus::Never | LastRunStatus::Running
+        )
+    })
+    .await;
+    // Wait for both writers, even if the watcher settled first.
+    let guard = t.host.fence_lock(&id).lock_owned().await;
+    let sent = notified(&t, &id);
+    drop(guard);
+    let settled = view().last_run.unwrap();
+    assert_eq!(settled.run_id.as_deref(), Some(me.run_id.as_str()));
+    assert_eq!(
+        settled.notification_suppressed,
+        Some(answer.is_some_and(goat2_host_kit::push::silence::is_silent_reply))
+    );
+    for n in &sent {
+        assert_eq!(n.run_id.as_ref(), Some(&me.run_id));
+        assert_eq!(n.kind, NotifyKind::Result);
+    }
+    t.host.shutdown().await;
+    sent
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduled_bot_delivers_one_complete_table() {
+    let text = format!(
+        "| Task | Status |\n|---|---|\n{}End of report.",
+        "| 점검 | Completed |\n".repeat(100)
+    );
+    let sent = scheduled_bot_result(Some(&text), None).await;
+    let lengths: Vec<_> = sent
+        .iter()
+        .map(|n| (&n.source, n.text.chars().count()))
+        .collect();
+    assert_eq!(sent.len(), 1, "{lengths:?}");
+    assert_eq!(sent[0].text, text);
+    assert_eq!(
+        sent[0].source,
+        Some(goat2_contracts::NotificationSource::Session)
+    );
+}
+
+#[tokio::test]
+async fn scheduled_bot_explicit_result_wins_over_final_answer() {
+    let sent = scheduled_bot_result(Some("Closing commentary"), Some("Published")).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].text, "Published");
+}
+
+#[tokio::test]
+async fn scheduled_bot_failed_and_empty_runs_still_report_once() {
+    let failed = scheduled_bot_result(None, None).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].text, goat2_host::bot::guards::SESSION_FAILED);
+    let empty = scheduled_bot_result(Some(""), None).await;
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0].text, "Scheduled task 'Report' completed.");
+}
+
+#[tokio::test]
+async fn scheduled_bot_quiet_endings_stay_silent() {
+    for marker in ["NO_REPLY", "nothing_to_do", "[SILENT] unchanged"] {
+        assert!(scheduled_bot_result(Some(marker), None).await.is_empty());
+    }
 }

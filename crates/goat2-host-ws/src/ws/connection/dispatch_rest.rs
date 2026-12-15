@@ -98,6 +98,21 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
                 send(&tx, reply);
             });
         }
+        ClientFrame::CompactStorage { req_id, dry_run, min_idle_days, .. } => {
+            let store = app.host.store();
+            let search = app.host.search_index();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let reply = match storage_compact::compact(store, search, dry_run.unwrap_or(false), min_idle_days).await {
+                    Ok(totals) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue {
+                        storage_compaction: Some(Box::new(totals)),
+                        ..Default::default()
+                    }),
+                    Err(error) => HostFrame::command_err(req_id, error),
+                };
+                send(&tx, reply);
+            });
+        }
         ClientFrame::KeybindingsGet { req_id, .. } => {
             let reply = match (app.host.watch_keybindings(), app.host.keybindings_config_path()) {
                 (Some(rx), path) => HostFrame::command_ok(

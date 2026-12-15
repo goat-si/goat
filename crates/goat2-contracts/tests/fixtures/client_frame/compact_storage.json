@@ -1,0 +1,7 @@
+{
+  "type": "compact_storage",
+  "reqId": "req-storage-compact-1",
+  "clientRequestId": "storage-compact-1",
+  "dryRun": false,
+  "minIdleDays": 7
+}

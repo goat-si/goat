@@ -43,12 +43,8 @@ import { leaveSettingsPage } from "../settings/settings-navigation";
 import { QrApprovalSheet, type QrApprovalRequest } from "../qr-approval/QrApprovalSheet";
 import { workspaceHasColumns } from "../workspace/workspace-selection-store";
 import { confirmHubRemoval } from "./confirmHubRemoval";
-import {
-  type ConnectHubIntent,
-  finishHubPairing,
-  resolveConnectHubIntent,
-  selectHubEnvironmentId,
-} from "./connectHubIntent";
+import { type ConnectHubIntent, resolveConnectHubIntent, selectHubEnvironmentId } from "./connectHubIntent";
+import { rememberAndReplaceHub, selectPairedPenHub, verifyPenRoute } from "./penHubPairing";
 import { splitEnvironmentSections } from "./environmentSections";
 import { buildPairingUrl, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
 import { classifyPairingInput, penChannelForVariant } from "./pairingClipboard";
@@ -134,6 +130,7 @@ export function ConnectionsNewRouteScreen({
   }
   const intent = routeIntent ?? resolvedIntent;
   const copy = pairingScreenCopy(gt, intent);
+  const selectingHub = intent === "hub" || intent === "change-hub";
 
   const replaceEnvironmentId =
     params.replaceEnvironmentId ?? selectHubEnvironmentId(localEnvironments, savedHub.storedHubId);
@@ -170,6 +167,7 @@ export function ConnectionsNewRouteScreen({
   const [scannerLocked, setScannerLocked] = useState(false);
   // A good scan or manual cancel parks the camera so it cannot re-read over later edits.
   const [scanComplete, setScanComplete] = useState(false);
+  const approvalScanParked = useRef(false);
   const [pastingClipboard, setPastingClipboard] = useState(false);
   const attemptedAutoConnectRef = useRef<string | null>(null);
   const [dismissedPenLink, setDismissedPenLink] = useState<string | null>(null);
@@ -262,7 +260,7 @@ export function ConnectionsNewRouteScreen({
     mountedRef,
     cameraPermissionState,
     getCameraPermission,
-    onCameraGrantedOnResume: () => setScanComplete(false),
+    onCameraGrantedOnResume: () => { if (!approvalScanParked.current) setScanComplete(false); },
     onForegroundRefresh: () => {
       void refreshPenMachines();
     },
@@ -355,6 +353,22 @@ export function ConnectionsNewRouteScreen({
     scrollViewRef.current?.scrollToEnd?.({ animated: true });
   };
 
+  const completeHubPairing = async (pairedEnvironmentId: EnvironmentId, isCurrent: () => boolean) => {
+    const completion = await rememberAndReplaceHub({
+      pairedEnvironmentId,
+      intent,
+      replaceEnvironmentId,
+      remember: savedHub.rememberHubEnvironment,
+      removeEnvironment: controller.removeEnvironment,
+      confirmRemoval: (id) => confirmHubRemoval(id, replacedHubLabel ?? id),
+      isCurrent,
+    });
+    if (completion !== "removal-failed") return completion === "done";
+    setCompletionError(gt("Connected to the new hub, but couldn't remove {hub}. Remove it from Environments.", { hub: replacedHubLabel ?? "" }));
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    return false;
+  };
+
   const startPenPairing = async (input: string | { readonly resumeNodeId: string }, pastedText?: string, confirmedMachine: string | null = null) => {
     const resumeNodeId = typeof input === "string" ? undefined : input.resumeNodeId;
     const trimmed = typeof input === "string" ? input.trim() : "";
@@ -395,6 +409,9 @@ export function ConnectionsNewRouteScreen({
     try {
       await cancelRunningPenController();
       await pendingCancelRef.current;
+      if (!isCurrent()) return;
+
+      if (params.routeFor) await verifyPenRoute(params.routeFor, normalizedPayload, resumeNodeId, gt);
       if (!isCurrent()) return;
 
       const penController = await createMobilePenPairing((view) => {
@@ -450,8 +467,19 @@ export function ConnectionsNewRouteScreen({
           outcome = "pending";
         }
         if (!isCurrent()) return;
-        setPenIdentityState(outcome);
-        await refreshPenMachines();
+        const machines = await refreshPenMachines();
+        if (selectingHub) {
+          const saveError = await selectPairedPenHub({
+            outcome,
+            machineNodeId: finalView.machineNodeId,
+            machines, refresh: refreshPenMachines,
+            complete: (environmentId) => completeHubPairing(environmentId, isCurrent),
+            fallbackError: gt("Couldn't save the new hub."),
+            isCurrent,
+          });
+          if (saveError !== null) setCompletionError(saveError);
+        }
+        if (isCurrent()) setPenIdentityState(outcome);
       } else {
         if (resumeNodeId) void refreshPenMachines();
         if (["refused", "not-paired"].includes(finalView.tag)) {
@@ -470,6 +498,7 @@ export function ConnectionsNewRouteScreen({
   };
 
   const resetPenPairingAndScanAgain = (options?: { readonly discardStuck?: boolean }) => {
+    approvalScanParked.current = false;
     penAttemptRef.current += 1;
     penHeldLinkRef.current = null;
     setPenPairingView(null);
@@ -525,18 +554,15 @@ export function ConnectionsNewRouteScreen({
   const handleClassifiedInput = (raw: string, source: "qr" | "paste" | "pen-field") => {
     const fromManualField = source === "pen-field";
     const classified = classifyPairingInput(raw, { currentChannel: currentPenChannel });
-    if (classified.kind === "mesh-join-approve") {
+    if (classified.kind === "mesh-join-approve" || classified.kind === "temp-web-approve") {
+      // Ignore late frames from the unmounted camera until the user starts another scan.
+      approvalScanParked.current = true;
       setPenPairingError(null);
       setScanComplete(true);
       setScannerLocked(false);
-      setQrApprovalRequest({ kind: "mesh_join", payload: classified.payload });
-      return true;
-    }
-    if (classified.kind === "temp-web-approve") {
-      setPenPairingError(null);
-      setScanComplete(true);
-      setScannerLocked(false);
-      setQrApprovalRequest({ kind: "temp_web", payload: classified.payload });
+      setQrApprovalRequest(classified.kind === "mesh-join-approve"
+        ? { kind: "mesh_join", payload: classified.payload }
+        : { kind: "temp_web", payload: classified.payload });
       return true;
     }
     if (classified.kind === "pen-link") {
@@ -641,6 +667,7 @@ export function ConnectionsNewRouteScreen({
     clearAttempt();
     const permission = await requestCameraPermission();
     if (permission.granted) {
+      approvalScanParked.current = false;
       setScanComplete(false);
       return;
     }
@@ -656,7 +683,7 @@ export function ConnectionsNewRouteScreen({
   };
 
   const handleQrScan = ({ data }: { readonly data: string }) => {
-    if (scannerLocked || scanComplete || submittingRef.current || !pairingReady || penPairingActive) {
+    if (approvalScanParked.current || scannerLocked || scanComplete || submittingRef.current || !pairingReady || penPairingActive) {
       return;
     }
 
@@ -704,16 +731,6 @@ export function ConnectionsNewRouteScreen({
       if (manual) setAdvancedExpanded(true);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     };
-    const handleConnectRemovalFailed = () => {
-      setCompletionError(
-        gt("Connected to the new hub, but couldn't remove {hub}. Remove it from Environments.", {
-          hub: replacedHubLabel ?? "",
-        }),
-      );
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-    };
-    const confirmOldHubRemoval = (id: EnvironmentId) =>
-      confirmHubRemoval(id, replacedHubLabel ?? id);
     await runWithFinally(
       async () => {
         const connectPromise =
@@ -730,21 +747,7 @@ export function ConnectionsNewRouteScreen({
           if (!AsyncResult.isSuccess(result)) return;
           onChangeConnectionPairingUrl("");
 
-          await savedHub.rememberHubEnvironment({ intent, pairedEnvironmentId: result.value });
-          if (!isCurrentAttempt()) return;
-          const completion = await finishHubPairing({
-            pairedEnvironmentId: result.value,
-            intent,
-            replaceEnvironmentId,
-            removeEnvironment: controller.removeEnvironment,
-            confirmRemoval: confirmOldHubRemoval,
-            isCurrent: isCurrentAttempt,
-          });
-          if (!isCurrentAttempt()) return;
-          if (completion.removalFailed) {
-            handleConnectRemovalFailed();
-            return;
-          }
+          if (!(await completeHubPairing(result.value, isCurrentAttempt))) return;
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           if (!navigation.canGoBack()) {
             navigation.dispatch(StackActions.replace("Home"));
@@ -783,7 +786,7 @@ export function ConnectionsNewRouteScreen({
       setDiagnosis(null);
       setPairingConnectionError(
         gt(
-          "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Pair a device on the computer, then scan its QR code or paste its pairing link below.",
+          "This looks like a GOAT 2 computer. Address and code are for GOAT 1 hubs. To pair GOAT 2, open Settings › Machines › Devices that can connect › Pair a device on the computer, then scan its QR code or paste its pairing link below.",
         ),
       );
       return;
@@ -891,7 +894,7 @@ export function ConnectionsNewRouteScreen({
                   ? () => void startPenPairing({ resumeNodeId: pendingPenNodeId }) : undefined}
                 onOpenSettings={() => void Linking.openSettings()}
                 onEnableNotifications={() => void handleEnableNotifications()}
-                onDone={handlePenDone}
+                onDone={selectingHub && penIdentityState === "identifying" ? undefined : handlePenDone}
               />
             ) : null}
             <MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />
@@ -989,10 +992,7 @@ export function ConnectionsNewRouteScreen({
       {qrApprovalRequest !== null ? (
         <QrApprovalSheet
           request={qrApprovalRequest}
-          onClose={() => {
-            setQrApprovalRequest(null);
-            setScanComplete(false);
-          }}
+          onClose={() => setQrApprovalRequest(null)}
         />
       ) : null}
     </SettingsScreen>

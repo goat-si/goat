@@ -22,6 +22,7 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       remove: vi.fn(),
       leave: vi.fn(),
       alert: vi.fn(),
+      haptic: vi.fn(async (_type: string) => {}),
       confirm: vi.fn(),
       setOptions: vi.fn(),
       createMobilePenPairing: vi.fn(),
@@ -205,8 +206,13 @@ vi.mock("expo-camera", () => ({
   ],
 }));
 vi.mock("expo-haptics", () => ({
-  notificationAsync: vi.fn(async () => {}),
+  notificationAsync: harness.haptic,
   NotificationFeedbackType: { Success: "success", Error: "error" },
+}));
+vi.mock("../src/features/qr-approval/QrApprovalSheet", () => ({
+  QrApprovalSheet: ({ onClose }: { onClose: () => void }) => (
+    <button aria-label="Close approval" onClick={onClose}>QR approval</button>
+  ),
 }));
 vi.mock("../src/components/ui/ListRow", () => ({ ListRow: () => null }));
 vi.mock("../src/components/ui/Dialog", () => ({ alert: harness.alert, confirm: harness.confirm }));

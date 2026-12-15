@@ -25,4 +25,12 @@ describe("offerJoinBoard", () => {
     expect(f.boardAction).toHaveBeenCalledTimes(1); add.mock.calls[0]![0].actionProps.onClick(); await Promise.resolve(); await Promise.resolve();
     expect(f.boardAction).toHaveBeenCalledTimes(2); expect(f.boardAction).toHaveBeenLastCalledWith({ action: "join_thread", boardId: "brd_parent", threadId: "child" });
   });
+  it("offers Open board once joined, which shows the parent's board", async () => {
+    const f = source(true); const openBoard = vi.fn();
+    expect(await offerJoinBoard({ source: f.client, parentThreadId: "parent", parentTitle: "Parent", threadId: "child", openBoard })).toBe(true);
+    add.mock.calls[0]![0].actionProps.onClick(); await Promise.resolve(); await Promise.resolve();
+    const joined = add.mock.calls[1]![0];
+    expect(joined.type).toBe("success"); expect(joined.actionProps.children).toBe("Open board"); expect(openBoard).not.toHaveBeenCalled();
+    joined.actionProps.onClick(); expect(openBoard).toHaveBeenCalledTimes(1);
+  });
 });

@@ -137,6 +137,17 @@ export const layerReporter = Layer.effectDiscard(
       if ((yield* SubscriptionRef.get(registry.networkStatus)) === "offline") return null;
       return selectPrimaryPresenceEnvironmentId(yield* SubscriptionRef.get(registry.entries));
     });
+    const currentEntry = (environmentId: EnvironmentId) =>
+      SubscriptionRef.get(registry.entries).pipe(Effect.map((entries) => entries.get(environmentId)));
+    // Reinstalling an entry closes its supervisor and publishes the new entry before the new
+    // supervisor exists (EnvironmentRegistry `installEntryLocked`), so an entry change is the signal
+    // that a session wait may be watching a supervisor that will never publish one.
+    const entryReplaced = (environmentId: EnvironmentId, entry: unknown) =>
+      SubscriptionRef.changes(registry.entries).pipe(
+        Stream.filter((entries) => entries.get(environmentId) !== entry),
+        Stream.runHead,
+        Effect.flatMap(Option.match({ onNone: () => Effect.never, onSome: () => Effect.void })),
+      );
 
     const reportPresence = (requested: Latch.Latch) =>
       Effect.gen(function* () {
@@ -148,30 +159,36 @@ export const layerReporter = Layer.effectDiscard(
         // Keychain can outlive a transition. Leave its replacement to the same debounce queue.
         const clientId = yield* loadClientId;
         if ((yield* currentTarget) !== primaryEnvId || requested !== transition) return;
-        yield* registry
-          .run(
+        // Returns true only when the registry replaced this environment's supervisor while the
+        // report waited for its session; the caller then asks the registry for the new one.
+        const sendOnCurrentSupervisor = (entry: unknown) =>
+          registry.run(
             primaryEnvId,
             Effect.gen(function* () {
               const supervisor = yield* Effect.serviceOption(
                 EnvironmentSupervisor.EnvironmentSupervisor,
               );
               if (Option.isSome(supervisor)) {
-                if (supervisor.value.target._tag === "Goat2PenConnectionTarget") return;
-                // request() fails immediately without a session. Observe this supervisor once
-                // within the report deadline, releasing the wait on any newer transition.
+                if (supervisor.value.target._tag === "Goat2PenConnectionTarget") return false;
+                // request() fails immediately without a session. Observe this supervisor within
+                // the report deadline, releasing the wait on any newer transition or replacement.
                 const session = supervisor.value.session;
                 if (Option.isNone(yield* SubscriptionRef.get(session))) {
                   const ready = yield* SubscriptionRef.changes(session).pipe(
                     Stream.filter(Option.isSome),
-                    Stream.interruptWhen(requested.await),
+                    Stream.interruptWhen(
+                      Effect.raceFirst(requested.await, entryReplaced(primaryEnvId, entry)),
+                    ),
                     Stream.runHead,
                   );
-                  if (Option.isNone(ready)) return;
+                  if (Option.isNone(ready)) {
+                    return requested === transition && (yield* currentEntry(primaryEnvId)) !== entry;
+                  }
                 }
               }
               // The primary or app state can change while acquiring or waiting for the supervisor.
               const observedAtMs = yield* Clock.currentTimeMillis;
-              if ((yield* currentTarget) !== primaryEnvId || requested !== transition) return;
+              if ((yield* currentTarget) !== primaryEnvId || requested !== transition) return false;
               yield* request(WS_METHODS.serverReportClientActivity, {
                 environmentId: primaryEnvId,
                 clientId,
@@ -186,8 +203,17 @@ export const layerReporter = Layer.effectDiscard(
               });
               // A late success belongs only to the primary that actually sent it.
               target.lastReportedForeground = foreground;
+              return false;
             }),
-          )
+          );
+        yield* Effect.gen(function* () {
+          // Each retry needs a new entry reference, so this cannot spin; one deadline covers all.
+          let replaced = true;
+          while (replaced) {
+            if ((yield* currentTarget) !== primaryEnvId || requested !== transition) return;
+            replaced = yield* sendOnCurrentSupervisor(yield* currentEntry(primaryEnvId));
+          }
+        })
           // Not `ignore`: tearing down an environment mid-request interrupts its report,
           // and an interrupt leaking out here would end the transition listener for good.
           .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause);

@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "Executar comando do provedor",
   "composer.providerSkill": "{provider} Habilidade",
+  "composer.queued.boardWake": "Atualização do quadro",
   "composer.queued.cancelEdit": "Cancelar",
   "composer.queued.cancelEditAria": "Cancelar edição da mensagem na fila",
   "composer.queued.collapseAria": "Recolher mensagens na fila",

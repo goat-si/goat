@@ -3,33 +3,91 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
-const mock = vi.hoisted(() => ({ retry: vi.fn() }));
-vi.mock("./useMobileBoard", () => ({ useMobileBoard: () => ({ state: { status: "error", message: "failed", boardKnown: true }, retry: mock.retry, markRead: vi.fn() }) }));
+const mock = vi.hoisted(() => ({
+  retry: vi.fn(),
+  state: { status: "loading" } as Record<string, unknown>,
+}));
+vi.mock("./useMobileBoard", () => ({ useMobileBoard: () => ({ boardId: "brd_thread", state: mock.state, retry: mock.retry, markRead: vi.fn() }) }));
 vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => [] }));
-vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: false }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (value: string) => value }));
-vi.mock("@react-navigation/elements", async () => { const React = await import("react"); return { HeaderHeightContext: React.createContext(0) }; });
-vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0 }) }));
-vi.mock("react-native", () => ({ Platform: { OS: "ios" }, View: ({ children }: any) => <div>{children}</div>, ScrollView: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Pressable: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button> }));
-vi.mock("./MobileBoardPill", () => ({ MobileBoardPill: () => null }));
-vi.mock("./MobileBoardSheet", () => ({ MobileBoardSheet: () => null }));
-vi.mock("./MobileBoardAdaptiveSplit", () => ({ MobileBoardAdaptiveSplit: () => null }));
+vi.mock("react-native", () => ({ ActivityIndicator: () => <progress />, View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Pressable: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button> }));
+vi.mock("./MobileBoardSheet", () => ({ MobileBoardSheet: ({ visible, children }: any) => (visible ? <section>{children}</section> : null) }));
+vi.mock("./MobileBoardAdaptiveSplit", () => ({ MobileBoardAdaptiveSplit: () => <span>split</span> }));
 vi.mock("./MobileBoardOverview", () => ({ MobileBoardOverview: () => null }));
 vi.mock("./MobileBoardAttention", () => ({ MobileBoardAttention: () => null }));
 vi.mock("./MobileBoardTimeline", () => ({ MobileBoardTimeline: () => null }));
 vi.mock("./MobileBoardSteer", () => ({ MobileBoardSteer: () => null }));
 vi.mock("./MobileBoardRescue", () => ({ MobileBoardRescue: () => null }));
 import { MobileBoardHost } from "./MobileBoardHost";
+import { openBoard, useBoardEntry } from "../../lib/threadBoardEntry";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const environmentId = EnvironmentId.make("env");
+const threadId = ThreadId.make("thread");
+const key = scopedThreadKey(environmentId, threadId);
+function Probe() {
+  const entry = useBoardEntry(key);
+  return <i>{entry === null ? "none" : `${entry.needsYou}/${entry.active}`}</i>;
+}
+function mount() {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = () =>
+    act(() =>
+      root.render(
+        <>
+          <MobileBoardHost environmentId={environmentId} threadId={threadId} canOperateThread />
+          <Probe />
+        </>,
+      ),
+    );
+  render();
+  return { container, render, probe: () => container.querySelector("i")!.textContent, unmount: () => act(() => root.unmount()) };
+}
+
 describe("MobileBoardHost", () => {
-  it("offers retry for a known board after an error", () => {
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    act(() => root.render(<MobileBoardHost environmentId={EnvironmentId.make("env")} threadId={ThreadId.make("thread")} canOperateThread onTopAccessoryHeight={() => {}} />));
-    const button = Array.from(container.querySelectorAll("button")).find(item => item.textContent?.includes("Try again"));
+  it("draws nothing over the thread and opens its sheet through the published entry", () => {
+    mock.state = { status: "loading" };
+    const view = mount();
+    expect(view.probe()).toBe("none");
+    expect(openBoard(key)).toBe(false);
+    mock.state = { status: "ready", patch: { summary: { attentionCount: 2, activeCount: 3, readOnly: false, tombstoned: false }, members: [] } };
+    view.render();
+    expect(view.probe()).toBe("2/3");
+    // No strip: until something opens the Board the host renders nothing at all.
+    expect(view.container.querySelector("section")).toBeNull();
+    expect(view.container.querySelector("button")).toBeNull();
+    act(() => void openBoard(key));
+    expect(view.container.querySelector("section")?.textContent).toContain("split");
+    // A reload keeps the open sheet with a spinner instead of dropping it and popping it back later.
+    mock.state = { status: "loading" };
+    view.render();
+    expect(view.container.querySelector("section progress")).not.toBeNull();
+    expect(view.probe()).toBe("none");
+    mock.state = { status: "ready", patch: { summary: { attentionCount: 0, activeCount: 1, readOnly: false, tombstoned: false }, members: [] } };
+    view.render();
+    expect(view.container.querySelector("section")?.textContent).toContain("split");
+    // A board that is gone closes the sheet.
+    mock.state = { status: "none" };
+    view.render();
+    expect(view.container.querySelector("section")).toBeNull();
+    view.unmount();
+    expect(openBoard(key)).toBe(false);
+  });
+
+  it("keeps a known board in the menu after an error and offers retry in the sheet", () => {
+    mock.state = { status: "error", message: "failed", boardKnown: true };
+    const view = mount();
+    expect(view.probe()).toBe("0/0");
+    act(() => void openBoard(key));
+    const button = Array.from(view.container.querySelectorAll("button")).find((item) => item.textContent === "Try again");
     expect(button).toBeDefined();
     act(() => button!.click());
     expect(mock.retry).toHaveBeenCalledOnce();
-    act(() => root.unmount());
+    mock.state = { status: "error", message: "failed", boardKnown: false };
+    view.render();
+    expect(view.probe()).toBe("none");
+    view.unmount();
   });
 });

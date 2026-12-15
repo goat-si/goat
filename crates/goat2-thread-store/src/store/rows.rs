@@ -37,6 +37,7 @@ impl Store {
             last_checkpoint: None,
             hot_checkpoint_bytes: 0,
             compacting: false,
+            cold_seq: None,
             native_loaded: true,
             subs: Vec::new(),
         }

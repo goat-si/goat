@@ -42,7 +42,6 @@ import {
   startHostedQrLogin,
   useHostedQrLoginStore,
 } from "../hosted/hostedQrAuth.ts";
-import { HostedQrLoginPanel } from "../hosted/HostedQrLoginPanel.tsx";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon, SmartphoneIcon } from "../solarEntry.ts";
 import {
@@ -66,6 +65,9 @@ import {
 // (apps/web/scripts/check-entry-bundle.mjs). Starting a sign-in fetches it ahead of the join; a gate that opens on a join
 // already running fetches it on mount. A chunk that did not load says so in the panel's place, with a retry.
 const AccountMeshJoinPanel = deferredSurface(() => import("./AccountMeshJoinPanel.tsx").then((m) => m.AccountMeshJoinPanel), {
+  failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} />,
+});
+const HostedQrLoginPanel = deferredSurface(() => import("../hosted/HostedQrLoginPanel.tsx").then((m) => m.HostedQrLoginPanel), {
   failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} />,
 });
 /** Fetch the mesh join panel ahead of use. Never rejects: a failed fetch shows where the panel goes. */
@@ -211,6 +213,12 @@ export function CloudAuthGate({
   // A sign-in that could not start for a reason the account store does not hold (no host to ask).
   const [startError, setStartError] = useState<string | null>(null);
 
+  const realGateBlocking = shouldShowCloudAuthGate(snap, false);
+  const [prevRealGateBlocking, setPrevRealGateBlocking] = useState(realGateBlocking);
+  if (prevRealGateBlocking !== realGateBlocking) {
+    setPrevRealGateBlocking(realGateBlocking);
+    if (realGateBlocking && dismissedAfterUnlock) setDismissedAfterUnlock(false);
+  }
   // Keep overlay mounted while inviteSuccess is shown so the user sees confirmation and Continue fires onUnlocked.
   if (dismissedAfterUnlock || (!inviteSuccess && !shouldShowCloudAuthGate(snap, forceVisible))) {
     return null;
@@ -912,7 +920,7 @@ export function CloudAuthGate({
                   className="goat2-onb-btn-secondary"
                   data-auth-gate-hosted-qr=""
                   disabled={snap.busyAction !== null}
-                  onClick={() => void startHostedQrLogin()}
+                  onClick={() => { void HostedQrLoginPanel.preload().catch(() => undefined); void startHostedQrLogin(); }}
                   style={SECONDARY_BTN}
                 >
                   <SmartphoneIcon size={15} />
@@ -925,31 +933,13 @@ export function CloudAuthGate({
           ) : null}
 
           {/* Quiet local-only escape hatch (NO 4: flat borderless resting state, hidden on hosted web) */}
-          {!isWaitlistState && !isMeshJoinReady && !(snap.phase === "loading" && data === null) ? (
-            <footer
-              data-auth-gate-local-footer=""
-              style={{
-                borderTop: `1px solid ${BORDER}`,
-                paddingTop: 12,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 6,
-              }}
-            >
+          {!inviteSuccess && !isMeshJoinReady && !(snap.phase === "loading" && data === null) && (!hideLocalSkip || (snap.pendingLogin === null && activeMeshJoin === null && data !== null && !data.authenticated)) ? (
+            <footer data-auth-gate-local-footer="" style={{ borderTop: `1px solid ${BORDER}`, paddingTop: 12, display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
               {!hideLocalSkip ? (
                 <>
                   {activeMeshJoin?.state !== "waiting_for_online_member" ? (
-                    <button
-                      type="button"
-                      className="goat2-onb-btn-quiet"
-                      data-auth-gate-skip-local=""
-                      onClick={handleSkipLocal}
-                      style={QUIET_BTN}
-                    >
-                      {activeMeshJoin !== null
-                        ? tr("authGate.useWhileWaiting")
-                        : tr("authGate.continueWithoutSignIn")}
+                    <button type="button" className="goat2-onb-btn-quiet" data-auth-gate-skip-local="" onClick={handleSkipLocal} style={QUIET_BTN}>
+                      {isWaitlistState ? tr("authGate.startOnThisComputer") : activeMeshJoin !== null ? tr("authGate.useWhileWaiting") : tr("authGate.continueWithoutSignIn")}
                     </button>
                   ) : null}
                   {activeMeshJoin?.requiresSignIn !== true ? (

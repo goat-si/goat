@@ -93,6 +93,17 @@ pub(super) fn decode(scope: &Scope, value: Value) -> Outcome<Request> {
 }
 
 pub(super) async fn call(host: &Host, v: &View, to: &str, request: Request) -> Outcome<Reply> {
+    call_with_features(host, v, to, request)
+        .await
+        .map(|(reply, _)| reply)
+}
+
+pub(super) async fn call_with_features(
+    host: &Host,
+    v: &View,
+    to: &str,
+    request: Request,
+) -> Outcome<(Reply, super::super::FleetHubFeatures)> {
     require(
         v.members.contains(to) && to != v.me,
         "unbound Hub recipient",
@@ -103,7 +114,7 @@ pub(super) async fn call(host: &Host, v: &View, to: &str, request: Request) -> O
         request,
     })
     .map_err(|_| "invalid Hub request")?;
-    let response = super::super::transfer_rpc(host, to, value).await?;
+    let (response, features) = super::super::transfer_rpc(host, to, value).await?;
     let frame: ResponseFrame = serde_json::from_value(response).map_err(|_| "invalid Hub reply")?;
     let current = host.control_plane().node().ok_or("Hub stopped")?;
     require(
@@ -112,7 +123,7 @@ pub(super) async fn call(host: &Host, v: &View, to: &str, request: Request) -> O
             && current.metrics_view().term == v.term,
         "stale Hub reply",
     )?;
-    Ok(frame.reply)
+    Ok((frame.reply, features))
 }
 
 pub(in crate::bot::auto_hub) async fn receive(
@@ -158,7 +169,7 @@ pub(in crate::bot::auto_hub) async fn receive(
         }
         Request::Complete { digest } => {
             require(peer == v.hub.owner, "invalid Hub writer")?;
-            complete(host, &v, &digest).await?
+            complete(host, &v, &digest, None).await?
         }
         Request::Acknowledge { digest } => {
             require(peer == v.leader, "Hub leader required")?;

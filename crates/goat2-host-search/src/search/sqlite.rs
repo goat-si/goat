@@ -1,7 +1,9 @@
 //! The index file's SQLite connections: per-connection settings, the tokenizer check on open,
 //! auto-vacuum and WAL maintenance.
 
-use std::time::Duration;
+use super::{SearchError, SearchIndex, SearchResult};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -74,14 +76,126 @@ pub(super) fn configure_auto_vacuum(conn: &Connection) -> Result<bool, rusqlite:
     Ok(true)
 }
 
+/// Clears the SQLite progress handler on drop (before the transaction snapshot rolls back),
+/// so subsequent queries and writes do not inherit a deadline.
+pub(super) struct ProgressHandlerGuard<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> ProgressHandlerGuard<'a> {
+    pub(super) fn install(
+        conn: &'a Connection,
+        timeout: Duration,
+        opcodes: i32,
+    ) -> rusqlite::Result<Self> {
+        let start = Instant::now();
+        conn.progress_handler(opcodes.max(1), Some(move || start.elapsed() >= timeout))?;
+        Ok(Self { conn })
+    }
+}
+
+impl Drop for ProgressHandlerGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
+    }
+}
+
+const MERGE_PAGES: i32 = 8;
+const MERGE_BUDGET: Duration = Duration::from_millis(40);
+const MERGES: [&str; 2] = [
+    "INSERT INTO message_search(message_search, rank) VALUES('merge', ?1)",
+    "INSERT INTO pair_search(pair_search, rank) VALUES('merge', ?1)",
+];
+const OPTIMIZES: [&str; 2] = [
+    "INSERT INTO message_search(message_search) VALUES('optimize')",
+    "INSERT INTO pair_search(pair_search) VALUES('optimize')",
+];
+
+fn merge(conn: &Connection, sql: &str, pages: i32) -> rusqlite::Result<bool> {
+    let before = conn.total_changes();
+    conn.execute(sql, [pages])?;
+    // The command itself counts as one change even when FTS5 had no work.
+    Ok(conn.total_changes() - before >= 2)
+}
+
+fn vacuum(conn: &Connection, pages: u32) -> rusqlite::Result<bool> {
+    // Zero means unbounded. Drain the result (one row per reclaimed page).
+    if pages == 0 {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+    let mut rows = stmt.query([])?;
+    let mut freed = 0;
+    while rows.next()?.is_some() {
+        freed += 1;
+    }
+    Ok(freed == pages)
+}
+
+fn nonblocking<T>(
+    conn: &Connection,
+    work: impl FnOnce() -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.busy_timeout(Duration::ZERO)?;
+    let result = work();
+    conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    result
+}
+
+fn truncate_wal(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+        Ok(r.get::<_, i64>(0)? == 0)
+    })
+}
+
+impl SearchIndex {
+    pub(super) fn schedule_merges(&self) {
+        for pending in &self.merge_pending {
+            pending.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn merge_if_idle(&self) {
+        if self
+            .merge_pending
+            .iter()
+            .any(|flag| flag.load(Ordering::Relaxed))
+            && let Ok(conn) = self.write.try_lock()
+        {
+            self.merge_step(&conn);
+        }
+    }
+
+    // One small positive step per pending table, sharing a deadline. Another
+    // idle tick can continue the merge without delaying the queued appends.
+    pub(super) fn merge_step(&self, conn: &Connection) {
+        let started = Instant::now();
+        if let Err(why) = nonblocking(conn, || {
+            let _guard = ProgressHandlerGuard::install(conn, MERGE_BUDGET, 256)?;
+            for (sql, pending) in MERGES.into_iter().zip(&self.merge_pending) {
+                if started.elapsed() >= MERGE_BUDGET {
+                    break;
+                }
+                if pending.swap(false, Ordering::Relaxed) {
+                    // Work done, or a step stopped by its time limit or a busy writer: the next
+                    // idle tick tries this table again.
+                    let more = merge(conn, sql, MERGE_PAGES);
+                    if !matches!(more, Ok(false)) {
+                        pending.store(true, Ordering::Relaxed);
+                    }
+                    more?;
+                }
+            }
+            Ok(())
+        }) {
+            tracing::debug!(%why, "search index FTS maintenance deferred");
+        }
+    }
+}
+
 pub(super) fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    // PRAGMA incremental_vacuum(N) treats N <= 0 as a full freelist vacuum, so guard N > 0.
-    // It yields one row per freed page; step through all rows so up to N pages are reclaimed.
-    if vacuum_pages > 0
-        && let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
-        && let Ok(mut rows) = stmt.query([])
-    {
-        while let Ok(Some(_)) = rows.next() {}
+    if let Err(why) = vacuum(conn, vacuum_pages) {
+        tracing::debug!(%why, "search index incremental vacuum deferred");
     }
     let passive: rusqlite::Result<(i64, i64, i64)> =
         conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
@@ -92,15 +206,7 @@ pub(super) fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bo
         Err(_) => false,
     };
     if can_truncate {
-        let _ = conn.busy_timeout(Duration::ZERO);
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        });
-        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+        let _ = nonblocking(conn, || truncate_wal(conn));
     }
 }
 
@@ -115,4 +221,177 @@ pub(super) fn message_tokenizer_ok(conn: &Connection) -> rusqlite::Result<bool> 
         .optional()?
         .flatten();
     Ok(sql.is_none_or(|sql| is_trigram_table(&sql)))
+}
+
+/// Storage snapshots use SQLite's logical database length plus the on-disk WAL.
+/// A busy WAL reader may defer truncation even when the other work finished.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchStorageCompaction {
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    pub freelist_pages_before: u32,
+    pub freelist_pages_after: u32,
+    pub incremental_vacuum_enabled: bool,
+    /// A legacy index exceeded the size cap for its one-time full VACUUM.
+    pub migration_skipped_size: bool,
+    pub wal_truncated: bool,
+    pub finished: bool,
+    /// The request deadline or an individual FTS step's time limit was reached.
+    pub budget_exhausted: bool,
+}
+
+struct Snapshot {
+    bytes: u64,
+    free: u32,
+    incremental: bool,
+    migration_skipped_size: bool,
+}
+
+impl SearchIndex {
+    /// Run on a blocking worker. FTS and vacuum steps release the writer between
+    /// transactions. SQLite deadlines are cooperative (a checkpoint or I/O may
+    /// finish after the deadline). Readers retain their existing WAL snapshots.
+    pub fn compact_storage(&self, budget: Duration) -> SearchResult<SearchStorageCompaction> {
+        let _exclusive = self
+            .compaction
+            .try_lock()
+            .map_err(|_| SearchError::CompactionInProgress)?;
+        let work = Compactor {
+            index: self,
+            started: Instant::now(),
+            budget,
+        };
+        let before = self.storage_snapshot()?;
+        let truncated = work.run(before.incremental)?;
+        let after = self.storage_snapshot()?;
+        Ok(SearchStorageCompaction {
+            bytes_before: before.bytes,
+            bytes_after: after.bytes,
+            freelist_pages_before: before.free,
+            freelist_pages_after: after.free,
+            incremental_vacuum_enabled: after.incremental,
+            migration_skipped_size: after.migration_skipped_size,
+            wal_truncated: truncated == Some(true),
+            finished: truncated == Some(true) && after.free == 0 && after.incremental,
+            budget_exhausted: truncated.is_none(),
+        })
+    }
+
+    fn storage_snapshot(&self) -> SearchResult<Snapshot> {
+        // Do not wait behind indexing or borrow the reader used by live searches.
+        let writer = self.write.try_lock();
+        let reader;
+        let conn = match &writer {
+            Ok(conn) => &**conn,
+            Err(_) => {
+                reader = Connection::open_with_flags(
+                    &self.path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?;
+                reader.busy_timeout(Duration::ZERO)?;
+                configure_connection(&reader)?;
+                &reader
+            }
+        };
+        let pages: u32 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+        let page_size: u32 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+        let free = conn.pragma_query_value(None, "freelist_count", |r| r.get(0))?;
+        let incremental =
+            conn.pragma_query_value(None, "auto_vacuum", |r| Ok(r.get::<_, i64>(0)? == 2))?;
+        let migration_skipped_size = !incremental
+            && conn
+                .prepare("SELECT 1 FROM meta WHERE key = ?1 AND value = 'skipped_size'")?
+                .exists([META_AUTO_VACUUM_MIGRATION_ATTEMPTED])?;
+        let mut wal = self.path.as_os_str().to_owned();
+        wal.push("-wal");
+        let wal_bytes = match std::fs::metadata(wal) {
+            Ok(meta) => meta.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Snapshot {
+            bytes: u64::from(pages) * u64::from(page_size) + wal_bytes,
+            free,
+            incremental,
+            migration_skipped_size,
+        })
+    }
+}
+
+struct Compactor<'a> {
+    index: &'a SearchIndex,
+    started: Instant,
+    budget: Duration,
+}
+
+impl Compactor<'_> {
+    /// None means out of time. Some reports whether the WAL could be truncated.
+    fn run(&self, incremental: bool) -> rusqlite::Result<Option<bool>> {
+        if !incremental
+            && self
+                .step(self.budget, |conn| {
+                    self.index.migrate_auto_vacuum_locked(conn)
+                })?
+                .is_none()
+        {
+            return Ok(None);
+        }
+        // https://sqlite.org/fts5.html#the_optimize_command: one statement per table, so a
+        // deadline rolls it back whole. (Starting an incremental optimize with a negative merge
+        // and continuing it with positive steps left a real 39 MB index larger than before.)
+        for sql in OPTIMIZES {
+            if self
+                .step(self.budget, |conn| conn.execute(sql, []).map(|_| ()))?
+                .is_none()
+            {
+                return Ok(None);
+            }
+        }
+        loop {
+            match self.step(self.budget, |conn| {
+                vacuum(conn, SQLITE_INCREMENTAL_VACUUM_PAGES)
+            })? {
+                Some(true) => continue,
+                Some(false) => break,
+                None => return Ok(None),
+            }
+        }
+        self.step(self.budget, truncate_wal)
+    }
+
+    fn step<T>(
+        &self,
+        limit: Duration,
+        work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<Option<T>> {
+        let conn = loop {
+            let remaining = self.budget.saturating_sub(self.started.elapsed());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            match self.index.write.try_lock() {
+                Ok(conn) => break conn,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(remaining.min(Duration::from_millis(1)))
+                }
+            }
+        };
+        let remaining = self.budget.saturating_sub(self.started.elapsed());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        let result = nonblocking(&conn, || {
+            let _guard = ProgressHandlerGuard::install(&conn, remaining.min(limit), 256)?;
+            work(&conn)
+        });
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
 }

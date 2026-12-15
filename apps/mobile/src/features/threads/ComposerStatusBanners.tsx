@@ -136,6 +136,8 @@ function ComposerTasksBanner(props: {
   );
 }
 
+const ACTIVITY_CARD = "mx-4 mb-2 rounded-[20px] border border-border bg-card-alt px-3.5";
+
 function ComposerGoalBanner(props: {
   readonly presentation: ProviderGoalPresentation;
   readonly goalStatus: OrchestrationV2ProviderGoal["status"];
@@ -164,7 +166,7 @@ function ComposerGoalBanner(props: {
   const canPause = props.goalStatus === "active";
 
   return (
-    <View className="mx-4 mb-2 gap-1.5 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5">
+    <View className={`${ACTIVITY_CARD} gap-1.5 py-2.5`}>
       <View className="flex-row items-center gap-2">
         <SymbolView
           name="target"
@@ -285,10 +287,70 @@ function ComposerBackgroundWorkBanner(props: {
   );
 }
 
+export interface ComposerPersistenceBannerModel {
+  readonly title: string;
+  readonly state: string;
+  readonly paused: boolean;
+  readonly actions: ReadonlyArray<{
+    readonly key: "pause" | "resume" | "stop";
+    readonly label: string;
+    /** A pending action keeps its place, with no callable command until the server confirms. */
+    readonly onPress?: () => void;
+  }>;
+}
+
+/** Persistence mode status in the Goal banner's card: monochrome symbol, semibold title, text actions.
+ * The title and state wrap instead of truncating (large type, 320pt phones, long translations), and the
+ * actions move to their own line once the text would get narrower than 160pt. */
+function ComposerPersistenceBanner(props: { readonly model: ComposerPersistenceBannerModel }) {
+  const { model } = props;
+  return (
+    <View
+      testID="composer-persistence-banner"
+      className={`${ACTIVITY_CARD} min-h-[48px] flex-row flex-wrap items-center gap-x-2`}
+    >
+      <View
+        accessible
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={`${model.title} · ${model.state}`}
+        className="min-w-0 grow shrink basis-[160px] flex-row items-center gap-2 py-2.5"
+      >
+        <SymbolView
+          name={model.paused ? "pause" : "infinity"}
+          size={14}
+          tintColorClassName="accent-foreground"
+          type="monochrome"
+        />
+        <Text className="min-w-0 shrink text-xs text-foreground-secondary">
+          <Text className="font-goat-semibold text-xs text-foreground">{model.title}</Text>
+          {` · ${model.state}`}
+        </Text>
+      </View>
+      {model.actions.length > 0 ? (
+        <View className="ms-auto max-w-full shrink flex-row flex-wrap items-center justify-end gap-1">
+          {model.actions.map((action) => (
+            <Pressable
+              key={action.key}
+              accessibilityRole="button"
+              accessibilityLabel={action.label}
+              accessibilityState={{ disabled: !action.onPress }}
+              disabled={!action.onPress}
+              onPress={action.onPress}
+              className={`min-h-[48px] min-w-[48px] max-w-full items-center justify-center px-1 active:opacity-70 ${!action.onPress ? "opacity-50" : ""}`}
+            >
+              <Text className="font-goat-medium text-xs text-foreground">{action.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * Stacked status banners docked directly above the mobile composer:
- * plan/todo task progress, provider goal progress, and overflow pending background work
- * (normally folded into `FloatingWorkingControl` unless the phone width cannot fit it).
+ * plan/todo task progress, provider goal progress, persistence mode status, and overflow pending
+ * background work (normally folded into `FloatingWorkingControl` unless the phone width cannot fit it).
  * Shares presentation wording with desktop via `@goat2/client-runtime/state/thread-execution`.
  */
 export function ComposerStatusBanners(props: {
@@ -305,6 +367,7 @@ export function ComposerStatusBanners(props: {
     | ((action: "resume" | "pause" | "clear", failureMessage: string) => void)
     | undefined;
   readonly onSendGoalCommand?: ((text: string, failureMessage: string) => void) | undefined;
+  readonly persistence?: ComposerPersistenceBannerModel | null | undefined;
 }) {
   const goalPresentation =
     props.goal !== null ? presentProviderGoal(props.goal, props.activeThreadBusy) : null;
@@ -312,7 +375,8 @@ export function ComposerStatusBanners(props: {
   // Match Web ThreadComposerBannerStack.tsx:85-90,215,235: hide and collapse tasks while an approval or question drawer is open.
   const showTasks = props.tasks !== null && !props.hasBlockingTopDrawer;
 
-  if (!showTasks && goalPresentation === null && backgroundPresentation === null) {
+  const persistence = props.persistence ?? null;
+  if (!showTasks && goalPresentation === null && backgroundPresentation === null && persistence === null) {
     return null;
   }
 
@@ -337,6 +401,7 @@ export function ComposerStatusBanners(props: {
           onSendCommand={props.onSendGoalCommand}
         />
       ) : null}
+      {persistence !== null ? <ComposerPersistenceBanner model={persistence} /> : null}
       {props.tasks !== null ? (
         <ComposerTasksBanner snapshot={props.tasks} hidden={props.hasBlockingTopDrawer} />
       ) : null}

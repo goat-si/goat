@@ -16,6 +16,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useSyncExternalStore,
   useRef,
   useState,
@@ -28,6 +29,7 @@ import type Animated from "react-native-reanimated";
 
 import { useSafeGT } from "../../i18n/safeGT";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
+import { useStableCallback } from "../../lib/useStableCallback";
 import type { ComposerEditorHandle } from "../../native/GoatComposerEditor";
 import {
   GoatBotAnsweringChip,
@@ -79,6 +81,8 @@ export interface GoatBotComposerPaneProps {
   readonly visible: boolean;
   readonly foreground?: boolean | undefined;
   readonly openerCovered: boolean;
+  /** The owner this chat's settings sheet presents under (the session's settingsOwnerId). */
+  readonly settingsOwnerId: string;
   readonly homeOpen: boolean;
   readonly member: BotProfile | null;
   readonly taskId?: ChannelTaskId | undefined;
@@ -359,6 +363,19 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
     [attachments.length, focusInput, homeOpen, intake, locked, replaceText, stopAnswering, text],
   );
 
+  // The + keeps its props while the person types: New routine reads the box when it is pressed, and
+  // the pick target changes only with the draft's files or the server's upload limit.
+  const newRoutine = useStableCallback(() => {
+    draft(GOAT_BOT_NEW_ROUTINE_DRAFT);
+  });
+  const pickTarget = files.target;
+  const maxUploadBytes = attachmentSupport?.maxUploadBytes;
+  const attach = useMemo(
+    () => (maxUploadBytes === undefined ? null : pickTarget(maxUploadBytes)),
+    // The target reads the draft's file count when it is built, so a change of files builds a new one.
+    [pickTarget, maxUploadBytes, attachments],
+  );
+
   const dismiss = useCallback(() => {
     inputRef.current?.blur();
     Keyboard.dismiss();
@@ -458,7 +475,7 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
 
   const openModelSettings = useGoatBotSettingsSheet({
     menu: modelMenu,
-    ownerId: `goat-bot:${historyEnvironmentId ?? ""}:${member?.botId ?? "main"}`,
+    ownerId: props.settingsOwnerId,
     editorRef: inputRef,
     prompt: text,
     onPromptChange: replacePrompt,
@@ -513,16 +530,13 @@ function DraftPane(props: GoatBotComposerPaneProps & { address: DraftAddress | n
           <GoatBotComposerMenu
             shown={visible && foreground !== false && !openerCovered && !homeOpen}
             disabled={!canSend}
-            attach={attachmentSupport ? files.target(attachmentSupport.maxUploadBytes) : null}
-            onNewRoutine={canSend ? () => draft(GOAT_BOT_NEW_ROUTINE_DRAFT) : undefined}
+            attach={attach}
+            onNewRoutine={canSend ? newRoutine : undefined}
             onResetSession={canSend ? onClearSession : undefined}
             onResetBotMemory={canSend ? onResetBotMemory : undefined}
           />
-        ) : attachmentSupport ? (
-          <GoatBotAttachButton
-            disabled={!canSend}
-            {...files.target(attachmentSupport.maxUploadBytes)}
-          />
+        ) : attach ? (
+          <GoatBotAttachButton disabled={!canSend} {...attach} />
         ) : null
       }
     >

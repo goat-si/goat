@@ -375,6 +375,7 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     caps.as_array_mut()
         .unwrap()
         .push(json!(goat2_contracts::LIVE_ACCESS_CAPABILITY));
+    caps.as_array_mut().unwrap().push(json!("board_ws/1"));
     // Per-frame zstd on JSON frames and its pinned dictionary follow GOAT2_CLIENT_WS_ZSTD (served unless 0/false/off, P14-3).
     if goat2_host::ws::client_ws_zstd_from_env(
         std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
@@ -659,12 +660,21 @@ async fn phone_storage_capability_is_hidden_and_command_denied() {
     .unwrap();
     let (status, _) = until(&mut ws, |f| f["type"] == "host_status").await;
     assert_ne!(status["storageMeasure"], true, "{status}");
+    assert_ne!(status["storageCompact"], true, "{status}");
     ws.send(Message::text(
         json!({"type":"measure_storage","reqId":"storage","clientRequestId":"storage"}).to_string(),
     ))
     .await
     .unwrap();
     let (denied, _) = until(&mut ws, |f| f["reqId"] == "storage").await;
+    assert_eq!(denied["type"], "error", "{denied}");
+    assert_eq!(denied["code"], "not_authorized", "{denied}");
+    ws.send(Message::text(
+        json!({"type":"compact_storage","reqId":"compact","clientRequestId":"compact"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (denied, _) = until(&mut ws, |f| f["reqId"] == "compact").await;
     assert_eq!(denied["type"], "error", "{denied}");
     assert_eq!(denied["code"], "not_authorized", "{denied}");
     h.host.shutdown().await;

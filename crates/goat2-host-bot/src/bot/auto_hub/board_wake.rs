@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use goat2_board::WakeConfirm;
 use goat2_contracts::{BoardId, PoolOwnerPhase, ThreadId};
 use goat2_host_core::mcp::remote_dispatch::{open_and_handshake_peer_rpc, rpc_round_trip};
 use goat2_host_peer::board_wake::{BoardWakeOutbox, DeadReason, OutboxEntry};
@@ -163,6 +164,16 @@ fn hub_authority(host: &Host) -> (bool, Option<BoardWakeAuthority>) {
 pub(crate) async fn pass(host: &Host) -> Result<(), String> {
     let (may_wake, authority) = hub_authority(host);
     let now = now_ms();
+    let outbox = BoardWakeOutbox::at(&host.options().data_dir);
+    // A merged wake whose own push wake was dead-lettered offers what it folded on its own again.
+    let box_ = outbox.clone();
+    let dead: BTreeSet<String> = (tokio::task::spawn_blocking(move || box_.dead()).await)
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.wake.wake_id)
+        .collect();
     let (mut offered, mut covered, mut wanted, mut held) = (
         Vec::new(),
         BTreeSet::new(),
@@ -181,19 +192,23 @@ pub(crate) async fn pass(host: &Host) -> Result<(), String> {
             held.insert(child.board.clone());
         }
         let key = child.board.clone();
+        // One wake per thread ([goat2_board::merge_wakes]): a mention that also satisfies a parked
+        // board.wait is sent once, and the waiter is closed with it ([send]).
         let pending = host
             .board()
             .with_store(move |s| match s.summary(&key)? {
-                Some(_) => Ok(Some((s.pending_wakes(&key)?, s.pending_deliveries(&key)?))),
+                Some(_) => Ok(Some(s.owed_wakes(&key)?)),
                 None => Ok(None),
             })
             .await;
-        let Ok(Some((wakes, deliveries))) = pending else {
+        let Ok(Some(wakes)) = pending else {
             covered.remove(&(child.board.clone(), child.thread.clone()));
             continue;
         };
         let auth = if bot { authority.clone() } else { None };
-        let mut offer = |cause, expires| {
+        // `send`: offer it; otherwise it is only still wanted (a wake folded into another one is
+        // not offered, but one an earlier pass already queued is not withdrawn either).
+        let mut offer = |cause, expires, send: bool| {
             let wake = BoardPushWake::new(
                 child.board.clone(),
                 child.thread.clone(),
@@ -202,28 +217,20 @@ pub(crate) async fn pass(host: &Host) -> Result<(), String> {
                 auth.clone(),
             );
             wanted.insert(wake.wake_id.clone());
-            offered.push((child.node.clone(), wake));
+            if send {
+                offered.push((child.node.clone(), wake));
+            }
         };
-        for (waiter, _) in wakes.into_iter().filter(|(_, t)| *t == child.thread) {
-            let cause = BoardWakeCause::Waiter {
-                waiter_id: waiter.waiter_id,
-                after_seq: waiter.after_seq,
-            };
-            offer(cause, waiter.expires_at_ms);
-        }
-        for d in deliveries
-            .into_iter()
-            .filter(|d| d.thread_key == child.thread)
-        {
-            let cause = BoardWakeCause::Delivery {
-                event_id: d.event_id,
-                member_id: d.member_id,
-                urgent: d.urgent,
-            };
-            offer(cause, now.saturating_add(MENTION_TTL_MS));
+        for wake in wakes.into_iter().filter(|w| w.thread == child.thread) {
+            let (cause, expires) = cause_of(&wake.confirm, now);
+            // A folded waiter is offered on its own once this wake's own push wake is dead.
+            let primary_dead = dead.contains(&BoardPushWake::id_for(&child.thread, &cause));
+            offer(cause, expires, true);
+            for (cause, expires) in wake.also.iter().map(|c| cause_of(c, now)) {
+                offer(cause, expires, primary_dead);
+            }
         }
     }
-    let outbox = BoardWakeOutbox::at(&host.options().data_dir);
     let access = host.memory().peer_access();
     let box_ = outbox.clone();
     let due = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<OutboxEntry>> {
@@ -289,21 +296,69 @@ async fn send(host: &Host, outbox: &BoardWakeOutbox, entry: OutboxEntry) -> Resu
     if !delivered {
         return Ok(());
     }
-    // The receiver holds its receipt: the board stops offering this wake.
+    // The receiver holds its receipt: the board stops offering this wake, and the waiters folded
+    // into it first, so what a crash leaves owed is this wake's own id.
     let board = wake.board_id.clone();
     host.board()
-        .with_store(move |s| match wake.cause {
-            BoardWakeCause::Waiter { waiter_id, .. } => {
-                s.close_waiter(&board, &waiter_id, "woken_remote").map(drop)
+        .with_store(move |s| {
+            let merged = (s.owed_wakes(&board)?.into_iter())
+                .find(|w| w.thread == wake.thread_id && is_cause(&w.confirm, &wake.cause));
+            if let Some(merged) = merged {
+                s.confirm_folded(&merged)?;
             }
+            match wake.cause {
+                BoardWakeCause::Waiter { waiter_id, .. } => {
+                    s.close_waiter(&board, &waiter_id, "woken_remote").map(drop)
+                }
+                BoardWakeCause::Delivery {
+                    event_id,
+                    member_id,
+                    ..
+                } => s.mark_accepted(&board, &event_id, &member_id).map(drop),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The push wake cause of a board wake's confirm, and when it stops being sent.
+fn cause_of(confirm: &WakeConfirm, now: u64) -> (BoardWakeCause, u64) {
+    match confirm {
+        WakeConfirm::Waiter(waiter) | WakeConfirm::Timeout(waiter) => {
+            let cause = BoardWakeCause::Waiter {
+                waiter_id: waiter.waiter_id.clone(),
+                after_seq: waiter.after_seq,
+            };
+            (cause, waiter.expires_at_ms)
+        }
+        WakeConfirm::Delivery(d) => {
+            let cause = BoardWakeCause::Delivery {
+                event_id: d.event_id.clone(),
+                member_id: d.member_id.clone(),
+                urgent: d.urgent,
+            };
+            (cause, now.saturating_add(MENTION_TTL_MS))
+        }
+    }
+}
+
+/// Whether a board wake's own confirm is the one a push wake was sent for.
+fn is_cause(confirm: &WakeConfirm, cause: &BoardWakeCause) -> bool {
+    match (confirm, cause) {
+        (
+            WakeConfirm::Waiter(w) | WakeConfirm::Timeout(w),
+            BoardWakeCause::Waiter { waiter_id, .. },
+        ) => w.waiter_id == *waiter_id,
+        (
+            WakeConfirm::Delivery(d),
             BoardWakeCause::Delivery {
                 event_id,
                 member_id,
                 ..
-            } => s.mark_accepted(&board, &event_id, &member_id).map(drop),
-        })
-        .await
-        .map_err(|e| e.to_string())
+            },
+        ) => d.event_id == *event_id && d.member_id == *member_id,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

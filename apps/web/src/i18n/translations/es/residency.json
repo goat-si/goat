@@ -1,6 +1,7 @@
 {
   "residency.firstCloseDismiss": "Descartar",
   "residency.firstCloseNotice": "GOAT sigue en ejecución en la barra de menús · Cambiar en Ajustes",
+  "residency.firstCloseNoticeTray": "GOAT sigue en ejecución en la bandeja del sistema · Cambiar en Ajustes",
   "residency.firstCloseSettingsAction": "Ajustes",
   "residency.quitBody": "Mantén GOAT en ejecución en segundo plano para que terminen las ejecuciones activas, o sal ahora.",
   "residency.quitConfirm": "Salir",

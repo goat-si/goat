@@ -1026,6 +1026,16 @@ impl AcpFlavor for Antigravity {
     fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
         antigravity_subagent::subagent_update(tool)
     }
+    fn is_provisional_subagent_tool(&self, tool: &ToolState) -> bool {
+        antigravity_subagent::provisional_swarm_add(tool)
+    }
+    fn subagent_batch(
+        &self,
+        tool: &ToolState,
+        update: &SubagentUpdate,
+    ) -> Option<(crate::flavor::SubagentBatch, Vec<SubagentUpdate>)> {
+        antigravity_subagent::subagent_batch(tool, update)
+    }
     /// v1 `subagentsIdleOnTurnCompletion: true` (AntigravityAdapterV2.ts:257), mapped to
     /// `TurnItemStatus::Completed` in GOAT 2 so host/store/UI treat settled subagents as terminal.
     fn subagents_complete_on_turn_completion(&self) -> bool {
@@ -1056,7 +1066,11 @@ impl AcpFlavor for Antigravity {
         }
         // A child its parent stopped (`manage_subagents` kill) only has its record marked: its
         // own transcript may end anywhere, even in a line cut off mid-write.
-        if super::antigravity_transcript::child_killed(&profile, parent_session, child_session) {
+        use super::antigravity_transcript::{SwarmState, swarm_state};
+        let state = swarm_state(&profile, parent_session, child_session);
+        if matches!(state, Some(SwarmState::Killed))
+            || super::antigravity_transcript::child_killed(&profile, parent_session, child_session)
+        {
             return Some(crate::flavor::ChildIdle {
                 final_response: None,
                 model: None,
@@ -1065,12 +1079,13 @@ impl AcpFlavor for Antigravity {
                 permanent_stop: true,
             });
         }
-        super::antigravity_transcript::child_idle_for_parent(
+        let idle = super::antigravity_transcript::child_idle_for_parent(
             &profile,
             parent_session,
             child_session,
             scrub,
-        )
+        )?;
+        (idle.stopped || !matches!(state, Some(SwarmState::Working))).then_some(idle)
     }
     fn known_subagent_sessions(&self, parent_session: &str) -> std::collections::HashSet<String> {
         let profile = self.profile_key();

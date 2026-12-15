@@ -66,6 +66,15 @@ macro_rules! command_value_core {
             #[ts(optional)]
             #[schemars(with = "StorageMeasurement")]
             pub storage_measurement: Option<Box<StorageMeasurement>>,
+            /// `compact_storage`: what the pass did.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "StorageCompaction")]
+            pub storage_compaction: Option<Box<StorageCompaction>>,
             /// `device_settings`: the device service's JSON for that step.
             #[serde(
                 default,

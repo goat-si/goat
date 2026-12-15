@@ -1195,3 +1195,54 @@ async fn a_posts_run_on_record_is_never_replaced_and_a_refused_post_leaves_none(
     );
     t.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_internal_steer_withholds_the_scheduled_result() {
+    use goat2_host::scheduled_tasks::{CreateTaskRequest, LastRunStatus};
+
+    let t = setup_with(|opts| {
+        opts.scheduler_runner = Some(Arc::new(goat2_host_scheduler::SchedulerDispatch));
+    })
+    .await;
+    let (a, b, _) = bots(&t);
+    let task = t
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Report".into(),
+            prompt: "Report progress".into(),
+            bound_thread_id: Some(b.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    let task_id = task.scheduled_task_id;
+    t.host.run_scheduled_task_now(&task_id, None).await.unwrap();
+    let routine = caller(&t, &b).await;
+    board_delivery(&t, &a, "board-review", "Coordinate with Scout").await;
+    let from = caller(&t, &a).await;
+    ok(&send(&t, &from, &b, "internal-review", Some(InputMode::Steer)).await);
+    eventually("board hand-off bound to the routine", || {
+        reply_sink::run_sink(&t.host, &routine.run_id) == ReplySink::InternalBoard
+    })
+    .await;
+    assert_eq!(active_run(&t, &b), Some(routine.run_id.clone()));
+    finish(&t, &b, "Internal board answer").await;
+    let view = || {
+        t.host
+            .scheduled_tasks()
+            .get_task_view(&task_id)
+            .unwrap()
+            .unwrap()
+    };
+    eventually("scheduled settlement", || {
+        view().last_run_status == LastRunStatus::Succeeded
+    })
+    .await;
+    assert!(
+        person_lines(&t, &b).is_empty(),
+        "internal answer reached the person"
+    );
+    assert_eq!(view().last_run.unwrap().notification_suppressed, Some(true));
+    t.host.shutdown().await;
+}

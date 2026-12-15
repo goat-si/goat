@@ -373,6 +373,8 @@ pub(super) async fn host_status(
                         storage_measure: local
                             && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),
+                        // Settings > Storage > Compact storage (ws/storage_compact.rs): local UI windows only.
+                        storage_compact: local,
                         remote_secret_answers: true,
                         // lane goat2_decision_free_text: a typed answer to a durable decision.
                         // The actor takes resolve_request answered + text on a decision, and

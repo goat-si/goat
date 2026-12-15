@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use goat2_contracts::{
     BoardErrorCode, BoardId, BoardMembersInput, BoardMembership, BoardMembershipOrigin,
-    BoardTrustPartition, ParentWakePolicy, ThreadCard, ThreadId,
+    BoardTrustPartition, ThreadCard, ThreadId,
 };
 use goat2_host_ports::board::{
     AuthenticatedPrincipal, BoardCaller, BoardEffectiveWakePolicy, BoardError, BoardServiceError,
@@ -154,12 +154,9 @@ impl Access {
             }
             owner_partition
         };
-        let wake = match &self.card.parent {
-            Some(parent) if parent.thread_id == self.owner => {
-                BoardEffectiveWakePolicy::from_parent(&parent.wake_policy)
-            }
-            _ => BoardEffectiveWakePolicy::from_parent(&ParentWakePolicy::default()),
-        };
+        // board_only unless the creating child's link to the owner is escalation_only.
+        let link = (self.card.parent.as_ref()).filter(|parent| parent.thread_id == self.owner);
+        let wake = BoardEffectiveWakePolicy::for_new_board(link.map(|parent| &parent.wake_policy));
         host.board()
             .create_board(self.owner.clone(), owner_partition, wake)
             .await?;

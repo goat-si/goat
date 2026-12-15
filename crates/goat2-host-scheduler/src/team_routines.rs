@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotId, BotRole, InputMode, InputSource, LogEvent, RunOutcome, RuntimeMode, ThreadId,
+    BotId, BotRole, InputMode, InputSource, LogEvent, RunId, RunOutcome, RuntimeMode, ThreadId,
     TurnItemBody,
 };
 use goat2_host_ports::scheduled_tasks::{ScheduleError, StoredSchedule};
@@ -356,10 +356,12 @@ impl TeamRoutineExecutor {
     /// Executes `spec` against `host`, enforcing routine/step `gate_script` 0-token pre-checks,
     /// privilege ceilings, Pool brain fence, recursion guards, bounded parallelism, and redacted
     /// nonce-framed inter-step outputs.
+    /// `task_id` owns the steps' queued inputs: deleting that schedule purges them.
     pub async fn execute(
         runner: &Runner,
         host: &Host,
         spec: &TeamRoutineSpec,
+        task_id: &str,
         firing_id: &str,
         cwd: &Path,
         caller_mode: &RuntimeMode,
@@ -499,6 +501,7 @@ impl TeamRoutineExecutor {
                 let runner_clone = runner.clone();
                 let firing_owned = firing_id.to_owned();
                 let routine_id = spec.id.clone();
+                let task_id = task_id.to_owned();
                 let cwd_owned = cwd.to_path_buf();
                 let mode_owned = caller_mode.clone();
 
@@ -520,6 +523,7 @@ impl TeamRoutineExecutor {
                         &runner_clone,
                         &host_clone,
                         &routine_id,
+                        &task_id,
                         &firing_owned,
                         &step_owned,
                         rendered_prompt,
@@ -584,6 +588,7 @@ async fn execute_single_step(
     runner: &Runner,
     host: &Host,
     routine_id: &str,
+    task_id: &str,
     firing_id: &str,
     step: &TeamRoutineStep,
     mut prompt: String,
@@ -699,7 +704,8 @@ async fn execute_single_step(
     // after), so it cannot create or fire schedules; the bot's session thread stays unmarked.
     let active_step = goat2_host_ports::scheduled_tasks::guards::ActiveRunGuard::register(
         runner.active_runs(),
-        format!("team-routine:{routine_id}"),
+        // Multiple schedules may reference the same routine. Deletion targets only its own steps.
+        task_id.to_owned(),
         step_req_id.clone(),
         tid.clone(),
         false,
@@ -779,7 +785,7 @@ async fn execute_single_step(
                     LogEvent::RunFinished(finished)
                         if tracked_run.as_ref() == Some(&finished.run_id) =>
                     {
-                        return Ok(finished.outcome.clone());
+                        return Ok((finished.run_id.clone(), finished.outcome.clone()));
                     }
                     _ => {}
                 },
@@ -801,6 +807,11 @@ async fn execute_single_step(
             loop {
                 match live_rx.recv().await {
                     Ok(ThreadLive::Line(line)) => match &line.event {
+                        LogEvent::InputChanged(change)
+                            if change.input_id == input_id && change.cancelled == Some(true) =>
+                        {
+                            return;
+                        }
                         LogEvent::RunStarted(rs)
                             if tracked_run.is_none() && rs.input_ids.contains(&input_id) =>
                         {
@@ -823,8 +834,8 @@ async fn execute_single_step(
     }
 
     match wait_res {
-        Ok(Ok(RunOutcome::Completed)) => {
-            let output = read_redacted_last_assistant_output(host, &tid);
+        Ok(Ok((run_id, RunOutcome::Completed))) => {
+            let output = read_redacted_last_assistant_output(host, &tid, &run_id);
             TeamStepResult {
                 step_id: step.id.clone(),
                 bot_id: Some(bot.bot_id.as_str().to_owned()),
@@ -834,7 +845,7 @@ async fn execute_single_step(
                 error: None,
             }
         }
-        Ok(Ok(outcome)) => TeamStepResult {
+        Ok(Ok((_, outcome))) => TeamStepResult {
             step_id: step.id.clone(),
             bot_id: Some(bot.bot_id.as_str().to_owned()),
             thread_id: Some(tid.as_str().to_owned()),
@@ -861,7 +872,11 @@ async fn execute_single_step(
     }
 }
 
-fn read_redacted_last_assistant_output(host: &Host, tid: &ThreadId) -> Option<String> {
+fn read_redacted_last_assistant_output(
+    host: &Host,
+    tid: &ThreadId,
+    run_id: &RunId,
+) -> Option<String> {
     let last = host.store().last_seq(tid)?;
     let (lines, _) = host
         .store()
@@ -870,6 +885,8 @@ fn read_redacted_last_assistant_output(host: &Host, tid: &ThreadId) -> Option<St
     let values = host.approval_values();
     for line in lines.iter().rev() {
         if let LogEvent::ItemCompleted(done) = &line.event
+            && &done.run_id == run_id
+            && done.item.parent_item_id.is_none()
             && let TurnItemBody::AssistantMessage { text, .. } = &done.item.body
         {
             let trimmed = text.trim();

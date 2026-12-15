@@ -53,7 +53,7 @@ export function localizedOnboardingErrorCopy(
       return {
         title: gt("Removed from machine"),
         guidance: gt(
-          "{machine} no longer lists this phone. Pair it again from Settings › Machines › Devices on {machine}.",
+          "{machine} no longer lists this phone. Pair it again from Settings › Machines › Devices that can connect › Pair a device on {machine}.",
           { machine },
         ),
       };

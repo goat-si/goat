@@ -6,19 +6,29 @@ export type MobileBotChatTabAction =
   | { readonly op: "close"; readonly threadId: ThreadId }
   | { readonly op: "reopen" };
 
-/** The session is always first, even when an older profile omits it from chatTabs. */
-export function mobileBotOpenChats<T extends string>(bot: {
+type ChatTab<T extends string> = { readonly threadId: T; readonly closedAt?: string };
+interface ChatProfile<T extends string> {
   readonly sessionThreadId: T;
-  readonly chatTabs?: ReadonlyArray<{ readonly threadId: T; readonly closedAt?: string }> | undefined;
-}): T[] {
-  return [bot.sessionThreadId, ...(bot.chatTabs ?? [])
-    .filter((tab) => !tab.closedAt && tab.threadId !== bot.sessionThreadId)
-    .map((tab) => tab.threadId)];
+  readonly chatTabs?: ReadonlyArray<ChatTab<T>> | undefined;
 }
 
-export function mobileBotSelectedChat<T extends string>(bot: {
-  readonly sessionThreadId: T;
-  readonly chatTabs?: ReadonlyArray<{ readonly threadId: T; readonly closedAt?: string }> | undefined;
-}, remembered: string | null): T {
-  return mobileBotOpenChats(bot).find((id) => id === remembered) ?? bot.sessionThreadId;
+const additionalChat = (tab: ChatTab<string>, session: string) => !tab.closedAt && tab.threadId !== session;
+
+/** A remembered tab is local to the chat screen. Only the single session is unambiguous on entry. */
+export function mobileBotHasOneOpenChat(bot: ChatProfile<string>): boolean {
+  return !bot.chatTabs?.some((tab) => additionalChat(tab, bot.sessionThreadId));
+}
+
+/** The session is always first, even when an older profile omits it from chatTabs. */
+export function mobileBotOpenChats<T extends string>(bot: ChatProfile<T>): T[] {
+  const chats = [bot.sessionThreadId];
+  for (const tab of bot.chatTabs ?? []) {
+    if (additionalChat(tab, bot.sessionThreadId)) chats.push(tab.threadId);
+  }
+  return chats;
+}
+
+export function mobileBotSelectedChat<T extends string>(bot: ChatProfile<T>, remembered: string | null): T {
+  if (remembered === null || remembered === bot.sessionThreadId) return bot.sessionThreadId;
+  return bot.chatTabs?.find((tab) => !tab.closedAt && tab.threadId === remembered)?.threadId ?? bot.sessionThreadId;
 }

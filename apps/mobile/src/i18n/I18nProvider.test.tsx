@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   gtStoreLocale: "en" as string,
   pendingNativeWrites: [] as Array<() => void>,
   nativeLocales: ["en_US", "en-US"] as string[],
+  translate: null as ((source: string, options?: Record<string, unknown>) => string) | null,
 }));
 
 vi.mock("./intl-polyfills", () => ({}));
@@ -50,7 +51,8 @@ vi.mock("gt-react-native", () => ({
     return <div data-testid="gt-provider">{props.children}</div>;
   },
   useLocale: () => mocks.gtStoreLocale,
-  useGT: () => (source: string) => `[${mocks.gtStoreLocale}] ${source}`,
+  useGT: () => (source: string, options?: Record<string, unknown>) =>
+    mocks.translate ? mocks.translate(source, options) : `[${mocks.gtStoreLocale}] ${source}`,
 }));
 
 const { I18nProvider } = await import("./I18nProvider");
@@ -69,10 +71,63 @@ describe("I18nProvider", () => {
     mocks.languagePreference = "en";
     mocks.gtStoreLocale = "en";
     mocks.pendingNativeWrites = [];
+    mocks.translate = null;
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("formats a plural GT left unformatted because Hermes on iOS has no Intl.PluralRules", () => {
+    const needsYou = "{count, plural, one {# needs you} other {# need you}}";
+    const korean: Record<string, string> = { [needsYou]: "{count, plural, other {확인 필요 #개}}" };
+    // gt-i18n catches formatMessage's "Intl.PluralRules is not available" and returns the template as it is; simple
+    // arguments still interpolate.
+    mocks.translate = (source, options) => {
+      const template = mocks.gtStoreLocale === "ko" ? (korean[source] ?? source) : source;
+      if (/,\s*plural\s*,/.test(template)) return template;
+      return template.replace(/\{(\w+)\}/g, (whole, name: string) => String(options?.[name] ?? whole));
+    };
+    function PluralProbe() {
+      const gt = useSafeGT();
+      return (
+        <span data-testid="plural">
+          {[
+            gt(needsYou, { count: 1 }),
+            gt(needsYou, { count: 2 }),
+            gt("{count} active", { count: 3 }),
+            gt("Open {name}", { name: "{count, plural, other {#}}" }),
+          ].join(" | ")}
+        </span>
+      );
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluralProbe />
+        </I18nProvider>,
+      );
+    });
+    expect(host.querySelector('[data-testid="plural"]')?.textContent).toBe(
+      "1 needs you | 2 need you | 3 active | Open {count, plural, other {#}}",
+    );
+
+    mocks.gtStoreLocale = "ko";
+    mocks.languagePreference = "ko";
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluralProbe />
+        </I18nProvider>,
+      );
+    });
+    expect(host.querySelector('[data-testid="plural"]')?.textContent).toContain("확인 필요 2개");
+
+    act(() => {
+      root.unmount();
+    });
   });
 
   it("re-syncs GTProvider after an async nativeStoreSet lag so locale switches take effect without restarting", () => {

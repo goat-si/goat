@@ -14,6 +14,8 @@ import type { NotificationDismissedFrame } from "./state.ts";
 import { type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
 
 type PanelInput = { readonly cwd: string; readonly threadId?: ThreadId; readonly machine?: MachineRef };
+/** compact_storage: the host works ten seconds and answers within a minute (crates/goat2-host-ws/src/ws/storage_compact.rs). */
+const STORAGE_COMPACT_TIMEOUT_MS = 60_000;
 
 export abstract class HostClientWatches extends HostClientFeeds {
   /** This client's socket for @goat2/client watch lifecycles. */
@@ -68,6 +70,11 @@ export abstract class HostClientWatches extends HostClientFeeds {
   watchStorageMeasureCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "storageMeasure"); }
   /** Measures this host's storage without changing it. */
   measureStorage(clientRequestId = newId()): Promise<CommandResult> { return this.command({ type: "measure_storage" }, clientRequestId, { readOnly: true }); }
+  /** Whether this host advertises Compact storage (`host_status.storageCompact`). */
+  watchStorageCompactCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "storageCompact"); }
+  /** Moves this host's idle threads into cold storage (`compact_storage`): one pass of about ten seconds, whose answer
+   * the host sends within a minute even when a large thread is still being packed. */
+  compactStorage(clientRequestId = newId()): Promise<CommandResult> { return this.command({ type: "compact_storage" }, clientRequestId, { timeoutMs: STORAGE_COMPACT_TIMEOUT_MS }); }
   /** This machine's custom keybindings and the file that holds them (`keybindings_get`). */
   getKeybindings(clientRequestId = newId()): Promise<CommandResult> { return this.command({ type: "keybindings_get" }, clientRequestId, { readOnly: true }); }
   /** Replaces this machine's custom keybindings (`keybindings_save`); every local window then hears `keybindings_updated`.

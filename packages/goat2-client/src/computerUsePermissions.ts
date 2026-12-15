@@ -186,6 +186,7 @@ export type HostCapabilityField =
   | "machineInvite"
   | "keybindings"
   | "storageMeasure"
+  | "storageCompact"
   | "remoteSkillsMcp"
   | "remoteMcpEdit"
   | "remoteSourceControl"
@@ -226,6 +227,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   machineInvite: null,
   keybindings: null,
   storageMeasure: null,
+  storageCompact: null,
   remoteSkillsMcp: null,
   remoteMcpEdit: null,
   remoteSourceControl: null,
@@ -352,6 +354,7 @@ export class HostCapabilityFeed {
       machineInvite: value === null ? null : value.machineInvite === true,
       keybindings: value === null ? (errored ? false : null) : value.keybindings === true,
       storageMeasure: value === null ? (errored ? false : null) : value.storageMeasure === true,
+      storageCompact: value === null ? (errored ? false : null) : value.storageCompact === true,
       // R2 remote parity S2: Settings > Skills & MCP for another machine (an older host acts on itself).
       remoteSkillsMcp: remote === null ? (errored ? false : null) : remote.remoteSkillsMcp,
       // Adding and changing whole MCP servers there (command, arguments, URL, secret values) came later.

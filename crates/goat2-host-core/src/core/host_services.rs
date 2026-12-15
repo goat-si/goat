@@ -380,6 +380,12 @@ impl Host {
             &home,
         ))?;
         self.usage_ledger().start_pricing_refresh();
+        let weak = self.downgrade();
+        self.track(&crate::store::spawn_cold_maintenance(move || {
+            let host = weak.upgrade()?;
+            let busy = crate::store::cold_tick_held_by(&host.pressure().reasons);
+            (!host.is_shutting_down()).then(|| (host.inner.store.clone(), busy))
+        }));
         Ok(())
     }
 

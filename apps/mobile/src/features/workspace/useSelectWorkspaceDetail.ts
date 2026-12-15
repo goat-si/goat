@@ -3,6 +3,8 @@ import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useEffect } from "react";
 import {
+  holdRoutePreloads,
+  parkWhileRoutePreloadsHeld,
   preloadConversationRouteScreen,
   type ConversationRouteName,
 } from "../../deferred-route-screens";
@@ -168,22 +170,12 @@ const CONVERSATION_ROUTES: ReadonlyArray<ConversationRouteName> = ["Thread", "Go
 const preloadedRoutes = new Set<ConversationRouteName>();
 const scheduledRoutes = new Set<ConversationRouteName>();
 let preferBot = false;
-let rosterHolds = 0;
-const parked = new Set<() => void>();
 
 // Other components (notably the persistent dock) can schedule both imports before
-// the Bots tab mounts. Park only the speculative work. Navigation never waits here.
+// the Bots tab mounts. Park only the speculative work. Navigation never waits here. The hold is
+// shared with the detail route warmups and with a Bot chat whose history is still arriving.
 export function holdConversationRoutePreloads() {
-  rosterHolds++;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    if (--rosterHolds !== 0) return;
-    const jobs = [...parked];
-    parked.clear();
-    for (const schedule of jobs) schedule();
-  };
+  return holdRoutePreloads();
 }
 
 /**
@@ -205,10 +197,7 @@ export function scheduleConversationRoutePreloads(
     if (preloadedRoutes.has(name) || scheduledRoutes.has(name)) continue;
     scheduledRoutes.add(name);
     const schedule = () => requestIdle(() => {
-      if (rosterHolds > 0) {
-        parked.add(schedule);
-        return;
-      }
+      if (parkWhileRoutePreloadsHeld(schedule)) return;
       const next = preferBot && scheduledRoutes.has("GoatBot")
         ? "GoatBot" : scheduledRoutes.values().next().value;
       if (!next) return;
@@ -221,17 +210,17 @@ export function scheduleConversationRoutePreloads(
         // inside the route's error boundary; thrown here it would end the app.
       }
     });
-    if (rosterHolds > 0) parked.add(schedule);
-    else schedule();
+    if (!parkWhileRoutePreloadsHeld(schedule)) schedule();
   }
 }
 
-/** Test seam: forget which conversation routes ran or are waiting for idle time. */
+/**
+ * Test seam: forget which conversation routes ran or are waiting for idle time. Holds are shared;
+ * `resetDetailRoutePreloadsForTests` clears them.
+ */
 export function resetConversationRoutePreloadsForTests() {
   preloadedRoutes.clear();
   scheduledRoutes.clear();
-  parked.clear();
-  rosterHolds = 0;
   preferBot = false;
 }
 

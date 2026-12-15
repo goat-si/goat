@@ -32,7 +32,7 @@ impl CursorFactory {
         let data_dir = Arc::clone(&flavor.data_dir);
         Self {
             inner: AcpEngineFactory::new(Arc::new(flavor)),
-            auth: crate::auth::CursorAuth::new(),
+            auth: crate::auth::CursorAuth::new().with_shared_data_dir(Arc::clone(&data_dir)),
             binary,
             data_dir,
         }
@@ -144,7 +144,9 @@ impl EngineFactory for CursorFactory {
         let probe = self.probe_instance_with(target, options).await?;
         let usage = if probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
             ProbeUsageUpdate::Clear
-        } else if probe.status == ServerProviderState::Error {
+        } else if probe.status == ServerProviderState::Error
+            || probe.auth.login_state == Some(goat2_contracts::ProviderLoginState::Error)
+        {
             ProbeUsageUpdate::Unchanged
         } else {
             crate::usage::read_usage_limits_with(

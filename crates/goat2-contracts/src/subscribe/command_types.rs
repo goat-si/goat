@@ -113,6 +113,38 @@ pub struct StorageMeasurement {
     pub recoverable_bytes: Option<u64>,
 }
 
+/// Largest `minIdleDays` a `compact_storage` request may name (ten years).
+pub const STORAGE_COMPACT_MAX_IDLE_DAYS: u32 = 3650;
+
+/// Totals of one `compact_storage` pass over this host's idle threads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageCompaction {
+    /// Only counted: nothing was changed.
+    pub dry_run: bool,
+    /// Idle threads when the pass started.
+    pub candidates: u64,
+    /// Threads the pass made cold (sealed history, packed tool output, or found nothing left to do).
+    pub threads_compacted: u64,
+    /// Threads left as they were for a reason (a run started meanwhile, too much to pack at once).
+    pub threads_skipped: u64,
+    /// Threads whose files could not be read or written; they are left as they were.
+    pub threads_failed: u64,
+    /// Idle threads the pass did not reach before its time or thread limit.
+    pub remaining: u64,
+    /// Bytes of the compacted threads' history files before and after.
+    pub log_bytes_before: u64,
+    pub log_bytes_after: u64,
+    /// Tool output files newly packed, and their bytes before compression.
+    pub blobs_packed: u64,
+    pub blob_bytes_packed: u64,
+    /// Loose tool output files removed because their pack holds them, and their bytes.
+    pub loose_files_removed: u64,
+    pub loose_bytes_removed: u64,
+    /// Size of the compacted threads' packs afterwards.
+    pub pack_bytes: u64,
+}
+
 /// Result of `handoff_take_over` once active agent control on the thread has yielded to the person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

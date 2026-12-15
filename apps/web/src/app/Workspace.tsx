@@ -866,7 +866,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const hostedTierGated = isHostedLive && hostedAuthSnap.status === "tier_gated";
   const authGateEligible = !isHostedLive && ((!client.getSnapshot().demo && !scene) || isForcedAuthGate);
   const cloudAccountSnap = useCloudAccountStore(authGateEligible);
-  const authGateKey = `${cloudAccountSnap.data?.account?.accountId ?? "anon"}:${cloudAccountSnap.data?.authenticated ? "1" : "0"}:${cloudAccountSnap.data?.earlyAccess?.tier ?? ""}`;
+  const authGateKey = `${cloudAccountSnap.data?.account?.accountId ?? "anon"}:${cloudAccountSnap.data?.authenticated ? "1" : "0"}:${cloudAccountSnap.data?.earlyAccess?.tier ?? ""}:${cloudAccountSnap.data?.meshJoin?.state ?? ""}`;
+  const initialAccountPending = authGateEligible && cloudAccountSnap.phase === "loading" && cloudAccountSnap.data === null;
   const authGateDismissed = authGateDismissedForKey === authGateKey && (isForcedAuthGate || cloudAccountSnap.skippedLocal === true);
   const setAuthGateDismissed = (dismissed: boolean) => setAuthGateDismissedForKey(dismissed ? authGateKey : null);
   const authGateBlocking =
@@ -937,8 +938,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
             : <LazyRouteBoundary route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></LazyRouteBoundary>}
         </div>
         {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
-        {!scene && !isHostedLive && !workspaceBlocked ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
-        {!scene && !isHostedLive && !workspaceBlocked ? <CodeJoinGate /> : null}
+        {!scene && !isHostedLive && !workspaceBlocked && !initialAccountPending ? <><FirstRunIdentityGate onHome={openGoatHome} /><CodeJoinGate /></> : null}
         {commandPalette}
         <HelpDocsDialog
           open={helpDialogs.helpOpen}

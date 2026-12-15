@@ -290,6 +290,9 @@ const DEFERRED_FROM_STARTUP = [
   // remark-math (and KaTeX behind it) loads with the first text that can hold math; Metro hands
   // composer tokens the stand-in from startup-module-redirects.js.
   "packages/shared/src/markdownMath.ts",
+  // Thread-link scanning parses only text where code could hide a link; Metro hands threadLinks.ts
+  // the stand-in from startup-module-redirects.js, so remark-gfm loads with the first such parse.
+  "packages/shared/src/threadLinkMarkdownParser.ts",
   // Only the active locale's catalog is decoded.
   ...["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"].map(
     (locale) => "apps/mobile/src/i18n/translations/" + locale + ".json",
@@ -392,6 +395,9 @@ const DEFERRED_STARTUP_PACKAGES = [
   "expo-notifications",
   "expo-widgets",
   "expo-quick-actions",
+  // GFM (mdast-util-to-markdown and the micromark GFM extensions, about 100 modules) loads with the
+  // first Markdown parse that needs it; app start reached it only through threadLinks.ts.
+  "remark-gfm",
 ];
 const DEFERRED_IOS_STARTUP_PACKAGES = [
   ...DEFERRED_STARTUP_PACKAGES,

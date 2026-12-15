@@ -236,7 +236,8 @@ interface ItemInputs {
 
 /**
  * Mapped rows by source item, so a token re-maps only the streaming reply and the batcher skips every other row by
- * identity. One cache per feed (its labels and clock stay fixed while it is mounted).
+ * identity. One cache per feed and set of labels (createNativeChatMapper starts a new one when the words or the time
+ * format change); the clock is read when an item is first mapped.
  */
 export type GoatBotNativeRowCache = WeakMap<object, { readonly inputs: ItemInputs; readonly mapped: CheckedItem }>;
 
@@ -400,17 +401,48 @@ export function mapGoatBotNativeRows(input: GoatBotNativeMapInput, cache?: GoatB
 
 const checked = (mapped: MappedItem): CheckedItem => ({ ...mapped, valid: goatBotNativeRowsValid(mapped.rows) });
 
+const sameLabels = (a: GoatBotNativeLabels, b: GoatBotNativeLabels) =>
+  a === b ||
+  (a.newMessages === b.newMessages && a.contextCleared === b.contextCleared && a.botSessionReset === b.botSessionReset &&
+    a.accept === b.accept && a.dismiss === b.dismiss && a.artifact === b.artifact && a.formatTime === b.formatTime);
+
+function sameLiveText(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [id, text] of b) if (a.get(id) !== text) return false;
+  return true;
+}
+
+/**
+ * Whether a render brings nothing the rows depend on. The feed renders again for its own state and for props the
+ * rows never read (history paging, the docked strip's renderer), and its live text map and labels are rebuilt each
+ * time with the same contents; those renders keep the previous window and its row objects.
+ */
+const sameMapInput = (a: GoatBotNativeMapInput, b: GoatBotNativeMapInput) =>
+  a.items === b.items && a.streaming === b.streaming && a.captions === b.captions &&
+  a.settledProposals === b.settledProposals && a.opensEvent === b.opensEvent && a.now === b.now &&
+  sameLiveText(a.liveText, b.liveText) && sameLabels(a.labels, b.labels);
+
 /** Keep one verified, immutable chat window while its last reply streams.
- * Event actions, multiple sources and structural changes use the full mapper. */
+ * Event actions, multiple sources and structural changes use the full mapper. Unchanged inputs return the
+ * previous result itself, so the feed's send effect does not run and no row is mapped or compared again. */
 export function createNativeChatMapper() {
-  const cache: GoatBotNativeRowCache = new WeakMap();
+  let cache: GoatBotNativeRowCache = new WeakMap();
+  let cachedLabels: GoatBotNativeLabels | undefined;
   const check = createBotEligibilityCheck();
   let held: (Pick<GoatBotNativeMapInput, "items" | "streaming" | "captions"> & {
     readonly mapped: GoatBotNativeMapped;
   }) | undefined;
+  let previous: { readonly input: GoatBotNativeMapInput; readonly result: NativeChatMapped } | undefined;
 
-  return (input: GoatBotNativeMapInput) => {
+  const map = (input: GoatBotNativeMapInput): NativeChatMapped => {
     const { items, streaming, captions, liveText } = input;
+    // Every row was drawn with the old words or time format: map the window again, then stream on from it.
+    if (cachedLabels !== undefined && !sameLabels(cachedLabels, input.labels)) {
+      cache = new WeakMap();
+      held = undefined;
+    }
+    cachedLabels = input.labels;
     const last = items.at(-1);
     const single = last?.kind === "bot" && last.answer === undefined && last.options.length === 0 &&
       streaming.size === 1 && streaming.has(last.id) && liveText.size === 1 && liveText.has(last.id);
@@ -437,7 +469,16 @@ export function createNativeChatMapper() {
     held = reusable ? { items, streaming, captions, mapped } : undefined;
     return { ...mapped, fallback };
   };
+
+  return (input: GoatBotNativeMapInput): NativeChatMapped => {
+    if (previous !== undefined && sameMapInput(previous.input, input)) return previous.result;
+    const result = map(input);
+    previous = { input, result };
+    return result;
+  };
 }
+
+type NativeChatMapped = GoatBotNativeMapped & { readonly fallback: GoatBotNativeFallback | null };
 
 /** True when every row passes the native schema (the reference reducer's validateRow, which Swift and Kotlin share). */
 export function goatBotNativeRowsValid(rows: ReadonlyArray<FeedRow>): boolean {

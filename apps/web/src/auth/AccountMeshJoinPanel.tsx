@@ -179,7 +179,7 @@ export function AccountMeshJoinPanel({
     const qrRemainingSec = qrExpiresAt !== null ? Math.max(0, Math.ceil((qrExpiresAt - currentNowMs) / 1000)) : null;
     const qrUri = !qrExpired ? buildSafeMeshJoinQrUri(meshJoin, currentNowMs) : null;
     const hasQrSection = qrUri !== null || (qrExpired && Boolean(meshJoin.qrChallenge));
-    const formattedVerifyCode = meshJoin.qrVerifyCode ? formatSixDigitCode(meshJoin.qrVerifyCode) : null;
+    const formattedVerifyCode = !qrExpired && meshJoin.qrVerifyCode ? formatSixDigitCode(meshJoin.qrVerifyCode) : null;
     const showQrRefreshCta =
       onRefreshQr !== undefined && (qrExpired || (qrRemainingSec !== null && qrRemainingSec <= 25) || hasQrSection);
     return (

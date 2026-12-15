@@ -26,7 +26,7 @@
   "onboardingDiag.interrupted_or_missing_cli.title": "Configuração interrompida ou CLI ausente",
   "onboardingDiag.local_network_denied.guidance": "Permita acesso à Rede Local para o GOAT nos ajustes do sistema para localizar computadores próximos.",
   "onboardingDiag.local_network_denied.title": "Permissão de Rede Local desativada",
-  "onboardingDiag.machine_unlisted.guidance": "Este computador não lista mais este telefone. Pareie-o novamente em Settings › Machines › Devices.",
+  "onboardingDiag.machine_unlisted.guidance": "Este computador não lista mais este telefone. Pareie-o novamente em Configurações › Máquinas › Dispositivos que podem se conectar › Parear um dispositivo.",
   "onboardingDiag.machine_unlisted.title": "Removido da máquina",
   "onboardingDiag.non_solo_mesh_conflict.guidance": "Saia da malha atual em Configurações > Máquinas antes de entrar em uma nova.",
   "onboardingDiag.non_solo_mesh_conflict.title": "Esta máquina já pertence a outra malha",

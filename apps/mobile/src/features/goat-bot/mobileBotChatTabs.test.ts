@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { mobileBotOpenChats, mobileBotSelectedChat } from "./mobileBotChatTabs";
+import { mobileBotHasOneOpenChat, mobileBotOpenChats, mobileBotSelectedChat } from "./mobileBotChatTabs";
 
 describe("mobile bot chats", () => {
   const bot = { sessionThreadId: "session", chatTabs: [
@@ -12,5 +12,16 @@ describe("mobile bot chats", () => {
     expect(mobileBotSelectedChat(bot, "open")).toBe("open");
     expect(mobileBotSelectedChat(bot, "closed")).toBe("session");
     expect(mobileBotSelectedChat(bot, "unknown")).toBe("session");
+  });
+  it("identifies a single session consistently for route warmups and conversation leases", () => {
+    for (const profile of [
+      bot,
+      { sessionThreadId: "old" },
+      { sessionThreadId: "session", chatTabs: [{ threadId: "session" }] },
+      { sessionThreadId: "session", chatTabs: [{ threadId: "side", closedAt: "2026-12-08" }] },
+      { sessionThreadId: "session", chatTabs: [{ threadId: "side" }] },
+    ]) {
+      expect(mobileBotHasOneOpenChat(profile)).toBe(mobileBotOpenChats(profile).length === 1);
+    }
   });
 });

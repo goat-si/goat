@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::api::WsHost as _;
 use goat2_control::ControlNode;
 use goat2_control::state::{HubCommand, HubState, LineageId, Response};
+use goat2_host_core::mcp::remote_dispatch::fleet_hub_rpc;
 use goat2_host_core::pen_links::PenHubState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +41,11 @@ pub(crate) struct Coordinator {
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
     lose_reply: std::sync::Mutex<Option<&'static str>>,
+    #[cfg(test)]
+    legacy_archive: std::sync::atomic::AtomicBool,
+    /// Tests: this machine refuses every Hub copy it receives (a failing replica store).
+    #[cfg(test)]
+    refuse_copies: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) fn enabled(host: &Host) -> bool {
@@ -128,6 +134,17 @@ impl Mesh {
         device: &str,
         msg: Request,
     ) -> Result<T> {
+        self.ask_with_features(host, device, msg)
+            .await
+            .map(|(reply, _)| reply)
+    }
+
+    async fn ask_with_features<T: serde::de::DeserializeOwned>(
+        &self,
+        host: &Host,
+        device: &str,
+        msg: Request,
+    ) -> Result<(T, FleetHubFeatures)> {
         if !self.peers.contains_key(device) {
             return Err("unbound Hub target".into());
         }
@@ -156,12 +173,31 @@ impl Mesh {
                 *loss = None;
                 return Err("lost Hub reply".into());
             }
-            return serde_json::from_value(response).map_err(|e| e.to_string());
+            let features = FleetHubFeatures {
+                boards: !destination
+                    .bot_services()
+                    .auto_hub
+                    .legacy_archive
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            };
+            return Ok((
+                serde_json::from_value(response).map_err(|e| e.to_string())?,
+                features,
+            ));
         }
-        let response =
-            goat2_host_core::mcp::remote_dispatch::fleet_hub_rpc(host, device, req).await?;
-        serde_json::from_value(response).map_err(|e| e.to_string())
+        let (response, boards) = fleet_hub_rpc(host, device, req).await?;
+        Ok((
+            serde_json::from_value(response).map_err(|e| e.to_string())?,
+            FleetHubFeatures { boards },
+        ))
     }
+}
+
+/// What a peer's authenticated Fleet Hub hello carried on that exact RPC.
+#[derive(Clone, Copy)]
+pub(crate) struct FleetHubFeatures {
+    /// board/1: it reads an archive with thread boards.
+    pub(crate) boards: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -343,12 +379,16 @@ async fn connector_rpc(host: &Host, device_id: &str, request: Value) -> Result<V
         .await
 }
 
-async fn transfer_rpc(host: &Host, device_id: &str, request: Value) -> Result<Value> {
+async fn transfer_rpc(
+    host: &Host,
+    device_id: &str,
+    request: Value,
+) -> Result<(Value, FleetHubFeatures)> {
     let n = node(host)?;
     let cluster = n.lineage().id.clone();
     member(&n, device_id, &cluster)?;
     Mesh::current(host)?
-        .ask(
+        .ask_with_features(
             host,
             device_id,
             Request::Transfer {

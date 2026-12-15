@@ -74,6 +74,24 @@ fn delta_reuses_only_verified_blocks_and_checks_whole_digest() {
     );
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn rejects_hard_linked_spool_and_sidecars_before_writing() {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        std::fs::write(&other, []).unwrap();
+        std::fs::hard_link(&other, dir.path().join(format!("{DB_NAME}{suffix}"))).unwrap();
+        let result = Store::open(dir.path());
+        assert_eq!(std::fs::metadata(&other).unwrap().len(), 0, "{suffix}");
+        assert_eq!(
+            result.err().as_deref(),
+            Some("linked hub spool"),
+            "{suffix}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_linked_database_and_sidecars() {

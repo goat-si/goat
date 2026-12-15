@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "Ejecutar comando del proveedor",
   "composer.providerSkill": "{provider} Habilidad",
+  "composer.queued.boardWake": "Actualización del tablero",
   "composer.queued.cancelEdit": "Cancelar",
   "composer.queued.cancelEditAria": "Cancelar la edición del mensaje en cola",
   "composer.queued.collapseAria": "Contraer los mensajes en cola",

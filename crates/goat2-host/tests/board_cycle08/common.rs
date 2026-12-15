@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// A scratch folder under ~/.cache/goat2/scratch/c08/<name>: emptied when opened, removed when
-/// dropped (also when a test panics). Without a home folder it falls back to a temp dir.
+/// A fresh, owned scratch folder per run. Only its TempDir may clean it up, including on panic.
+/// Without a home folder the parent may be shared with unrelated applications.
 pub struct Scratch {
     dir: tempfile::TempDir,
 }
@@ -15,14 +15,14 @@ impl Scratch {
             .map(PathBuf::from)
             .map(|home| home.join(".cache/goat2/scratch/c08"))
             .unwrap_or_else(std::env::temp_dir);
-        let stale = root.join(name);
-        if stale.exists() {
-            std::fs::remove_dir_all(&stale).unwrap();
-        }
-        std::fs::create_dir_all(&root).unwrap();
+        Self::open_in(&root, name)
+    }
+
+    fn open_in(root: &Path, name: &str) -> Self {
+        std::fs::create_dir_all(root).unwrap();
         let dir = tempfile::Builder::new()
             .prefix(&format!("{name}-"))
-            .tempdir_in(&root)
+            .tempdir_in(root)
             .unwrap();
         Self { dir }
     }
@@ -74,4 +74,19 @@ pub fn env_u64(name: &str, default: u64) -> u64 {
         Ok(value) => value.parse().unwrap_or_else(|_| panic!("invalid {name}")),
         Err(_) => default,
     }
+}
+
+#[test]
+fn scratch_preserves_unrelated_siblings() {
+    let root = tempfile::tempdir().unwrap();
+    let sibling = root.path().join("a");
+    std::fs::create_dir(&sibling).unwrap();
+    let marker = sibling.join("keep");
+    std::fs::write(&marker, "unrelated").unwrap();
+    let scratch = Scratch::open_in(root.path(), "a");
+    let owned = scratch.path().to_owned();
+    assert!(owned.is_dir());
+    drop(scratch);
+    assert!(!owned.exists());
+    assert!(marker.is_file());
 }

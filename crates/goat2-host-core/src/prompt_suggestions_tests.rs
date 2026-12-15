@@ -451,3 +451,274 @@ async fn a_run_that_finishes_after_shutdown_starts_no_fallback() {
     drop(host);
     assert!(weak.upgrade().is_none(), "nothing retained the host");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fallback_prioritizes_final_answer_includes_steer_and_prior_turn_and_rejects_echo() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "테스트 돌려줘"}))),
+        Duration::ZERO,
+    );
+    let thread = ThreadId::new("thr-s9");
+    create(&host, &thread);
+
+    // Turn 1: user gives a two-part Korean request.
+    host.append(&thread, vec![input("in-1", "user", "A랑 B 둘 다 고쳐줘")])
+        .unwrap();
+    host.append(
+        &thread,
+        vec![
+            event(json!({
+                "type": "run.started", "runId": "run-1", "inputIds": ["in-1"], "generation": 1,
+                "engineRef": null
+            })),
+            event(json!({
+                "type": "item.completed", "runId": "run-1", "engineLocator": null,
+                "item": {
+                    "id": "a-1", "threadId": thread, "runId": "run-1",
+                    "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                    "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                    "startedAt": null, "completedAt": null, "updatedAt": "2026-12-12T00:00:00Z",
+                    "type": "assistant_message", "phase": "final_answer", "messageId": "m-1",
+                    "text": "A를 먼저 고쳤습니다.", "streaming": false
+                }
+            })),
+            event(json!({ "type": "run.finished", "runId": "run-1", "outcome": "completed" })),
+        ],
+    )
+    .unwrap();
+
+    // Turn 2: user replies briefly, steers mid-run, and agent emits noisy commentary + final answer.
+    host.append(&thread, vec![input("in-2", "user", "ㅇㅇ")])
+        .unwrap();
+    host.append(
+        &thread,
+        vec![
+            event(json!({
+                "type": "run.started", "runId": "run-2", "inputIds": ["in-2"], "generation": 2,
+                "engineRef": null
+            })),
+            input("in-2-steer", "user", "B 고칠 때 엣지케이스도 같이 봐줘"),
+            event(json!({
+                "type": "input.delivered", "inputId": "in-2-steer", "runId": "run-2",
+                "as": "steer", "outcome": "accepted"
+            })),
+            event(json!({
+                "type": "item.completed", "runId": "run-2", "engineLocator": null,
+                "item": {
+                    "id": "a-2-comm", "threadId": thread, "runId": "run-2",
+                    "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                    "parentItemId": null, "ordinal": 2, "status": "completed", "title": null,
+                    "startedAt": null, "completedAt": null, "updatedAt": "2026-12-12T00:00:00Z",
+                    "type": "assistant_message", "phase": "commentary", "messageId": "m-2-comm",
+                    "text": "NOISY_MID_TURN_COMMENTARY", "streaming": false
+                }
+            })),
+            event(json!({
+                "type": "item.completed", "runId": "run-2", "engineLocator": null,
+                "item": {
+                    "id": "a-2-final", "threadId": thread, "runId": "run-2",
+                    "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                    "parentItemId": null, "ordinal": 3, "status": "completed", "title": null,
+                    "startedAt": null, "completedAt": null, "updatedAt": "2026-12-12T00:00:00Z",
+                    "type": "assistant_message", "phase": "final_answer", "messageId": "m-2-final",
+                    "text": "B와 엣지케이스를 모두 수정했습니다.", "streaming": false
+                }
+            })),
+            event(json!({
+                "type": "item.completed", "runId": "run-2", "engineLocator": null,
+                "item": {
+                    "id": "a-2-trailing-comm", "threadId": thread, "runId": "run-2",
+                    "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                    "parentItemId": null, "ordinal": 4, "status": "completed", "title": null,
+                    "startedAt": null, "completedAt": null, "updatedAt": "2026-12-12T00:00:00Z",
+                    "type": "assistant_message", "phase": "commentary", "messageId": "m-2-trailing",
+                    "text": "TRAILING_COMMENTARY_MUST_NOT_LEAK", "streaming": false
+                }
+            })),
+            event(json!({ "type": "run.finished", "runId": "run-2", "outcome": "completed" })),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        shown(&host, &thread).await.as_deref(),
+        Some("테스트 돌려줘")
+    );
+    let prompt = fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::GenerateText { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .expect("fallback call");
+    assert!(
+        prompt.contains("A랑 B 둘 다 고쳐줘"),
+        "includes prior user intent"
+    );
+    assert!(
+        prompt.contains("B 고칠 때 엣지케이스도 같이 봐줘"),
+        "includes mid-run steer"
+    );
+    assert!(
+        prompt.contains("B와 엣지케이스를 모두 수정했습니다."),
+        "includes final answer"
+    );
+    assert!(!prompt.contains("NOISY_MID_TURN_COMMENTARY"));
+    assert!(!prompt.contains("TRAILING_COMMENTARY_MUST_NOT_LEAK"));
+
+    // Turn 3: model echoes user's own prompt -> rejected by context-aware silence filter.
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "테스트 돌려줘"}))),
+        Duration::ZERO,
+    );
+    let mark = host.tracked_tasks();
+    host.append(&thread, vec![input("in-3", "user", "테스트 돌려줘")])
+        .unwrap();
+    host.append(
+        &thread,
+        vec![
+            event(json!({
+                "type": "run.started", "runId": "run-3", "inputIds": ["in-3"], "generation": 3,
+                "engineRef": null
+            })),
+            event(json!({
+                "type": "item.completed", "runId": "run-3", "engineLocator": null,
+                "item": {
+                    "id": "a-3", "threadId": thread, "runId": "run-3",
+                    "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                    "parentItemId": null, "ordinal": 5, "status": "completed", "title": null,
+                    "startedAt": null, "completedAt": null, "updatedAt": "2026-12-12T00:00:00Z",
+                    "type": "assistant_message", "phase": "final_answer", "messageId": "m-3",
+                    "text": "모든 테스트가 통과했습니다.", "streaming": false
+                }
+            })),
+            event(json!({ "type": "run.finished", "runId": "run-3", "outcome": "completed" })),
+        ],
+    )
+    .unwrap();
+    settled(&host, mark).await;
+    assert_eq!(
+        host.prompt_suggestion(&thread),
+        None,
+        "echoed prompt stays silent"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commentary_only_run_skips_fallback_and_stays_silent() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(Some(Ok(json!({"suggestion": "Run tests"}))), Duration::ZERO);
+    let thread = ThreadId::new("thr-s10");
+    create(&host, &thread);
+    let mark = host.tracked_tasks();
+    host.append(&thread, vec![input("in-1", "user", "Check status")])
+        .unwrap();
+    host.append(
+        &thread,
+        vec![
+            event(json!({
+                "type": "run.started", "runId": "run-1", "inputIds": ["in-1"], "generation": 1,
+                "engineRef": null
+            })),
+            event(json!({
+                "type": "item.completed", "runId": "run-1", "engineLocator": null,
+                "item": {
+                    "id": "a-1", "threadId": thread, "runId": "run-1",
+                    "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                    "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                    "startedAt": null, "completedAt": null, "updatedAt": "2026-12-12T00:00:00Z",
+                    "type": "assistant_message", "phase": "commentary", "messageId": "m-1",
+                    "text": "Checking status...", "streaming": false
+                }
+            })),
+            event(json!({ "type": "run.finished", "runId": "run-1", "outcome": "completed" })),
+        ],
+    )
+    .unwrap();
+    settled(&host, mark).await;
+    assert_eq!(
+        generate_calls(&fake),
+        0,
+        "no fallback call for commentary-only run"
+    );
+    assert_eq!(host.prompt_suggestion(&thread), None);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fallback_redacts_boundary_spanning_bearer_secrets_in_prior_turns_before_clipping() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the tests"}))),
+        Duration::ZERO,
+    );
+    let thread = ThreadId::new("thr-s11");
+    create(&host, &thread);
+    let opaque_user = "opaqueHostUserBearer9876543210abcdef";
+    let opaque_answer = "opaqueHostAnswerBearer0123456789fedcba";
+    let user_tail = (goat2_host_kit::prompt_suggestion::PRIOR_USER_MAX_CHARS - "\n...\n".len()) / 2;
+    let prior_user = format!(
+        "{}Authorization: Bearer {opaque_user}{}",
+        "u".repeat(goat2_host_kit::prompt_suggestion::PRIOR_USER_MAX_CHARS),
+        "x".repeat(user_tail.saturating_sub(opaque_user.len())),
+    );
+    let prior_answer = format!(
+        "{}Authorization: Bearer {opaque_answer}{}",
+        "a".repeat(goat2_host_kit::prompt_suggestion::PRIOR_ANSWER_MAX_CHARS),
+        "y".repeat(
+            goat2_host_kit::prompt_suggestion::PRIOR_ANSWER_MAX_CHARS
+                .saturating_sub(opaque_answer.len())
+        ),
+    );
+    host.append(&thread, vec![input("in-1", "user", &prior_user)])
+        .unwrap();
+    host.append(
+        &thread,
+        vec![
+            event(json!({
+                "type": "run.started", "runId": "run-1", "inputIds": ["in-1"], "generation": 1,
+                "engineRef": null
+            })),
+            event(json!({
+                "type": "item.completed", "runId": "run-1", "engineLocator": null,
+                "item": {
+                    "id": "a-1", "threadId": thread, "runId": "run-1",
+                    "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                    "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                    "startedAt": null, "completedAt": null, "updatedAt": "2026-12-12T00:00:00Z",
+                    "type": "assistant_message", "phase": "final_answer", "messageId": "m-1",
+                    "text": prior_answer, "streaming": false
+                }
+            })),
+            event(json!({ "type": "run.finished", "runId": "run-1", "outcome": "completed" })),
+        ],
+    )
+    .unwrap();
+    run(&host, &thread, 2, "user", "completed");
+    assert_eq!(
+        shown(&host, &thread).await.as_deref(),
+        Some("Run the tests")
+    );
+    let prompt = fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::GenerateText { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .expect("fallback call");
+    assert!(
+        !prompt.contains(opaque_user),
+        "prior user Bearer secret leaked into prompt: {prompt}"
+    );
+    assert!(
+        !prompt.contains(opaque_answer),
+        "prior answer Bearer secret leaked into prompt: {prompt}"
+    );
+    host.shutdown().await;
+}

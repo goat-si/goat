@@ -22,7 +22,13 @@ pub use goat2_thread_store::CardUpdate as StoreCardUpdate;
 mod lane_a;
 #[allow(unused_imports, reason = "the parent re-exports what lane_a defines")]
 use lane_a::*;
+mod cold_pass;
+pub use cold_pass::*;
+mod cold_loop;
+pub use cold_loop::{ColdGateAnswer, spawn_cold_maintenance};
 
+#[cfg(test)]
+mod cold_pass_tests;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +36,8 @@ mod tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
+/// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
+pub use goat2_thread_store::{ColdPolicy, ColdReport};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 use goat2_thread_store::{Store, StoreOptions};
 
@@ -389,6 +397,17 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn write_refusal(&self) -> Option<String> {
         None
     }
+    /// Run `read` on the thread's folder while the store holds the thread's lock and no compaction
+    /// of it runs (lane A `Store::with_thread_held`): nothing the store does changes the folder
+    /// meanwhile, and no writable log is needed. A store without such a lock answers Unsupported
+    /// and does not call `read`. Same lock rule as [Self::with_thread_write_gate].
+    fn with_thread_held(&self, id: &ThreadId, read: &mut dyn FnMut(&Path)) -> StoreResult<()> {
+        let _ = (id, read);
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this store has no thread lock to hold",
+        )))
+    }
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Run id of the latest `run.started` line (`None` when the thread never ran).
@@ -417,6 +436,24 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// has no such signal and the host flushes it on a timer.
     fn set_flush_waker(&self, _waker: StoreFlushWaker) -> bool {
         false
+    }
+
+    /// Threads idle long enough under `policy` that were not made cold at their current head in
+    /// this process, oldest change first (lane A `Store::cold_candidates`; cheap, in memory).
+    /// Empty for a store without cold storage.
+    fn cold_candidates(&self, _policy: &ColdPolicy) -> Vec<ThreadId> {
+        Vec::new()
+    }
+
+    /// Seal the history and pack the tool output blobs of thread `id` when it is cold under
+    /// `policy` (lane A `Store::compact_cold_thread`): blocking file I/O, call it from
+    /// `spawn_blocking`. Every read returns the same bytes afterwards. A store without cold
+    /// storage refuses it.
+    fn compact_cold_thread(&self, _id: &ThreadId, _policy: &ColdPolicy) -> StoreResult<ColdReport> {
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this store keeps no cold storage",
+        )))
     }
 }
 

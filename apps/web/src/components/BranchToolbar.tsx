@@ -5,7 +5,7 @@ import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { formatFilePathForClipboard } from "@goat2/client-runtime/media-actions";
 import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
-import { webT } from "~/timeline/webI18n";
+import { useWebT, webT } from "~/timeline/webI18n";
 import { ComposerContextLabel } from "./ComposerContextLabel";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
@@ -219,6 +219,7 @@ const RunContextSelector = memo(function RunContextSelector({
   onAddToMachine,
   onArriveOnMachine,
 }: RunContextSelectorProps) {
+  const t = useWebT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const activeEnvironment =
     availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
@@ -263,7 +264,7 @@ const RunContextSelector = memo(function RunContextSelector({
       <TooltipPopup>
         {isPanel
           ? forceNewWorktree
-            ? "Each model starts in its own worktree."
+            ? t("thread.runContext.eachModelWorktree")
             : (workspacePath ?? workspaceLabel)
           : workspaceLabel}
       </TooltipPopup>
@@ -289,9 +290,14 @@ const RunContextSelector = memo(function RunContextSelector({
           />
         )}
       </TooltipTrigger>
-      <TooltipPopup>{autoEnvironmentLabel ?? activeEnvironment?.label ?? "Run on"}</TooltipPopup>
+      <TooltipPopup>{autoEnvironmentLabel ?? activeEnvironment?.label ?? t("newThread.runOn")}</TooltipPopup>
     </Tooltip>
   );
+  const runContextLabel = isPanel
+    ? t("thread.runContext.label", {
+        context: [autoEnvironmentLabel ?? activeEnvironment?.label, workspaceLabel].filter(Boolean).join(", "),
+      })
+    : undefined;
   const icon = !showEnvironmentIndicator ? (
     workspaceIcon
   ) : isPanel ? (
@@ -323,11 +329,7 @@ const RunContextSelector = memo(function RunContextSelector({
           isPanel && THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
         )}
         onContextMenu={handleContextMenu}
-        aria-label={
-          isPanel
-            ? `Run context: ${[autoEnvironmentLabel ?? activeEnvironment?.label, workspaceLabel].filter(Boolean).join(", ")}`
-            : undefined
-        }
+        aria-label={runContextLabel}
         data-composer-context-control
       >
         {triggerContent}
@@ -348,11 +350,7 @@ const RunContextSelector = memo(function RunContextSelector({
               }
             : undefined
         }
-        aria-label={
-          isPanel
-            ? `Run context: ${[autoEnvironmentLabel ?? activeEnvironment?.label, workspaceLabel].filter(Boolean).join(", ")}`
-            : undefined
-        }
+        aria-label={runContextLabel}
         data-composer-context-control
         data-composer-shortcut={[
           showEnvironmentPicker && !envLocked ? "composer.host" : "",
@@ -387,7 +385,7 @@ const RunContextSelector = memo(function RunContextSelector({
           <>
             {offersWorkspaceModes ? <MenuSeparator /> : null}
             <MenuGroup>
-              <MenuGroupLabel>Run on</MenuGroupLabel>
+              <MenuGroupLabel>{t("newThread.runOn")}</MenuGroupLabel>
               <MenuRadioGroup
                 value={autoEnvironmentLabel ? "auto" : environmentId}
                 onValueChange={(value) =>
@@ -408,7 +406,7 @@ const RunContextSelector = memo(function RunContextSelector({
                     <span className="flex min-w-0 items-center gap-1.5">
                       <ScaleIcon className="size-3" aria-hidden="true" />
                       <span className="min-w-0 truncate">
-                        {autoEnvironmentLabel ?? "Auto balance"}
+                        {autoEnvironmentLabel ?? t("thread.runContext.autoBalance")}
                       </span>
                     </span>
                   </MenuRadioItem>
@@ -443,7 +441,7 @@ const RunContextSelector = memo(function RunContextSelector({
                       <span className="truncate text-muted-foreground text-xs">
                         {onArriveOnMachine
                           ? machineArrivalLabel(env.arrival)
-                          : "Project not added here"}
+                          : t("thread.runContext.projectNotAdded")}
                       </span>
                     </span>
                   </span>
@@ -454,7 +452,7 @@ const RunContextSelector = memo(function RunContextSelector({
                   <MenuSubTrigger>
                     <span className={ADD_TO_MACHINE_LABEL_CLASS}>
                       <PlusIcon className="size-3" />
-                      <span className="min-w-0 truncate">Add to another machine</span>
+                      <span className="min-w-0 truncate">{t("thread.runContext.addToAnotherMachine")}</span>
                     </span>
                   </MenuSubTrigger>
                   <MenuSubPopup {...(!isPanel ? composerFloatingLayerProps : {})}>

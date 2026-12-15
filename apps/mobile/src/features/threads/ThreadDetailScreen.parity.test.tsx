@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { SafeGTContext } from "../../i18n/safeGT";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
 import { buildThreadFeed } from "../../lib/threadActivity";
 import { projected, userMessage } from "../../lib/threadActivity.testkit";
@@ -266,10 +267,27 @@ vi.mock("./ComposerStatusBanners", () => ({
       failureMessage: string,
     ) => void;
     readonly hasBlockingTopDrawer?: boolean;
+    readonly persistence?: import("./ComposerStatusBanners").ComposerPersistenceBannerModel | null;
   }) => {
     mocks.onBannerGoalControl = props.onGoalControl ?? null;
     mocks.hasBlockingTopDrawer = props.hasBlockingTopDrawer;
-    return null;
+    // Persistence status lives in the composer status banners: draw its title, state and actions so the
+    // controls below are pressed through the same props the real banner receives.
+    const persistence = props.persistence;
+    return persistence
+      ? createElement(
+          "div",
+          { "data-testid": "composer-persistence-banner" },
+          `${persistence.title} · ${persistence.state}`,
+          ...persistence.actions.map((action) =>
+            createElement(
+              "button",
+              { key: action.key, "aria-label": action.label, disabled: !action.onPress, onClick: action.onPress },
+              action.label,
+            ),
+          ),
+        )
+      : null;
   },
 }));
 vi.mock("./ComposerSlot", () => ({
@@ -297,7 +315,6 @@ vi.mock("./WorkspaceMutationIdProvider", () => ({
 vi.mock("./PendingApprovalCard", () => ({ PendingApprovalCard: () => null }));
 vi.mock("./PendingRequestPagerBar", () => ({ PendingRequestPagerBar: () => null }));
 vi.mock("./MobileAutomationStrip", () => ({ MobileAutomationStrip: () => null }));
-vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (s: string) => s }));
 vi.mock("./PendingUserInputCard", () => ({ PendingUserInputCard: () => null }));
 vi.mock("./ComposerErrorNotice", () => ({ ComposerErrorNotice: () => null }));
 vi.mock("./LiveThreadWorkspaceBanner", () => ({ LiveThreadWorkspaceBanner: () => null }));
@@ -324,6 +341,7 @@ vi.mock("./ThreadComposer", () => ({
   COMPOSER_COLLAPSED_CHROME: 56,
   THREAD_COMPOSER_BOTTOM_GUTTER: 8,
   ThreadComposer: (props: {
+    readonly placeholder: string;
     readonly onStopThread: () => void;
     readonly persistence?: typeof mocks.persistence;
     readonly contentMaxWidth?: number;
@@ -335,6 +353,7 @@ vi.mock("./ThreadComposer", () => ({
       {
         type: "button",
         "data-testid": "composer-stop",
+        "data-placeholder": props.placeholder,
         onClick: props.onStopThread,
       },
       "Stop",
@@ -472,6 +491,28 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
     document.body.innerHTML = "";
   });
 
+  it.each([
+    [null, "Ask anything"],
+    [true, "Decline with feedback"],
+    [false, "Decline with a message"],
+  ] as const)("translates the composer placeholder for approval feedback %s", async (feedback, source) => {
+    const view = document.createElement("div");
+    const root = createRoot(view);
+    const activePendingApproval = feedback === null ? null : {
+      requestId: "approval", supportsFeedback: feedback,
+    } as ThreadDetailScreenProps["activePendingApproval"];
+    try {
+      await act(async () => root.render(
+        <SafeGTContext value={(text) => "KO:" + text}>
+          <ThreadDetailScreen {...makeProps(null, { activePendingApproval })} />
+        </SafeGTContext>,
+      ));
+      expect(view.querySelector("[data-placeholder]")?.getAttribute("data-placeholder")).toBe("KO:" + source);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   function persistent(run: string | null, paused: string | null, enabled = true) {
     const props = makeProps(run);
     const modelSelection = {
@@ -530,11 +571,12 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       const onStopThread = vi.fn();
       await show({ ...persistent("running-2", null), onStopThread });
       await act(async () => button("Pause")?.click());
-      expect(button("Pause")).toBeNull();
+      // A pending Pause keeps its place, disabled, so Stop does not move under the finger.
+      expect(button("Pause")?.disabled).toBe(true);
       expect(button("Stop")).not.toBeNull();
       await act(async () => button("Stop")?.click());
       expect(onStopThread).toHaveBeenCalledOnce();
-      expect(button("Pause")).toBeNull();
+      expect(button("Pause")?.disabled).toBe(true);
       expect(mocks.startTurnCalls).toEqual([]);
       expect(mocks.goalControlCalls).toEqual([]);
     } finally {
@@ -567,6 +609,7 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       expect(view.textContent).not.toContain("Persistence mode");
       await show(persistent(null, null));
       expect(view.textContent).toContain("Persistence mode");
+      expect(view.querySelectorAll('[data-testid="composer-persistence-banner"]')).toHaveLength(1);
       expect(mocks.persistence?.enabled).toBe(true);
       expect(mocks.persistence?.disabled).toBe(false);
       await act(async () => mocks.persistence?.toggle());
@@ -612,13 +655,13 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       await render(persistent("a", null));
       mocks.persistenceControl.mockResolvedValueOnce({ _tag: "Failure" });
       await act(async () => pause()?.click());
-      expect(pause()).not.toBeNull();
+      expect(pause()?.disabled).toBe(false);
       expect(mocks.alert).toHaveBeenCalledOnce();
       await act(async () => pause()?.click());
-      expect(pause()).toBeNull();
+      expect(pause()?.disabled).toBe(true);
       await act(async () => vi.advanceTimersByTimeAsync(15_001));
       expect(mocks.alert).toHaveBeenCalledTimes(2);
-      expect(pause()).not.toBeNull();
+      expect(pause()?.disabled).toBe(false);
       const late = Promise.withResolvers<{ _tag: string }>();
       mocks.persistenceControl.mockReturnValueOnce(late.promise);
       await act(async () => pause()?.click());

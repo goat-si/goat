@@ -17,10 +17,13 @@ import { GOAT2_PHONE_CAPABILITY_BOARD_WS, useGoat2PhoneCapabilities } from "../.
 export type MobileBoardState = { readonly status: "off" } | { readonly status: "loading" } | { readonly status: "none" } | { readonly status: "error"; readonly message: string; readonly boardKnown: boolean } | { readonly status: "ready"; readonly patch: BoardPatch };
 export type MobileBoardWriteResult = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string };
 export interface MobileBoardController {
+  /** The board this thread owns (`brd_<threadId>`), the one the controller reads and writes. */
+  readonly boardId: string;
   readonly state: MobileBoardState;
   readonly retry: () => void;
   readonly markRead: (seq: number) => void;
-  readonly post: (input: { readonly kind: "instruction" | "answer"; readonly text: string; readonly to?: ReadonlyArray<string>; readonly replyTo?: string; readonly urgent?: boolean }) => Promise<MobileBoardWriteResult>;
+  /** A retry of the same payload passes its first clientRequestId, so the host answers it with the first post. */
+  readonly post: (input: { readonly kind: "instruction" | "answer"; readonly text: string; readonly to?: ReadonlyArray<string>; readonly replyTo?: string; readonly urgent?: boolean; readonly clientRequestId?: string }) => Promise<MobileBoardWriteResult>;
   readonly updatePlan: (input: { readonly expectedRevision: number; readonly goal?: { readonly title: string; readonly line: string }; readonly outcomes: ReadonlyArray<{ readonly id: string; readonly text: string }> }) => Promise<MobileBoardWriteResult>;
 }
 export type MobileBoardPeek = { readonly status: "off" | "loading" } | { readonly status: "error"; readonly message: string } | { readonly status: "ready"; readonly summary: BoardSummary | null; readonly plan: BoardPlan | null; readonly members: ReadonlyArray<BoardMembership> };
@@ -200,7 +203,7 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
     },
     retry,
     markRead: (seq: number) => { const current = attached; if (!current) return; const result = current.core.markRead(current.scope, seq); if (!result.ok) { retry(); return; } if (result.value) { const patch = current.core.drain(current.scope, 0); if (patch.ok && patch.value?.full) setState({ status: "ready", patch: patch.value }); else retry(); } },
-    post: ({ to, ...value }: Parameters<MobileBoardController["post"]>[0]) => write({ action: "post", input: { ...value, ...(to ? { to: [...to] } : {}), boardId, clientRequestId: Crypto.randomUUID() } }),
+    post: ({ to, clientRequestId, ...value }: Parameters<MobileBoardController["post"]>[0]) => write({ action: "post", input: { ...value, ...(to ? { to: [...to] } : {}), boardId, clientRequestId: clientRequestId ?? Crypto.randomUUID() } }),
     updatePlan: (value: Parameters<MobileBoardController["updatePlan"]>[0]) => write({ action: "plan_update", input: { ...value, outcomes: [...value.outcomes], boardId } }),
   };
   return board;
@@ -219,7 +222,7 @@ export function useMobileBoard(input: { readonly environmentId: EnvironmentId; r
   const state = useSyncExternalStore(board.subscribe, board.getState, board.getState);
   useEffect(() => board.acquire(), [board]);
   useEffect(() => board.configure(core, client, supported), [board, core, client, supported]);
-  return { state: supported ? state : { status: "off" }, retry: board.retry, markRead: board.markRead, post: board.post, updatePlan: board.updatePlan };
+  return { boardId, state: supported ? state : { status: "off" }, retry: board.retry, markRead: board.markRead, post: board.post, updatePlan: board.updatePlan };
 }
 
 export function useMobileBoardPeek(input: { readonly environmentId: EnvironmentId; readonly ownerThreadId: ThreadId; readonly enabled: boolean }): MobileBoardPeek & { readonly retry: () => void; readonly joinThread: (threadId: ThreadId) => Promise<MobileBoardWriteResult> } {
@@ -240,7 +243,10 @@ export function useMobileBoardPeek(input: { readonly environmentId: EnvironmentI
   }, [supported, client, boardId, generation]);
   const joinThread = async (threadId: ThreadId): Promise<MobileBoardWriteResult> => {
     if (!supported) return { ok: false, code: "unavailable", message: "Board is unavailable." };
-    return runBoardWrite(client, { action: "join_thread", boardId, threadId });
+    const result = await runBoardWrite(client, { action: "join_thread", boardId, threadId });
+    // Read the members again so the new membership shows and Join goes away.
+    if (result.ok) retry();
+    return result;
   };
   return { ...(supported ? state : { status: "off" as const }), retry, joinThread };
 }

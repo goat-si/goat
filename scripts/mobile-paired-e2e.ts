@@ -13,7 +13,7 @@
 //   --platform ios|android|none   required
 //   --device <name> | --udid <id> iOS Simulator (default "GOAT Dev iPhone")
 //   --serial <id>                 Android device (default: the only one adb lists)
-//   --open-thread <key|live>      open a seeded thread (including limit) or the live turn after pairing
+//   --open-thread <key|live>      open a seeded thread (including limit, board or persistence) or the live turn after pairing
 //   --open-bot | --open-settings | --route <path>   open another screen after pairing (one target)
 //   --live-turn                   start one streaming turn after pairing (Replay (dev) unless --live-model)
 //   --live-model <instance:model> e.g. codex:gpt-6-luna (keeps that provider on; its own sign-in is used)
@@ -33,6 +33,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ThreadCard } from "../packages/contracts-rs/src/generated/ThreadCard.ts";
 import type { BoardWsAction } from "../packages/contracts-rs/src/generated/BoardWsAction.ts";
 import type { BoardWsActionResult } from "../packages/contracts-rs/src/generated/BoardWsActionResult.ts";
 
@@ -46,7 +47,7 @@ import {
   SEED_PROJECT_TITLE,
   SEED_THREADS,
 } from "./lib/mobile-e2e/fixtures.ts";
-import { HostSocket } from "./lib/mobile-e2e/host-client.ts";
+import { HostCommandError, HostSocket } from "./lib/mobile-e2e/host-client.ts";
 import { isMain, REPLAY_MODEL_ID } from "./lib/mobile-e2e/replay-acp-agent.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -150,6 +151,10 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   }
   if (platform === undefined) throw new Error("--platform ios|android|none is required");
   if (targets.length > 1) throw new Error("pick one target: --open-thread, --open-bot, --open-settings or --route");
+  if (targets[0]?.kind === "thread" && targets[0].key === "persistence" &&
+      (!seed || liveTurn || argv.includes("--live-model"))) {
+    throw new Error("--open-thread persistence requires seeding and cannot use a live provider");
+  }
   if (!seed && targets[0]?.kind === "thread" && targets[0].key === "limit") throw new Error("--open-thread limit requires seeding");
   if (!seed && targets[0]?.kind === "thread" && targets[0].key === "board") throw new Error("--open-thread board requires seeding");
   if (targets[0]?.kind === "thread" && targets[0].key === "limit" && liveTurn && liveModel.instanceId === "codex") throw new Error("--open-thread limit cannot share the Codex instance with a live turn");
@@ -530,7 +535,36 @@ async function waitUntil<T>(what: string, timeoutMs: number, probe: () => Promis
   }
 }
 
-interface Card { readonly id: string; readonly kind: string; readonly title: string; readonly status: string; readonly needsYou?: { readonly summary?: string } | null }
+/** Confirm the actual host transitions in the headless smoke. Device runs leave the same turn open for the UI. */
+async function verifyPersistence(
+  ws: HostSocket, threadId: string, firstRun: string, cards: ReadonlyMap<string, ThreadCard>, timeoutMs: number,
+) {
+  const control = (action: "pause" | "resume", expectedRunId: string) =>
+    ws.command({ type: "persistence_control", threadId, action, expectedRunId });
+  await control("pause", firstRun);
+  await waitUntil("the confirmed pause", timeoutMs, () => {
+    const card = cards.get(threadId);
+    return card?.persistencePausedRunId === firstRun && !card.activeRunId && card.status === "idle" ? true : undefined;
+  });
+  await control("resume", firstRun);
+  const nextRun = await waitUntil("a new persistent run", timeoutMs, () => {
+    const card = cards.get(threadId);
+    return card?.activeRunId && card.activeRunId !== firstRun && !card.persistencePausedRunId ? card.activeRunId : undefined;
+  });
+  try {
+    await control("pause", firstRun);
+    throw new Error("Stale pause was accepted");
+  } catch (error) {
+    if (!(error instanceof HostCommandError) || error.reason !== "not_allowed") throw error;
+  }
+  if (cards.get(threadId)?.activeRunId !== nextRun) throw new Error("Stale pause changed the active run");
+  await ws.command({ type: "stop_thread", threadId });
+  await waitUntil("the stopped turn without a resume option", timeoutMs, () => {
+    const card = cards.get(threadId);
+    return card?.latestRunOutcome === "stopped_by_person" && !card.activeRunId && !card.persistencePausedRunId ? true : undefined;
+  });
+  log("verified pause, resume, stale guard and stop");
+}
 
 async function main(argv: ReadonlyArray<string>) {
   const o = parseArgs(argv);
@@ -574,24 +608,27 @@ async function main(argv: ReadonlyArray<string>) {
     const replayFile = path.join(o.runDir, "replay.json");
     fs.writeFileSync(replayFile, JSON.stringify(replayScript()));
     const seedLimit = o.target?.kind === "thread" && o.target.key === "limit";
-    const limitBin = path.join(o.runDir, "usage-limit-codex");
-    if (seedLimit) {
+    const seedPersistence = o.target?.kind === "thread" && o.target.key === "persistence";
+    const fixtureCodex = seedLimit || seedPersistence;
+    const codexBin = path.join(o.runDir, "fixture-codex");
+    if (fixtureCodex) {
       // The wrapper embeds only paths controlled by this run; no inherited provider or credentials.
       const quote = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
       const agent = path.join(REPO, "scripts/lib/mobile-e2e/usage-limit-codex.ts");
-      fs.writeFileSync(limitBin, "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(agent) + " \"$@\"\n", { mode: 0o700 });
+      const scenario = seedPersistence ? " --persistence" : "";
+      fs.writeFileSync(codexBin, "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(agent) + scenario + " \"$@\"\n", { mode: 0o700 });
       fs.mkdirSync(path.join(o.runDir, "codex-home"));
     }
     const instances: Array<Record<string, unknown>> = scratchProviderInstances(
       replayProviderInstance(process.execPath, path.join(REPO, "scripts", "lib", "mobile-e2e", "replay-acp-agent.ts"), replayFile),
-      seedLimit ? "codex" : o.liveTurn ? o.liveModel.instanceId : undefined,
+      fixtureCodex ? "codex" : o.liveTurn ? o.liveModel.instanceId : undefined,
     );
-    if (seedLimit) {
+    if (fixtureCodex) {
       if (o.liveTurn) {
         const disabled = instances.findIndex((instance) => instance.instanceId === o.liveModel.instanceId);
         if (disabled >= 0) instances.splice(disabled, 1);
       }
-      instances.push({ instanceId: "codex", driver: "codex", enabled: true, config: { binaryPath: limitBin, homePath: path.join(o.runDir, "codex-home") } });
+      instances.push({ instanceId: "codex", driver: "codex", enabled: true, config: { binaryPath: codexBin, homePath: path.join(o.runDir, "codex-home") } });
     }
     fs.writeFileSync(
       path.join(dataDir, "provider-instances.json"),
@@ -632,10 +669,10 @@ async function main(argv: ReadonlyArray<string>) {
 
     // Connections on this network on, so the pairing QR names this Mac's LAN address for the phone to dial.
     cli("settings", "set", "lanConnections", "true");
-    const cards = new Map<string, Card>();
+    const cards = new Map<string, ThreadCard>();
     ws.listen((f) => {
       if (f.type === "card_changed") {
-        const c = f.card as Card;
+        const c = f.card as ThreadCard;
         cards.set(c.id, c);
       }
     });
@@ -648,7 +685,7 @@ async function main(argv: ReadonlyArray<string>) {
     }, 1000);
     // Every other provider off (no real CLI spends anything), except the one a live turn asks for.
     for (const p of providers) {
-      if (p.instanceId !== REPLAY_INSTANCE && !(seedLimit && p.instanceId === "codex") && !(o.liveTurn && p.instanceId === o.liveModel.instanceId)) cli("provider", "disable", p.instanceId);
+      if (p.instanceId !== REPLAY_INSTANCE && !(fixtureCodex && p.instanceId === "codex") && !(o.liveTurn && p.instanceId === o.liveModel.instanceId)) cli("provider", "disable", p.instanceId);
     }
     const replay = { instanceId: REPLAY_INSTANCE, model: REPLAY_MODEL_ID };
     let currentOwner: ReturnType<typeof seedOwner>;
@@ -686,13 +723,34 @@ async function main(argv: ReadonlyArray<string>) {
       }, 500);
       if (o.target?.kind === "thread" && o.target.key === "board") boardProof = await seedBoard(ws, threads);
       log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
-      if (seedLimit) {
+      if (fixtureCodex) {
         await waitUntil("the fake Codex provider to be probed", o.timeoutMs, async () => {
           const { first, subId } = await ws.subscribe({ type: "subscribe_providers" }, "providers");
           ws.send({ type: "unsubscribe", subId });
           const list = first.providers as Array<{ instanceId: string; probe?: { models?: Array<{ slug: string }> } }>;
           return list.find((p) => p.instanceId === "codex")?.probe?.models?.length ? true : undefined;
         }, 1000);
+      }
+      if (seedPersistence) {
+        const title = "Review release notes";
+        const started = await ws.command({
+          type: "start_thread", kind: "user", title, projectId,
+          modelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "persistenceMode", value: true }] },
+          text: "Check the release notes for missing steps.",
+        });
+        const threadId = String(started.threadId);
+        threads.push({ key: "persistence", title, threadId });
+        const firstRun = await waitUntil("the persistent turn to start", o.timeoutMs, () => {
+          const card = cards.get(threadId);
+          if (card?.status === "failed" || card?.status === "needs_you") throw new Error("Persistence fixture did not start");
+          return card?.status === "running" && card.activeRunId &&
+            card.engine.modelSelection.options?.some((option) => option.id === "persistenceMode" && option.value === true)
+            ? card.activeRunId : undefined;
+        });
+        log("verified running persistence thread");
+        if (o.platform === "none") await verifyPersistence(ws, threadId, firstRun, cards, o.timeoutMs);
+      }
+      if (seedLimit) {
         const title = "Usage limit recovery";
         const started = await ws.command({ type: "start_thread", kind: "user", title, modelSelection: { instanceId: "codex", model: "gpt-6-luna" }, text: "Check the pairing retry.", projectId });
         const threadId = String(started.threadId);

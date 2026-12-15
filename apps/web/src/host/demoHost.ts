@@ -62,6 +62,12 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     const gib = 1024 ** 3;
     const categories = { threads: Math.round(2.4 * gib), worktrees: Math.round(11.8 * gib), assets: Math.round(0.6 * gib), logs: 210 * 1024 ** 2, index: 96 * 1024 ** 2, voice_models: Math.round(1.5 * gib), caches: 340 * 1024 ** 2 };
     fake.serveStorageMeasurement({ status: "complete", categories, threads: {}, totalBytes: Object.values(categories).reduce((a, b) => a + b, 0), recoverableBytes: null });
+    // Compact storage (compact_storage): one pass over the threads idle for a week.
+    fake.serveStorageCompaction({
+      dryRun: false, candidates: 42, threadsCompacted: 41, threadsSkipped: 1, threadsFailed: 0, remaining: 0,
+      logBytesBefore: 610 * 1024 ** 2, logBytesAfter: 180 * 1024 ** 2, blobsPacked: 18_400, blobBytesPacked: Math.round(1.7 * gib),
+      looseFilesRemoved: 18_400, looseBytesRemoved: Math.round(1.7 * gib), packBytes: 260 * 1024 ** 2,
+    });
   }
   if (scene === "usage-fleet-offline") {
     // P3-2: the host's fleet usage feed keeps an offline machine's last readings on the Usage page. Usage ages its

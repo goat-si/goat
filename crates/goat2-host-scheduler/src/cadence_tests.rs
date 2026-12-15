@@ -428,6 +428,57 @@ async fn a_task_deleted_after_the_ticker_claimed_it_never_fires() {
 }
 
 #[tokio::test]
+async fn cancelling_a_queued_automatic_firing_is_silent_and_keeps_regular_cadence() {
+    let (_dir, host, fake) = open_host(false).await;
+    let thread = start_user_thread(&host, "cancel-auto").await;
+    person_says(&host, &thread, "work", "Work on it", InputMode::Followup).await;
+    wait_turn(&fake, &thread).await;
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let id = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: DAY as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap()
+        .scheduled_task_id;
+    let at = t0 + DAY;
+    now.store(at, Ordering::SeqCst);
+    assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+    assert_eq!(queued_firings(&host, &thread), 1);
+    let input_id = host.store().fold(&thread).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    host.command(ClientFrame::CancelQueued {
+        req_id: "cancel-auto".into(),
+        client_request_id: "cancel-auto".into(),
+        machine: None,
+        thread_id: thread.clone(),
+        input_id,
+        expected_queue_revision: None,
+    })
+    .await
+    .unwrap();
+    let view = wait_settled(&svc, &id).await;
+    let last = view.last_run.unwrap();
+    assert_eq!(view.last_run_status, LastRunStatus::Failed);
+    assert_eq!(last.error.as_deref(), Some("scheduled input was cancelled"));
+    assert_eq!(
+        (
+            notified_texts(&host, &thread),
+            last.notification_suppressed,
+            svc.get_task(&id).unwrap().unwrap().next_run_at_ms
+        ),
+        (vec![], Some(true), Some(at + DAY))
+    );
+    assert_eq!(svc.fire_due_for_test(&host, at + 2 * MIN).await, 0);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
     let (_dir, host, fake) = open_host(false).await;
     let thread = start_user_thread(&host, "ghost-routine").await;
@@ -1214,5 +1265,142 @@ async fn hub_connector_freeze_leaves_bot_due_and_allows_unrelated_timers() {
     host.bot_admission().thaw(&host.options().data_dir).unwrap();
     assert_eq!(svc.fire_due_for_test(&host, due).await, 1);
     assert_eq!(svc.fire_due_for_test(&host, due).await, 0);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn team_partial_failure_does_not_retry_the_successful_step() {
+    let (_dir, host, fake) = open_host(true).await;
+    let tid = host
+        .bot(&goat2_contracts::BotId::new("goat"))
+        .unwrap()
+        .session_thread_id;
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let mut req = request(
+        StoredSchedule::Interval {
+            every_ms: DAY as u64,
+        },
+        None,
+    );
+    req.creator_runtime_mode = Some(RuntimeMode::FullAccess);
+    req.prompt = r#"goat-team-routine/v1
+id = "partial"
+name = "Partial"
+[schedule]
+type = "interval"
+everyMs = 86400000
+[[steps]]
+id = "report"
+prompt = "Send the report"
+[[steps]]
+id = "followup"
+dependsOn = ["report"]
+botId = "missing"
+prompt = "Check delivery"
+"#
+    .into();
+    let id = svc.create_task(req).unwrap().scheduled_task_id;
+    let at = t0 + DAY;
+    now.store(at, Ordering::SeqCst);
+    assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+    let task = svc.get_task(&id).unwrap().unwrap();
+    assert_eq!(task.last_run_status, LastRunStatus::Failed);
+    assert_eq!(task.last_run_error.as_deref(), Some("target bot not found"));
+    assert_eq!(fake.turn_inputs(&tid).len(), 1);
+    now.store(at + 2 * MIN, Ordering::SeqCst);
+    let retries = svc.fire_due_for_test(&host, at + 2 * MIN).await;
+    assert_eq!(
+        (task.next_run_at_ms, retries, fake.turn_inputs(&tid).len()),
+        (Some(at + DAY), 0, 1)
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn team_schedule_deletion_purges_only_its_queued_timed_out_step() {
+    let (_dir, host, fake) = open_host(false).await;
+    let tid = host
+        .bot(&goat2_contracts::BotId::new("goat"))
+        .unwrap()
+        .session_thread_id;
+    let svc = host.scheduled_tasks();
+    let schedule = || {
+        svc.create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Shared routine".into(),
+            prompt: r#"goat-team-routine/v1
+id = "shared"
+name = "Shared"
+[schedule]
+type = "interval"
+everyMs = 300000
+[[steps]]
+id = "report"
+prompt = "Send report"
+timeoutMs = 1000
+"#
+            .into(),
+            schedule: StoredSchedule::Interval { every_ms: 300_000 },
+            creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id
+    };
+    person_says(&host, &tid, "busy", "Stay busy", InputMode::Followup).await;
+    wait_turn(&fake, &tid).await;
+    let deleted = schedule();
+    let kept = schedule();
+    let (first, second) = tokio::join!(
+        svc.run_now(&host, &deleted, None),
+        svc.run_now(&host, &kept, None),
+    );
+    for result in [first, second] {
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+    }
+    let queued = || host.store().fold(&tid).unwrap().queued_inputs;
+    let step_id = |id: &str| {
+        let last = svc.get_task(id).unwrap().unwrap().last_run.unwrap();
+        format!("team:shared:{}:report", last.firing_id)
+    };
+    let step_input = |step: &str| {
+        svc.active_runs().lock().unwrap()[step]
+            .input_id
+            .clone()
+            .unwrap()
+    };
+    let deleted_step = step_id(&deleted);
+    let deleted_input = step_input(&deleted_step);
+    let kept_input = step_input(&step_id(&kept));
+    let before = queued();
+    assert!(before.iter().any(|q| q.input_id == deleted_input));
+    assert!(before.iter().any(|q| q.input_id == kept_input));
+    host.command(ClientFrame::DeleteScheduledTask {
+        req_id: "delete-team".into(),
+        client_request_id: "delete-team".into(),
+        scheduled_task_id: deleted,
+    })
+    .await
+    .unwrap();
+    let after = queued();
+    assert_eq!(after.len(), before.len() - 1);
+    assert!(!after.iter().any(|q| q.input_id == deleted_input));
+    assert!(after.iter().any(|q| q.input_id == kept_input));
+    assert!(fake.active_turn(&tid).is_some());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while svc
+            .active_runs()
+            .lock()
+            .unwrap()
+            .contains_key(&deleted_step)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cancellation released the timed-out step guard");
     host.shutdown().await;
 }

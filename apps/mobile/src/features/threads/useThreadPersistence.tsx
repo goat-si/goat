@@ -4,8 +4,6 @@ import {
   REMOTE_MACHINE_ID_PREFIX,
 } from "@goat2/client/remote-thread-identity";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Pressable, View } from "react-native";
-import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { useSafeGT } from "../../i18n/safeGT";
 import { isModelSelectionUnavailable, serverConfigForCwd } from "../../lib/modelOptions";
@@ -13,6 +11,7 @@ import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
+import type { ComposerPersistenceBannerModel } from "./ComposerStatusBanners";
 import { persistenceCatalogReady, persistenceToggle } from "./threadPersistence";
 import { useStableComposerEvent } from "./useStableComposerEvent";
 import { threadWorkspaceCwd } from "./threadWorkspaceCwd";
@@ -211,48 +210,37 @@ export function useThreadPersistence(
       return gt("Stopped");
     return outcome === "completed" ? gt("Completed") : gt("On");
   };
-  const banner =
-    enabled && supported && !thread.source.botSession ? (
-      <View className="mx-4 mb-1 flex-row flex-wrap items-center gap-x-2 rounded-2xl bg-card-alt px-3 py-1">
-        <Text
-          accessibilityLiveRegion="polite"
-          className="min-w-0 flex-1 text-xs font-goat-medium text-foreground"
-        >
-          {gt("Persistence mode")} · {statusLabel()}
-        </Text>
-        {pause || resume ? (
-          <Action
-            label={pause ? gt("Pause") : gt("Resume")}
-            onPress={() => {
-              const action = pause ? "pause" : "resume";
-              const expectedRunId = pause ? active : paused;
-              if (expectedRunId)
-                void send(action, () =>
-                  control({
-                    environmentId: props.environmentId,
-                    input: { threadId: thread.id, action, expectedRunId },
-                  }),
-                );
-            }}
-          />
-        ) : null}
-        {live && running && matchesDetail && props.canStopThread && !input.stopping && (!pending || pending === "pause") ? (
-          <Action label={gt("Stop")} onPress={input.stop} />
-        ) : null}
-      </View>
-    ) : null;
+  const actions: Array<ComposerPersistenceBannerModel["actions"][number]> = [];
+  if (pending === "pause" || pending === "resume") {
+    // The action that is waiting for its echo stays in place, disabled, so Stop and the text do not shift.
+    actions.push({
+      key: pending,
+      label: pending === "pause" ? gt("Pause") : gt("Resume"),
+    });
+  } else if (pause || resume) {
+    const action = pause ? "pause" : "resume";
+    actions.push({
+      key: action,
+      label: pause ? gt("Pause") : gt("Resume"),
+      onPress: () => {
+        const expectedRunId = pause ? active : paused;
+        if (expectedRunId)
+          void send(action, () =>
+            control({
+              environmentId: props.environmentId,
+              input: { threadId: thread.id, action, expectedRunId },
+            }),
+          );
+      },
+    });
+  }
+  if (live && running && matchesDetail && props.canStopThread && !input.stopping && (!pending || pending === "pause")) {
+    actions.push({ key: "stop", label: gt("Stop"), onPress: input.stop });
+  }
+  // ComposerStatusBanners draws this beside the Goal banner, in the same card.
+  const banner: ComposerPersistenceBannerModel | null =
+    enabled && supported && !thread.source.botSession
+      ? { title: gt("Persistence mode"), state: statusLabel(), paused: Boolean(paused), actions }
+      : null;
   return { toggle: thread.source.botSession ? undefined : toggle, pending, banner, paused };
-}
-
-function Action(props: { readonly label: string; readonly onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      onPress={props.onPress}
-      className="min-h-12 min-w-12 items-center justify-center px-1 active:opacity-60"
-    >
-      <Text className="text-sm font-goat-medium text-foreground">{props.label}</Text>
-    </Pressable>
-  );
 }

@@ -3237,3 +3237,264 @@ fn both_connections_use_memory_temp_store() {
         }
     }
 }
+
+fn fragmented_search_index() -> World {
+    let mut w = World::new();
+    // Keep the small transactions separate until maintenance gets a chance to merge.
+    super::lock(&w.index().write)
+        .execute_batch(
+            "INSERT INTO message_search(message_search,rank) VALUES('automerge',0),('crisismerge',64);
+             INSERT INTO pair_search(pair_search,rank) VALUES('automerge',0),('crisismerge',64);",
+        )
+        .unwrap();
+    for i in 0..12 {
+        let id = w.thread(&format!("compact-{i}"), "storage", None);
+        for j in 0..4 {
+            w.say(
+                &id,
+                &format!("{i}-{j} 검색 기능을 고쳐 주세요 prefixNeedleSuffix résumé"),
+                None,
+            );
+        }
+    }
+    assert!(w.index().wait_indexed(std::time::Duration::from_secs(10)));
+    w
+}
+
+fn search_segments(index: &SearchIndex) -> (u32, u32) {
+    super::lock(&index.write)
+        .query_row(
+            "SELECT (SELECT count(DISTINCT segid) FROM message_search_idx),
+                    (SELECT count(DISTINCT segid) FROM pair_search_idx)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn maintenance_merges_eligible_segments_in_both_indexes() {
+    let w = fragmented_search_index();
+    let before = search_segments(w.index());
+    assert!(before.0 >= 4 && before.1 >= 4, "{before:?}");
+    w.index().maintain(true);
+    let after = search_segments(w.index());
+    assert!(
+        after.0 < before.0 && after.1 < before.1,
+        "{before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn storage_compaction_preserves_hits_and_reclaims_space() {
+    let w = fragmented_search_index();
+    let index = w.index();
+    let results = || {
+        ["검색", "기능을", "fixneed", "resume"].map(|query| {
+            let hits = w.search(SearchRequest {
+                query: query.into(),
+                hits_per_thread: 4,
+                limit: 50,
+                ..Default::default()
+            });
+            assert_eq!(hits.len(), 48, "{query}");
+            hits
+        })
+    };
+    let hits = results();
+    let before = search_segments(index);
+    assert!(before.0 > 1 && before.1 > 1);
+    let size = || {
+        let path = index.path();
+        let db = std::fs::metadata(path).unwrap().len();
+        let wal = std::fs::metadata(path.with_extension("sqlite-wal"))
+            .unwrap()
+            .len();
+        (db, wal)
+    };
+    super::lock(&index.write)
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|busy| assert_eq!(busy, 0))
+        .unwrap();
+    let (db, wal) = size();
+    let report = index
+        .compact_storage(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(report.finished && !report.budget_exhausted, "{report:?}");
+    assert_eq!(search_segments(index), (1, 1));
+    assert_eq!(report.bytes_before, db + wal);
+    assert_eq!(report.freelist_pages_after, 0);
+    let (after, wal) = size();
+    assert_eq!(wal, 0);
+    assert_eq!(report.bytes_after, after);
+    assert!(after <= db, "{report:?}");
+    assert_eq!(hits, results());
+    assert_eq!(serde_json::to_value(report).unwrap()["bytesAfter"], after);
+}
+
+#[test]
+fn storage_compaction_tiny_budget_leaves_writer_and_index_usable() {
+    let mut w = fragmented_search_index();
+    let before = search_segments(w.index());
+    let report = w
+        .index()
+        .compact_storage(std::time::Duration::from_nanos(1))
+        .unwrap();
+    assert!(report.budget_exhausted && !report.finished, "{report:?}");
+    assert_eq!(report.bytes_before, report.bytes_after);
+    assert_eq!(before, search_segments(w.index()));
+    let id = w.thread("later", "more", None);
+    w.say(&id, "still searchable afterwards", None);
+    assert_eq!(w.find("afterwards"), ["later"]);
+}
+
+#[test]
+fn storage_compaction_keeps_wal_snapshot_readable_and_defers_truncation() {
+    let w = fragmented_search_index();
+    let index = w.index();
+    let reader = super::lock(&index.read);
+    let snapshot = reader.unchecked_transaction().unwrap();
+    let count = || {
+        snapshot
+            .query_row(
+                "SELECT count(*) FROM message_search WHERE message_search MATCH 'needle'",
+                [],
+                |r| r.get::<_, u32>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(), 48);
+    let report = std::thread::scope(|scope| {
+        scope
+            .spawn(|| index.compact_storage(std::time::Duration::from_secs(2)))
+            .join()
+            .unwrap()
+            .unwrap()
+    });
+    assert!(
+        !report.wal_truncated && !report.budget_exhausted,
+        "{report:?}"
+    );
+    assert_eq!(search_segments(index), (1, 1));
+    assert_eq!(count(), 48);
+    drop(snapshot);
+    drop(reader);
+    assert!(
+        index
+            .compact_storage(std::time::Duration::from_secs(2))
+            .unwrap()
+            .finished
+    );
+    assert_eq!(w.find("needle").len(), 12);
+}
+
+#[test]
+fn storage_compaction_respects_busy_writer_and_rejects_overlap() {
+    use std::time::Duration;
+
+    let w = fragmented_search_index();
+    let index = w.index();
+    let (release, holder) = hold_index_write(index.clone());
+    let report = index.compact_storage(Duration::from_millis(2)).unwrap();
+    assert!(report.budget_exhausted && !report.finished, "{report:?}");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+
+    // Stop inside the first merge commit. Probing the guard with try_lock from
+    // this thread would itself race (and could reject) the first compaction.
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let mut first_commit = true;
+    super::lock(&index.write)
+        .commit_hook(Some(move || {
+            if std::mem::take(&mut first_commit) {
+                let _ = entered.send(());
+                return wait.recv_timeout(Duration::from_secs(10)).is_err();
+            }
+            false
+        }))
+        .unwrap();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| index.compact_storage(Duration::from_secs(10)));
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let overlap = index.compact_storage(Duration::ZERO);
+        resume.send(()).unwrap();
+        assert!(matches!(
+            overlap,
+            Err(super::SearchError::CompactionInProgress)
+        ));
+        assert!(first.join().unwrap().unwrap().finished);
+    });
+}
+
+#[test]
+fn storage_compaction_respects_legacy_vacuum_migration_and_size_marker() {
+    for skipped in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = rusqlite::Connection::open(dir.path().join(super::FILE_NAME)).unwrap();
+        legacy.execute_batch(super::SCHEMA).unwrap();
+        if skipped {
+            legacy
+                .execute(
+                    "INSERT INTO meta(key, value) VALUES (?1, 'skipped_size')",
+                    [super::META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
+                )
+                .unwrap();
+        }
+        drop(legacy);
+        let index = SearchIndex::open(dir.path()).unwrap();
+        assert_eq!(index.needs_auto_vacuum_migration(), !skipped);
+        let report = index
+            .compact_storage(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(report.migration_skipped_size, skipped);
+        assert_eq!(report.incremental_vacuum_enabled, !skipped);
+        assert_eq!(report.finished, !skipped);
+        assert!(!report.budget_exhausted);
+        assert!(!index.needs_auto_vacuum_migration());
+    }
+}
+
+#[test]
+fn storage_compaction_finishes_partial_idle_merges_and_preserves_long_text() {
+    let mut w = World::new();
+    super::lock(&w.index().write)
+        .execute(
+            "INSERT INTO message_search(message_search,rank) VALUES('automerge',0)",
+            [],
+        )
+        .unwrap();
+    // Many distinct trigrams force more than one eight-page merge step.
+    let text: String = (0..2000).map(|i| format!("token{i:04} ")).collect();
+    for i in 0..7 {
+        let id = w.thread(&format!("long-{i}"), "long", None);
+        w.say(&id, &format!("{text}뒤쪽 검색 tailNeedle"), None);
+    }
+    assert!(w.index().wait_indexed(std::time::Duration::from_secs(10)));
+    let before = w.find("ailneed");
+    assert_eq!(before.len(), 7);
+    let index = w.index().clone();
+    w.close(); // Drive exactly one idle tick without racing the live indexer.
+    index.schedule_merges();
+    index.merge_if_idle();
+    assert!(index.merge_pending[0].load(Ordering::Relaxed));
+    assert!(search_segments(&index).0 > 1);
+    let report = index
+        .compact_storage(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(report.finished, "{report:?}");
+    assert_eq!(search_segments(&index), (1, 1));
+    index.merge_if_idle();
+    assert!(
+        index
+            .merge_pending
+            .iter()
+            .all(|flag| !flag.load(Ordering::Relaxed))
+    );
+    drop(index);
+    w.open();
+    assert_eq!(w.find("ailneed"), before);
+    assert_eq!(w.find("뒤쪽"), before);
+}

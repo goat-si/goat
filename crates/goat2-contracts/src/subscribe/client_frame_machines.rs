@@ -189,6 +189,34 @@ macro_rules! client_frame_machines {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Move this host's idle threads into cold storage when `storageCompact` is advertised:
+            /// the history before each thread's last checkpoint is sealed into a compressed segment
+            /// and the tool output files its log names are packed into one compressed file. Every
+            /// read returns the same bytes afterwards. A thread is idle once it has not changed for
+            /// `minIdleDays` days (default 7; an archived one after one day, or after `minIdleDays`
+            /// when that is shorter); a thread with an active run or an input being delivered is left
+            /// alone. With `dryRun: true` nothing changes and only the idle threads are counted.
+            /// Answered by `command_result` with `value.storageCompaction`. One pass runs at a time
+            /// and each is bounded in time (`remaining` counts the idle threads it did not reach).
+            /// Local UI connections only.
+            #[serde(deserialize_with = "closed_compact_storage")]
+            #[schemars(extend("additionalProperties" = false))]
+            CompactStorage {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                dry_run: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(max = 3650))]
+                min_idle_days: Option<u32>,
+            },
             /// Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.
             /// `background` as on `run_storage_cleanup`: answer once the run is accepted instead of after it.
             #[serde(deserialize_with = "closed_respond_worktree_cleanup_preview")]

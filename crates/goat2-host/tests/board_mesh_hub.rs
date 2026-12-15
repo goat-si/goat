@@ -936,6 +936,64 @@ async fn remote_mcp_call(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn membership_boundary_remote_worker_replay_after_rejoin() {
+    use serde_json::json;
+
+    let mesh = Mesh::with(false).await;
+    let grant = remote_worker_grant(&mesh).await;
+    let call = |path, args| remote_mcp_call(&mesh, grant.clone(), path, args);
+    let mut post = json!({"boardId": mesh.id(), "kind": "progress", "text": "first generation",
+                          "clientRequestId": "prior-post"});
+    let SurfaceResult::Ok { value: first, .. } = call("board.post", post.clone()).await else {
+        panic!("first post refused");
+    };
+    assert_eq!(first["replayed"], false);
+    // A full-history member still gets the original event id on conflict.
+    let mut changed = post.clone();
+    changed["text"] = json!("different payload");
+    let SurfaceResult::Error { error } = call("board.post", changed).await else {
+        panic!("conflicting post accepted");
+    };
+    assert_eq!(error.reason, "idempotency_conflict");
+    assert_eq!(error.details.unwrap()["eventId"], first["event"]["eventId"]);
+    let board = json!({"boardId": mesh.id()});
+    let left = call("board.leave", board.clone()).await;
+    assert!(matches!(left, SurfaceResult::Ok { .. }), "{left:?}");
+    let SurfaceResult::Ok { value, .. } = call("board.join", board).await else {
+        panic!("explicit rejoin refused");
+    };
+    assert_eq!(value["membership"]["membershipGeneration"], 2);
+    let before = mesh.high_water().await;
+    for (text, reason) in [
+        ("first generation", "history_blocked"),
+        ("different payload", "idempotency_conflict"),
+    ] {
+        post["text"] = json!(text);
+        match call("board.post", post.clone()).await {
+            SurfaceResult::Error { error } => {
+                assert_eq!(error.reason, reason);
+                let details = error.details.unwrap();
+                assert!(details.get("eventId").is_none(), "{details}");
+                assert!(!details.to_string().contains("first generation"));
+            }
+            other => panic!("old request should be refused: {other:?}"),
+        }
+    }
+    assert_eq!(mesh.high_water().await, before);
+    post["clientRequestId"] = json!("current");
+    let SurfaceResult::Ok { value: current, .. } = call("board.post", post.clone()).await else {
+        panic!("new post refused");
+    };
+    let SurfaceResult::Ok { value: retry, .. } = call("board.post", post).await else {
+        panic!("current replay refused");
+    };
+    assert_eq!(retry["replayed"], true);
+    assert_eq!(retry["event"], current["event"]);
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_board_mcp_post_and_read() {
     // The worker was never enrolled by hand: its first board call over Pen 2 enrols it on A.
     let mesh = Mesh::with(false).await;

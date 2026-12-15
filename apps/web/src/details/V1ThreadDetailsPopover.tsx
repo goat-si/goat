@@ -43,7 +43,7 @@ import { useProviderEntries, useProviderFeed } from "../providers/context.tsx";
 import { useThreadComposerHandleRef } from "../composerHandleContext";
 import { useDesktopAvailableEditors } from "../state/shell";
 import { V1Boundary } from "../V1Boundary";
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../newThreadDraft";
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
@@ -196,7 +196,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     envLocked: true, envMode, onEnvModeChange: noop,
     startFromOrigin: false, onStartFromOriginChange: noop,
     onComposerFocusRequest: () => composerHandleRef.current?.focusAtEnd(),
-    availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" as const }],
+    availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: localMachineLabel(), isPrimary: true, machine: "laptop" as const }],
   };
   // v1 shows another environment's thread with that environment as its run context (ThreadDetailsPanel.tsx:166-189
   // @ 916b5ccc1b2): its machine and workspace mode, "Worktree · <machine>", the worktree path on hover. GOAT 2: removing

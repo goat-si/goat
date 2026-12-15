@@ -25,9 +25,11 @@ import { formatBytes } from "./lib/formatBytes";
 import { useOptionalHostClient } from "./host/HostProvider.tsx";
 import { diskPressureAtom } from "./diskUsage";
 import { V1DiskUsageSection } from "./DiskUsageSection";
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "./environment";
 import { useStorageMeasurement } from "./storageMeasurement";
 import { StorageMeasurementRow } from "./StorageMeasurementRow";
+import { useStorageCompaction } from "./settings/storage/storageCompaction.ts";
+import { StorageCompactionRow } from "./settings/storage/StorageCompactionRow.tsx";
 import { useHostStorageSettings } from "./storageSettingsHost";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { Goat2WorktreeCleanupPreviewPanel } from "./worktreeCleanup.tsx";
@@ -190,7 +192,9 @@ export function StorageSettingsScreen({
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const diskPressure = useAtomValue(diskPressureAtom(GOAT2_ENVIRONMENT_ID));
   const hasLiveDiskUsage = diskPressure._tag === "Success" && diskPressure.value !== null;
-  const measurement = useStorageMeasurement(useOptionalHostClient());
+  const hostClient = useOptionalHostClient();
+  const measurement = useStorageMeasurement(hostClient);
+  const compaction = useStorageCompaction(hostClient);
 
   const {
     status,
@@ -206,7 +210,7 @@ export function StorageSettingsScreen({
     remoteDisk,
   } = useHostStorageSettings();
   // Toasts and results name the machine the page shows (this one, or the remote machine selected in the scope).
-  const environmentLabel = isRemoteScope ? targetLabel : GOAT2_ENVIRONMENT_LABEL;
+  const environmentLabel = isRemoteScope ? targetLabel : localMachineLabel();
 
   if (status === "loading") {
     return (
@@ -324,6 +328,7 @@ export function StorageSettingsScreen({
               />
             )}
             <StorageMeasurementRow control={measurement} />
+            {compaction.capable === true ? <StorageCompactionRow control={compaction} onCompacted={measurement.measure} /> : null}
           </SettingsSection>
         ) : hasLiveDiskUsage ? (
           diskUsageSection !== undefined ? diskUsageSection : <V1DiskUsageSection />

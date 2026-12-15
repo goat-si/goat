@@ -287,6 +287,11 @@
       "types": "./src/threadLinks.ts",
       "import": "./src/threadLinks.ts"
     },
+    "./threadLinkMarkdownParser": {
+      "types": "./src/threadLinkMarkdownParser.ts",
+      "import": "./src/threadLinkMarkdownParser.ts",
+      "default": "./src/threadLinkMarkdownParser.ts"
+    },
     "./composerContextReferences": {
       "types": "./src/composerContextReferences.ts",
       "import": "./src/composerContextReferences.ts"

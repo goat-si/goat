@@ -16,6 +16,7 @@ import { resolveNewDraftStartFromOrigin } from "./lib/chatThreadActions";
 import { useRightPanelStore } from "./rightPanelStore";
 import { normalizeWireProject } from "./wireProject";
 import { folderNameOf } from "./remoteProject";
+import { isStartableProviderEntry } from "./providers/defaultSelection.ts";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
 /** Last-used project key persisted across reloads (matches GOAT 1 useHandleNewThread.ts:65). */
@@ -112,8 +113,8 @@ export function firstHealthyProviderSelection(
   entries: ReadonlyArray<ServerProviderEntry> | null | undefined,
 ): PersistedModelSelection | null {
   if (!entries || entries.length === 0) return null;
-  const ready = entries.find((e) => e.enabled && e.probe.status === "ready" && e.probe.models.length > 0);
-  const enabled = ready ?? entries.find((e) => e.enabled && e.probe.models.length > 0);
+  const ready = entries.find((e) => isStartableProviderEntry(e) && e.probe.status === "ready" && e.probe.models.length > 0);
+  const enabled = ready ?? entries.find((e) => isStartableProviderEntry(e) && e.probe.models.length > 0);
   const firstModel = enabled?.probe.models[0];
   if (!enabled || !firstModel) return null;
   return { instanceId: enabled.instanceId, model: firstModel.slug };

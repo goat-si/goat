@@ -212,10 +212,11 @@ impl Rig {
                 &thread,
                 ThreadCreated {
                     capability_ceiling: None,
-                    kind,
+                    kind: kind.clone(),
                     title: id.into(),
                     project_id: None,
-                    bot_id: None,
+                    bot_id: (kind == ThreadKind::Bot)
+                        .then(|| goat2_contracts::BotId::from("board-bot")),
                     parent: parent.map(|p| ParentRef {
                         thread_id: p.clone(),
                         by_item_id: ItemId::from("item"),
@@ -458,6 +459,54 @@ async fn tree_board_lazy_creation_lineage_and_forged_fields() {
         .await;
     assert_eq!(why, "attachment_rejected");
     assert_eq!(details["boardOwnerThreadId"], owner.id.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn membership_boundary_local_worker_replay_after_rejoin() {
+    use goat2_host_ports::board::{BoardCaller, BoardService as _};
+
+    let rig = Rig::new().await;
+    let owner = rig.start("owner", None).await;
+    let child = rig.start("child", Some(&owner)).await;
+    let board = board_of(&owner);
+    let post = json!({"boardId": board, "kind": "progress", "text": "first generation",
+                      "clientRequestId": "prior-post"});
+    let first = rig.ok(&child, "board.post", post.clone()).await;
+    assert_eq!(first["replayed"], false);
+    rig.ok(&child, "board.leave", json!({"boardId": board}))
+        .await;
+    let joined = rig
+        .ok(&child, "board.join", json!({"boardId": board}))
+        .await;
+    assert_eq!(joined["membership"]["membershipGeneration"], 2);
+    let before = rig.high_water(&owner, &board).await;
+    let (why, details) = rig.refused(&child, "board.post", post.clone()).await;
+    assert_eq!(why, "history_blocked");
+    assert!(details.get("eventId").is_none());
+
+    // The same boundary must hold before the local MCP post-result screen.
+    let replay = rig
+        .host
+        .board()
+        .service()
+        .post(
+            &BoardCaller::personal_thread(child.id.clone()),
+            serde_json::from_value(post).unwrap(),
+        )
+        .await;
+    assert_eq!(
+        replay.unwrap_err().code(),
+        goat2_contracts::BoardErrorCode::HistoryBlocked
+    );
+    assert_eq!(rig.high_water(&owner, &board).await, before);
+    let current = rig
+        .post(&child, &board, "second generation", "current")
+        .await;
+    let retry = rig
+        .post(&child, &board, "second generation", "current")
+        .await;
+    assert_eq!(retry["replayed"], true);
+    assert_eq!(retry["event"], current["event"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1128,4 +1177,127 @@ async fn a_wait_parks_only_when_board_wakes_are_delivered() {
         1,
         "the wake stays owed until the host confirms it: {owed:?}"
     );
+}
+
+async fn frozen_board(rig: &Rig) -> (Caller, BoardId, Value) {
+    let owner = rig.create_thread("thr_board_bot", None, ThreadKind::Bot);
+    let board = BoardId::for_owner(&owner.thread_id);
+    let worker = rig.create_thread(
+        "thr_board_worker",
+        Some(&owner.thread_id),
+        ThreadKind::Worker,
+    );
+    assert!(matches!(
+        rig.direct(&worker, "board.read", json!({"boardId": board}))
+            .await,
+        SurfaceResult::Ok { .. }
+    ));
+    rig.host.bot_admission().freeze(rig._data.path()).unwrap();
+    let post = json!({"boardId":board, "kind":"progress", "text":"during move", "clientRequestId":"frozen"});
+    (worker, board, post)
+}
+
+#[tokio::test]
+async fn hub_freeze_refuses_worker_mcp_post_before_commit() {
+    let rig = Rig::new().await;
+    let (worker, board, post) = frozen_board(&rig).await;
+    let before = rig.host.board().store().summary(&board).unwrap();
+    let result = rig.direct(&worker, "board.post", post.clone()).await;
+    assert_eq!(reason(&result), "board_frozen");
+    assert!(matches!(result, SurfaceResult::Error { error } if error.retryable));
+    assert_eq!(rig.host.board().store().summary(&board).unwrap(), before);
+    rig.host.bot_admission().thaw(rig._data.path()).unwrap();
+    assert!(matches!(
+        rig.direct(&worker, "board.post", post).await,
+        SurfaceResult::Ok { .. }
+    ));
+}
+
+#[tokio::test]
+async fn hub_freeze_refuses_person_ws_post_before_commit() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let rig = Rig::new().await;
+    let (_, board, post) = frozen_board(&rig).await;
+    let before = rig.host.board().store().summary(&board).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app = goat2_host::ws::router(Arc::new(rig.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let frame = json!({"type":"board_action","reqId":"post","clientRequestId":"post",
+        "action":{"action":"post","input":post}});
+    ws.send(Message::text(frame.to_string())).await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(msg)) = ws.next().await {
+            if let Message::Text(text) = msg {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["reqId"] == "post" {
+                    return value;
+                }
+            }
+        }
+        panic!("connection closed");
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["retryable"], true, "{reply}");
+    assert_eq!(rig.host.board().store().summary(&board).unwrap(), before);
+}
+
+#[test]
+fn review_wait_cancelled_mcp_call_keeps_hub_admission_until_commit() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let rig = Rig::new().await;
+        let (worker, board, post) = frozen_board(&rig).await;
+        let gate = rig.host.bot_admission();
+        gate.thaw(rig._data.path()).unwrap();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            ready.send(()).unwrap();
+            let _ = held.recv_timeout(Duration::from_secs(30));
+        });
+        started.await.unwrap();
+        {
+            let call = rig.direct(&worker, "board.post", post);
+            tokio::pin!(call);
+            assert!(futures_util::poll!(&mut call).is_pending());
+        }
+        let freeze = gate.freeze(rig._data.path());
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        assert!(
+            freeze.is_err(),
+            "cancelled call released the Hub ticket before the write"
+        );
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tick.tick().await;
+                if rig
+                    .host
+                    .board()
+                    .store()
+                    .summary(&board)
+                    .unwrap()
+                    .unwrap()
+                    .high_water
+                    >= 3
+                    && gate.freeze(rig._data.path()).is_ok()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("post commits and releases the Hub ticket");
+    });
 }

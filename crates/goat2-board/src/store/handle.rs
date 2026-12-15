@@ -1,7 +1,7 @@
 //! One open board: its lock, journal, derived state and the commit path. Every method runs under the
 //! board's mutex (see [super::file::FileBoardStore]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::sync::atomic::Ordering;
@@ -56,6 +56,9 @@ pub struct BoardHandle {
     pub(super) snapshot_failures: u64,
     /// Process-local synchronous waiters: waiter id -> waiting thread.
     pub(super) sync_waiters: HashMap<BoardWaiterId, ThreadId>,
+    /// Process-local: parked asynchronous waiters a post already woke. Their wake stays owed (listed
+    /// for the first event that satisfied them) until it is confirmed; later posts add no second one.
+    pub(super) woken_waiters: HashSet<BoardWaiterId>,
 }
 
 fn lock_board(layout: &BoardLayout) -> BoardResult<File> {
@@ -132,6 +135,7 @@ impl BoardHandle {
             last_at_ms: 0,
             snapshot_failures: 0,
             sync_waiters: HashMap::new(),
+            woken_waiters: HashSet::new(),
         })
     }
 
@@ -239,7 +243,6 @@ impl BoardHandle {
             );
             handle.end_offset = handle.layout.journal.metadata()?.len();
             handle.sync_plan_file()?;
-            handle.close_stale_sync_waiters()?;
         }
         Ok(handle)
     }
@@ -271,6 +274,7 @@ impl BoardHandle {
             last_at_ms: 0,
             snapshot_failures: 0,
             sync_waiters: HashMap::new(),
+            woken_waiters: HashSet::new(),
         }
     }
 
@@ -380,10 +384,16 @@ impl BoardHandle {
         match &record.body {
             RecordBody::Event { .. } => self.apply_event(&record.body, offset),
             RecordBody::Receipt { receipt } => self.state.apply_receipt(receipt.clone()),
-            RecordBody::WaiterParked { waiter } => self.state.park_waiter(waiter.clone()),
+            RecordBody::WaiterParked { waiter } => {
+                self.state.park_waiter(waiter.clone());
+                // A new wait replaces the member's older one.
+                let parked = &self.state.waiters;
+                self.woken_waiters.retain(|id| parked.contains_key(id));
+            }
             RecordBody::WaiterClosed { waiter_id, .. } => {
                 self.state.close_waiter(waiter_id);
                 self.sync_waiters.remove(waiter_id);
+                self.woken_waiters.remove(waiter_id);
             }
             RecordBody::Plan { plan } => self.plan = plan.clone(),
             RecordBody::WakePolicy { policy, thread_key } => match thread_key {
@@ -443,12 +453,20 @@ impl BoardHandle {
             recipients.push(owner);
         }
         let tombstone = matches!(event.system, Some(BoardSystemChange::Tombstoned));
+        // A routine post to the owner of a board_only board is written to the board, not queued: the
+        // owner reads it there and is not woken (the fast path still is).
+        let quiet_owner = (self.owner_member.clone())
+            .filter(|_| !self.wake_policy().queues_addressed_owner(event));
         self.state.apply_event(event.as_ref().clone());
         for member_id in recipients {
+            let state = match quiet_owner.as_ref() == Some(&member_id) {
+                true => BoardDeliveryState::Posted,
+                false => BoardDeliveryState::Queued,
+            };
             self.state.apply_receipt(BoardDeliveryReceipt {
                 event_id: event.event_id.clone(),
                 member_id,
-                state: BoardDeliveryState::Queued,
+                state,
                 updated_at: event.created_at.clone(),
             });
         }
@@ -557,24 +575,6 @@ impl BoardHandle {
                 plan: self.plan.clone(),
             },
         )
-    }
-
-    /// Synchronous waits end with the process that held them; close the ones a previous run left.
-    fn close_stale_sync_waiters(&mut self) -> BoardResult<()> {
-        let stale: Vec<BoardWaiterId> = self
-            .state
-            .waiters
-            .values()
-            .filter(|waiter| waiter.until_answer_to.is_some())
-            .map(|waiter| waiter.waiter_id.clone())
-            .collect();
-        for waiter_id in stale {
-            self.commit(RecordBody::WaiterClosed {
-                waiter_id,
-                reason: "restart".into(),
-            })?;
-        }
-        Ok(())
     }
 
     /// Events with seq in [from, to] for which keep(event) holds, at most limit, in order. Served from the

@@ -21,6 +21,8 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { isImeComposingEvent } from "~/ui-state/ime";
 import { DisabledReasonTooltip } from "./RightPanelSurfaceMenuItem";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+import { BoardGlyph } from "~/board/BoardGlyph";
+import "~/i18n/groups/boardTab.ts";
 import {
   surfaceOffered,
   type RightPanelLauncherSurface,
@@ -40,6 +42,8 @@ export function RightPanelEmptyState(props: {
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
+  onAddBoard?: (() => void) | undefined;
+  boardAvailable?: boolean | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -116,6 +120,15 @@ export function RightPanelEmptyState(props: {
       available: props.deviceAvailable,
       disabledReason: t("rightPanel.fromThread"),
       onClick: props.onAddDevice,
+    },
+    {
+      label: t("boardTab.title"),
+      kind: "board",
+      icon: BoardGlyph,
+      shortcut: "O",
+      available: props.boardAvailable === true,
+      disabledReason: t("rightPanel.fromThread"),
+      onClick: () => props.onAddBoard?.(),
     },
   ] as const;
   const actions = allActions.filter((action) => surfaceOffered(props.offeredSurfaces, action.kind));

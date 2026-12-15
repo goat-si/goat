@@ -57,6 +57,8 @@ import { USER_BUBBLE_HORIZONTAL_PADDING, WIDE_MARKDOWN_BLOCK_OPTIONS } from "./c
 import { MessageAttachmentFile, MessageAttachmentList } from "./MessageAttachments";
 import { ThreadAutomationMessageRow } from "./ThreadAutomationMessageRow";
 import { PrWatchEventRow } from "./PrWatchEventRow";
+import { BoardWakeEventRow } from "./BoardWakeEventRow";
+import { isBoardWakeText } from "../../../lib/threadBoardEntry";
 import { parsePrWatchWake } from "@goat2/client";
 import type { FeedEntryRenderProps } from "./types";
 import { UserMessageContent } from "./UserMessageContent";
@@ -132,6 +134,18 @@ export function renderMessageEntry(
         expanded={props.expandedWorkRows[rowId] ?? false}
         onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
         onOpenLink={props.markdownLinkHandlers.onLinkPress}
+        iconSubtleColor={iconSubtleColor}
+      />
+    );
+  }
+  // A board wake is GOAT's own input too (same rule as PR watch): a quiet row that opens the Board, never a bubble.
+  if (isUser && message.createdBy === "system" && isBoardWakeText(message.text)) {
+    return (
+      <BoardWakeEventRow
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        text={message.text}
+        timestampLabel={timestampLabel}
         iconSubtleColor={iconSubtleColor}
       />
     );

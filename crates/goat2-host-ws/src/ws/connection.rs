@@ -581,7 +581,7 @@ pub(super) async fn connection(
                         // Thread boards (board_ws/1): subscriptions and the person's board actions, served by
                         // ws/board.rs outside the command lock.
                         let frame = match board::take_frame(frame) {
-                            Ok(taken) => { board::serve(app.board.as_ref(), app.host.store(), &tx, &mut board_conn, taken); continue; }
+                            Ok(taken) => { board::serve(app.board.as_ref(), app.host.clone(), &tx, &mut board_conn, taken); continue; }
                             Err(frame) => frame,
                         };
                         let frame = match codex_hooks::take_frame(frame) {

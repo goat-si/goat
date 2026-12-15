@@ -1,10 +1,11 @@
+import { useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useQuietThreadShells } from "../../state/entities";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileBoardPeek } from "./useMobileBoard";
-import { memberDisplay } from "./boardPresentation";
+import { boardReadOnly, memberDisplay } from "./boardPresentation";
 
 export function MobileBoardHandoff(props: {
   readonly environmentId: EnvironmentId;
@@ -22,6 +23,11 @@ export function MobileBoardHandoff(props: {
     ownerThreadId: props.boardThreadId,
     enabled: true,
   });
+  const [joining, setJoining] = useState(false);
+  // Shown with an inline retry that reads this render's connection and permission, never an old alert's.
+  const [joinError, setJoinError] = useState<string | null>(null);
+  // A second tap before the first join answers must not send another.
+  const joiningRef = useRef(false);
   const back = (
     <Pressable
       accessibilityRole="button"
@@ -34,20 +40,30 @@ export function MobileBoardHandoff(props: {
     </Pressable>
   );
   if (peek.status === "off") return back;
-  const join = () =>
-    Alert.alert(gt("Join the board for {title}?", { title: props.boardTitle }), undefined, [
-      {
-        text: gt("Join board"),
-        onPress: () => {
-          void peek.joinThread(props.threadId).then((result) => {
-            if (!result.ok)
-              Alert.alert(result.message, undefined, [
-                { text: gt("Try again"), onPress: peek.retry },
-              ]);
-          });
-        },
-      },
-    ]);
+  const readOnly = peek.status === "ready" && peek.summary !== null && boardReadOnly(peek.summary);
+  const runJoin = () => {
+    if (joiningRef.current || readOnly || !props.canOperate) return;
+    joiningRef.current = true;
+    setJoining(true);
+    setJoinError(null);
+    void peek.joinThread(props.threadId).then((result) => {
+      joiningRef.current = false;
+      setJoining(false);
+      if (!result.ok) setJoinError(result.message);
+    });
+  };
+  const join = () => {
+    if (joiningRef.current || readOnly || !props.canOperate) return;
+    Alert.alert(
+      gt("Join the board for {title}?", { title: props.boardTitle }),
+      undefined,
+      [
+        { text: gt("Cancel"), style: "cancel" },
+        { text: gt("Join board"), onPress: runJoin },
+      ],
+      { cancelable: true },
+    );
+  };
   return (
     <ScrollView className="flex-1">
       <View className="gap-3 p-4">
@@ -98,16 +114,39 @@ export function MobileBoardHandoff(props: {
             >
               <Text className="text-foreground">{gt("Open thread")}</Text>
             </Pressable>
-            {props.canOperate &&
-            peek.summary &&
-            !peek.members.some((member) => member.active && member.threadKey === props.threadId) ? (
+            {readOnly ? (
+              <Text className="text-xs text-foreground-muted">{gt("This board is read-only.")}</Text>
+            ) : props.canOperate &&
+              peek.summary &&
+              !peek.members.some((member) => member.active && member.threadKey === props.threadId) ? (
               <Pressable
                 accessibilityRole="button"
-                className="min-h-11 min-w-11 self-start justify-center rounded-lg border border-border px-3"
+                disabled={joining}
+                accessibilityState={{ disabled: joining, busy: joining }}
+                className={
+                  joining
+                    ? "min-h-11 min-w-11 self-start justify-center rounded-lg border border-border px-3 opacity-50"
+                    : "min-h-11 min-w-11 self-start justify-center rounded-lg border border-border px-3"
+                }
                 onPress={join}
               >
                 <Text className="text-foreground">{gt("Join board")}</Text>
               </Pressable>
+            ) : null}
+            {joinError !== null && !readOnly && props.canOperate ? (
+              <View className="gap-1">
+                <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
+                  {joinError}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={joining}
+                  className="min-h-11 min-w-11 self-start justify-center"
+                  onPress={runJoin}
+                >
+                  <Text className="text-foreground">{gt("Try again")}</Text>
+                </Pressable>
+              </View>
             ) : null}
           </>
         ) : null}

@@ -133,4 +133,4 @@ export const TUI_HOLDS = "This session is open in the terminal. Close it or send
 export const FAKE_TUI_PROGRAMS = { codex: "/opt/homebrew/bin/codex", claudeAgent: "/opt/homebrew/bin/claude" } as const;
 
 /** The frames FakeHost.run answers: every command except those send() answers before the dedupe cache. */
-export type RunFrame = Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" | "read_appearance" | "update_appearance" | "codex_hooks" } | ArtifactCommandFrame>;
+export type RunFrame = Exclude<FakeCommandFrame, { type: "terminal_open" | "measure_storage" | "compact_storage" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" | "client_settings_get" | "client_settings_update" | "read_appearance" | "update_appearance" | "codex_hooks" } | ArtifactCommandFrame>;

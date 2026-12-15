@@ -175,6 +175,7 @@
   "composer.promptSuggestionKey": "Tab",
   "composer.providerCommand": "プロバイダーのコマンドを実行",
   "composer.providerSkill": "{provider} スキル",
+  "composer.queued.boardWake": "ボードの更新",
   "composer.queued.cancelEdit": "キャンセル",
   "composer.queued.cancelEditAria": "キュー内のメッセージの編集をキャンセル",
   "composer.queued.collapseAria": "キュー内のメッセージを折りたたむ",

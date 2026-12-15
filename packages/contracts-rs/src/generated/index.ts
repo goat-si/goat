@@ -1396,6 +1396,7 @@ export type * from "./StorageCleanupRunState.ts";
 export type * from "./StorageCleanupSettings.ts";
 export type * from "./StorageCleanupSettingsPatch.ts";
 export type * from "./StorageCleanupTrigger.ts";
+export type * from "./StorageCompaction.ts";
 export type * from "./StorageMeasurement.ts";
 export type * from "./StorageMeasurementStatus.ts";
 export type * from "./StreamingCapabilities.ts";

@@ -1,36 +1,41 @@
 //! Which finished turn Claude's next `prompt_suggestion` belongs to. The line names no turn: Claude
-//! sends it after a turn's result, in turn order. Every turn that started while an older turn's
-//! suggestion was still owed leaves one more older suggestion that may still come; those are
-//! dropped first, and so is any suggestion that arrives while a turn runs, so a late one never lands
-//! on a newer turn. When an older one never comes, a newer turn's suggestion is dropped in its place
-//! (silence: the host's fallback still runs for that run).
+//! sends it after a completed turn's result, and aborts any in-flight suggestion before starting a
+//! newer turn. Only a turn that ended with `Done` is owed a suggestion; starting a newer turn, a
+//! non-`Done` turn outcome, or an idle background wake clears the owed turn, and any suggestion
+//! arriving while a turn or wake is active is dropped so a late frame never lands on a newer turn.
+//!
+//! Previously this struct kept a `stale` counter for every turn that started while `owed` was still
+//! `Some`. Because Claude stays silent on early turns (`early_conversation`) and whenever no
+//! obvious follow-up exists, `owed` remained `Some`, turning `stale` to 1 on the next turn; the
+//! next turn's real suggestion then decremented `stale` while leaving `owed` set, causing a
+//! permanent desynchronization that dropped every subsequent native suggestion for the session.
 
 #[derive(Debug, Default)]
 pub(super) struct SuggestionTurn {
-    /// The finished turn whose suggestion may still come.
+    /// The completed turn whose suggestion may still arrive while idle.
     owed: Option<String>,
-    /// Older turns' suggestions that may still come (one per turn that started while one was owed).
-    stale: u32,
 }
 
 impl SuggestionTurn {
+    /// Records a turn that finished cleanly (`TurnOutcome::Done`).
     pub(super) fn finished(&mut self, turn_id: &str) {
         self.owed = Some(turn_id.to_owned());
     }
 
+    /// Clears the owed turn when a new turn starts, a turn fails/is interrupted, or a wake begins.
     pub(super) fn started(&mut self) {
-        if self.owed.take().is_some() {
-            self.stale = self.stale.saturating_add(1);
-        }
+        self.owed = None;
+    }
+
+    /// Alias for clearing any owed turn outside a normal `Done` completion (failed/interrupted/wake).
+    pub(super) fn clear(&mut self) {
+        self.owed = None;
     }
 
     /// The turn a suggestion that just arrived belongs to, or None to drop it.
-    pub(super) fn arrived(&mut self, turn_running: bool) -> Option<String> {
-        if self.stale > 0 {
-            self.stale -= 1;
-            return None;
-        }
-        if turn_running {
+    pub(super) fn arrived(&mut self, busy: bool) -> Option<String> {
+        if busy {
+            self.owed = None;
             return None;
         }
         self.owed.take()
@@ -51,42 +56,42 @@ mod tests {
     }
 
     #[test]
-    fn a_late_suggestion_for_an_older_turn_never_lands_on_the_newer_one() {
+    fn silent_early_turns_never_desynchronize_later_suggestions() {
         let mut s = SuggestionTurn::default();
+        // Turn 1 finishes and Claude stays silent (e.g. early_conversation suppression).
         s.finished("a");
+        // Turn 2 starts and finishes; its real suggestion must be accepted, not dropped as stale.
         s.started();
         s.finished("b");
-        // a's suggestion arrives after b finished: dropped; b's own then counts.
-        assert_eq!(s.arrived(false), None);
         assert_eq!(s.arrived(false).as_deref(), Some("b"));
-
+        // Turn 3 is also silent, then Turn 4 produces a suggestion: still accepted.
         s.started();
-        // Nothing owed; c runs and a stray line arrives mid-turn: dropped.
+        s.finished("c");
+        s.started();
+        s.finished("d");
+        assert_eq!(s.arrived(false).as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn a_suggestion_arriving_while_a_turn_or_wake_runs_is_dropped() {
+        let mut s = SuggestionTurn::default();
+        s.finished("a");
+        s.started();
+        // Late suggestion from turn a arriving during turn b is dropped.
         assert_eq!(s.arrived(true), None);
-        s.finished("c");
-        assert_eq!(s.arrived(false).as_deref(), Some("c"));
-    }
-
-    #[test]
-    fn two_late_suggestions_in_a_row_are_both_dropped() {
-        let mut s = SuggestionTurn::default();
-        s.finished("a");
-        s.started();
         s.finished("b");
-        s.started();
-        s.finished("c");
-        // a's and b's arrive late, in order, after c finished: neither lands on c.
-        assert_eq!(s.arrived(false), None);
-        assert_eq!(s.arrived(false), None);
-        assert_eq!(s.arrived(false).as_deref(), Some("c"));
+        assert_eq!(s.arrived(false).as_deref(), Some("b"));
     }
 
     #[test]
-    fn an_older_suggestion_arriving_while_the_newer_turn_runs_is_used_up_there() {
+    fn clearing_on_failure_interrupt_or_wake_prevents_stale_attribution() {
         let mut s = SuggestionTurn::default();
         s.finished("a");
+        // Idle wake or non-Done outcome clears the previously owed turn.
+        s.clear();
+        assert_eq!(s.arrived(false), None);
+        // Subsequent completed turn works normally.
         s.started();
-        assert_eq!(s.arrived(true), None, "a's arrives during b");
         s.finished("b");
         assert_eq!(s.arrived(false).as_deref(), Some("b"));
     }

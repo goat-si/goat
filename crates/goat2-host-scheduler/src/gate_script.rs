@@ -244,7 +244,20 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd");
-        c.args(["/C", script]).no_console_window();
+        // As the last command, a lookup failure exits cmd /C with 1 (a deliberate
+        // skip). Let EXIT /B propagate ERRORLEVEL instead: missing commands set
+        // 9009, while an explicit exit 1 still skips. Only extend simple
+        // invocations. Redirections and compound scripts can return a status
+        // different from ERRORLEVEL, including when the command never ran.
+        let command = if script
+            .chars()
+            .all(|c| c.is_alphanumeric() || r" _-.\:/".contains(c))
+        {
+            format!("{script}&exit /b")
+        } else {
+            script.to_owned()
+        };
+        c.args(["/C", &command]).no_console_window();
         c
     };
     #[cfg(not(windows))]
@@ -455,6 +468,32 @@ mod tests {
             GateDecision::Failed { error } => assert!(error.contains("timed out"), "{error}"),
             other => panic!("expected Failed timeout, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn cmd_redirection_and_fallback_keep_their_own_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |script| {
+            run_gate_script(GateExecutionRequest {
+                task_id: "sched_1",
+                firing_id: "fire_cmd",
+                script,
+                cwd: dir.path(),
+                timeout_ms: Some(5_000),
+                effective_runtime_mode: &RuntimeMode::FullAccess,
+            })
+        };
+        let missing = run("echo work <missing.txt").await;
+        assert!(
+            matches!(missing, GateDecision::SkipNoop { .. }),
+            "{missing:?}"
+        );
+        let fallback = run("type missing.txt || echo work").await;
+        assert!(
+            matches!(&fallback, GateDecision::Proceed { output: Some(s) } if s == "work"),
+            "{fallback:?}"
+        );
     }
 
     #[tokio::test]

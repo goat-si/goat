@@ -103,3 +103,63 @@ async fn a_session_that_did_not_ask_passes_no_suggestion_on() {
         "{events:?}"
     );
 }
+
+#[tokio::test]
+async fn silent_first_turn_and_mid_turn_stray_never_block_second_turns_suggestion() {
+    let run = Run::new("wire/prompt_suggestion_multi_turn.ndjson");
+    let spec = run
+        .spec(MODEL, RuntimeMode::ApprovalRequired, None)
+        .with_prompt_suggestions(true);
+    let mut handle = run.factory().start(spec).await.expect("start");
+    let prompt = |id: &str, text: &str| {
+        vec![EngineInput {
+            authored_text: None,
+            authored_range: None,
+            source_range: None,
+            native_skills: None,
+            kind: EngineInputKind::Prompt,
+            input_id: goat2_contracts::InputId::from(id),
+            text: text.to_string(),
+            attachments: Vec::new(),
+        }]
+    };
+    let TurnStartResult::Accepted { .. } = handle
+        .session
+        .start_turn(
+            prompt("input-1", "one"),
+            &settings(MODEL, RuntimeMode::ApprovalRequired),
+        )
+        .await
+    else {
+        panic!("turn 1 not accepted");
+    };
+    let mut events = until_finished(&mut handle).await;
+    let TurnStartResult::Accepted { turn_id: turn_2 } = handle
+        .session
+        .start_turn(
+            prompt("input-2", "two"),
+            &settings(MODEL, RuntimeMode::ApprovalRequired),
+        )
+        .await
+    else {
+        panic!("turn 2 not accepted");
+    };
+    events.extend(until_finished(&mut handle).await);
+    events.extend(
+        until(&mut handle, |e| {
+            matches!(e, EngineEvent::PromptSuggestion { .. })
+        })
+        .await,
+    );
+    handle.session.shutdown().await;
+    let suggestions: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::PromptSuggestion { turn_id, text } => {
+                Some((turn_id.clone(), text.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(suggestions, vec![(turn_2, "Commit the fix".to_owned())]);
+}

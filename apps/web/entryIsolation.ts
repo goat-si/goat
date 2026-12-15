@@ -1,6 +1,8 @@
 // P4-C entry split: modules the production entry chunk must never contain. Checked on the real bundle by
 // vite-plugin-entry-isolation.ts (the build fails) and on the source import graph by src/test/entryIsolation.test.ts.
 export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
+  // The rail and tab use only GalleryIcon. Leave the other media controls in the deferred media surfaces.
+  /[\\/]src[\\/]media-gen[\\/]icons\.tsx$/,
   // The fake host and its demo world: loaded by host/HostProvider.tsx loadHostFromLocation only for ?fake= and the demo.
   /[\\/]src[\\/]host[\\/]demoHost\.ts$/,
   /[\\/]src[\\/]host[\\/]fakeHost\.ts$/,

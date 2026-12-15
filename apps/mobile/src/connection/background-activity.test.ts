@@ -96,6 +96,9 @@ function startReporter(
     const networkStatus = yield* SubscriptionRef.make(network);
     const session = yield* SubscriptionRef.make(initialSession);
     const secondarySession = yield* SubscriptionRef.make<Option.Option<RpcSession>>(Option.some(reportingSession()));
+    // The session the registry's current supervisor for `primary` owns. A test replaces it the way
+    // `installEntryLocked` does: close the old supervisor, publish a new entry, create a new one.
+    let primarySession = session;
     const calledEnvs: Array<EnvironmentId> = [];
     const registry = EnvironmentRegistry.EnvironmentRegistry.of({
       entries,
@@ -104,7 +107,7 @@ function startReporter(
         calledEnvs.push(envId);
         return Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
           target: { ...supported.target, environmentId: envId, label: "fixture" },
-          session: envId === secondary ? secondarySession : session,
+          session: envId === secondary ? secondarySession : primarySession,
         } as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
       },
     } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
@@ -125,7 +128,16 @@ function startReporter(
     ).pipe(Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("0 millis");
     expect(appState.listener).toBeDefined();
-    return { entries, networkStatus, calledEnvs, readDeviceId, session };
+    const replacePrimarySupervisor = (next: SubscriptionRef.SubscriptionRef<Option.Option<RpcSession>>) =>
+      Effect.gen(function* () {
+        primarySession = next;
+        const current = yield* SubscriptionRef.get(entries);
+        const replaced = new Map(current);
+        // A reinstalled entry is a new object with the same environment and target kind.
+        replaced.set(primary, { ...current.get(primary) });
+        yield* SubscriptionRef.set(entries, replaced);
+      });
+    return { entries, networkStatus, calledEnvs, readDeviceId, session, replacePrimarySupervisor };
   });
 }
 
@@ -524,6 +536,64 @@ describe("mobile background activity", () => {
       yield* SubscriptionRef.set(session, Option.some(reportingSession()));
       yield* TestClock.adjust("20 seconds");
       expect(reports).toHaveLength(1);
+    }),
+  );
+
+  it.effect("follows a supervisor the registry replaces while a report waits for its session", () =>
+    Effect.gen(function* () {
+      setup();
+      const { session, calledEnvs, replacePrimarySupervisor } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.succeed("device"),
+        "online",
+        Option.none(),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([primary]);
+      expect(reports).toEqual([]);
+      // The registry reinstalls the entry: the old supervisor never publishes a session again.
+      const replacement = yield* SubscriptionRef.make<Option.Option<RpcSession>>(Option.none());
+      yield* replacePrimarySupervisor(replacement);
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([primary, primary]);
+      expect(reports).toEqual([]);
+      yield* SubscriptionRef.set(replacement, Option.some(reportingSession()));
+      yield* TestClock.adjust("1 millis");
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ environmentId: primary, appState: "active", visible: true });
+      // A late session on the closed supervisor sends nothing more.
+      yield* SubscriptionRef.set(session, Option.some(reportingSession()));
+      yield* TestClock.adjust("30 seconds");
+      expect(reports).toHaveLength(1);
+      expect(calledEnvs).toEqual([primary, primary]);
+    }),
+  );
+
+  it.effect("keeps one report deadline across supervisor replacements", () =>
+    Effect.gen(function* () {
+      setup();
+      const { calledEnvs, replacePrimarySupervisor } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.succeed("device"),
+        "online",
+        Option.none(),
+      );
+      yield* TestClock.adjust("5 seconds");
+      yield* replacePrimarySupervisor(yield* SubscriptionRef.make<Option.Option<RpcSession>>(Option.none()));
+      yield* TestClock.adjust("5 seconds");
+      const last = yield* SubscriptionRef.make<Option.Option<RpcSession>>(Option.none());
+      yield* replacePrimarySupervisor(last);
+      // Past 15 s from the first attempt: the report is abandoned, not restarted per replacement.
+      yield* TestClock.adjust("6 seconds");
+      yield* SubscriptionRef.set(last, Option.some(reportingSession()));
+      yield* TestClock.adjust("30 seconds");
+      expect(reports).toEqual([]);
+      expect(calledEnvs).toEqual([primary, primary, primary]);
+      // The next real transition still reports once on the current supervisor.
+      changeAppState("background");
+      yield* TestClock.adjust("250 millis");
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ environmentId: primary, appState: "background" });
     }),
   );
 

@@ -819,6 +819,11 @@ export function subscribeGoat2Shell(
         };
         roster.answer.resume = () => !closed && live && pages.current && !pages.partial && !retired() && lastCursor
           ? { after: lastCursor, includeRemote } : undefined;
+        // Only after the catch-up of a saved cursor: never a full answer or anything after a reset.
+        if (subscribeAfter !== null) {
+          roster.answer.cardsResume = () => !closed && caughtUp && !wasReset && pages.current &&
+            !pages.partial && !retired() && lastCursor ? { after: lastCursor, includeRemote } : undefined;
+        }
         const signals = Stream.mergeAll(
           [
             wire
@@ -1117,7 +1122,11 @@ export function subscribeGoat2Shell(
             }
           });
 
-        yield* Stream.runForEach(signals, handleSignal).pipe(
+        const consumed = Effect.sync(() => roster.answer.consumed());
+        const applySignal = (signal: Signal) => signal.source === "cards" && roster.answer.unapplied > 0
+          ? Effect.andThen(handleSignal(signal), consumed)
+          : handleSignal(signal);
+        yield* Stream.runForEach(signals, applySignal).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
               if (closed) return;

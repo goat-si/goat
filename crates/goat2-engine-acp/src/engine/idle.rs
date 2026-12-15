@@ -15,7 +15,11 @@ pub(super) fn awaits_background_command_report(turn: &ActiveTurn) -> bool {
 pub(super) fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
     turn.projector.has_deferred_background_work()
         || awaits_background_command_report(turn)
-        || (!turn.background_only_deferral && state.subagents.blocks_turn(&turn.turn_id))
+        || if turn.background_only_deferral {
+            state.subagents.batch_blocks_turn(&turn.turn_id)
+        } else {
+            state.subagents.blocks_turn(&turn.turn_id)
+        }
 }
 
 pub(super) fn format_silence_window(delay: Duration) -> String {
