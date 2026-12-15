@@ -21,6 +21,7 @@ const dispatch = vi.fn();
 let stack = [chat];
 let foreground = true;
 let unread = false;
+let rosterCurrent: boolean | undefined;
 let session: ReturnType<typeof realSession>;
 
 vi.doMock("@react-navigation/native", () => ({
@@ -57,9 +58,16 @@ vi.doMock("./useMobileBotPreview", () => ({
   useMobileBotPreview: () => ({ unread, at: "2026-12-16T00:00:00Z" }),
 }));
 vi.doMock("./useMobileBotRoster", () => ({
-  useMobileGoatBotMember: () => ({ main: null, member: null, listedBots: [] }),
+  useMobileGoatBotMember: () => ({
+    main: null, member: null, listedBots: [],
+    directRoster: rosterCurrent === undefined ? undefined : { refreshing: false, isCurrent: () => rosterCurrent === true },
+  }),
 }));
 vi.doMock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
+// Mount the route's lazy approval slot without starting the native request runtime in jsdom.
+vi.doMock("./MobileBotApprovals", () => ({
+  default: () => <button data-bot-approval="">Approve</button>,
+}));
 vi.doMock("../../state/use-atom-command", () => ({ useAtomCommand: () => visit }));
 vi.doMock("./useMobileGoatBotSession", () => ({
   useMobileGoatBotSession: (...args: Parameters<typeof realSession>) => {
@@ -101,6 +109,7 @@ beforeEach(() => {
   stack = [chat];
   foreground = true;
   unread = false;
+  rosterCurrent = undefined;
   dispatch.mockClear();
   visit.mockClear();
   harness.environments = [environment(env)];
@@ -139,6 +148,9 @@ async function openSettings() {
 
 it("keeps the actual conversation under its model control without sending or marking new replies read", async () => {
   const { mounted, send } = await openSettings();
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const approval = () => mounted.container.querySelector("[data-bot-approval]");
+  expect(approval()).not.toBeNull();
   const messages = conversation({ environmentId: env, threadId: "worker-1" });
   const reply = messages[1];
   if (!reply || reply.item.type !== "assistant_message") throw new Error("Missing fixture reply");
@@ -152,6 +164,7 @@ it("keeps the actual conversation under its model control without sending or mar
     expect(mounted.container.textContent).toContain("Checking the latest result.");
     expect(session.canSend).toBe(false);
     expect(session.canType).toBe(false);
+    expect(approval()).toBeNull();
     expect(send("old press")).toBe(false);
     expect(visit).not.toHaveBeenCalled();
     expect(botChatOnScreen()).toBeNull();
@@ -159,6 +172,7 @@ it("keeps the actual conversation under its model control without sending or mar
   stack = [chat];
   await mounted.rerender(tree());
   expect(session.canSend).toBe(true);
+  expect(approval()).not.toBeNull();
   expect(botChatOnScreen()).not.toBeNull();
   expect(visit).toHaveBeenCalledOnce();
 });
@@ -172,13 +186,39 @@ it("receives live settings edits without notifying the owner-only reader on ever
   expect(ownerCommit).not.toHaveBeenCalled();
 });
 
-for (const reason of ["read grant", "deleted chat", "missing chat", "new connection", "account change", "new screen", "stacked picker", "background"]) {
+it("retires a chat first listed and then removed while its sheet is still open", async () => {
+  harness.botShell = null;
+  const { mounted, send } = await openSettings();
+  stack = [chat, sheet];
+  await mounted.rerender(tree());
+  expect(mounted.container.textContent).toContain("Check the disks");
+  harness.botShell = liveChat;
+  await mounted.rerender(tree());
+  expect(harness.itemReads.at(-1)).toBe("bot");
+  harness.botShell = null;
+  await mounted.rerender(tree());
+  expect(harness.itemReads.at(-1)).toBeNull();
+  expect(mounted.container.textContent).not.toContain("Check the disks");
+  harness.botShell = liveChat;
+  harness.items = [...harness.items];
+  await mounted.rerender(tree());
+  expect(harness.itemReads.at(-1)).toBeNull();
+  expect(send("after removal")).toBe(false);
+});
+
+for (const reason of [
+  "read grant", "history denial", "stale roster", "deleted chat", "missing chat",
+  "new connection", "account change", "new screen", "stacked picker", "background",
+]) {
   it(`discards the covered timeline on ${reason} even if a late response arrives`, async () => {
+    if (reason === "stale roster") rosterCurrent = true;
     const { mounted, send } = await openSettings();
     stack = [chat, sheet];
     await mounted.rerender(tree());
     expect(mounted.container.textContent).toContain("Check the disks");
     if (reason === "read grant") harness.sessionState = AsyncResult.success({ authenticated: true, permissions: ["orchestration:operate"] });
+    if (reason === "history denial") harness.historyError = { cause: { code: "permission_denied" } };
+    if (reason === "stale roster") rosterCurrent = false;
     if (reason === "deleted chat") harness.botShell = { deletedAt: "2026-12-16T01:00:00Z" };
     if (reason === "missing chat") harness.botShell = null;
     if (reason === "new connection") harness.connection = AsyncResult.success({ phase: "connected", generation: 2 });
@@ -198,6 +238,8 @@ for (const reason of ["read grant", "deleted chat", "missing chat", "new connect
     harness.items = [...harness.items];
     unread = true;
     harness.sessionState = granted;
+    harness.historyError = null;
+    if (reason === "stale roster") rosterCurrent = true;
     harness.botShell = liveChat;
     harness.connection = null;
     harness.account = null;

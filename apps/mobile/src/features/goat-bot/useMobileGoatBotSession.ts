@@ -111,9 +111,6 @@ const NO_TASK_IDS: ReadonlyArray<string> = [];
 const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
   Atom.withLabel("goat-bot-history-status:none"),
 );
-const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
-  Atom.withLabel("goat-bot-history-error:none"),
-);
 
 interface Session {
   readonly route: MobilePoolRoute | undefined;
@@ -954,7 +951,9 @@ export function useMobileGoatBotSession(
     [watchedEnvironment, watchedThread],
   );
   const watchedShell = useThreadShell(watchedRef);
-  const behindOwnSheet = useGoatBotOwnSheetCover({
+  const { behindOwnSheet, historyError } = useGoatBotOwnSheetCover({
+    thread: watchedRef,
+    isRosterCurrent,
     focused: visible,
     ownerId: settingsOwnerId,
     coveringOwner: ownSheet?.coveringOwner ?? null,
@@ -996,10 +995,6 @@ export function useMobileGoatBotSession(
   );
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
-  );
-  // A stream that failed before anything arrived stays "empty"; its error says it will not arrive.
-  const historyError = useAtomValue(
-    historyRef === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(historyRef),
   );
   const queue = session?.queue;
   const allPending = refused ? EMPTY_PENDING : (session?.pending ?? EMPTY_PENDING);
@@ -1057,7 +1052,7 @@ export function useMobileGoatBotSession(
     (item.type === "user_message" && item.attachments.length === 0 && item.channel === undefined)
   ) ? displayItems : null, [firstRead, displayItems]);
   const rowItems = preview ?? visibleTurnItems;
-  const rowPending = preview ? EMPTY_PENDING : pendingInputs;
+  const rowPending = !displayed || preview ? EMPTY_PENDING : pendingInputs;
   const rows = useMemo(
     () =>
       buildGoatBotTimeline({

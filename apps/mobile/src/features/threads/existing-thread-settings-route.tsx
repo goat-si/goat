@@ -60,10 +60,15 @@ function useExistingThreadSettingsRouteStore(): StoreValue {
   return value;
 }
 
+function useSettingsRouteSnapshot<T>(select: (session: ExistingThreadSettingsRouteSession | null) => T): T {
+  const store = useExistingThreadSettingsRouteStore();
+  const snapshot = () => select(store.getSession());
+  return useSyncExternalStore(store.subscribe, snapshot, snapshot);
+}
+
 /** Subscribes to the active settings route session (used only by the presented route screens). */
 export function useExistingThreadSettingsRouteSession(): ExistingThreadSettingsRouteSession | null {
-  const store = useExistingThreadSettingsRouteStore();
-  return useSyncExternalStore(store.subscribe, store.getSession, store.getSession);
+  return useSettingsRouteSnapshot((session) => session);
 }
 
 /**
@@ -71,9 +76,7 @@ export function useExistingThreadSettingsRouteSession(): ExistingThreadSettingsR
  * owner changes, not on every prompt or option change the sheet publishes.
  */
 export function useExistingThreadSettingsRouteOwner(): string | null {
-  const store = useExistingThreadSettingsRouteStore();
-  const owner = () => store.getSession()?.ownerId ?? null;
-  return useSyncExternalStore(store.subscribe, owner, owner);
+  return useSettingsRouteSnapshot((session) => session?.ownerId ?? null);
 }
 
 /**
