@@ -875,6 +875,23 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         Some("Reported despite read error.")
     );
 
+    // Round 2 P1-1: an unrelated explicit tool_call_id on GENERIC/DONE must NEVER fall through
+    // to anonymous batch confirmation and clear open tasks when `tc_send` has not succeeded.
+    let mismatched_id_generic = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-12"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
+            {"id": "tc_send", "name": "send_message", "args": {"Recipient": format!("\"{PARENT}\"")}}
+        ]}),
+        json!({"step_index": 2, "type": "GENERIC", "tool_call_id": "tc_other", "status": "DONE", "content": "unrelated done"}),
+        json!({"step_index": 3, "type": "GENERIC", "tool_call_id": "tc_send", "status": "ERROR", "content": "send failed"}),
+        json!({"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Retrying.", "tool_calls": []}),
+    ]);
+    assert_eq!(
+        parse_child_idle_for_parent(&mismatched_id_generic, 0, PARENT, &keep),
+        None,
+        "unrelated explicit tool_call_id must not satisfy anonymous batch confirmation"
+    );
+
     // P1-4: transcripts exceeding 1 MiB re-parse the full file so open tasks earlier than 1 MiB
     // are caught; transcripts exceeding MAX_READ_BYTES fail closed (`None`).
     let dir = tempfile::tempdir().unwrap();
@@ -1179,6 +1196,28 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             ("call_b".to_owned(), CHILD_B.to_owned()),
         ]
     );
+
+    // Round 2 P2-1: a request whose native_task_id matches TWO children's inboxes (conflicting
+    // exact evidence) must NOT fall through to Pass 2 role matching against a third descriptor.
+    const CHILD_CONFLICT: &str = "00000007-8454-440f-8cd8-e7a90e0bc654";
+    const CHILD_FALLBACK: &str = "00000008-8454-440f-8cd8-e7a90e0bc654";
+    write_desc(CHILD_CONFLICT, CHILD_CONFLICT, "ConflictRole", 25);
+    write_desc(CHILD_FALLBACK, CHILD_FALLBACK, "ConflictRole", 26);
+    write_inbox_launch(CHILD_A, "call_conflict");
+    write_inbox_launch(CHILD_CONFLICT, "call_conflict");
+    let conflict_req = vec![crate::flavor::UnboundSubagent {
+        native_task_id: "call_conflict".into(),
+        role: "ConflictRole".into(),
+        prompt: "p".into(),
+        seen_activity: 0,
+        quiet_ready: true,
+    }];
+    assert!(
+        resolve_subagent_children(&profile, PARENT, &conflict_req, &pre_turn).is_empty(),
+        "conflicting inbox matches must not fall through to a third same-role descriptor"
+    );
+    std::fs::remove_file(subagents_dir.join(format!("{CHILD_CONFLICT}.json"))).unwrap();
+    std::fs::remove_file(subagents_dir.join(format!("{CHILD_FALLBACK}.json"))).unwrap();
 
     // P2-2: oversized descriptor directory (> MAX_SUBAGENT_DESCRIPTORS) refuses resolution.
     let dir_big = tempfile::tempdir().unwrap();

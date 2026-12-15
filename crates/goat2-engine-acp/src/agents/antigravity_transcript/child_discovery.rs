@@ -222,7 +222,10 @@ fn scan_child_inbox_launch_ids(profile: &Path, parent: &str, child: &str) -> Inb
     };
     let mut launch_ids = Vec::new();
     let mut count = 0usize;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return InboxScan::Unreadable;
+        };
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -264,11 +267,14 @@ fn scan_child_inbox_launch_ids(profile: &Path, parent: &str, child: &str) -> Inb
         else {
             continue;
         };
-        let conv_matches = tool
+        let conv_matches = match tool
             .get("conversationId")
             .or_else(|| tool.get("conversation_id"))
-            .and_then(Value::as_str)
-            .is_none_or(|c| c.trim().eq_ignore_ascii_case(parent));
+        {
+            None | Some(Value::Null) => true,
+            Some(Value::String(c)) => c.trim().eq_ignore_ascii_case(parent),
+            Some(_) => false,
+        };
         if !conv_matches {
             continue;
         }
@@ -430,9 +436,16 @@ pub fn resolve_subagent_children(
     }
 
     // Pass 2: fail-closed role/exact-prompt fallback for runtimes/fixtures without inbox files.
+    // Exclude any request that had inbox launch evidence (resolved OR conflicting) so an ambiguous
+    // inbox match never falls through to role matching against a third descriptor.
     let remaining_unbound: Vec<&UnboundSubagent> = unbound
         .iter()
-        .filter(|req| !resolved.iter().any(|(id, _)| id == &req.native_task_id))
+        .enumerate()
+        .filter(|(idx, req)| {
+            !resolved.iter().any(|(id, _)| id == &req.native_task_id)
+                && inbox_req_deg.get(idx).copied().unwrap_or(0) == 0
+        })
+        .map(|(_, req)| req)
         .collect();
     if remaining_unbound.is_empty() {
         return resolved;
@@ -688,22 +701,24 @@ pub(super) fn has_open_background_task(bytes: &[u8], parent_session: &str) -> bo
                     if let Some(id) = background_task_id_from_generic(content) {
                         open.insert(id.to_owned());
                     }
-                    if let Some(gid) = tool_call_identity(&step)
-                        && id_actions.remove(&gid).is_some()
-                    {
-                        batch = None;
+                    if let Some(gid) = tool_call_identity(&step) {
+                        if id_actions.remove(&gid).is_some() {
+                            batch = None;
+                        }
                     } else if let Some(b) = batch.as_mut() {
                         b.failed = true;
                     }
                     continue;
                 }
-                if let Some(gid) = tool_call_identity(&step)
-                    && let Some(action) = id_actions.remove(&gid)
-                {
-                    // Identity-correlated GENERIC steps disable anonymous batch counting.
-                    batch = None;
-                    if status == Some("DONE") && !has_error {
-                        apply_confirmed_action(&action, &mut open);
+                if let Some(gid) = tool_call_identity(&step) {
+                    // Explicit tool-call IDs never enter anonymous batch confirmation: an
+                    // unrelated or stale `GENERIC/DONE` carrying a different ID must not satisfy
+                    // a pending caller report.
+                    if let Some(action) = id_actions.remove(&gid) {
+                        batch = None;
+                        if status == Some("DONE") && !has_error {
+                            apply_confirmed_action(&action, &mut open);
+                        }
                     }
                     continue;
                 }

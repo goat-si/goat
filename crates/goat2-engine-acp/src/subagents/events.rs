@@ -430,6 +430,19 @@ impl SubagentTracker {
                 let subagent = &mut self.subagents[index];
                 let is_new = !subagent.child_tools.contains_key(&id);
                 let prev_label = subagent.child_tools.get(&id).map(child_tool_label);
+                let prev_recipients: HashSet<String> = subagent
+                    .child_tools
+                    .get(&id)
+                    .map(|existing| {
+                        flavor
+                            .subagent_message_recipients(
+                                &flavor.normalize_tool_call(existing.clone()),
+                            )
+                            .into_iter()
+                            .map(|r| r.to_ascii_lowercase())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let tool = subagent
                     .child_tools
                     .entry(id.clone())
@@ -472,12 +485,14 @@ impl SubagentTracker {
                         error: failed,
                     },
                 );
-                self.note_woken(
-                    flavor,
-                    &flavor.subagent_message_recipients(&normalized),
-                    turn,
-                    out,
-                );
+                let fresh_recipients: Vec<String> = flavor
+                    .subagent_message_recipients(&normalized)
+                    .into_iter()
+                    .filter(|r| !prev_recipients.contains(&r.to_ascii_lowercase()))
+                    .collect();
+                if !fresh_recipients.is_empty() {
+                    self.note_woken(flavor, &fresh_recipients, turn, out);
+                }
                 let upgraded = prev_label.as_deref() != Some(label.as_str())
                     && prev_label
                         .as_deref()

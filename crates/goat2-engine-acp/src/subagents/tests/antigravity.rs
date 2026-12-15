@@ -1182,7 +1182,7 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         "toolCallId": format!("{peer_a}:call_msg_b"),
         "title": "Run send_message",
         "kind": "other",
-        "status": "completed",
+        "status": "in_progress",
         "rawInput": {"Recipient": peer_b, "Message": "check again"}
     });
     tracker.child_update(
@@ -1213,8 +1213,9 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
     );
     std::fs::write(&rec_b, format!("{first_line}{second_line}")).unwrap();
 
-    // NOW `peer_a` binds (replaying `early_peer_send`): must NOT advance `peer_b`'s floor past
-    // `floor` (which would trap `peer_b` in Running forever!).
+    // NOW `peer_a` binds (replaying `early_peer_send`) AND receives a status-only completion
+    // `tool_call_update` for that same `call_msg_b`: neither replay nor the post-bind status
+    // update may re-wake `peer_b` or advance `peer_b`'s floor past `floor` (Round 2 P1-2).
     let launch_a = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": "call_inv_a",
@@ -1225,6 +1226,19 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         "rawOutput": format!("Created:\n{{\"conversationId\": \"{peer_a}\"}}")
     });
     tracker.root_tool(&flavor, false, &launch_a, &mut turn, &mut out);
+    let post_bind_status_update = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": format!("{peer_a}:call_msg_b"),
+        "status": "completed"
+    });
+    tracker.child_update(
+        &flavor,
+        false,
+        peer_a,
+        &post_bind_status_update,
+        &mut turn,
+        &mut out,
+    );
     // Old pre-wake DONE (offset 0 < floor) is STILL rejected.
     out.clear();
     tracker.child_idle(
