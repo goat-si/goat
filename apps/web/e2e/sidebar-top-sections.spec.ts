@@ -60,7 +60,7 @@ test("top sections keep project rows, persist order and folds, and release membe
   await expect(original("t-auth")).toBeVisible();
   await expect(member("t-auth")).toHaveCount(0);
   await action("Delete section");
-  await page.getByRole("dialog").getByRole("button").last().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
   await expect(section).toHaveCount(1);
   await expect(original("t-billing")).toBeVisible();
   await page.locator("[data-top-visibility]").click();

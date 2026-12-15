@@ -41,5 +41,9 @@
   "orchestration.status.needsYou": "Vous attend",
   "orchestration.status.queued": "En file",
   "orchestration.status.running": "En cours",
-  "orchestration.status.unknown": "Injoignable"
+  "orchestration.status.unknown": "Injoignable",
+  "orchestration.top.add": "Ajouter à une section",
+  "orchestration.top.delete": "Supprimer « {title} » ? Tous les fils seront conservés.",
+  "orchestration.top.hide": "Masquer les fils des sections dans les listes de projets",
+  "orchestration.top.save": "Enregistrer"
 }

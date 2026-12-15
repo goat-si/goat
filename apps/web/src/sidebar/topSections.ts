@@ -1,0 +1,124 @@
+// Device-local shortcuts. Members use HostClient thread keys, including the machine for remote cards.
+export interface TopSection {
+  readonly id: string;
+  readonly title: string;
+  readonly collapsed: boolean;
+  readonly members: readonly string[];
+}
+export interface TopSections {
+  readonly sections: readonly TopSection[];
+  readonly hideInProjects: boolean;
+}
+const storageKey = "goat2:sidebar:top-sections:v1";
+const empty: TopSections = { sections: [], hideInProjects: false };
+const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
+
+function decode(raw: string | null): TopSections {
+  if (!raw) return empty;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.sections)) return empty;
+    const ids = new Set<string>();
+    const seen = new Set<string>();
+    const sections: TopSection[] = [];
+    for (const section of parsed.sections) {
+      if (!nonempty(section?.id) || ids.has(section.id) || !nonempty(section.title) || !Array.isArray(section.members)) continue;
+      ids.add(section.id);
+      const members: string[] = [];
+      for (const member of section.members) {
+        if (!nonempty(member) || seen.has(member)) continue;
+        seen.add(member);
+        members.push(member);
+      }
+      sections.push({ id: section.id, title: section.title, collapsed: section.collapsed === true, members });
+    }
+    return { sections, hideInProjects: parsed.hideInProjects === true };
+  } catch {
+    return empty;
+  }
+}
+
+const listeners = new Set<() => void>();
+let current = empty;
+let lastRaw: string | null = null;
+export function readTopSections(): TopSections {
+  try {
+    const raw = globalThis.localStorage.getItem(storageKey);
+    if (lastRaw !== raw) {
+      current = decode(raw);
+      lastRaw = raw;
+    }
+  } catch {
+    // Storage may be disabled. Keep this window's in-memory snapshot.
+  }
+  return current;
+}
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+function onStorage(event: StorageEvent) {
+  if (event.key === storageKey || event.key === null) notify();
+}
+export function subscribeTopSections(listener: () => void) {
+  listeners.add(listener);
+  if (listeners.size === 1) window.addEventListener("storage", onStorage);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) window.removeEventListener("storage", onStorage);
+  };
+}
+
+type Action =
+  | { type: "create"; title: string; member?: string | undefined }
+  | { type: "rename"; id: string; title: string }
+  | { type: "move"; id: string; delta: -1 | 1 }
+  | { type: "collapse" | "delete"; id: string }
+  | { type: "add" | "remove"; id: string; member: string }
+  | { type: "visibility" };
+
+export function changeTopSections(action: Action) {
+  const state = readTopSections();
+  const sections = [...state.sections];
+  const at = "id" in action ? sections.findIndex(s => s.id === action.id) : -1;
+  const section = sections[at];
+  if ("id" in action && !section) return;
+  if ("title" in action && !action.title.trim()) return;
+  if (action.type === "visibility") {
+    current = { ...state, hideInProjects: !state.hideInProjects };
+  } else {
+    if (action.type === "create") {
+      sections.push({ id: crypto.randomUUID(), title: action.title.trim(), collapsed: false, members: [] });
+    } else if (section) {
+      switch (action.type) {
+        case "rename": sections[at] = { ...section, title: action.title.trim() }; break;
+        case "collapse": sections[at] = { ...section, collapsed: !section.collapsed }; break;
+        case "delete": sections.splice(at, 1); break;
+        case "move": {
+          if (!sections[at + action.delta]) return;
+          sections.splice(at, 1);
+          sections.splice(at + action.delta, 0, section);
+          break;
+        }
+        case "remove": sections[at] = { ...section, members: section.members.filter(key => key !== action.member) }; break;
+      }
+    }
+    if ((action.type === "create" || action.type === "add") && action.member) {
+      const target = action.type === "create" ? sections.length - 1 : at;
+      for (const [index, item] of sections.entries()) {
+        const members = item.members.filter(key => key !== action.member);
+        if (index === target) members.push(action.member);
+        sections[index] = { ...item, members };
+      }
+    }
+    current = { ...state, sections };
+  }
+  try {
+    const raw = JSON.stringify(current);
+    globalThis.localStorage.setItem(storageKey, raw);
+    lastRaw = raw;
+  } catch {
+    // A full storage area still allows changes for this session.
+  }
+  notify();
+}

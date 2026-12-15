@@ -3,7 +3,7 @@
 // needs-you threads even when collapsed or beyond previewCount), a single folded "Snoozed · N" row,
 // per-project "+" new-thread and overflow actions, a "Projects" row whose one button collapses or expands every
 // visible project at once (shown from two projects up), and an "Add project" CTA.
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
@@ -41,7 +41,10 @@ import { SidebarProjectArtifacts, type SidebarArtifactEntry } from "./SidebarPro
 import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { ThreadGroup } from "@goat2/contracts-rs";
 import { projectSections } from "../features/orchestration/index.ts";
-import { DeferredThreadGroupSections } from "../orchestration/lazy.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import { readTopSections, subscribeTopSections } from "./topSections.ts";
+import type { ShortcutActions } from "./TopSectionList.tsx";
+import { DeferredTopSectionList, DeferredThreadGroupSections } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 
 /** A group's artifacts: this machine's of its member projects, and any machine's made by a thread it shows. */
@@ -260,6 +263,8 @@ export interface ThreadSidebarProjectsViewProps {
   readonly pager?: ProjectCardPager | undefined;
   readonly pages?: readonly ProjectPageState[];
   readonly budgets?: ReturnType<typeof useProjectBudgets>;
+  readonly shortcuts?: ShortcutActions;
+  readonly shortcutThreads?: readonly EnvironmentThreadShell[];
   readonly roots: ReadonlyArray<EnvironmentThreadShell>;
   readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedRows?: ReadonlyArray<EnvironmentThreadShell> | undefined;
@@ -292,7 +297,7 @@ export interface ThreadSidebarProjectsViewProps {
 
 export function ThreadSidebarProjectsView({
   pager, pages = [], budgets,
-  roots,
+  roots, shortcuts, shortcutThreads,
   pinnedRows,
   snoozedRows: snoozedRowsProp,
   snoozedOpen: snoozedOpenProp,
@@ -320,6 +325,10 @@ export function ThreadSidebarProjectsView({
   onOpenBoard,
 }: ThreadSidebarProjectsViewProps) {
   const webT = useWebT();
+  const top = useSyncExternalStore(subscribeTopSections, readTopSections, readTopSections);
+  const topList = <DeferredTopSectionList state={top} threads={shortcutThreads ?? roots} keyOf={keyOf}
+    cardByKey={cardByKey} actions={shortcuts} active={activeThreadId} />;
+  const hiddenKeys = top.hideInProjects ? new Set(top.sections.flatMap(section => section.members)) : null;
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
   const [savedKeys, setCollapsedKeys] = useState(readCollapsedProjects);
   const collapsedKeys = savedKeys ?? new Set<string>();
@@ -560,6 +569,7 @@ export function ThreadSidebarProjectsView({
         data-sidebar-view="projects"
         className="flex flex-1 flex-col items-center justify-center gap-3 px-3 py-8 text-center"
       >
+        <ul className="w-full text-left">{topList}</ul>
         <p role="status" className="text-xs text-sidebar-muted-foreground">
           {webT("sidebar.projects.empty")}
         </p>
@@ -588,11 +598,19 @@ export function ThreadSidebarProjectsView({
     const expanded = !bucketCollapsed(collapsedKeys, bucket);
     const extra = limits.extra(bucket);
     const budget = previewCount + extra;
+    // Retain the full bucket for artifacts and cursors. Exclude each shortcut once, even in a host group.
+    const excluded: EnvironmentThreadShell[] = [];
+    const projectRows = hiddenKeys?.size ? bucket.threads.filter(thread => {
+      const card = cardByKey.get(keyOf(thread));
+      if (!card || !hiddenKeys.has(threadKey(card.id, card.machine))) return true;
+      excluded.push(thread);
+      return false;
+    }) : bucket.threads;
     // P15-6 (#5498): an open project shows its thread group sections first; the threads they hold leave its own list.
     const grouped = expanded && orchestration !== null && threadGroups !== null && threadGroups.length > 0
-      ? projectSections(threadGroups, bucket.threads, keyOf, (key) => cardByKey.get(key), bucket.localProjectIds ?? (bucket.primaryProjectId ? [bucket.primaryProjectId] : []))
+      ? projectSections(threadGroups, projectRows, keyOf, (key) => cardByKey.get(key), bucket.localProjectIds ?? (bucket.primaryProjectId ? [bucket.primaryProjectId] : []))
       : null;
-    const threads = grouped && grouped.sectioned.size > 0 ? bucket.threads.filter((thread) => !grouped.sectioned.has(keyOf(thread))) : bucket.threads;
+    const threads = grouped && grouped.sectioned.size > 0 ? projectRows.filter((thread) => !grouped.sectioned.has(keyOf(thread))) : projectRows;
     const sections = grouped?.sections ?? [];
     const urgentThreads = threads.filter((thread) => {
       const key = keyOf(thread);
@@ -616,7 +634,7 @@ export function ThreadSidebarProjectsView({
     if (pages.length) for (const thread of bucket.threads) members.add(threadScope(thread));
     const memberPages = [...members].flatMap((key) => pagesByScope.get(key) ?? []);
     const { unseen, needed } = pageWindow(memberPages, ordinary, budget, sidebarThreadSortOrder,
-      sections.flatMap((section) => section.threads));
+      [...excluded, ...sections.flatMap((section) => section.threads)]);
     const hidden = threads.length - visibleThreads.length + unseen;
     return { bucket, expanded, extra, urgentThreads, visibleThreads, hidden, sections, unseen, needed };
   });
@@ -664,6 +682,7 @@ export function ThreadSidebarProjectsView({
       ) : null}
       {effectivePinnedRows.map((thread) => renderRow(thread, "pinned"))}
 
+      {topList}
       {orderedBuckets.length >= 2 ? (
         <li
           key="projects-header"

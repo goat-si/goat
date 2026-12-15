@@ -638,6 +638,7 @@ export function openSidebarThreadMenu(input: {
   readonly onError: (message: string) => void;
   readonly onOpenProjectSettings: (projectId: string | null) => void;
   /** P15-6 (#5498): the host's thread groups, for "Move to section"; null when the host keeps none. */
+  readonly onNewTopSection?: (member: string) => void;
   readonly threadSections?: { readonly groups: ReadonlyArray<ThreadGroup>; readonly port: SectionCommandPort } | null;
 }): void {
   const { card, position, projectGroups, scopeKeys, setScopeKeys, hostClient, forkingRef } = input;
@@ -664,12 +665,14 @@ export function openSidebarThreadMenu(input: {
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
   // "Move to section" comes with its own chunk; one that fails or takes longer than 400 ms leaves the menu without it.
-  // A host without thread groups shows the menu at once, as before.
+  // Local shortcuts also work on hosts without thread groups.
   const sections = input.threadSections ?? null;
   const show = (menu: Awaited<ReturnType<typeof loadThreadSectionMenu>> | null) => void (async () => {
     const sectionItem = menu && sections ? menu.threadSectionMenuItem(card, sections.groups) : null;
-    const picked = await showContextMenuFallback(sectionItem ? withSectionItem(items, sectionItem) : items, position);
+    const local = menu && input.onNewTopSection ? withSectionItem(items, menu.topSectionItem(id)) : items;
+    const picked = await showContextMenuFallback(sectionItem ? withSectionItem(local, sectionItem) : local, position);
     if (picked === null) return;
+    if (menu && input.onNewTopSection && menu.runTopSectionPick(picked, id, input.onNewTopSection)) return;
     if (menu && sections && menu.runThreadSectionPick(picked, card, sections.groups, sections.port, input.onError)) return;
     runThreadMenuPick(picked, card, snoozePresets, new Date(), {
       fork: (mode) => {
@@ -706,7 +709,7 @@ export function openSidebarThreadMenu(input: {
       openProjectSettings: input.onOpenProjectSettings,
     }, { remoteThreadCommands, remoteSideChatFork });
   })();
-  if (!sections) return show(null);
+  if (!sections && !input.onNewTopSection) return show(null);
   void Promise.race([
     loadThreadSectionMenu().catch(() => null),
     new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),

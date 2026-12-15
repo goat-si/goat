@@ -2,6 +2,7 @@
 // take it out of the section it is in. The commands are orchestration_change frames (P15-6).
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
+import { changeTopSections, readTopSections } from "../sidebar/topSections.ts";
 import "../i18n/groups/orchestration.ts";
 import { webT } from "../i18n/index.ts";
 import { groupHoldsCard, memberRefOf, type SectionCard } from "../features/orchestration/index.ts";
@@ -73,5 +74,26 @@ export function runThreadSectionPick(
       if (!out.ok) onError(out.error?.message ?? webT("orchestration.error.changeFailed"));
     }
   })();
+  return true;
+}
+
+/** Local shortcuts stay available even on hosts without orchestration. */
+export function topSectionItem(member: string): ContextMenuItem {
+  const children: ContextMenuItem[] = [];
+  const sections = readTopSections().sections;
+  const held = sections.find(s => s.members.includes(member));
+  for (const section of sections) {
+    if (section !== held) children.push({ id: "top-add:" + section.id, label: section.title });
+  }
+  children.push({ id: "top-new", label: webT("orchestration.section.newWithThread"), separatorBefore: children.length > 0 });
+  if (held) children.push({ id: "top-remove:" + held.id, label: webT("orchestration.section.removeFrom", { title: held.title }) });
+  return { id: "top-menu", label: webT("orchestration.top.add"), icon: "folder", children };
+}
+
+export function runTopSectionPick(picked: string, member: string, create: (member: string) => void): boolean {
+  if (picked === "top-new") create(member);
+  else if (picked.startsWith("top-add:")) changeTopSections({ type: "add", id: picked.slice(8), member });
+  else if (picked.startsWith("top-remove:")) changeTopSections({ type: "remove", id: picked.slice(11), member });
+  else return false;
   return true;
 }

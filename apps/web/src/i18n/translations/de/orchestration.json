@@ -41,5 +41,9 @@
   "orchestration.status.needsYou": "Braucht dich",
   "orchestration.status.queued": "In der Warteschlange",
   "orchestration.status.running": "Läuft",
-  "orchestration.status.unknown": "Nicht erreichbar"
+  "orchestration.status.unknown": "Nicht erreichbar",
+  "orchestration.top.add": "Zu Abschnitt hinzufügen",
+  "orchestration.top.delete": "„{title}“ löschen? Alle Threads bleiben erhalten.",
+  "orchestration.top.hide": "Threads aus Abschnitten in Projektlisten ausblenden",
+  "orchestration.top.save": "Speichern"
 }

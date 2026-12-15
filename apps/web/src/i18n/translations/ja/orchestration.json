@@ -41,5 +41,9 @@
   "orchestration.status.needsYou": "要対応",
   "orchestration.status.queued": "待機中",
   "orchestration.status.running": "実行中",
-  "orchestration.status.unknown": "接続できません"
+  "orchestration.status.unknown": "接続できません",
+  "orchestration.top.add": "セクションに追加",
+  "orchestration.top.delete": "「{title}」を削除しますか？スレッドはすべて残ります。",
+  "orchestration.top.hide": "セクション内のスレッドをプロジェクト一覧で非表示にする",
+  "orchestration.top.save": "保存"
 }

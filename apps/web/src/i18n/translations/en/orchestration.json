@@ -41,5 +41,9 @@
   "orchestration.status.needsYou": "Needs you",
   "orchestration.status.queued": "Queued",
   "orchestration.status.running": "Running",
-  "orchestration.status.unknown": "Not reachable"
+  "orchestration.status.unknown": "Not reachable",
+  "orchestration.top.add": "Add to section",
+  "orchestration.top.delete": "Delete “{title}”? All threads will be kept.",
+  "orchestration.top.hide": "Hide section threads in project lists",
+  "orchestration.top.save": "Save"
 }

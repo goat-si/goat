@@ -41,5 +41,9 @@
   "orchestration.status.needsYou": "Precisa de você",
   "orchestration.status.queued": "Na fila",
   "orchestration.status.running": "Em execução",
-  "orchestration.status.unknown": "Inacessível"
+  "orchestration.status.unknown": "Inacessível",
+  "orchestration.top.add": "Adicionar à seção",
+  "orchestration.top.delete": "Excluir “{title}”? Todas as conversas serão mantidas.",
+  "orchestration.top.hide": "Ocultar conversas das seções nas listas de projetos",
+  "orchestration.top.save": "Salvar"
 }
