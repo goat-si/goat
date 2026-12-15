@@ -1,14 +1,19 @@
 import { vi } from "vite-plus/test";
-import type { makeHostDouble } from "../../../../packages/client-runtime/src/goat2/testing/hostDouble.ts";
+import type { WebSocketLike } from "effect/socket/Socket";
 import type { RustPenNativeModule } from "./penTransportBridge";
+
+interface RoamingHost {
+  readonly socket: WebSocketLike;
+  readonly push: (frame: unknown) => void;
+}
 
 // The Expo boundary owns the host listeners. The real adapter owns the Expo listeners.
 export function roamingRustNative(
-  openHost: (id: string) => ReturnType<typeof makeHostDouble>,
+  openHost: (id: string) => RoamingHost,
   write: (id: string, text: string) => void,
 ) {
   const listeners = new Map<string, (event: unknown) => void>();
-  const sockets = new Map<string, { id: string; host: ReturnType<typeof makeHostDouble> }>();
+  const sockets = new Map<string, { id: string; host: RoamingHost }>();
   let unlisted = false;
   const native: RustPenNativeModule = {
     penTransportAvailable: () => true,

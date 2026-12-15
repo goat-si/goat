@@ -164,6 +164,28 @@ describe("penTransportSwitch", () => {
     expect(launch4.rolledBack).toBe(false);
   });
 
+  it("retries a transient healthy-marker failure once without adding a background wake", () => {
+    vi.useFakeTimers();
+    const kv = createMemoryKvBackend();
+    const deps = { kv, isDurable: () => true };
+    penTransportLaunch(deps);
+    expect(markPenTransportRustActivated()).toBe(true);
+    const write = vi.spyOn(kv, "setStringSync").mockImplementationOnce(() => { throw new Error("busy"); });
+    vi.advanceTimersByTime(PEN_TRANSPORT_HEALTH_WINDOW_MS);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.runOnlyPendingTimers();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)!).pendingActivation).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    resetPenTransportSwitchForTests();
+    penTransportLaunch(deps);
+    expect(markPenTransportRustActivated()).toBe(true);
+    write.mockImplementation(() => { throw new Error("full"); });
+    vi.advanceTimersByTime(PEN_TRANSPORT_HEALTH_WINDOW_MS);
+    notifyPenTransportAppBackgrounded();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not burn crash budget on unlinked builds or idle launches without activation", () => {
     const kv = createMemoryKvBackend();
     const deps = { kv, isDurable: () => true };

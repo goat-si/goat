@@ -1,0 +1,23 @@
+# Machine WebSockets use Rust on linked mobile builds
+
+## Boundary
+
+At `b64506f7a36` the mobile app used Go unless the user enabled a temporary About switch. `apps/mobile/src/connection/penSocket.ts` already supported both implementations. GOAT 1 `bd37d35b333` shared a connection registry in `apps/mobile/src/connection/pen-transport.ts` lines 36–66. No GOAT 1 source was copied. There is no wire change.
+
+The machine socket opens through the Rust bridge by default when the app can record crash recovery. The path for a pairing invitation stays on Go. The app still needs Go for HTTP, LAN discovery, account rooms and other device services. A failed Rust request is never repeated on another transport. Negotiation still advertises only codecs the selected bridge supports.
+
+1. Launch resolves the existing versioned record. A missing setting and ordinary legacy Go or Rust values select Rust. A prior automatic rollback, an unknown record, missing durable storage or an unlinked module keeps the safe path.
+2. The first foreground machine open records pending activation. Two consecutive unconfirmed activations select Go. Idle launches and background suspension alone do not spend a crash attempt.
+3. Once a background Rust open is submitted, failure to persist on promotion cannot start a second backend. New foreground opens require a successful guard write. A late module lookup failure cannot erase the adapter responsible for active sockets and invalidation.
+4. The temporary setting, restart notice, change listeners and obsolete catalog entries are removed. The Dev builds report a fixed message after the Rust open event, with no peer identifiers or payloads.
+
+## Verification record
+
+- At the starting revision, 20 tests in four files passed. At `a4411a1bc4d`, the new launch, dispatch and About checks exposed 15 failures. After implementation, 35 tests in four files passed. A delayed resolution failure independently reproduced a lost adapter reference before the fix.
+- The extended roaming fixture selects the actual TypeScript adapter, with doubles at the native and remote endpoints. A short change keeps the session. Two silent swaps resume without repeating a command after a lost acknowledgement. An unlisted replacement blocks and cleans up. The Go cases still run. The combined four-file run passed 44 tests at the source recorded in `2519c2e9b44`.
+- The mobile connection, Settings, catalog, startup, freeze and Hermes selection passed 615 tests before the added roaming cases. The code review found no high-severity regression in this slice and identified a transient failure to persist the healthy state.
+- Authenticated address handoff across restarts requires the separate hint-sharing change before this default ships. The existing Go persistence policy, identity checks, forget operations and relay filtering must hold on the new path.
+
+NOT RUN: physical cellular handoff and energy measurements. Component or host-double timings do not measure those outcomes.
+
+A transient write failure during the foreground health check could misclassify the next launch as a crash. The regression expected a single outstanding retry and found zero on the initial fix. The new check permits one retry only and cancels it on transition to background. The five affected suites passed 54 tests. The roaming fixture depends only on the public socket interface.

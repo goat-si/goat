@@ -147,7 +147,15 @@ export function markPenTransportRustActivated(foreground = true): boolean {
     return false;
   }
   rt.phase = "armed";
-  rt.timer = setTimer(markPenTransportRustHealthy, PEN_TRANSPORT_HEALTH_WINDOW_MS);
+  rt.timer = setTimer(() => {
+    if (slot.__GOAT_PEN_TRANSPORT_LAUNCH__ !== rt || rt.phase !== "armed") return;
+    markPenTransportRustHealthy();
+    // A busy database is not a crashed transport. Give the marker one more
+    // chance to clear. Backgrounding cancels this retry and clears directly.
+    if (rt.phase === "armed") {
+      rt.timer = setTimer(markPenTransportRustHealthy, 1_000);
+    }
+  }, PEN_TRANSPORT_HEALTH_WINDOW_MS);
   return true;
 }
 
