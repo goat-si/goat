@@ -22,8 +22,11 @@ Lane B3 of Wave 1. Base `goat2` 6d9cc461a3. Branch `goat2_board_c1c_bot_guards`.
   channel mirroring the bot chat gets nothing either), and `bot.notes_change` refuses it. A
   person's message carried by such a run becomes an obligation in
   `<dataDir>/bot-reply-obligations.json`, waits for the workers still at work, wakes the bot,
-  and is settled exactly once by the next reply that reaches the person (or the fixed no-reply
-  line when the run had nothing to say and no work is left). A restart wakes due ones again.
+  and is settled exactly once by the run that carries its own wake input, after that reply is
+  written (or the fixed no-reply line when that run had nothing to say and no work is left); an
+  unrelated reply on the thread never settles it. At start the host releases obligations whose
+  workers reported while it was down, settles one whose wake reply is already in the log, and
+  wakes the bot for the rest.
 - **EmptyPromptFilter.** `crates/goat2-host-ports/src/bot/empty_prompt.rs` (46 phrases in 13
   languages). Wired into the bot's final answer and child fallback lines (an empty
   `NEEDS INPUT:` footer is dropped) and the proactive harvester (a question that asks nothing is
