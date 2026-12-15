@@ -44,6 +44,7 @@ class GoatPenRsModule : Module() {
         enforceRelayAllowlist = true,
       )
       GoatPenTransportBridge(
+        context = appContext.applicationContext,
         config = cfg,
         emit = { name, body -> sendEvent(name, body) },
       ).also { transport = it }

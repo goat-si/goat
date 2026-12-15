@@ -1,5 +1,6 @@
 package expo.modules.goatpenrs
 
+import android.content.Context
 import android.util.Base64
 import expo.modules.goatpen.NativeFrameIngress
 import expo.modules.goatpenrs.core.PenCloseEvent
@@ -24,6 +25,7 @@ import java.lang.ref.WeakReference
  * iOS twin: `ios/GoatPenTransportBridge.swift`.
  */
 class GoatPenTransportBridge(
+  context: Context,
   private val config: PenTransportConfig = defaultPenTransportConfig(),
   private val ingress: NativeFrameIngress = NativeFrameIngress.shared,
   private val emit: (name: String, body: Map<String, Any?>) -> Unit,
@@ -53,6 +55,7 @@ class GoatPenTransportBridge(
   }
 
   private val lock = Any()
+  private val hintStore = GoatPenDirectHintStore(context)
   private var manager: PenTransportManager? = null
   private var destroyed = false
 
@@ -60,7 +63,7 @@ class GoatPenTransportBridge(
     if (destroyed) throw PenTransportException.ShutDown()
     // The direct candidates and relay hints stay in the Go-owned cache (GoatPenDirectHintStore); installed once, here,
     // before the manager is published.
-    manager ?: PenTransportManager.newWithDirectHintStore(config, GoatPenDirectHintStore()).also { manager = it }
+    manager ?: PenTransportManager.newWithDirectHintStore(config, hintStore).also { manager = it }
   }
 
   private fun existingManager(): PenTransportManager? = synchronized(lock) { manager }
