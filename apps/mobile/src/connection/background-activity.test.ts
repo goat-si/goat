@@ -1,9 +1,15 @@
-import { EnvironmentRegistry, type NetworkStatus } from "@goat2/client-runtime/connection";
+import {
+  EnvironmentRegistry,
+  EnvironmentSupervisor,
+  type NetworkStatus,
+} from "@goat2/client-runtime/connection";
+import type { RpcSession } from "@goat2/client-runtime/rpc";
 import { type ClientActivityReportInput, EnvironmentId, WS_METHODS } from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -28,18 +34,19 @@ vi.mock("react-native", () => ({
   },
 }));
 
-const reports = vi.hoisted((): Array<ClientActivityReportInput> => []);
+const reports: Array<ClientActivityReportInput> = [];
 
-vi.mock("@goat2/client-runtime/rpc", async (importOriginal) => {
-  const { void: sent } = await import("effect/Effect");
+// Keep request() and its currentSession() lookup real. Only the final transport is a fixture.
+function reportingSession(result: Effect.Effect<void, unknown> = Effect.void): RpcSession {
   return {
-    ...(await importOriginal<typeof import("@goat2/client-runtime/rpc")>()),
-    request: (_method: string, input: ClientActivityReportInput) => {
-      reports.push(input);
-      return sent;
+    client: {
+      [WS_METHODS.serverReportClientActivity]: (input: ClientActivityReportInput) => {
+        reports.push(input);
+        return result;
+      },
     },
-  };
-});
+  } as unknown as RpcSession;
+}
 
 vi.mock("expo-secure-store", () => ({
   deleteItemAsync: vi.fn(),
@@ -82,17 +89,23 @@ function startReporter(
   initial: ReadonlyMap<EnvironmentId, PresenceCandidateEntry>,
   deviceId: Effect.Effect<string, MobileSecureStorage.MobileSecureStorageError> = Effect.succeed("device"),
   network: NetworkStatus = "online",
+  initialSession: Option.Option<RpcSession> = Option.some(reportingSession()),
 ) {
   return Effect.gen(function* () {
     const entries = yield* SubscriptionRef.make(initial);
     const networkStatus = yield* SubscriptionRef.make(network);
+    const session = yield* SubscriptionRef.make(initialSession);
+    const secondarySession = yield* SubscriptionRef.make<Option.Option<RpcSession>>(Option.some(reportingSession()));
     const calledEnvs: Array<EnvironmentId> = [];
     const registry = EnvironmentRegistry.EnvironmentRegistry.of({
       entries,
       networkStatus,
       run: (envId: EnvironmentId, effect: Effect.Effect<void>) => {
         calledEnvs.push(envId);
-        return effect;
+        return Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+          target: { ...supported.target, environmentId: envId, label: "fixture" },
+          session: envId === secondary ? secondarySession : session,
+        } as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
       },
     } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
     const readDeviceId = vi.fn(() => deviceId);
@@ -112,7 +125,7 @@ function startReporter(
     ).pipe(Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("0 millis");
     expect(appState.listener).toBeDefined();
-    return { entries, networkStatus, calledEnvs, readDeviceId };
+    return { entries, networkStatus, calledEnvs, readDeviceId, session };
   });
 }
 
@@ -463,6 +476,139 @@ describe("mobile background activity", () => {
         "ephemeral-mobile-client", "ephemeral-mobile-client",
       ]);
       expect(readDeviceId).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("sends once when the selected supervisor publishes its session after reconnect", () =>
+    Effect.gen(function* () {
+      setup();
+      const { networkStatus, session, calledEnvs } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.succeed("device"),
+        "offline",
+        Option.none(),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([]);
+      yield* SubscriptionRef.set(networkStatus, "online");
+      yield* TestClock.adjust("2 seconds");
+      expect(calledEnvs).toEqual([primary]);
+      expect(reports).toEqual([]);
+      yield* SubscriptionRef.set(session, Option.some(reportingSession()));
+      yield* TestClock.adjust("1 second");
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ environmentId: primary, appState: "active" });
+      yield* SubscriptionRef.set(session, Option.some(reportingSession()));
+      yield* TestClock.adjust("30 seconds");
+      expect(calledEnvs).toEqual([primary]);
+      expect(reports).toHaveLength(1);
+    }),
+  );
+
+  it.effect("abandons a waiting supervisor immediately when a new target takes over", () =>
+    Effect.gen(function* () {
+      setup();
+      const { entries, session, calledEnvs } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.succeed("device"),
+        "online",
+        Option.none(),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([primary]);
+      changeAppState("background");
+      yield* SubscriptionRef.set(entries, new Map([[secondary, supported]]));
+      yield* TestClock.adjust("250 millis");
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ environmentId: secondary, appState: "background" });
+      yield* SubscriptionRef.set(session, Option.some(reportingSession()));
+      yield* TestClock.adjust("20 seconds");
+      expect(reports).toHaveLength(1);
+    }),
+  );
+
+  it.effect("does not let late completion for a previous primary suppress its replacement", () =>
+    Effect.gen(function* () {
+      setup();
+      const completed = yield* Deferred.make<void>();
+      const { entries, calledEnvs } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.succeed("device"),
+        "online",
+        Option.some(reportingSession(Deferred.await(completed))),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(reports).toHaveLength(1);
+      yield* SubscriptionRef.set(entries, new Map([[secondary, supported]]));
+      yield* TestClock.adjust("300 millis");
+      yield* Deferred.succeed(completed, undefined);
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toEqual([primary, secondary]);
+      expect(reports.map((report) => report.environmentId)).toEqual([primary, secondary]);
+    }),
+  );
+
+  it.effect("removes the pending readiness wait when the reporter is disposed", () =>
+    Effect.gen(function* () {
+      setup();
+      const session = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reporter = yield* startReporter(
+            new Map([[primary, supported]]),
+            Effect.succeed("device"),
+            "online",
+            Option.none(),
+          );
+          yield* TestClock.adjust("1 second");
+          expect(reporter.calledEnvs).toEqual([primary]);
+          return reporter.session;
+        }),
+      );
+      yield* SubscriptionRef.set(session, Option.some(reportingSession()));
+      yield* TestClock.adjust("1 second");
+      expect(appState.listener).toBeUndefined();
+      expect(reports).toEqual([]);
+    }),
+  );
+
+  it.effect("expires a missing session without polling or suppressing the next transition", () =>
+    Effect.gen(function* () {
+      setup();
+      const { session, calledEnvs } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.succeed("device"),
+        "online",
+        Option.none(),
+      );
+      yield* TestClock.adjust("16 seconds");
+      yield* SubscriptionRef.set(session, Option.some(reportingSession()));
+      yield* TestClock.adjust("30 seconds");
+      expect(reports).toEqual([]);
+      expect(calledEnvs).toEqual([primary]);
+      changeAppState("background");
+      changeAppState("active");
+      yield* TestClock.adjust("250 millis");
+      expect(reports).toHaveLength(1);
+    }),
+  );
+
+  it.effect("does not deduplicate a failed RPC or retry it without a new transition", () =>
+    Effect.gen(function* () {
+      setup();
+      const { session, calledEnvs } = yield* startReporter(
+        new Map([[primary, supported]]),
+        Effect.succeed("device"),
+        "online",
+        Option.some(reportingSession(Effect.fail("disconnected"))),
+      );
+      yield* TestClock.adjust("30 seconds");
+      expect(reports).toHaveLength(1);
+      yield* SubscriptionRef.set(session, Option.some(reportingSession()));
+      changeAppState("background");
+      changeAppState("active");
+      yield* TestClock.adjust("250 millis");
+      expect(calledEnvs).toEqual([primary, primary]);
+      expect(reports).toHaveLength(2);
     }),
   );
 

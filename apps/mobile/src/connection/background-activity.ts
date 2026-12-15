@@ -9,6 +9,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -122,32 +123,31 @@ export const layerReporter = Layer.effectDiscard(
       Effect.orElseSucceed(() => "ephemeral-mobile-client"),
       Effect.cached,
     );
-    const transitionQueue = yield* Queue.sliding<number>(1);
-    let revision = 0;
-    const requestTransitionReport = () => Queue.offerUnsafe(transitionQueue, ++revision);
+    const transitionQueue = yield* Queue.sliding<Latch.Latch>(1);
+    let transition = Latch.makeUnsafe();
+    const requestTransitionReport = () => {
+      const previous = transition;
+      transition = Latch.makeUnsafe();
+      previous.openUnsafe();
+      Queue.offerUnsafe(transitionQueue, transition);
+    };
     let appState: string | null | undefined = AppState.currentState;
-    let lastReportedForeground: boolean | null = null;
-    let primary: EnvironmentId | null = null;
+    let primary: { environmentId: EnvironmentId; lastReportedForeground: boolean | null } | null = null;
     const currentTarget = Effect.gen(function* () {
       if ((yield* SubscriptionRef.get(registry.networkStatus)) === "offline") return null;
       return selectPrimaryPresenceEnvironmentId(yield* SubscriptionRef.get(registry.entries));
     });
 
-    const reportPresence = (requested: number) =>
+    const reportPresence = (requested: Latch.Latch) =>
       Effect.gen(function* () {
-        const primaryEnvId = primary;
+        const target = primary;
         const foreground = isForeground(appState);
-        if (
-          primaryEnvId === null ||
-          lastReportedForeground === foreground ||
-          (yield* currentTarget) !== primaryEnvId ||
-          requested !== revision
-        ) {
-          return;
-        }
+        if (target === null || target.lastReportedForeground === foreground) return;
+        const primaryEnvId = target.environmentId;
+        if ((yield* currentTarget) !== primaryEnvId || requested !== transition) return;
         // Keychain can outlive a transition. Leave its replacement to the same debounce queue.
         const clientId = yield* loadClientId;
-        if ((yield* currentTarget) !== primaryEnvId || requested !== revision) return;
+        if ((yield* currentTarget) !== primaryEnvId || requested !== transition) return;
         yield* registry
           .run(
             primaryEnvId,
@@ -155,16 +155,23 @@ export const layerReporter = Layer.effectDiscard(
               const supervisor = yield* Effect.serviceOption(
                 EnvironmentSupervisor.EnvironmentSupervisor,
               );
-              if (
-                Option.isSome(supervisor) &&
-                supervisor.value.target._tag === "Goat2PenConnectionTarget"
-              ) {
-                return;
+              if (Option.isSome(supervisor)) {
+                if (supervisor.value.target._tag === "Goat2PenConnectionTarget") return;
+                // request() fails immediately without a session. Observe this supervisor once
+                // within the report deadline, releasing the wait on any newer transition.
+                const session = supervisor.value.session;
+                if (Option.isNone(yield* SubscriptionRef.get(session))) {
+                  const ready = yield* SubscriptionRef.changes(session).pipe(
+                    Stream.filter(Option.isSome),
+                    Stream.interruptWhen(requested.await),
+                    Stream.runHead,
+                  );
+                  if (Option.isNone(ready)) return;
+                }
               }
-              // Acquiring the supervisor can also suspend while the target is replaced.
+              // The primary or app state can change while acquiring or waiting for the supervisor.
               const observedAtMs = yield* Clock.currentTimeMillis;
-              if ((yield* currentTarget) !== primaryEnvId || requested !== revision) return;
-              lastReportedForeground = foreground;
+              if ((yield* currentTarget) !== primaryEnvId || requested !== transition) return;
               yield* request(WS_METHODS.serverReportClientActivity, {
                 environmentId: primaryEnvId,
                 clientId,
@@ -177,6 +184,8 @@ export const layerReporter = Layer.effectDiscard(
                 ttlMs: LEASE_TTL_MS,
                 observedAt: DateTime.makeUnsafe(observedAtMs),
               });
+              // A late success belongs only to the primary that actually sent it.
+              target.lastReportedForeground = foreground;
             }),
           )
           // Not `ignore`: tearing down an environment mid-request interrupts its report,
@@ -215,9 +224,8 @@ export const layerReporter = Layer.effectDiscard(
     const refreshTarget = () =>
       Effect.gen(function* () {
         const next = yield* currentTarget;
-        if (primary === next) return;
-        primary = next;
-        lastReportedForeground = null;
+        if ((primary?.environmentId ?? null) === next) return;
+        primary = next === null ? null : { environmentId: next, lastReportedForeground: null };
         requestTransitionReport();
       });
     yield* SubscriptionRef.changes(registry.entries).pipe(
