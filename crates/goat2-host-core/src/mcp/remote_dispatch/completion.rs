@@ -561,7 +561,7 @@ pub(super) async fn deliver_local_run_completion(
     // P0-01: a completed run the launcher's board takes is posted there instead of waking it.
     let run = Some(finished.run_id.as_str());
     let result = ChildResult::completed(launcher_thread_id, thread_id, &summary, run);
-    if status == OriginReportStatus::Completed && board_wake::route(host, result, true).await {
+    if status == OriginReportStatus::Completed && board_wake::route(host, result, false).await {
         (host.inner.mesh.remote_dispatch()).settle_awaited(host, correlation_id);
         return true;
     }

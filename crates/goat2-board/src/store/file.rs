@@ -14,8 +14,8 @@ use goat2_contracts::{
     BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMemberId, BoardMembersInput,
     BoardMembersResult, BoardMembership, BoardMembershipOrigin, BoardPlanReadInput,
     BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput,
-    BoardReadInput, BoardReadResult, BoardSummary, BoardTrustPartition, BoardWaitInput,
-    BoardWaitResult, BoardWaiterView, ThreadId,
+    BoardPrincipal, BoardReadInput, BoardReadResult, BoardSummary, BoardTrustPartition,
+    BoardWaitInput, BoardWaitResult, BoardWaiterView, ThreadId,
 };
 
 use crate::clock::Clock;
@@ -148,11 +148,14 @@ impl FileBoardStore {
     /// The post recording a child's result on its owner's board, with the child membership that
     /// writes it, when the result goes to the board instead of waking the owner: the board exists and
     /// is writable, the child is an active member and the policy that applies to it routes the status
-    /// ([BoardEffectiveWakePolicy::routes_child_result]). None otherwise; nothing is created.
+    /// ([BoardEffectiveWakePolicy::routes_child_result]). None otherwise; nothing is created. The post
+    /// is None when the board already holds it: within the idempotency window from its record, and
+    /// with `recovering` (restart recovery) also from the journal, so a recovery never posts twice.
     pub fn child_result_route(
         &self,
         result: &ChildResult,
-    ) -> BoardResult<Option<(AuthenticatedPrincipal, BoardPostInput)>> {
+        recovering: bool,
+    ) -> BoardResult<Option<(AuthenticatedPrincipal, Option<BoardPostInput>)>> {
         let (child, status) = (&result.child, &result.status);
         let board = BoardId::for_owner(&result.owner);
         let Some(handle) = self.handle(&board)? else {
@@ -171,12 +174,26 @@ impl FileBoardStore {
                 (handle.thread_wake.get(child).copied()).unwrap_or_else(|| handle.wake_policy())
             }
         };
-        Ok(policy.routes_child_result(status).then(|| {
-            (
-                AuthenticatedPrincipal::thread(child.clone(), member.trust_partition),
-                crate::wake::child_result_post(&board, status, &result.summary, &result.key()),
-            )
-        }))
+        if !policy.routes_child_result(status) {
+            return Ok(None);
+        }
+        let caller = AuthenticatedPrincipal::thread(child.clone(), member.trust_partition);
+        let input = crate::wake::child_result_post(&board, status, &result.summary, &result.key());
+        let request = (caller.idempotency_key(), input.client_request_id.clone());
+        let author = BoardPrincipal::Member {
+            member_id: member.member_id.clone(),
+        };
+        let posted = handle.idempotency.contains_key(&request)
+            || (recovering
+                && !(handle.events_between(
+                    handle.header.retained_from_seq.max(1),
+                    handle.state.high_water,
+                    1,
+                    &self.stats,
+                    |e| e.author == author && e.client_request_id.as_ref() == Some(&request.1),
+                )?)
+                .is_empty());
+        Ok(Some((caller, (!posted).then_some(input))))
     }
 
     /// Owners of every board under the threads folder, for the host's startup reconciliation. Reads

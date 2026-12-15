@@ -861,7 +861,7 @@ impl Actor {
             &outcome.status,
         );
         // P0-01: a routine result the parent's board takes is posted there instead of waking it.
-        let routed = super::board_wake::route_child(&self.host, &self.id, &outcome, true).await;
+        let routed = super::board_wake::route_child(&self.host, &self.id, &outcome, false).await;
         let wakes = wakes && !routed;
         let child_title = child.map(|c| c.title).unwrap_or_default();
         let reported = ChildReported {

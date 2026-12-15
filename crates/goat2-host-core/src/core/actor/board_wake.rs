@@ -9,17 +9,16 @@ use goat2_host_ports::thread_rules::{BoardWake, ChildResult};
 
 use super::*;
 
-/// Posts a routine result to its owner's board when the board routes it (without `post`, only says
-/// so). True once durable (or replayed under the wake key): the owner is not woken; false: wake.
-pub(crate) async fn route(h: &Host, result: ChildResult, post: bool) -> bool {
+/// Posts a routine result to its owner's board when the board routes it (checking the journal too
+/// when `recovering`). True once it is durably there: the owner is not woken; false: wake as before.
+pub(crate) async fn route(h: &Host, result: ChildResult, recovering: bool) -> bool {
     let owner = result.owner.clone();
-    let posted = match h
+    let found = h
         .board()
-        .with_store(move |st| st.child_result_route(&result))
-        .await
-    {
-        Ok(Some(_)) if !post => return true,
-        Ok(Some((caller, input))) => h.board().service().post(&caller, input).await.map(drop),
+        .with_store(move |st| st.child_result_route(&result, recovering));
+    let posted = match found.await {
+        Ok(Some((_, None))) => return true,
+        Ok(Some((caller, Some(input)))) => h.board().service().post(&caller, input).await.map(drop),
         Ok(None) => return false,
         Err(e) => Err(e),
     };
@@ -28,10 +27,10 @@ pub(crate) async fn route(h: &Host, result: ChildResult, post: bool) -> bool {
         .is_ok()
 }
 
-pub(crate) async fn route_child(h: &Host, owner: &ThreadId, o: &ChildOutcome, post: bool) -> bool {
+pub(crate) async fn route_child(h: &Host, owner: &ThreadId, o: &ChildOutcome, rec: bool) -> bool {
     let run = o.child_run_id.as_ref().map(|r| r.as_str());
     let result = ChildResult::new(owner, &o.child_thread_id, &o.status, &o.summary, run);
-    route(h, result, post).await
+    route(h, result, rec).await
 }
 
 /// Registers the wake listener and hands over every wake the boards still owe (as recovery ends).

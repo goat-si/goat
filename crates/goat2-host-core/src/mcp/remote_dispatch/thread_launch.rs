@@ -578,8 +578,10 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         let (o, t) = (caller.thread_id.clone(), card.id.clone());
         let wake = Some(ReportDeliveryMode::Wake);
         if args.notify_on_completion == Some(true) || args.report_delivery == wake {
-            let pinned = host.board().with_store(move |st| st.pin_wake(&o, &t)).await;
-            let _ = pinned.inspect_err(|e| tracing::warn!(%e, "board wake pin failed"));
+            if let Err(e) = host.board().with_store(move |st| st.pin_wake(&o, &t)).await {
+                let message = format!("Could not keep this launch's wake request: {e}");
+                return SurfaceResult::err(ErrorCode::Internal, "internal", message, true);
+            }
         }
         {
             let mut guard = host

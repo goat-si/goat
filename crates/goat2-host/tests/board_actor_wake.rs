@@ -931,3 +931,100 @@ async fn an_upgrade_with_many_historical_threads_creates_no_board_and_wakes_noth
     }
     drop(keep);
 }
+
+#[tokio::test]
+async fn recovery_posts_a_result_the_board_never_got_and_does_not_wake() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (parent, child) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let parent = start_user_thread(&t, "bw-rec-missing", Some("go")).await;
+            eventually("parent running", || running(&t, &parent)).await;
+            // While the result arrives the board wakes as before (no board post) ...
+            create_board(&t, &parent, Wake::Always);
+            let me = caller(&t, &parent).await;
+            let host = t.host.clone();
+            let call = tokio::spawn(async move {
+                let input = ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "c".into(),
+                    mode: Some(StartMode::Wait),
+                    ..thread_start_input("")
+                };
+                host.mcp().thread_start(&me, input).await
+            });
+            eventually("child", || {
+                (t.host.store().cards().iter()).any(|c| c.kind == ThreadKind::Worker)
+            })
+            .await;
+            let cards = t.host.store().cards();
+            let child = cards
+                .into_iter()
+                .find(|c| c.kind == ThreadKind::Worker)
+                .unwrap()
+                .id;
+            add_member(&t, &parent, &child);
+            eventually("child running", || running(&t, &child)).await;
+            t.fake.finish_turn(&child, "the unposted result");
+            let _ = call.await.unwrap();
+            eventually("reported", || reported(&t, &parent) == 1).await;
+            assert!(done_events(&t, &parent).is_empty(), "not on the board yet");
+            // ... and becomes board_only before the process "crashes".
+            let board = BoardId::for_owner(&parent);
+            store(&t)
+                .set_wake_policy(&board, Wake::BoardOnly, None)
+                .unwrap();
+            (parent, child)
+        })
+    });
+    let t = open_at(&path, None, 2).await;
+    let done = done_events(&t, &parent);
+    assert_eq!(
+        done.len(),
+        1,
+        "recovery posts the result the board never got"
+    );
+    assert!(done[0].text.contains("the unposted result"));
+    assert_eq!(child_wakes(&t, &parent), 0);
+    let _ = (child, keep);
+}
+
+#[tokio::test]
+async fn an_explicit_wake_that_cannot_be_kept_refuses_the_launch() {
+    let t = setup().await;
+    let launcher = start_user_thread(&t, "bw-pin-fail", Some("go")).await;
+    eventually("launcher running", || running(&t, &launcher)).await;
+    // The pin file cannot be written (a folder stands in its place).
+    let pins = t
+        .host
+        .board()
+        .threads_root()
+        .join(launcher.as_str())
+        .join("board-pins");
+    std::fs::create_dir_all(&pins).unwrap();
+    let me = caller(&t, &launcher).await;
+    let args = ThreadLaunchArgs {
+        capabilities: None,
+        interaction_mode: None,
+        title: "pinned".into(),
+        host: None,
+        project_id: None,
+        cwd: Some("/tmp".into()),
+        scratch: Some(true),
+        generate_title: None,
+        model_selection: None,
+        runtime_mode: None,
+        workspace_strategy: None,
+        message: Some("work".into()),
+        notify_on_completion: Some(true),
+        report_delivery: None,
+        client_request_id: Some("bw-pin-fail-launch".into()),
+        bot_work_kind: None,
+        attachments: None,
+    };
+    match t.host.mcp().thread_launch(&me, args).await {
+        SurfaceResult::Error { error } => assert!(error.retryable, "{error:?}"),
+        other => panic!("launch must be refused, got {other:?}"),
+    }
+}
