@@ -9,6 +9,12 @@ export type ThreadSelection = Pick<EnvironmentThreadShell, "environmentId" | "id
 
 export interface GoatBotScreenProps {
   readonly visible: boolean;
+  /**
+   * The chat's route and the owner of the settings sheet straight above it (null when none): while
+   * that sheet is the chat's own, the conversation stays drawn behind it. Everything that needs focus
+   * still follows visible.
+   */
+  readonly ownSheet?: { readonly routeKey: string; readonly coveringOwner: string | null };
   /** False while the app is in the background, where GOAT Bot's steps are not read. */
   readonly foreground?: boolean;
   /** Focused and the app active: what the screen shows has been seen. */

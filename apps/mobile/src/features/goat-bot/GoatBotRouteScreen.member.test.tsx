@@ -24,7 +24,11 @@ vi.mock("./useKeptPerComputer", () => ({
 }));
 vi.mock("./useMobileBotRowSignals", () => ({ useMobileBotRowSignals: () => null }));
 // The model sheet hook needs the workspace's settings route provider; useGoatBotSettingsSheet.test covers it.
-vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+// No settings sheet is presented over these chats.
+vi.mock("./useGoatBotSettingsSheet", () => ({
+  useGoatBotSettingsSheet: () => undefined,
+  useGoatBotPresentedSettingsOwner: () => null,
+}));
 // No computer connected here: the preview reads no bot list.
 vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");

@@ -41,10 +41,14 @@ vi.mock("react-native", () => ({
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
   useNavigation: () => mocks.navigation,
+  useRoute: () => ({ key: "goat-bot" }),
+  useNavigationState: <T,>(select: (state: { index: number; routes: ReadonlyArray<{ key: string; name: string }> }) => T) =>
+    select({ index: 0, routes: [{ key: "goat-bot", name: "GoatBot" }] }),
   useFocusEffect: (effect: () => void | (() => void)) => {
     effect();
   },
 }));
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotPresentedSettingsOwner: () => null }));
 vi.mock("../../lib/android-workspace-navigation", () => ({
   returnToAndroidWorkspaceList: mocks.returnToList,
 }));
