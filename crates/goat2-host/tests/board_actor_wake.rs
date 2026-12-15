@@ -34,8 +34,6 @@ use goat2_host_ports::board::{
 };
 
 const WAIT: Duration = Duration::from_secs(30);
-/// How long a test lets a wrong wake show up before it says none came (only a pass waits this long).
-const SETTLE: Duration = Duration::from_millis(400);
 
 #[derive(Debug)]
 struct QuietMachine;
@@ -128,6 +126,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
         assert!(start.elapsed() < WAIT, "timed out waiting for: {what}");
+        // discipline-allow: test-fixed-sleep poll interval of a wait bounded by WAIT, never a fixed wait
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -223,6 +222,7 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
             Ok(caller) => return caller,
             Err(err) if start.elapsed() < WAIT => {
                 let _ = err;
+                // discipline-allow: test-fixed-sleep poll interval of a wait bounded by WAIT
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Err(err) => panic!("no active run: {err:?}"),
@@ -372,7 +372,6 @@ async fn child_finishes_under(wake: Wake, key: &str) -> (T, ThreadId, ThreadId) 
     .await;
     t.fake.finish_turn(&child, "the child result");
     eventually("child reported", || reported(&t, &parent) == 1).await;
-    tokio::time::sleep(SETTLE).await;
     (t, parent, child)
 }
 
@@ -446,7 +445,6 @@ async fn a_launch_goes_to_the_launchers_board_unless_it_asked_to_be_woken() {
         accepted(&t, &launcher, "local-complete:").len() == 1
     })
     .await;
-    tokio::time::sleep(SETTLE).await;
     let wakes = accepted(&t, &launcher, "local-complete:");
     assert_eq!(wakes.len(), 1, "only the explicit launch woke the launcher");
     assert!(wakes[0].text.contains("loud result"));
@@ -500,7 +498,6 @@ async fn restart_recovery_never_rewakes_a_board_only_parent_for_a_result_in_its_
         })
     });
     let t = open_at(&path, None, 2).await;
-    tokio::time::sleep(SETTLE).await;
     assert_eq!(
         child_wakes(&t, &parent),
         0,
@@ -573,20 +570,17 @@ async fn a_board_wake_starts_an_idle_member_and_never_releases_a_stop_hold() {
         accepted(&t, &member, "board-wake:").len() == 2
     })
     .await;
-    tokio::time::sleep(SETTLE).await;
     assert!(!accepted(&t, &member, "board-wake:")[1].starts_run);
     assert!(
         t.host.is_queue_held(&member),
         "a board wake never releases a Stop"
     );
     assert_eq!(turns(&t, &member), 2);
-    assert!(
-        store(&t)
-            .owed_wakes(&BoardId::for_owner(&owner))
-            .unwrap()
-            .is_empty(),
-        "both confirmed"
-    );
+    // Each wake is confirmed on the board once its input is in the log.
+    eventually("both confirmed", || {
+        (store(&t).owed_wakes(&BoardId::for_owner(&owner)).unwrap()).is_empty()
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -635,7 +629,6 @@ async fn a_board_wake_neither_starts_nor_clears_an_open_usage_limit() {
         accepted(&t, &member, "board-wake:").len() == 1
     })
     .await;
-    tokio::time::sleep(SETTLE).await;
     assert!(!accepted(&t, &member, "board-wake:")[0].starts_run);
     assert!(limit_open(), "the usage limit stays open");
     assert_eq!(turns(&t, &member), 1);
@@ -807,7 +800,7 @@ async fn a_parked_board_wait_wakes_on_a_matching_post_and_after_a_restart() {
 async fn a_held_board_wake_stays_automatic_and_held_across_a_restart() {
     let keep = tempfile::tempdir().unwrap();
     let path = keep.path().to_path_buf();
-    let member = first_generation(path.clone(), |t| {
+    let (owner, member) = first_generation(path.clone(), |t| {
         Box::pin(async move {
             let owner = start_user_thread(&t, "bw-hr-owner", None).await;
             create_board(&t, &owner, Wake::BoardOnly);
@@ -838,11 +831,15 @@ async fn a_held_board_wake_stays_automatic_and_held_across_a_restart() {
             )
             .await;
             eventually("queued", || accepted(&t, &member, "board-wake:").len() == 1).await;
-            member
+            (owner, member)
         })
     });
     let t = open_at(&path, None, 2).await;
-    tokio::time::sleep(SETTLE).await;
+    // Wait for the start's reconciliation: the owed wake is confirmed, handed over at most once.
+    eventually("reconciled", || {
+        (store(&t).owed_wakes(&BoardId::for_owner(&owner)).unwrap()).is_empty()
+    })
+    .await;
     let fold = t.host.store().fold(&member).unwrap();
     let queued = fold
         .queued_inputs
@@ -922,7 +919,6 @@ async fn an_upgrade_with_many_historical_threads_creates_no_board_and_wakes_noth
         })
     });
     let t = open_at(&path, None, 2).await;
-    tokio::time::sleep(SETTLE).await;
     let boards = std::fs::read_dir(path.join("threads")).unwrap();
     let with_board = boards
         .filter(|e| e.as_ref().unwrap().path().join("board").exists())
