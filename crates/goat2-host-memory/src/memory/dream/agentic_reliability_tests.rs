@@ -688,3 +688,89 @@ async fn live_fallback_rechecks_revocation_and_discards_failed_edits() {
     assert!(!svc.memory_root().join("entities/uncommitted.md").exists());
     assert!(svc.memory_root().join("entities/sibling.md").exists());
 }
+
+#[tokio::test]
+async fn live_fallback_stale_auto_cannot_override_current_deterministic_mode() {
+    let (_dir, svc, runner) = live_service("429");
+    seed_live(&svc, 1);
+    svc.update_dream_model(goat2_contracts::MemoryDreamModelConfig {
+        mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+        selection: None,
+    });
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            model_policy: Some(DreamModelPolicy::Auto),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(runner.calls.lock().unwrap().is_empty());
+    assert_eq!(out.executed_mode, "deterministic");
+    assert_eq!(out.entries_consumed, 1);
+}
+
+#[tokio::test]
+async fn live_fallback_disable_on_refresh_aborts_before_commit() {
+    struct SwitchingPool(std::sync::Weak<MemoryService>);
+    #[async_trait]
+    impl DreamProviderPool for SwitchingPool {
+        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+            LivePool.list_candidates()
+        }
+        async fn refresh_for_memory(&self) {
+            self.0.upgrade().unwrap().update_settings(false, false);
+        }
+    }
+    let (_dir, svc, runner) = live_service("429");
+    seed_live(&svc, 1);
+    svc.dream_engine()
+        .set_provider_pool(Arc::new(SwitchingPool(Arc::downgrade(&svc))));
+    assert_withdrawal(&svc).await;
+    assert!(runner.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn live_fallback_disable_on_leader_recheck_aborts_before_commit() {
+    struct SwitchOnCommit(std::sync::Weak<MemoryService>);
+    #[async_trait]
+    impl DreamLeaderOracle for SwitchOnCommit {
+        async fn leader_status(&self) -> DreamLeaderStatus {
+            let svc = self.0.upgrade().unwrap();
+            if svc.current_dream_stage() == Some(DreamStage::Commit) {
+                svc.update_settings(false, false);
+            }
+            LocalStandaloneLeaderOracle::new("hub")
+                .leader_status()
+                .await
+        }
+    }
+    let (_dir, svc, _) = live_service("429");
+    seed_live(&svc, 1);
+    svc.dream_engine()
+        .set_leader_oracle(Arc::new(SwitchOnCommit(Arc::downgrade(&svc))));
+    assert_withdrawal(&svc).await;
+}
+
+async fn assert_withdrawal(svc: &MemoryService) {
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!svc.is_enabled());
+    assert!(out.cancelled);
+    assert!(out.file_changes.is_empty());
+    assert!(
+        svc.dream_engine()
+            .pending_l1_approvals()
+            .unwrap()
+            .is_empty()
+    );
+    let cursor = svc.dream_engine().cursor_store().load().unwrap();
+    assert!(cursor.consumed_entry_ids.is_empty());
+    assert!(cursor.last_dream_at.is_none());
+    assert!(!svc.memory_root().join("entities/runner.md").exists());
+}
