@@ -11,7 +11,7 @@ use goat2_host_testkit as _;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use goat2_contracts::{
     BoardId, ClientFrame, EngineConfig, FollowUpMode, ItemId, LogEvent, ModelSelection, ParentRef,
@@ -711,20 +711,22 @@ async fn start_test_host(dir: &Path, engine: FakeEngine) -> goat2_host::server::
         owner: Default::default(),
         owner_id: None,
     };
-    let started = Instant::now();
-    loop {
-        match goat2_host::server::start_with_engine(cfg.clone(), Some(Arc::new(engine.clone())))
-            .await
-        {
-            Ok(running) => return running,
-            Err(goat2_host::server::StartError::AlreadyRunning { .. })
-                if started.elapsed() < Duration::from_secs(30) =>
+    // Another test's host may still hold the data-dir lock for a moment: retry, bounded.
+    let mut retry = tokio::time::interval(Duration::from_millis(50));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            retry.tick().await;
+            match goat2_host::server::start_with_engine(cfg.clone(), Some(Arc::new(engine.clone())))
+                .await
             {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(running) => return running,
+                Err(goat2_host::server::StartError::AlreadyRunning { .. }) => {}
+                Err(err) => panic!("failed to start test host: {err}"),
             }
-            Err(err) => panic!("failed to start test host: {err}"),
         }
-    }
+    })
+    .await
+    .expect("test host started within 30 s")
 }
 
 async fn mcp_post(client: &reqwest::Client, url: &str, token: &str, body: Value) -> Value {
@@ -805,27 +807,30 @@ async fn board_paths_ride_the_meta_tools_without_growing_tools_list() {
         .expect("start thread")
         .thread_id
         .expect("thread id");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let token = loop {
-        let calls = engine.calls();
-        let turned = calls
-            .iter()
-            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &owner));
-        if turned
-            && let Some(token) = calls.into_iter().rev().find_map(|c| match c {
-                FakeCall::Start {
-                    thread_id,
-                    mcp_token,
-                    ..
-                } if thread_id == owner => Some(mcp_token),
-                _ => None,
-            })
-        {
-            break token;
+    let mut poll = tokio::time::interval(Duration::from_millis(15));
+    let token = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            poll.tick().await;
+            let calls = engine.calls();
+            let turned = calls
+                .iter()
+                .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &owner));
+            if turned
+                && let Some(token) = calls.into_iter().rev().find_map(|c| match c {
+                    FakeCall::Start {
+                        thread_id,
+                        mcp_token,
+                        ..
+                    } if thread_id == owner => Some(mcp_token),
+                    _ => None,
+                })
+            {
+                break token;
+            }
         }
-        assert!(Instant::now() < deadline, "no MCP token");
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    };
+    })
+    .await
+    .expect("the engine received the owner's MCP token and turn");
     assert!(engine.emit(
         &owner,
         EngineEvent::NativeCodeModeDetected {
@@ -833,18 +838,29 @@ async fn board_paths_ride_the_meta_tools_without_growing_tools_list() {
             source: "codex_config_read".into(),
         }
     ));
-    tokio::time::sleep(Duration::from_millis(50)).await;
     let client = reqwest::Client::new();
     let url = running.ready.mcp_url.clone();
 
-    // tools/list: the fixed meta tools only; no board tool, name or signature anywhere in it.
-    let listed = mcp_post(
-        &client,
-        &url,
-        &token,
-        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-    )
-    .await;
+    // tools/list: the fixed meta tools only; no board tool, name or signature anywhere in it. The
+    // probe event above exposes goat_run once the actor took it in: poll for that, bounded.
+    let mut poll = tokio::time::interval(Duration::from_millis(15));
+    let listed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            poll.tick().await;
+            let listed = mcp_post(
+                &client,
+                &url,
+                &token,
+                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            )
+            .await;
+            if listed.to_string().contains("\"goat_run\"") {
+                break listed;
+            }
+        }
+    })
+    .await
+    .expect("goat_run listed after the code-mode probe");
     let names: Vec<&str> = listed["result"]["tools"]
         .as_array()
         .unwrap()
