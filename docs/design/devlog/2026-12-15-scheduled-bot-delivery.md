@@ -47,3 +47,15 @@ the manifest layer check and changed-line discipline check at `7d091a9ce7`.
 Final verification and independent review are recorded against the PR head.
 
 NOT RUN: Web build and screenshots. No client file changed.
+
+## Review correction
+
+At `153570221e` review found that catch-up still trusted the latest card when the
+watcher knew the run ID, and could report a queued cancellation as a prior success.
+The focused regression returned a failed outcome for a completed run followed by
+a different failure. The watcher now uses the card only to trigger a log check.
+It recovers a known finish directly or matches the firing input, handles cancellation
+and refusal separately, and leaves an unresolved input unsettled.
+`cargo test --locked -p goat2-host-scheduler --lib missed_start_recovers` passed with
+known and missed starts, an unrelated later failure, an unknown input and a queued
+cancellation after a success. The retry guard test passed in the 288-test Bot suite.

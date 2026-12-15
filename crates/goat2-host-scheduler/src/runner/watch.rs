@@ -23,31 +23,32 @@ impl Runner {
             let active_guard = active_run_guard;
             let mut tracked_run_id = initial_run_id;
 
-            // A Followup can finish before its RunStarted reaches us. Never use a
-            // thread-wide outcome with no run id for a firing that actually ran.
+            // An idle card only tells us when to check. It can already describe a
+            // later turn, even if we saw this firing's RunStarted.
             let settle_from_store = async |tracked: Option<&RunId>| {
-                let Some((mut succeeded, mut error)) = check_already_settled(
-                    watch_host.store().as_ref(),
-                    &thread_id,
-                    &input_id,
-                    tracked,
-                ) else {
+                let log = watch_host.store().clone();
+                if check_already_settled(log.as_ref(), &thread_id, &input_id, tracked).is_none() {
                     return false;
-                };
-                let mut run_id = tracked.cloned();
-                if run_id.is_none() {
-                    let log = watch_host.store().clone();
-                    let thread = thread_id.clone();
-                    let input = input_id.clone();
-                    if let Ok(Some(finished)) = tokio::task::spawn_blocking(move || {
-                        finished_input(log.as_ref(), &thread, &input)
-                    })
-                    .await
-                    {
-                        (succeeded, error) = finish_outcome(&finished);
-                        run_id = Some(finished.run_id);
-                    }
                 }
+                let thread = thread_id.clone();
+                let input = input_id.clone();
+                let run = tracked.cloned();
+                let recovered = tokio::task::spawn_blocking(move || {
+                    recover_settlement(log.as_ref(), &thread, &input, run.as_ref())
+                })
+                .await;
+                let (run_id, succeeded, error) = match recovered {
+                    Ok(Ok(Some(end))) => end,
+                    Ok(Ok(None)) => return false,
+                    Ok(Err(err)) => {
+                        tracing::warn!(%err, %thread_id, "failed to read scheduled firing");
+                        return false;
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, %thread_id, "scheduled firing lookup failed");
+                        return false;
+                    }
+                };
                 finish_watched_run(
                     &watch_host,
                     &store,
@@ -217,32 +218,69 @@ fn finish_outcome(finished: &goat2_contracts::RunFinished) -> (bool, Option<Stri
     (succeeded, error)
 }
 
-/// Match a missed start to its own finish, even if a later run has changed the card.
-/// Read backwards only to the firing's input. Runs on one thread do not overlap.
-fn finished_input(
+type Settlement = (Option<RunId>, bool, Option<String>);
+
+/// Match a known run directly or recover a missed start by input. A queued
+/// cancellation has no run. Never borrow the outcome of another firing.
+fn recover_settlement(
     store: &dyn goat2_host_store::ThreadStore,
     thread: &ThreadId,
     input: &InputId,
-) -> Option<goat2_contracts::RunFinished> {
+    tracked: Option<&RunId>,
+) -> goat2_host_store::StoreResult<Option<Settlement>> {
     use goat2_host_ports::scheduled_tasks::run_log::RUN_READ_PAGE;
-    let mut before = store.last_seq(thread)?.saturating_add(1);
+    let Some(head) = store.last_seq(thread) else {
+        return Ok(Some((
+            tracked.cloned(),
+            false,
+            Some("target thread was deleted".into()),
+        )));
+    };
+    let mut before = head.saturating_add(1);
+    // Runs on one thread do not overlap. Scanning backwards, the last finish
+    // seen before the matching start must belong to that start.
     let mut finished = None;
     loop {
-        let (lines, more, first) = store.read_page_cursor(thread, before, RUN_READ_PAGE).ok()?;
+        let (lines, more, first) = store.read_page_cursor(thread, before, RUN_READ_PAGE)?;
         for line in lines.into_iter().rev() {
             let run = match line.event {
                 LogEvent::RunFinished(end) => {
-                    finished = Some(end);
+                    let (success, error) = finish_outcome(&end);
+                    if tracked == Some(&end.run_id) {
+                        return Ok(Some((Some(end.run_id), success, error)));
+                    }
+                    finished = Some((Some(end.run_id), success, error));
                     continue;
                 }
+                LogEvent::InputChanged(c) if &c.input_id == input && c.cancelled == Some(true) => {
+                    return Ok(Some((
+                        None,
+                        false,
+                        Some("scheduled input was cancelled".into()),
+                    )));
+                }
                 LogEvent::RunStarted(start) if start.input_ids.contains(input) => start.run_id,
-                LogEvent::InputDelivered(d) if &d.input_id == input => d.run_id,
-                LogEvent::InputAccepted(a) if &a.input_id == input => return None,
+                LogEvent::InputDelivered(d) if &d.input_id == input => {
+                    if d.outcome == DeliveryOutcome::Refused {
+                        return Ok(Some((
+                            Some(d.run_id),
+                            false,
+                            Some("scheduled input delivery was refused".into()),
+                        )));
+                    }
+                    d.run_id
+                }
+                LogEvent::InputAccepted(a) if &a.input_id == input => return Ok(None),
                 _ => continue,
             };
-            return finished.filter(|end| end.run_id == run);
+            return Ok(finished.filter(|(id, _, _)| {
+                id.as_ref() == Some(&run) && tracked.is_none_or(|r| r == &run)
+            }));
         }
-        before = first.filter(|seq| more && *seq < before)?;
+        let Some(next) = first.filter(|seq| more && *seq < before) else {
+            return Ok(None);
+        };
+        before = next;
     }
 }
 
@@ -398,9 +436,57 @@ mod tests {
                 ],
             )
             .unwrap();
-        let recovered = finished_input(&store, &thread, &InputId::new("routine")).unwrap();
-        assert_eq!(recovered.run_id, RunId::new("routine"));
-        assert_eq!(recovered.outcome, RunOutcome::Completed);
-        assert!(finished_input(&store, &thread, &InputId::new("other")).is_none());
+        let known = RunId::new("routine");
+        for tracked in [Some(&known), None] {
+            assert_eq!(
+                recover_settlement(&store, &thread, &InputId::new("routine"), tracked).unwrap(),
+                Some((Some(known.clone()), true, None)),
+                "a later failure must not turn the scheduled success into a retry"
+            );
+        }
+        let queued = InputId::new("queued");
+        assert!(
+            recover_settlement(&store, &thread, &queued, None)
+                .unwrap()
+                .is_none()
+        );
+        store
+            .append(
+                &thread,
+                vec![
+                    start("success"),
+                    finish("success", RunOutcome::Completed),
+                    LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                        input_id: queued.clone(),
+                        from: InputSource::System,
+                        mode: InputMode::Followup,
+                        text: "Report".into(),
+                        attachments: vec![],
+                        context_records: vec![],
+                        client_request_id: "fire_queued".into(),
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: false,
+                        model_override: None,
+                    }),
+                    LogEvent::InputChanged(goat2_contracts::InputChanged {
+                        input_id: queued.clone(),
+                        text: None,
+                        mode: None,
+                        cancelled: Some(true),
+                        position: None,
+                        starts_run: None,
+                    }),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            recover_settlement(&store, &thread, &queued, None).unwrap(),
+            Some((None, false, Some("scheduled input was cancelled".into())))
+        );
     }
 }
