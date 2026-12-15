@@ -1,4 +1,9 @@
 {
+  "app.boot.connecting": "Connexion à l’hôte GOAT…",
+  "app.boot.hostDown": "L’hôte local GOAT s’est arrêté.",
+  "app.boot.retry": "Réessayer",
+  "app.boot.slow": "Cela prend plus de temps que d’habitude.",
+  "app.boot.starting": "Démarrage de GOAT…",
   "app.botChatTabs.close": "Fermer la discussion",
   "app.botChatTabs.newChat": "Nouvelle discussion",
   "app.botChatTabs.rename": "Renommer la discussion",

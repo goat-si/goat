@@ -462,3 +462,91 @@ timeoutMs = 1000
         Ok(false)
     );
 }
+
+#[tokio::test]
+async fn team_step_output_is_only_the_completed_runs_top_level_answer() {
+    use goat2_contracts::{ItemCompleted, ItemId, LogEvent};
+    let (dir, host, fake) = open_test_host(false).await;
+    let tid = host
+        .bot(&goat2_contracts::BotId::new("goat"))
+        .unwrap()
+        .session_thread_id;
+    let spec = crate::team_routines::parse_team_routine_str(
+        r#"
+id = "output"
+name = "Output"
+[schedule]
+type = "interval"
+everyMs = 300000
+[[steps]]
+id = "first"
+prompt = "Produce an answer"
+[[steps]]
+id = "empty"
+dependsOn = ["first"]
+prompt = "No answer"
+[[steps]]
+id = "nested"
+dependsOn = ["empty"]
+prompt = "Nested answer only"
+"#,
+    )
+    .unwrap();
+    let runner = host.scheduled_tasks().runner();
+    let run = crate::team_routines::TeamRoutineExecutor::execute(
+        &runner,
+        &host,
+        &spec,
+        "team-routine:output",
+        "fire_output",
+        dir.path(),
+        &RuntimeMode::FullAccess,
+    );
+    let replies = async {
+        for (step, text) in [("first", "prior answer"), ("empty", ""), ("nested", "")] {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while fake.active_turn(&tid).is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("step started");
+            if step == "nested" {
+                let run_id = host.store().fold(&tid).unwrap().active_run_id.unwrap();
+                let mut item = crate::engine::fake::assistant_item(
+                    &tid,
+                    &ItemId::new("nested"),
+                    "turn",
+                    "child answer",
+                );
+                item.parent_item_id = Some(ItemId::new("parent"));
+                host.append(
+                    &tid,
+                    vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                        run_id,
+                        item,
+                        engine_locator: None,
+                        blob: None,
+                    }))],
+                )
+                .unwrap();
+            }
+            assert!(fake.finish_turn(&tid, text));
+        }
+    };
+    let (result, ()) = tokio::join!(run, replies);
+    let record = result.unwrap();
+    assert_eq!(
+        record.status,
+        crate::team_routines::TeamRoutineRunStatus::Succeeded
+    );
+    assert_eq!(
+        record
+            .steps
+            .iter()
+            .map(|step| step.output.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("prior answer"), None, None]
+    );
+    host.shutdown().await;
+}

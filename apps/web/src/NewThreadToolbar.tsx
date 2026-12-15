@@ -13,7 +13,7 @@ import { BranchToolbarEnvModeSelector } from "./components/BranchToolbarEnvModeS
 import { ComposerSurface } from "./components/chat/ComposerSurface";
 import type { EnvironmentOption } from "./components/BranchToolbar.logic";
 import type { DraftId } from "./composerDraftStore";
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "./environment";
 import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 import type { ThreadId } from "@goat2/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
@@ -32,7 +32,7 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing }: 
     !p.archivedAt && !p.deletedAt && (draft.projectId === p.id || (draft.projectId === null && project.id === GOAT2_SCRATCH_PROJECT_ID)),
   ) && (draft.projectId === null || !listedProjects().some((p) => p.id === draft.projectId));
   const environments: ReadonlyArray<EnvironmentOption> = [
-    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" },
+    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: localMachineLabel(), isPrimary: true, machine: "laptop" },
   ];
   const remoteOffersWorktree = draft.machine !== null && project.id !== GOAT2_SCRATCH_PROJECT_ID && draft.worktreeProjectIds.includes(project.id);
   const showGitControls = !draft.machine && project.id !== GOAT2_SCRATCH_PROJECT_ID;

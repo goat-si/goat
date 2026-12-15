@@ -199,10 +199,11 @@ async fn fleet_hub_handshake_rejects_old_peers_and_wrong_devices_before_sending(
             })
         }
     }
-    for (upgraded, device, accepted) in [
-        (false, "device-b", false),
-        (true, "other", false),
-        (true, "device-b", true),
+    for (upgraded, device, boards, accepted) in [
+        (false, "device-b", true, false),
+        (true, "other", true, false),
+        (true, "device-b", false, true),
+        (true, "device-b", true, true),
     ] {
         let (client, server) = tokio::io::duplex(65536);
         let service =
@@ -212,6 +213,11 @@ async fn fleet_hub_handshake_rejects_old_peers_and_wrong_devices_before_sending(
                 .await
                 .unwrap();
             let mut hello = goat2_host_peer::hello::this_hello();
+            if !boards {
+                hello
+                    .capabilities
+                    .retain(|c| c != goat2_host_peer::peer::MESH_CAP_BOARD);
+            }
             if upgraded {
                 hello.capabilities.push(MESH_CAP_FLEET_HUB.into());
             }
@@ -234,6 +240,12 @@ async fn fleet_hub_handshake_rejects_old_peers_and_wrong_devices_before_sending(
         let local = async {
             let client = hub_handshake(&service, "remote-node", "device-b", &"a".repeat(64)).await;
             assert_eq!(client.is_ok(), accepted);
+            if let Ok(client) = client {
+                assert_eq!(
+                    client.supports(goat2_host_peer::peer::MESH_CAP_BOARD),
+                    boards
+                );
+            }
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(remote, local)

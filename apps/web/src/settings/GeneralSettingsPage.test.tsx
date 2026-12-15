@@ -647,6 +647,16 @@ describe("GeneralSettingsPage integration", () => {
     expect(container.textContent).not.toContain("Menu bar & background");
   }, 15_000);
 
+  it("names the system tray, not a menu bar, on a Windows desktop (P2-I18N-01)", async () => {
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { platform: "win32", setMenuBarResidency: vi.fn() };
+    const { container } = await mountGeneralPage();
+    const residencySection = requireElement<HTMLElement>(container, "#menu-bar-residency");
+    expect(residencySection.textContent).toContain("System tray & background");
+    expect(residencySection.textContent).toContain("Keep running in the system tray when closing the window");
+    expect(residencySection.textContent).not.toMatch(/menu bar/i);
+    expect(residencySection.querySelector('[role="switch"][aria-label="Keep running in the system tray when closing the window"]')).not.toBeNull();
+  }, 15_000);
+
   it("renders the menu-bar residency toggle on desktop macOS, mirrors residencyStore, forwards to desktop bridge, and localizes in EN and KO", async () => {
     const setMenuBarResidency = vi.fn<(enabled: boolean) => void>();
     (window as { goat2Desktop?: unknown }).goat2Desktop = {

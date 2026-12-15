@@ -14,7 +14,10 @@ pub trait HubConnector: Send + Sync {
 }
 
 impl RuntimeDeps {
-    async fn route(&self, msg: &UnifiedInboundMessage) -> Result<Option<ThreadId>, String> {
+    pub(super) async fn route(
+        &self,
+        msg: &UnifiedInboundMessage,
+    ) -> Result<Option<ThreadId>, String> {
         let state = self.supervisor_state.upgrade().ok_or(OFFLINE)?;
         let bridge = state.lock().map_err(|_| OFFLINE)?.connector.clone();
         match bridge {

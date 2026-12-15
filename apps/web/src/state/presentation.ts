@@ -3,7 +3,7 @@
 import type { EnvironmentId, ServerProvider, UsageLimitSourceSnapshots } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
-import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../environment";
 import { goat2ProvidersAtom } from "../providerPort";
 
 export interface Goat2EnvironmentPresentation {
@@ -22,7 +22,7 @@ const presentationsWithProvidersAtom: Atom.Atom<
     [
       GOAT2_ENVIRONMENT_ID,
       {
-        entry: { target: { label: GOAT2_ENVIRONMENT_LABEL } },
+        entry: { target: { label: localMachineLabel() } },
         serverConfig: providers ? { providers } : null,
       },
     ],

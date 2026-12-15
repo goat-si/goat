@@ -62,6 +62,37 @@ beforeEach(() => {
 });
 afterEach(unmountSession);
 
+it("withdraws a local retry row with a revoked sheet without discarding or resending it", async () => {
+  const env = EnvironmentId.make("covered-outbox");
+  harness.environments = [environment(env)];
+  harness.botRef = bot(env);
+  kept.files.set(env, [{
+    clientKey: "retry-later", text: "keep this draft", attachments: [],
+    createdAt: "2026-12-13T00:00:00.000Z",
+    bot: { environmentId: env, threadId: bot(env).threadId }, status: "failed",
+  }]);
+  view.ownSheet = { routeKey: "chat", coveringOwner: null };
+  const showsRetry = () => view.session.rows.some((row) => row.kind === "user" && row.text === "keep this draft");
+  try {
+    await render();
+    expect(showsRetry()).toBe(true);
+    view.visible = false;
+    view.ownSheet = { routeKey: "chat", coveringOwner: view.session.settingsOwnerId };
+    await render();
+    expect(showsRetry()).toBe(true);
+    harness.historyError = { code: "access_denied" };
+    await render();
+    expect(showsRetry()).toBe(false);
+    harness.historyError = null;
+    await render();
+    expect(showsRetry()).toBe(false);
+    expect(kept.files.get(env)?.[0]?.clientKey).toBe("retry-later");
+    expect(harness.run.mock.calls.some(([, , args]) => args.input?.intent === "message")).toBe(false);
+  } finally {
+    await botSessions.disposeMobileGoatBotEnvironment(env);
+  }
+});
+
 it("sends a message kept across a restart by itself once the bot can take it, under its first key (H-36)", async () => {
   const env = EnvironmentId.make("outbox-env");
   harness.environments = [environment(env)];
@@ -308,6 +339,22 @@ it.each(["main", "member"])("keeps a direct %s draft address and history without
     expect(previous.onSend("stale event")).toBe(false);
     expect(view.session.canSend).toBe(true);
     expect(view.session.threadId).toBe(thread);
+    expect(harness.run).toHaveBeenCalledTimes(1);
+    // An owned sheet keeps only this direct chat, including a named member's own address.
+    view.ownSheet = { routeKey: "chat", coveringOwner: null };
+    await render();
+    const owner = view.session.settingsOwnerId;
+    view.visible = false;
+    view.ownSheet = { routeKey: "chat", coveringOwner: owner };
+    await render();
+    expect(harness.itemReads.at(-1)).toBe(thread);
+    expect(view.session.canSend).toBe(false);
+    current = false;
+    await render();
+    expect(harness.itemReads.at(-1)).toBeNull();
+    current = true;
+    await render();
+    expect(harness.itemReads.at(-1)).toBeNull();
     expect(harness.run).toHaveBeenCalledTimes(1);
   } finally {
     observer.close();

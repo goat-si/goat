@@ -156,6 +156,12 @@ function Overview({ client, store, onClose, onOpenThread }: Omit<BoardOverviewPr
   const outcomes = plan?.outcomes ?? [];
   const shownOutcomes = allOutcomes ? outcomes : outcomes.slice(0, OUTCOMES_SHOWN);
   const editing = snapshot.plan.draft !== null;
+  // The empty board's Add outcome opens the editor with one empty outcome ready to type in, so one click is enough.
+  const addFirstOutcome = () => {
+    store.beginPlanEdit();
+    store.updatePlanDraft((draft) => (draft.outcomes.length > 0 ? draft : { ...draft, outcomes: [{ id: "out_1", text: "" }] }));
+    requestAnimationFrame(() => root?.querySelector<HTMLInputElement>("[data-board-outcome-input]")?.focus());
+  };
 
   const close = () => {
     store.markSeen();
@@ -222,7 +228,7 @@ function Overview({ client, store, onClose, onOpenThread }: Omit<BoardOverviewPr
               {!plan?.goal && outcomes.length === 0 && !editing ? (
                 <div className="board-empty" data-board-empty-plan="">
                   <p>{t("board.emptyPlan")}</p>
-                  {!readOnly ? <button type="button" className="board-button" data-board-create-plan="" onClick={() => store.beginPlanEdit()}><PlusIcon size={14} aria-hidden="true" />{t("board.addOutcome")}</button> : null}
+                  {!readOnly ? <button type="button" className="board-button" data-board-create-plan="" onClick={addFirstOutcome}><PlusIcon size={14} aria-hidden="true" />{t("board.addOutcome")}</button> : null}
                 </div>
               ) : null}
               {editing ? <PlanEditor store={store} readOnly={readOnly} /> : null}

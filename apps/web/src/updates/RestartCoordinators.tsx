@@ -15,7 +15,7 @@ import {
   AlertDialogTitle,
 } from "../components/ui/alert-dialog";
 import { Button } from "../components/ui/button";
-import { Spinner } from "../components/ui/spinner";
+import { BootBelow, BootStage } from "../shell/BootScreen.tsx";
 import { toastManager } from "../components/ui/toast";
 
 const BANNER_CLICK_GUARD_MS = 500;
@@ -146,7 +146,9 @@ export function RestartActiveWorkDialog({
 }
 
 /**
- * Compact full-window overlay shown while stopping active work / swapping / relaunching.
+ * Full-window restart screen shown while stopping active work / swapping / relaunching. It is the boot surface
+ * (shell/BootScreen.tsx: shell background, GOAT mark, hairline), so the restart and the relaunched window's
+ * first frames read as one screen.
  * Steps: 0-500ms live copy -> >5s elapsed counter + Cancel -> >15s Escape Hatch bar.
  */
 export function RestartProgressOverlay({
@@ -185,6 +187,7 @@ export function RestartProgressOverlay({
     tick();
     const timer = window.setInterval(tick, 1000);
     const onKeyDown = (event: KeyboardEvent) => {
+      containTab(event);
       if (event.key === "Escape" && canCancel) {
         event.preventDefault();
         void desktop.installUpdate({ mode: "cancel" });
@@ -205,7 +208,6 @@ export function RestartProgressOverlay({
   const showElapsed = !stalled && elapsedSeconds >= OVERLAY_ELAPSED_REVEAL_S;
   const version = state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
   const manualUrl = version ? desktopReleasePageUrl(version) : null;
-  const fadingOut = state.status === "relaunching";
 
   return (
     <div
@@ -215,25 +217,24 @@ export function RestartProgressOverlay({
       data-restart-progress-overlay=""
       data-restart-status={state.status}
       data-restart-stalled={stalled ? "true" : "false"}
-      className="fixed inset-0 flex items-center justify-center p-4 transition-opacity"
+      ref={holdFocus}
+      tabIndex={-1}
+      className="goat-boot"
       style={{
         zIndex: "var(--z-index-modal, 50)",
-        backgroundColor: "color-mix(in srgb, var(--goat2-backdrop, #000) 72%, transparent)",
-        backdropFilter: "blur(4px)",
-        opacity: fadingOut ? 0.85 : 1,
-        transitionDuration: "var(--duration-exit, 150ms)",
+        backgroundColor: "var(--goat2-bg)",
+        outline: "none",
+        animation: "goat-boot-in var(--duration-exit, 150ms) ease-out both",
       }}
     >
-      <div className="w-full max-w-sm rounded-xl border border-border bg-card p-5 text-card-foreground shadow-lg">
-        <div className="flex items-center gap-3" aria-live="polite">
-          <Spinner size="xs" tone="current" />
-          <p data-restart-step-copy="" className="text-sm font-medium text-foreground">
-            {t(restartStepKey(state))}
-          </p>
-        </div>
+      <BootStage />
+      <BootBelow>
+        <p data-restart-step-copy="" className="goat-boot-title" aria-live="polite">
+          {t(restartStepKey(state))}
+        </p>
 
         {showElapsed ? (
-          <div className="mt-3 flex items-center justify-between gap-3">
+          <div className="flex items-center justify-center gap-3">
             <p data-restart-elapsed="" className="text-xs tabular-nums text-muted-foreground">
               {t("desktop.updates.restartStillStopping", { seconds: elapsedSeconds })}
             </p>
@@ -254,11 +255,11 @@ export function RestartProgressOverlay({
         ) : null}
 
         {stalled ? (
-          <div data-restart-escape-hatch="" className="mt-4 space-y-3 border-t border-border pt-3">
-            <p className="text-xs leading-relaxed text-warning-foreground">
+          <div data-restart-escape-hatch="" className="flex max-w-sm flex-col items-center gap-3">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               {t(canForceQuit ? "desktop.updates.restartTakingLong" : "desktop.updates.swapTakingLong")}
             </p>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {canForceQuit ? (
                 <Button
                   type="button"
@@ -283,22 +284,63 @@ export function RestartProgressOverlay({
               >
                 {t("desktop.updates.openLog")}
               </Button>
-              {manualUrl && version ? (
-                <a
-                  className="text-xs text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
-                  href={manualUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  {t("settings.about.manualDownload", { version })}
-                </a>
-              ) : null}
             </div>
+            {manualUrl && version ? (
+              <a
+                className="text-xs text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
+                href={manualUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                {t("settings.about.manualDownload", { version })}
+              </a>
+            ) : null}
           </div>
         ) : null}
-      </div>
+      </BootBelow>
     </div>
   );
+}
+
+/**
+ * The restart overlay is modal: focus moves into it when it appears and goes back where it was when it goes. A module
+ * function, so React calls it once per mount (a ref callback's returned cleanup runs on unmount).
+ */
+function holdFocus(node: HTMLDivElement | null): (() => void) | undefined {
+  if (node === null) return undefined;
+  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  node.focus();
+  return () => {
+    if (previous?.isConnected) previous.focus();
+  };
+}
+
+/**
+ * Keeps Tab inside the restart overlay: the workspace behind it is covered and must not take focus. Runs on the window,
+ * so focus that fell to the body (the focused Cancel disappears when the restart stalls) comes back into the overlay.
+ */
+function containTab(event: KeyboardEvent): void {
+  if (event.key !== "Tab") return;
+  const overlay = document.querySelector<HTMLElement>("[data-restart-progress-overlay]");
+  if (overlay === null) return;
+  const items = [...overlay.querySelectorAll<HTMLElement>("button:not([disabled]), a[href]")];
+  const first = items[0];
+  const last = items.at(-1);
+  const at = document.activeElement;
+  const inside = at instanceof Node && overlay.contains(at);
+  if (first === undefined || last === undefined) {
+    event.preventDefault();
+    overlay.focus();
+  } else if (!inside) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  } else if (event.shiftKey && (at === first || at === overlay)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && at === last) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 /**

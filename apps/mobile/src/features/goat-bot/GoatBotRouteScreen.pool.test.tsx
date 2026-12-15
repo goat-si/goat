@@ -48,7 +48,14 @@ vi.mock("./useMobileGoatBotFace", () => ({ useMobileGoatBotFace: () => ({ state:
 vi.mock("../../state/use-visible-minute-clock", () => ({ useVisibleNowMinuteMs: () => 0 }));
 vi.mock("../../state/use-visible-atom-value", () => ({ useAtomValueWhileVisible: () => ({ items: [] }) }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [{ environmentId: "desk" }] }) }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true, useNavigation: () => ({}) }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({}),
+  useRoute: () => ({ key: "goat-bot" }),
+  useNavigationState: <T,>(select: (state: { index: number; routes: ReadonlyArray<{ key: string; name: string }> }) => T) =>
+    select({ index: 0, routes: [{ key: "goat-bot", name: "GoatBot" }] }),
+}));
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotPresentedSettingsOwner: () => null }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => true,
   useAppForeground: () => true,

@@ -5,17 +5,10 @@
 use super::*;
 use goat2_fleet::admission::DrainState;
 use goat2_host_peer::peer::MESH_CAP_FLEET_HUB;
-use goat2_host_peer::rpc::{FLEET_HUB_MAX_BYTES, valid_hub_request};
+use goat2_host_peer::rpc::{hub_reply_bounded as bounded, hub_text as text, valid_hub_request};
 
 const DENIED: &str = "Fleet Hub authorization unavailable";
 const TIMEOUT: Duration = Duration::from_secs(30);
-
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value
-        .get(key)?
-        .as_str()
-        .filter(|s| !s.is_empty() && *s == s.trim())
-}
 
 fn digest(parts: &[&str]) -> String {
     let mut h = Sha256::new();
@@ -361,10 +354,6 @@ pub(super) async fn receive(
     }
 }
 
-fn bounded(value: &Value) -> bool {
-    serde_json::to_vec(value).is_ok_and(|b| b.len() <= FLEET_HUB_MAX_BYTES)
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
@@ -391,8 +380,10 @@ async fn hub_handshake(
     Ok(client)
 }
 
-/// A fresh authenticated RPC, including the first contact with an unjoined desktop.
-pub async fn fleet_hub_rpc(host: &Host, device_id: &str, request: Value) -> Result<Value, String> {
+type HubReply = Result<(Value, bool), String>;
+
+/// A fresh authenticated RPC (first contact too) and whether the peer's hello carried board/1.
+pub async fn fleet_hub_rpc(host: &Host, device_id: &str, request: Value) -> HubReply {
     if !valid_hub_request(&request) {
         return Err("Invalid Fleet Hub request".into());
     }
@@ -421,6 +412,7 @@ pub async fn fleet_hub_rpc(host: &Host, device_id: &str, request: Value) -> Resu
             if !grant.verified(host).await {
                 return Err(DENIED);
             }
+            let boards = client.supports(goat2_host_peer::peer::MESH_CAP_BOARD);
             let body = PeerRpcBody::FleetHub {
                 v: 1,
                 scope: grant.scope.clone(),
@@ -441,7 +433,7 @@ pub async fn fleet_hub_rpc(host: &Host, device_id: &str, request: Value) -> Resu
             if reply.v != 1 || reply.scope != grant.scope || !bounded(&reply.reply) {
                 return Err(DENIED);
             }
-            Ok(reply.reply)
+            Ok((reply.reply, boards))
         };
         tokio::select! {
             biased;

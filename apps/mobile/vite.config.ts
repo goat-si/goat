@@ -164,6 +164,7 @@ const reactTests = [
   "src/features/goat-bot/MobileNeedsYouStrip.test.tsx",
   "src/features/goat-bot/keptSummaryPersistence.test.tsx",
   "src/features/goat-bot/GoatBotRouteScreen.test.tsx",
+  "src/features/goat-bot/GoatBotRouteScreen.sheet.test.tsx",
   "src/features/goat-bot/GoatBotModelPill.test.tsx",
   "src/features/goat-bot/GoatBotScreen.notes.test.tsx",
   "src/features/goat-bot/MobileBotCheckInForm.test.tsx",

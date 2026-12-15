@@ -78,35 +78,58 @@ impl Manifest {
     }
 }
 
-pub(super) async fn probe(host: &Host, v: &View, peer: &str) -> Outcome<()> {
+pub(super) async fn probe(
+    host: &Host,
+    v: &View,
+    peer: &str,
+) -> Outcome<super::super::FleetHubFeatures> {
     require(v.online.contains(peer), "Hub target not caught up")?;
-    if peer != v.me {
-        expect_ok(call(host, v, peer, Request::Probe {}).await?)?
+    if peer == v.me {
+        return Ok(super::super::FleetHubFeatures { boards: true });
     }
-    Ok(())
+    let (reply, features) = call_with_features(host, v, peer, Request::Probe {}).await?;
+    expect_ok(reply)?;
+    Ok(features)
 }
 
 fn sole_owner(v: &View) -> bool {
     v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count == 2
 }
 
-async fn reachable(host: &Host, v: &View) -> BTreeSet<String> {
-    // A handshake can take 30 seconds per old or stalled peer. Probe in
-    // parallel within one election window, never serially on the mailbox.
+pub(super) async fn reachable(
+    host: &Host,
+    v: &View,
+    sealed_boards: Option<bool>,
+) -> Outcome<BTreeSet<String>> {
+    // Only the owner has the live roster journals. A remote leader can
+    // select provisional candidates; the owner also checks the actual offer.
     let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
-    futures_util::future::join_all(v.online.iter().filter(|m| **m != v.hub.owner).map(
+    let peers = futures_util::future::join_all(v.online.iter().filter(|m| **m != v.hub.owner).map(
         |m| async move {
-            matches!(
-                tokio::time::timeout(budget, probe(host, v, m)).await,
-                Ok(Ok(()))
-            )
-            .then(|| m.clone())
+            let features = tokio::time::timeout(budget, probe(host, v, m))
+                .await
+                .ok()?
+                .ok()?;
+            Some((m, features))
         },
     ))
-    .await
-    .into_iter()
-    .flatten()
-    .collect()
+    .await;
+    let boards = match sealed_boards {
+        Some(required) => required,
+        // Only the owner reads the roster journals. Elsewhere a peer without board/1 stays a
+        // provisional receiver for a write or a retry: the owner's offer check refuses it when the
+        // sealed export carries boards, so a board-free fleet keeps every replica.
+        None if v.me == v.hub.owner && peers.iter().flatten().any(|(_, f)| !f.boards) => {
+            archive::boards::required(host, &v.hub.roster).await?
+        }
+        None => false,
+    };
+    Ok(peers
+        .into_iter()
+        .flatten()
+        .filter(|(_, f)| !boards || f.boards)
+        .map(|(peer, _)| peer.clone())
+        .collect())
 }
 
 pub(super) fn local_owner(v: &View) -> bool {
@@ -189,10 +212,16 @@ pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outc
     // A prepared move seals only to its target. Never strand it behind an
     // unrelated receiver that was online when the previous write began.
     let replicas = if let Some(m) = target {
-        probe(host, v, m).await?;
+        let features = probe(host, v, m).await?;
+        if !features.boards && v.me == v.hub.owner {
+            require(
+                !archive::boards::required(host, &v.hub.roster).await?,
+                "Hub target cannot receive boards",
+            )?;
+        }
         BTreeSet::from([m.to_owned()])
     } else {
-        reachable(host, v).await
+        reachable(host, v, None).await?
     };
     if replicas.is_empty() {
         if v.members.len() == 1
@@ -306,25 +335,29 @@ pub(super) async fn incoming(
     }
 }
 
-pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8>)> {
+pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8>, bool)> {
     let key = v.stream()?;
     let lookup = key.clone();
     let previous = spool(host, move |db| {
         db.meta(OUT, &lookup)?
-            .map(|_| db.load(OUT, &lookup))
+            .map(|_| {
+                let (meta, body) = db.load(OUT, &lookup)?;
+                let boards = archive::carries_boards(&body)?;
+                Ok::<_, String>((meta, body, boards))
+            })
             .transpose()
     })
     .await?;
-    if let Some((meta, body)) = previous {
+    if let Some((meta, body, boards)) = previous {
         let m: Manifest = serde_json::from_slice(&meta).map_err(|_| "corrupt Hub metadata")?;
         m.check(v)?;
         require(
             m.body_hash == hash(&body) && m.bytes == body.len(),
             "corrupt Hub export",
         )?;
-        return Ok((m, body));
+        return Ok((m, body, boards));
     }
-    let body = archive::export(host, &v.hub.roster).await?;
+    let (body, boards) = archive::export_with_boards(host, &v.hub.roster).await?;
     capacity(host, body.len())?;
     let manifest = Manifest {
         cluster: v.node.lineage().id.clone(),
@@ -341,7 +374,7 @@ pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8
         Ok(body)
     })
     .await?;
-    Ok((manifest, bytes))
+    Ok((manifest, bytes, boards))
 }
 
 async fn current(host: &Host, v: &View, m: &Manifest, to: Option<&str>) -> Outcome<()> {
@@ -365,10 +398,11 @@ async fn send_copy(
     to: &str,
     manifest: &Manifest,
     body: &[u8],
+    boards: bool,
 ) -> Outcome<()> {
     current(host, v, manifest, Some(to)).await?;
     let operation = v.stream()?;
-    let Reply::Next { index: start } = call(
+    let (Reply::Next { index: start }, features) = call_with_features(
         host,
         v,
         to,
@@ -380,6 +414,10 @@ async fn send_copy(
     else {
         return Err("Hub offer refused".into());
     };
+    require(
+        !boards || features.boards,
+        "Hub target cannot receive boards",
+    )?;
     require(
         start <= body.len().div_ceil(CHUNK),
         "invalid Hub resume offset",
@@ -419,18 +457,18 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
             return call(host, v, &v.leader, Request::Reserve {}).await;
         }
         v.require_leader()?;
-        let replicas = reachable(host, v).await;
+        let replicas = reachable(host, v, None).await?;
         if replicas.is_empty() {
             require(sole_owner(v), "no independent Hub replica available")?;
             return Ok(Reply::Ok {});
         }
         return replace_receivers(v, dirty, replicas).await;
     }
-    let (manifest, body) = snapshot(host, v).await?;
+    let (manifest, body, boards) = snapshot(host, v).await?;
     for to in &dirty.replicas {
         // A lost final reply may still have left a complete durable copy.
         // The leader independently checks every receipt before deciding.
-        if let Err(error) = send_copy(host, v, to, &manifest, &body).await
+        if let Err(error) = send_copy(host, v, to, &manifest, &body, boards).await
             && v.hub.transfer.is_some()
         {
             return Err(error);
@@ -439,7 +477,7 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
     current(host, v, &manifest, None).await?;
     let digest = manifest.digest()?;
     let result = if v.leader == v.me {
-        complete(host, v, &digest).await
+        complete(host, v, &digest, Some(boards)).await
     } else {
         call(
             host,
@@ -560,7 +598,7 @@ pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
         seal_once(host, v).await?
     } else if local_owner(v) {
         let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
-        let replicas = reachable(host, v).await;
+        let replicas = reachable(host, v, None).await?;
         v.require_leader()?;
         if replicas.is_empty() {
             // Leave the committed revision dirty and the sender unsealed.
@@ -740,7 +778,12 @@ async fn replace_receivers(v: &View, d: &HubDirty, replicas: BTreeSet<String>) -
     Ok(Reply::Reserved { dirty, index })
 }
 
-pub(super) async fn complete(host: &Host, v: &View, digest: &str) -> Outcome<Reply> {
+pub(super) async fn complete(
+    host: &Host,
+    v: &View,
+    digest: &str,
+    sealed_boards: Option<bool>,
+) -> Outcome<Reply> {
     v.require_leader()?;
     let d = v.hub.dirty.as_ref().ok_or("no pending Hub copy")?;
     require(!d.replicas.is_empty(), "unprotected Hub revision")?;
@@ -759,7 +802,7 @@ pub(super) async fn complete(host: &Host, v: &View, digest: &str) -> Outcome<Rep
         // Re-select only under a quorum commit. The old receipts select
         // candidates but cannot certify the new manifest.
         let replicas = if receipts.is_empty() {
-            reachable(host, v).await
+            reachable(host, v, sealed_boards).await?
         } else {
             receipts.into_iter().map(|r| r.replica).collect()
         };

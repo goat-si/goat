@@ -24,7 +24,7 @@
   border-radius: 12px;
   background-color: var(--surface-popover, var(--goat2-surface, #ffffff));
   border: 1px solid var(--border-subtle, var(--goat2-border, #ececec));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--goat2-shadow-dialog);
 }
 
 .goat2-setup-dialog:focus-visible {

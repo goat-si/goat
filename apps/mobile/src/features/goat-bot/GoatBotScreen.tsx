@@ -192,6 +192,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     chatTabs?.chatThreadId ?? null,
     props.main ?? null,
     props.directRoster,
+    props.ownSheet ?? null,
   );
   const refreshingRoster = props.directRoster?.refreshing === true;
   const onChatTab = session.onChatTab;
@@ -1272,6 +1273,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
           visible={props.visible}
           foreground={props.foreground}
           openerCovered={opener.covered}
+          settingsOwnerId={session.settingsOwnerId}
           homeOpen={homeOpen}
           member={member}
           taskId={taskId}

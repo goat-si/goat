@@ -29,6 +29,15 @@ it("shows goal, attention, timeline and expands outcomes", async () => {
 it("opens the editor for an empty plan", async () => {
   const { host } = await renderBoard(true); expect(host.querySelector("[data-board-empty-plan]")).not.toBeNull(); act(() => host.querySelector<HTMLButtonElement>("[data-board-create-plan]")!.click()); expect(host.querySelector("[data-board-plan-editor]")).not.toBeNull();
 });
+it("one click on an empty board's Add outcome gives a focused outcome field (P2-I18N)", async () => {
+  const { host } = await renderBoard(true);
+  act(() => host.querySelector<HTMLButtonElement>("[data-board-create-plan]")!.click());
+  const fields = host.querySelectorAll<HTMLInputElement>("[data-board-outcome-input]");
+  expect(fields).toHaveLength(1);
+  expect(fields[0]!.value).toBe("");
+  await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(null))); });
+  expect(document.activeElement).toBe(fields[0]);
+});
 it("closes the steer popover before the board and ignores IME Escape", async () => {
   const { host, close } = await renderBoard(); act(() => host.querySelector<HTMLButtonElement>('[data-board-steer-open="m"]')!.click());
   const textarea = host.querySelector("textarea")!; act(() => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true, keyCode: 229 }))); expect(host.querySelector("[data-board-steer]")).not.toBeNull(); expect(close).not.toHaveBeenCalled();

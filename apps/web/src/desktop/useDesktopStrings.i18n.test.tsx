@@ -51,6 +51,8 @@ it("names the PC in the quit and update text a Windows app sends to its native m
   const payload = send.mock.lastCall?.[0] as { strings: Record<string, string> };
   expect(payload.strings.quitCountOne).toBe("이 PC에서 실행 중인 스레드 {count}개가 중단돼요");
   expect(payload.strings.quitUnknown).not.toMatch(/Mac/);
+  // Windows keeps a hidden GOAT in the system tray (P2-I18N-01).
+  expect(payload.strings.residencyNotice).toBe("GOAT가 시스템 트레이에서 계속 실행 중이에요 · 설정에서 변경");
   await act(async () => root.unmount());
   host.remove();
 });

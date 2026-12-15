@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@goat2/shared/git";
 import type { ThreadStructureRuntime } from "@goat2/client-runtime/state/models";
 import { deriveCanInterruptRunningThread } from "../session-logic";
+import { webT } from "../i18n/index.ts";
 export {
   dedupeRemoteBranchesWithLocalMatches,
   deriveLocalBranchNameFromRemoteRef,
@@ -112,7 +113,7 @@ export function resolveContextStripLabelsCompact(input: {
 }
 
 export function resolveEnvModeLabel(mode: EnvMode): string {
-  return mode === "worktree" ? msg("New worktree") : msg("Local");
+  return mode === "worktree" ? webT("details.newWorktree") : webT("details.local");
 }
 
 export const WORKTREE_SUBMODULES_LABELS: Record<WorktreeSubmodules, string> = {
@@ -122,7 +123,7 @@ export const WORKTREE_SUBMODULES_LABELS: Record<WorktreeSubmodules, string> = {
 };
 
 export function resolveCurrentWorkspaceLabel(activeWorktreePath: string | null): string {
-  return activeWorktreePath ? "Worktree" : resolveEnvModeLabel("local");
+  return activeWorktreePath ? webT("details.worktree") : resolveEnvModeLabel("local");
 }
 
 // A locked thread in worktree mode with no path is still creating its
@@ -242,13 +243,13 @@ export function resolveBranchTriggerLabel(input: {
     startFromOrigin,
   } = input;
   if (!resolvedActiveBranch) {
-    return "Select ref";
+    return webT("thread.branch.selectRef");
   }
   if (effectiveEnvMode === "worktree" && !activeWorktreePath) {
     // Only the server can determine a local branch's configured remote.
     return startFromOrigin && resolvedActiveBranchIsRemote === false
-      ? `From ${resolvedActiveBranch} (remote)`
-      : `From ${resolvedActiveBranch}`;
+      ? webT("thread.branch.fromRemoteBranch", { branch: resolvedActiveBranch })
+      : webT("thread.branch.fromBranch", { branch: resolvedActiveBranch });
   }
   return resolvedActiveBranch;
 }
@@ -374,6 +375,8 @@ export function resolveSshWorkspaceLabel(input: {
   savedLabel: string | null;
 }): string {
   return input.sshSelected
-    ? `SSH · ${input.savedLabel ?? "unavailable connection"}`
+    ? webT("thread.runContext.sshWorkspace", {
+        connection: input.savedLabel ?? webT("thread.runContext.unavailableConnection"),
+      })
     : input.workspaceLabel;
 }

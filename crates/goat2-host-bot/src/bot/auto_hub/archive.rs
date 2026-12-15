@@ -26,7 +26,7 @@ mod routines;
 mod tests;
 
 pub const MAX_BYTES: usize = 128 * 1024 * 1024;
-const MAX_BLOB: usize = 32 * 1024 * 1024;
+const MAX_BLOB: usize = goat2_host_ports::bot::hub_files::HUB_MAX_BLOB_BYTES;
 const MAX_CHATS: usize = 2048;
 type Roster = BTreeMap<String, String>;
 type ResultOf<T> = Result<T, String>;
@@ -148,7 +148,7 @@ fn scoped(root: &Path, path: &Path) -> ResultOf<Option<Vec<u8>>> {
     read(path, MAX_BLOB)
 }
 
-fn capture(host: &Host, roster: &Roster) -> ResultOf<Vec<u8>> {
+fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
     if roster.is_empty() || roster.len() > 256 {
         return Err("invalid Hub roster".into());
     }
@@ -280,7 +280,18 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<Vec<u8>> {
     if bytes.len() > MAX_BYTES {
         return Err("Hub manifest exceeds budget".into());
     }
-    Ok(bytes)
+    Ok((bytes, archive.boards.is_some()))
+}
+
+// OUT may have been sealed by an earlier binary. Read the top-level field
+// from the immutable body, without decoding or copying the blob strings.
+pub(super) fn carries_boards(bytes: &[u8]) -> ResultOf<bool> {
+    #[derive(Deserialize)]
+    struct Fields {
+        boards: Option<serde::de::IgnoredAny>,
+    }
+    let fields: Fields = serde_json::from_slice(bytes).map_err(|_| "invalid Hub export")?;
+    Ok(fields.boards.is_some())
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -533,7 +544,12 @@ fn install(host: &Host, op: &str, bytes: &[u8], action: Operation) -> ResultOf<R
     Ok(map.roster)
 }
 
-pub async fn export(host: &Host, roster: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+#[cfg(test)]
+async fn export(host: &Host, roster: &Roster) -> ResultOf<Vec<u8>> {
+    export_with_boards(host, roster).await.map(|(body, _)| body)
+}
+
+pub(super) async fn export_with_boards(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
     let (host, roster) = (host.clone(), roster.clone());
     tokio::task::spawn_blocking(move || capture(&host, &roster))
         .await
@@ -549,7 +565,7 @@ pub(super) async fn export_solo(
 ) -> ResultOf<Vec<u8>> {
     let (host, roster, inventory) = (host.clone(), roster.clone(), inventory.clone());
     tokio::task::spawn_blocking(move || {
-        let mut manifest = decode(&capture(&host, &roster)?)?;
+        let mut manifest = decode(&capture(&host, &roster)?.0)?;
         manifest.ledger.remap(&inventory);
         for task in &mut manifest.routines {
             if let Some(id) = inventory.schedule_reference(&task.id) {
@@ -574,6 +590,30 @@ pub async fn stage(
 /// The durable replica already lives in the bounded transfer store. Only an actual
 /// installation needs a second persistent copy and a recovery receipt.
 pub(super) async fn verify_replica(host: &Host, operation: &str, bytes: &[u8]) -> ResultOf<Roster> {
+    #[cfg(test)]
+    use crate::bot::HostBots as _;
+    #[cfg(test)]
+    if host
+        .bot_services()
+        .auto_hub
+        .refuse_copies
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err("Hub replica store unavailable".into());
+    }
+    #[cfg(test)]
+    if host
+        .bot_services()
+        .auto_hub
+        .legacy_archive
+        .load(std::sync::atomic::Ordering::Relaxed)
+        && serde_json::from_slice::<serde_json::Value>(bytes)
+            .unwrap()
+            .get("boards")
+            .is_some()
+    {
+        return Err("malformed Hub manifest".into());
+    }
     validate(host, operation, bytes, Operation::Verify).await
 }
 

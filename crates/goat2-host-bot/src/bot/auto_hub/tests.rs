@@ -184,12 +184,9 @@ pub(crate) async fn move_home(a: &Host, b: &Host) {
     }
 }
 
-/// Keep Raft delivery up while the application protocol is unavailable.
-pub(crate) async fn with_unavailable_replicas(
+pub(crate) async fn join_learners(
     hosts: &BTreeMap<String, Host>,
-    move_leader: bool,
-    exercise: impl AsyncFn(&'static str),
-) {
+) -> (Vec<tokio::sync::MutexGuard<'_, ()>>, BTreeSet<u64>) {
     use crate::control_plane::PeerEndpoint;
     let owner = &hosts["first"];
     let mut locks = Vec::new();
@@ -218,7 +215,7 @@ pub(crate) async fn with_unavailable_replicas(
     .await
     .unwrap();
     let mut voters = BTreeSet::from([n.id()]);
-    for name in ["second", "third"] {
+    for name in hosts.keys().map(String::as_str).filter(|n| *n != "first") {
         let id = ControlPlaneHandle::auto_node_id(cluster, name);
         voters.insert(id);
         propose(
@@ -253,6 +250,263 @@ pub(crate) async fn with_unavailable_replicas(
             .await
             .unwrap();
     }
+    (locks, voters)
+}
+
+pub(crate) fn connect_learner(hosts: &BTreeMap<String, Host>) -> Arc<BTreeMap<String, Host>> {
+    let peers = Arc::new(hosts.clone());
+    let owner = &hosts["first"];
+    owner
+        .bot_services()
+        .auto_hub
+        .test_mesh
+        .set(TestMesh {
+            me: "first".into(),
+            peers: Arc::downgrade(&peers),
+        })
+        .unwrap();
+    peers
+}
+
+pub(crate) async fn clean(owner: &Host) -> goat2_control::state::HubReceipt {
+    let mut last_error = None;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Err(error) = transfer::tick(owner).await {
+                last_error = Some(error);
+            }
+            if let Some(clean) = state(owner).await.unwrap().clean {
+                return clean.receipts.into_iter().next().unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("compatible learner did not certify the snapshot: {last_error:?}"))
+}
+
+pub(crate) async fn legacy_learner(
+    hosts: &BTreeMap<String, Host>,
+    send: impl AsyncFn(&'static str),
+) {
+    use std::sync::atomic::Ordering;
+    let (_locks, _) = join_learners(hosts).await;
+    let _peers = connect_learner(hosts);
+    let owner = &hosts["first"];
+    let learner = &hosts["second"];
+    let legacy = &learner.bot_services().auto_hub.legacy_archive;
+    legacy.store(true, Ordering::Relaxed);
+    assert_eq!(clean(owner).await.replica, "second");
+    let write = transfer::begin(owner).await.unwrap();
+    archive::boards::tests::busy_board(owner).await;
+    drop(write);
+    transfer::interrupt_seal(owner).await;
+    let sealed = state(owner).await.unwrap();
+    assert!(sealed.dirty.as_ref().unwrap().replicas.contains("second"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while state(learner).await.unwrap().dirty != sealed.dirty {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("learner applied the sealed revision");
+    let result = transfer::tick(owner).await;
+    if let Err(reason) = transfer::begin(owner).await {
+        panic!("next write refused: {reason}, seal result: {result:?}");
+    }
+    result.unwrap();
+    send("after board creation").await;
+    send("still writable").await;
+    let pending = state(owner).await.unwrap();
+    assert!(pending.clean.is_none());
+    assert!(pending.dirty.unwrap().replicas.is_empty());
+    assert!(transfer::switch(owner, "second", false).await.is_err());
+    assert_eq!(state(owner).await.unwrap().revision, pending.revision);
+    legacy.store(false, Ordering::Relaxed);
+    let receipt = clean(owner).await;
+    assert!(receipt.revision > sealed.revision);
+    let body = transfer::replica_bytes(learner, &receipt).await;
+    let wire = std::str::from_utf8(&body).unwrap();
+    assert!(
+        wire.contains("\"boards\"")
+            && wire.contains("after board creation")
+            && wire.contains("still writable")
+    );
+}
+
+pub(crate) async fn mixed_learners(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _) = join_learners(hosts).await;
+    let _peers = connect_learner(hosts);
+    let owner = &hosts["first"];
+    hosts["second"]
+        .bot_services()
+        .auto_hub
+        .legacy_archive
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let write = transfer::begin(owner).await.unwrap();
+    archive::boards::tests::busy_board(owner).await;
+    drop(write);
+    let receipt = clean(owner).await;
+    assert_eq!(receipt.replica, "third");
+    let body = transfer::replica_bytes(&hosts["third"], &receipt).await;
+    assert!(
+        serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .get("boards")
+            .is_some()
+    );
+    // A reachable but ineligible learner cannot invalidate a good copy every tick.
+    transfer::tick(owner).await.unwrap();
+    let hub = state(owner).await.unwrap();
+    assert_eq!(hub.revision, receipt.revision);
+    assert_eq!(hub.clean.unwrap().receipts, [receipt]);
+}
+
+/// Three voters that all reach each other, the first owning the Hub (review rounds 1 and 2).
+async fn full_mesh_voters(
+    hosts: &BTreeMap<String, Host>,
+) -> (
+    Vec<tokio::sync::MutexGuard<'_, ()>>,
+    Arc<BTreeMap<String, Host>>,
+) {
+    let (locks, voters) = join_learners(hosts).await;
+    let peers = Arc::new(hosts.clone());
+    for (name, host) in hosts {
+        host.bot_services()
+            .auto_hub
+            .test_mesh
+            .set(TestMesh {
+                me: name.clone(),
+                peers: Arc::downgrade(&peers),
+            })
+            .unwrap();
+    }
+    let n = node(&hosts["first"]).unwrap();
+    let challenges = n.auto_begin_voters(voters).await.unwrap().unwrap();
+    let mut receipts = BTreeMap::new();
+    for (name, challenge) in challenges {
+        let voter = node(&hosts[&name]).unwrap();
+        let receipt = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(r) = voter.auto_ack_voters("first", &challenge).await {
+                    return r;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        receipts.insert(name, receipt);
+    }
+    n.auto_finish_voters(receipts).await.unwrap();
+    assert_eq!(n.metrics_view().voters.len(), 3);
+    let cluster = n.lineage().id.clone();
+    for (name, host) in hosts {
+        for other in hosts.keys().filter(|o| *o != name && o.as_str() != "first") {
+            host.control_plane()
+                .peers()
+                .upsert_peer(crate::control_plane::PeerEndpoint {
+                    node_id: ControlPlaneHandle::auto_node_id(&cluster, other),
+                    machine_id: other.clone(),
+                    pen_node_id: other.clone(),
+                    noise_pub: None,
+                });
+        }
+    }
+    (locks, peers)
+}
+
+/// Raft leadership moves to the second voter, which confirms its quorum and hears the third.
+async fn lead_from_second(hosts: &BTreeMap<String, Host>) {
+    let n = node(&hosts["first"]).unwrap();
+    let second = node(&hosts["second"]).unwrap();
+    n.raft()
+        .trigger()
+        .transfer_leader(second.id())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !(second.metrics_view().leading
+            && second.metrics_view().quorum_fresh
+            && transfer::online(&hosts["second"]).await.contains("third"))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second desktop leads, confirms its quorum and hears the third");
+}
+
+fn set(flag: &std::sync::atomic::AtomicBool) {
+    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Review round 1: a leader that is not the owner cannot read the roster journals, so on an idle
+/// tick it must not treat a peer without board/1 as a receiver: the board copy stays clean.
+pub(crate) async fn remote_leader_keeps_board_receipt(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    set(&hosts["third"].bot_services().auto_hub.legacy_archive);
+    let write = transfer::begin(owner).await.unwrap();
+    archive::boards::tests::busy_board(owner).await;
+    drop(write);
+    let receipt = clean(owner).await;
+    assert_eq!(receipt.replica, "second");
+    lead_from_second(hosts).await;
+    let tick = transfer::tick(&hosts["second"]).await;
+    let after = state(&hosts["second"]).await.unwrap();
+    assert_eq!(
+        (after.revision, after.clean.map(|c| c.receipts)),
+        (receipt.revision, Some(vec![receipt])),
+        "an idle tick on a leader that is not the owner keeps the board copy (tick: {tick:?})"
+    );
+}
+
+/// Review round 2: with no boards, a peer without board/1 is a full receiver. When the other
+/// replica fails, a write through a leader that is not the owner still gets its copy there.
+pub(crate) async fn remote_leader_keeps_a_legacy_replica_without_boards(
+    hosts: &BTreeMap<String, Host>,
+) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    set(&hosts["third"].bot_services().auto_hub.legacy_archive);
+    lead_from_second(hosts).await;
+    set(&hosts["second"].bot_services().auto_hub.refuse_copies);
+    let start = state(owner).await.unwrap().revision;
+    drop(transfer::begin(owner).await.unwrap());
+    let mut last = None;
+    let receipts = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            last = Some(transfer::tick(owner).await);
+            let hub = state(owner).await.unwrap();
+            if hub.revision > start
+                && let Some(clean) = hub.clean
+            {
+                return clean.receipts;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no replica certified the write (last tick: {last:?})"));
+    assert_eq!(
+        receipts
+            .iter()
+            .map(|r| r.replica.as_str())
+            .collect::<Vec<_>>(),
+        ["third"]
+    );
+}
+
+/// Keep Raft delivery up while the application protocol is unavailable.
+pub(crate) async fn with_unavailable_replicas(
+    hosts: &BTreeMap<String, Host>,
+    move_leader: bool,
+    exercise: impl AsyncFn(&'static str),
+) {
+    let (_locks, voters) = join_learners(hosts).await;
+    let owner = &hosts["first"];
+    let n = node(owner).unwrap();
     let challenges = n.auto_begin_voters(voters).await.unwrap().unwrap();
     let mut receipts = BTreeMap::new();
     for (name, challenge) in challenges {

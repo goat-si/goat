@@ -23,6 +23,7 @@ const harness = vi.hoisted(() => ({
   loaded: true,
   poolRoute: undefined as unknown,
   pickedEnvironmentId: null as EnvironmentId | null,
+  account: null as string | null,
   prefsLoading: false,
   permitted: true,
   sessionState: null as AsyncResult.AsyncResult<unknown, unknown> | null,
@@ -54,6 +55,10 @@ const harness = vi.hoisted(() => ({
   release: vi.fn(async (_attachments: ReadonlyArray<unknown>) => {}),
   key: vi.fn(() => "request"),
   refresh: vi.fn(),
+  /** The computer's connection when a test replaces it (a new generation), and the main bot's shell. */
+  connection: null as unknown,
+  botShell: null as object | null,
+  shellLive: false,
 }));
 vi.mock("expo-file-system", () => ({
   File: class {
@@ -95,7 +100,7 @@ vi.mock("@effect/atom-react", () => ({
         : atom === sessionStateAtom
           ? (harness.sessionState ?? defaultSessionState)
           : atom === connectionAtom
-            ? connection
+            ? (harness.connection ?? connection)
             : atom === historyStatusAtom
               ? harness.historyStatus
               : atom === historyErrorAtom
@@ -139,6 +144,7 @@ vi.mock("../../state/channels", () => ({
 vi.mock("../../state/preferences", () => ({ updateMobilePreferencesAtom: {} }));
 vi.mock("../../state/use-thread-detail", async () => {
   const { createGoatBotTimelineHold } = await import("@goat2/client-runtime/state/threads");
+  const empty = [] as const;
   return {
     useThreadVisibleTurnItems: (target: { threadId: string | null }) => {
       harness.itemReads.push(target.threadId);
@@ -146,6 +152,8 @@ vi.mock("../../state/use-thread-detail", async () => {
     },
     useGoatBotTimelineVisibleTurnItems: (target: { threadId: string | null }) => {
       harness.itemReads.push(target.threadId);
+      // The real detail hook selects a constant empty atom when no conversation is authorized.
+      if (target.threadId === null) return empty;
       let hold = harness.holds.get(target.threadId);
       if (hold === undefined) {
         hold = createGoatBotTimelineHold() as (next: never) => unknown;
@@ -158,6 +166,7 @@ vi.mock("../../state/use-thread-detail", async () => {
 vi.mock("../../state/entities", () => ({
   useThreadShell: (ref: { threadId: string } | null) => {
     harness.shellReads.push(ref?.threadId ?? null);
+    if (ref?.threadId === "bot" && harness.botShell !== null) return harness.botShell;
     return ref?.threadId === "worker-1" && harness.workerShell !== null
       ? { source: harness.workerShell }
       : null;
@@ -178,7 +187,7 @@ vi.mock("../../state/entities", () => ({
     ),
 }));
 vi.mock("../../state/shell", () => ({
-  useEnvironmentShellReadiness: () => ({ status: "loading" }),
+  useEnvironmentShellReadiness: () => ({ status: harness.shellLive ? "live" : "loading" }),
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => harness.key() }));
 vi.mock("./useMobileGoatBotHomeMode", () => ({
@@ -240,9 +249,14 @@ export const view = {
   directRoster: undefined as { refreshing: boolean; isCurrent: () => boolean } | undefined,
   /** A chat tab (#4246) the screen shows instead of the bot's session thread. */
   chatThreadId: null as ThreadId | null,
+  /** Whether the chat is focused, and its route with the owner of a sheet straight above it. */
+  visible: true,
+  ownSheet: null as { routeKey: string; coveringOwner: string | null } | null,
 };
 function Consumer() {
-  const value = useMobileGoatBotSession(true, view.taskId, view.member, view.chatThreadId, view.main, view.directRoster);
+  const value = useMobileGoatBotSession(
+    view.visible, view.taskId, view.member, view.chatThreadId, view.main, view.directRoster, view.ownSheet,
+  );
   // oxlint-disable-next-line goat/react-effect-budget -- Hands the committed session to the test.
   useLayoutEffect(() => {
     view.session = value;
@@ -275,7 +289,10 @@ export function setupSession() {
   view.directRoster = undefined;
   harness.poolRoute = undefined;
   harness.pickedEnvironmentId = null;
+  harness.account = null;
   view.chatThreadId = null;
+  view.visible = true;
+  view.ownSheet = null;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   threadsAtoms.clear();
   threadsByScope.clear();
@@ -284,7 +301,7 @@ export function setupSession() {
   harness.loaded = true;
   harness.prefsLoading = false;
   harness.permitted = true;
-  harness.sessionState = AsyncResult.success({ scopes: ["orchestration.operate"] });
+  harness.sessionState = AsyncResult.success({ authenticated: true, permissions: ["orchestration:read", "orchestration:operate"] });
   harness.supportsTaskThreads = harness.openAsks = false;
   harness.configMissing = false;
   harness.taskScopedIngest = true;
@@ -298,6 +315,9 @@ export function setupSession() {
   harness.historyError = null;
   harness.shellReads.length = 0;
   harness.workerShell = null;
+  harness.connection = null;
+  harness.botShell = null;
+  harness.shellLive = false;
   harness.refresh.mockReset();
   harness.save.mockReset();
   harness.upload.mockReset();
