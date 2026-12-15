@@ -266,3 +266,13 @@ pub(crate) async fn keep(host: &Host, node: Arc<ControlNode>) {
     }
     pool_view::refresh_brain(host, &node, &machine, true).await;
 }
+
+#[cfg(test)]
+pub(crate) fn expire_permit(host: &Host, thread: &ThreadId) -> bool {
+    let mut cache = cache(host);
+    if let Some(Some(permit)) = cache.recorded.get_mut(thread) {
+        permit.until_wall_ms = 0;
+        return true;
+    }
+    false
+}

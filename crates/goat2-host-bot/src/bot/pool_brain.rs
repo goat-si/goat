@@ -83,6 +83,8 @@ pub use goat2_host_core::bot::pool_brain::{
 #[path = "pool_brain_auto.rs"]
 mod auto;
 use super::pool::automatic;
+#[cfg(test)]
+pub(crate) use auto::expire_permit;
 pub(crate) use auto::{PermitCache, auto_enabled, keep as keep_auto};
 pub use auto::{resume_auto, revoke_auto};
 
@@ -991,14 +993,4 @@ pub(crate) async fn keep_loop(h: Host) {
         // The stand-in follows the brain, and the holder sends its replica.
         super::pool_sync::kick(&h);
     }
-}
-
-#[cfg(test)]
-pub(crate) fn expire_permit(host: &Host, thread: &ThreadId) -> bool {
-    let mut cache = auto::cache(host);
-    if let Some(Some(permit)) = cache.recorded.get_mut(thread) {
-        permit.until_wall_ms = 0;
-        return true;
-    }
-    false
 }
