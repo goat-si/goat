@@ -985,7 +985,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         />
       ) : authGateEligible && !authGateDismissed ? (
         <CloudAuthGate
-          key={authGateKey}
+          key={cloudAccountSnap.data?.account?.accountId ?? "anon"}
           forceVisible={isForcedAuthGate}
           onUnlocked={() => setAuthGateDismissed(true)}
         />

@@ -157,3 +157,138 @@ async fn two_sign_in_starts_of_one_instance_reach_the_driver_once() {
     // regardless of timing; serialized, it is given the first's running flow.
     assert_eq!(t.fake.auth_starts(), 1);
 }
+
+#[tokio::test]
+async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let cursor = FakeEngine::new(manual());
+    let mut factories: std::collections::BTreeMap<
+        String,
+        Arc<dyn goat2_host::engine::EngineFactory>,
+    > = std::collections::BTreeMap::new();
+    factories.insert("codex".into(), Arc::new(FakeEngine::new(manual())));
+    factories.insert("cursor".into(), Arc::new(cursor.clone()));
+    let (store, report) = LaneAStore::open(dir.path()).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let stall = StallRecorder::open(dir.path()).unwrap();
+    let host =
+        Host::open_with_factories(opts(dir.path(), 1), Arc::new(store), factories, stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&settled).await.unwrap();
+
+    let mut probe_a = ready_probe("2026.04.01");
+    probe_a.auth.email = Some("account-a@example.com".into());
+    cursor.set_probe(Ok(probe_a));
+    host.command(refresh("cursor-switch-0", Some("cursor")))
+        .await
+        .unwrap();
+
+    // Start a Cursor thread under Account A and complete turn 1 so the ACP session stays warm/idle.
+    let id = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r-cur-start".into(),
+            client_request_id: "cur-start".into(),
+            kind: ThreadKind::User,
+            title: Some("Cursor A to B".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(goat2_contracts::ModelSelection {
+                instance_id: "cursor".into(),
+                model: "m1".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(dir.path().to_string_lossy().into_owned()),
+            text: Some("turn 1 as A".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("cursor turn 1 active", || cursor.active_turn(&id).is_some()).await;
+    assert!(cursor.finish_turn(&id, "reply as A"));
+    eventually("cursor turn 1 idle", || {
+        host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+
+    let cursor_starts = || {
+        cursor
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &id))
+            .count()
+    };
+    let cursor_shutdowns = || {
+        cursor
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Shutdown { thread_id } if thread_id == &id))
+            .count()
+    };
+    assert_eq!(cursor_starts(), 1);
+    assert_eq!(cursor_shutdowns(), 0);
+
+    // User clicks Change account -> browser login completes asynchronously with Succeeded (Account B).
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "browser", "name": "Sign in in browser", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    cursor.set_provider_setup(
+        Some((vec![method], auth_state("cursor", "waiting", None))),
+        None,
+    );
+    host.providers()
+        .auth_start(&host, "cursor", Some("browser".into()))
+        .await
+        .unwrap();
+
+    let mut probe_b = ready_probe("2026.04.01");
+    probe_b.auth.email = Some("account-b@example.com".into());
+    cursor.set_probe(Ok(probe_b));
+    cursor
+        .auth_updates()
+        .unwrap()
+        .send(auth_state("cursor", "succeeded", None))
+        .unwrap();
+
+    // The warm Account A process must be shut down and the admission barrier released.
+    eventually(
+        "cursor warm session from account A is recycled after account B sign-in",
+        || cursor_shutdowns() == 1 && !host.providers().is_auth_transition_active("cursor"),
+    )
+    .await;
+
+    // A follow-up turn on the SAME thread must spawn a fresh ACP process (never reusing A's session).
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "r-cur-2".into(),
+        client_request_id: "cur-turn-2".into(),
+        thread_id: id.clone(),
+        text: "turn 2 as B".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        expected_pool_owner: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    eventually("cursor turn 2 starts on fresh session", || {
+        cursor_starts() == 2 && cursor.active_turn(&id).is_some()
+    })
+    .await;
+}

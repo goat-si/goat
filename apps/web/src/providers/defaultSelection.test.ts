@@ -95,8 +95,20 @@ describe("startableSelection", () => {
       },
     } as unknown as ServerProviderEntry;
 
+    const installingCursor = {
+      ...entry("cursor", "cursor", [["default", true]]),
+      install: { driver: "cursor", phase: "downloading" as const, operationId: "op-1", downloadedBytes: 10, totalBytes: 100 },
+      probe: {
+        ...entry("cursor", "cursor", [["default", true]]).probe,
+        installed: false,
+        status: "warning" as const,
+        auth: { status: "unknown" as const },
+      },
+    } as unknown as ServerProviderEntry;
+
     expect(startableSelection({ instanceId: "pi", model: "default" }, [loggedOutPi], null)).toMatchObject({ ok: false });
     expect(startableSelection({ instanceId: "claudeAgent", model: "claude-sonnet-5-5" }, [expiredClaude], null)).toMatchObject({ ok: false });
     expect(startableSelection({ instanceId: "codex", model: "gpt-6.1-terra" }, [brokenCodex], null)).toMatchObject({ ok: false });
+    expect(startableSelection({ instanceId: "cursor", model: "default" }, [installingCursor], null)).toMatchObject({ ok: false });
   });
 });

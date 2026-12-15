@@ -9,7 +9,7 @@ When both computers have GOAT 2 installed, you do **not** need to configure SSH,
 1. Install and open **GOAT 2** on the second computer.
 2. On your primary computer, open **Settings › Machines** (or **Fleet › Add a machine**).
 3. Click **Add a machine** and follow the GOAT pairing / join-code flow.
-4. Confirm the 6-digit verification code and device trust prompt on both computers.
+4. Enter the join code on the second computer, then confirm the 6-digit verification code and device trust prompt on both computers.
 5. Wait a few seconds for the connection status to show **Online**.
 
 ## How Accounts and Tokens Work Across Linked Computers

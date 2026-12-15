@@ -449,9 +449,10 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     );
   } else if (a.status === "authenticated" || (a.status === "unknown" && flow?.phase === "succeeded")) {
     const who = [a.email ? maskEmail(a.email) : null, a.label].filter(Boolean).join(" · ") || tr("providers.auth.signedIn");
+    const showAlts = Boolean(act.error || flow?.phase === "failed" || flow?.phase === "cancelled");
     body = (<div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <Row label={tr("providers.auth.signedInAs")} actions={<>{canAuth ? <Button onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.changeAccount")}</Button> : null}{a.canLogout ? <Button onClick={() => void act.run("logout", () => call("providerAuth.logout", { instanceId: e.instanceId }))} disabled={act.busy !== null}>{tr("providers.auth.signOut")}</Button> : null}</>}>{who}</Row>
-      {act.error && canAuth && flow?.methods ? <FailedAuthAlternatives methods={flow.methods} busy={act.busy !== null} onSelect={(id) => void start(id)} /> : null}
+      <Row label={tr("providers.auth.signedInAs")} actions={<>{canAuth ? <Button onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.changeAccount")}</Button> : null}{a.canLogout ? <Button onClick={() => void act.run("logout", () => call("providerAuth.logout", { instanceId: e.instanceId }))} disabled={act.busy !== null}>{tr("providers.auth.signOut")}</Button> : null}</>}>{who}{flow?.phase === "failed" ? <div style={text(13, MUTED)}>{flow.message ?? tr("providers.auth.failed")}</div> : null}</Row>
+      {showAlts && canAuth && flow?.methods ? <FailedAuthAlternatives methods={flow.methods} busy={act.busy !== null} onSelect={(id) => void start(id)} /> : null}
     </div>);
   } else if (a.action) {
     body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>{tr("providers.auth.continue")}</Button>}>{tr("providers.auth.notSignedIn")}</Row>;

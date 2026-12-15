@@ -211,6 +211,12 @@ export function CloudAuthGate({
   // A sign-in that could not start for a reason the account store does not hold (no host to ask).
   const [startError, setStartError] = useState<string | null>(null);
 
+  const realGateBlocking = shouldShowCloudAuthGate(snap, false);
+  const [prevRealGateBlocking, setPrevRealGateBlocking] = useState(realGateBlocking);
+  if (prevRealGateBlocking !== realGateBlocking) {
+    setPrevRealGateBlocking(realGateBlocking);
+    if (realGateBlocking && dismissedAfterUnlock) setDismissedAfterUnlock(false);
+  }
   // Keep overlay mounted while inviteSuccess is shown so the user sees confirmation and Continue fires onUnlocked.
   if (dismissedAfterUnlock || (!inviteSuccess && !shouldShowCloudAuthGate(snap, forceVisible))) {
     return null;

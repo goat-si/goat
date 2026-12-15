@@ -375,8 +375,8 @@ export async function refreshCloudAccountStatus(opts?: {
     if (read !== statusRead || epoch !== accountEpoch) return state.data;
     if (err instanceof AccountHttpError && (err.status === 401 || err.status === 403)) confirmHostAccount(config, null);
     if (err instanceof AccountHttpError && err.status === 404) {
-      // Host does not expose /api/account/status: keep local-only flow unblocked.
-      if (!opts?.silent && state.data === null) {
+      // Host does not expose /api/account/status: keep local-only flow unblocked (including silent retries after initial 503).
+      if (state.data === null && (!opts?.silent || state.phase === "loading")) {
         emit({ ...state, phase: "idle", error: null, busyAction: null, nowMs: Date.now() });
       }
       return state.data;
@@ -402,7 +402,7 @@ export async function refreshCloudAccountStatus(opts?: {
       }
       return state.data;
     }
-    if (!opts?.silent) {
+    if (!opts?.silent || (state.phase === "loading" && state.data === null)) {
       const message = err instanceof Error ? err.message : "Could not reach host account service";
       emit({ ...state, phase: "error", error: message, busyAction: null, nowMs: Date.now() });
     }
@@ -712,13 +712,15 @@ export async function cancelCloudMeshJoin(): Promise<void> {
 export async function refreshCloudMeshJoinQr(): Promise<void> {
   if (state.fakeMode !== null) return;
   const config = activeConfig();
-  if (!config || !state.data?.meshJoin) return;
+  const initialRequestId = state.data?.meshJoin?.requestId ?? null;
+  if (!config || !initialRequestId) return;
+  const epoch = accountEpoch;
   emit({ ...state, busyAction: "retry", error: null });
   try {
     const refreshed = await refreshCloudAccountMeshJoinQr(config, activeFetch());
     const current = state.data;
-    if (!current?.meshJoin) {
-      emit({ ...state, busyAction: null, nowMs: Date.now() });
+    if (epoch !== accountEpoch || !current?.meshJoin || current.meshJoin.requestId !== initialRequestId) {
+      if (epoch === accountEpoch && state.busyAction === "retry") emit({ ...state, busyAction: null, nowMs: Date.now() });
       return;
     }
     const rotatedQrRequestId = refreshed.qrRequestId ?? refreshed.requestId;
@@ -739,6 +741,7 @@ export async function refreshCloudMeshJoinQr(): Promise<void> {
     emit({ ...state, data: { ...current, meshJoin: nextMeshJoin }, busyAction: null, nowMs: Date.now() });
     syncMeshJoinPolling(nextMeshJoin);
   } catch (err) {
+    if (epoch !== accountEpoch) return;
     const msg = err instanceof Error ? err.message : "Could not refresh QR code";
     emit({ ...state, busyAction: null, error: msg, nowMs: Date.now() });
   }

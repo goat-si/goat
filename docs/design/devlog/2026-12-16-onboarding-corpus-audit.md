@@ -61,17 +61,19 @@
 ## 3. Verification & Proof Log
 
 ### RED → GREEN Reproduction & Targeted Suites
-- **Web RED → GREEN:** 7/7 new regression tests failed before fixes and passed after fixes:
-  - `pnpm --filter @goat2/web exec vitest run src/auth/CloudAuthGate.test.tsx src/auth/AccountMeshJoinPanel.test.tsx src/providers/defaultSelection.test.ts src/newThreadDraft.test.ts src/providers/ProviderDetail.remoteAuth.test.tsx` → **6/6 test files, 56/56 tests passed** (includes `unit` and `unit-compiled` projects for `AccountMeshJoinPanel.test.tsx`).
+- **Web RED → GREEN:**
+  - `pnpm --filter @goat2/web exec vitest run src/auth/CloudAuthGate.test.tsx src/auth/AccountMeshJoinPanel.test.tsx src/providers/defaultSelection.test.ts src/newThreadDraft.test.ts src/providers/ProviderDetail.remoteAuth.test.tsx` → **6/6 test files, 58/58 tests passed** (includes `unit` and `unit-compiled` projects for `AccountMeshJoinPanel.test.tsx`).
   - Broader auth/providers/onboarding unit sweep (`src/auth/`, `src/providers/`, `src/onboarding/`, `ModelPickerNoProviders.test.tsx`, `ProviderDetail.grokDualAuth.test.tsx`) → **all passed** (143/143 + 8/8).
   - Playwright E2E: `e2e/auth-gate-google-tap.spec.ts` (**4/4 passed**), `e2e/welcome-popup.spec.ts` + `e2e/onboarding-o1-pitfalls.spec.ts` (**15/15 passed**).
   - Light & Dark Chromium visual proof captured and inspected for the waitlisted `CloudAuthGate` escape-hatch footer (`Start on this computer` quiet button, monochrome CTA, hairline divider, WCAG AA+ contrast in both themes); uploaded to PR via `scripts/pr-evidence-upload.sh`.
 - **Rust RED → GREEN:**
   - `goat2-host-ws` `join_qr_refresh_preserves_desktop_request_id_and_returns_rotated_qr_request_id` failed RED (`left: "qr_req_rotated_2", right: "desk_req_original"`), then passed GREEN: `cargo test --locked -p goat2-host-ws --lib account_http::pending_http::tests` → **6/6 passed**.
-  - `cargo test --locked -p goat2-engine-cursor` → **all unit (48/48), integration (`acp` 21/21, `screen_identity` 4/4, `stored_sign_in` 3/3, `subagents` 1/1, `unified_grok` 4/4), and doc tests passed**, followed by `cargo test --locked -p goat2-engine-cursor --lib auth::tests` (**9/9 passed**) after final Clippy/cancel-ack polish.
+  - `cargo test --locked -p goat2-engine-cursor` → **all unit (48/48), integration (`acp` 21/21, `screen_identity` 4/4, `stored_sign_in` 3/3, `subagents` 1/1, `unified_grok` 4/4), and doc tests passed**, followed by `cargo test --locked -p goat2-engine-cursor --lib auth::tests` (**9/9 passed**, with valid v1 `stored_sign_in` fixture + grandchild PID reap verification).
+  - `cargo test --locked -p goat2-host-engines --lib auth` → **10/10 passed** (including `barrier_tests`).
+  - `cargo test --locked -p goat2-host --test core_behaviour provider_auth_barrier` → **4/4 passed**, including end-to-end `a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn` proving Account A's warm ACP session is recycled before Account B's follow-up turn on the same thread.
 - **Static & Hygiene Gates (all exited 0):**
   - `cargo fmt --check`
-  - `cargo clippy --locked -p goat2-engine-cursor -p goat2-host-ws --all-targets -- -D warnings`
+  - `cargo clippy --locked -p goat2-engine-cursor -p goat2-host-engines -p goat2-host-ws --all-targets -- -D warnings`
   - `pnpm --filter @goat2/web typecheck`
   - `pnpm check:ratchets` (`file-lines-over-1000: 0 / 0`, all ratchets pass)
   - `pnpm check:i18n` (9 locales, 11,394 keys, 0 missing, 0 hard-coded UI text)
@@ -82,7 +84,8 @@
   - `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` → `0`
 
 ### Independent Review & Discipline Gate
-- *(Pending exact-head `node scripts/check-discipline.ts origin/goat2 HEAD` and independent `gpt-6.3-astra` `high/default` review.)*
+- **Round 1 (`gpt-6.3-astra`, `high/default`, reviewed `f217c54146d`):** `P0: 0 | P1: 1 | P2: 6 | P3: 3` — caught that Cursor `Change account` cleared `stored_sign_in` on disk without recycling already-live Cursor ACP processes (`recycles_sessions_on_auth_change` only matched Antigravity), plus 6 P2 edge cases (`Workspace` tier key wiping `inviteSuccess`, silent `503→404/500` leaving `loading`, `refreshCloudMeshJoinQr` missing `accountEpoch`/requestId guard, installing provider bypassing `isStartableProviderEntry`, authenticated async auth failure hiding alternatives, and grandchild PID reap proof) and 3 P3 test/doc polishes. All 1 P1 + 6 P2 + 3 P3 resolved in Round 2.
+- **Round 2 (`gpt-6.3-astra`, `high/default`):** *(Pending final exact-head verification.)*
 
 ### NOT RUN
 - `NOT RUN:` Whole-workspace `cargo test --workspace` and `ci:*` GitHub workflows (`20261215.2` freeze active; targeted changed-crate tests + Clippy + Web/ratchet/i18n/Playwright gates run locally).

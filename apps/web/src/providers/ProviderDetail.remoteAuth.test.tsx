@@ -279,4 +279,34 @@ describe("ProviderDetail remote & headless authentication UX", () => {
       payload: { instanceId: "cursor", methodId: "api-key" },
     });
   });
+
+  it("shows failure message and alternative methods when Change account fails asynchronously on an authenticated provider", () => {
+    const port = makePort(async () => ({}));
+    const cursorEntry: ServerProviderEntry = {
+      ...claudeBase(),
+      instanceId: "cursor",
+      driver: "cursor",
+      probe: {
+        ...claudeBase().probe,
+        status: "ready",
+        auth: { ...claudeBase().probe.auth, status: "authenticated", email: "user@example.com" },
+      },
+      authFlow: {
+        instanceId: "cursor",
+        phase: "failed",
+        flowId: "cursor-switch-failed",
+        authorizationUrl: null,
+        expiresAt: null,
+        message: "Cursor exited without confirming authentication.",
+        methods: [
+          { id: "browser", name: "Sign in with Cursor", description: null, type: "agent" },
+          { id: "api-key", name: "Use Cursor API key", description: null, type: "credentials" },
+        ],
+        interaction: null,
+      },
+    };
+    const container = mountDetail(cursorEntry, port);
+    expect(container.textContent).toContain("Cursor exited without confirming authentication.");
+    expect(container.querySelector("[data-failed-auth-alternatives]")).not.toBeNull();
+  });
 });
