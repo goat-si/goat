@@ -71,12 +71,15 @@ function useParkRouteWarmupsWhileHistoryArrives(
   showing: boolean,
   holdRouteWarmups: (() => () => void) | undefined,
 ) {
-  const status = useAtomValue(ref === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(ref));
-  const error = useAtomValue(ref === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(ref));
+  // Read nothing where no hold could apply (off screen, background, offline, ambiguous chat, no
+  // hold from the shell). The chat preview keeps its own subscription either way.
+  const watched = showing && holdRouteWarmups !== undefined ? ref : null;
+  const status = useAtomValue(watched === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(watched));
+  const error = useAtomValue(watched === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(watched));
   // Keyed by the conversation, so moving to another arriving chat takes a fresh hold and bound.
   const arriving =
-    showing && ref !== null && error === null && (status === "empty" || status === "synchronizing")
-      ? `${ref.environmentId}\u0000${ref.threadId}`
+    watched !== null && error === null && (status === "empty" || status === "synchronizing")
+      ? `${watched.environmentId}\u0000${watched.threadId}`
       : null;
   // oxlint-disable-next-line goat/react-effect-budget -- Hold speculative module work until the opened chat's history settles, bounded.
   useEffect(() => {

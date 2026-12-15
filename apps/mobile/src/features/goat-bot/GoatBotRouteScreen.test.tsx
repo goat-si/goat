@@ -35,6 +35,7 @@ const route = vi.hoisted(() => ({
   refusedBy: null as string | null,
   historyStatus: "live" as string,
   historyError: null as unknown,
+  historyReads: [] as string[],
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -77,8 +78,14 @@ vi.mock("../../state/threads", async () => {
   return {
     threadEnvironment: { visit: "visit" },
     environmentThreadDetails: {
-      statusAtom: () => Atom.make(route.historyStatus),
-      errorAtom: () => Atom.make(route.historyError),
+      statusAtom: (ref: { threadId: string }) => {
+        route.historyReads.push(`status:${ref.threadId}`);
+        return Atom.make(route.historyStatus);
+      },
+      errorAtom: (ref: { threadId: string }) => {
+        route.historyReads.push(`error:${ref.threadId}`);
+        return Atom.make(route.historyError);
+      },
     },
   };
 });
@@ -529,4 +536,69 @@ it("parks nothing when the shown bot has several open chats, since the route can
   }
   route.member = null;
   route.historyStatus = "live";
+});
+
+it("reads no history status while the hold cannot apply, and leaves the chat preview's reads alone", async () => {
+  const tabs = [{ threadId: "opening-thread" }, { threadId: "side-chat" }];
+  const cases: ReadonlyArray<readonly [string, () => void, Partial<RouteProps>?]> = [
+    ["offscreen", () => { route.focused = false; }],
+    ["background", () => { route.foreground = false; }],
+    ["offline", () => { route.connected = false; }],
+    ["several open chats", () => {
+      route.main = { botId: "main", environmentId: "env", sessionThreadId: "opening-thread", chatTabs: tabs };
+    }],
+    ["no hold from the shell", () => {}, { holdRouteWarmups: undefined } as Partial<RouteProps>],
+  ];
+  for (const [label, setUp, override] of cases) {
+    const chat = openChat("synchronizing");
+    setUp();
+    route.historyReads = [];
+    route.previewRefs = [];
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<GoatBotRouteScreen {...props} {...override} />));
+    expect(route.historyReads, label).toEqual([]);
+    expect(route.previewRefs, label).toContainEqual({ environmentId: "env", threadId: "opening-thread" });
+    chat.schedule();
+    chat.flushIdle();
+    expect(chat.warm, label).toHaveBeenCalledExactlyOnceWith("goat-bot");
+    await act(async () => root.unmount());
+    route.main = null;
+  }
+  // Shown, in the foreground and connected: the same conversation's status and error are read.
+  openChat("synchronizing");
+  route.historyReads = [];
+  const view = await mount();
+  expect(new Set(route.historyReads)).toEqual(new Set(["status:opening-thread", "error:opening-thread"]));
+  await view.unmount();
+  route.historyStatus = "live";
+});
+
+it("composes with Bot Home's roster hold: parked work waits for whichever hold ends last", async () => {
+  // holdConversationRoutePreloads (Bot Home's roster hold) wraps this same counter.
+  for (const order of ["roster first", "history first"] as const) {
+    const chat = openChat("synchronizing");
+    const roster = holdRoutePreloads();
+    const view = await mount();
+    chat.schedule();
+    chat.flushIdle();
+    if (order === "roster first") {
+      roster();
+      chat.flushIdle();
+      expect(chat.warm, order).not.toHaveBeenCalled();
+      route.historyStatus = "live";
+      await view.show();
+    } else {
+      route.historyStatus = "live";
+      await view.show();
+      chat.flushIdle();
+      expect(chat.warm, order).not.toHaveBeenCalled();
+      roster();
+    }
+    chat.flushIdle();
+    expect(chat.warm, order).toHaveBeenCalledExactlyOnceWith("goat-bot");
+    roster();
+    await view.unmount();
+    chat.flushIdle();
+    expect(chat.warm, order).toHaveBeenCalledTimes(1);
+  }
 });

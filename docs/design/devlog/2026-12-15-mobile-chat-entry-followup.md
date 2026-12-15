@@ -137,3 +137,25 @@ Proofs:
 The previous residual about multi-chat bots holding on the main session thread's status is closed.
 
 NOT RUN: devices and simulator, device timing, GitHub CI.
+
+## Follow-up 2: no status reads where the hold cannot apply (2026-12-15)
+
+An integration audit of `8ccb5c8d02d` saw the route read the thread status and error atoms even
+when no hold could apply. The route now reads them only for the shown conversation while it is
+focused, in the foreground, connected, a single open chat, and the shell passed a hold function.
+Otherwise it reads the constant "none" atoms. The chat preview (`useMobileBotPreview`) keeps its
+own subscription in every case. The per-conversation key and its fresh 4 s bound are unchanged.
+
+Proofs:
+- Red with the tests only: `GoatBotRouteScreen.test.tsx` gave 1 failed and 16 passed. Off screen,
+  the route still read `status:opening-thread` and `error:opening-thread`.
+- Green: the off-screen, background, offline, several-open-chats and no-hold cases each record 0
+  status or error reads. Each still shows the preview reading the chat and runs the warmup once. A
+  shown, connected chat reads exactly that conversation's status and error.
+- Composition: with Bot Home's roster hold and the history hold both active, parked work waits for
+  whichever ends last, in both release orders, and runs once. `holdConversationRoutePreloads` wraps
+  the same counter, as `useSelectWorkspaceDetail.test.ts` already shows.
+- The 7 related files gave 45 passed. Mobile typecheck, `pnpm lint:oxlint`,
+  `check-frontend-layers.py` (0 new) and `git diff --check` exit 0. `pnpm check:ratchets` exits 0 (`frontend-layer-violations` 0/0). The goat-bot, workspace and layout folders give 212 files and 1974 tests passed, with no skips.
+
+NOT RUN: devices and simulator, device timing, GitHub CI.
