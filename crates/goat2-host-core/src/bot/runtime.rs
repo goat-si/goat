@@ -35,9 +35,6 @@ use crate::api::{
 use crate::core::{ChildOutcome, Host};
 use crate::engine::EngineInput;
 
-/// Upper bound shared by Auto Hub archive v1 readers and bot input admission.
-pub const HUB_MAX_BLOB_BYTES: usize = 32 * 1024 * 1024;
-
 /// Builds one host's bot runtime (`HostOptions.bot_runtime`): every `Host::open` gets its own.
 pub type BotRuntimeFactory = fn() -> Arc<dyn BotRuntime>;
 

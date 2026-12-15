@@ -171,6 +171,17 @@ impl Cancelled {
     }
 }
 
+/// Whether a published line cancelled this input. Read inside the append's publication order, so
+/// a cancel appended before the receipt line is always seen ([commit]).
+fn is_cancelled(host: &Host, input: &InputId) -> bool {
+    host.bot_services()
+        .cancelled
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .ids
+        .contains(input)
+}
+
 /// Under the guards lock: when this message was cancelled, its guard ends here (no line).
 fn forget_cancelled(host: &Host, guards: &mut Guards, input: &InputId) -> bool {
     let cancelled = host
@@ -351,7 +362,9 @@ fn note_cancelled(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogL
             _ => None,
         })
         .collect();
-    if ids.is_empty() || !super::registry::is_bot_thread(host, thread) {
+    // Every thread whose person's messages get a guard ([crate::bot::input_accepted]): the
+    // session, its tabs and channel conversations.
+    if ids.is_empty() || !host.is_bot_conversation(thread) {
         return;
     }
     {
@@ -728,9 +741,31 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
         text,
         source: Some(source.wire()),
     });
-    if let Err(err) = host.append(&p.thread, vec![event]) {
-        tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, %err, "bot receipt not written");
-        return Committed::Failed;
+    // Decided under the thread's publication order: a cancel appended first has been published
+    // (and noted) by then, so the line never follows the cancel in the log.
+    let mut cancelled = false;
+    let appended = host.append_decided(&p.thread, |_| {
+        cancelled = is_cancelled(host, input);
+        if cancelled {
+            Vec::new()
+        } else {
+            vec![event.clone()]
+        }
+    });
+    if cancelled {
+        forget_cancelled(host, &mut guards, input);
+        return Committed::Cancelled;
+    }
+    match appended {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, "bot receipt not written: thread missing");
+            return Committed::Failed;
+        }
+        Err(err) => {
+            tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, %err, "bot receipt not written");
+            return Committed::Failed;
+        }
     }
     if let Some(p) = guards.pending.get_mut(input) {
         p.receipt = Some(source);

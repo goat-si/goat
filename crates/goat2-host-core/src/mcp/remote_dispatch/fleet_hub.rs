@@ -393,31 +393,6 @@ async fn hub_handshake(
 
 /// A fresh authenticated RPC, including the first contact with an unjoined desktop.
 pub async fn fleet_hub_rpc(host: &Host, device_id: &str, request: Value) -> Result<Value, String> {
-    fleet_hub_rpc_with_features(host, device_id, request)
-        .await
-        .map(|(reply, _)| reply)
-}
-
-/// Local information from the authenticated hello on this exact RPC. Kept
-/// outside the wire reply so strict older Hub readers can still be probed.
-#[derive(Clone, Copy)]
-pub struct FleetHubFeatures {
-    pub boards: bool,
-}
-
-impl FleetHubFeatures {
-    fn from_client(client: &PeerRpcClient) -> Self {
-        Self {
-            boards: client.supports(goat2_host_peer::peer::MESH_CAP_BOARD),
-        }
-    }
-}
-
-pub async fn fleet_hub_rpc_with_features(
-    host: &Host,
-    device_id: &str,
-    request: Value,
-) -> Result<(Value, FleetHubFeatures), String> {
     if !valid_hub_request(&request) {
         return Err("Invalid Fleet Hub request".into());
     }
@@ -446,7 +421,6 @@ pub async fn fleet_hub_rpc_with_features(
             if !grant.verified(host).await {
                 return Err(DENIED);
             }
-            let features = FleetHubFeatures::from_client(&client);
             let body = PeerRpcBody::FleetHub {
                 v: 1,
                 scope: grant.scope.clone(),
@@ -467,7 +441,7 @@ pub async fn fleet_hub_rpc_with_features(
             if reply.v != 1 || reply.scope != grant.scope || !bounded(&reply.reply) {
                 return Err(DENIED);
             }
-            Ok((reply.reply, features))
+            Ok(reply.reply)
         };
         tokio::select! {
             biased;
