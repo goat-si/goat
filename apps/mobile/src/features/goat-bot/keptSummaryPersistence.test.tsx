@@ -1261,3 +1261,109 @@ it("restores the latest safe profile after an edit, never a stale photo or priva
     expect((await app.restore())?.data[0]).not.toHaveProperty("avatarCrop");
   }
 });
+
+import * as conversation from "../../connection/conversation-cache";
+import * as hotShell from "../../persistence/hot-shell-store";
+import { installDisplayStore, clearDisplayData } from "../../persistence/pairedDisplayCache";
+
+function linkedRoster() {
+  const rows = new Map<string, { seq: number; payload: string }>();
+  const native: conversation.ConversationCacheNative = {
+    start: async () => undefined,
+    saveBaseline: vi.fn(async (key: string, seq: number, payload: string) => {
+      rows.set(key, { seq, payload });
+      return { status: "saved" as const };
+    }),
+    loadBaseline: vi.fn(async (key: string) => rows.get(key) ?? null),
+    listScopes: vi.fn(async () => [...rows.keys()]),
+    removeScopes: vi.fn(async (keys: readonly string[]) => { for (const key of keys) rows.delete(key); }),
+    clear: async () => rows.clear(),
+  };
+  const resolve = vi.spyOn(conversation, "resolveConversationCacheNative").mockResolvedValue(native);
+  const durable = vi.spyOn(hotShell, "isDurableHotShellStorageAvailable").mockReturnValue(true);
+  const key = NodeCrypto.randomBytes(32);
+  const seal = vi.fn(async (value: string) => {
+    const iv = NodeCrypto.randomBytes(12);
+    const cipher = NodeCrypto.createCipheriv("aes-256-gcm", key, iv);
+    const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64");
+  });
+  const open = vi.fn(async (raw: string) => {
+    const bytes = Buffer.from(raw, "base64");
+    const cipher = NodeCrypto.createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+    cipher.setAuthTag(bytes.subarray(12, 28));
+    return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString();
+  });
+  const stop = installDisplayStore({
+    kv: hotShell.createMemoryKvBackend(), now: () => Date.now(), seal, open,
+    scopes: async () => { throw new Error("Unexpected second credential wave"); },
+  });
+  return { native, rows, seal, open, durable, resolve, [Symbol.dispose]() {
+    stop();
+    durable.mockRestore();
+    resolve.mockRestore();
+  } };
+}
+
+it("publishes one sealed roster through Rust and never restores an orphan", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  const path = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+  {
+    await using app = device.open();
+    app.pair("first");
+    await app.save("Atlas", now, { avatarImageUrl: path, avatarCrop: "square" });
+    expect(linked.rows.size).toBe(1);
+    expect(JSON.stringify([...linked.rows])).not.toMatch(/Atlas|avatars|private-thread|first/);
+    expect(JSON.stringify(device.inspect())).not.toMatch(/Atlas|avatars|private-thread|first/);
+    expect(linked.seal.mock.calls[0]?.[0]).not.toMatch(/Private instructions|private-thread/);
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect((await app.restore())?.data[0]).toMatchObject({ name: "Atlas", avatarImageUrl: path, avatarCrop: "square" });
+  expect(linked.native.loadBaseline).toHaveBeenCalledTimes(1);
+  await device.run(Effect.flatMap(MobileDatabase, db => db.deleteBotSummaryCache(env)));
+  expect(await app.restore()).toBeNull();
+});
+
+it("keeps a scoped purge marker through LRU when the secure marker is missing", async () => {
+  using device = phone();
+  {
+    await using app = device.open();
+    app.pair("first");
+    await app.save("Before");
+    await device.run(Effect.flatMap(MobileDatabase, db =>
+      db.saveCache(env, "shell", "goat-bot-summary-purge", 1, "null").pipe(
+        Effect.andThen(db.pruneLruCache!({ maxBytes: 0, maxThreads: 0 })),
+      )));
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect(await app.restore()).toBeNull();
+});
+
+it("retires a same-key Pen pairing on a new pairedAt, preserving label changes", async () => {
+  using device = phone();
+  await using app = device.open();
+  const records = penMachineRecords(secureStore);
+  const machine = {
+    nodeId: "a".repeat(26), noisePub: "fixture", phoneKeyRef: "goat.pen.key.same",
+    label: "Studio", relays: [], pairedAt: now, environmentId: env,
+  };
+  await records.set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture");
+  const target = penMachineTarget(machine, env, machine.label);
+  app.registry.set(environmentCatalog.catalogValueAtom as never, {
+    isReady: true, entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]),
+  } as never);
+  app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+    Option.some({ target, httpAuthorization: null }) as never);
+  await app.save("Old");
+  const lease = app.persistence.store.lease(env);
+  await records.set(machine.nodeId, JSON.stringify({ ...machine, label: "Office" }));
+  expect(app.persistence.store.isCurrent(lease)).toBe(true);
+  await records.set(machine.nodeId, JSON.stringify({ ...machine, pairedAt: now + 1 }));
+  expect(app.persistence.store.isCurrent(lease)).toBe(false);
+  await app.persistence.store.maintain(now);
+  expect(keptRows(device)).toEqual([]);
+});
