@@ -42,7 +42,6 @@ import {
   startHostedQrLogin,
   useHostedQrLoginStore,
 } from "../hosted/hostedQrAuth.ts";
-import { HostedQrLoginPanel } from "../hosted/HostedQrLoginPanel.tsx";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon, SmartphoneIcon } from "../solarEntry.ts";
 import {
@@ -66,6 +65,9 @@ import {
 // (apps/web/scripts/check-entry-bundle.mjs). Starting a sign-in fetches it ahead of the join; a gate that opens on a join
 // already running fetches it on mount. A chunk that did not load says so in the panel's place, with a retry.
 const AccountMeshJoinPanel = deferredSurface(() => import("./AccountMeshJoinPanel.tsx").then((m) => m.AccountMeshJoinPanel), {
+  failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} />,
+});
+const HostedQrLoginPanel = deferredSurface(() => import("../hosted/HostedQrLoginPanel.tsx").then((m) => m.HostedQrLoginPanel), {
   failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} />,
 });
 /** Fetch the mesh join panel ahead of use. Never rejects: a failed fetch shows where the panel goes. */
@@ -918,7 +920,7 @@ export function CloudAuthGate({
                   className="goat2-onb-btn-secondary"
                   data-auth-gate-hosted-qr=""
                   disabled={snap.busyAction !== null}
-                  onClick={() => void startHostedQrLogin()}
+                  onClick={() => { void HostedQrLoginPanel.preload().catch(() => undefined); void startHostedQrLogin(); }}
                   style={SECONDARY_BTN}
                 >
                   <SmartphoneIcon size={15} />
