@@ -19,13 +19,33 @@ There is no corresponding v1 GOAT 2 feed implementation to lift.
 
 ## C4 design and acceptance
 
-- Default on, honor stored false, propagate through the existing native theme. No wire or RowBatch changes. Use the existing enriched renderer for viewers with a lightweight literal-dollar guard. Preserve authored code, links, copy and the explicit math-fence option. Do not import remark or JS KaTeX into startup or feed paths.
+- Default on, honor stored false, propagate through the existing native theme. No wire or RowBatch changes. Use the existing enriched renderer for viewers with a four-delimiter display transformation as specified below. Preserve authored code, links, copy and the explicit math-fence option. Do not import remark or JS KaTeX into startup or feed paths.
 - Extend the existing Swift/Kotlin opaque-span index and marker scan in place. Emit only closed nonempty pairs with matching widths, single-dollar flanking and code/escape precedence. Reject cross-code, currency and sigil lookalikes. Keep original delimiters for fallback, accessibility and row copy. Preserve Korean text verbatim. Limit expression size. Incomplete tokens stay source until closed. No second document parse, new bridge payload, JS typesetting or wholesale list replacement.
-- Follow 96445c54a5 (#6044), 322c3d3485 (#6040) and c9d584c330 (#5958). Reuse block views, iOS FeedMarkdownRenderCache (128 rows), Android MarkdownCache (256 KiB bound) and stable prefix/tail updates. Keep plain text on the original allocation shortcut. No math queues, spans or bitmap work for plain rows.
+- Follow 96445c54a5 (#6044), 322c3d3485 (#6040) and c9d584c330 (#5958). Reuse block views, iOS FeedMarkdownRenderCache (128 rows), Android per-row MarkdownCache and separate styled-text cache (256K characters, GoatThreadFeedView.kt:37) and stable prefix/tail updates. Keep plain text on the original allocation shortcut. No math queues, spans or bitmap work for plain rows.
 - Use the existing RaTeX iOS pod bridge and Android 0.1.15 library on one bounded worker per platform. Only visible drawing requests work. Coalesce equal requests, cap pending work and bitmap bytes, cache width, height, baseline and pixels by TeX, mode, available width, scaled font and resolved ink/theme. Cache failures too. Keep caches independent of view lifetimes.
 - Reserve deterministic metrics before measurement. Use NSTextAttachment and ReplacementSpan inside recycled text blocks, with horizontal overflow for long standalone displays. Paint into the same bounds after completion. No post-render height mutation. Guard redraws with live row identity, content version and attachment/binding identity, never store a cell in the cache. Invalid formulas keep readable source. No WebViews or external requests.
 - RED first with native shared fixtures, Kotlin JUnit, viewer/React and mapper tests. Exercise all six inline cases and the Korean display, headings, lists, table cells, escapes, code, mixed prices/skills, streaming, invalid input, cache reuse and stale/offscreen completions. Recheck FeedPerformanceAndSemanticsTest, threadFeedNativePerf and Bot mapper. Native frame budgets are 16.7/8.3 ms at 60/120 Hz. Unit counters cannot prove device frame times.
 - Run mobile tests, compiler coverage, release Kotlin and debug tests, recursive typecheck, oxlint, ratchets, nine catalogs, discipline and diff checks. Independent exact-head review before one push and Ready PR. Coordinator owns Release Hermes, Swift interaction runs and paired screenshot evidence on Mac. Unrelated Markdown subset gaps above remain separate work.
+
+### D-1 revision after review of a584ce60cf
+
+The reviewer reproduced a P1 at the enriched parser boundary. With math enabled, MD4C
+(enrmrkd.c:3158,3336,3700 in the installed mobile fork) misses `$x$는`, consumes a
+partial bracket slash, and accepts bracket pairs across code. Before passing the viewer
+**display copy** to EnrichedMarkdownText, protect code spans, fences and destinations,
+recognize all four forms with the same guards as the feed, escape rejected delimiters
+(including literal bracket backslashes), and use bracket syntax for dollar formulas
+adjacent to letters where the fork would miss the closing or opening mark. Preserve the
+original source for actions and edits. Pin a test against the installed C parser with
+mobile flags that asserts observed text, code and math events including Korean. Keep
+multiline displays together in the streaming splitter, with matching closers. Blank
+paragraph boundaries in native Markdown delimit blocks. Display promotion applies to
+standalone paragraphs. Test normal multiline displays and incomplete prefixes.
+
+On reuse, scope content versions to a block binding within the row. Preserve outstanding
+work for an unchanged prefix when only the tail version advances. Require live row ID,
+binding generation and current range/key before any delayed paint. A hit must never
+rebuild a cell, even when a restored styled entry has new owners.
 
 ## Verification
 
