@@ -106,6 +106,10 @@ const MERGES: [&str; 2] = [
     "INSERT INTO message_search(message_search, rank) VALUES('merge', ?1)",
     "INSERT INTO pair_search(pair_search, rank) VALUES('merge', ?1)",
 ];
+const OPTIMIZES: [&str; 2] = [
+    "INSERT INTO message_search(message_search) VALUES('optimize')",
+    "INSERT INTO pair_search(pair_search) VALUES('optimize')",
+];
 
 fn merge(conn: &Connection, sql: &str, pages: i32) -> rusqlite::Result<bool> {
     let before = conn.total_changes();
@@ -327,17 +331,15 @@ impl Compactor<'_> {
         {
             return Ok(None);
         }
-        // https://sqlite.org/fts5.html#the_optimize_command
-        // Only the first step is negative: include below-threshold segments,
-        // then resume with positive steps even if new writes arrive.
-        for sql in MERGES {
-            let mut pages = -MERGE_PAGES;
-            loop {
-                match self.step(MERGE_BUDGET, |conn| merge(conn, sql, pages))? {
-                    Some(true) => pages = MERGE_PAGES,
-                    Some(false) => break,
-                    None => return Ok(None),
-                }
+        // https://sqlite.org/fts5.html#the_optimize_command: one statement per table, so a
+        // deadline rolls it back whole. (Starting an incremental optimize with a negative merge
+        // and continuing it with positive steps left a real 39 MB index larger than before.)
+        for sql in OPTIMIZES {
+            if self
+                .step(self.budget, |conn| conn.execute(sql, []).map(|_| ()))?
+                .is_none()
+            {
+                return Ok(None);
             }
         }
         loop {
