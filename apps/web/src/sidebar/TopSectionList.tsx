@@ -110,21 +110,21 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
       actions?.menu(keyOf(thread), { x: event.clientX, y: event.clientY }, true);
     };
     return (
-      <li key={id} className="group/shortcut mx-0.5 flex min-w-0 list-none items-center rounded-md hover:bg-sidebar-accent">
+      <li key={id} className="group/sidebar-row mx-0.5 flex min-w-0 list-none items-center rounded-md hover:bg-sidebar-accent">
         <button type="button" data-top-member={id} aria-current={active === id ? "page" : undefined}
           onClick={() => actions?.open(id)} onContextMenu={openMenu}
-          className="min-w-0 flex-1 cursor-pointer rounded-md px-2.5 py-1 text-left text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring aria-current:bg-sidebar-row-active">
+          className={"min-w-0 flex-1 cursor-pointer rounded-md px-2.5 py-1 text-left text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring" + (active === id ? " bg-sidebar-row-active" : "")}>
           <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
             {provider ? <ProviderInstanceIcon driverKind={provider.driverKind} displayName={provider.displayName}
               accentColor={provider.accentColor} acpRegistryAgentId={provider.acpRegistryAgentId}
               acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" /> : null}
-            <span dir="auto" className="truncate">{thread.title}</span>
-            {card.needsYou || card.unread ? <span className="size-1.5 shrink-0 rounded-full bg-[var(--signal-needs)]" /> : null}
+            <span dir="auto" className={card.unread ? "truncate font-semibold" : "truncate"}>{thread.title}</span>
+            {card.needsYou ? <span className="size-1.5 shrink-0 rounded-full bg-info" /> : null}
           </span>
           <span className="block truncate text-xs text-sidebar-muted-foreground">{project}{card.machine ? " · " + card.machine.name : ""}</span>
         </button>
         <button type="button" aria-label={t("orchestration.section.moreActionsFor", { title: thread.title })}
-          className={iconButton + " opacity-0 group-hover/shortcut:opacity-100 focus-visible:opacity-100"}
+          className={iconButton + " opacity-0 group-hover/sidebar-row:opacity-100 focus-visible:opacity-100"}
           onClick={event => {
             const rect = event.currentTarget.getBoundingClientRect();
             actions?.menu(keyOf(thread), { x: rect.right, y: rect.bottom }, true);

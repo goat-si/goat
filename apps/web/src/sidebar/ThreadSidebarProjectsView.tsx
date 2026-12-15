@@ -527,10 +527,10 @@ export function ThreadSidebarProjectsView({
     });
   }
 
-  const snoozedList: ReadonlyArray<EnvironmentThreadShell> =
-    snoozedRowsProp !== undefined
-      ? snoozedRowsProp
-      : derivedSnoozed.toSorted((a, b) => wakeMsOf(a) - wakeMsOf(b));
+  // A hidden launcher can release a snoozed child after the original shelf was partitioned.
+  const snoozedList = derivedSnoozed.length === 0
+    ? snoozedRowsProp ?? []
+    : [...(snoozedRowsProp ?? []), ...derivedSnoozed].sort((a, b) => wakeMsOf(a) - wakeMsOf(b));
   const visibleSnoozed = snoozedOpen
     ? snoozedList
     : snoozedList.filter((thread) => keyOf(thread) === activeRootKey);
