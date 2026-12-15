@@ -3,11 +3,18 @@
 //! The port speaks the wire types of `goat2_contracts::board`. The caller is always the authenticated
 //! principal the host resolved (the person's session or the calling thread), never a field of the input.
 //! The engine and its file store live in `goat2_board`; [StoreBoardService] serves this port from any
-//! [goat2_board::store::BoardStore].
+//! [goat2_board::store::BoardStore], and [HostBoardRuntime] is the one the host opens over its threads
+//! folder. The engine types host crates need are re-exported here, so they reach the board through
+//! this crate alone.
 
+mod admission;
 mod dispatch;
+mod effects;
+mod runtime;
 mod store_service;
 
+#[cfg(test)]
+mod runtime_tests;
 #[cfg(test)]
 mod tests;
 
@@ -20,8 +27,20 @@ use goat2_contracts::{
     BoardWaitResult,
 };
 
+pub use admission::{
+    AttachmentBlobIndex, AttachmentHold, BoardAttachments, THREAD_BLOBS_DIR, ThreadBlobAttachments,
+};
 pub use dispatch::{BoardTool, dispatch_tool};
+pub use effects::{BoardEffectHub, BoardEffectListenerId};
 pub use goat2_board::AuthenticatedPrincipal as BoardCaller;
+pub use goat2_board::delivery::DeliveryIntent;
+pub use goat2_board::store::{BoardStore, FileBoardStore, PostOutcome, TombstoneOutcome};
+pub use goat2_board::validate::{AdmittedAttachment, AttachmentAdmission, NoAttachments};
+pub use goat2_board::{
+    AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, Clock, FixedClock,
+    SystemClock,
+};
+pub use runtime::HostBoardRuntime;
 pub use store_service::{BoardEffects, StoreBoardService};
 
 /// A refused board call, as the wire reports it.

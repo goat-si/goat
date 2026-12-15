@@ -313,7 +313,11 @@ export interface FeedEvents {
   /** Sent only when the pin state or the near-bottom state changes, never per frame. */
   readonly onScrollPositionChange: { readonly pinned: boolean; readonly nearBottom: boolean };
   /** First and last rows at least partly visible; sent when scrolling settles or a batch lands, only on change. */
-  readonly onVisibleRangeChange: { readonly firstRowId?: string | null; readonly lastRowId?: string | null };
+  readonly onVisibleRangeChange: {
+    readonly firstRowId?: string | null;
+    readonly lastRowId?: string | null;
+    readonly revision?: number;
+  };
   /** A tap on empty feed space (no row under it). */
   readonly onBackgroundTap: Record<string, never>;
   /** A footer action under a user or assistant message. */

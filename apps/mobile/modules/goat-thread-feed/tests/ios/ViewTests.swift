@@ -98,9 +98,39 @@ private func checkFormulaReentry() {
   check(scroll.retryFormulaPaints() == 0, "stale completion cannot repaint a replacement")
 }
 
+private func checkVisibleRangeDeltaCoalescing() {
+  let feed = makeFeed()
+  let initial = #"{"op":"resetWindow","rows":[{"id":"u","kind":"user","text":{"base":0,"value":"Hi"}},{"id":"a","kind":"assistant","text":{"base":0,"value":"H"}}]}"#
+  feed.apply(batch(0, 1, initial))
+  feed.collectionView.layoutIfNeeded()
+  let afterInitial = feed.onVisibleRangeChange.sent.count
+  check(afterInitial >= 1, "initial window emits visible range")
+  check((feed.onVisibleRangeChange.sent.last?["revision"] as? Int) == 1, "initial range tags revision 1")
+
+  // Repeated text-only deltas with an unchanged viewport must not emit extra visible-range bridge events.
+  var offset = 1
+  for rev in 1..<6 {
+    let chunk = "x"
+    feed.apply(batch(rev, rev + 1, #"{"op":"appendText","id":"a","lane":"text","offset":\#(offset),"text":"\#(chunk)","base":0}"#))
+    feed.collectionView.layoutIfNeeded()
+    offset += 1
+  }
+  check(feed.onVisibleRangeChange.sent.count == afterInitial,
+        "text-only deltas with unchanged viewport emit zero extra visible-range events")
+
+  // Structural insertion between existing endpoints clears lastVisibleRange and emits with the new revision.
+  feed.apply(batch(6, 7, #"{"op":"insert","afterId":"u","rows":[{"id":"unread-divider","kind":"separator","label":"New"}]}"#))
+  feed.collectionView.layoutIfNeeded()
+  check(feed.onVisibleRangeChange.sent.count == afterInitial + 1,
+        "structural divider insert emits a fresh visible-range event even with identical endpoints")
+  check((feed.onVisibleRangeChange.sent.last?["revision"] as? Int) == 7,
+        "structural insert visible-range event tags revision 7")
+}
+
 func runViewTests() {
   checkFormulaReentry()
   checkShortFeedInsets()
+  checkVisibleRangeDeltaCoalescing()
   check(FeedTheme.decode(themeJSON()) != nil, "theme decodes")
   check(FeedTheme.decode(themeJSON().replacingOccurrences(of: "\"#808080\"", with: "\"oklch(0.2 0 0)\"")) == nil,
         "theme refuses colors it cannot draw")

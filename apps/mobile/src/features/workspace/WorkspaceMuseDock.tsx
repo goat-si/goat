@@ -26,6 +26,7 @@ import { NAVIGATION_TAB_ORDER, type NavigationTab } from "./navigation-tab-order
 import { WORKSPACE_TAB_LABELS } from "./navigation-tabs";
 import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
+import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
   dockIndicator,
@@ -77,6 +78,7 @@ export function WorkspaceMuseDock(props: {
   const gt = useSafeGT();
   const workspace = useWorkspaceTabs();
   const selectTab = useSelectWorkspaceTab();
+  const selectDetail = useSelectWorkspaceDetail();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
@@ -157,7 +159,7 @@ export function WorkspaceMuseDock(props: {
       if (props.onMessageGoat) {
         props.onMessageGoat();
       } else {
-        navigation.navigate("GoatBot", {});
+        selectDetail({ name: "GoatBot", params: {} });
       }
       return;
     }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { EnvironmentId } from "@goat2/contracts";
-import { act, Profiler, forwardRef, StrictMode, useImperativeHandle, type ReactNode } from "react";
+import { Activity, act, Profiler, forwardRef, StrictMode, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -37,6 +37,8 @@ const calls = vi.hoisted(() => ({
   openFile: vi.fn(async () => {}),
   openExternal: vi.fn(async () => true),
   copy: vi.fn(async () => true),
+  viewable: vi.fn(),
+  backgroundTap: vi.fn(),
 }));
 const live = vi.hoisted(() => ({ listeners: new Set<() => void>(), text: new Map<string, string>() }));
 
@@ -645,4 +647,361 @@ it("treats ERR_FEED_BACKEND_UNAVAILABLE as terminal and falls back to RN immedia
   await show(props([bot("b1", "Current")]));
   expect(byTestId("rn-feed")).not.toBeNull();
   expect(feed.applyCalls).toBe(1);
+});
+
+it("activates native feed on unread entry with visibleRangeRevision=1 and matches ranges in both iOS (event-before-ack) and Android (event-after-ack) orders without settling a late divider from a stale revision", async () => {
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // iOS order: onVisibleRangeChange arrives BEFORE applyRowBatch promise resolves.
+  const ack1 = Promise.withResolvers<void>();
+  feed.ack = ack1.promise;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "news")], {
+      onViewableIndexes: calls.viewable,
+      onBackgroundTap: calls.backgroundTap,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  expect(byTestId("native-feed")).not.toBeNull();
+  expect(byTestId("rn-feed")).toBeNull();
+  // Fire iOS early event for revision 1 BEFORE ack1 resolves.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+  // Now ack1 resolves -> revision 1 matches -> delivers viewable index [2] (divider at index 1 is above).
+  feed.ack = null;
+  await act(async () => {
+    ack1.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+
+  // Background tap forwards cleanly.
+  await nativeEvent("onBackgroundTap", {});
+  expect(calls.backgroundTap).toHaveBeenCalledOnce();
+
+  // Android order & late divider: stale revision event (< divider batch revision) must NEVER settle.
+  calls.viewable.mockClear();
+  await show(
+    props([user("u1", "hi"), bot("b1", "news"), bot("b2", "newer")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  // Insert late unread divider at revision 3, holding ack so revision 2 event arrives before batch 3 applies.
+  const ack3 = Promise.withResolvers<void>();
+  feed.ack = ack3.promise;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "news"), bot("b2", "newer")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b2", revision: 2 });
+  feed.ack = null;
+  await act(async () => {
+    ack3.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  // Stale revision 2 event spanning u1..b2 must NOT have settled divider at index 1.
+  expect(calls.viewable).not.toHaveBeenCalled();
+  // Fresh post-apply revision 3 event settles properly.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "unread-divider", lastRowId: "b2", revision: 3 });
+  expect(calls.viewable).toHaveBeenCalledWith([1, 2, 3]);
+});
+
+it("never lets an older in-flight no-divider batch ack clear the barrier for a newer queued unread divider", async () => {
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // Hold rev 1 (no divider) in flight.
+  const ack1 = Promise.withResolvers<void>();
+  feed.ack = ack1.promise;
+  await show(
+    props([user("u1", "hi"), bot("b1", "news")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  // While rev 1 is still in flight, unread divider arrives (queued for rev 2).
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "news")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  // Rev 1 range arrives before rev 1 ack, then rev 1 acks while rev 2 is held.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b1", revision: 1 });
+  const ack2 = Promise.withResolvers<void>();
+  feed.ack = ack2.promise;
+  await act(async () => {
+    ack1.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  // Rev 1 ack + rev 1 range (both before AND after rev 1 ack) must NOT settle rev 2's unseen divider.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+
+  // Only once rev 2 acks and native emits rev 2 range does it deliver.
+  feed.ack = null;
+  await act(async () => {
+    ack2.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 2 });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+});
+
+it("discards a hung old-view batch timeout across empty/refill so the replacement view delivers rev 1 unread range", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // Old view accepts rev 1, then hangs on rev 2 (no divider).
+  await show(props([user("u1", "hi")], { onViewableIndexes: calls.viewable }));
+  feed.hangLeft = 1;
+  await show(props([user("u1", "hi"), bot("b1", "old")], { onViewableIndexes: calls.viewable }));
+  // Empty -> unmount old native view, then refill replacement view with an unread divider.
+  await show(props([], { onViewableIndexes: calls.viewable }));
+  feed.state = null;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "new")], {
+      onViewableIndexes: calls.viewable,
+    }),
+  );
+  // Old view's 5000ms timeout must NOT corrupt replacement view or stall delivery.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5032);
+  });
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+});
+
+it("discards a late old-view ack and old-view range handler across empty/refill before the replacement view acks", async () => {
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // Hold old view's no-divider ack1.
+  const oldAck = Promise.withResolvers<void>();
+  feed.ack = oldAck.promise;
+  await show(props([user("u1", "hi"), bot("b1", "old")], { onViewableIndexes: calls.viewable }));
+  const oldRangeHandler = feed.props?.onVisibleRangeChange as
+    | ((event: { nativeEvent: Record<string, unknown> }) => void)
+    | undefined;
+  expect(oldRangeHandler).toBeTypeOf("function");
+
+  // Empty -> unmount old view, refill replacement view with divider and hold replacement ack1.
+  await show(props([], { onViewableIndexes: calls.viewable }));
+  feed.state = null;
+  const newAck = Promise.withResolvers<void>();
+  feed.ack = newAck.promise;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "new")], {
+      onViewableIndexes: calls.viewable,
+    }),
+  );
+
+  // Resolve ONLY old ack1 and fire both old and new rev1 ranges before replacement ack1 completes.
+  await act(async () => {
+    oldAck.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  await act(async () => {
+    oldRangeHandler?.({ nativeEvent: { firstRowId: "b1", lastRowId: "b1", revision: 1 } });
+  });
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+
+  // Only once replacement ack resolves and native reports the accepted revision does the divider deliver.
+  feed.ack = null;
+  await act(async () => {
+    newAck.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  const acceptedRev = (feed.state as FeedState).revision;
+  // Shared FakeFeed state caused oldAck to advance revision to 1 so replacement retried to rev 2;
+  // pre-reset rev 1 must NOT satisfy the rev 2 divider barrier, while rev 2 delivers [2].
+  expect(acceptedRev).toBe(2);
+  expect(calls.viewable).not.toHaveBeenCalled();
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: acceptedRev });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+});
+
+it("recovers across React <Activity> hide/reveal when a batch hung or acked while hidden, and under StrictMode hung initial batch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const renderActivity = async (mode: "visible" | "hidden", items: ReadonlyArray<GoatBotChatItem>) => {
+    root ??= createRoot(container().appendChild(document.createElement("div")));
+    await act(async () => {
+      root!.render(
+        <Activity mode={mode}>
+          <GoatBotNativeFeed {...props(items, { onViewableIndexes: calls.viewable })} />
+        </Activity>,
+      );
+    });
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+  };
+
+  // Case 1: rev1 accepted, rev2 hung -> <Activity> hide -> reveal -> advance 5100ms -> append b2.
+  await renderActivity("visible", [user("u1", "hi")]);
+  expect(rows().map((row) => row.id)).toEqual(["u1"]);
+  feed.hangLeft = 1;
+  await renderActivity("visible", [user("u1", "hi"), bot("b1", "first")]);
+  await renderActivity("hidden", [user("u1", "hi"), bot("b1", "first")]);
+  await renderActivity("visible", [user("u1", "hi"), bot("b1", "first")]);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5100);
+  });
+  await renderActivity("visible", [user("u1", "hi"), bot("b1", "first"), bot("b2", "second")]);
+  expect(rows().map((row) => row.id)).toEqual(["u1", "b1", "b2"]);
+
+  // Case 2: ack resolves while hidden under <Activity> -> reveal resyncs and delivers unread range.
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  const hiddenAck = Promise.withResolvers<void>();
+  feed.ack = hiddenAck.promise;
+  await renderActivity("visible", [user("u1", "hi"), unreadItem, bot("b1", "first"), bot("b2", "second")]);
+  await renderActivity("hidden", [user("u1", "hi"), unreadItem, bot("b1", "first"), bot("b2", "second")]);
+  feed.ack = null;
+  await act(async () => {
+    hiddenAck.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  await renderActivity("visible", [user("u1", "hi"), unreadItem, bot("b1", "first"), bot("b2", "second")]);
+  const currentRev = (feed.state as FeedState).revision;
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b2", lastRowId: "b2", revision: currentRev });
+  expect(calls.viewable).toHaveBeenCalledWith([3]);
+});
+
+it("never publishes stale pre-hide rows on <Activity> reveal when rows updated or were revoked while hidden", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  const renderActivity = async (
+    mode: "visible" | "hidden",
+    items: ReadonlyArray<GoatBotChatItem>,
+    extra: Partial<GoatBotNativeFeedProps> = {},
+  ) => {
+    root ??= createRoot(container().appendChild(document.createElement("div")));
+    await act(async () => {
+      root!.render(
+        <Activity mode={mode}>
+          <GoatBotNativeFeed {...props(items, { onViewableIndexes: calls.viewable, ...extra })} />
+        </Activity>,
+      );
+    });
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+  };
+
+  // Case 1: divider moves while hidden under <Activity> — must never drain stale pre-hide rows
+  // or bind the new divider barrier to a stale pre-hide retry.
+  await renderActivity("visible", [user("u1", "hi"), bot("b1", "first"), bot("b2", "second")]);
+  feed.hangLeft = 1;
+  await renderActivity("visible", [user("u1", "hi"), bot("b1", "first"), unreadItem, bot("b2", "second")]);
+  await renderActivity("hidden", [user("u1", "hi"), bot("b1", "first"), unreadItem, bot("b2", "second")]);
+  const batchesBeforeReveal = feed.batches.length;
+  const revealAck = Promise.withResolvers<void>();
+  feed.ack = revealAck.promise;
+  await renderActivity("visible", [user("u1", "hi"), unreadItem, bot("b1", "first"), bot("b2", "second")]);
+  // Before the revealed batch acks, an emitted rev 2 range must not settle the divider.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b1", revision: 2 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+
+  feed.ack = null;
+  await act(async () => {
+    revealAck.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  const revealBatches = (feed.batches.slice(batchesBeforeReveal) as RowBatch[]).map((batch) => {
+    const reset = batch.ops.find((op) => op.op === "resetWindow");
+    return reset && "rows" in reset ? reset.rows.map((row) => row.id) : null;
+  });
+  // Exactly one revealed batch with the NEW divider order; never the stale pre-hide order.
+  expect(revealBatches).toEqual([["u1", "unread-divider", "b1", "b2"]]);
+  expect(rows().map((row) => row.id)).toEqual(["u1", "unread-divider", "b1", "b2"]);
+
+  // Case 2: revoked (released=true) while hidden under <Activity> — must publish ZERO batches on reveal.
+  feed.hangLeft = 1;
+  await renderActivity("visible", [
+    user("u1", "hi"),
+    unreadItem,
+    bot("b1", "first"),
+    bot("b2", "second"),
+    bot("b3", "third"),
+  ]);
+  await renderActivity("hidden", [
+    user("u1", "hi"),
+    unreadItem,
+    bot("b1", "first"),
+    bot("b2", "second"),
+    bot("b3", "third"),
+  ]);
+  const applyCallsBeforeRevoke = feed.applyCalls;
+  await renderActivity(
+    "visible",
+    [user("u1", "hi"), unreadItem, bot("b1", "first"), bot("b2", "second"), bot("b3", "third")],
+    { released: true },
+  );
+  expect(feed.applyCalls).toBe(applyCallsBeforeRevoke);
+  expect(byTestId("rn-feed")).not.toBeNull();
+});
+
+it("recovers from a hung initial batch under StrictMode", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  feed.hangLeft = 1;
+  root ??= createRoot(container().appendChild(document.createElement("div")));
+  await act(async () =>
+    root!.render(
+      <StrictMode>
+        <GoatBotNativeFeed {...props([user("u1", "hi"), bot("b1", "there")])} />
+      </StrictMode>,
+    ),
+  );
+  await act(async () => {
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  expect(rows().map((row) => row.id)).toEqual(["u1", "b1"]);
+});
+
+it("falls back to RN when a late unread divider arrives on an older binary without visibleRangeRevision", async () => {
+  await show(props([user("u1", "hi"), bot("b1", "earlier")]));
+  expect(byTestId("native-feed")).not.toBeNull();
+  await show(props([user("u1", "hi"), { kind: "unread", id: "unread-divider", count: 1 }, bot("b1", "earlier")]));
+  expect(byTestId("rn-feed")).not.toBeNull();
+});
+
+it("renders #6074 pending preview rows natively without unauthorized artifact/file opens and transitions cleanly to confirmed session", async () => {
+  await show(
+    props([user("u1", "hello"), bot("b1", "See [app](/repo/app.ts)"), artifact], {
+      environmentId: null,
+      threadId: null,
+    }),
+  );
+  expect(byTestId("native-feed")).not.toBeNull();
+  await nativeEvent("onOpenArtifact", { rowId: "a1", artifactId: "art_1" });
+  await nativeEvent("onOpenFileLink", { rowId: "b1", path: "/repo/app.ts" });
+  expect(calls.navigate).not.toHaveBeenCalled();
+  expect(calls.openFile).not.toHaveBeenCalled();
+  // Confirm session without remounting native feed.
+  const batchesBefore = feed.batches.length;
+  await show(
+    props([user("u1", "hello"), bot("b1", "See [app](/repo/app.ts)"), artifact], {
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: "thr_bot",
+    }),
+  );
+  expect(byTestId("native-feed")).not.toBeNull();
+  expect(feed.batches.length).toBe(batchesBefore);
 });

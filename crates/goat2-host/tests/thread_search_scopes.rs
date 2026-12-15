@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     ClientFrame, HostFrame, ModelSelection, ProjectId, ProjectText, RunId, ThreadId, ThreadKind,
+    ThreadStatus,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSearchArgs, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -101,20 +102,32 @@ async fn start(
     .unwrap()
 }
 
-/// Wait (bounded) until no thread runs, then fill the index from the thread folders.
+/// Wait (bounded) until no thread runs or waits to start, then fill the index from the thread
+/// folders. A queued start has no active run yet, so the status is read too: a follow-up sent while
+/// a start still waits joins a person's adjacent follow-ups in one run instead of its own. A thread
+/// that rests (idle, failed, or needing its person after a worker reported) is done.
 async fn index_all(host: &Host, ids: &[&ThreadId]) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let busy = ids.iter().any(|id| {
-            WsHost::store(host)
-                .card(id)
-                .is_none_or(|card| card.active_run_id.is_some())
+            WsHost::store(host).card(id).is_none_or(|card| {
+                card.active_run_id.is_some()
+                    || matches!(card.status, ThreadStatus::Queued | ThreadStatus::Running)
+            })
         });
         if !busy {
             break;
         }
         // discipline-allow: test-wall-clock bounded poll for the fake engine's runs to end; no deadline is under test
-        assert!(Instant::now() < deadline, "runs did not finish");
+        assert!(
+            Instant::now() < deadline,
+            "runs did not finish: {:?}",
+            ids.iter()
+                .map(|id| WsHost::store(host)
+                    .card(id)
+                    .map(|card| (card.status, card.active_run_id)))
+                .collect::<Vec<_>>()
+        );
         // discipline-allow: test-fixed-sleep polling interval of the bounded wait above, never a read-back after a sleep
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

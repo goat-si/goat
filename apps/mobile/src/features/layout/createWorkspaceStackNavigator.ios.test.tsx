@@ -210,7 +210,8 @@ vi.mock("../workspace/navigation-tabs", () => ({
   useHiddenNavigationTabs: () => harness.disabled,
   useEnabledNavigationTabs: () => tabs.filter((tab) => !harness.disabled.includes(tab)),
 }));
-vi.mock("../workspace/workspace-detail-selection", () => ({
+vi.mock("../workspace/workspace-detail-selection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../workspace/workspace-detail-selection")>()),
   setNativelyPoppingWorkspaceRoute: () => {},
 }));
 vi.mock("../workspace/workspace-selection-store", () => ({
@@ -543,4 +544,38 @@ it("updates active tab on detail push and preserves inactive tab's retained deta
   expect(screen.slot("second")?.textContent).toContain("Detail:thread-1");
   // Inactive Tab 1 must retain its own frozen detail tree (never mutated to Detail:thread-1).
   expect(screen.slot("first")?.textContent).toContain("Detail:bot-1");
+});
+
+it("starts on threads for a cold Thread link, syncs warm GoatBot links before retained snapshots, and keeps bots on openBotThreadAction", () => {
+  const threadDetail = { name: "Thread", key: "thread-cold" };
+  const botDetail = { name: "GoatBot", key: "bot-warm" };
+  const botChildThread = { name: "Thread", key: "thread-from-bot" };
+  using screen = setup();
+  harness.extraDescriptors = {
+    "thread-cold": { route: threadDetail, navigation, options: {}, render: () => <span>Detail:thread-cold</span> },
+    "bot-warm": { route: botDetail, navigation, options: {}, render: () => <span>Detail:bot-warm</span> },
+    "thread-from-bot": { route: botChildThread, navigation, options: {}, render: () => <span>Detail:thread-from-bot</span> },
+  };
+  harness.compactTabs = true;
+  harness.detailRoutes = [threadDetail];
+  screen.render();
+  // Cold start on [Home, Thread] starts on Threads ("second"), not Bots ("first").
+  expect(screen.request?.selectedScreenKey).toBe("second");
+
+  // Switch to Inbox ("third") with no detail routes, then receive a warm GoatBot link.
+  harness.detailRoutes = [];
+  screen.tapUnreadyTab("third");
+  expect(screen.request?.selectedScreenKey).toBe("third");
+
+  harness.detailRoutes = [botDetail];
+  screen.render();
+  // Warm GoatBot link switches native tab to Bots ("first") before snapshotting Inbox.
+  expect(screen.request?.selectedScreenKey).toBe("first");
+  expect(screen.slot("first")?.textContent).toContain("Detail:bot-warm");
+  expect(screen.slot("third")?.textContent).not.toContain("Detail:bot-warm");
+
+  // Pushing Thread on top of GoatBot (openBotThreadAction) keeps Bots ("first") active so Back returns to the bot.
+  harness.detailRoutes = [botDetail, botChildThread];
+  screen.render();
+  expect(screen.request?.selectedScreenKey).toBe("first");
 });
