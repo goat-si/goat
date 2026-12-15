@@ -341,6 +341,8 @@ vi.mock("../goat-bot/useMobileBotAvatarActions", () => ({
   useMobileBotAvatarActions: () => undefined,
 }));
 vi.mock("./deferredBotHomeParts", async () => import("./BotsTabNewBotSheet"));
+// Metro loads the native roster on first use with require(); here it is the same module, loaded up front.
+vi.mock("../goat-bot/MobileBotRosterNative", async () => import("../goat-bot/MobileBotRosterNativeView"));
 vi.mock("../goat-bot/MobileNewBotModel", () => ({
   MobileNewBotModel: () => <span data-testid="new-bot-model" />,
 }));

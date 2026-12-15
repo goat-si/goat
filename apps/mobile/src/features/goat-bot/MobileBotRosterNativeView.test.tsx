@@ -4,7 +4,7 @@ vi.mock("react-native", () => ({ useWindowDimensions: () => ({ width: 390, fontS
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}), withUniwind: <T,>(component: T) => component }));
 
-const { mobileBotRosterAvatar } = await import("./MobileBotRosterNative");
+const { mobileBotRosterAvatar } = await import("./MobileBotRosterNativeView");
 const { GOAT_BOT_HEAD_PATH } = await import("@goat2/client-runtime/goatBot");
 const { SHAPES, COLORS } = await import("@goat2/bot-face/shapes");
 
