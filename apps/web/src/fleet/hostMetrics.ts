@@ -2,6 +2,12 @@
 // GOAT 1's cpuPercent, memoryPercent and loadPerCore in packages/client-runtime/src/state/host-metrics.ts, kept
 // local so the seam does not call into the lifted v1 packages (the metrics type is a type-only import, erased at build time).
 import type { HostStatusMetrics } from "@goat2/contracts";
+import type { HostSample } from "@goat2/contracts-rs";
+
+/** Windows reports CPU usage without a one-minute load. Keep Unix load uncapped for Settings. */
+export function machineLoadPercent(sample: HostSample): number {
+  return sample.loadPerCore == null ? sample.cpuPercent : Math.round(sample.loadPerCore * 100);
+}
 
 const clampPercent = (value: number) => Math.min(100, Math.max(0, Math.round(value)));
 

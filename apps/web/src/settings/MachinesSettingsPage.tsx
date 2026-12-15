@@ -8,6 +8,7 @@ import { summarizeFleetHub } from "@goat2/client";
 import { ProviderUpdatesAction, V1Boundary } from "../surfaces.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useFleetControlSync, type FleetControlSyncResult } from "../fleet/fleetControlClient.ts";
+import { machineLoadPercent } from "../fleet/hostMetrics";
 import { fleetMachineState, machineOnline } from "../fleet/machineState.ts";
 import { readHostRelayMetadata, shouldShowDeviceRelayWarning, formatRelayBytes } from "../fleet/fleetControlMeta.ts";
 import {
@@ -310,7 +311,7 @@ function Detail({
   const relay = readHostRelayMetadata(snapshot);
   const held = heldAlerts(alerts, machine.status.machine.nodeId);
   const dot = held.length > 0 ? SECURITY_RED : dotOf(machine, live);
-  const loadPercent = sample?.loadPerCore == null ? null : Math.round(sample.loadPerCore * 100);
+  const loadPercent = sample === null ? null : machineLoadPercent(sample);
   const freeGiB = sample === null ? null : Math.round((sample.memoryTotalBytes - sample.memoryUsedBytes) / GIB);
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
   const waitingOnYou = switchedOff || machine.work === undefined ? "—" : String(machine.work.attention);
@@ -414,9 +415,9 @@ function Detail({
         />
         <MetricCard label={webT("settings.machines.card.waitingOnYou")} value={waitingOnYou} />
         <MetricCard
-          label={webT("settings.machines.card.load")}
+          label={sample?.loadPerCore === null ? webT("fleet.analysis.colCpu") : webT("settings.machines.card.load")}
           value={loadPercent === null ? "—" : `${loadPercent}%`}
-          unit={loadPercent === null ? undefined : webT("settings.machines.card.perCore")}
+          unit={sample?.loadPerCore == null ? undefined : webT("settings.machines.card.perCore")}
         />
         <MetricCard
           label={webT("settings.machines.card.memoryAvailable")}
