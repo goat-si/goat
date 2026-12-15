@@ -548,6 +548,12 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     yield* Effect.acquireRelease(Effect.sync(() => {
       const subscriber: Subscriber = { receive: frame => {
         observe?.(frame);
+        if (cards?.closed && !cards.resume && frame.type !== "error") {
+          // Stop ingress immediately even if a rejected burst outruns the consumer.
+          subscriptions.delete(subId);
+          Queue.endUnsafe(queue);
+          return;
+        }
         if (frame.type === "error" && !(body.type === "subscribe_thread" && frame.code === "owner_stream_lagged")) { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
         else Queue.offerUnsafe(queue, frame);
       }, close: e => { observe?.(null); Queue.failCauseUnsafe(queue, Cause.fail(e)); } };

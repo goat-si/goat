@@ -43,6 +43,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { readyPoolOwner } from "@goat2/client";
+import { valuesEqual } from "./shellLive.ts";
 import { encodeRemoteMachineThreadId, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ThreadOpenAsks,
@@ -320,7 +321,12 @@ export function applyGoat2BotsSnapshot(
 
 export function applyGoat2BotChanged(wire: Goat2Wire, bot: Goat2BotProfile): void {
   const store = botStoreFor(wire);
-  store.bots.set(bot.botId, bot);
+  // A command may return the exact profile already applied by the live shell,
+  // including a no-op tab change with no broadcast. Keep that proven object.
+  const live = store.hub.refreshed && store.hub.current?.rows.get(bot.botId);
+  if (!live || store.bots.get(bot.botId) !== live || !valuesEqual(live, bot)) {
+    store.bots.set(bot.botId, bot);
+  }
   notifyBotListeners(store);
 }
 
@@ -606,8 +612,9 @@ export function ensureGoat2BotsSnapshot(
 // before a removal or reset has reached the shared map.
 export function currentRefreshedRoster(wire: Goat2Wire, owner: ExpectedPoolOwner | undefined) {
   const { hub, bots } = botStoreFor(wire);
+  if (hub.refused) return null;
   if (!hub.refreshed) return undefined;
-  if (!owner || !hub.current?.live || hub.refused || wire.botWriteRevision === null) return null;
+  if (!owner || !hub.current?.live || wire.botWriteRevision === null) return null;
   const rows = hub.read(owner, bots);
   return rows && rows.every(bot => bots.get(bot.botId) === bot) ? rows : null;
 }

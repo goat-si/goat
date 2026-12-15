@@ -462,3 +462,81 @@ for (const bad of ["cursor", "old epoch", "duplicate", "remote", "projection", "
       expect((yield* Fiber.join(yield* list())).bots).toHaveLength(3);
     }));
 }
+
+for (const order of ["broadcast first", "reply first", "unchanged tab"]) {
+  it.effect("the recovered chat remains usable after " + order, () =>
+    Effect.gen(function* () {
+      const { retry, bot, caught, client, host, list, requests } = yield* failed;
+      const { read, id } = yield* retry;
+      const ops = { ...bots[1], chatTabs: [{ threadId: "tab" }] };
+      for (const profile of bots) bot(id, profile.botId === "ops" ? ops : profile);
+      caught(id);
+      expect((yield* Fiber.join(read)).bots).toHaveLength(3);
+      const changes = yield* Queue.unbounded<number>();
+      yield* client[channels.subscribeTaskChanges]({}).pipe(
+        Stream.runForEach(change => Queue.offer(changes, change.revision)), Effect.forkScoped,
+      );
+      yield* Queue.take(changes);
+      const botId = BotId.make("ops");
+      const edited = order === "unchanged tab" ? ops : { ...ops, name: "New" };
+      const command = order === "unchanged tab"
+        ? client[channels.botChatTab]({ botId, clientRequestId: "noop", action: { op: "reopen", threadId: ThreadId.make("tab") } }).pipe(Effect.asVoid)
+        : client[channels.updateBot]({ botId, name: "New" }).pipe(Effect.asVoid);
+      const result = yield* command.pipe(Effect.forkScoped);
+      yield* flush;
+      const edit = host.sent.find(f => f.type === "update_bot" || f.type === "bot_chat_tab");
+      if (!edit) throw new Error("Missing profile command");
+      if (order === "broadcast first") {
+        bot(id, edited);
+        yield* Queue.take(changes);
+      }
+      host.push({ type: "command_result", reqId: edit.reqId, ok: true, value: { botId, bot: edited, threadId: "tab" } });
+      yield* Fiber.join(result);
+      yield* Queue.take(changes);
+      if (order === "reply first") {
+        expect(yield* Effect.flip(client[channels.ingest](message))).toMatchObject({ reason: "delivery_failed" });
+        expect(host.sent.some(f => f.type === "send_input")).toBe(false);
+        bot(id, edited);
+        yield* Queue.take(changes);
+      }
+      const status = yield* client[channels.getBotStatus]({ botId, expectedPoolOwner: expected });
+      expect(status.bot?.threadId).toBe("home-ops");
+      expect((yield* Fiber.join(yield* list())).bots.find(b => b.botId === botId)?.name).toBe(edited.name);
+      expect((yield* client[channels.ingest](message)).inputId).toBe("accepted");
+      expect(host.sent.filter(f => f.type === "send_input")).toHaveLength(1);
+      expect(requests()).toHaveLength(2);
+    }));
+}
+
+it.effect("a refused replacement cannot authorize status or send from the old partial shell", () =>
+  Effect.gen(function* () {
+    const { host, client, live, bot, list, retry } = yield* resumed();
+    bot(live, bots[1]);
+    yield* flush;
+    const initial = yield* list();
+    yield* TestClock.adjust("3 seconds");
+    expect(initial.pollUnsafe()?._tag).toBe("Failure");
+    const { read, id } = yield* retry;
+    host.push({ type: "error", subId: id, code: "not_authorized", message: "denied" });
+    expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "forbidden" });
+    const send = yield* Effect.exit(client[channels.ingest](message));
+    const status = yield* Effect.exit(client[channels.getBotStatus]({ botId: BotId.make("ops"), expectedPoolOwner: expected }));
+    expect(host.sent.some(f => f.type === "send_input")).toBe(false);
+    expect(send._tag).toBe("Failure");
+    expect(status._tag).toBe("Failure");
+  }));
+
+it.effect("rejects an oversized replacement burst and retains the original stream", () =>
+  Effect.gen(function* () {
+    const { host, retry, live, bot, caught, unsubscribed, requests } = yield* failed;
+    const { read, id } = yield* retry;
+    for (let i = 0; i < 4100; i++) {
+      host.push({ type: "bot_work_changed", subId: id, botId: "ops", rows: [] });
+    }
+    for (const profile of bots) bot(id, profile);
+    caught(id);
+    expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
+    expect(unsubscribed(id)).toBe(1);
+    expect(unsubscribed(live)).toBe(0);
+    expect(requests()).toHaveLength(2);
+  }));
