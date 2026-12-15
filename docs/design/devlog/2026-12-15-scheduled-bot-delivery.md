@@ -25,3 +25,25 @@ The reported data gives no evidence of a third empty notification.
 On the unchanged production base, `cargo test --locked -p goat2-host --test bot_runtime scheduled_bot_`
 failed the table case with a 400-character fallback and a 1,942-character session result
 for one run. The other three tests passed. The fixture uses a synthetic report.
+
+## Implementation and verification
+
+Regression commit `d502ac126b` and implementation `7d091a9ce7` on `goat/a296c33d`.
+The guard owns the first result. The scheduler now takes the same fence before checking
+the log and writing a missing Bot result, then releases it before read-mark work or schedule
+storage. The guard rechecks any intervening result under that fence when retrying.
+A delayed watcher looks up the firing by input if it missed the start. The lookup stops at
+the input and matches its own finish even when another run has replaced the card outcome.
+
+Observed during development with `cargo test --locked -p goat2-host --test bot_runtime scheduled_bot_`:
+four passes after serialization, including the complete table, an explicit send, a failed and
+an empty turn, and three quiet markers. An additional attempt to send twice exposed the
+ordinary three-bubble allowance. The guard now limits repeated explicit results on scheduled
+system turns. Human messages retain their existing bubble allowance.
+
+`cargo test --locked -p goat2-host-scheduler --lib` passed 59 tests during development,
+including the paged missed-start check and the user-thread preview. The branch passed
+the manifest layer check and changed-line discipline check at `7d091a9ce7`.
+Final verification and independent review are recorded against the PR head.
+
+NOT RUN: Web build and screenshots. No client file changed.
