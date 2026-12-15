@@ -991,3 +991,42 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
     expect(host.querySelectorAll("[data-row-id]")).toHaveLength(2);
   });
 });
+
+it("projects local, remote and project-less shortcuts independently of host sections and card metadata", async () => {
+  const cards = [
+    makeCard("a"), makeCard("b", { projectId: "beta" }), makeCard("scratch", { projectId: null }),
+    makeCard("remote", { machine: { nodeId: "peer", name: "Studio" } }),
+  ];
+  const before = structuredClone(cards);
+  const { shells, cardByKey } = buildShells(cards);
+  const { threadKey } = await import("../host/threadIdentity.ts");
+  const members = cards.map(card => threadKey(card.id, card.machine));
+  localStorage.setItem("goat2:sidebar:top-sections:v1", JSON.stringify({
+    sections: [{ id: "one", title: "Review", collapsed: false, members }], hideInProjects: false,
+  }));
+  await DeferredThreadGroupSections.preload();
+  const changeOrchestration = vi.fn(async () => ({ ok: true }));
+  const { host } = mount(createElement(ThreadSidebarProjectsView, {
+    roots: shells, pinnedRows: [], scopedKeys: null, cardByKey, activeRootKey: null,
+    projectGroups: [makeProjectGroup("proj-alpha", "Alpha", "/work/alpha"), makeProjectGroup("beta", "Beta", "/work/beta")],
+    sidebarThreadSortOrder: "updated_at", keyOf, sectionOf: () => "settled" as const,
+    renderRow: t => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+    threadGroups: [{
+      groupId: "writing", title: "Writing", ownerMachine: "local", createdBy: "person", rollbackOnEmpty: false,
+      position: 0, revision: 1, createdAt: cards[0]!.updatedAt, updatedAt: cards[0]!.updatedAt, projectId: "proj-alpha",
+      members: [{ machineId: "local", threadId: "a", role: "member" }],
+    }],
+    orchestration: { changeOrchestration },
+  }));
+  await vi.waitFor(() => expect(host.querySelectorAll("[data-top-member]")).toHaveLength(4));
+  const held = () => host.querySelector("[data-thread-section='writing'] [data-row-id='a']");
+  expect(held()).not.toBeNull();
+  const toggle = () => act(() => host.querySelector<HTMLButtonElement>("[data-top-visibility]")!.click());
+  toggle();
+  expect(host.querySelectorAll("[data-row-id]")).toHaveLength(0);
+  expect(host.querySelectorAll("[data-top-member]")).toHaveLength(4);
+  toggle();
+  expect(held()).not.toBeNull();
+  expect(cards).toEqual(before);
+  expect(changeOrchestration).not.toHaveBeenCalled();
+});
