@@ -57,8 +57,24 @@ fn an_obligation_waits_for_its_work_and_is_delivered_exactly_once() {
         book.deliver(&bot).is_empty(),
         "nothing is due while work runs"
     );
-    assert!(book.work_finished(&w1).is_empty());
-    assert_eq!(book.work_finished(&w2), vec![bot.clone()]);
+    assert_eq!(book.work_finished(&w1), (true, vec![]));
+    assert_eq!(
+        book.work_finished(&w1),
+        (false, vec![]),
+        "a second report changes nothing"
+    );
+    assert_eq!(book.work_finished(&w2), (true, vec![bot.clone()]));
+    assert!(book.waiting_workers().is_empty());
+    let (input, n) = book.next_wake(&bot).unwrap();
+    assert_eq!((input.as_str(), n), ("in-1", 1));
+    assert_eq!(
+        book.next_wake(&bot).unwrap().1,
+        2,
+        "each wake gets a new key"
+    );
+    assert!(book.woken(&bot, &i("wake-1")));
+    assert!(book.is_wake(&bot, &i("wake-1")));
+    assert!(!book.is_wake(&bot, &i("other")));
     assert_eq!(book.due_threads(), vec![bot.clone()]);
     let done = book.deliver(&bot);
     assert_eq!(done.len(), 1);

@@ -912,14 +912,22 @@ pub(crate) fn run_finished(
 }
 
 /// [run_finished]'s lines for a run that may reach the person. Returns whether a result reached
-/// the person in this run (sent by the session, or written now).
+/// the person in this run (sent by the session, or written now) or is still being written.
 fn run_lines(
     host: &Host,
     thread: &ThreadId,
     run: &RunId,
     outcome: &RunOutcome,
     last_answer: &str,
-) -> bool {
+) -> reply_sink::Reply {
+    use reply_sink::Reply;
+    let sent = |state: &RunState| {
+        if state.results > 0 {
+            Reply::Sent
+        } else {
+            Reply::None
+        }
+    };
     let (state, text, owed, unacknowledged, lang, scheduled) = {
         let mut guards = host
             .bot_services()
@@ -956,7 +964,7 @@ fn run_lines(
         (state, text, owed, unacknowledged, lang, scheduled)
     };
     if !owed {
-        return state.results > 0;
+        return sent(&state);
     }
     let (text, source, kind) = if !text.is_empty() {
         // The bot's own final answer (v1 commit source "session").
@@ -972,7 +980,7 @@ fn run_lines(
             RunOutcome::Completed if !state.inputs.is_empty() => {
                 if scheduled || work_handed_on(host, thread) {
                     let Some(lang) = unacknowledged else {
-                        return state.results > 0;
+                        return sent(&state);
                     };
                     (
                         lang.session_working().to_owned(),
@@ -990,12 +998,12 @@ fn run_lines(
             // A worker's wake with nothing to say (its child fallback still reports), or stopped:
             // no line.
             RunOutcome::Completed | RunOutcome::Interrupted | RunOutcome::Unknown(_) => {
-                return state.results > 0;
+                return sent(&state);
             }
         }
     };
     let session_answer = source == NotificationSource::Session;
-    let replied = state.results > 0 || kind == NotifyKind::Result;
+    let result_line = kind == NotifyKind::Result;
     let event = LogEvent::UserNotified(UserNotified {
         stall: None,
         run_id: Some(run.clone()),
@@ -1017,6 +1025,9 @@ fn run_lines(
                         if session_answer {
                             child_reports_stopped(&host, &run);
                         }
+                        if result_line {
+                            reply_sink::late_reply(&host, &thread, &run);
+                        }
                         return;
                     }
                     Err(err) => {
@@ -1027,10 +1038,19 @@ fn run_lines(
             tracing::error!(target: "goat2_host_core::bot::guards", %thread, "bot result never written");
         });
         tracker.track(&task);
+        return if result_line {
+            Reply::Pending
+        } else {
+            sent(&state)
+        };
     } else if session_answer {
         child_reports_stopped(host, run);
     }
-    replied
+    if result_line {
+        Reply::Sent
+    } else {
+        sent(&state)
+    }
 }
 
 /// How often a bot run's final line is tried again after a failed write.

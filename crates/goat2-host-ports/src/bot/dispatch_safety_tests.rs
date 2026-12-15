@@ -305,3 +305,42 @@ fn ledger_admissions_map_to_the_safety_verdicts() {
         None
     );
 }
+/// The person resumed stopped work and let it finish: an older stop of the same key no longer
+/// blocks, because only the newest ended worker tells the person's latest decision.
+#[test]
+fn a_newer_finished_worker_lifts_an_older_stop() {
+    let b = bot();
+    let workers = [
+        KnownWorker::new(ThreadId::new("thr_old"), "fix ci", false, Some(T0)),
+        KnownWorker::new(ThreadId::new("thr_new"), "fix ci", false, None).ended_at(Some(T0 + 10)),
+    ];
+    let mut claims = InflightClaims::default();
+    assert_eq!(
+        decide(
+            &req(&b, "fix ci", "r"),
+            &workers,
+            StopFacts::default(),
+            &mut claims,
+            DAY,
+            T0 + 20
+        ),
+        DispatchVerdict::Proceed
+    );
+    // A stop newer than the last finish still blocks.
+    let workers = [
+        KnownWorker::new(ThreadId::new("thr_old"), "fix ci", false, None).ended_at(Some(T0)),
+        KnownWorker::new(ThreadId::new("thr_new"), "fix ci", false, Some(T0 + 10)),
+    ];
+    let mut claims = InflightClaims::default();
+    assert!(matches!(
+        decide(
+            &req(&b, "fix ci", "r"),
+            &workers,
+            StopFacts::default(),
+            &mut claims,
+            DAY,
+            T0 + 20
+        ),
+        DispatchVerdict::Guard(_)
+    ));
+}

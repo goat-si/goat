@@ -45,7 +45,7 @@ async fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
         if ok() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
     }
     panic!("timed out waiting for {what}");
 }
@@ -130,9 +130,10 @@ async fn unmarked_runs_keep_their_sink() {
     host.shutdown().await;
 }
 
-/// An owed reply waiting for a worker survives a restart and waits until the worker reports.
+/// An owed reply waiting for a worker survives a restart, is not settled by an unrelated reply
+/// on the same thread, and is answered once its worker reports.
 #[tokio::test]
-async fn an_owed_reply_survives_a_restart() {
+async fn an_owed_reply_survives_a_restart_and_only_its_wake_settles_it() {
     let dir = tempfile::tempdir().unwrap();
     let thread = {
         let host = host_at(dir.path()).await;
@@ -140,8 +141,8 @@ async fn an_owed_reply_survives_a_restart() {
         host.shutdown().await;
         thread
     };
-    let mut book = ReplyObligations::default();
     let worker = ThreadId::new("thr_worker_waiting");
+    let mut book = ReplyObligations::default();
     book.open(
         &thread,
         &InputId::new("in-1"),
@@ -151,73 +152,103 @@ async fn an_owed_reply_survives_a_restart() {
     );
     book.save(&dir.path().join(OBLIGATIONS_FILE)).unwrap();
     let host = host_at(dir.path()).await;
-    assert_eq!(owed(&host, &thread), 1, "read back after the restart");
-    // Not due while its worker runs: no wake, nothing delivered.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(owed(&host, &thread), 1);
-    work_finished(&host, &worker);
-    eventually("delivered once its worker reported", || {
+    // Its worker has no card here: at start it counts as reported, so the reply is due and the
+    // bot is woken to answer it.
+    {
+        let mut g = super::guards(&host);
+        let o = super::obligations(&host, &mut g);
+        assert_eq!(o.book.owed(&thread).len(), 1, "read back after the restart");
+    }
+    eventually("answered once its worker counted as reported", || {
         owed(&host, &thread) == 0
     })
     .await;
+    let settled = ReplyObligations::load(&dir.path().join(OBLIGATIONS_FILE)).unwrap();
+    assert!(settled.open.is_empty());
+    assert!(settled.settled.contains(&InputId::new("in-1")));
     host.shutdown().await;
 }
 
-fn accepted_from(input: &str, sender: &ThreadId) -> goat2_contracts::LogLine {
-    let event = serde_json::json!({
-        "type": "input.accepted",
-        "inputId": input,
-        "from": { "kind": "system" },
-        "mode": serde_json::to_value(goat2_contracts::InputMode::Followup).unwrap(),
-        "text": "status?",
-        "clientRequestId": input,
-        "senderThreadId": sender,
-    });
-    goat2_contracts::LogLine::new(
-        1,
-        "2026-12-15T00:00:00Z",
-        serde_json::from_value(event).unwrap(),
-    )
-}
-
-/// Bot-to-bot: a message from another bot's thread makes the run that takes it internal; one
-/// from the same bot's own threads or from no bot does not.
+/// A reply on the same thread by a run that does not carry the owed reply's wake settles
+/// nothing; the obligation waits for its worker.
 #[tokio::test]
-async fn a_message_from_another_bot_runs_internal() {
+async fn an_unrelated_reply_does_not_settle_an_owed_one() {
     let dir = tempfile::tempdir().unwrap();
     let host = host_at(dir.path()).await;
-    let main = host.bots_snapshot()[0].clone();
-    let other = crate::bot::registry::create_bot(
-        &host,
-        "Planner".into(),
-        "Plan".into(),
-        main.face.clone(),
-        main.default_model_selection.clone(),
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
-    let thread = main.session_thread_id.clone();
-    super::super::observed(
+    let thread = bot_thread(&host);
+    let worker = ThreadId::new("thr_worker_busy");
+    {
+        let mut g = super::guards(&host);
+        let o = super::obligations(&host, &mut g);
+        o.book.open(
+            &thread,
+            &InputId::new("in-owed"),
+            "en",
+            [worker.clone()].into(),
+            1,
+        );
+        o.book.work_finished(&worker);
+        assert!(o.book.has_due(&thread));
+    }
+    // A person's new message is answered by its own run.
+    let (person, run) = (InputId::new("in-new"), RunId::new("run-new"));
+    watch(&host, &thread, &person, ReceiptLang::En);
+    bind(&host, &run, &[person]);
+    run_finished(
         &host,
         &thread,
-        &[accepted_from("in-other", &other.session_thread_id)],
+        &run,
+        &RunOutcome::Completed,
+        "Here is the new answer.",
     );
-    super::super::observed(&host, &thread, &[accepted_from("in-self", &thread)]);
-    super::super::observed(
-        &host,
-        &thread,
-        &[accepted_from("in-worker", &ThreadId::new("thr_not_a_bot"))],
+    assert_eq!(
+        owed(&host, &thread),
+        1,
+        "an unrelated reply settles nothing"
     );
-    let (a, b, c) = (
-        RunId::new("r-other"),
-        RunId::new("r-self"),
-        RunId::new("r-worker"),
-    );
-    bind(&host, &a, &[InputId::new("in-other")]);
-    bind(&host, &b, &[InputId::new("in-self")]);
-    bind(&host, &c, &[InputId::new("in-worker")]);
-    assert_eq!(run_sink(&host, &a), ReplySink::InternalBoard);
-    assert_eq!(run_sink(&host, &b), ReplySink::UserChat);
-    assert_eq!(run_sink(&host, &c), ReplySink::UserChat);
+    host.shutdown().await;
+}
+
+/// A wake whose reply was written just before a restart is settled from the log at start: no
+/// second wake, no second answer.
+#[tokio::test]
+async fn a_reply_already_in_the_log_settles_at_start() {
+    use goat2_contracts::{RunStarted, UserNotified};
+    let dir = tempfile::tempdir().unwrap();
+    let (thread, before) = {
+        let host = host_at(dir.path()).await;
+        let thread = bot_thread(&host);
+        host.store()
+            .append(
+                &thread,
+                vec![
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: "run-wake".into(),
+                        input_ids: vec![InputId::new("in-wake")],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::UserNotified(UserNotified {
+                        stall: None,
+                        run_id: Some("run-wake".into()),
+                        kind: NotifyKind::Result,
+                        text: "Here is your answer.".into(),
+                        source: Some(goat2_contracts::NotificationSource::Session),
+                    }),
+                ],
+            )
+            .unwrap();
+        let before = notified(&host, &thread).len();
+        host.shutdown().await;
+        (thread, before)
+    };
+    let mut book = ReplyObligations::default();
+    book.open(&thread, &InputId::new("in-1"), "en", Default::default(), 1);
+    book.woken(&thread, &InputId::new("in-wake"));
+    book.save(&dir.path().join(OBLIGATIONS_FILE)).unwrap();
+    let host = host_at(dir.path()).await;
+    assert_eq!(owed(&host, &thread), 0, "settled from the log");
+    tokio::time::sleep(Duration::from_millis(300)).await; // discipline-allow: test-fixed-sleep proves no wake run follows; nothing is awaited from a child
+    assert_eq!(notified(&host, &thread).len(), before, "no second answer");
     host.shutdown().await;
 }

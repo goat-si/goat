@@ -227,3 +227,41 @@ fn answer_value(answer: &crate::api::SurfaceResult) -> serde_json::Value {
         other => panic!("unexpected answer {other:?}"),
     }
 }
+/// The person resumed a stopped key and its newer worker finished: the older stop no longer
+/// blocks the key.
+#[tokio::test]
+async fn switch_off_a_newer_finished_worker_lifts_an_older_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with(dir.path(), false).await;
+    let parent = bot_thread(&host);
+    let finish = |thread: &ThreadId, run: &str, stopped: bool| {
+        run_started(&host, thread, run);
+        host.store()
+            .append(
+                thread,
+                vec![LogEvent::RunFinished(RunFinished {
+                    run_id: run.into(),
+                    outcome: if stopped {
+                        RunOutcome::Interrupted
+                    } else {
+                        RunOutcome::Completed
+                    },
+                    reason: None,
+                    stopped_by: stopped.then_some(StoppedBy::Person),
+                    token_usage: None,
+                    model_unavailable: None,
+                })],
+            )
+            .unwrap();
+    };
+    let old = worker(&host, &parent, "Fix CI");
+    finish(&old, "run-old", true);
+    assert!(admit_child_start(&host, &parent, "fix ci", "x", Some("blocked")).is_err());
+    let newer = worker(&host, &parent, "fix ci");
+    finish(&newer, "run-new", false);
+    assert!(matches!(
+        admit_child_start(&host, &parent, "Fix CI", "x", Some("free")),
+        Ok(Some(_))
+    ));
+    host.shutdown().await;
+}

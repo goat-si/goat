@@ -110,6 +110,14 @@ pub struct ReplyObligation {
     /// Work (worker threads) the reply waits for; empty: due now.
     #[serde(default)]
     pub waiting_on: BTreeSet<ThreadId>,
+    /// The input that last woke the bot to answer it ([ReplyObligations::woken]): only the run
+    /// that carries it settles the obligation, so an unrelated reply never does.
+    #[serde(default)]
+    pub wake_input: Option<InputId>,
+    /// How many wakes were sent for it (each wake's key is new, so a wake whose run was lost can
+    /// be sent again).
+    #[serde(default)]
+    pub wakes: u32,
 }
 
 impl ReplyObligation {
@@ -149,6 +157,8 @@ impl ReplyObligations {
             opened_at_ms: now_ms,
             lang: lang.to_owned(),
             waiting_on,
+            wake_input: None,
+            wakes: 0,
         });
         if self.open.len() > OPEN_MAX {
             let over = self.open.len() - OPEN_MAX;
@@ -157,16 +167,63 @@ impl ReplyObligations {
         true
     }
 
-    /// Work `work` finished: obligations waiting on it stop waiting. Returns the threads with
-    /// an obligation that became due.
-    pub fn work_finished(&mut self, work: &ThreadId) -> Vec<ThreadId> {
+    /// Work `work` finished: obligations waiting on it stop waiting. Returns whether anything
+    /// changed (to be written) and the threads with an obligation that became due.
+    pub fn work_finished(&mut self, work: &ThreadId) -> (bool, Vec<ThreadId>) {
+        let mut changed = false;
         let mut due = Vec::new();
         for o in &mut self.open {
-            if o.waiting_on.remove(work) && o.is_due() && !due.contains(&o.thread_id) {
-                due.push(o.thread_id.clone());
+            if o.waiting_on.remove(work) {
+                changed = true;
+                if o.is_due() && !due.contains(&o.thread_id) {
+                    due.push(o.thread_id.clone());
+                }
             }
         }
-        due
+        (changed, due)
+    }
+
+    /// Every worker some open obligation waits on.
+    pub fn waiting_workers(&self) -> BTreeSet<ThreadId> {
+        self.open
+            .iter()
+            .flat_map(|o| o.waiting_on.iter().cloned())
+            .collect()
+    }
+
+    /// The next wake for `thread`'s due obligations: its count goes up (returned, for the wake's
+    /// key). None when nothing is due there.
+    pub fn next_wake(&mut self, thread: &ThreadId) -> Option<(InputId, u32)> {
+        let o = self
+            .open
+            .iter_mut()
+            .find(|o| &o.thread_id == thread && o.is_due())?;
+        o.wakes += 1;
+        Some((o.input_id.clone(), o.wakes))
+    }
+
+    /// The bot was woken for `thread` with input `wake`: its due obligations are answered by
+    /// the run that carries it.
+    pub fn woken(&mut self, thread: &ThreadId, wake: &InputId) -> bool {
+        let mut changed = false;
+        for o in self
+            .open
+            .iter_mut()
+            .filter(|o| &o.thread_id == thread && o.is_due())
+        {
+            if o.wake_input.as_ref() != Some(wake) {
+                o.wake_input = Some(wake.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether `input` is the wake of an open obligation on `thread`.
+    pub fn is_wake(&self, thread: &ThreadId, input: &InputId) -> bool {
+        self.open
+            .iter()
+            .any(|o| &o.thread_id == thread && o.wake_input.as_ref() == Some(input))
     }
 
     /// The open obligations of `thread`, oldest first.

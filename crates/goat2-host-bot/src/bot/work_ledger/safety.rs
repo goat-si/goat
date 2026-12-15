@@ -63,6 +63,14 @@ fn stopped_by_person_at_ms(card: &ThreadCard) -> Option<i64> {
     {
         return None;
     }
+    ended_at_ms(card)
+}
+
+/// When the worker's latest run ended (its card's time when the run end has none).
+fn ended_at_ms(card: &ThreadCard) -> Option<i64> {
+    if card.active_run_id.is_some() || card.latest_run_outcome.is_none() {
+        return None;
+    }
     let at = card
         .latest_run_completed_at
         .as_deref()
@@ -87,7 +95,8 @@ fn known_workers(host: &Host, bot_thread: &ThreadId, work_key: &str) -> Vec<Know
         })
         .map(|c| {
             let (live, stopped) = (live(&c), stopped_by_person_at_ms(&c));
-            KnownWorker::new(c.id, &c.title, live, stopped)
+            let ended = ended_at_ms(&c);
+            KnownWorker::new(c.id, &c.title, live, stopped).ended_at(ended)
         })
         .collect()
 }
