@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { defaultDataDirs } from "../app/desktopChannel.ts";
 import { BENCH_DEFAULT_IDLE_MS, benchConfigFromEnv } from "./benchConfig.ts";
 
 const POSIX = { defaultDataDirs: ["/home/u/.goat2", "/home/u/.goat2-dev", "/Users/real/.goat2"], platform: "darwin" as NodeJS.Platform };
@@ -38,6 +39,23 @@ describe("bench mode config", () => {
     assert.match(refused({ ...ok, GOAT2_BENCH_SCENARIO: "inspect" }), /must be one of startup, first-word, typing, soak/u);
     assert.match(refused({ ...ok, GOAT2_BENCH_IDLE_MS: "5" }), /between 10 and 600000/u);
     assert.match(refused({ ...ok, GOAT2_BENCH_IDLE_MS: "1e3" }), /whole number/u);
+  });
+
+  it("refuses Windows default folders even when USERPROFILE is missing", { skip: process.platform !== "win32" }, () => {
+    const bench = { GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "\\\\.\\pipe\\goat2-ademark-ab12", GOAT2_BENCH_SCENARIO: "first-word" };
+    for (const profile of [
+      { HOME: "D:\\alice" },
+      { HOME: "C:\\other-tool", HOMEDRIVE: "D:", HOMEPATH: "\\alice" },
+      { HOME: "C:\\other-tool", USERPROFILE: "D:\\alice" },
+    ]) {
+      for (const home of ["D:\\alice", "C:\\os", "C:\\account"]) {
+        for (const folder of [".goat2", ".goat2-dev", ".goat2-release"]) {
+          const env = { ...bench, ...profile, GOAT2_HOME: "C:\\override", GOAT2_DATA_DIR: home + "\\" + folder };
+          const defaults = defaultDataDirs(env, "C:\\os", "C:\\account");
+          assert.match(refused(env, { platform: "win32", defaultDataDirs: defaults }), /channel's own/u);
+        }
+      }
+    }
   });
 
   it("Windows: only a named pipe is a sink", () => {

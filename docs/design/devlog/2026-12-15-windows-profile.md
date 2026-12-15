@@ -21,3 +21,7 @@ The default changes which data dir qualifies for the unsuffixed scheduled task. 
 - cargo fmt --all -- --check hit Windows error 206. cargo fmt -p <package> -- --check passed for every one of 66 workspace packages. pnpm check:ratchets passed during implementation. The final core measurement with measurePartHotW4 is 91471/91495. node scripts/check-discipline.ts origin/goat2 HEAD had zero findings and git diff --check origin/goat2 HEAD passed.
 - Audit exceptions include macOS-only app_icons, OpenSSH's independent account API, provider discovery that mirrors a specific external tool, and POSIX shell forwarding. Keep the upload, reclaim, wait-probe and secret guards aware of competing roots. Desktop benchmark mode continues to require an explicit scratch GOAT2_DATA_DIR.
 - NOT RUN: tests against a live scheduled service or real user data. The fixture scheduler exercises install, status, reinstall, graceful stop and update. Final review and gate outcomes are recorded in the PR or handoff so that the reviewed SHA stays immutable.
+
+## Final review correction
+
+Review of 3eb3e840c7449506591d6ec7b94babba677e1fad found that benchmark exclusions missed Windows fallback profiles. The first-word configuration test accepted the default folder before the correction. apps/desktop/src/bench/mainBench.ts now supplies the environment to defaultDataDirs in app/desktopChannel.ts. The helper includes the selected profile and both OS homes, resolving each channel with empty overrides. The desktopChannel, externalLauncher and benchConfig node tests passed 32/32.

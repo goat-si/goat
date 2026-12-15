@@ -119,3 +119,9 @@ export function penChannelForDataDir(dataDir: string): PenChannelName {
   const name = resolve(dataDir).split(/[\\/]/).pop();
   return name === ".goat2-dev" ? "dev" : "release";
 }
+
+/** Bench mode must exclude every channel under both OS homes and the profile selected at startup. */
+export function defaultDataDirs(env: NodeJS.ProcessEnv, osHome: string, accountHome: string): string[] {
+  const homes = new Set([osHome, accountHome, desktopHome(env, osHome)]);
+  return [...homes].flatMap((home) => DESKTOP_BUILD_CHANNELS.map((c) => resolveDesktopDataDir(desktopChannelIdentity(c), {}, home)));
+}
