@@ -95,30 +95,28 @@ function workspaceQualifiedPathMatches(
   cwd: string,
   entries: ReadonlyArray<WorkspaceEntryCandidate>,
 ): ReadonlyArray<string> {
-  const stripped = stripRepeatedWorkspacePrefix(relativePath, cwd);
-  const strippedMatch =
-    stripped === null ? null : pickStrippedWorkspaceMatch(stripped, cwd, entries);
-  if (strippedMatch !== null) return [strippedMatch];
-  const suffix = relativePath.replaceAll("\\", "/");
-  return entries.flatMap((entry) => {
-    if (entry.kind !== "file") return [];
-    const path = entry.path.replaceAll("\\", "/");
-    return path === suffix || path.endsWith(`/${suffix}`) ? [entry.path] : [];
-  });
-}
-
-function pickStrippedWorkspaceMatch(
-  strippedPath: string,
-  cwd: string,
-  entries: ReadonlyArray<WorkspaceEntryCandidate>,
-): string | null {
-  const caseInsensitive = isWindowsAbsolutePath(cwd);
-  const key = (path: string) => {
-    const normalized = path.replaceAll("\\", "/");
-    return caseInsensitive ? normalized.toLowerCase() : normalized;
+  const windows = isWindowsAbsolutePath(cwd);
+  // Some Windows directories are case-sensitive. Keep every tie for the caller to disambiguate.
+  const matches = (target: string, allowSuffix: boolean) => {
+    const exact: string[] = [];
+    const folded: string[] = [];
+    const lower = target.toLowerCase();
+    const fits = (path: string, name: string) =>
+      path === name || (allowSuffix && path.endsWith("/" + name));
+    for (const entry of entries) {
+      if (entry.kind !== "file") continue;
+      const path = entry.path.replaceAll("\\", "/");
+      if (fits(path, target)) exact.push(entry.path);
+      else if (windows && fits(path.toLowerCase(), lower)) folded.push(entry.path);
+    }
+    return exact.length > 0 ? exact : folded;
   };
-  const files = entries.filter((entry) => entry.kind === "file");
-  return files.find((entry) => key(entry.path) === key(strippedPath))?.path ?? null;
+  const stripped = stripRepeatedWorkspacePrefix(relativePath, cwd);
+  if (stripped !== null) {
+    const direct = matches(stripped, false);
+    if (direct.length > 0) return direct;
+  }
+  return matches(relativePath.replaceAll("\\", "/"), true);
 }
 
 /**

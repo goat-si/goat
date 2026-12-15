@@ -41,6 +41,8 @@ function normalizeDiffPath(path: string): string {
   return path
     .replaceAll("\\", "/")
     .replace(/^\.\/+/, "")
+    // The drive letter can differ between the provider and Git. Keep Git's filename case.
+    .replace(/^[a-z]:\//, (drive) => drive.toUpperCase())
     .replace(/\/+$/, "");
 }
 

@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { fileChangeTargetPaths, findPatchFile, inlineDiffLineCount, resolveFileDiffPreviousPath } from "./fileChangeDiff.ts";
 
 describe("file change diff helpers", () => {
+  it("does not show a root file's diff for a reverted Windows file when the drive case differs", () => {
+    const files = [{ name: "index.ts", hunks: [] }];
+    expect(findPatchFile(files, "c:/repo/src/index.ts", "C:\\repo")).toBeNull();
+    expect(findPatchFile(files, "C:\\other\\index.ts", "C:\\repo")).toBe(files[0]);
+  });
   it("counts displayed hunk lines and deduplicates changed paths", () => {
     expect(inlineDiffLineCount({ hunks: [{ unifiedLineCount: 3 }, { unifiedLineCount: 4 }] })).toBe(7);
     expect(fileChangeTargetPaths({ fileName: "fallback", changes: [{ path: "a" }, { path: "a" }] })).toEqual(["a"]);
