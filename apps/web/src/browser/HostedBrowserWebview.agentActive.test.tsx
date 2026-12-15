@@ -35,10 +35,6 @@ vi.mock("~/hooks/useViewportSize", () => ({
   useViewportSize: () => ({ width: 1280, height: 800 }),
 }));
 
-vi.mock("~/i18n/index", () => ({
-  useWebT: () => (key: string) => key,
-}));
-
 vi.mock("./browserRecording", () => ({
   useActiveBrowserRecordingTabIds: () => new Set<string>(),
 }));
