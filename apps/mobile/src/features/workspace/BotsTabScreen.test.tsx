@@ -1640,6 +1640,30 @@ describe("BotsTabScreen live production data", () => {
       screen.unmount();
     });
 
+    it("rejects an old standalone action before the next route has rendered", async () => {
+      const { mobilePoolObserver } = await import("../goat-bot/mobilePoolOwner");
+      mocks.nativeLinked = true;
+      setRoster(3);
+      const id = "standalone-before-cutover";
+      mocks.roster.environmentId = id;
+      const screen = renderBots();
+      const previous = latest();
+      const source = mobilePoolObserver(id);
+      try {
+        const open = () => previous.onAction({ kind: "open", botId: "bot-1", epoch: previous.model.epoch });
+        act(open);
+        expect(mocks.selectDetail).toHaveBeenCalledOnce();
+        mocks.selectDetail.mockClear();
+        source.hello(id);
+        source.apply();
+        act(open);
+        expect(mocks.selectDetail).not.toHaveBeenCalled();
+      } finally {
+        source.close();
+        screen.unmount();
+      }
+    });
+
     it("rejects queued actions after a read refusal or unmount", () => {
       mocks.nativeLinked = true;
       setRoster(3);

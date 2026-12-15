@@ -567,7 +567,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     if (action.epoch !== rosterEpoch || current.rosterEpoch !== rosterEpoch) return drop("the roster changed");
     const id = current.environmentId;
     if (id && (!isComputerReadable(registry, id, false, roster.poolRoute?.owner) ||
-      (roster.poolRoute && !routeStillLive(roster.poolRoute, id)))) return drop("access changed");
+      roster.poolRoute === null || !routeStillLive(roster.poolRoute, id))) return drop("access changed");
     const pinned = pinnedEntries.find((item) => item.id === action.botId);
     const listed = visibleUnpinned.find((item) => item.id === action.botId);
     if (action.kind === "open") {

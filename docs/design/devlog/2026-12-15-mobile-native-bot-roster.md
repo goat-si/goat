@@ -246,3 +246,7 @@ any aspect ratio; a failure uses the fallback descriptor.
 - Three further tests reproduced late actions after unmount, loss of access or a chat remap, and a placeholder counted as a real profile. Dispatch now checks the committed screen, current grant and opaque revision. The revision changes with owner, session, roster layout and generation. The label and status text stay outside the navigation identity. Five files including React Compiler coverage passed 2,112 checks, with mobile type checking and scoped lint clean.
 - The Release Hermes simulator showed three live native entries and moved Atlas between the pinned section and the list. In one run at `dc752f5ab14` a frame with three live rows was recorded 16.1 ms after props and 4,238 ms after process start. A previous candidate measured 27.9 ms and 6,558 ms. These observations include different host loads. There is no matched comparison or physical-device timing claim.
 - NOT RUN: physical phones, matched iOS and Android timings across screen sizes and font settings.
+
+The delayed-action follow-up review caught a standalone-to-Pool change before React commits.
+The new regression failed on `5b01b1f8056` with one unintended navigation. Checking the current
+route for standalone actions as well as pooled actions removed it. All 57 targeted cases passed.
