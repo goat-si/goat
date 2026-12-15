@@ -24,3 +24,11 @@ Baseline `f228f8aa9b7` includes the Fleet Hub changes. In GOAT 1 `bd37d35b333b`,
 - Related reports cover [stored roster](2026-12-15-mobile-bot-roster-first-open.md), [direct Hub](2026-12-15-direct-hub-roster.md), [Pen connection](2026-12-15-mobile-pen-first-hello.md) and [history](2026-12-15-pen-thread-history-latency.md).
 
 NOT RUN: Matched installed OpenBot comparison, physical cellular handover, battery measurement or store release. The screenshot alone cannot identify a unique cause of a physical-device freeze.
+
+## Handover and Account
+
+A direct Hub can publish the authorized set independently of other machines. A contender that never became the active connection previously replaced the roster observer anyway. The active session could stay healthy and yet lose its Bot Home. The [session lifecycle change](2026-12-15-mobile-pool-session.md) publishes the winner and retires its predecessor. At `22f2cf5fa19`, the combined driver, handover, roster, chat and workspace selection passed 142 tests and the runtime suite passed 4,909 tests across 415 files. The surviving connection accepts exactly one input in the regression. A new roster revision on the same computer gets its own bounded retry after a transport failure. Permission refusal never triggers this retry.
+
+The [Account change](2026-12-15-mobile-account-entry.md) drops stale status and web-session completions when the user switches computers or leaves and returns. The paired iOS Settings → Account → Back → Account check returned the signed-out state with the isolated host. Signed-in scenarios use an isolated test service. The native screen did not reproduce a crash.
+
+The initial mobile-wide test run overlapped the new pending-state test and had one failure. That same assertion failed separately before the UI change and passed after it in the focused 95-test run. Later targeted coverage passed 3,957 tests in 203 files, including the compiler and startup graph. Application startup no longer imports the full Threads screen or New Bot editor from the workspace. The proactive socket listener skips a second parse of unrelated data frames. The six-frame test first counted six extra parses, then zero. The normal wire still validates and processes every frame.
