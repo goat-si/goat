@@ -80,6 +80,19 @@ export interface DeriveRailAccountIdentityInput {
   readonly locale?: WebLocale | undefined;
 }
 
+// Tint the theme's secondary ink so the initial keeps its contrast in either theme.
+const INITIAL_TONES = ["--goat2-accent-blue", "--goat2-fleet-ok", "--goat2-fleet-hot", "--goat2-muted"];
+
+function initialStyle(initial: string) {
+  if (!initial) return undefined;
+  const tone = INITIAL_TONES[initial.charCodeAt(0) % INITIAL_TONES.length];
+  return {
+    backgroundColor: `color-mix(in oklab, var(--goat2-ink-secondary) 60%, var(${tone}))`,
+    color: "var(--goat2-primary-ink)",
+    fontSize: 12,
+  };
+}
+
 const CONNECTION_DOT_CLASS: Record<RailAccountConnectionTone, string> = {
   connected: "bg-[var(--goat2-status-ready)]",
   connecting: "bg-[var(--goat2-status-warn)]",
@@ -305,6 +318,10 @@ export function RailAccountMenu({
       : null;
   const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine });
   const initial = owner && !identity?.name?.trim() ? avatarInitial(owner.ownerName) : "";
+  const avatarStyle = initialStyle(initial);
+  const avatarClass = `flex shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none ${
+    initial ? "inset-ring-1 inset-ring-current/15" : "bg-muted text-muted-foreground"
+  }`;
   const canEditNames = hostIdentity !== null && hostIdentity.machineName != null;
   const effectivePlatform =
     platform ?? (typeof navigator !== "undefined" ? navigator.platform : "");
@@ -363,7 +380,8 @@ export function RailAccountMenu({
           >
             <span
               aria-hidden
-              className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground text-xs font-semibold leading-none"
+              style={avatarStyle}
+              className={`${avatarClass} ${initial ? "size-4/5" : "size-5.5"}`}
             >
               {initial ? <span data-rail-account-initial="">{initial}</span> : <UserRoundIcon className="size-3.5" />}
             </span>
@@ -377,7 +395,8 @@ export function RailAccountMenu({
           >
             <span
               aria-hidden
-              className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground ring-1 ring-border/50 text-xs font-semibold"
+              style={avatarStyle}
+              className={`${avatarClass} size-7 ${initial ? "" : "ring-1 ring-border/50"}`}
             >
               {initial ? initial : <UserRoundIcon className="size-3.5" />}
             </span>

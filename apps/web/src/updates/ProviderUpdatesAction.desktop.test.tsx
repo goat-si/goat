@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandError, CommandValue } from "@goat2/contracts-rs";
 import clientFrameSchema from "@goat2/contracts-rs/schema/ClientFrame.schema.json";
 import { HostClient } from "../host/client.ts";
+import { fleetUpdateProbe } from "../host/fleetUpdateProbe.ts";
 import type {
   FleetAppOrServerUpdateItem,
   FleetRuntimeUpdateItem,
@@ -274,16 +275,20 @@ describe("desktop update rail", () => {
       getUpdateState: vi.fn().mockResolvedValue(null), onUpdateState: vi.fn(() => () => {}), checkForUpdate: vi.fn(),
     } });
     try {
-      const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+      const { transport, container, client } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
       const trigger = () => container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
       expect(trigger()?.getAttribute("aria-label")).toBe("Check updates");
       act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp(), makeServer()] })); });
       await flushMicrotasks();
       expect(trigger()?.textContent).toBe("2");
+      act(() => fleetUpdateProbe(client).setDisplayedCount(123));
+      expect(trigger()?.textContent).toBe("99+");
+      expect(trigger()?.getAttribute("aria-label")).toBe("Updates available: 123");
       act(() => { transport.close(); transport.open(); });
       act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck()); });
       await flushMicrotasks();
       expect(trigger()?.getAttribute("aria-label")).toBe("Check updates");
+      expect(trigger()?.textContent).toBe("");
     } finally {
       delete window.goat2Desktop;
     }
