@@ -24,6 +24,8 @@ export function MobileBoardHandoff(props: {
     enabled: true,
   });
   const [joining, setJoining] = useState(false);
+  // Shown with an inline retry that reads this render's connection and permission, never an old alert's.
+  const [joinError, setJoinError] = useState<string | null>(null);
   // A second tap before the first join answers must not send another.
   const joiningRef = useRef(false);
   const back = (
@@ -43,14 +45,11 @@ export function MobileBoardHandoff(props: {
     if (joiningRef.current || readOnly || !props.canOperate) return;
     joiningRef.current = true;
     setJoining(true);
+    setJoinError(null);
     void peek.joinThread(props.threadId).then((result) => {
       joiningRef.current = false;
       setJoining(false);
-      if (!result.ok)
-        Alert.alert(result.message, undefined, [
-          { text: gt("Cancel"), style: "cancel" },
-          { text: gt("Try again"), onPress: runJoin },
-        ]);
+      if (!result.ok) setJoinError(result.message);
     });
   };
   const join = () => {
@@ -133,6 +132,21 @@ export function MobileBoardHandoff(props: {
               >
                 <Text className="text-foreground">{gt("Join board")}</Text>
               </Pressable>
+            ) : null}
+            {joinError !== null && !readOnly && props.canOperate ? (
+              <View className="gap-1">
+                <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
+                  {joinError}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={joining}
+                  className="min-h-11 min-w-11 self-start justify-center"
+                  onPress={runJoin}
+                >
+                  <Text className="text-foreground">{gt("Try again")}</Text>
+                </Pressable>
+              </View>
             ) : null}
           </>
         ) : null}
