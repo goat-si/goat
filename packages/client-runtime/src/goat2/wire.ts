@@ -104,7 +104,7 @@ export class CardsBotAnswer {
   retired?: () => boolean;
   onReplace?: () => void;
   resume?: () => { after: CardCursor; includeRemote: boolean } | undefined;
-  // Cards alone, from the applied catch-up of a saved cursor, before the whole shell synchronizes.
+  // Only a saved cursor with no profile event can recover before the whole shell synchronizes.
   cardsResume?: () => { after: CardCursor; includeRemote: boolean } | undefined;
   binding?: {
     id: string;
@@ -115,10 +115,7 @@ export class CardsBotAnswer {
   early = new WeakSet<BotProfile>();
   private queued = new WeakSet<BotProfile>();
   private catchup: HostFrame | undefined;
-  // The catch-up carried no profile frame and none has followed it.
-  emptyCatchUp = false;
-  private profiled = false;
-  // Cards frames received at ingress that the shell consumer has not finished applying.
+  // Track the queue only until the first profile, removal, reset or replacement.
   unapplied = 0;
   pending = 0;
   live = false;
@@ -134,8 +131,8 @@ export class CardsBotAnswer {
     this.early = new WeakSet();
     this.queued = new WeakSet();
     this.catchup = undefined;
-    this.emptyCatchUp = false;
-    this.profiled = false;
+    delete this.cardsResume;
+    this.unapplied = 0;
     this.pending = 0;
     this.live = false;
   }
@@ -144,10 +141,13 @@ export class CardsBotAnswer {
   readonly cards = (frame: HostFrame | null) => {
     if (this.closed) return;
     if (!frame || frame.type === "error") return this.close();
-    this.unapplied++;
-    if (frame.type === "bot_changed" || frame.type === "bot_removed") {
-      this.profiled = true;
-      this.emptyCatchUp = false;
+    if (this.cardsResume) {
+      if (frame.type === "bot_changed" || frame.type === "bot_removed" || frame.type === "cards_reset") {
+        delete this.cardsResume;
+        this.unapplied = 0;
+      } else {
+        this.unapplied++;
+      }
     }
     if (frame.type === "cards_reset" && !frame.machine) {
       this.reset();
@@ -186,18 +186,12 @@ export class CardsBotAnswer {
     if (frame !== this.catchup) return;
     this.catchup = undefined;
     this.live = true;
-    this.emptyCatchUp = !this.profiled;
     this.changed?.(this);
   }
 
-  // The consumer applied a catch-up, so what it can resume from may have changed.
-  appliedCatchUp() {
-    this.changed?.(this);
-  }
-
-  // The consumer finished applying one cards frame.
+  // A waiting list can now see the last applied cursor, even if projects and inbox are late.
   consumed() {
-    if (this.unapplied > 0 && --this.unapplied === 0) this.changed?.(this);
+    if (this.unapplied > 0 && --this.unapplied === 0 && this.live) this.changed?.(this);
   }
 
   close() {

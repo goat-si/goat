@@ -761,7 +761,7 @@ for (const gate of ["projects and inbox", "side timeout"]) {
     }));
 }
 
-for (const event of ["cancel", "refused", "reset", "retired", "removal", "pending edit", "concurrent cursor"]) {
+for (const event of ["cancel", "refused", "reset", "retired", "removal", "pending edit", "concurrent cursor", "queued cursor"]) {
   it.effect("an early refresh before the shell synchronizes cannot publish after " + event, () =>
     Effect.gen(function* () {
       const { client, host, live, cards, sync, status, list, requests, bot, caught, unsubscribed } =
@@ -784,6 +784,8 @@ for (const event of ["cancel", "refused", "reset", "retired", "removal", "pendin
       }
       yield* flush;
       if (event !== "refused") caught(id);
+      // The replacement has finished arriving, but its handover has not run yet.
+      if (event === "queued cursor") host.push({ type: "cards_caught_up", subId: live, cursor: { ...cursor, cardSeq: 38 } });
       yield* flush;
       expect(unsubscribed(id)).toBe(1);
       expect(unsubscribed(live)).toBe(0);

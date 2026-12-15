@@ -820,8 +820,10 @@ export function subscribeGoat2Shell(
         roster.answer.resume = () => !closed && live && pages.current && !pages.partial && !retired() && lastCursor
           ? { after: lastCursor, includeRemote } : undefined;
         // Only after the catch-up of a saved cursor: never a full answer or anything after a reset.
-        roster.answer.cardsResume = () => !closed && caughtUp && !wasReset && subscribeAfter !== null &&
-          pages.current && !pages.partial && !retired() && lastCursor ? { after: lastCursor, includeRemote } : undefined;
+        if (subscribeAfter !== null) {
+          roster.answer.cardsResume = () => !closed && caughtUp && !wasReset && pages.current &&
+            !pages.partial && !retired() && lastCursor ? { after: lastCursor, includeRemote } : undefined;
+        }
         const signals = Stream.mergeAll(
           [
             wire
@@ -1059,7 +1061,6 @@ export function subscribeGoat2Shell(
                 }
                 lastCursor = cursor;
                 caughtUp = true;
-                roster.answer.appliedCatchUp();
               } else if (f.type === "card_changed" || f.type === "cards_changed") {
                 // cards_changed (push/1): the newest version of each card in one host window, same rules per card.
                 takeCards(f.type === "card_changed" ? [f.card] : f.cards);
@@ -1121,8 +1122,9 @@ export function subscribeGoat2Shell(
             }
           });
 
-        const applySignal = (signal: Signal) => signal.source === "cards"
-          ? handleSignal(signal).pipe(Effect.ensuring(Effect.sync(() => roster.answer.consumed())))
+        const consumed = Effect.sync(() => roster.answer.consumed());
+        const applySignal = (signal: Signal) => signal.source === "cards" && roster.answer.unapplied > 0
+          ? Effect.andThen(handleSignal(signal), consumed)
           : handleSignal(signal);
         yield* Stream.runForEach(signals, applySignal).pipe(
           Effect.onExit((exit) =>

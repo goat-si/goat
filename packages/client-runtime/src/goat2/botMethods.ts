@@ -125,9 +125,10 @@ class HubRoster {
     if (retry) Deferred.doneUnsafe(retry.invalidated, Effect.void);
   }
 
-  // Expiry only arms the next call. A changing or ambiguous shell still uses the live wait.
-  retryFor(wire: Goat2Wire, expected: ExpectedPoolOwner, arm = false, early = false) {
+  // A caller without an arm reason can only join or validate an existing attempt.
+  retryFor(wire: Goat2Wire, expected: ExpectedPoolOwner, arm?: "empty-resume" | "after-timeout") {
     if (!arm && !this.retry) return;
+    const early = arm === "empty-resume";
     const writeRevision = wire.botWriteRevision;
     if (this.retry && this.retry.writeRevision !== writeRevision) this.invalidateRetry();
     if (writeRevision === null || !this.settledShell(expected, this.retry?.early ?? early)) return;
@@ -140,11 +141,14 @@ class HubRoster {
   // reset, partial and since-changed shells keep the live wait.
   emptyResume(wire: Goat2Wire, expected: ExpectedPoolOwner) {
     const shell = wire.botWriteRevision === null ? undefined : this.settledShell(expected, true);
-    return !!shell?.emptyCatchUp && !shell.unapplied && shell.rows.size === 0;
+    return shell?.rows.size === 0;
   }
 
   cursorOf(shell: CardsBotAnswer, early: boolean) {
-    return early ? shell.cardsResume?.() : shell.resume?.();
+    // Recheck the queue immediately before handover too. The old shell can receive a newer
+    // cursor after the replacement's catch-up arrived but before either consumer runs.
+    if (!early) return shell.resume?.();
+    return shell.unapplied === 0 ? shell.cardsResume?.() : undefined;
   }
 
   private settledShell(expected: ExpectedPoolOwner, early: boolean) {
@@ -846,7 +850,7 @@ function directHubList(
     while (!hub.refused && hub.epoch === epoch) {
       if (probe && hub.emptyResume(wire, owner)) {
         probe = false;
-        retry = hub.retryFor(wire, owner, true, true);
+        retry = hub.retryFor(wire, owner, "empty-resume");
       }
       const remaining = deadline - (yield* Clock.currentTimeMillis);
       if (remaining <= 0) break;
@@ -879,7 +883,7 @@ function directHubList(
       // A later Retry takes the existing full-shell path. A peer still reading keeps its early attempt.
       const left = hub.retryFor(wire, owner);
       if (left?.early && !left.readers) hub.invalidateRetry();
-      hub.retryFor(wire, owner, true);
+      hub.retryFor(wire, owner, "after-timeout");
     }
     return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
   });
