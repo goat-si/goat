@@ -497,6 +497,7 @@ prompt = "Nested answer only"
         &runner,
         &host,
         &spec,
+        "team-routine:output",
         "fire_output",
         dir.path(),
         &RuntimeMode::FullAccess,

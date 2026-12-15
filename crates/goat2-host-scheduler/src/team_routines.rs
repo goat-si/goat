@@ -356,27 +356,8 @@ impl TeamRoutineExecutor {
     /// Executes `spec` against `host`, enforcing routine/step `gate_script` 0-token pre-checks,
     /// privilege ceilings, Pool brain fence, recursion guards, bounded parallelism, and redacted
     /// nonce-framed inter-step outputs.
+    /// `task_id` owns the steps' queued inputs: deleting that schedule purges them.
     pub async fn execute(
-        runner: &Runner,
-        host: &Host,
-        spec: &TeamRoutineSpec,
-        firing_id: &str,
-        cwd: &Path,
-        caller_mode: &RuntimeMode,
-    ) -> Result<TeamRoutineRunRecord, ScheduleError> {
-        Self::execute_for_task(
-            runner,
-            host,
-            spec,
-            &format!("team-routine:{}", spec.id),
-            firing_id,
-            cwd,
-            caller_mode,
-        )
-        .await
-    }
-
-    pub(crate) async fn execute_for_task(
         runner: &Runner,
         host: &Host,
         spec: &TeamRoutineSpec,
