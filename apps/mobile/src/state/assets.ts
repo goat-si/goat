@@ -287,6 +287,7 @@ export class PenAssetFileKey implements Equal.Equal {
     return (
       that instanceof PenAssetFileKey &&
       that.target.nodeId === this.target.nodeId &&
+      that.target.noisePub === this.target.noisePub &&
       that.target.phoneKeyRef === this.target.phoneKeyRef &&
       that.ownerEpoch === this.ownerEpoch &&
       that.relativeUrl === this.relativeUrl &&
@@ -296,7 +297,7 @@ export class PenAssetFileKey implements Equal.Equal {
   }
   [Hash.symbol](): number {
     return Hash.string(
-      `${this.target.nodeId}\u0000${this.target.phoneKeyRef}\u0000${this.ownerEpoch}\u0000${this.relativeUrl}\u0000${this.resourceKey ?? ""}`,
+      `${this.target.nodeId}\u0000${this.target.noisePub}\u0000${this.target.phoneKeyRef}\u0000${this.ownerEpoch}\u0000${this.relativeUrl}\u0000${this.resourceKey ?? ""}`,
     );
   }
 }

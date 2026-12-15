@@ -77,9 +77,9 @@ export function mobileMediaConnection(
  */
 export function penMediaStateKey(
   url: string,
-  target: { readonly nodeId: string; readonly phoneKeyRef: string },
+  target: { readonly nodeId: string; readonly phoneKeyRef: string; readonly noisePub: string },
 ): string {
-  return JSON.stringify([url, target.nodeId, target.phoneKeyRef, penOwnerEpoch(target.phoneKeyRef)]);
+  return JSON.stringify([url, target.nodeId, target.noisePub, target.phoneKeyRef, penOwnerEpoch(target.phoneKeyRef)]);
 }
 
 /** Where this phone loads a media URL from the environment, following reconnects. */

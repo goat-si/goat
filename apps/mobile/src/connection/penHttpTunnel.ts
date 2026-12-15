@@ -4,7 +4,7 @@ import type * as PenModule from "@goat/mobile-pen-native";
 import * as Option from "effect/Option";
 
 import { dialPenRelays, loadPenRelays } from "./penRelays";
-import { loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
+import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
 import type { SecretStore } from "../persistence/namespaced-secure-store";
 
 export const PEN_HTTP_HOST = "pen.invalid";
@@ -275,6 +275,7 @@ export class PenOwnerRetiredError extends Error {
 
 interface PenOwnerFence {
   readonly ref: string;
+  readonly machineKey: string;
   readonly epoch: number;
   readonly retirable: boolean;
 }
@@ -289,6 +290,7 @@ export function penOwnerEpoch(phoneKeyRef: string): number {
 function ownerFence(target: Goat2PenConnectionTarget): PenOwnerFence {
   return {
     ref: target.phoneKeyRef,
+    machineKey: target.noisePub,
     epoch: penOwnerEpoch(target.phoneKeyRef),
     retirable: isRetirablePenOwner(target.phoneKeyRef),
   };
@@ -980,7 +982,7 @@ const MAX_REGISTERED_MEDIA_PROXY_URLS = 64;
 const registeredMediaProxyUrls = new Map<string, { readonly url: string; readonly ref: string }>();
 
 function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): string {
-  return `${fence.ref}\u0000${fence.epoch}\u0000${nodeId}:${path}`;
+  return `${fence.ref}\u0000${fence.epoch}\u0000${fence.machineKey}\u0000${nodeId}:${path}`;
 }
 
 /**
@@ -990,8 +992,22 @@ function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): stri
  */
 function assetCacheKey(fence: PenOwnerFence, nodeId: string, canonicalPath: string): string {
   return fence.retirable
-    ? `${fence.ref}\u0000${fence.epoch}\u0000${nodeId}:${canonicalPath}`
+    ? mediaRouteKey(fence, nodeId, canonicalPath)
     : `${nodeId}:${canonicalPath}`;
+}
+
+// The in-memory epoch restarts at zero. A different account can later use the same
+// storage reference, so derive the disk name from both identities before any file hit.
+async function accountAssetDigest(fence: PenOwnerFence, nodeId: string, path: string): Promise<string> {
+  const [{ secretStore }, crypto] = await Promise.all([loadPenNativeModules(), loadCrypto()]);
+  assertOwnerCurrent(fence);
+  const key = await secretStore.getItemAsync(fence.ref);
+  assertOwnerCurrent(fence);
+  if (!key) throw new Error("This device's connection key is unavailable.");
+  return crypto.digestStringAsync(
+    crypto.CryptoDigestAlgorithm.SHA256,
+    JSON.stringify(["pen-media-v1", fence.ref, key, nodeId, fence.machineKey, path]),
+  );
 }
 
 /** In-flight download key: a retired epoch's download is never joined by a newer request. */
@@ -1252,7 +1268,8 @@ export async function fetchPenAssetToCache(input: {
   const pool = mediaCachePoolForKind(kind);
   const lane: PenHttpLane = kind === "video" ? "video" : "default";
   const initialPriority: PenHttpPriority = input.priority ?? "normal";
-  const cacheKey = assetCacheKey(fence, input.target.nodeId, canonicalAssetCachePath(path));
+  const canonicalPath = canonicalAssetCachePath(path);
+  const cacheKey = assetCacheKey(fence, input.target.nodeId, canonicalPath);
   const flightKey = assetFlightKey(fence, cacheKey);
   const existing = inFlightAssetFetches.get(flightKey);
   if (existing !== undefined) {
@@ -1260,7 +1277,9 @@ export async function fetchPenAssetToCache(input: {
       existing.priority = initialPriority;
       existing.promoteSlot?.(initialPriority);
     }
-    return awaitWithSignal(existing.promise, input.signal);
+    const uri = await awaitWithSignal(existing.promise, input.signal);
+    assertOwnerCurrent(fence);
+    return uri;
   }
 
   const record: InFlightAssetFetch = {
@@ -1269,7 +1288,11 @@ export async function fetchPenAssetToCache(input: {
   };
 
   const task = (async () => {
-    const { Directory, File, Paths } = await loadExpoFileSystem();
+    const [{ Directory, File, Paths }, digest] = await Promise.all([
+      loadExpoFileSystem(),
+      fence.retirable ? accountAssetDigest(fence, input.target.nodeId, canonicalPath) : stableHashHex(cacheKey),
+    ]);
+    assertOwnerCurrent(fence);
     const cacheRoot = new Directory(Paths.cache, PEN_MEDIA_CACHE_DIRECTORY);
     cacheRoot.create({ idempotent: true, intermediates: true });
     const cacheDir =
@@ -1278,7 +1301,7 @@ export async function fetchPenAssetToCache(input: {
       cacheDir.create({ idempotent: true, intermediates: true });
     }
     sweepStalePartFilesOnce(pool, cacheDir, File);
-    const fileName = `${stableHashHex(cacheKey)}${safeExtensionFromPath(path)}`;
+    const fileName = `${digest}${safeExtensionFromPath(path)}`;
     const sinkFile = new File(cacheDir, fileName);
     if (sinkFile.exists) {
       const existingSize = typeof sinkFile.size === "number" ? sinkFile.size : 0;
@@ -1291,7 +1314,9 @@ export async function fetchPenAssetToCache(input: {
       }
       deleteFileBestEffort(sinkFile);
     }
-    const resumeFileName = `${fileName}.resume-${stableHashHex(path)}.part`;
+    // Keep unfinished writes separate even if the same key is restored during this process.
+    const resumeKey = fence.retirable ? assetFlightKey(fence, path) : path;
+    const resumeFileName = `${fileName}.resume-${stableHashHex(resumeKey)}.part`;
     const etagFileName = `${resumeFileName}.etag`;
     const stagingFile = new File(cacheDir, resumeFileName);
     const etagFile = new File(cacheDir, etagFileName);
@@ -1470,7 +1495,8 @@ export async function fetchPenAssetToCache(input: {
       if (!useStaging) {
         deleteFileBestEffort(downloadTarget);
       } else {
-        deleteFileBestEffort(sinkFile);
+        // A newer epoch can already have committed the same identity's file.
+        if (penOwnerEpoch(fence.ref) === fence.epoch) deleteFileBestEffort(sinkFile);
         const partialSize =
           stagingFile.exists && typeof stagingFile.size === "number" ? stagingFile.size : 0;
         const partialETag = partialSize > 0 ? await readStrongETagSidecar(etagFile) : null;
@@ -1500,7 +1526,9 @@ export async function fetchPenAssetToCache(input: {
 
   (record as { promise: Promise<string> }).promise = task;
   inFlightAssetFetches.set(flightKey, record);
-  return awaitWithSignal(task, input.signal);
+  const uri = await awaitWithSignal(task, input.signal);
+  assertOwnerCurrent(fence);
+  return uri;
 }
 
 function trackRegisteredMediaProxyUrl(routeKey: string, entry: { readonly url: string; readonly ref: string }): void {

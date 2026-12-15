@@ -29,6 +29,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock("expo-secure-store", () => ({
   getItemAsync: mocks.getItemAsync,
 }));
+vi.mock("expo-crypto", async () => {
+  const { createHash } = await import("node:crypto");
+  return {
+    CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+    digestStringAsync: async (_algorithm: string, text: string) =>
+      createHash("sha256").update(text).digest("hex"),
+  };
+});
 
 vi.mock("@goat/mobile-pen-native", () => ({
   openSocket: mocks.openSocket,
@@ -1199,6 +1207,45 @@ async function waitUntil(what: string, cond: () => boolean): Promise<void> {
 }
 
 describe("retiring a signed-out account key's media", () => {
+  it("binds disk hits after restart to the account key and the machine key", async () => {
+    const input = { target: accountTarget, relativeUrl: "/api/assets/shared-path.png" };
+    mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([7, 8]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 2 };
+    });
+    const first = await fetchPenAssetToCache(input);
+    resetPenMediaCacheForTests();
+    expect(await fetchPenAssetToCache(input)).toBe(first);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    resetPenMediaCacheForTests();
+    mocks.getItemAsync.mockResolvedValue("C".repeat(43));
+    const second = await fetchPenAssetToCache(input);
+    expect(second).not.toBe(first);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(2);
+    resetPenMediaCacheForTests();
+    const replaced = { ...accountTarget, noisePub: "D".repeat(43) };
+    expect(await fetchPenAssetToCache({ ...input, target: replaced })).not.toBe(second);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
+    resetPenMediaCacheForTests();
+    mocks.getItemAsync.mockResolvedValue(null);
+    await expect(fetchPenAssetToCache(input)).rejects.toThrow(/key is unavailable/);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not return a warm file if retirement races the filesystem lookup", async () => {
+    const input = { target: accountTarget, relativeUrl: "/api/assets/retiring.png" };
+    mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([1]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 1 };
+    });
+    await fetchPenAssetToCache(input);
+    const hit = fetchPenAssetToCache(input);
+    const retire = retirePenOwnerMedia(ACCOUNT_REF);
+    await expect(hit).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    await retire;
+  });
+
   it("treats the account key reference as retirable and a self-paired key as not", () => {
     expect(isRetirablePenOwner(ACCOUNT_REF)).toBe(true);
     expect(isRetirablePenOwner(penTarget.phoneKeyRef)).toBe(false);

@@ -96,9 +96,10 @@ it("keys a resolved Pen media URI by machine, phone key reference and epoch", as
   const { penMediaStateKey } = await import("./environmentMediaUri");
   const { retirePenOwnerMedia } = await import("../connection/penHttpTunnel");
   const url = "http://pen.invalid/api/assets/t/clip.mp4";
-  const account = { nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", phoneKeyRef: "goat.mobile.cloud.noiseKey.v1" };
-  const self = { nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  const account = { nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", phoneKeyRef: "goat.mobile.cloud.noiseKey.v1", noisePub: "B".repeat(43) };
+  const self = { ...account, phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa" };
   const before = penMediaStateKey(url, account);
+  expect(penMediaStateKey(url, { ...account, noisePub: "D".repeat(43) })).not.toBe(before);
   const selfKey = penMediaStateKey(url, self);
   expect(before).not.toBe(selfKey);
   await retirePenOwnerMedia(account.phoneKeyRef).catch(() => undefined);
