@@ -53,7 +53,7 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
         Ok(access) => access,
         Err(error) => return errors::surface(error, None),
     };
-    match run(host, &access, tool, args).await {
+    match run(host, caller, &access, tool, args).await {
         Ok(value) if tool == BoardTool::Wait => {
             refuse_unwakeable_park(host, &board_id, value).await
         }
@@ -73,32 +73,43 @@ async fn refuse_unwakeable_park(host: &Host, board: &BoardId, value: Value) -> S
     if host.board().effects().listener_count() > 0 {
         return SurfaceResult::ok(value);
     }
-    let board = board.clone();
+    let (board, waiter_id) = (board.clone(), waiter.waiter_id.clone());
     let closed = host
         .board()
         .with_store(move |store| {
             goat2_host_ports::board::BoardStore::close_waiter(
                 store,
                 &board,
-                &waiter.waiter_id,
+                &waiter_id,
                 "no_wake_delivery",
             )
         })
         .await;
-    if let Err(error) = closed {
-        tracing::warn!(code = ?error.code(), "board wait refused; its waiter could not be closed");
-    }
-    SurfaceError::new(
-        ErrorCode::Unavailable,
-        "board_wake_unavailable",
-        "Nothing matched yet, and this host cannot wake a thread on board events yet, so no waiter was parked. Continue your work and board.read again later.",
-        false,
-    )
-    .into()
+    let refusal = match closed {
+        Ok(_) => SurfaceError::new(
+            ErrorCode::Unavailable,
+            "board_wake_unavailable",
+            "Nothing matched yet, and this host cannot wake a thread on board events yet, so no waiter was parked. Continue your work and board.read again later.",
+            false,
+        ),
+        Err(error) => {
+            tracing::warn!(code = ?error.code(), "board wait refused; its waiter could not be closed");
+            SurfaceError::new(
+                ErrorCode::Unavailable,
+                "board_wake_unavailable",
+                "Nothing matched yet, and this host cannot wake a thread on board events yet. The waiter could not be closed and stays parked until it expires or board.leave; a new board.wait replaces it. Continue your work and board.read again later.",
+                true,
+            )
+        }
+    };
+    refusal
+        .with_details(serde_json::json!({ "waiterId": waiter.waiter_id }))
+        .into()
 }
 
 async fn run(
     host: &Host,
+    caller: &Caller,
     access: &Access,
     tool: BoardTool,
     args: Value,
@@ -109,7 +120,7 @@ async fn run(
         // interleave with another join or leave.
         BoardTool::Join => {
             let _membership = MEMBERSHIP.lock().await;
-            access.prepare_join(host).await?;
+            access.prepare_join(host, caller).await?;
             dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
         }
         BoardTool::Leave => {

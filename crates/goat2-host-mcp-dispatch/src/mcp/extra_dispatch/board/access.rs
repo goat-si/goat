@@ -175,17 +175,39 @@ impl Access {
         Ok(())
     }
 
-    /// The explicit-join gate. The owner and direct children are enrolled as for any other tool;
-    /// anyone else must be in the owner's tree (its display parent chain or its execution lineage
-    /// reaches the owner) and in the board's partition, on a board that exists. Run under
-    /// [MEMBERSHIP].
-    pub(super) async fn prepare_join(&self, host: &Host) -> BoardServiceResult<()> {
+    /// The explicit-join gate. The owner and direct children are enrolled as for any other tool.
+    /// Anyone else must be in the owner's tree (its display parent chain or its execution lineage
+    /// reaches the owner), in the board's partition, on a board that exists, and must already hold
+    /// what a membership gives: the owner's history (the `thread.read` rule) and messaging a thread
+    /// that does not run above its own runtime mode (the `thread.send` / `thread.organize` rule). A
+    /// display parent alone is no authority: an agent may set its own. Run under [MEMBERSHIP].
+    pub(super) async fn prepare_join(
+        &self,
+        host: &Host,
+        caller: &Caller,
+    ) -> BoardServiceResult<()> {
         if self.is_owner() || self.is_direct_child(host) {
             return self.ensure_tree_membership(host).await;
         }
         if !self.in_owner_tree(host) {
             return Err(forbidden(
                 "only a thread placed under the board's owner can join its board",
+            ));
+        }
+        crate::core::cross_thread_access::authorize_history_access(
+            host,
+            caller,
+            &self.owner,
+            false,
+            false,
+        )
+        .await
+        .map_err(|refusal| forbidden(&refusal.message))?;
+        let owner = host.store().card(&self.owner).ok_or(BoardError::NotFound)?;
+        if crate::bot::routing::exceeds(&self.card.engine.runtime_mode, &owner.engine.runtime_mode)
+        {
+            return Err(forbidden(
+                "the board's owner runs in a higher runtime mode than the calling thread",
             ));
         }
         let roster = self.roster(host).await?.ok_or(BoardError::NotFound)?;

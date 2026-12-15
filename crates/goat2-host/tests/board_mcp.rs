@@ -109,6 +109,10 @@ impl Rig {
     }
 
     async fn start(&self, key: &str, parent: Option<&Agent>) -> Agent {
+        self.start_in(key, parent, RuntimeMode::FullAccess).await
+    }
+
+    async fn start_in(&self, key: &str, parent: Option<&Agent>, mode: RuntimeMode) -> Agent {
         let cwd = self.workspace.path().display().to_string();
         let (id, caller) = start_thread_with_parent_and_mode(
             &self.host,
@@ -117,7 +121,7 @@ impl Rig {
             &cwd,
             parent.map(|p| p.id.clone()),
             "go",
-            RuntimeMode::FullAccess,
+            mode,
         )
         .await;
         let grant = grant_for(&id, &caller);
@@ -507,6 +511,16 @@ async fn sidebar_reparent_grants_nothing_until_join_and_leave_revokes_waits_and_
         )
         .await;
     assert_eq!(members["members"].as_array().unwrap().len(), 1, "{members}");
+
+    // A display parent is no authority by itself (an agent may set its own): a thread below the
+    // owner's runtime mode cannot join even when placed under it.
+    let lower = rig.start_in("lower", None, RuntimeMode::Auto).await;
+    rig.organize_under(&lower.id, &owner.id);
+    let (why, details) = rig
+        .refused(&lower, "board.join", json!({"boardId": board}))
+        .await;
+    assert_eq!(why, "forbidden");
+    assert!(details.to_string().contains("runtime mode"), "{details}");
 
     // Explicit join: joinedAtSeq is the committed high water + 1, a first generation.
     let joined = rig
