@@ -22,7 +22,7 @@ impl SubagentTracker {
 
     /// All child session ids already known to belong to earlier turns or other subagents in this
     /// session (normalized lowercase).
-    fn excluded_children(&self) -> HashSet<String> {
+    pub(super) fn excluded_children(&self) -> HashSet<String> {
         let mut excluded = self.preexisting_children.clone();
         for subagent in &self.subagents {
             if let Some(child) = &subagent.child_session_id {
@@ -60,18 +60,14 @@ impl SubagentTracker {
         }) else {
             return false;
         };
-        let (stashed_state, had_progress) = self.bind(index, &normalized, flavor);
-        if let Some((wake_ms, floor)) = self.pending_wakes.remove(&normalized) {
-            let subagent = &mut self.subagents[index];
-            subagent.last_ms = subagent.last_ms.max(wake_ms);
-            subagent.activity += 1;
-            subagent.report = None;
-            subagent.idle_floor = Some(floor);
-        }
-        if had_progress {
+        let outcome = self.bind(index, &normalized, flavor);
+        if outcome.had_progress {
             self.emit_live(index, turn, out);
         }
-        if let Some((status, result)) = stashed_state {
+        if !outcome.woken_recipients.is_empty() {
+            self.note_woken(flavor, &outcome.woken_recipients, turn, out);
+        }
+        if let Some((status, result)) = outcome.stashed_state {
             self.child_state(flavor, &normalized, status, result, turn, out);
         }
         true
@@ -234,6 +230,7 @@ impl SubagentTracker {
             model,
             step_offset,
             stopped,
+            permanent_stop,
         } = read;
         let Some(index) = self.by_child(child) else {
             return;
@@ -242,7 +239,7 @@ impl SubagentTracker {
         if subagent.quiet
             || !blocks_settlement(subagent.status.clone())
             || subagent.owner_turn_id != turn_id
-            || (!stopped
+            || (!permanent_stop
                 && (subagent.activity != seen_activity
                     || subagent.idle_floor.is_some_and(|floor| step_offset < floor)))
         {

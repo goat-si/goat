@@ -1062,9 +1062,15 @@ impl AcpFlavor for Antigravity {
                 model: None,
                 step_offset: u64::MAX,
                 stopped: true,
+                permanent_stop: true,
             });
         }
-        super::antigravity_transcript::child_idle(&profile, child_session, scrub)
+        super::antigravity_transcript::child_idle_for_parent(
+            &profile,
+            parent_session,
+            child_session,
+            scrub,
+        )
     }
     fn known_subagent_sessions(&self, parent_session: &str) -> std::collections::HashSet<String> {
         let profile = self.profile_key();

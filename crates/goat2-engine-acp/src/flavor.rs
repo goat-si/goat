@@ -582,9 +582,12 @@ pub struct ChildIdle {
     /// Where that response's line starts in the record: a record only grows, so a line that starts
     /// at or after a length taken earlier was written after it.
     pub step_offset: u64,
-    /// The agent stopped the child (its parent killed it): it ends as stopped, whatever its own
-    /// record last says, and never reports or wakes again.
+    /// The child ended as stopped/cancelled (`TurnItemStatus::Cancelled`).
     pub stopped: bool,
+    /// The parent permanently killed the child (`SUBAGENT_STATE_KILLED`): it can never wake again,
+    /// so this stop supersedes any concurrent activity or wake floor. False for a transcript-only
+    /// `CANCELED` step, which must still respect `seen_activity` and `idle_floor`.
+    pub permanent_stop: bool,
 }
 
 /// An active native subagent whose `child_session_id` has not arrived on the ACP wire yet,

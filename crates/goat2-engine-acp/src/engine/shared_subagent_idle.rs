@@ -68,35 +68,46 @@ impl Shared {
             let flavor = Arc::clone(&self.flavor);
             let redaction = Arc::clone(&self.tool_redaction);
             let parent = self.session_id();
-            let (discovered, idle) = tokio::task::spawn_blocking(move || {
-                let scrub = |text: &str| redaction.replace_all(text);
-                let mut idle = Vec::new();
-                let discovered = if due.unbound.is_empty() {
-                    Vec::new()
-                } else {
-                    flavor.resolve_subagent_children(&parent, &due.unbound, &due.excluded_children)
-                };
-                for (native_task_id, child) in &discovered {
-                    if let Some(req) = due
-                        .unbound
-                        .iter()
-                        .find(|u| u.native_task_id == *native_task_id)
-                        && req.quiet_ready
-                        && let Some(read) = flavor.subagent_child_idle(&parent, child, &scrub)
-                    {
-                        idle.push((child.clone(), req.seen_activity, read));
+            let (discovered, discovered_idle, bound_idle) =
+                tokio::task::spawn_blocking(move || {
+                    let scrub = |text: &str| redaction.replace_all(text);
+                    let mut discovered_idle = Vec::new();
+                    let mut bound_idle = Vec::new();
+                    let discovered = if due.unbound.is_empty() {
+                        Vec::new()
+                    } else {
+                        flavor.resolve_subagent_children(
+                            &parent,
+                            &due.unbound,
+                            &due.excluded_children,
+                        )
+                    };
+                    for (native_task_id, child) in &discovered {
+                        if let Some(req) = due
+                            .unbound
+                            .iter()
+                            .find(|u| u.native_task_id == *native_task_id)
+                            && req.quiet_ready
+                            && let Some(read) = flavor.subagent_child_idle(&parent, child, &scrub)
+                        {
+                            discovered_idle.push((
+                                native_task_id.clone(),
+                                child.clone(),
+                                req.seen_activity,
+                                read,
+                            ));
+                        }
                     }
-                }
-                for (child, seen_activity) in due.bound {
-                    if let Some(read) = flavor.subagent_child_idle(&parent, &child, &scrub) {
-                        idle.push((child, seen_activity, read));
+                    for (child, seen_activity) in due.bound {
+                        if let Some(read) = flavor.subagent_child_idle(&parent, &child, &scrub) {
+                            bound_idle.push((child, seen_activity, read));
+                        }
                     }
-                }
-                (discovered, idle)
-            })
-            .await
-            .unwrap_or_default();
-            if discovered.is_empty() && idle.is_empty() {
+                    (discovered, discovered_idle, bound_idle)
+                })
+                .await
+                .unwrap_or_default();
+            if discovered.is_empty() && discovered_idle.is_empty() && bound_idle.is_empty() {
                 continue;
             }
             let mut out = Vec::new();
@@ -108,19 +119,25 @@ impl Shared {
                     projector: &mut t.projector,
                 });
                 let redaction = Arc::clone(&self.tool_redaction);
+                let mut accepted_binds = std::collections::HashSet::new();
                 for (native_task_id, child) in discovered {
-                    state.subagents.bind_discovered_child(
+                    if state.subagents.bind_discovered_child(
                         self.flavor.as_ref(),
                         &turn_id,
                         &native_task_id,
                         &child,
                         &mut turn,
                         &mut out,
-                    );
+                    ) {
+                        accepted_binds.insert((native_task_id, child));
+                    }
                 }
-                // Applied only when the child is still the one read: same turn, no activity or
-                // wake since it was picked (the read ran off the lock).
-                for (child, seen_activity, idle) in idle {
+                // Apply discovered idle reads only for `(native_task_id, child)` pairs that this
+                // tick actually bound (never onto another subagent if binding was rejected).
+                for (native_task_id, child, seen_activity, idle) in discovered_idle {
+                    if !accepted_binds.contains(&(native_task_id, child.clone())) {
+                        continue;
+                    }
                     state.subagents.child_idle(
                         self.flavor.as_ref(),
                         crate::subagents::IdleRead {
@@ -131,6 +148,27 @@ impl Shared {
                             model: idle.model,
                             step_offset: idle.step_offset,
                             stopped: idle.stopped,
+                            permanent_stop: idle.permanent_stop,
+                        },
+                        &|text| redaction.replace_all(text),
+                        &mut turn,
+                        &mut out,
+                    );
+                }
+                // Applied only when the child is still the one read: same turn, no activity or
+                // wake since it was picked (the read ran off the lock).
+                for (child, seen_activity, idle) in bound_idle {
+                    state.subagents.child_idle(
+                        self.flavor.as_ref(),
+                        crate::subagents::IdleRead {
+                            turn_id: &turn_id,
+                            child: &child,
+                            seen_activity,
+                            final_response: idle.final_response,
+                            model: idle.model,
+                            step_offset: idle.step_offset,
+                            stopped: idle.stopped,
+                            permanent_stop: idle.permanent_stop,
                         },
                         &|text| redaction.replace_all(text),
                         &mut turn,

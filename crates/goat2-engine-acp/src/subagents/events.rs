@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) struct BindOutcome {
+    pub stashed_state: Option<(TurnItemStatus, Option<String>)>,
+    pub had_progress: bool,
+    pub woken_recipients: Vec<String>,
+}
+
 impl SubagentTracker {
     fn upsert_live_step(subagent: &mut Subagent, step: LiveStep) {
         subagent.last_ms = subagent.last_ms.max(step.at_ms);
@@ -21,16 +27,18 @@ impl SubagentTracker {
         subagent.live_steps.push(step);
     }
 
-    /// Bind a child session; replays what it sent before (v1 :1957-1991). Returns any stashed
-    /// child state and whether replayed frames updated visible progress.
+    /// Bind a child session; replays what it sent before (v1 :1957-1991), applies any pre-bind
+    /// wake floor stashed in `pending_wakes`, and returns a `BindOutcome` so the caller can
+    /// emit replayed progress, notify woken peers, and apply any stashed child state.
     pub(super) fn bind(
         &mut self,
         index: usize,
         child: &str,
         flavor: &dyn AcpFlavor,
-    ) -> (Option<(TurnItemStatus, Option<String>)>, bool) {
+    ) -> BindOutcome {
         self.subagents[index].child_session_id = Some(child.to_owned());
         let mut had_progress = false;
+        let mut woken_recipients = Vec::new();
         for update in self.pending_child.remove(child).unwrap_or_default() {
             match update.get("sessionUpdate").and_then(Value::as_str) {
                 Some("agent_message_chunk" | "agent_message")
@@ -39,15 +47,28 @@ impl SubagentTracker {
                     had_progress = true;
                 }
                 Some("tool_call" | "tool_call_update") => {
-                    if let Some(label) = self.record_child_tool(index, flavor, &update) {
+                    let (label, recipients) = self.record_child_tool(index, flavor, &update);
+                    if let Some(label) = label {
                         self.subagents[index].live_progress = nonempty(&label);
                         had_progress = true;
                     }
+                    woken_recipients.extend(recipients);
                 }
                 _ => {}
             }
         }
-        (self.child_states.remove(child), had_progress)
+        if let Some((wake_ms, floor)) = self.pending_wakes.remove(&child.to_ascii_lowercase()) {
+            let subagent = &mut self.subagents[index];
+            subagent.last_ms = subagent.last_ms.max(wake_ms);
+            subagent.activity += 1;
+            subagent.report = None;
+            subagent.idle_floor = Some(floor);
+        }
+        BindOutcome {
+            stashed_state: self.child_states.remove(child),
+            had_progress,
+            woken_recipients,
+        }
     }
 
     fn record_child_tool(
@@ -55,8 +76,10 @@ impl SubagentTracker {
         index: usize,
         flavor: &dyn AcpFlavor,
         update: &Value,
-    ) -> Option<String> {
-        let id = text_field(update, "toolCallId")?;
+    ) -> (Option<String>, Vec<String>) {
+        let Some(id) = text_field(update, "toolCallId") else {
+            return (None, Vec::new());
+        };
         let caller = self.session_id.clone();
         let subagent = &mut self.subagents[index];
         let is_new = !subagent.child_tools.contains_key(&id);
@@ -74,6 +97,7 @@ impl SubagentTracker {
         if let Some(report) = flavor.subagent_report(&normalized, &caller) {
             subagent.report = Some(report);
         }
+        let recipients = flavor.subagent_message_recipients(&normalized);
         let label = child_tool_label(&normalized);
         let failed = matches!(normalized.status.as_deref(), Some("failed" | "error"));
         let at_ms = now_ms();
@@ -89,7 +113,7 @@ impl SubagentTracker {
                 error: failed,
             },
         );
-        if is_new
+        let visible = if is_new
             || (prev_label.as_deref() != Some(label.as_str())
                 && prev_label
                     .as_deref()
@@ -98,7 +122,8 @@ impl SubagentTracker {
             Some(label)
         } else {
             None
-        }
+        };
+        (visible, recipients)
     }
 
     pub(super) fn emit_live(
@@ -538,11 +563,14 @@ impl SubagentTracker {
                     .position(|s| s.native_task_id == delegation_id);
                 match owner {
                     Some(index) if self.subagents[index].child_session_id.is_none() => {
-                        let (state, had_progress) = self.bind(index, &child_session_id, flavor);
-                        if had_progress {
+                        let outcome = self.bind(index, &child_session_id, flavor);
+                        if outcome.had_progress {
                             self.emit_live(index, turn, out);
                         }
-                        if let Some((status, result)) = state {
+                        if !outcome.woken_recipients.is_empty() {
+                            self.note_woken(flavor, &outcome.woken_recipients, turn, out);
+                        }
+                        if let Some((status, result)) = outcome.stashed_state {
                             self.child_state(flavor, &child_session_id, status, result, turn, out);
                         }
                     }

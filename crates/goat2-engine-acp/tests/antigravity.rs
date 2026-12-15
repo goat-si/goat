@@ -4421,7 +4421,7 @@ async fn an_idle_native_subagent_without_wire_conversation_id_completes_via_disk
             ]}),
             json!({"appendFile": done_transcript.to_str().unwrap(), "lines": [
                 {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Audit T3 Code"},
-                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {}}]},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{SESSION_ID}\"")}}]},
                 {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Message sent"},
                 {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Completed the read-only audit and sent the full report to the parent agent.", "tool_calls": []}
             ]}),
@@ -4505,24 +4505,28 @@ async fn an_idle_native_subagent_without_wire_conversation_id_completes_via_disk
         _ => None,
     };
 
-    let done = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let event = handle.events.recv().await.expect("event");
-            assert!(
-                !matches!(event, EngineEvent::TurnFinished { .. }),
-                "parent turn must still be open: {events:?}"
-            );
-            let finished = finished_subagent(&event);
-            events.push(event);
-            if let Some(finished) = finished {
-                break finished;
+    let done = if let Some(already) = events.iter().find_map(finished_subagent) {
+        already
+    } else {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = handle.events.recv().await.expect("event");
+                assert!(
+                    !matches!(event, EngineEvent::TurnFinished { .. }),
+                    "parent turn must still be open: {events:?}"
+                );
+                let finished = finished_subagent(&event);
+                events.push(event);
+                if let Some(finished) = finished {
+                    break finished;
+                }
             }
-        }
-    })
-    .await
-    .expect(
-        "unbound idle subagent must be discovered from disk and complete while parent turn is open",
-    );
+        })
+        .await
+        .expect(
+            "unbound idle subagent must be discovered from disk and complete while parent turn is open",
+        )
+    };
     assert_eq!(
         done,
         (

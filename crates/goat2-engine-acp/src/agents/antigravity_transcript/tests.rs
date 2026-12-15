@@ -745,6 +745,8 @@ fn a_fifo_in_place_of_a_childs_record_never_blocks_the_reader() {
 
 #[test]
 fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report() {
+    const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    const PEER: &str = "99999999-8454-440f-8cd8-e7a90e0bc654";
     let keep = |text: &str| text.to_owned();
     let waiting = lines(&[
         json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Run tests"}),
@@ -753,9 +755,45 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Waiting for cargo test to finish.", "tool_calls": []}),
     ]);
     assert_eq!(
-        parse_child_idle(&waiting, 0, &keep),
+        parse_child_idle_for_parent(&waiting, 0, PARENT, &keep),
         None,
         "a child waiting on its own background task must stay running"
+    );
+
+    // P1-3: a peer send_message, a failed caller send_message, or a failed manage_task kill MUST
+    // NOT clear open background tasks.
+    let peer_msg_while_waiting = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-7"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{PEER}\"")}}]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Message sent to peer"}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Waiting for task-7.", "tool_calls": []}),
+    ]);
+    assert_eq!(
+        parse_child_idle_for_parent(&peer_msg_while_waiting, 0, PARENT, &keep),
+        None,
+        "peer send_message must not clear open background task"
+    );
+    let failed_report_while_waiting = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-7"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{PARENT}\"")}}]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "ERROR", "content": "delivery failed"}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Retrying soon.", "tool_calls": []}),
+    ]);
+    assert_eq!(
+        parse_child_idle_for_parent(&failed_report_while_waiting, 0, PARENT, &keep),
+        None,
+        "failed send_message must not clear open background task"
+    );
+    let failed_kill_while_waiting = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-7"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "manage_task", "args": {"Action": "\"kill\"", "TaskId": "\"c1/task-7\""}}]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "ERROR", "content": "permission denied"}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Still waiting.", "tool_calls": []}),
+    ]);
+    assert_eq!(
+        parse_child_idle_for_parent(&failed_kill_while_waiting, 0, PARENT, &keep),
+        None,
+        "failed manage_task kill must not clear open background task"
     );
 
     let finished_after_task = lines(&[
@@ -766,79 +804,121 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         json!({"step_index": 4, "type": "SYSTEM_MESSAGE", "status": "DONE", "content": "Task id \"c1/task-7\" finished with result:\nCommand exited with code 0."}),
         json!({"step_index": 5, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "All tests passed.", "tool_calls": []}),
     ]);
-    let idle = parse_child_idle(&finished_after_task, 0, &keep).expect("idle after task end");
+    let idle = parse_child_idle_for_parent(&finished_after_task, 0, PARENT, &keep)
+        .expect("idle after task end");
     assert_eq!(idle.final_response.as_deref(), Some("All tests passed."));
     assert_eq!(idle.model.as_deref(), Some("gemini-4-neon-high"));
     assert!(!idle.stopped);
+    assert!(!idle.permanent_stop);
 
-    // Killing the background task via `manage_task` also unblocks idle detection.
+    // Confirmed `manage_task` `kill` (`GENERIC` `DONE`) unblocks idle detection.
     let killed_task = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-8"}),
         json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "manage_task", "args": {"Action": "\"kill\"", "TaskId": "\"c1/task-8\""}}]}),
         json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Task killed."}),
         json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Stopped the stuck task.", "tool_calls": []}),
     ]);
-    let after_kill = parse_child_idle(&killed_task, 0, &keep).expect("idle after manage_task kill");
+    let after_kill = parse_child_idle_for_parent(&killed_task, 0, PARENT, &keep)
+        .expect("idle after confirmed manage_task kill");
     assert_eq!(
         after_kill.final_response.as_deref(),
         Some("Stopped the stuck task.")
     );
 
-    // An abandoned background task before `send_message` does not block completion once the child
-    // reports and ends with a DONE planner response.
+    // A confirmed `send_message` to `PARENT` clears an earlier abandoned background task.
     let finished_after_report = lines(&[
         json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-9"}),
-        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {}}]}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "send_message", "args": {"Recipient": format!("\"{PARENT}\"")}}]}),
         json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Message sent"}),
         json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Completed and sent report.", "tool_calls": []}),
     ]);
-    let reported = parse_child_idle(&finished_after_report, 0, &keep).expect("idle after report");
+    let reported = parse_child_idle_for_parent(&finished_after_report, 0, PARENT, &keep)
+        .expect("idle after confirmed report to parent");
     assert_eq!(
         reported.final_response.as_deref(),
         Some("Completed and sent report.")
     );
 
-    // A terminal CANCELED planner response marks the child stopped without carrying output text.
+    // A terminal CANCELED planner response marks stopped=true, permanent_stop=false, and detail
+    // parsing never promotes canceled text into final_response.
     let canceled = lines(&[
-        json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "CANCELED", "model": "gemini-4-neon-high", "content": "ignored", "tool_calls": []}),
+        json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "CANCELED", "model": "gemini-4-neon-high", "content": "aborted text", "tool_calls": []}),
     ]);
-    let stopped = parse_child_idle(&canceled, 0, &keep).expect("canceled child is stopped");
+    let stopped = parse_child_idle_for_parent(&canceled, 0, PARENT, &keep).expect("canceled child");
     assert!(stopped.stopped);
+    assert!(!stopped.permanent_stop);
     assert_eq!(stopped.final_response, None);
     assert_eq!(stopped.model.as_deref(), Some("gemini-4-neon-high"));
+    assert_eq!(parse_transcript(&canceled).final_response, None);
 
-    // A model name that scrub modifies is dropped.
-    let secret_model = lines(&[
-        json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "secret-token", "content": "Done.", "tool_calls": []}),
+    // P1-4: BOTH session-exact scrub AND shared secret-pattern redaction drop credential-shaped models.
+    let session_secret_model = lines(&[
+        json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "session-secret", "content": "Done.", "tool_calls": []}),
     ]);
-    let scrubbed = parse_child_idle(&secret_model, 0, &|t| {
-        t.replace("secret-token", "[REDACTED]")
+    let scrubbed = parse_child_idle_for_parent(&session_secret_model, 0, PARENT, &|t| {
+        t.replace("session-secret", "[REDACTED]")
     })
-    .expect("idle with scrubbed model");
+    .expect("idle with session-scrubbed model");
     assert_eq!(scrubbed.model, None);
+
+    let shared_secret_model = lines(&[
+        json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "model": format!("github_pat_{}", "A".repeat(30)), "content": "Done.", "tool_calls": []}),
+    ]);
+    let shared_scrubbed = parse_child_idle_for_parent(&shared_secret_model, 0, PARENT, &keep)
+        .expect("idle with shared-redacted model");
+    assert_eq!(shared_scrubbed.model, None);
+    assert_eq!(parse_transcript(&shared_secret_model).model, None);
 }
 
 #[test]
-fn resolve_subagent_children_excludes_stale_disambiguates_duplicate_roles_and_rejects_symlinks() {
+fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_and_mismatches() {
     use std::collections::HashSet;
     const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
-    const STALE: &str = "00000001-8454-440f-8cd8-e7a90e0bc654";
-    const FIRST: &str = "00000002-8454-440f-8cd8-e7a90e0bc654";
-    const SECOND: &str = "00000003-8454-440f-8cd8-e7a90e0bc654";
+    const STALE_PARTIAL: &str = "00000001-8454-440f-8cd8-e7a90e0bc654";
+    const CHILD_A: &str = "00000002-8454-440f-8cd8-e7a90e0bc654";
+    const CHILD_B: &str = "00000003-8454-440f-8cd8-e7a90e0bc654";
+    const MISMATCH: &str = "00000005-8454-440f-8cd8-e7a90e0bc654";
+    const OTHER_ID: &str = "00000006-8454-440f-8cd8-e7a90e0bc654";
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");
     let subagents_dir = profile.join(format!(
         "antigravity-acp/brain/{PARENT}/.system_generated/subagents"
     ));
     std::fs::create_dir_all(&subagents_dir).unwrap();
-    let write_desc = |cid: &str, role: &str, step: u64| {
+    let write_desc = |cid: &str, body_cid: &str, role: &str, step: u64| {
         std::fs::write(
             subagents_dir.join(format!("{cid}.json")),
             serde_json::to_string(&json!({
-                "conversationId": cid,
+                "conversationId": body_cid,
                 "subagentDescriptor": {"typeName": "self", "role": role},
                 "state": "SUBAGENT_STATE_ALIVE",
                 "spawnStepIndex": step
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    let write_inbox_launch = |cid: &str, tool_call_id: &str| {
+        let msgs = profile.join(format!(
+            "antigravity-acp/brain/{cid}/.system_generated/messages"
+        ));
+        std::fs::create_dir_all(&msgs).unwrap();
+        std::fs::write(
+            msgs.join("launch.json"),
+            serde_json::to_string(&json!({
+                "id": "msg-1",
+                "sender": PARENT,
+                "recipient": cid,
+                "content": "task",
+                "sourceMetadata": {
+                    "tool": {
+                        "conversationId": PARENT,
+                        "toolCall": {
+                            "id": tool_call_id,
+                            "name": "invoke_subagent"
+                        }
+                    }
+                }
             }))
             .unwrap(),
         )
@@ -861,40 +941,87 @@ fn resolve_subagent_children_excludes_stale_disambiguates_duplicate_roles_and_re
         .unwrap();
     };
 
-    write_desc(STALE, "Auditor", 5);
-    write_desc(FIRST, "Auditor", 20);
-    write_desc(SECOND, "Auditor", 20);
-    write_prompt(FIRST, "Audit module Beta");
-    write_prompt(SECOND, "Audit module Alpha");
+    // 1. Pre-turn partial/incomplete descriptor file is STILL captured by list_subagent_sessions
+    //    so when it later finishes flushing it cannot reappear as a "new" child.
+    std::fs::write(
+        subagents_dir.join(format!("{STALE_PARTIAL}.json")),
+        "{partial",
+    )
+    .unwrap();
+    let pre_turn = list_subagent_sessions(&profile, PARENT);
+    assert!(pre_turn.contains(STALE_PARTIAL));
+    write_desc(STALE_PARTIAL, STALE_PARTIAL, "Auditor", 5);
 
-    let listed = list_subagent_sessions(&profile, PARENT);
-    assert_eq!(listed.len(), 3);
+    // 2. Filename-to-conversationId mismatch is rejected.
+    write_desc(MISMATCH, OTHER_ID, "MismatchRole", 10);
+    let mismatch_req = vec![crate::flavor::UnboundSubagent {
+        native_task_id: "call_mismatch".into(),
+        role: "MismatchRole".into(),
+        prompt: "p".into(),
+        seen_activity: 0,
+        quiet_ready: true,
+    }];
+    assert!(
+        resolve_subagent_children(&profile, PARENT, &mismatch_req, &pre_turn).is_empty(),
+        "descriptor whose conversationId disagrees with filename must be rejected"
+    );
 
-    let excluded = HashSet::from([STALE.to_owned()]);
-    let unbound = vec![
+    // 3. Staggered same-role launches WITHOUT inbox files: B flushes before A, and prompts are
+    //    prefix-overlapping ("Audit" vs "Audit module B"). Must NOT falsely bind B to A!
+    write_desc(CHILD_B, CHILD_B, "Auditor", 20);
+    write_prompt(CHILD_B, "Audit module B");
+    let staggered = vec![
         crate::flavor::UnboundSubagent {
-            native_task_id: "call_alpha".into(),
+            native_task_id: "call_a".into(),
             role: "Auditor".into(),
-            prompt: "Audit module Alpha".into(),
+            prompt: "Audit".into(),
             seen_activity: 0,
             quiet_ready: true,
         },
         crate::flavor::UnboundSubagent {
-            native_task_id: "call_beta".into(),
+            native_task_id: "call_b".into(),
             role: "Auditor".into(),
-            prompt: "Audit module Beta".into(),
+            prompt: "Audit module B".into(),
             seen_activity: 0,
             quiet_ready: true,
         },
     ];
-    let resolved = resolve_subagent_children(&profile, PARENT, &unbound, &excluded);
+    let staggered_resolved = resolve_subagent_children(&profile, PARENT, &staggered, &pre_turn);
     assert_eq!(
-        resolved,
+        staggered_resolved,
+        vec![("call_b".to_owned(), CHILD_B.to_owned())],
+        "prefix prompt 'Audit' must NOT bind CHILD_B ('Audit module B'); only exact match binds"
+    );
+
+    // 4. Two same-role launches with IDENTICAL prompts are disambiguated 100% by child inbox
+    //    `sourceMetadata.tool.toolCall.id` even when CHILD_B flushes first!
+    write_desc(CHILD_A, CHILD_A, "Auditor", 20);
+    write_prompt(CHILD_A, "Identical prompt");
+    write_prompt(CHILD_B, "Identical prompt");
+    write_inbox_launch(CHILD_A, "call_a");
+    write_inbox_launch(CHILD_B, "call_b");
+    let identical = vec![
+        crate::flavor::UnboundSubagent {
+            native_task_id: "call_a".into(),
+            role: "Auditor".into(),
+            prompt: "Identical prompt".into(),
+            seen_activity: 0,
+            quiet_ready: true,
+        },
+        crate::flavor::UnboundSubagent {
+            native_task_id: "call_b".into(),
+            role: "Auditor".into(),
+            prompt: "Identical prompt".into(),
+            seen_activity: 0,
+            quiet_ready: true,
+        },
+    ];
+    assert_eq!(
+        resolve_subagent_children(&profile, PARENT, &identical, &pre_turn),
         vec![
-            ("call_alpha".to_owned(), SECOND.to_owned()),
-            ("call_beta".to_owned(), FIRST.to_owned()),
-        ],
-        "duplicate roles must bind 1-to-1 by prompt and ignore excluded stale descriptors"
+            ("call_a".to_owned(), CHILD_A.to_owned()),
+            ("call_b".to_owned(), CHILD_B.to_owned()),
+        ]
     );
 
     #[cfg(unix)]

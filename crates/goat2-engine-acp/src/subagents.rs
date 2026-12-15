@@ -356,6 +356,8 @@ pub struct IdleRead<'a> {
     pub step_offset: u64,
     /// The child's record says its parent stopped it ([crate::flavor::ChildIdle::stopped]).
     pub stopped: bool,
+    /// Permanent kill (`SUBAGENT_STATE_KILLED`): supersedes concurrent activity and wake floors.
+    pub permanent_stop: bool,
 }
 
 /// Finished subagents whose child session a session keeps for transcript reads.
@@ -690,13 +692,18 @@ impl SubagentTracker {
             .clone()
             .or_else(|| self.delegations.remove(&native));
         let mut stashed = None;
+        let mut woken = Vec::new();
         if let Some(child) = &child
             && self.subagents[index].child_session_id.is_none()
         {
-            let (state, _) = self.bind(index, child, flavor);
-            stashed = state.map(|state| (child.clone(), state));
+            let outcome = self.bind(index, child, flavor);
+            stashed = outcome.stashed_state.map(|state| (child.clone(), state));
+            woken = outcome.woken_recipients;
         }
         self.publish(index, turn, out);
+        if !woken.is_empty() {
+            self.note_woken(flavor, &woken, turn, out);
+        }
         if let Some((child, (status, result))) = stashed {
             self.child_state(flavor, &child, status, result, turn, out);
         }
@@ -768,6 +775,28 @@ impl SubagentTracker {
                     .find(|(id, _)| id == item_id)
                     .map(|(_, child)| child.clone())
             })
+    }
+
+    /// Exact lookup context for an unbound active subagent item (for `read_subagent_detail` to
+    /// match by launching `native_task_id` before falling back to role lookup).
+    pub fn unbound_lookup_for_item(
+        &self,
+        item_id: &str,
+    ) -> Option<(crate::flavor::UnboundSubagent, HashSet<String>)> {
+        let subagent = self
+            .subagents
+            .iter()
+            .find(|s| Self::item_id_of(s) == item_id && s.child_session_id.is_none())?;
+        Some((
+            crate::flavor::UnboundSubagent {
+                native_task_id: subagent.native_task_id.clone(),
+                role: subagent.title.clone().unwrap_or_default(),
+                prompt: subagent.prompt.clone(),
+                seen_activity: subagent.activity,
+                quiet_ready: false,
+            },
+            self.excluded_children(),
+        ))
     }
 
     /// The subagent's display title/role for `item_id` (running or finished), used as a fallback

@@ -93,3 +93,57 @@ and its transcript drops the live "Thinking" row. A child still working stays ru
 - A woken child whose record length cannot be read waits for its parent turn's end (safe direction).
 - The idle rule depends on agy writing `brain/<child>/.system_generated/logs/transcript.jsonl` in GOAT's managed profile; if a
   future agy stops writing it there, subagents fall back to completing at the parent turn's end.
+
+---
+
+## Follow-up (2026-12-15): Disk discovery for unbound Antigravity children & open background-task guard
+
+### Goal
+Ensure Antigravity native subagents still transition cleanly out of `Running` (dropping the live `Working for ...` timer and trailing `Thinking` row) when `agy` omits `conversationId` from `invoke_subagent` wire output and does not echo child tool frames on the wire, while never prematurely completing a child that is waiting on an open background command.
+
+### Baseline & Audit Evidence
+- Baseline: `origin/goat2` at `9d187216440` (2026-12-15).
+- Reported (owner, 2026-12-15, live screenshot): an Antigravity native subagent printed its final report message yet remained `Working for 4m 57s` with a trailing live `Thinking` row.
+- Observed (local GOAT thread logs and Antigravity ACP profile descriptors/transcripts, read-only):
+  - `invoke_subagent` `tool_call_update` payloads omitted `conversationId` in `rawOutput`/`content`, and under GOAT 2's default full-access mode child tool frames were not echoed on the wire, leaving `child_session_id = None` on active native subagents until parent turn settlement.
+  - Because `SubagentTracker::idle_watch_due` previously filtered only subagents with `child_session_id.is_some()`, `ensure_subagent_idle_watch` never armed for unbound children; meanwhile `read_subagent_detail` displayed the child's already-finished disk transcript while the subagent item lifecycle remained `Running`, causing `apps/web/src/agents/AgentTranscript.tsx` to omit `run.finished` and render the live `Working`/`Thinking` rows.
+  - Child transcripts frequently enter a `PLANNER_RESPONSE` (`status: "DONE"`, `tool_calls: []`) while waiting for a background `run_command` (`GENERIC`, `status: "RUNNING"`, background task id) to deliver its `<SYSTEM_MESSAGE>` completion notice; checking only the last line would falsely complete such a child.
+  - Child inbox messages under `brain/<child>/.system_generated/messages/*.json` carry `sender == parent` and `sourceMetadata.tool.toolCall.{id, name}` matching the parent's `invoke_subagent` `native_task_id`, matching the exact-binding approach used in GOAT 1 (`916b5ccc1b2:apps/server/src/provider/acp/AntigravityChildWork.ts`).
+
+### Decisions
+1. **Exact disk child discovery & binding** (`crates/goat2-engine-acp/src/agents/antigravity_transcript/child_discovery.rs`, `crates/goat2-engine-acp/src/engine/shared_subagent_idle.rs`, `crates/goat2-engine-acp/src/subagents/idle.rs`):
+   - Snapshot pre-existing child descriptor UUIDs at turn start (`record_preexisting_children`) so earlier-turn children are excluded from unbound matching.
+   - Arm `ensure_subagent_idle_watch` whenever active subagents exist (bound or unbound), including on buffered continuation replay (`engine/session_engine.rs`).
+   - Match unbound launches off the lock via `resolve_subagent_children`: require descriptor filename UUID == `conversationId`, exclude pre-turn and partial pre-turn descriptors, bind deterministically by child inbox `sourceMetadata.tool.toolCall.id` (verified `sender == parent`), and only fall back to exact role + exact initial-prompt match when unambiguous (rejecting prefix/order/same-role ambiguity).
+   - Also use exact `unbound_lookup_for_item` + `resolve_subagent_children` in `read_subagent_detail` instead of falling back to an ambiguous newest same-role transcript for active unbound items.
+2. **Wake-floor and bind consistency** (`crates/goat2-engine-acp/src/subagents/events.rs`, `crates/goat2-engine-acp/src/subagents/idle.rs`, `crates/goat2-engine-acp/src/engine/shared_subagent_idle.rs`):
+   - Consume `pending_wakes` inside the shared `SubagentTracker::bind` path (covering both disk discovery and late wire binds), replay buffered peer `send_message` wakes via `note_woken`, and only apply off-lock idle reads whose `(native_task_id, child)` bind succeeded.
+3. **Open background-task guard & CANCELED handling** (`crates/goat2-engine-acp/src/agents/antigravity_transcript.rs`, `child_discovery.rs`, `subagents/idle.rs`):
+   - Track open background `run_command` task IDs across the transcript tail (rescanning up to `MAX_READ_BYTES` when the file exceeds 1 MiB and ends in `PLANNER_RESPONSE / DONE`); only clear open tasks on matching task completion, confirmed `manage_task` `kill` (`GENERIC` `DONE` non-error), or confirmed caller-targeted `send_message` (`GENERIC` `DONE` non-error with `Recipient == parent`).
+   - Separate permanent descriptor `SUBAGENT_STATE_KILLED` (`permanent_stop: true`) from transcript `CANCELED` (`stopped: true, permanent_stop: false`) so `CANCELED` still honors `seen_activity` and `idle_floor`, and do not promote `CANCELED` content to `final_response`.
+4. **Shared-pattern + session secret redaction** (`crates/goat2-engine-acp/src/agents/antigravity_transcript.rs`):
+   - Apply both `goat2_secret_redaction::redact_text` and the session scrubber to `model` and tool names in both `parse_child_idle` and `parse_transcript_with`.
+5. **No UI changes**: confirmed `apps/web/src/agents/AgentTranscript.tsx` already drops live `Working`/`Thinking` rows once `SubagentUpdate` / `ItemCompleted` transitions the subagent out of `Running`.
+
+### Active Branches/SHAs (Follow-up)
+| Branch | Scope | Tip |
+|---|---|---|
+| `goat/00b2cb12` | unbound child disk discovery, background-task guard, Gate D-1 P1/P2 fixes, tests, devlog | based on `9d187216440` (round 1 `bae51c3ca25` + review-fix commit) |
+
+### Verification Proofs (Follow-up)
+- RED first on unmodified `9d187216440`:
+  - `cargo test -p goat2-engine-acp --lib child_idle_waits_for_open_background_task_and_completes_after_task_or_report`: FAILED (returned `Some(ChildIdle)` while background task was still open); PASSED after fix.
+  - `cargo test -p goat2-engine-acp --test antigravity an_idle_native_subagent_without_wire_conversation_id_completes_via_disk_descriptor`: FAILED (`Elapsed(())` timeout after 3 s); PASSED after fix (0.53 s).
+- Gate D-1 independent review (Codex `gpt-6.3-astra`, `reasoningEffort: high`, `serviceTier: default`, read-only on `9d187216440..bae51c3ca25`): `REQUEST_CHANGES` (0 P0, 4 P1, 4 P2). All 4 P1 and 4 P2 items fixed in the review-fix commit with dedicated unit + integration tests.
+- On the review-fix tree:
+  - `scripts/disk-preflight.sh`: ok (`dev-machine-check: ok`).
+  - `cargo fmt --all --check`: exit 0.
+  - `cargo clippy -p goat2-engine-acp --all-targets --locked -- -D warnings`: exit 0.
+  - `cargo test -p goat2-engine-acp --locked`: exit 0, 36 test binaries, 1,079 passed, 0 failed, 0 ignored.
+  - `pnpm check:ratchets`: exit 0 (`rust-production-unwrap-expect` unchanged at 1943/1943; `rust-file-lines-over-1000` lowered 134 -> 133).
+  - `git diff --check`: exit 0; `target/debug/deps/*.dSYM`: 0 bundles.
+- NOT RUN: live `agy` end-to-end subagent run against this build (wire and disk shapes verified against real observed profile layouts in unit/integration tests); `cargo test --workspace` and cross-platform CI; `apps/web` / `apps/mobile` test suites (zero frontend/mobile files changed).
+
+### Open Gaps (Follow-up)
+- A child whose transcript exceeds `MAX_READ_BYTES` (8 MiB) without a recent open/close marker in the tail falls back safely to the 1 MiB tail check.
+- If a future `agy` release changes the child inbox or descriptor layout and omits wire `conversationId`, unbound subagents fall back safely to completing at parent turn settlement.
