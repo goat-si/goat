@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
+import { getWebLocale, loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { HostClient } from "../host/client.ts";
 import { FakeHost, blankCard } from "../host/fakeHost.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -53,7 +54,7 @@ it("renders loaded and outdated remote requests at narrow and wide widths in bot
   }
 });
 
-it("selects a pending Decision in InboxSidebar, renders options A-D + free-text input, submits to host, and clears to empty state", async () => {
+it("fits localized filters, clears a miss, and resolves a pending decision to an empty inbox", async () => {
   await page.viewport(1200, 800);
   const resolved: Goat2InboxResolve[] = [];
   const uninstall = installGoat2InboxPort({
@@ -130,6 +131,36 @@ it("selects a pending Decision in InboxSidebar, renders options A-D + free-text 
   try {
     await act(async () => root.render(<HostProvider value={{ client, desktop: false, build: null, now: FIXED_NOW }}><InboxScreen onOpenThread={() => {}} /></HostProvider>));
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    const pane = host.querySelector<HTMLElement>(".goat2-inbox-split-sidebar")!;
+    const rail = host.querySelector<HTMLElement>("[data-inbox-sidebar]")!;
+    await act(async () => rail.querySelector<HTMLButtonElement>("[data-inbox-filter='questions']")!.click());
+    try {
+      for (const locale of ["en", "ko", "ja", "zh", "de", "es", "fr", "pt-BR", "ru"] as const) {
+        await act(async () => {
+          await loadWebLocale(locale);
+          setWebLocaleForTest(locale);
+        });
+        expect(getWebLocale()).toBe(locale);
+        for (const width of [168, 236, 260, 300]) {
+          pane.style.width = `${width}px`;
+          const buttons = [...rail.querySelectorAll<HTMLElement>("[data-inbox-filter]")];
+          expect(buttons).toHaveLength(4);
+          const title = rail.querySelector<HTMLElement>(".goat2-inbox-list-scroll p")!;
+          expect(title.offsetHeight).toBeLessThanOrEqual(Math.ceil(parseFloat(getComputedStyle(title).lineHeight)));
+          const tops = buttons.map((button) => button.getBoundingClientRect().top);
+          if (locale === "en" && width >= 260) expect(tops[0]).toBe(tops[3]);
+          expect(tops[0]).toBe(tops[1]);
+          expect(tops[2]).toBe(tops[3]);
+          for (const button of buttons) expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+          expect(rail.scrollWidth, `${locale} at ${width}`).toBeLessThanOrEqual(rail.clientWidth);
+        }
+      }
+    } finally {
+      pane.style.removeProperty("width");
+      await act(async () => setWebLocaleForTest(null));
+    }
+    await act(async () => rail.querySelector<HTMLButtonElement>("[data-inbox-clear-filters]")!.click());
 
     const sidebarRow = host.querySelector("[data-inbox-item]") as HTMLButtonElement | null;
     expect(sidebarRow?.textContent).toContain("Grok Bot Archive Test");

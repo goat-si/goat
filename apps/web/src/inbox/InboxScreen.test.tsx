@@ -602,10 +602,13 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
     // Search with no matches shows filtered empty state & Clear filters resets
     act(() => setNativeInputValue(searchInput, "nonexistent-xyz"));
     expect(container.querySelector("[data-inbox-filtered-empty]")).not.toBeNull();
+    const railList = container.querySelector("[data-inbox-sidebar] .goat2-inbox-list-scroll");
+    expect(Array.from(railList!.querySelectorAll("p"), (p) => p.textContent)).toEqual(["No matches"]);
+    expect(railList?.querySelector("button")?.textContent).toBe("Clear filters");
     act(() => (container.querySelector("[data-inbox-clear-filters]") as HTMLButtonElement).click());
     expect(container.querySelectorAll("[data-inbox-item]")).toHaveLength(2);
 
-    // Clearing all inbox items renders calm All caught up empty state
+    // An empty inbox stays one line in every category.
     act(() => {
       setGoat2InboxSource({
         connected: true,
@@ -616,6 +619,10 @@ describe("InboxScreen inline Decisions, Approvals, Questions, Search/Filter & Em
       });
     });
     expect(container.querySelector("[data-inbox-empty]")?.textContent).toContain("All caught up");
+    for (const filter of ["all", "decisions", "approvals", "questions"]) {
+      act(() => container.querySelector<HTMLButtonElement>(`[data-inbox-filter="${filter}"]`)!.click());
+      expect(railList?.textContent).toBe("All caught up");
+    }
 
     act(() => root.unmount());
     client.close();
