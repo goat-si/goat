@@ -29,7 +29,7 @@ private val THREAD_FEED_EVENTS = arrayOf(
 class GoatThreadFeedModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GoatThreadFeed")
-    Constants("historyRevision" to 1, "structuredBatch" to true)
+    Constants("historyRevision" to 1, "visibleRangeRevision" to 1, "structuredBatch" to true)
 
     Function("isBackendAvailable") {
       FeedReducerRegistry.isAvailable

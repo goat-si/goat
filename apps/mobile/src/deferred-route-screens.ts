@@ -467,7 +467,7 @@ export type DetailRouteGroup = "thread" | "goat-bot";
  */
 export function preloadConversationRouteScreen(name: ConversationRouteName): void {
   if (name === "Thread") loadThreadRouteScreen();
-  else loadGoatBotRouteScreen();
+  else loadGoatBotRouteScreen().preloadNativeChatFeed?.();
 }
 
 /**
