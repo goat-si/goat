@@ -1,9 +1,9 @@
 import type { RuntimeMode } from "@goat2/contracts";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
-import { buildModelOptions } from "../../lib/modelOptions";
+import { buildModelOptions, type ModelOption } from "../../lib/modelOptions";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useExistingThreadSettingsRoutePresentation } from "../threads/existing-thread-settings-route";
@@ -27,36 +27,38 @@ export function useGoatBotSettingsSheet(input: {
   const menu = input.menu;
   const selection = menu?.selection;
   const inherited = menu?.items.find((item) => item.id === "same" || item.id === "automatic");
-  // The model list walks every provider and model; it follows the server config and the bot's model,
-  // never the words in the box.
-  const options = useMemo(
-    () => (config && selection ? buildModelOptions(config, selection, undefined, null) : null),
-    [config, selection],
-  );
+  const selectionKey = JSON.stringify(selection ?? null);
   const presentable = Boolean(
-    menu?.environmentId && selection && menu.selectSelection && (menu.canChange || menu.saving) && options,
+    menu?.environmentId && selection && menu.selectSelection && (menu.canChange || menu.saving) && config,
   );
+  // The model list walks every provider and model. It is built when the sheet is first presented and
+  // reused while this chat shows the same config and model; a closed sheet or a model that cannot
+  // change builds none.
+  const built = useRef<{ readonly key: readonly unknown[]; readonly options: ReadonlyArray<ModelOption> } | null>(null);
   // Built only when the sheet shows, with the words in the box then: typing builds no session.
-  const buildSession = () =>
-    menu?.environmentId && selection && menu.selectSelection && (menu.canChange || menu.saving) && options
-      ? createGoatBotSettingsSession({
-          ownerId: input.ownerId,
-          environmentId: menu.environmentId,
-          selection,
-          options,
-          runtimeMode: input.runtimeMode,
-          onUpdateRuntimeMode: input.onUpdateRuntimeMode,
-          prompt: input.prompt,
-          onPromptChange: input.onPromptChange,
-          select: menu.selectSelection,
-          inheritedModelChoice: inherited ? { label: inherited.title, selected: inherited.selected, select: () => menu.select(inherited.id) } : undefined,
-        })
-      : null;
+  const buildSession = () => {
+    if (!presentable || !menu?.environmentId || !selection || !menu.selectSelection || !config) return null;
+    const key = [input.ownerId, config, selectionKey];
+    if (!built.current || built.current.key.some((part, index) => part !== key[index])) {
+      built.current = { key, options: buildModelOptions(config, selection, undefined, null) };
+    }
+    return createGoatBotSettingsSession({
+      ownerId: input.ownerId,
+      environmentId: menu.environmentId,
+      selection,
+      options: built.current.options,
+      runtimeMode: input.runtimeMode,
+      onUpdateRuntimeMode: input.onUpdateRuntimeMode,
+      prompt: input.prompt,
+      onPromptChange: input.onPromptChange,
+      select: menu.selectSelection,
+      inheritedModelChoice: inherited ? { label: inherited.title, selected: inherited.selected, select: () => menu.select(inherited.id) } : undefined,
+    });
+  };
   const current = useRef({ buildSession, route, presentation });
   useEffect(() => { current.current = { buildSession, route, presentation }; });
   useEffect(() => () => current.current.route.clear(input.ownerId), [input.ownerId]);
   const pushed = useRef(false);
-  const selectionKey = JSON.stringify(selection ?? null);
   useEffect(() => {
     const value = current.current;
     if (!presentation.isActive) return;
@@ -76,7 +78,9 @@ export function useGoatBotSettingsSheet(input: {
     current.current.route.clear(input.ownerId);
   }, [input.ownerId]));
   // One handler for the life of the chat, so the model control keeps its props while the person types.
+  // A handler held from an earlier render opens nothing once the chat's model can no longer change.
   const open = useStableCallback(() => {
+    if (!menu?.canChange) return;
     const session = buildSession();
     if (!session) return;
     route.present(session);
