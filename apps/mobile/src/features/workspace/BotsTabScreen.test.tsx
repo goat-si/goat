@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
     }>,
   },
   roster: {
+    homeBotRef: null as { readonly environmentId: string; readonly threadId: string } | null,
     environmentId: "env-uuid-mac" as string | null,
     computerLabel: "Mac Studio" as string | null,
     supportsMembers: true,
@@ -82,7 +83,6 @@ const mocks = vi.hoisted(() => ({
   },
   inboxItems: [] as Array<Record<string, unknown>>,
   threads: [] as Array<Record<string, unknown>>,
-  homeBotRef: null as { readonly environmentId: string; readonly threadId: string } | null,
   inboxAtom: Symbol("inboxAtom"),
   inboxSummaryAtom: Symbol("inboxSummaryAtom"),
   threadsAtom: Symbol("threadsAtom"),
@@ -271,14 +271,14 @@ vi.mock("../../state/entities", () => ({
 }));
 vi.mock("../goat-bot/useMobileGoatBotHomeMode", async () => ({
   mainBotChat: (await import("../goat-bot/mobilePoolOwner")).mainBotChat,
-  useMobileGoatBotHomeMode: () => ({ botRef: mocks.homeBotRef }),
+  useMobileGoatBotHomeMode: () => ({ botRef: mocks.roster.homeBotRef }),
 }));
 vi.mock("../goat-bot/GoatBotFace", () => ({
   GoatBotFace: () => <span data-testid="goat-bot-face" />,
   GoatBotFaceAvatar: () => <span data-testid="goat-bot-avatar" />,
 }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
-  useMobileBotRoster: () => ({ ...mocks.roster, homeBotRef: mocks.homeBotRef }),
+  useMobileBotRoster: () => mocks.roster,
 }));
 vi.mock("../goat-bot/useMobileBotManage", () => ({
   useMobileBotManage: () => mocks.manage,
@@ -459,7 +459,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
     mocks.threads = [];
-    mocks.homeBotRef = null;
+    mocks.roster.homeBotRef = null;
   });
 
   it.each([false, true])("offers Home recovery with 8/10 online after a tab return (connected %s)", (connected) => {
@@ -749,7 +749,7 @@ describe("BotsTabScreen live production data", () => {
       { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
     ];
     mocks.roster.bots = [{ kind: "main", profile: null }];
-    mocks.homeBotRef = { environmentId: "env-uuid-mac", threadId: "t-home" };
+    mocks.roster.homeBotRef = { environmentId: "env-uuid-mac", threadId: "t-home" };
     mocks.inboxItems = [
       {
         id: "dec-home",
