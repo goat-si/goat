@@ -55,6 +55,8 @@ it.each(["light", "dark"])("shows one plain, accessible Korean thread preview in
     expect(button.getAttribute("aria-label")).toBe("Open GOAT2GOAT, Done");
     await page.viewport(768, 360);
     expect(getComputedStyle(detail).textOverflow).toBe("ellipsis");
+    expect(button.scrollWidth).toBe(button.clientWidth);
+    await page.viewport(480, 360);
     expect(detail.scrollWidth).toBeGreaterThan(detail.clientWidth);
     expect(detail.scrollHeight).toBe(detail.clientHeight);
     expect(button.scrollWidth).toBe(button.clientWidth);
