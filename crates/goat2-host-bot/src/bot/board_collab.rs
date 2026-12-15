@@ -68,6 +68,10 @@ pub struct Hop {
     /// A run of the target took it: it is no longer on its way.
     #[serde(default)]
     pub taken: bool,
+    /// A worker's report carried back to the bot whose internal run started the worker: the run
+    /// that takes it stands where the starting run stood (same hop, same parent).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried: bool,
 }
 
 /// One collaboration between bots.
@@ -87,6 +91,24 @@ pub struct Flow {
     pub hops: Vec<Hop>,
     pub updated_at_ms: i64,
 }
+
+/// A worker an internal run started: its reports stay internal and resume the run's place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternalWorker {
+    pub thread: ThreadId,
+    /// The flow the starting run stood in, its hop and parent (none: the run carried no flow).
+    #[serde(default)]
+    pub flow: Option<String>,
+    #[serde(default)]
+    pub hop: u32,
+    #[serde(default)]
+    pub parent: Option<String>,
+    pub at_ms: i64,
+}
+
+/// Internal workers kept at most (the oldest go first).
+pub const WORKERS_MAX: usize = 1024;
 
 impl Flow {
     fn hop(&self, delivery: &str) -> Option<&Hop> {
@@ -199,6 +221,8 @@ pub struct Admitted {
 pub struct Ledger {
     #[serde(default)]
     pub flows: Vec<Flow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<InternalWorker>,
 }
 
 impl Ledger {
@@ -268,6 +292,7 @@ impl Ledger {
                     parent: None,
                     input: None,
                     taken: false,
+                    carried: false,
                 }],
                 updated_at_ms: now_ms,
             });
@@ -326,6 +351,7 @@ impl Ledger {
             parent,
             input: None,
             taken: false,
+            carried: false,
         });
         Ok(Admitted {
             flow: flow.id.clone(),
@@ -375,12 +401,75 @@ impl Ledger {
                     best = Some(Cursor {
                         flow: flow.id.clone(),
                         hop: hop.hop,
-                        parent: Some(hop.delivery.clone()),
+                        parent: if hop.carried {
+                            hop.parent.clone()
+                        } else {
+                            Some(hop.delivery.clone())
+                        },
                     });
                 }
             }
         }
         (changed, best)
+    }
+
+    /// An internal run standing at `at` (none: in no flow) started `thread`.
+    pub fn add_worker(&mut self, thread: &ThreadId, at: Option<&Cursor>, now_ms: i64) -> bool {
+        if self.workers.iter().any(|w| &w.thread == thread) {
+            return false;
+        }
+        self.workers.push(InternalWorker {
+            thread: thread.clone(),
+            flow: at.map(|c| c.flow.clone()),
+            hop: at.map_or(0, |c| c.hop),
+            parent: at.and_then(|c| c.parent.clone()),
+            at_ms: now_ms,
+        });
+        if self.workers.len() > WORKERS_MAX {
+            self.workers.remove(0);
+        }
+        true
+    }
+
+    /// The internal worker `thread`, if one.
+    pub fn worker(&self, thread: &ThreadId) -> Option<&InternalWorker> {
+        self.workers.iter().find(|w| &w.thread == thread)
+    }
+
+    /// The report `input` of `worker` reached `to_thread` of bot `to`: the run that takes it
+    /// stands where the run that started the worker stood. False when that flow is gone.
+    pub fn carry(
+        &mut self,
+        worker: &InternalWorker,
+        to: &BotId,
+        to_thread: &ThreadId,
+        input: &InputId,
+        now_ms: i64,
+    ) -> bool {
+        let Some(flow) = worker
+            .flow
+            .as_ref()
+            .and_then(|id| self.flows.iter_mut().find(|f| &f.id == id))
+        else {
+            return false;
+        };
+        let delivery = format!("worker:{}:{input}", worker.thread);
+        if flow.hops.iter().any(|h| h.delivery == delivery) {
+            return false;
+        }
+        flow.updated_at_ms = now_ms;
+        flow.hops.push(Hop {
+            delivery,
+            from: to.clone(),
+            to: to.clone(),
+            to_thread: to_thread.clone(),
+            hop: worker.hop,
+            parent: worker.parent.clone(),
+            input: Some(input.clone()),
+            taken: false,
+            carried: true,
+        });
+        true
     }
 
     /// Whether a hop sent to `thread` waits for its input.
@@ -421,6 +510,8 @@ impl Ledger {
                 .sort_by_key(|f| std::cmp::Reverse(f.updated_at_ms));
             self.flows.truncate(FLOWS_MAX);
         }
+        self.workers
+            .retain(|w| now_ms.saturating_sub(w.at_ms) < FLOW_TTL_MS);
     }
 
     /// Read them; a missing file is none.
@@ -455,6 +546,8 @@ pub struct Flows {
     dirty: bool,
     ledger: Ledger,
     runs: HashMap<RunId, Cursor>,
+    /// Reports of internal workers not yet taken by a run ([bound] marks that run internal).
+    reports: std::collections::HashSet<InputId>,
 }
 
 /// Run `f` on the flows and write the ledger when it says it changed (or an earlier write
@@ -594,7 +687,16 @@ pub fn prepare(
         let admitted = f.ledger.admit(&request);
         (f.ledger != before, admitted)
     });
-    let admitted = admitted?;
+    let admitted = match admitted {
+        // The stop must outlive a restart: unstored, it is refused as unavailable (the stop
+        // stays in memory and its write is tried again on next use).
+        Err(Refusal::HopLimitExceeded { .. }) if !stored => {
+            return Err(Refusal::Unavailable(
+                "the stop of this bot-to-bot exchange could not be stored".to_owned(),
+            ));
+        }
+        other => other?,
+    };
     let prepared = Prepared {
         host: host.clone(),
         flow: admitted.flow.clone(),
@@ -726,8 +828,22 @@ pub(crate) fn start(host: &Host) {
     }
 }
 
-/// Hook (lines appended to a thread): a hand-off's input was accepted.
+/// Hook (lines appended to a thread): a hand-off's input was accepted; an internal run started a
+/// worker; such a worker's report reached its bot (marked internal before any run takes it).
 pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
+    for line in lines {
+        match &line.event {
+            LogEvent::ChildStarted(started) => {
+                worker_started(host, &started.child_thread_id, started.by_item_id.as_str());
+            }
+            LogEvent::InputAccepted(i) => {
+                if let goat2_contracts::InputSource::Child { thread_id } = &i.from {
+                    worker_reported(host, thread, thread_id, &i.input_id);
+                }
+            }
+            _ => {}
+        }
+    }
     let accepted: Vec<(&str, &InputId)> = lines
         .iter()
         .filter_map(|l| match &l.event {
@@ -752,17 +868,73 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     });
 }
 
-/// Hook (a run took inputs): the hand-offs among them place the run in their flow.
-pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
+/// `worker` was started by the tool call `by_item` (`mcp:<run>:...`): when that run is internal
+/// work, the worker is recorded with the run's place in its flow.
+fn worker_started(host: &Host, worker: &ThreadId, by_item: &str) {
+    let Some(run) = by_item
+        .strip_prefix("mcp:")
+        .and_then(|rest| rest.split(':').next())
+        .map(RunId::new)
+    else {
+        return;
+    };
+    let cursor = run_cursor(host, &run);
+    if cursor.is_none() && reply_sink::run_sink(host, &run) != ReplySink::InternalBoard {
+        return;
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
     with_flows(host, |f| {
+        (f.ledger.add_worker(worker, cursor.as_ref(), now_ms), ())
+    });
+}
+
+/// The report `input` of `worker` reached `thread`: an internal worker's report is internal.
+fn worker_reported(host: &Host, thread: &ThreadId, worker: &ThreadId, input: &InputId) {
+    let Some(found) = with_flows(host, |f| (false, f.ledger.worker(worker).cloned())).0 else {
+        return;
+    };
+    if let Err(err) = reply_sink::mark_input(host, input, ExecutionOrigin::InternalBoard) {
+        // The run that takes it is still marked when it binds ([bound]).
+        tracing::error!(target: "goat2_host_core::bot::board_collab", %thread, %err, "internal worker report not marked on disk");
+    }
+    with_flows(host, |f| (false, f.reports.insert(input.clone())));
+    let Some(bot) = conversation_bot(host, thread) else {
+        return;
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    with_flows(host, |f| {
+        (
+            f.ledger.carry(&found, &bot.bot_id, thread, input, now_ms),
+            (),
+        )
+    });
+}
+
+/// Whether `worker` was started by internal work (its reports never reach a person).
+pub fn is_internal_worker(host: &Host, worker: &ThreadId) -> bool {
+    with_flows(host, |f| (false, f.ledger.worker(worker).is_some())).0
+}
+
+/// Hook (a run took inputs): the hand-offs among them place the run in their flow, and a run
+/// that takes one is internal work whatever else it carries.
+pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
+    let internal = with_flows(host, |f| {
         let (changed, cursor) = f.ledger.take(inputs);
+        let report = inputs
+            .iter()
+            .fold(false, |any, i| f.reports.remove(i) || any);
+        let internal = cursor.is_some() || report;
         if let Some(cursor) = cursor
             && f.runs.get(run).is_none_or(|c| c.hop < cursor.hop)
         {
             f.runs.insert(run.clone(), cursor);
         }
-        (changed, ())
-    });
+        (changed, internal)
+    })
+    .0;
+    if internal {
+        reply_sink::mark_run(host, run, ExecutionOrigin::InternalBoard);
+    }
 }
 
 /// Hook (a run ended): it stands nowhere any more.

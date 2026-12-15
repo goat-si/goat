@@ -310,6 +310,10 @@ pub fn watch_child_report(
 ) {
     // A reply the person is owed may have waited for this worker ([super::reply_sink]).
     super::reply_sink::work_finished(host, &outcome.child_thread_id);
+    // A worker of internal board work reports to its bot only: no fallback line for the person.
+    if crate::bot::board_collab::is_internal_worker(host, &outcome.child_thread_id) {
+        return;
+    }
     let summary = super::super::silent_recap::resolve_fallback_summary(
         host,
         &outcome.child_thread_id,

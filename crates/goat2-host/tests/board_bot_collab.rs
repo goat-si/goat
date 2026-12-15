@@ -53,6 +53,10 @@ fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
 }
 
 async fn setup() -> T {
+    setup_with(|_| {}).await
+}
+
+async fn setup_with(change: impl FnOnce(&mut HostOptions)) -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let (store, _) = LaneAStore::open(&path).unwrap();
@@ -61,13 +65,9 @@ async fn setup() -> T {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host = Host::open(
-        options(path, 1),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        stall,
-    )
-    .unwrap();
+    let mut opts = options(path, 1);
+    change(&mut opts);
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     T { host, fake, dir }
@@ -560,5 +560,73 @@ async fn hop_cap_ring_and_crossed_messages_between_three_bots() {
             person_lines(&t, id)
         );
     }
+    t.host.shutdown().await;
+}
+
+/// A worker that board work starts reports back internally: the run that takes its report is
+/// internal and stands where the starting run stood (answering the bot that sent the work is
+/// hop 2, not a ring), and no line, fallback included, reaches the person.
+#[tokio::test]
+async fn a_worker_started_by_board_work_reports_back_internally() {
+    // Fast guard timers: a fallback line for the worker's report would land within the test.
+    let t = setup_with(|o| {
+        o.bot_guards.ack_after = Duration::from_millis(100);
+        o.bot_guards.fixed_after = Duration::from_millis(300);
+    })
+    .await;
+    let (a, b, _) = bots(&t);
+    board_delivery(&t, &a, "board-5", "ask Scout to run the checks").await;
+    let ca = caller(&t, &a).await;
+    ok(&send(&t, &ca, &b, "w1", None).await);
+    let cb = caller(&t, &b).await;
+    let started = t
+        .host
+        .mcp()
+        .thread_start(
+            &cb,
+            goat2_host::api::thread_start_input("Run the release checks"),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("the worker running", || {
+        t.fake.active_turn(&worker).is_some()
+    })
+    .await;
+    finish(&t, &b, "internal: started the checks").await;
+    // The worker reports; its report wakes B in a new run.
+    assert!(t.fake.finish_turn(&worker, "All checks passed."));
+    let report = caller(&t, &b).await;
+    assert_ne!(report.run_id, cb.run_id);
+    assert_eq!(
+        reply_sink::run_sink(&t.host, &report.run_id),
+        ReplySink::InternalBoard
+    );
+    let at = board_collab::run_cursor(&t.host, &report.run_id).expect("in the flow");
+    assert_eq!(at.hop, 1);
+    // B answers A, which sent it the work: hop 2.
+    ok(&send(&t, &report, &a, "w-reply", Some(InputMode::Followup)).await);
+    let hop = flows(&t)
+        .flows
+        .iter()
+        .flat_map(|f| f.hops.iter())
+        .find(|h| h.delivery == delivery(&report, "w-reply"))
+        .map(|h| h.hop);
+    assert_eq!(hop, Some(2));
+    finish(&t, &b, "internal: the checks passed").await;
+    // Well past the guard timers: nothing reached the person, no fallback either.
+    tokio::time::sleep(Duration::from_millis(1_500)).await; // discipline-allow: test-fixed-sleep bounded wait past the guard timers before asserting nothing landed
+    assert!(
+        person_lines(&t, &b).is_empty(),
+        "{:?}",
+        person_lines(&t, &b)
+    );
+    assert!(
+        person_lines(&t, &a).is_empty(),
+        "{:?}",
+        person_lines(&t, &a)
+    );
     t.host.shutdown().await;
 }
