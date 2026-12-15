@@ -92,6 +92,17 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         )),
         "thread_group.spawn" => Some(check_decode::<goat2_contracts::ThreadGroupSpawnInput>(args)),
         "thread.force_stop" => Some(check_decode::<goat2_contracts::ThreadForceStopInput>(args)),
+        // Thread boards: each input denies unknown fields, so no author, member or partition can be
+        // supplied; the host resolves the caller itself.
+        "board.read" => Some(check_decode::<goat2_contracts::BoardReadInput>(args)),
+        "board.post" => Some(check_decode::<goat2_contracts::BoardPostInput>(args)),
+        "board.wait" => Some(check_decode::<goat2_contracts::BoardWaitInput>(args)),
+        "board.ack" => Some(check_decode::<goat2_contracts::BoardAckInput>(args)),
+        "board.members" => Some(check_decode::<goat2_contracts::BoardMembersInput>(args)),
+        "board.join" => Some(check_decode::<goat2_contracts::BoardJoinInput>(args)),
+        "board.leave" => Some(check_decode::<goat2_contracts::BoardLeaveInput>(args)),
+        "board.plan.read" => Some(check_decode::<goat2_contracts::BoardPlanReadInput>(args)),
+        "board.plan.update" => Some(check_decode::<goat2_contracts::BoardPlanUpdateInput>(args)),
         // Remote update orchestration
         _ => None,
     }
@@ -189,7 +200,16 @@ pub async fn dispatch(
         | "thread_group.delete"
         | "thread_group.spawn"
         | "thread.force_stop"
-        | "project.secrets_check" => {
+        | "project.secrets_check"
+        | "board.read"
+        | "board.post"
+        | "board.wait"
+        | "board.ack"
+        | "board.members"
+        | "board.join"
+        | "board.leave"
+        | "board.plan.read"
+        | "board.plan.update" => {
             if let Some(Err(err)) = validate(path, &args) {
                 return Some(super::invalid(e, err.to_string()));
             }

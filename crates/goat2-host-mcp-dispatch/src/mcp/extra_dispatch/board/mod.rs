@@ -1,0 +1,95 @@
+//! `board.*`: the thread board tools, reached only through the meta tools (`goat_call`, `goat_run`;
+//! found with `goat_describe`).
+//!
+//! The board principal and its trust partition come from the host-authenticated [Caller] and the
+//! calling thread's card, never from the arguments (every board input denies unknown fields, so an
+//! author, member or partition field is refused before this runs). The owner thread and its direct
+//! execution children (`parent`, a local launch, `launchedBy`) use the owner's tree board
+//! `brd_<owner>` without joining: the first use creates it and enrols the child once. A thread placed
+//! under the owner only in the sidebar (`organizedParentThreadId`) is never enrolled; it calls
+//! `board.join` and sees only events posted after that.
+
+mod access;
+mod errors;
+
+use goat2_contracts::{BoardId, BoardPostResult};
+use goat2_host_ports::board::{BoardError, BoardServiceError, BoardTool, dispatch_tool};
+use serde_json::Value;
+
+use crate::api::{Caller, SurfaceResult};
+use crate::core::Host;
+
+use access::{Access, MEMBERSHIP};
+
+/// Whether `path` is a `board.*` tool.
+pub(crate) fn handles(path: &str) -> bool {
+    BoardTool::from_path(path).is_some()
+}
+
+/// Runs one `board.*` call for the authenticated caller.
+pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+    let Some(tool) = BoardTool::from_path(path) else {
+        return errors::surface(
+            BoardError::InvalidInput(format!("{path} is not a board tool")).into(),
+            None,
+        );
+    };
+    let Some(board_id) = args
+        .get("boardId")
+        .and_then(Value::as_str)
+        .map(BoardId::new)
+    else {
+        return errors::surface(
+            BoardError::InvalidInput("boardId is required".into()).into(),
+            None,
+        );
+    };
+    let access = match Access::resolve(host, caller, &board_id) {
+        Ok(access) => access,
+        Err(error) => return errors::surface(error, None),
+    };
+    match run(host, &access, tool, args).await {
+        Ok(value) => SurfaceResult::ok(value),
+        Err(error) => {
+            let error = access.screen_error(host, tool, error).await;
+            errors::surface(error, (tool == BoardTool::Post).then_some(&access))
+        }
+    }
+}
+
+async fn run(
+    host: &Host,
+    access: &Access,
+    tool: BoardTool,
+    args: Value,
+) -> Result<Value, BoardServiceError> {
+    let service = host.board().service_dyn();
+    let value = match tool {
+        // Membership changes from MCP run one at a time, so an enrolment check and its write never
+        // interleave with another join or leave.
+        BoardTool::Join => {
+            let _membership = MEMBERSHIP.lock().await;
+            access.prepare_join(host).await?;
+            dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
+        }
+        BoardTool::Leave => {
+            let _membership = MEMBERSHIP.lock().await;
+            dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
+        }
+        _ => {
+            {
+                let _membership = MEMBERSHIP.lock().await;
+                access.ensure_tree_membership(host).await?;
+            }
+            dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
+        }
+    };
+    if tool == BoardTool::Post {
+        let posted: BoardPostResult = serde_json::from_value(value.clone())
+            .map_err(|error| BoardServiceError::from(BoardError::Io(error.to_string())))?;
+        if posted.replayed {
+            access.check_replay_visible(host, posted.event.seq).await?;
+        }
+    }
+    Ok(value)
+}

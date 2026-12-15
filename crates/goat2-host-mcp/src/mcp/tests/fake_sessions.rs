@@ -846,6 +846,9 @@ impl_fake_host! {
             "thread_group.delete" => "thread_group.delete",
             "thread_group.spawn" => "thread_group.spawn",
             "thread.force_stop" => "thread.force_stop",
+            p if goat2_host_ports::board::BoardTool::from_path(p).is_some() => {
+                goat2_host_ports::board::BoardTool::from_path(p).map_or("", |tool| tool.path())
+            }
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
