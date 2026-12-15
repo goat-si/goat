@@ -676,15 +676,15 @@ impl EngineSession for AcpSession {
         let flavor = Arc::clone(&self.shared.flavor);
         let resolved_child = if child.is_some() {
             child
-        } else if let (Some(parent), Some((req, excluded))) =
+        } else if let (Some(parent), Some((target_native_id, unbound_siblings, excluded))) =
             (parent_session_id.clone(), unbound_lookup)
         {
             let lookup_flavor = Arc::clone(&flavor);
             tokio::task::spawn_blocking(move || {
                 lookup_flavor
-                    .resolve_subagent_children(&parent, &[req], &excluded)
+                    .resolve_subagent_children(&parent, &unbound_siblings, &excluded)
                     .into_iter()
-                    .next()
+                    .find(|(native_id, _)| native_id == &target_native_id)
                     .map(|(_, child_id)| child_id)
             })
             .await

@@ -13,7 +13,7 @@
 //! ambiguous descriptors, and detects when a child's `DONE` planner response is only a pause
 //! waiting for one of its own background `run_command` tasks.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -87,13 +87,14 @@ pub fn list_subagent_sessions(profile: &Path, parent: &str) -> HashSet<String> {
     };
     entries
         .flatten()
-        .take(MAX_SUBAGENT_DESCRIPTORS)
+        .take(MAX_SUBAGENT_DESCRIPTORS * 16)
         .filter_map(|entry| descriptor_stem_uuid(&entry.path()))
         .collect()
 }
 
 /// Read descriptor files under `subagents/`. Returns `(entries, had_unreadable)` so callers know
-/// if an incomplete/unreadable sibling descriptor exists (preventing unsafe uniqueness guesses).
+/// if an incomplete, oversized, or unreadable sibling descriptor exists (preventing unsafe
+/// uniqueness guesses, matching v1 `AntigravityChildWork.ts:604-609`).
 fn read_descriptors(
     profile: &Path,
     parent: &str,
@@ -103,11 +104,20 @@ fn read_descriptors(
         return (Vec::new(), false);
     };
     let Ok(entries) = std::fs::read_dir(&resolved_dir) else {
-        return (Vec::new(), false);
+        return (Vec::new(), true);
     };
     let mut out = Vec::new();
     let mut had_unreadable = false;
-    for entry in entries.flatten().take(MAX_SUBAGENT_DESCRIPTORS) {
+    let mut entry_count = 0usize;
+    for entry in entries {
+        entry_count += 1;
+        if entry_count > MAX_SUBAGENT_DESCRIPTORS {
+            return (Vec::new(), true);
+        }
+        let Ok(entry) = entry else {
+            had_unreadable = true;
+            continue;
+        };
         let path = entry.path();
         let Some(stem_id) = descriptor_stem_uuid(&path) else {
             continue;
@@ -139,14 +149,17 @@ fn read_descriptors(
             had_unreadable = true;
             continue;
         };
-        // Filename-to-conversationId check (v1 AntigravityChildWork.ts:628-634).
-        if let Some(conv_id) = map
+        // Filename-to-conversationId check (v1 AntigravityChildWork.ts:628-634): require a
+        // matching string `conversationId` / `conversation_id`; reject missing, non-string, or
+        // mismatched values as unreadable.
+        let valid_conv_id = map
             .get("conversationId")
             .or_else(|| map.get("conversation_id"))
             .and_then(Value::as_str)
             .map(str::trim)
-            && !conv_id.eq_ignore_ascii_case(&stem_id)
-        {
+            .is_some_and(|conv_id| conv_id.eq_ignore_ascii_case(&stem_id));
+        if !valid_conv_id {
+            had_unreadable = true;
             continue;
         }
         let role = map
@@ -351,15 +364,17 @@ fn exact_prompt_equals(recorded: &str, requested: &str) -> bool {
 /// Match unbound running subagents against unclaimed descriptors on disk, ignoring every child id
 /// in `excluded`.
 ///
-/// Matching priority (fail-closed on ambiguity):
-/// 1. Exact child inbox launch `sourceMetadata.tool.toolCall.id == native_task_id` (requires
-///    all sibling inboxes to be readable and a unique match, matching v1 `AntigravityChildWork.ts`).
-/// 2. Role fallback (only when inbox launch metadata is absent on the matched candidates):
-///    - If only one unbound request carries that role AND only one unclaimed candidate carries
-///      that role AND no sibling descriptor was unreadable, bind it.
-///    - If multiple unbound requests or multiple candidates share that role, bind ONLY when an
-///      exact full-prompt match uniquely pairs the request and candidate (never loose substring
-///      or ALIVE/order guesses).
+/// Matching priority (fail-closed on ambiguity or incomplete scans):
+/// - If any unexcluded sibling descriptor or inbox cannot be read cleanly (or directory exceeds
+///   [MAX_SUBAGENT_DESCRIPTORS]), return empty so partial/oversized state never guesses.
+/// 1. Exact child inbox launch `sourceMetadata.tool.toolCall.id == native_task_id` with
+///    bidirectional uniqueness (matching v1 `AntigravityChildWork.ts:657-710`).
+/// 2. Role/prompt fallback (only for candidates whose inbox declares no launch id):
+///    - If only one remaining unbound request and one unclaimed fallback candidate carry that
+///      role, bind only if the candidate's transcript prompt (when present) does not contradict
+///      the request's prompt.
+///    - Otherwise require strict bidirectional uniqueness on exact role + exact full prompt
+///      (order-independent: duplicate identical requests never bind a lone flushed child).
 pub fn resolve_subagent_children(
     profile: &Path,
     parent: &str,
@@ -370,17 +385,16 @@ pub fn resolve_subagent_children(
         return Vec::new();
     }
     let (candidates, had_unreadable_desc) = read_descriptors(profile, parent, excluded);
-    if candidates.is_empty() {
+    if had_unreadable_desc || candidates.is_empty() {
         return Vec::new();
     }
 
     // Cache inbox scans once per pass (O(candidates), never O(unbound * candidates)).
     let mut inbox_cache: HashMap<String, InboxScan> = HashMap::with_capacity(candidates.len());
-    let mut any_unreadable_inbox = false;
     for entry in &candidates {
         let scan = scan_child_inbox_launch_ids(profile, parent, &entry.child_id);
         if matches!(scan, InboxScan::Unreadable) {
-            any_unreadable_inbox = true;
+            return Vec::new();
         }
         inbox_cache.insert(entry.child_id.clone(), scan);
     }
@@ -389,24 +403,29 @@ pub fn resolve_subagent_children(
     let mut claimed: HashSet<String> = HashSet::new();
     let mut resolved = Vec::new();
 
-    // Pass 1: exact launch `toolCall.id` match via child inbox.
-    if !any_unreadable_inbox {
-        for req in unbound {
-            let matches: Vec<&DescriptorEntry> = candidates
-                .iter()
-                .filter(|entry| {
-                    !claimed.contains(&entry.child_id)
-                        && matches!(
-                            inbox_cache.get(&entry.child_id),
-                            Some(InboxScan::Readable(ids)) if ids.iter().any(|id| id == &req.native_task_id)
-                        )
-                })
-                .collect();
-            if matches.len() == 1 {
-                let child_id = matches[0].child_id.clone();
-                claimed.insert(child_id.clone());
-                resolved.push((req.native_task_id.clone(), child_id));
+    // Pass 1: exact launch `toolCall.id` match via child inbox (bidirectional uniqueness).
+    let mut inbox_pairs: Vec<(usize, usize)> = Vec::new();
+    for (req_idx, req) in unbound.iter().enumerate() {
+        for (cand_idx, entry) in candidates.iter().enumerate() {
+            if matches!(
+                inbox_cache.get(&entry.child_id),
+                Some(InboxScan::Readable(ids)) if ids.iter().any(|id| id == &req.native_task_id)
+            ) {
+                inbox_pairs.push((req_idx, cand_idx));
             }
+        }
+    }
+    let mut inbox_req_deg: HashMap<usize, usize> = HashMap::new();
+    let mut inbox_cand_deg: HashMap<usize, usize> = HashMap::new();
+    for &(r, c) in &inbox_pairs {
+        *inbox_req_deg.entry(r).or_insert(0) += 1;
+        *inbox_cand_deg.entry(c).or_insert(0) += 1;
+    }
+    for (r, c) in inbox_pairs {
+        if inbox_req_deg.get(&r) == Some(&1) && inbox_cand_deg.get(&c) == Some(&1) {
+            let child_id = candidates[c].child_id.clone();
+            claimed.insert(child_id.clone());
+            resolved.push((unbound[r].native_task_id.clone(), child_id));
         }
     }
 
@@ -418,70 +437,106 @@ pub fn resolve_subagent_children(
     if remaining_unbound.is_empty() {
         return resolved;
     }
+    // Only candidates that declared NO inbox launch toolCall.id are eligible for fallback.
+    let fallback_candidates: Vec<&DescriptorEntry> = candidates
+        .iter()
+        .filter(|entry| {
+            !claimed.contains(&entry.child_id)
+                && matches!(
+                    inbox_cache.get(&entry.child_id),
+                    Some(InboxScan::Readable(ids)) if ids.is_empty()
+                )
+        })
+        .collect();
+    if fallback_candidates.is_empty() {
+        return resolved;
+    }
 
-    let mut role_counts: HashMap<String, usize> = HashMap::new();
+    let mut role_req_counts: HashMap<String, usize> = HashMap::new();
     for req in &remaining_unbound {
         let r = req.role.trim().to_ascii_lowercase();
         if !r.is_empty() {
-            *role_counts.entry(r).or_insert(0) += 1;
+            *role_req_counts.entry(r).or_insert(0) += 1;
+        }
+    }
+    let mut role_cand_counts: HashMap<String, usize> = HashMap::new();
+    for entry in &fallback_candidates {
+        let r = entry.role.trim().to_ascii_lowercase();
+        if !r.is_empty() {
+            *role_cand_counts.entry(r).or_insert(0) += 1;
         }
     }
 
-    for req in remaining_unbound {
+    let mut prompt_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut matched_reqs: HashSet<usize> = HashSet::new();
+    for (req_idx, req) in remaining_unbound.iter().enumerate() {
         let target_role = req.role.trim();
         if target_role.is_empty() {
             continue;
         }
-        let same_role_reqs = role_counts
-            .get(&target_role.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0);
-        // Only consider candidates that do NOT already declare a different launch toolCall.id in
-        // their inbox.
-        let matching: Vec<&DescriptorEntry> = candidates
-            .iter()
-            .filter(|entry| {
-                if claimed.contains(&entry.child_id)
-                    || !entry.role.eq_ignore_ascii_case(target_role)
-                {
-                    return false;
-                }
-                match inbox_cache.get(&entry.child_id) {
-                    Some(InboxScan::Readable(ids)) => ids.is_empty(),
-                    Some(InboxScan::Unreadable) | None => false,
-                }
-            })
-            .collect();
-        if matching.is_empty() {
-            continue;
-        }
-        if same_role_reqs == 1 && matching.len() == 1 && !had_unreadable_desc {
-            let child_id = matching[0].child_id.clone();
-            claimed.insert(child_id.clone());
-            resolved.push((req.native_task_id.clone(), child_id));
-            continue;
-        }
-        // Duplicate role on either side (or an unreadable sibling descriptor): require an exact
-        // unique full-prompt match; never fall back to ALIVE or creation order.
+        let role_key = target_role.to_ascii_lowercase();
+        let req_count = role_req_counts.get(&role_key).copied().unwrap_or(0);
+        let cand_count = role_cand_counts.get(&role_key).copied().unwrap_or(0);
         let target_prompt = req.prompt.trim();
-        if target_prompt.is_empty() {
-            continue;
-        }
-        let prompt_matches: Vec<&DescriptorEntry> = matching
-            .into_iter()
-            .filter(|entry| {
+
+        if req_count == 1 && cand_count == 1 {
+            if let Some(entry) = fallback_candidates
+                .iter()
+                .find(|entry| entry.role.eq_ignore_ascii_case(target_role))
+            {
                 let recorded = prompt_cache
                     .entry(entry.child_id.clone())
                     .or_insert_with(|| read_initial_prompt(profile, &entry.child_id));
-                recorded
-                    .as_deref()
-                    .is_some_and(|p| exact_prompt_equals(p, target_prompt))
-            })
-            .collect();
-        if prompt_matches.len() == 1 {
-            let child_id = prompt_matches[0].child_id.clone();
-            claimed.insert(child_id.clone());
-            resolved.push((req.native_task_id.clone(), child_id));
+                // Reject contradictory prompt evidence even when only one same-role candidate
+                // currently exists on disk.
+                let contradicts = !target_prompt.is_empty()
+                    && recorded
+                        .as_deref()
+                        .is_some_and(|p| !exact_prompt_equals(p, target_prompt));
+                if !contradicts {
+                    claimed.insert(entry.child_id.clone());
+                    matched_reqs.insert(req_idx);
+                    resolved.push((req.native_task_id.clone(), entry.child_id.clone()));
+                }
+            }
+            continue;
+        }
+
+        if target_prompt.is_empty() {
+            continue;
+        }
+        for (cand_idx, entry) in fallback_candidates.iter().enumerate() {
+            if claimed.contains(&entry.child_id) || !entry.role.eq_ignore_ascii_case(target_role) {
+                continue;
+            }
+            let recorded = prompt_cache
+                .entry(entry.child_id.clone())
+                .or_insert_with(|| read_initial_prompt(profile, &entry.child_id));
+            if recorded
+                .as_deref()
+                .is_some_and(|p| exact_prompt_equals(p, target_prompt))
+            {
+                prompt_pairs.push((req_idx, cand_idx));
+            }
+        }
+    }
+
+    // Bind exact-prompt matches only when unique in BOTH directions (never order-dependent).
+    let mut prompt_req_deg: HashMap<usize, usize> = HashMap::new();
+    let mut prompt_cand_deg: HashMap<usize, usize> = HashMap::new();
+    for &(r, c) in &prompt_pairs {
+        *prompt_req_deg.entry(r).or_insert(0) += 1;
+        *prompt_cand_deg.entry(c).or_insert(0) += 1;
+    }
+    for (r, c) in prompt_pairs {
+        if !matched_reqs.contains(&r)
+            && prompt_req_deg.get(&r) == Some(&1)
+            && prompt_cand_deg.get(&c) == Some(&1)
+        {
+            let child_id = fallback_candidates[c].child_id.clone();
+            if claimed.insert(child_id.clone()) {
+                resolved.push((remaining_unbound[r].native_task_id.clone(), child_id));
+            }
         }
     }
     resolved
@@ -566,8 +621,36 @@ enum PendingToolAction {
     ReportToParent,
     /// `manage_task` `kill` for `task_id`; removes `task_id` only on confirmed `DONE`.
     KillTask(String),
-    /// Any other tool call; consumes its corresponding `GENERIC` slot in FIFO order.
+    /// Any other tool call.
     Other,
+}
+
+#[derive(Debug, Default)]
+struct PendingBatch {
+    expected: usize,
+    succeeded: usize,
+    failed: bool,
+    actions: Vec<PendingToolAction>,
+}
+
+fn apply_confirmed_action(action: &PendingToolAction, open: &mut HashSet<String>) {
+    match action {
+        PendingToolAction::ReportToParent => open.clear(),
+        PendingToolAction::KillTask(task_id) => {
+            open.remove(task_id);
+        }
+        PendingToolAction::Other => {}
+    }
+}
+
+fn tool_call_identity(map: &serde_json::Map<String, Value>) -> Option<String> {
+    map.get("tool_call_id")
+        .or_else(|| map.get("toolCallId"))
+        .or_else(|| map.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 /// True when the child transcript contains an active background `run_command` task that has not
@@ -577,10 +660,15 @@ enum PendingToolAction {
 /// Antigravity subagents pause with a `PLANNER_RESPONSE` (`status: "DONE"`, `tool_calls: []`)
 /// while waiting for their own background command to emit a `<SYSTEM_MESSAGE> Task id "..."
 /// finished` notification; treating that pause as idle would prematurely complete a working child.
+///
+/// Confirmation correlates `GENERIC` steps by tool-call identity when present, and otherwise
+/// confirms a batch's report/kill actions only when every tool call in that `PLANNER_RESPONSE`
+/// batch completes `DONE` without errors (avoiding positional FIFO misattribution).
 pub(super) fn has_open_background_task(bytes: &[u8], parent_session: &str) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let mut open: HashSet<String> = HashSet::new();
-    let mut pending_tools: VecDeque<PendingToolAction> = VecDeque::new();
+    let mut id_actions: HashMap<String, PendingToolAction> = HashMap::new();
+    let mut batch: Option<PendingBatch> = None;
     for line in text.lines() {
         let Ok(Value::Object(step)) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -596,20 +684,40 @@ pub(super) fn has_open_background_task(bytes: &[u8], parent_session: &str) -> bo
             || step.get("error").is_some_and(names_an_error);
         match step_type {
             Some("GENERIC") => {
-                let action = pending_tools.pop_front();
                 if status == Some("RUNNING") {
                     if let Some(id) = background_task_id_from_generic(content) {
                         open.insert(id.to_owned());
                     }
-                } else if status == Some("DONE") && !has_error {
-                    match action {
-                        Some(PendingToolAction::ReportToParent) => {
-                            open.clear();
+                    if let Some(gid) = tool_call_identity(&step)
+                        && id_actions.remove(&gid).is_some()
+                    {
+                        batch = None;
+                    } else if let Some(b) = batch.as_mut() {
+                        b.failed = true;
+                    }
+                    continue;
+                }
+                if let Some(gid) = tool_call_identity(&step)
+                    && let Some(action) = id_actions.remove(&gid)
+                {
+                    // Identity-correlated GENERIC steps disable anonymous batch counting.
+                    batch = None;
+                    if status == Some("DONE") && !has_error {
+                        apply_confirmed_action(&action, &mut open);
+                    }
+                    continue;
+                }
+                if let Some(b) = batch.as_mut() {
+                    if status == Some("DONE") && !has_error {
+                        b.succeeded += 1;
+                        if !b.failed && b.succeeded == b.expected {
+                            for action in &b.actions {
+                                apply_confirmed_action(action, &mut open);
+                            }
+                            batch = None;
                         }
-                        Some(PendingToolAction::KillTask(task_id)) => {
-                            open.remove(&task_id);
-                        }
-                        Some(PendingToolAction::Other) | None => {}
+                    } else {
+                        b.failed = true;
                     }
                 }
             }
@@ -619,10 +727,12 @@ pub(super) fn has_open_background_task(bytes: &[u8], parent_session: &str) -> bo
                 }
             }
             Some("PLANNER_RESPONSE") => {
-                // Any leftover pending actions from a previous planner turn no longer correspond
-                // to subsequent GENERIC steps.
-                pending_tools.clear();
-                if let Some(calls) = step.get("tool_calls").and_then(Value::as_array) {
+                id_actions.clear();
+                batch = None;
+                if let Some(calls) = step.get("tool_calls").and_then(Value::as_array)
+                    && !calls.is_empty()
+                {
+                    let mut actions = Vec::new();
                     for call in calls {
                         let name = call.get("name").and_then(Value::as_str);
                         let args = call.get("args").and_then(Value::as_object);
@@ -652,7 +762,22 @@ pub(super) fn has_open_background_task(bytes: &[u8], parent_session: &str) -> bo
                         } else {
                             PendingToolAction::Other
                         };
-                        pending_tools.push_back(action);
+                        if let Some(call_map) = call.as_object()
+                            && let Some(call_id) = tool_call_identity(call_map)
+                        {
+                            id_actions.insert(call_id, action.clone());
+                        }
+                        if !matches!(action, PendingToolAction::Other) {
+                            actions.push(action);
+                        }
+                    }
+                    if !actions.is_empty() {
+                        batch = Some(PendingBatch {
+                            expected: calls.len(),
+                            succeeded: 0,
+                            failed: false,
+                            actions,
+                        });
                     }
                 }
             }

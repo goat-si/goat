@@ -1173,8 +1173,10 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         "wire bind must honor pending_wakes floor: {out:?}"
     );
 
-    // Buffered peer `send_message` from unbound `peer_a` targeting `peer_b` bumps `peer_b`'s
-    // activity when `peer_a` binds.
+    // P1-3: Buffered peer `send_message` from unbound `peer_a` targeting `peer_b` captures
+    // `peer_b`'s wake floor on ARRIVAL (not later when `peer_a` binds). Even if `peer_b`
+    // finishes its new work BEFORE `peer_a` binds, `peer_b`'s new DONE (>= arrival floor) must
+    // still complete `peer_b`!
     let early_peer_send = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": format!("{peer_a}:call_msg_b"),
@@ -1191,6 +1193,28 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         &mut turn,
         &mut out,
     );
+    let due_after_arrival = tracker
+        .idle_watch_due("turn-1", i64::MAX, 0)
+        .expect("peer_b watched");
+    let seen_b_after_wake = due_after_arrival
+        .bound
+        .iter()
+        .find(|(c, _)| c == peer_b)
+        .map(|(_, a)| *a)
+        .expect("peer_b is bound");
+    assert!(
+        seen_b_after_wake > seen_b,
+        "buffered peer send_message must wake recipient immediately on frame arrival"
+    );
+    // `peer_b` finishes its new work BEFORE `peer_a` binds: write Round 2 starting at `floor`.
+    let second_line = format!(
+        "{}\n",
+        json!({"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Peer B Round 2.", "tool_calls": []})
+    );
+    std::fs::write(&rec_b, format!("{first_line}{second_line}")).unwrap();
+
+    // NOW `peer_a` binds (replaying `early_peer_send`): must NOT advance `peer_b`'s floor past
+    // `floor` (which would trap `peer_b` in Running forever!).
     let launch_a = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": "call_inv_a",
@@ -1201,17 +1225,139 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         "rawOutput": format!("Created:\n{{\"conversationId\": \"{peer_a}\"}}")
     });
     tracker.root_tool(&flavor, false, &launch_a, &mut turn, &mut out);
-    let due_after_peer = tracker
-        .idle_watch_due("turn-1", i64::MAX, 0)
-        .expect("both peers watched");
-    let new_seen_b = due_after_peer
-        .bound
-        .iter()
-        .find(|(c, _)| c == peer_b)
-        .map(|(_, a)| *a)
-        .expect("peer_b is bound");
-    assert!(
-        new_seen_b > seen_b,
-        "buffered peer send_message replayed on bind must bump recipient activity"
+    // Old pre-wake DONE (offset 0 < floor) is STILL rejected.
+    out.clear();
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child: peer_b,
+            seen_activity: seen_b_after_wake,
+            final_response: Some("Round 1.".into()),
+            model: None,
+            step_offset: 0,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
     );
+    assert!(
+        subagent_items(&out).is_empty(),
+        "pre-wake DONE must remain rejected after sender binds"
+    );
+    // Round 2 DONE (offset == floor, written before sender bound) MUST complete `peer_b`!
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child: peer_b,
+            seen_activity: seen_b_after_wake,
+            final_response: Some("Peer B Round 2.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: floor,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    let finished_b = subagent_items(&out);
+    assert_eq!(
+        finished_b.len(),
+        1,
+        "recipient work finished before sender bound must complete cleanly: {out:?}"
+    );
+    assert_eq!(finished_b[0].1.status, TurnItemStatus::Completed);
+    assert_eq!(
+        result_of(&finished_b[0].1).as_deref(),
+        Some("Peer B Round 2.")
+    );
+
+    // P1-2: `unbound_lookup_for_item` includes ALL active unbound siblings in the turn so detail
+    // lookup preserves sibling ambiguity.
+    for (call_id, prompt) in [("call_sib_a", "Audit"), ("call_sib_b", "Audit module B")] {
+        let launch_sib = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "title": "Run invoke_subagent",
+            "kind": "other",
+            "status": "completed",
+            "rawInput": {"Role": "SibRole", "Prompt": prompt}
+        });
+        tracker.root_tool(&flavor, false, &launch_sib, &mut turn, &mut out);
+    }
+    let (target_id, siblings, _) = tracker
+        .unbound_lookup_for_item("turn-1:subagent:call_sib_a")
+        .expect("unbound lookup present");
+    assert_eq!(target_id, "call_sib_a");
+    let sib_ids: Vec<&str> = siblings.iter().map(|s| s.native_task_id.as_str()).collect();
+    assert!(sib_ids.contains(&"call_sib_a"), "{sib_ids:?}");
+    assert!(sib_ids.contains(&"call_sib_b"), "{sib_ids:?}");
+
+    // P1-5: Wire-derived models containing session or shared-pattern secrets are redacted in
+    // `apply`, `child_idle`, and `detail_for_item`.
+    let secret_tok = "tok-super-secret-12345678";
+    let redaction =
+        std::sync::Arc::new(crate::tool_redaction::ToolRedaction::new(secret_tok, None));
+    tracker.set_redaction(std::sync::Arc::clone(&redaction));
+    let secret_child = "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8091";
+    out.clear();
+    tracker.apply(
+        &flavor,
+        SubagentUpdate {
+            native_task_id: "call_secret_model".into(),
+            child_session_id: Some(secret_child.into()),
+            prompt: "check".into(),
+            title: Some("ModelAudit".into()),
+            model: Some(format!("m-{secret_tok}-github_pat_{}", "Z".repeat(30))),
+            status: TurnItemStatus::Running,
+            result: None,
+        },
+        &mut turn,
+        &mut out,
+    );
+    let detail = tracker
+        .detail_for_item("turn-1:subagent:call_secret_model", &|t| {
+            redaction.replace_all(t)
+        })
+        .expect("detail present");
+    let detail_model = detail.model.as_deref().unwrap_or_default();
+    assert!(!detail_model.contains(secret_tok), "{detail_model}");
+    assert!(!detail_model.contains("github_pat_"), "{detail_model}");
+    let (_, seen_secret) = tracker
+        .idle_watch_due("turn-1", i64::MAX, 0)
+        .unwrap()
+        .bound
+        .into_iter()
+        .find(|(c, _)| c == secret_child)
+        .unwrap();
+    out.clear();
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child: secret_child,
+            seen_activity: seen_secret,
+            final_response: Some("ok".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: 0,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &|t| redaction.replace_all(t),
+        &mut turn,
+        &mut out,
+    );
+    let finished_secret = subagent_items(&out);
+    assert_eq!(finished_secret.len(), 1);
+    if let TurnItemBody::Subagent { model, .. } = &finished_secret[0].1.body {
+        let m = model.as_deref().unwrap_or_default();
+        assert!(!m.contains(secret_tok), "{m}");
+        assert!(!m.contains("github_pat_"), "{m}");
+    } else {
+        panic!("expected Subagent body");
+    }
 }

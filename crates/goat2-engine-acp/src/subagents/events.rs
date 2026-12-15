@@ -3,7 +3,6 @@ use super::*;
 pub(super) struct BindOutcome {
     pub stashed_state: Option<(TurnItemStatus, Option<String>)>,
     pub had_progress: bool,
-    pub woken_recipients: Vec<String>,
 }
 
 impl SubagentTracker {
@@ -29,7 +28,9 @@ impl SubagentTracker {
 
     /// Bind a child session; replays what it sent before (v1 :1957-1991), applies any pre-bind
     /// wake floor stashed in `pending_wakes`, and returns a `BindOutcome` so the caller can
-    /// emit replayed progress, notify woken peers, and apply any stashed child state.
+    /// emit replayed progress and apply any stashed child state. Peer `send_message` wakes from
+    /// buffered frames are captured on arrival in `child_update` so wake floors never advance past
+    /// work the recipient finished before sender binding.
     pub(super) fn bind(
         &mut self,
         index: usize,
@@ -38,7 +39,6 @@ impl SubagentTracker {
     ) -> BindOutcome {
         self.subagents[index].child_session_id = Some(child.to_owned());
         let mut had_progress = false;
-        let mut woken_recipients = Vec::new();
         for update in self.pending_child.remove(child).unwrap_or_default() {
             match update.get("sessionUpdate").and_then(Value::as_str) {
                 Some("agent_message_chunk" | "agent_message")
@@ -47,12 +47,10 @@ impl SubagentTracker {
                     had_progress = true;
                 }
                 Some("tool_call" | "tool_call_update") => {
-                    let (label, recipients) = self.record_child_tool(index, flavor, &update);
-                    if let Some(label) = label {
+                    if let Some(label) = self.record_child_tool(index, flavor, &update) {
                         self.subagents[index].live_progress = nonempty(&label);
                         had_progress = true;
                     }
-                    woken_recipients.extend(recipients);
                 }
                 _ => {}
             }
@@ -67,7 +65,6 @@ impl SubagentTracker {
         BindOutcome {
             stashed_state: self.child_states.remove(child),
             had_progress,
-            woken_recipients,
         }
     }
 
@@ -76,10 +73,8 @@ impl SubagentTracker {
         index: usize,
         flavor: &dyn AcpFlavor,
         update: &Value,
-    ) -> (Option<String>, Vec<String>) {
-        let Some(id) = text_field(update, "toolCallId") else {
-            return (None, Vec::new());
-        };
+    ) -> Option<String> {
+        let id = text_field(update, "toolCallId")?;
         let caller = self.session_id.clone();
         let subagent = &mut self.subagents[index];
         let is_new = !subagent.child_tools.contains_key(&id);
@@ -97,7 +92,6 @@ impl SubagentTracker {
         if let Some(report) = flavor.subagent_report(&normalized, &caller) {
             subagent.report = Some(report);
         }
-        let recipients = flavor.subagent_message_recipients(&normalized);
         let label = child_tool_label(&normalized);
         let failed = matches!(normalized.status.as_deref(), Some("failed" | "error"));
         let at_ms = now_ms();
@@ -113,7 +107,7 @@ impl SubagentTracker {
                 error: failed,
             },
         );
-        let visible = if is_new
+        if is_new
             || (prev_label.as_deref() != Some(label.as_str())
                 && prev_label
                     .as_deref()
@@ -122,8 +116,54 @@ impl SubagentTracker {
             Some(label)
         } else {
             None
+        }
+    }
+
+    /// Extract newly named `send_message` recipients from a buffered child tool update at frame
+    /// arrival time (before the sender child binds), deduplicating against earlier buffered frames
+    /// for the same `toolCallId`.
+    fn buffered_peer_wake_recipients(
+        &self,
+        flavor: &dyn AcpFlavor,
+        session: &str,
+        update: &Value,
+    ) -> Vec<String> {
+        let Some(id) = text_field(update, "toolCallId") else {
+            return Vec::new();
         };
-        (visible, recipients)
+        let mut tool = ToolState {
+            tool_call_id: id.clone(),
+            ..ToolState::default()
+        };
+        let mut had_prior = false;
+        if let Some(existing) = self.pending_child.get(session) {
+            for frame in existing {
+                if matches!(
+                    frame.get("sessionUpdate").and_then(Value::as_str),
+                    Some("tool_call" | "tool_call_update")
+                ) && text_field(frame, "toolCallId").as_deref() == Some(id.as_str())
+                {
+                    tool.merge(frame);
+                    had_prior = true;
+                }
+            }
+        }
+        let prev_recipients: HashSet<String> = if had_prior {
+            flavor
+                .subagent_message_recipients(&flavor.normalize_tool_call(tool.clone()))
+                .into_iter()
+                .map(|r| r.to_ascii_lowercase())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        tool.merge(update);
+        let normalized = flavor.normalize_tool_call(tool);
+        flavor
+            .subagent_message_recipients(&normalized)
+            .into_iter()
+            .filter(|r| !prev_recipients.contains(&r.to_ascii_lowercase()))
+            .collect()
     }
 
     pub(super) fn emit_live(
@@ -366,13 +406,20 @@ impl SubagentTracker {
         match kind {
             "tool_call" | "tool_call_update" => {
                 let Some(index) = index else {
-                    if turn.is_some()
-                        && (self.pending_child.contains_key(session)
-                            || self.pending_child.len() < MAX_PENDING_CHILDREN)
-                    {
-                        let buffered = self.pending_child.entry(session.to_owned()).or_default();
-                        if buffered.len() < MAX_PENDING_PER_CHILD {
-                            buffered.push(update.clone());
+                    if turn.is_some() {
+                        let fresh_recipients =
+                            self.buffered_peer_wake_recipients(flavor, session, update);
+                        if self.pending_child.contains_key(session)
+                            || self.pending_child.len() < MAX_PENDING_CHILDREN
+                        {
+                            let buffered =
+                                self.pending_child.entry(session.to_owned()).or_default();
+                            if buffered.len() < MAX_PENDING_PER_CHILD {
+                                buffered.push(update.clone());
+                            }
+                        }
+                        if !fresh_recipients.is_empty() {
+                            self.note_woken(flavor, &fresh_recipients, turn, out);
                         }
                     }
                     return;
@@ -566,9 +613,6 @@ impl SubagentTracker {
                         let outcome = self.bind(index, &child_session_id, flavor);
                         if outcome.had_progress {
                             self.emit_live(index, turn, out);
-                        }
-                        if !outcome.woken_recipients.is_empty() {
-                            self.note_woken(flavor, &outcome.woken_recipients, turn, out);
                         }
                         if let Some((status, result)) = outcome.stashed_state {
                             self.child_state(flavor, &child_session_id, status, result, turn, out);

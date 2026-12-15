@@ -14,6 +14,7 @@
 //! the turn is interrupted or failed, or when the agent process ends.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use goat2_contracts::{
     ItemId, NativeItemRef, NativeRefStrength, SubagentActivity, SubagentOrigin, SubagentStep,
@@ -122,6 +123,11 @@ fn sanitize_live_name(raw: &str, max_utf16: usize) -> Option<String> {
     contract_name(&trimmed, max_utf16).then_some(trimmed)
 }
 
+fn clean_live_name(raw: &str, max_utf16: usize, scrub: &dyn Fn(&str) -> String) -> Option<String> {
+    let redacted = scrub(&goat2_secret_redaction::redact_text(raw));
+    sanitize_live_name(&redacted, max_utf16)
+}
+
 fn build_live_detail(
     started_ms: i64,
     last_ms: i64,
@@ -147,7 +153,7 @@ fn build_live_detail(
             .tools
             .iter()
             .take(16)
-            .filter_map(|t| sanitize_live_name(&scrub(t), 200))
+            .filter_map(|t| clean_live_name(t, 200, scrub))
             .collect();
         let at = serde_json::from_value(Value::String(rfc3339_ms(step.at_ms))).ok();
         let kept = SubagentStep {
@@ -156,7 +162,7 @@ fn build_live_detail(
             model: step
                 .model
                 .as_deref()
-                .and_then(|m| sanitize_live_name(m, 200)),
+                .and_then(|m| clean_live_name(m, 200, scrub)),
             text,
             tools: (!tools.is_empty()).then_some(tools),
             error: step.error.then_some(true),
@@ -180,7 +186,7 @@ fn build_live_detail(
     goat2_engine_api::SubagentDetail {
         activity: SubagentActivity { steps, truncated },
         result: result.map(scrub),
-        model: model.and_then(|m| sanitize_live_name(m, 200)),
+        model: model.and_then(|m| clean_live_name(m, 200, scrub)),
         duration_ms,
     }
 }
@@ -306,6 +312,7 @@ pub struct SubagentTracker {
     driver: String,
     provider_instance_id: String,
     session_id: String,
+    redaction: Option<Arc<crate::tool_redaction::ToolRedaction>>,
     subagents: Vec<Subagent>,
     /// Root tool calls the projector must not see (subagent launches, provisional tools).
     held_tools: HashMap<String, ToolState>,
@@ -441,6 +448,19 @@ impl SubagentTracker {
 
     pub fn set_session(&mut self, session_id: &str) {
         self.session_id = session_id.to_owned();
+    }
+
+    pub fn set_redaction(&mut self, redaction: Arc<crate::tool_redaction::ToolRedaction>) {
+        self.redaction = Some(redaction);
+    }
+
+    fn clean_model(&self, raw: &str) -> Option<String> {
+        let shared = goat2_secret_redaction::redact_text(raw);
+        let scrubbed = match self.redaction.as_deref() {
+            Some(redaction) => redaction.replace_all(&shared),
+            None => shared,
+        };
+        sanitize_live_name(&scrubbed, 200)
     }
 
     fn by_native_or_child(&self, native: &str, child: Option<&str>) -> Option<usize> {
@@ -652,6 +672,7 @@ impl SubagentTracker {
                 self.subagents.len() - 1
             }
         };
+        let cleaned_model = update.model.as_deref().and_then(|m| self.clean_model(m));
         let subagent = &mut self.subagents[index];
         if let Some(title) = update
             .title
@@ -664,13 +685,8 @@ impl SubagentTracker {
         if !update.prompt.trim().is_empty() {
             subagent.prompt = update.prompt.clone();
         }
-        if let Some(model) = update
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
-            subagent.model = Some(model.to_owned());
+        if let Some(model) = cleaned_model {
+            subagent.model = Some(model);
         }
         subagent.status = update.status.clone();
         // v1 :1999-2008: a finished child's reported result stands in for a reply it never streamed.
@@ -692,18 +708,13 @@ impl SubagentTracker {
             .clone()
             .or_else(|| self.delegations.remove(&native));
         let mut stashed = None;
-        let mut woken = Vec::new();
         if let Some(child) = &child
             && self.subagents[index].child_session_id.is_none()
         {
             let outcome = self.bind(index, child, flavor);
             stashed = outcome.stashed_state.map(|state| (child.clone(), state));
-            woken = outcome.woken_recipients;
         }
         self.publish(index, turn, out);
-        if !woken.is_empty() {
-            self.note_woken(flavor, &woken, turn, out);
-        }
         if let Some((child, (status, result))) = stashed {
             self.child_state(flavor, &child, status, result, turn, out);
         }
@@ -777,26 +788,39 @@ impl SubagentTracker {
             })
     }
 
-    /// Exact lookup context for an unbound active subagent item (for `read_subagent_detail` to
-    /// match by launching `native_task_id` before falling back to role lookup).
+    /// Exact lookup context for an unbound active subagent item (for `read_subagent_detail`).
+    ///
+    /// Returns `(target_native_task_id, all_unbound_siblings_in_turn, excluded_children)` so the
+    /// resolver sees sibling ambiguity (for instance, two same-role launches where only one
+    /// descriptor has flushed so far) and refuses to attribute sibling B's transcript to A.
     pub fn unbound_lookup_for_item(
         &self,
         item_id: &str,
-    ) -> Option<(crate::flavor::UnboundSubagent, HashSet<String>)> {
-        let subagent = self
+    ) -> Option<(String, Vec<crate::flavor::UnboundSubagent>, HashSet<String>)> {
+        let target = self
             .subagents
             .iter()
             .find(|s| Self::item_id_of(s) == item_id && s.child_session_id.is_none())?;
-        Some((
-            crate::flavor::UnboundSubagent {
-                native_task_id: subagent.native_task_id.clone(),
-                role: subagent.title.clone().unwrap_or_default(),
-                prompt: subagent.prompt.clone(),
-                seen_activity: subagent.activity,
-                quiet_ready: false,
-            },
-            self.excluded_children(),
-        ))
+        let target_native_id = target.native_task_id.clone();
+        let owner_turn = target.owner_turn_id.as_str();
+        let mut siblings = Vec::new();
+        for s in self.subagents.iter() {
+            let is_target = s.native_task_id == target_native_id;
+            let active_sibling = s.owner_turn_id == owner_turn
+                && s.child_session_id.is_none()
+                && !s.quiet
+                && blocks_settlement(s.status.clone());
+            if is_target || active_sibling {
+                siblings.push(crate::flavor::UnboundSubagent {
+                    native_task_id: s.native_task_id.clone(),
+                    role: s.title.clone().unwrap_or_default(),
+                    prompt: s.prompt.clone(),
+                    seen_activity: s.activity,
+                    quiet_ready: false,
+                });
+            }
+        }
+        Some((target_native_id, siblings, self.excluded_children()))
     }
 
     /// The subagent's display title/role for `item_id` (running or finished), used as a fallback

@@ -650,9 +650,10 @@ pub fn child_idle(
 
 /// Like [child_idle], also passing `parent` so confirmed `send_message` reports to `parent`
 /// distinguish caller completion from peer messages when evaluating open background tasks.
-/// When a child transcript exceeds [CHILD_IDLE_TAIL_BYTES] (up to [MAX_READ_BYTES]) and its final
-/// step is `PLANNER_RESPONSE / DONE`, the full bounded file is scanned for background-task state
-/// so an open task started earlier than 1 MiB ago is not lost.
+/// When a child transcript exceeds [CHILD_IDLE_TAIL_BYTES] and its final step is a non-stopped
+/// `PLANNER_RESPONSE / DONE`, the full file (up to [MAX_READ_BYTES]) is re-parsed on the same
+/// handle so an open task started earlier than 1 MiB ago cannot be missed; files exceeding
+/// [MAX_READ_BYTES] or failing to re-read fail closed (`None`) and wait for parent turn settlement.
 pub fn child_idle_for_parent(
     profile: &Path,
     parent: &str,
@@ -665,27 +666,22 @@ pub fn child_idle_for_parent(
     let start = len.saturating_sub(CHILD_IDLE_TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    file.take(CHILD_IDLE_TAIL_BYTES)
+    (&mut file)
+        .take(CHILD_IDLE_TAIL_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
     let parsed = parse_child_idle_for_parent(&bytes, start, parent, scrub)?;
-    if !parsed.stopped && start > 0 && len <= MAX_READ_BYTES {
-        let mut full = Vec::new();
-        if let Ok(f) = std::fs::File::open(&path)
-            && f.take(MAX_READ_BYTES).read_to_end(&mut full).is_ok()
-        {
-            let end = full
-                .iter()
-                .rposition(|b| !b.is_ascii_whitespace())
-                .map_or(0, |at| at + 1);
-            let line_start = full[..end]
-                .iter()
-                .rposition(|b| *b == b'\n')
-                .map_or(0, |at| at + 1);
-            if child_discovery::has_open_background_task(&full[..line_start], parent) {
-                return None;
-            }
+    if !parsed.stopped && start > 0 {
+        if len > MAX_READ_BYTES {
+            return None;
         }
+        file.seek(SeekFrom::Start(0)).ok()?;
+        let mut full = Vec::new();
+        file.take(MAX_READ_BYTES + 1).read_to_end(&mut full).ok()?;
+        if full.len() as u64 > MAX_READ_BYTES {
+            return None;
+        }
+        return parse_child_idle_for_parent(&full, 0, parent, scrub);
     }
     Some(parsed)
 }

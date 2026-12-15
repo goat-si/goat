@@ -64,9 +64,6 @@ impl SubagentTracker {
         if outcome.had_progress {
             self.emit_live(index, turn, out);
         }
-        if !outcome.woken_recipients.is_empty() {
-            self.note_woken(flavor, &outcome.woken_recipients, turn, out);
-        }
         if let Some((status, result)) = outcome.stashed_state {
             self.child_state(flavor, &normalized, status, result, turn, out);
         }
@@ -262,7 +259,11 @@ impl SubagentTracker {
             child_session_id: Some(child.to_owned()),
             prompt: subagent.prompt.clone(),
             title: subagent.title.clone(),
-            model: subagent.model.clone().or(model),
+            model: subagent
+                .model
+                .as_deref()
+                .and_then(|m| clean_live_name(m, 200, scrub))
+                .or(model),
             status: if stopped {
                 TurnItemStatus::Cancelled
             } else {

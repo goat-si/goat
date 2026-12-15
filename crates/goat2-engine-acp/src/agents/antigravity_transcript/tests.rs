@@ -839,6 +839,104 @@ fn child_idle_waits_for_open_background_task_and_completes_after_task_or_report(
         Some("Completed and sent report.")
     );
 
+    // P2-1: parallel multi-tool batch where an unrelated tool finishes DONE before a failed
+    // `send_message` must NOT clear the open background task (no positional FIFO misattribution).
+    let parallel_failed_report = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-10"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
+            {"name": "send_message", "args": {"Recipient": format!("\"{PARENT}\"")}},
+            {"name": "read_file", "args": {"Path": "a.rs"}}
+        ]}),
+        json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "file contents"}),
+        json!({"step_index": 3, "type": "GENERIC", "status": "ERROR", "content": "delivery failed"}),
+        json!({"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Retrying.", "tool_calls": []}),
+    ]);
+    assert_eq!(
+        parse_child_idle_for_parent(&parallel_failed_report, 0, PARENT, &keep),
+        None,
+        "unrelated DONE before failed send_message must not clear open background task"
+    );
+
+    // P2-1: identity-correlated GENERIC results confirm only the matching tool call id.
+    let id_correlated_report = lines(&[
+        json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-11"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
+            {"id": "tc_read", "name": "read_file", "args": {"Path": "a.rs"}},
+            {"id": "tc_send", "name": "send_message", "args": {"Recipient": format!("\"{PARENT}\"")}}
+        ]}),
+        json!({"step_index": 2, "type": "GENERIC", "tool_call_id": "tc_read", "status": "ERROR", "content": "read failed"}),
+        json!({"step_index": 3, "type": "GENERIC", "tool_call_id": "tc_send", "status": "DONE", "content": "sent"}),
+        json!({"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Reported despite read error.", "tool_calls": []}),
+    ]);
+    let id_reported = parse_child_idle_for_parent(&id_correlated_report, 0, PARENT, &keep)
+        .expect("id-correlated DONE on send_message clears open task");
+    assert_eq!(
+        id_reported.final_response.as_deref(),
+        Some("Reported despite read error.")
+    );
+
+    // P1-4: transcripts exceeding 1 MiB re-parse the full file so open tasks earlier than 1 MiB
+    // are caught; transcripts exceeding MAX_READ_BYTES fail closed (`None`).
+    let dir = tempfile::tempdir().unwrap();
+    let child_big = "11111111-8454-440f-8cd8-e7a90e0bc654";
+    let logs = dir.path().join(format!(
+        "antigravity-acp/brain/{child_big}/.system_generated/logs"
+    ));
+    std::fs::create_dir_all(&logs).unwrap();
+    let rec = logs.join("transcript.jsonl");
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&rec).unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({"step_index": 0, "type": "GENERIC", "status": "RUNNING", "content": "Tool is running as a background task with task id: c1/task-old"})
+        )
+        .unwrap();
+        let pad = json!({"step_index": 1, "type": "GENERIC", "status": "DONE", "content": "x".repeat(4096)}).to_string();
+        for _ in 0..320 {
+            writeln!(f, "{pad}").unwrap();
+        }
+        writeln!(
+            f,
+            "{}",
+            json!({"step_index": 999, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Still waiting.", "tool_calls": []})
+        )
+        .unwrap();
+    }
+    assert!(
+        std::fs::metadata(&rec).unwrap().len() > CHILD_IDLE_TAIL_BYTES,
+        "fixture must exceed 1 MiB tail"
+    );
+    assert_eq!(
+        child_idle_for_parent(dir.path(), PARENT, child_big, &keep),
+        None,
+        "open background task earlier than 1 MiB tail must block idle completion"
+    );
+
+    // Now grow past MAX_READ_BYTES (8 MiB) with NO open task in the last 1 MiB: must fail closed.
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&rec).unwrap();
+        let pad = json!({"step_index": 0, "type": "GENERIC", "status": "DONE", "content": "y".repeat(65536)}).to_string();
+        let count = (MAX_READ_BYTES / pad.len() as u64) + 2;
+        for _ in 0..count {
+            writeln!(f, "{pad}").unwrap();
+        }
+        writeln!(
+            f,
+            "{}",
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Done after 8 MiB.", "tool_calls": []})
+        )
+        .unwrap();
+    }
+    assert!(std::fs::metadata(&rec).unwrap().len() > MAX_READ_BYTES);
+    assert_eq!(
+        child_idle_for_parent(dir.path(), PARENT, child_big, &keep),
+        None,
+        "transcripts exceeding MAX_READ_BYTES must fail closed rather than risking missed open tasks"
+    );
+
     // A terminal CANCELED planner response marks stopped=true, permanent_stop=false, and detail
     // parsing never promotes canceled text into final_response.
     let canceled = lines(&[
@@ -952,7 +1050,8 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
     assert!(pre_turn.contains(STALE_PARTIAL));
     write_desc(STALE_PARTIAL, STALE_PARTIAL, "Auditor", 5);
 
-    // 2. Filename-to-conversationId mismatch is rejected.
+    // 2. Filename-to-conversationId mismatch, missing conversationId, and unreadable sibling
+    //    descriptors are rejected fail-closed.
     write_desc(MISMATCH, OTHER_ID, "MismatchRole", 10);
     let mismatch_req = vec![crate::flavor::UnboundSubagent {
         native_task_id: "call_mismatch".into(),
@@ -965,11 +1064,59 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
         resolve_subagent_children(&profile, PARENT, &mismatch_req, &pre_turn).is_empty(),
         "descriptor whose conversationId disagrees with filename must be rejected"
     );
+    std::fs::write(
+        subagents_dir.join(format!("{MISMATCH}.json")),
+        serde_json::to_string(&json!({
+            "subagentDescriptor": {"typeName": "self", "role": "MismatchRole"},
+            "state": "SUBAGENT_STATE_ALIVE"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        resolve_subagent_children(&profile, PARENT, &mismatch_req, &pre_turn).is_empty(),
+        "descriptor with missing conversationId must be rejected"
+    );
+    std::fs::remove_file(subagents_dir.join(format!("{MISMATCH}.json"))).unwrap();
 
     // 3. Staggered same-role launches WITHOUT inbox files: B flushes before A, and prompts are
     //    prefix-overlapping ("Audit" vs "Audit module B"). Must NOT falsely bind B to A!
     write_desc(CHILD_B, CHILD_B, "Auditor", 20);
     write_prompt(CHILD_B, "Audit module B");
+    // P1-1: even a lone same-role request must reject a candidate whose prompt contradicts it.
+    let contradicting_single = vec![crate::flavor::UnboundSubagent {
+        native_task_id: "call_a".into(),
+        role: "Auditor".into(),
+        prompt: "Audit module A".into(),
+        seen_activity: 0,
+        quiet_ready: true,
+    }];
+    assert!(
+        resolve_subagent_children(&profile, PARENT, &contradicting_single, &pre_turn).is_empty(),
+        "lone same-role candidate with contradicting transcript prompt must be rejected"
+    );
+    // P1-1: two identical same-role + same-prompt requests with only ONE descriptor flushed must
+    // bind NEITHER (bidirectional uniqueness, never order-dependent).
+    let duplicate_identical = vec![
+        crate::flavor::UnboundSubagent {
+            native_task_id: "call_dup_1".into(),
+            role: "Auditor".into(),
+            prompt: "Audit module B".into(),
+            seen_activity: 0,
+            quiet_ready: true,
+        },
+        crate::flavor::UnboundSubagent {
+            native_task_id: "call_dup_2".into(),
+            role: "Auditor".into(),
+            prompt: "Audit module B".into(),
+            seen_activity: 0,
+            quiet_ready: true,
+        },
+    ];
+    assert!(
+        resolve_subagent_children(&profile, PARENT, &duplicate_identical, &pre_turn).is_empty(),
+        "two identical requests with one flushed descriptor must fail closed"
+    );
     let staggered = vec![
         crate::flavor::UnboundSubagent {
             native_task_id: "call_a".into(),
@@ -1016,12 +1163,57 @@ fn resolve_subagent_children_uses_exact_inbox_launch_id_and_rejects_ambiguity_an
             quiet_ready: true,
         },
     ];
+    // P2-2: an unreadable sibling descriptor blocks even exact inbox resolution until it finishes.
+    let partial_sib = subagents_dir.join(format!("{OTHER_ID}.json"));
+    std::fs::write(&partial_sib, "{half-written").unwrap();
+    assert!(
+        resolve_subagent_children(&profile, PARENT, &identical, &pre_turn).is_empty(),
+        "unreadable sibling descriptor must block resolution fail-closed"
+    );
+    std::fs::remove_file(&partial_sib).unwrap();
+
     assert_eq!(
         resolve_subagent_children(&profile, PARENT, &identical, &pre_turn),
         vec![
             ("call_a".to_owned(), CHILD_A.to_owned()),
             ("call_b".to_owned(), CHILD_B.to_owned()),
         ]
+    );
+
+    // P2-2: oversized descriptor directory (> MAX_SUBAGENT_DESCRIPTORS) refuses resolution.
+    let dir_big = tempfile::tempdir().unwrap();
+    let big_sub = dir_big.path().join(format!(
+        "antigravity-acp/brain/{PARENT}/.system_generated/subagents"
+    ));
+    std::fs::create_dir_all(&big_sub).unwrap();
+    for i in 0..=MAX_SUBAGENT_DESCRIPTORS {
+        let cid = format!("{i:08x}-8454-440f-8cd8-e7a90e0bc654");
+        std::fs::write(
+            big_sub.join(format!("{cid}.json")),
+            serde_json::to_string(&json!({
+                "conversationId": cid,
+                "subagentDescriptor": {"typeName": "self", "role": "BigRole"},
+                "state": "SUBAGENT_STATE_ALIVE"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(
+        resolve_subagent_children(
+            dir_big.path(),
+            PARENT,
+            &[crate::flavor::UnboundSubagent {
+                native_task_id: "call_big".into(),
+                role: "BigRole".into(),
+                prompt: "p".into(),
+                seen_activity: 0,
+                quiet_ready: true,
+            }],
+            &HashSet::new()
+        )
+        .is_empty(),
+        "oversized subagents directory must fail closed"
     );
 
     #[cfg(unix)]
