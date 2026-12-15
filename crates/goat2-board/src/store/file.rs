@@ -165,8 +165,12 @@ impl FileBoardStore {
         let (Some(member), Ok(())) = (member, handle.ensure_writable()) else {
             return Ok(None);
         };
-        let policy =
-            (handle.thread_wake.get(child).copied()).unwrap_or_else(|| handle.wake_policy());
+        let policy = match Self::pinned(&self.root, &result.owner, child)? {
+            true => BoardEffectiveWakePolicy::Always,
+            false => {
+                (handle.thread_wake.get(child).copied()).unwrap_or_else(|| handle.wake_policy())
+            }
+        };
         Ok(policy.routes_child_result(status).then(|| {
             (
                 AuthenticatedPrincipal::thread(child.clone(), member.trust_partition),
@@ -210,14 +214,38 @@ impl FileBoardStore {
             .collect())
     }
 
-    /// Pins `thread`'s results to wake `owner` (an explicit request to be woken by them), when the
-    /// owner has a board; creates nothing.
+    /// Pins `thread`'s results to wake `owner` (an explicit request to be woken by them), whether or
+    /// not the owner has a board yet; creates no board. Durable (fsynced) before it returns.
     pub fn pin_wake(&self, owner: &ThreadId, thread: &ThreadId) -> BoardResult<()> {
-        let board = BoardId::for_owner(owner);
-        match self.wake_policy(&board)? {
-            Some(_) => self.set_wake_policy(&board, BoardEffectiveWakePolicy::Always, Some(thread)),
-            None => Ok(()),
+        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(Self::pins_path(&self.root, owner)?)?;
+        std::io::Write::write_all(
+            &mut file,
+            format!(
+                "{}
+",
+                thread.as_str()
+            )
+            .as_bytes(),
+        )?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    /// Whether [Self::pin_wake] pinned `thread` for `owner`.
+    fn pinned(root: &std::path::Path, owner: &ThreadId, thread: &ThreadId) -> BoardResult<bool> {
+        match std::fs::read_to_string(Self::pins_path(root, owner)?) {
+            Ok(text) => Ok(text.lines().any(|line| line == thread.as_str())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
         }
+    }
+
+    /// `<threads root>/<owner>/board-pins`: beside the board folder, so a pin holds before a board
+    /// exists and writing one creates no board.
+    fn pins_path(root: &std::path::Path, owner: &ThreadId) -> BoardResult<PathBuf> {
+        let layout = BoardLayout::for_owner(root, owner)?;
+        Ok(layout.dir.with_file_name("board-pins"))
     }
 
     /// Every wake the boards under the threads folder still owe (startup reconciliation). A board that

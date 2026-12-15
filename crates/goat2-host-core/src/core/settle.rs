@@ -332,10 +332,11 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                 };
                 // A quiet result recorded outside a run never had a wake; one inside a run may have
                 // gone to a wait that died with the process, so it is rewoken, unless the parent's
-                // board takes it (posted again, answered from the board's idempotency record).
+                // board takes it (posted before child.reported was written, so not posted again).
                 if (!run_open && !wakes)
                     || (wakes
-                        && super::actor::board_wake::route_child(host, parent, &outcome).await)
+                        && super::actor::board_wake::route_child(host, parent, &outcome, false)
+                            .await)
                 {
                     continue;
                 }

@@ -3,8 +3,6 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 6); items keep their `remote_dispatch::` paths.
 
 use super::*;
-use crate::core::actor::board_wake;
-use goat2_host_ports::thread_rules::ChildResult;
 
 // discipline-allow: suppression-reason moved unchanged out of remote_dispatch.rs (PART_HOT W3 slice 6); the peer report carries this many fields.
 #[allow(clippy::too_many_arguments)]
@@ -227,7 +225,7 @@ pub async fn handle_deliver_origin_report(
         context_records: Vec::new(),
         caller_run: None,
         from: InputSource::Child {
-            thread_id: remote_thread_id.clone(),
+            thread_id: remote_thread_id,
         },
         created_by: None,
         sender_thread_id: None,
@@ -278,17 +276,6 @@ pub async fn handle_deliver_origin_report(
             "suppressed": true,
             "originThreadId": dispatched.origin_thread_id,
         }));
-    }
-    // P0-01: a run end the origin's board takes is posted there instead of waking the origin.
-    let (origin, run) = (
-        &dispatched.origin_thread_id,
-        run_id.as_ref().map(RunId::as_str),
-    );
-    let result = ChildResult::completed(origin, &remote_thread_id, &summary, run);
-    if admitted.is_some() && files.attachments.is_empty() && board_wake::route(host, result).await {
-        (host.inner.mesh.remote_dispatch()).settle_awaited(host, &correlation_id);
-        let body = json!({"delivered": true, "board": true, "originThreadId": origin});
-        return SurfaceResult::ok(body);
     }
     host.inner
         .mesh

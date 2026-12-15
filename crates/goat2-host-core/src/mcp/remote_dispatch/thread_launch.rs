@@ -573,6 +573,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     // Bind local launcher relationship BEFORE starting the initial message so completion/reports
     // can never race ahead of the binding. Outside clients have no calling thread to notify.
     if outside_client.is_none() && bound.is_none() {
+        // An explicit request to be woken keeps waking the launcher on a board_only board (P0-01),
+        // durable before the binding, so a recovered launch keeps it.
+        let (o, t) = (caller.thread_id.clone(), card.id.clone());
+        let wake = Some(ReportDeliveryMode::Wake);
+        if args.notify_on_completion == Some(true) || args.report_delivery == wake {
+            let pinned = host.board().with_store(move |st| st.pin_wake(&o, &t)).await;
+            let _ = pinned.inspect_err(|e| tracing::warn!(%e, "board wake pin failed"));
+        }
         {
             let mut guard = host
                 .inner
@@ -599,13 +607,6 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 .mesh
                 .remote_dispatch()
                 .persist_locked(&guard.persisted);
-        }
-        // An explicit request to be woken keeps waking the launcher on a board_only board (P0-01).
-        let (o, t) = (caller.thread_id.clone(), card.id.clone());
-        let wake = Some(ReportDeliveryMode::Wake);
-        if args.notify_on_completion == Some(true) || args.report_delivery == wake {
-            let pinned = host.board().with_store(move |st| st.pin_wake(&o, &t)).await;
-            let _ = pinned.inspect_err(|e| tracing::warn!(%e, "board wake pin failed"));
         }
         if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
             host.inner.mesh.remote_dispatch().await_result(

@@ -424,10 +424,11 @@ async fn a_launch_goes_to_the_launchers_board_unless_it_asked_to_be_woken() {
     let t = setup().await;
     let launcher = start_user_thread(&t, "bw-launcher", Some("go")).await;
     eventually("launcher running", || running(&t, &launcher)).await;
-    create_board(&t, &launcher, Wake::BoardOnly);
     let me = caller(&t, &launcher).await;
-    let quiet = launch(&t, &me, "bw-launch-default", None).await;
+    // The explicit request comes before the launcher has a board; it still holds once one exists.
     let loud = launch(&t, &me, "bw-launch-explicit", Some(true)).await;
+    create_board(&t, &launcher, Wake::BoardOnly);
+    let quiet = launch(&t, &me, "bw-launch-default", None).await;
     add_member(&t, &launcher, &quiet);
     add_member(&t, &launcher, &loud);
     t.fake.finish_turn(&launcher, "launched both");
