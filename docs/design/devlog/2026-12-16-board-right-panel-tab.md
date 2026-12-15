@@ -41,3 +41,14 @@ No ratchet or budget was raised.
 - Playwright `apps/web/e2e/thread-board.spec.ts`: Light, Dark and the 900px sheet pass with 0 console/page errors.
 - Observation: typing in the composer beside an open panel can log a benign "ResizeObserver loop completed" from the
   thread details card (`data-thread-details-panel=inline`); not a console or page error, not board code.
+
+## Review (gpt-6.1-terra, high)
+
+- Plan audit (A): FAIL with 3 P1; folded closed-state attention visibility and close timing, rebutted the <=980px
+  docked criterion (the panel is the app's sheet there for every surface).
+- Round 1 on `61e1caa108`: 1 P1, fixed in `1bbf0f0587`: the join toast's Open board used the sidebar's
+  environment-scoped row key; it now opens the parent and its Board tab by `threadKey(target.id, target.machine)`.
+  Regression in `apps/web/src/sidebar/useThreadParent.board.test.tsx` (fails with the old key, passes with the fix).
+- P2, fix forward: under React StrictMode in development the visible-scoped ref is replayed once at mount, so its
+  cleanup marks the board seen as of opening and releases (no) holds then; production builds do not replay refs, and
+  the "new" divider is already pinned by that render.
