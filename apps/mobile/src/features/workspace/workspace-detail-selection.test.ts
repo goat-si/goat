@@ -121,6 +121,23 @@ describe("selectWorkspaceDetail", () => {
     });
   });
 
+  it("returns the exact same state on a popping-free re-selection of the already-open detail", () => {
+    const bot = select(home(), { name: "GoatBot", params: { botId: "scout", rosterEnvironmentId: "env-1" } });
+    const again = router.getStateForAction(
+      bot,
+      selectWorkspaceDetail({ name: "GoatBot", params: { botId: "scout", rosterEnvironmentId: "env-1" } }) as unknown as RouterAction,
+      options,
+    );
+    expect(again).toBe(bot);
+  });
+
+  it("distinguishes GoatBot routes by rosterEnvironmentId when multiple exist on the stack", () => {
+    const first = select(home(), { name: "GoatBot", params: { botId: "scout", rosterEnvironmentId: "env-1" } });
+    const pushed = push(first, "GoatBot", { botId: "scout", rosterEnvironmentId: "env-2" });
+    const pickedSecond = select(pushed, { name: "GoatBot", params: { botId: "scout", rosterEnvironmentId: "env-2" } });
+    expect(pickedSecond.routes[1]?.key).toBe(pushed.routes[2]?.key);
+  });
+
   it("never reuses the page native Back is popping", () => {
     const thread = select(home(), threadA);
     setNativelyPoppingWorkspaceRoute(thread.routes[1]!.key);
@@ -135,13 +152,28 @@ describe("selectWorkspaceDetail", () => {
 });
 
 describe("workspaceDetailLinkAction", () => {
-  it("selects a linked thread or pull request, and leaves other links alone", () => {
-    expect(workspaceDetailLinkAction({ routes: [{ name: "Home" }, threadA] })).toEqual(
-      selectWorkspaceDetail(threadA),
-    );
-    expect(workspaceDetailLinkAction({ routes: [pullRequest] })).toEqual(
-      selectWorkspaceDetail(pullRequest),
-    );
+  it("selects a linked thread, pull request, or GOAT Bot conversation with source=link, and leaves other links alone", () => {
+    expect(workspaceDetailLinkAction({ routes: [{ name: "Home" }, threadA] })).toMatchObject({
+      ...selectWorkspaceDetail(threadA),
+      payload: { detail: threadA, source: "link" },
+    });
+    expect(workspaceDetailLinkAction({ routes: [pullRequest] })).toMatchObject({
+      ...selectWorkspaceDetail(pullRequest),
+      payload: { detail: pullRequest, source: "link" },
+    });
+    expect(workspaceDetailLinkAction({ routes: [{ name: "Home" }, { name: "GoatBot", params: {} }] })).toMatchObject({
+      payload: { detail: { name: "GoatBot", params: {} }, source: "link" },
+    });
+    expect(
+      workspaceDetailLinkAction({ routes: [{ name: "Home" }, { name: "GoatBot", params: { botId: "scout" } }] }),
+    ).toMatchObject({
+      payload: { detail: { name: "GoatBot", params: { botId: "scout" } }, source: "link" },
+    });
+    expect(
+      workspaceDetailLinkAction({ routes: [{ name: "GoatBot", params: { taskId: "task-1" } }] }),
+    ).toMatchObject({
+      payload: { detail: { name: "GoatBot", params: { taskId: "task-1" } }, source: "link" },
+    });
     expect(
       workspaceDetailLinkAction({
         routes: [{ name: "Home" }, { name: "Settings" }, { name: "SettingsAppearance" }],

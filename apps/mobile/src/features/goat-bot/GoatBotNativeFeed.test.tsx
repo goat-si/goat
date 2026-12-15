@@ -37,6 +37,8 @@ const calls = vi.hoisted(() => ({
   openFile: vi.fn(async () => {}),
   openExternal: vi.fn(async () => true),
   copy: vi.fn(async () => true),
+  viewable: vi.fn(),
+  backgroundTap: vi.fn(),
 }));
 const live = vi.hoisted(() => ({ listeners: new Set<() => void>(), text: new Map<string, string>() }));
 
@@ -645,4 +647,95 @@ it("treats ERR_FEED_BACKEND_UNAVAILABLE as terminal and falls back to RN immedia
   await show(props([bot("b1", "Current")]));
   expect(byTestId("rn-feed")).not.toBeNull();
   expect(feed.applyCalls).toBe(1);
+});
+
+it("activates native feed on unread entry with visibleRangeRevision=1 and matches ranges in both iOS (event-before-ack) and Android (event-after-ack) orders without settling a late divider from a stale revision", async () => {
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  // iOS order: onVisibleRangeChange arrives BEFORE applyRowBatch promise resolves.
+  const ack1 = Promise.withResolvers<void>();
+  feed.ack = ack1.promise;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "news")], {
+      onViewableIndexes: calls.viewable,
+      onBackgroundTap: calls.backgroundTap,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  expect(byTestId("native-feed")).not.toBeNull();
+  expect(byTestId("rn-feed")).toBeNull();
+  // Fire iOS early event for revision 1 BEFORE ack1 resolves.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "b1", lastRowId: "b1", revision: 1 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+  // Now ack1 resolves -> revision 1 matches -> delivers viewable index [2] (divider at index 1 is above).
+  feed.ack = null;
+  await act(async () => {
+    ack1.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  expect(calls.viewable).toHaveBeenCalledWith([2]);
+
+  // Background tap forwards cleanly.
+  await nativeEvent("onBackgroundTap", {});
+  expect(calls.backgroundTap).toHaveBeenCalledOnce();
+
+  // Android order & late divider: stale revision event (< divider batch revision) must NEVER settle.
+  calls.viewable.mockClear();
+  await show(
+    props([user("u1", "hi"), bot("b1", "news"), bot("b2", "newer")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  // Insert late unread divider at revision 3, holding ack so revision 2 event arrives before batch 3 applies.
+  const ack3 = Promise.withResolvers<void>();
+  feed.ack = ack3.promise;
+  await show(
+    props([user("u1", "hi"), unreadItem, bot("b1", "news"), bot("b2", "newer")], {
+      onViewableIndexes: calls.viewable,
+    } as Partial<GoatBotNativeFeedProps>),
+  );
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b2", revision: 2 });
+  feed.ack = null;
+  await act(async () => {
+    ack3.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  // Stale revision 2 event spanning u1..b2 must NOT have settled divider at index 1.
+  expect(calls.viewable).not.toHaveBeenCalled();
+  // Fresh post-apply revision 3 event settles properly.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "unread-divider", lastRowId: "b2", revision: 3 });
+  expect(calls.viewable).toHaveBeenCalledWith([1, 2, 3]);
+});
+
+it("falls back to RN when a late unread divider arrives on an older binary without visibleRangeRevision", async () => {
+  await show(props([user("u1", "hi"), bot("b1", "earlier")]));
+  expect(byTestId("native-feed")).not.toBeNull();
+  await show(props([user("u1", "hi"), { kind: "unread", id: "unread-divider", count: 1 }, bot("b1", "earlier")]));
+  expect(byTestId("rn-feed")).not.toBeNull();
+});
+
+it("renders #6074 pending preview rows natively without unauthorized artifact/file opens and transitions cleanly to confirmed session", async () => {
+  await show(
+    props([user("u1", "hello"), bot("b1", "See [app](/repo/app.ts)"), artifact], {
+      environmentId: null,
+      threadId: null,
+    }),
+  );
+  expect(byTestId("native-feed")).not.toBeNull();
+  await nativeEvent("onOpenArtifact", { rowId: "a1", artifactId: "art_1" });
+  await nativeEvent("onOpenFileLink", { rowId: "b1", path: "/repo/app.ts" });
+  expect(calls.navigate).not.toHaveBeenCalled();
+  expect(calls.openFile).not.toHaveBeenCalled();
+  // Confirm session without remounting native feed.
+  const batchesBefore = feed.batches.length;
+  await show(
+    props([user("u1", "hello"), bot("b1", "See [app](/repo/app.ts)"), artifact], {
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: "thr_bot",
+    }),
+  );
+  expect(byTestId("native-feed")).not.toBeNull();
+  expect(feed.batches.length).toBe(batchesBefore);
 });
