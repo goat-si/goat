@@ -64,21 +64,21 @@ function resolveWorkingStartedAtMs(thread: EnvironmentThreadShell): number | nul
   return null;
 }
 
-function formatWorkingSubtitle(thread: EnvironmentThreadShell, machineLabel: string, nowMs: number): string {
+function formatWorkingSubtitle(
+  thread: EnvironmentThreadShell,
+  computer: string,
+  nowMs: number,
+  gt: SafeGTFn,
+): string {
   const startedMs = resolveWorkingStartedAtMs(thread);
-  if (startedMs !== null) {
-    const elapsedMinutes = Math.floor((nowMs - startedMs) / 60_000);
-    if (elapsedMinutes >= 60) {
-      const hours = Math.floor(elapsedMinutes / 60);
-      const mins = elapsedMinutes % 60;
-      const duration = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-      return `Working ${duration} · ${machineLabel}`;
-    }
-    if (elapsedMinutes >= 1) {
-      return `Working ${elapsedMinutes}m · ${machineLabel}`;
-    }
-  }
-  return `Working · ${machineLabel}`;
+  const elapsed = startedMs === null ? 0 : Math.floor((nowMs - startedMs) / 60_000);
+  if (!Number.isFinite(elapsed) || elapsed < 1) return gt("Working · {computer}", { computer });
+  if (elapsed < 60) return gt("Working {minutes}m · {computer}", { minutes: elapsed, computer });
+  const hours = Math.floor(elapsed / 60);
+  const minutes = elapsed % 60;
+  return minutes === 0
+    ? gt("Working {hours}h · {computer}", { hours, computer })
+    : gt("Working {hours}h {minutes}m · {computer}", { hours, minutes, computer });
 }
 
 export interface BotStatusLine {
@@ -102,22 +102,26 @@ export function botStatusLine(input: {
   /** goatBotPlainLine: one plain line, the answer's markdown marks gone. */
   readonly plainLine: (markdown: string) => string;
 }): BotStatusLine {
+  const gt: SafeGTFn = input.gt;
   const shell = input.shell;
   const session = shell !== null && shell.archivedAt === null && shell.deletedAt === null ? shell : null;
   const sessionWaiting = session !== null && isThreadWaitingForUser(session);
   const needsYou = sessionWaiting || input.ownedAsks > 0;
   const working = !needsYou && session !== null && isThreadWorking(session);
   const subtitle = (() => {
-    if (session !== null && sessionWaiting) return `Needs you · ${input.machineLabelFor(session)}`;
-    if (input.ownedAsks > 0)
-      return `${input.ownedAsks} ${input.ownedAsks === 1 ? "item needs" : "items need"} you`;
+    if (session !== null && sessionWaiting) {
+      return gt("Needs you · {computer}", { computer: input.machineLabelFor(session) });
+    }
+    if (input.ownedAsks > 0) {
+      return gt("{count, plural, one {# item needs you} other {# items need you}}", { count: input.ownedAsks });
+    }
     if (session !== null) {
-      if (isThreadWorking(session)) return formatWorkingSubtitle(session, input.machineLabelFor(session), input.nowMs);
+      if (working) return formatWorkingSubtitle(session, input.machineLabelFor(session), input.nowMs, gt);
       const excerpt = input.plainLine(session.source?.latestAnswerExcerpt ?? "");
       if (excerpt) return excerpt;
     }
-    if (input.isMain) return input.gt("Main assistant");
-    return input.purpose?.trim() || input.gt("Member bot");
+    if (input.isMain) return gt("Main assistant");
+    return input.purpose?.trim() || gt("Member bot");
   })();
   return { needsYou, working, subtitle };
 }

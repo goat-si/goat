@@ -78,6 +78,18 @@ function model(rows: ReadonlyArray<RosterRow>, fontScale = 1): RosterModel {
 }
 
 describe("estimateRosterHeight", () => {
+  it("reserves the unpin gap and target once per grid line, and the more target below the list", () => {
+    const unpin = { label: "Unpin", text: "Unpin" };
+    const grid = model(Array.from({ length: 6 }, (_, i) => row(String(i), "pinned", { unpin })));
+    expect(estimateRosterHeight(grid, 320)).toBe(32 + 2 * (76 + 17 + 4 + 48) + 16);
+    const list = model([row("b6", "list")]);
+    const more = { label: "…" };
+    expect(estimateRosterHeight({ ...list, more }, 390) - estimateRosterHeight(list, 390)).toBe(8 + 48);
+    const large = model([row("b1", "pinned", { unpin }), ...list.rows], 3);
+    expect(estimateRosterHeight({ ...large, more }, 390) - estimateRosterHeight(model(list.rows, 3), 390))
+      .toBe(76 + 17 * 3 + 4 + (17 * 3 + 10) + 8 + (19 * 3 + 18));
+  });
+
   it("reserves the empty grid's padding", () => {
     expect(estimateRosterHeight(model([]), 390)).toBe(32);
   });

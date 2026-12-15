@@ -202,9 +202,10 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
       registry.set(catalogAtom, { isReady: true, entries: new Map(ids.map((id) => [id, { enabled: true }])) });
       registry.set(presentationsAtom, new Map(ids.map((id) => [id, {
         connection: { phase: "connected" },
-        serverConfig: { environment: { capabilities: { goatBotProfiles: true, goatBotMembers: true } } },
+        serverConfig: { environment: { capabilities: { channelLedger: true, goatBotProfiles: true, goatBotMembers: true } } },
       }])));
       const observers: ReturnType<typeof mobilePoolObserver>[] = [];
+      let scoutId = "scout";
       const connect = (id: EnvironmentId) => {
         const probe = mobilePoolObserver(id);
         observers.push(probe);
@@ -216,7 +217,7 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
           admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
           ...(id === hub ? {} : { poolMain: { nodeId: hub, botId: "main" } }),
           poolOwner: { v: 1, phase: "ready", clusterId: "fleet", nodeId: hub, generation: "1",
-            rosterRevision: "1", roster: { "a/main": "main", "a/scout": "scout", "a/echo": "echo" } },
+            rosterRevision: "1", roster: { "a/main": "main", "a/scout": scoutId, "a/echo": "echo" } },
         };
         probe.status(frame);
         probe.apply();
@@ -248,8 +249,12 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
         const prior = current;
         expect(prior.bots).toHaveLength(3);
         expect(prior.isRosterCurrent()).toBe(true);
+        const refresh = vi.spyOn(registry, "refresh");
+        const reads = () => refresh.mock.calls.filter(([atom]) => atom === query).length;
+        const retired = registry.get(query);
         const replace = () => connect(path === "destination" ? destination : sourceId);
         await act(async () => {
+          registry.set(fixture.foreground, false);
           replace();
           expect(prior.isRosterCurrent()).toBe(false);
         });
@@ -258,8 +263,42 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
         expect(current.canRetryBots).toBe(true);
         expect(member.retryMember).toBeTypeOf("function");
         expect(member.member).toBeNull();
+        expect(reads()).toBe(0);
+        // No status or directory update follows the reconnect. The two readers
+        // must start just one live read on return, without adopting the old one.
+        await act(async () => registry.set(fixture.foreground, true));
+        expect(reads()).toBe(1);
+        expect(registry.get(query).waiting).toBe(true);
+        expect(current.bots).toEqual([]);
+        expect(current.listedBots).toBeNull();
+        expect(current.isRosterCurrent()).toBe(false);
+        expect(member.member).toBeNull();
+        await act(async () => registry.set(query, retired));
+        await renderHome();
+        expect(reads()).toBe(1);
+        expect(current.canRetryBots).toBe(true);
+        expect(current.bots).toEqual([]);
+        expect(member.member).toBeNull();
         await settle();
         expect(current.bots).toHaveLength(3);
+        expect(current.isRosterCurrent()).toBe(true);
+        await act(async () => replace());
+        expect(reads()).toBe(2);
+        expect(current.bots).toEqual([]);
+        expect(member.member).toBeNull();
+        await settle();
+        // A different mapping can reuse the query key. Its rows cannot
+        // trigger the reconnect retry, even with the same owner counters.
+        scoutId = "other";
+        await act(async () => ids.forEach(connect));
+        expect(current.poolRoute?.owner.roster["a/scout"]).toBe("other");
+        expect(current.bots).toEqual([]);
+        expect(member.member).toBeNull();
+        expect(reads()).toBe(2);
+        scoutId = "scout";
+        await act(async () => ids.forEach(connect));
+        expect(reads()).toBe(3);
+        await settle();
         target = "echo";
         await renderHome();
         expect(member.member?.name).toBe("Echo");
@@ -287,6 +326,7 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
         expect(composer.value).toBe("in progress");
         await act(async () => registry.set(query, AsyncResult.success(answer, { waiting: true })));
         await act(async () => replace());
+        expect(reads()).toBe(3);
         expect(current.rosterSession).not.toBe(settled.rosterSession);
         expect(current.bots).toEqual([]);
         expect(current.rosterPending).toBe(true);
@@ -318,7 +358,10 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
           expect(active.isRosterCurrent()).toBe(true);
           registry.set(connectionRefusedAtom(sourceId), true);
           expect(active.isRosterCurrent()).toBe(false);
+          replace();
         });
+        expect(reads()).toBe(3);
+        expect(current.bots).toEqual([]);
         await act(async () => registry.set(query, AsyncResult.failure(Cause.fail({ code: "permission_denied" }))));
         expect(container.querySelector("input")).toBeNull();
         expect(current.refusedBy).toBe(destination);

@@ -45,11 +45,13 @@ vi.mock("react-native", () => ({
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="account-menu-modal">{props.children}</div> : null,
   View: (props: {
+    className?: string;
     children?: ReactNode;
     testID?: string;
     accessibilityViewIsModal?: boolean;
   }) => (
     <div
+      className={props.className}
       data-testid={props.testID}
       data-accessibility-view-is-modal={props.accessibilityViewIsModal ? "true" : undefined}
     >
@@ -57,6 +59,7 @@ vi.mock("react-native", () => ({
     </div>
   ),
   Pressable: (props: {
+    className?: string;
     children?: ReactNode;
     testID?: string;
     accessibilityLabel?: string;
@@ -82,6 +85,7 @@ vi.mock("react-native", () => ({
     }
     return (
       <button
+        className={props.className}
         type="button"
         data-testid={props.testID}
         aria-label={props.accessibilityLabel}
@@ -156,8 +160,27 @@ vi.mock("./useSelectWorkspaceTab", () => ({
   useSelectWorkspaceTab: () => mocks.selectTab,
 }));
 
-const { AccountMenuPopover } = await import("./AccountMenuPopover");
+const { AccountAvatarButton, AccountMenuPopover } = await import("./AccountMenuPopover");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+it("keeps the 38pt avatar at the leading edge inside a full iOS and Android button", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const onPress = vi.fn();
+  try {
+    act(() => root.render(<AccountAvatarButton onPress={onPress} />));
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')!;
+    expect([...button.classList]).toEqual(
+      expect.arrayContaining(["size-[44px]", "android:size-[48px]", "items-start", "justify-center"]),
+    );
+    expect(button.firstElementChild?.classList.contains("size-[38px]")).toBe(true);
+    expect(button.textContent).toBe("G");
+    act(() => button.click());
+    expect(onPress).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
 
 function renderPopover(props: {
   readonly open: boolean;

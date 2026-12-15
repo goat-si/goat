@@ -49,6 +49,7 @@ final class GoatBotRosterView: ExpoView {
     more.accessibilityIdentifier = "bots-show-more"
     more.layer.borderWidth = 1
     moreText.isAccessibilityElement = false
+    moreText.textAlignment = .center
     more.addSubview(moreText)
     more.onTap = { [weak self] in self?.send("toggleMore", botId: nil) }
     addSubview(more)
@@ -193,8 +194,8 @@ final class GoatBotRosterView: ExpoView {
     tile.unpin.accessibilityLabel = row.unpin?.label
     tile.unpinText.text = row.unpin?.text
     tile.unpinText.textColor = palette.foregroundMuted
-    tile.unpin.backgroundColor = palette.groupedCard
-    tile.unpin.layer.borderColor = palette.border.cgColor
+    tile.unpinPill.backgroundColor = palette.groupedCard
+    tile.unpinPill.layer.borderColor = palette.border.cgColor
     tile.unpinIcon.paths = model.pinIcon
     tile.unpinIcon.color = palette.iconMuted
   }
@@ -324,14 +325,16 @@ final class GoatBotRosterView: ExpoView {
           tile.unpinText.font = unpinFont
           let textHeight = ceil(17 * scale)
           let textWidth = Self.textWidth(row.unpin?.text, unpinFont)
-          let pillWidth = min(tileWidth, 2 + 10 + 14 + 4 + textWidth + 10)
+          let pillWidth = min(tileWidth, max(48, 2 + 10 + 14 + 4 + textWidth + 10))
           let pillHeight = max(36, textHeight + 8 + 2)
-          tile.unpin.frame = CGRect(x: (tileWidth - pillWidth) / 2, y: buttonHeight + 4, width: pillWidth, height: pillHeight)
-          tile.unpin.layer.cornerRadius = pillHeight / 2
-          tile.unpinIcon.frame = CGRect(x: 11, y: (pillHeight - 14) / 2, width: 14, height: 14)
+          let targetHeight = max(48, pillHeight)
+          tile.unpin.frame = CGRect(x: (tileWidth - pillWidth) / 2, y: buttonHeight + 4, width: pillWidth, height: targetHeight)
+          tile.unpinPill.frame = CGRect(x: 0, y: (targetHeight - pillHeight) / 2, width: pillWidth, height: pillHeight)
+          tile.unpinPill.layer.cornerRadius = pillHeight / 2
+          tile.unpinIcon.frame = CGRect(x: 11, y: (targetHeight - 14) / 2, width: 14, height: 14)
           tile.unpinText.frame = CGRect(
-            x: 29, y: (pillHeight - textHeight) / 2, width: max(0, pillWidth - 29 - 11), height: textHeight)
-          tileHeight += 4 + pillHeight
+            x: 29, y: (targetHeight - textHeight) / 2, width: max(0, pillWidth - 29 - 11), height: textHeight)
+          tileHeight += 4 + targetHeight
         }
         tile.frame = CGRect(x: x, y: gridY, width: tileWidth, height: tileHeight)
         lineHeight = max(lineHeight, tileHeight)
@@ -396,8 +399,8 @@ final class GoatBotRosterView: ExpoView {
         let moreFont = font(14, .medium, scale: scale)
         moreText.font = moreFont
         let lineHeight = ceil(19 * scale)
-        let moreHeight = max(44, lineHeight + 16 + 2)
-        let moreWidth = min(max(0, width - 40), 2 + 14 + Self.textWidth(model.more?.label, moreFont) + 14)
+        let moreHeight = max(48, lineHeight + 16 + 2)
+        let moreWidth = min(max(0, width - 40), max(48, 2 + 14 + Self.textWidth(model.more?.label, moreFont) + 14))
         y += 8
         more.frame = CGRect(x: 20, y: y, width: moreWidth, height: moreHeight)
         more.layer.cornerRadius = moreHeight / 2

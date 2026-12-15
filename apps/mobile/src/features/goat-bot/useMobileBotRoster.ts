@@ -2,7 +2,8 @@ import { expectedOwner, logicalBot, poolProfiles } from "./mobilePoolOwner";
 import { botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
 import type { BotProfile } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { environmentCatalog } from "../../connection/catalog";
 import { queryDenied } from "../../persistence/queryDenied";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
@@ -96,14 +97,6 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     ? session : newSession();
   if (session !== currentSession) setSession(currentSession);
   const rosterSession = currentSession.token;
-  const refreshRemote = active && list && remote && !profiles.isPending && !queryDenied(profiles.cause)
-    ? profiles.refresh : null;
-  // oxlint-disable-next-line goat/react-effect-budget -- Match Web poolMainBot's interval. Cancel on owner change, background or pending query.
-  useEffect(() => {
-    if (!refreshRemote) return;
-    const timer = setInterval(refreshRemote, 60_000);
-    return () => clearInterval(timer);
-  }, [refreshRemote, rosterSession]);
   // The per-computer cache has no cluster or generation key. Even a directly
   // paired Hub has a different list query from an ordinary computer preview.
   // Never let those two answers overwrite each other on every cache update.
@@ -119,6 +112,8 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   // without holding profiles alive after a refusal. A new settlement may reuse data.
   const [accepted, setAccepted] = useState<{
     readonly session: object | null;
+    readonly selection: string;
+    readonly query: WeakSet<object>;
     readonly botId: string | undefined;
     readonly rosterEnvironmentId: string | undefined;
     readonly result: WeakSet<object>;
@@ -140,10 +135,10 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   // Only the elected owner's full set can establish that a member is missing.
   const incomplete = owner !== undefined && mapped !== undefined &&
     mapped.length < Object.keys(owner.roster).length;
-  if (mapped && !incomplete && settled && (!accepted?.result.has(result) ||
+  if (list && mapped && !incomplete && settled && (!accepted?.result.has(result) ||
       accepted.botId !== botId || accepted.rosterEnvironmentId !== rosterEnvironmentId)) {
     setAccepted({
-      session: rosterSession, botId, rosterEnvironmentId,
+      session: rosterSession, selection, query: new WeakSet([list]), botId, rosterEnvironmentId,
       result: new WeakSet([result]), answer: new WeakSet([listed]),
       expires: result.timestamp + KEPT_SUMMARY_TTL,
     });
@@ -154,20 +149,48 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   const bots = supportsProfiles === false || poolRoute === null ? undefined
     : !poolRoute ? listed?.bots
     : incomplete || retained ? undefined : mapped;
-  const isRosterCurrent = () => {
-    if (environmentId === null || poolRoute === null || !home.isHomeCurrent() ||
+  const isReadCurrent = useCallback(() => {
+    if (environmentId === null || poolRoute === null || !isHomeCurrent() ||
         !isComputerReadable(registry, environmentId, false, owner)) return false;
     if (!poolRoute) return true;
-    if (!list || !bots || registry.get(connectionRefusedAtom(poolRoute.sourceId))) return false;
+    if (!list || registry.get(connectionRefusedAtom(poolRoute.sourceId)) ||
+        !registry.get(environmentCatalog.catalogValueAtom).entries.has(poolRoute.sourceId)) return false;
     const live = registry.get(environmentPresentations.presentationsAtom);
     const source = live.get(poolRoute.sourceId);
     const destination = live.get(environmentId);
     const support = destination?.serverConfig?.environment.capabilities;
-    if (source?.connection.phase !== "connected" || !source.serverConfig ||
-        source.serverConfig.environment.capabilities.channelLedger === false ||
+    if (source?.connection.phase !== "connected" ||
+        source.serverConfig?.environment.capabilities.channelLedger !== true ||
+        support?.channelLedger !== true ||
         destination?.connection.phase !== "connected" || support?.goatBotProfiles !== true ||
         (support.goatBotMembers === true) !== supportsMembers ||
         (remote && live.has(poolRoute.owner.nodeId as typeof environmentId))) return false;
+    return true;
+  }, [environmentId, poolRoute, isHomeCurrent, registry, owner, list, supportsMembers, remote]);
+  // The owner-qualified query can outlive its connection. A retired settlement
+  // identifies the exact read to repeat, never content or permission to act.
+  const revalidated = useRef<object | null>(null);
+  const revalidate = active && staleResult && list && listed === result.value &&
+    accepted.selection === selection && accepted.query.has(list) ? profiles.refresh : null;
+  // oxlint-disable-next-line goat/react-effect-budget -- Recheck once on session replacement, shared with mounted chat readers.
+  useEffect(() => {
+    if (!revalidate || !poolRoute || !list || revalidated.current === rosterSession || !isReadCurrent()) return;
+    revalidated.current = rosterSession;
+    // A sibling may already have replaced this settlement in the same commit.
+    if (registry.get(list) === result) revalidate();
+  }, [revalidate, poolRoute, list, rosterSession, isReadCurrent, registry, result]);
+  const refreshRemote = active && list && remote && !staleResult && !profiles.isPending && !queryDenied(profiles.cause)
+    ? profiles.refresh : null;
+  // oxlint-disable-next-line goat/react-effect-budget -- Match Web poolMainBot's interval. Cancel on owner change, background or pending query.
+  useEffect(() => {
+    if (!refreshRemote) return;
+    const timer = setInterval(refreshRemote, 60_000);
+    return () => clearInterval(timer);
+  }, [refreshRemote, rosterSession]);
+  const isRosterCurrent = () => {
+    if (!isReadCurrent()) return false;
+    if (!poolRoute) return true;
+    if (!list || !bots) return false;
     const current = registry.get(list);
     if (current._tag !== "Success" || current.value !== listed) return false;
     return current.waiting

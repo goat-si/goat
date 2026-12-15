@@ -459,7 +459,7 @@ function WorkspaceRootBody(props: {
             <WorkspaceNoTabs />
           ) : state.selectedTab === "bots" ? (
             <WorkspaceTabBody tab="bots" onOpenAccountMenu={openAccountMenu}>
-              <BotsTabScreen onOpenAccountMenu={openAccountMenu} />
+              <BotsTabScreen onOpenAccountMenu={openAccountMenu} rosterWidth={width} />
             </WorkspaceTabBody>
           ) : state.selectedTab === "threads" ? (
             demoEnabled ? (

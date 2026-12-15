@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   colorEditable: false,
   readable: true,
   appState: "active",
+  focused: true,
   navState: { index: 0, routes: [{ key: "workspace" }] } as {
     index: number;
     routes: Array<{ key: string; params?: object }>;
@@ -232,7 +233,7 @@ vi.mock("@legendapp/list/react-native", () => ({
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => mocks.focused,
   useNavigation: () => ({
     navigate: mocks.navigate,
     getParent: () => undefined,
@@ -508,6 +509,7 @@ describe("BotsTabScreen live production data", () => {
     mocks.uuidCount = 0;
     mocks.colorEditable = false;
     mocks.readable = true;
+    mocks.focused = true;
     mocks.appState = "active";
     mocks.navState = { index: 0, routes: [{ key: "workspace" }] };
     mocks.manage.canCreate = true;
@@ -1026,6 +1028,7 @@ describe("BotsTabScreen live production data", () => {
     const screen = renderBots();
     try {
       expect(screen.host.textContent).not.toContain("Pair your GOAT machine");
+      expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", true);
       expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).not.toBeNull();
       mocks.workspace.state.isLoadingConnections = false;
       screen.redraw();
@@ -1916,6 +1919,81 @@ describe("BotsTabScreen live production data", () => {
         }
         expect(mocks.selectDetail).not.toHaveBeenCalled();
         expect(defaultHotShellKvStore.getStringSync(MOBILE_BOT_PINNED_KEY)).toBeFalsy();
+      } finally {
+        screen.unmount();
+      }
+    });
+
+    it("does not flash recovery actions while a paired Home is loading", () => {
+      vi.useFakeTimers();
+      setRoster(2);
+      mocks.roster.waitingForRoster = true;
+      mocks.roster.canRetryBots = false;
+      mocks.roster.bots = [];
+      const screen = renderBots();
+      try {
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        act(() => vi.advanceTimersByTime(1_500));
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        mocks.focused = false;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(10_000));
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        mocks.focused = true;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(8_000));
+        expect(screen.host.textContent).toContain("Manage machines");
+        mocks.roster.waitingForRoster = false;
+        setRoster(2);
+        screen.redraw();
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        expect(botButtonLabels(screen.host)).toHaveLength(3);
+      } finally {
+        screen.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the same rows and gives feedback for a slow refresh without flashing on fast refresh", () => {
+      vi.useFakeTimers();
+      setRoster(3);
+      const screen = renderBots();
+      const label = "Syncing your bots and recent activity.";
+      try {
+        const grid = screen.host.querySelector('[data-testid="bots-pinned-grid"]');
+        mocks.roster.displayOnlyRefresh = true;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(100));
+        expect(screen.host.textContent).not.toContain(label);
+        mocks.roster.displayOnlyRefresh = false;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(500));
+        expect(screen.host.textContent).not.toContain(label);
+        mocks.roster.displayOnlyRefresh = true;
+        screen.redraw();
+        act(() => vi.advanceTimersByTime(300));
+        expect(screen.host.textContent).toContain(label);
+        expect(screen.host.querySelector('[data-testid="bots-pinned-grid"]')).toBe(grid);
+        expect(screen.host.textContent).not.toContain("Manage machines");
+        mocks.roster.displayOnlyRefresh = false;
+        screen.redraw();
+        expect(screen.host.textContent).not.toContain(label);
+        expect(mocks.selectDetail).not.toHaveBeenCalled();
+      } finally {
+        screen.unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps an explicit retry immediately usable during an incomplete answer", () => {
+      setRoster(3);
+      mocks.roster.bots = [];
+      mocks.roster.waitingForRoster = true;
+      mocks.roster.canRetryBots = true;
+      const screen = renderBots();
+      try {
+        act(() => screen.host.querySelector<HTMLButtonElement>('button[aria-label="Try again"]')?.click());
+        expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
       } finally {
         screen.unmount();
       }

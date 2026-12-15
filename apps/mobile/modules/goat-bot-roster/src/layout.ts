@@ -60,7 +60,7 @@ const LINE = { name14: 17, subtitle13: 16, chip13: 17, header13: 16, rowName16: 
 function tileHeight(row: RosterRow, scale: number): number {
   let height = 66 + 10 + LINE.name14 * scale;
   if (row.showSubtitle) height += 2 + LINE.subtitle13 * scale;
-  if (row.unpin !== null) height += 4 + Math.max(36, LINE.chip13 * scale + 10);
+  if (row.unpin !== null) height += 4 + Math.max(48, Math.ceil(LINE.chip13 * scale) + 10);
   return height;
 }
 
@@ -89,7 +89,7 @@ export function estimateRosterHeight(model: RosterModel, width: number): number 
   if (listed.length > 0) {
     height += (model.listHeader === null ? 0 : LINE.header13 * scale + 4) + 16;
     for (const row of listed) height += rowHeight(row, scale);
-    if (model.more !== null) height += 8 + Math.max(44, LINE.more14 * scale + 18);
+    if (model.more !== null) height += 8 + Math.max(48, Math.ceil(LINE.more14 * scale) + 18);
   }
   return Math.ceil(height);
 }

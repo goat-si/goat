@@ -20,6 +20,7 @@ import { channelEnvironment } from "../../state/channels";
 
 const select = vi.fn();
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1, scale: 3 }),
   Text: "span", View: ({ children }: { children: ReactNode }) => <div>{children}</div>, Alert: {}, Platform: { OS: "ios" }, AppState: { currentState: "active" },
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Pressable: (p: { children: ReactNode; onPress: () => void; accessibilityLabel: string }) =>

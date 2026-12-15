@@ -25,10 +25,11 @@ export function AccountAvatarButton(props: {
       accessibilityRole="button"
       accessibilityLabel={gt("Account menu")}
       onPress={props.onPress}
-      hitSlop={6}
-      className="size-[38px] items-center justify-center rounded-full bg-primary active:opacity-80"
+      className="size-[44px] items-start justify-center active:opacity-80 android:size-[48px]"
     >
-      <Text className="font-goat-semibold text-base text-primary-foreground">{initial}</Text>
+      <View className="size-[38px] items-center justify-center rounded-full bg-primary">
+        <Text className="font-goat-semibold text-base text-primary-foreground">{initial}</Text>
+      </View>
     </Pressable>
   );
 }

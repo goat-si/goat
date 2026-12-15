@@ -13,7 +13,7 @@ import {
   type GoatBotFaceState,
 } from "@goat2/client-runtime/goatBot";
 import type { BotProfile, EnvironmentId } from "@goat2/contracts";
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useWindowDimensions } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
@@ -189,39 +189,41 @@ function useRosterAvatarTheme(): RosterAvatarTheme | null {
   const active = nativeColor(useResolveClassNames("border-primary").borderColor);
   const failed = nativeColor(useResolveClassNames("border-danger-foreground").borderColor);
   const finished = nativeColor(useResolveClassNames("border-adaptive-emerald-600-400").borderColor);
-  if (
-    screen === null || groupedCard === null || foreground === null || foregroundMuted === null || border === null ||
-    rowHover === null || attention === null || statusOnline === null || icon === null || iconMuted === null ||
-    active === null || failed === null || finished === null
-  )
-    return null;
-  return {
-    roster: { screen, groupedCard, foreground, foregroundMuted, border, rowHover, attention, statusOnline, icon, iconMuted },
-    ink: icon,
-    eyes: screen,
-    rings: { active, failed, finished },
-  };
+  return useMemo(() => {
+    if (
+      screen === null || groupedCard === null || foreground === null || foregroundMuted === null || border === null ||
+      rowHover === null || attention === null || statusOnline === null || icon === null || iconMuted === null ||
+      active === null || failed === null || finished === null
+    )
+      return null;
+    return {
+      roster: { screen, groupedCard, foreground, foregroundMuted, border, rowHover, attention, statusOnline, icon, iconMuted },
+      ink: icon,
+      eyes: screen,
+      rings: { active, failed, finished },
+    };
+  }, [screen, groupedCard, foreground, foregroundMuted, border, rowHover, attention, statusOnline,
+    icon, iconMuted, active, failed, finished]);
 }
 
 /** Reports one host photo's local URI once the lazy Pen bridge resolves it. */
 function PhotoReport(props: {
-  readonly photoKey: string;
+  readonly request: PhotoRequest;
   readonly uri: string | null;
-  readonly onUri: (key: string, uri: string | null) => void;
+  readonly onUri: (request: PhotoRequest, uri: string | null) => void;
 }) {
-  const { photoKey, uri, onUri } = props;
+  const { request, uri, onUri } = props;
   // oxlint-disable-next-line goat/react-effect-budget -- a photo resolves after the first frame; one roster update per photo, as each RN avatar re-rendered
   useEffect(() => {
-    onUri(photoKey, uri);
-  }, [photoKey, uri, onUri]);
+    if (request.uri !== uri) onUri(request, uri);
+  }, [request, uri, onUri]);
   return null;
 }
 
-function photoKeyOf(environmentId: EnvironmentId, path: string, sessionThreadId: string | null | undefined) {
-  return JSON.stringify([environmentId, path, sessionThreadId ?? null]);
-}
-
 export interface MobileBotRosterNativeProps {
+  /** Opaque, in-memory authority for this roster. Never sent to native. */
+  readonly rosterSession: object;
+  readonly rosterWidth?: number | undefined;
   readonly environmentId: EnvironmentId | null;
   readonly rows: ReadonlyArray<MobileBotRosterNativeRow>;
   readonly epoch: string;
@@ -235,71 +237,133 @@ export interface MobileBotRosterNativeProps {
   readonly fallback: ReactNode;
 }
 
+// The screen projects fresh row and profile objects even for unrelated parent updates.
+function sameRow(a: MobileBotRosterNativeRow, b: MobileBotRosterNativeRow | undefined): boolean {
+  if (!b) return false;
+  const x = a.profile;
+  const y = b.profile;
+  return a === b || (
+    a.id === b.id && a.section === b.section && a.name === b.name && a.subtitle === b.subtitle &&
+    a.showSubtitle === b.showSubtitle && a.status === b.status && a.label === b.label &&
+    a.needsYouDot === b.needsYouDot && a.faceState === b.faceState &&
+    a.pin?.label === b.pin?.label && a.pin?.enabled === b.pin?.enabled &&
+    a.unpin?.label === b.unpin?.label && a.unpin?.text === b.unpin?.text &&
+    x?.name === y?.name && x?.role === y?.role && x?.avatar === y?.avatar && x?.color === y?.color &&
+    x?.avatarCrop === y?.avatarCrop && x?.avatarImageUrl === y?.avatarImageUrl &&
+    x?.environmentId === y?.environmentId && x?.sessionThreadId === y?.sessionThreadId
+  );
+}
+
+interface PhotoRequest {
+  readonly id: number;
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly avatarImageUrl: string;
+  readonly sessionThreadId?: string | null | undefined;
+  readonly uri: string | null;
+}
+
+type RowInputs = Pick<MobileBotRosterNativeProps, "rows" | "environmentId" | "rosterSession">;
+
+interface Projection extends RowInputs {
+  readonly nextId: number;
+  readonly keys: ReadonlyArray<string | null>;
+  readonly photos: ReadonlyMap<string, PhotoRequest>;
+}
+
+// Reconcile before commit. Only continuously visible requests in the same session keep their
+// bridge and URI. A returning path gets a fresh mount even when the owner and thread match.
+function projectRows({ rows, environmentId, rosterSession }: RowInputs, previous?: Projection): Projection {
+  const sameSession = previous !== undefined && previous.rosterSession === rosterSession &&
+    previous.environmentId === environmentId;
+  if (sameSession && rows.length === previous.rows.length) {
+    if (rows === previous.rows || rows.every((row, i) => sameRow(row, previous.rows[i]))) return previous;
+  }
+
+  let nextId = previous?.nextId ?? 0;
+  const photos = new Map<string, PhotoRequest>();
+  const keys = rows.map(({ profile }) => {
+    const owner = profile?.environmentId ?? environmentId;
+    const path = sanitizeBotAvatarPath(profile?.avatarImageUrl);
+    if (!environmentId || !owner || !path) return null;
+    const sessionThreadId = profile?.sessionThreadId;
+    const key = JSON.stringify([owner, path, sessionThreadId ?? null]);
+    if (!photos.has(key)) {
+      const prior = sameSession ? previous.photos.get(key) : undefined;
+      photos.set(key, prior ?? {
+        id: nextId++, key, environmentId: owner, avatarImageUrl: path, sessionThreadId, uri: null,
+      });
+    }
+    return key;
+  });
+  return { rows, environmentId, rosterSession, nextId, keys, photos };
+}
+
 /**
  * The Bots tab's pinned grid and bot rows as one native view (modules/goat-bot-roster). The caller decides
  * rows, order, labels and taps; this builds the avatars and theme and hands the model over.
  */
 export function MobileBotRosterNative(props: MobileBotRosterNativeProps) {
   const theme = useRosterAvatarTheme();
-  const { width, fontScale } = useWindowDimensions();
-  const [photos, setPhotos] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   const [refused, setRefused] = useState<string | null>(null);
-  const onUri = (key: string, uri: string | null) =>
-    setPhotos((previous) => (previous.get(key) === uri ? previous : new Map(previous).set(key, uri)));
   if (theme === null || refused !== null) return props.fallback;
+  return <NativeRosterContent {...props} theme={theme} onRefused={setRefused} />;
+}
 
-  const sources: ReactNode[] = [];
-  const rows: RosterRow[] = props.rows.map(({ profile, faceState, ...row }) => {
-    const owner = profile?.environmentId ?? props.environmentId;
-    const direct = directMobileBotAvatarUri(profile?.avatarImageUrl);
-    const path = direct === null ? sanitizeBotAvatarPath(profile?.avatarImageUrl) : null;
-    let photoUri = direct;
-    if (path !== null && owner) {
-      const key = photoKeyOf(owner, path, profile?.sessionThreadId);
-      photoUri = photos.get(key) ?? null;
-      sources.push(
-        <Suspense key={key} fallback={null}>
-          <LazyMobileBotAvatarImageBridge
-            environmentId={owner}
-            avatarImageUrl={path}
-            sessionThreadId={profile?.sessionThreadId}
-            render={(uri) => <PhotoReport photoKey={key} uri={uri} onUri={onUri} />}
-          />
-        </Suspense>,
-      );
-    }
+function NativeRosterContent(props: MobileBotRosterNativeProps & {
+  readonly theme: RosterAvatarTheme;
+  readonly onRefused: (reason: string) => void;
+}) {
+  const { theme, epoch, populated, source, listHeader, rosterWidth } = props;
+  const { width, fontScale } = useWindowDimensions();
+  const [previous, setProjection] = useState(() => projectRows(props));
+  const current = projectRows(props, previous);
+  if (current !== previous) setProjection(current);
+
+  const sources = useMemo(() => {
+    const onUri = (request: PhotoRequest, uri: string | null) => setProjection((state) => {
+      const active = state.photos.get(request.key);
+      if (active?.id !== request.id || active.uri === uri) return state;
+      return { ...state, photos: new Map(state.photos).set(request.key, { ...active, uri }) };
+    });
+    return Array.from(current.photos.values(), (request) => (
+      <Suspense key={request.id} fallback={null}>
+        <LazyMobileBotAvatarImageBridge
+          environmentId={request.environmentId}
+          avatarImageUrl={request.avatarImageUrl}
+          sessionThreadId={request.sessionThreadId}
+          render={(uri) => <PhotoReport request={request} uri={uri} onUri={onUri} />}
+        />
+      </Suspense>
+    ));
+  }, [current.photos]);
+  const rows = useMemo(() => current.rows.map(({ profile, faceState, ...row }, i): RosterRow => {
+    const key = current.keys[i];
+    const photoUri = key ? current.photos.get(key)?.uri ?? null : directMobileBotAvatarUri(profile?.avatarImageUrl);
     return {
       ...row,
       avatar: mobileBotRosterAvatar({
-        profile,
-        state: faceState,
-        size: row.section === "pinned" ? PINNED_FACE : ROW_FACE,
-        photoUri,
-        theme,
+        profile, state: faceState, size: row.section === "pinned" ? PINNED_FACE : ROW_FACE, photoUri, theme,
       }),
     };
-  });
-  const model: RosterModel = {
-    epoch: props.epoch,
-    populated: props.populated,
-    source: props.source,
-    fontScale,
-    theme: theme.roster,
-    pinIcon: ICON_PATHS.pin,
-    listHeader: props.listHeader,
-    more: props.more,
-    rows,
-  };
+  }), [current, theme]);
+  const moreLabel = props.more?.label;
+  const model = useMemo<RosterModel>(() => ({
+    epoch, populated, source, fontScale, theme: theme.roster, pinIcon: ICON_PATHS.pin, listHeader,
+    more: moreLabel === undefined ? null : { label: moreLabel }, rows,
+  }), [epoch, populated, source, fontScale, theme.roster, listHeader, moreLabel, rows]);
+  const availableWidth = rosterWidth !== undefined && rosterWidth > 0 ? rosterWidth : width;
+  const estimatedHeight = useMemo(() => estimateRosterHeight(model, availableWidth), [model, availableWidth]);
   return (
     <>
       <GoatBotRosterView
         model={model}
-        estimatedHeight={estimateRosterHeight(model, width)}
+        estimatedHeight={estimatedHeight}
         onAction={props.onAction}
         onFirstPopulatedDisplay={props.onFirstPopulatedDisplay}
         onUnsupported={(event) => {
           console.warn(`[bot-roster] native roster refused its model (${event.reason}); drawing the React Native list`);
-          setRefused(event.reason);
+          props.onRefused(event.reason);
         }}
       />
       {sources}

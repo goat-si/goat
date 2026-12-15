@@ -21,8 +21,9 @@ import { AccountAvatarButton } from "./AccountMenuPopover";
 export const WORKSPACE_TAB_HEADER = {
   rowHeight: 52,
   edge: 16,
-  gap: 8,
-  slot: 44,
+  // Keep slot + gap at 52 so a wider target never takes space from the title.
+  gap: Platform.OS === "android" ? 4 : 8,
+  slot: Platform.OS === "android" ? 48 : 44,
   button: 38,
   icon: 18,
 } as const;
@@ -109,20 +110,19 @@ export function WorkspaceTabHeaderButton(props: {
   readonly onPress: () => void;
 }) {
   return (
-    <GlassSurface style={BUTTON_STYLE}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={props.accessibilityLabel}
-        onPress={props.onPress}
-        hitSlop={Platform.OS === "android" ? 5 : 3}
-        className="flex-1 items-center justify-center active:opacity-75"
-      >
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel}
+      onPress={props.onPress}
+      className="size-full items-end justify-center active:opacity-75"
+    >
+      <GlassSurface style={BUTTON_STYLE} className="items-center justify-center">
         <SymbolView
           name={props.icon}
           size={WORKSPACE_TAB_HEADER.icon}
           tintColorClassName="accent-icon"
         />
-      </Pressable>
-    </GlassSurface>
+      </GlassSurface>
+    </Pressable>
   );
 }
