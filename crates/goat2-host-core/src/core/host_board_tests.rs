@@ -133,6 +133,8 @@ async fn host_boards_open_lazily_and_persist_across_reopen() {
         board_dirs(&threads),
         vec![threads.join("thread-3/board").display().to_string()]
     );
+    // The upload service holds the thread store: let go of this test's handle too.
+    drop(uploads);
     host.shutdown().await;
     drop(host);
 

@@ -7,7 +7,8 @@ can each build on it in their own files without touching how the host opens and 
 dependency, an `Inner` field or an `Inner` lock to `goat2-host-core`.
 
 ## Baseline & Audit Evidence
-- Baseline: `origin/goat2` at `fbaff1a222` (board core #6077 and host-core headroom #6071 merged).
+- Baseline: `origin/goat2` at `fbaff1a222` (board core #6077 and host-core headroom #6071 merged);
+  `09aa59ea84` merged into the branch before the PR.
 - Observed (reading code at the baseline): `FileBoardStore::open` touches nothing; a board folder
   `threads/<owner>/board/` appears only on `create_board` (`crates/goat2-board/src/store/file.rs`).
 - Observed: the engine's `AttachmentAdmission::admitted` receives only the handle, with no board or
@@ -21,13 +22,25 @@ dependency, an `Inner` field or an `Inner` lock to `goat2-host-core`.
   `admission.rs`); host-core only holds it on `McpState` and opens it in `host_open.rs`.
 - `StoreBoardService` now takes a `BoardAttachments` (`for_board(&BoardId)` returns the admission
   for one post), so admission is scoped to the board owner's thread. `NoAttachments` implements it.
-- `ThreadBlobAttachments` admits only `<threads root>/<owner>/blobs/att_*` regular files: owner and
-  blobs folders must be real folders, the file is checked with `symlink_metadata` and opened with
-  `O_NOFOLLOW | O_NONBLOCK` (reparse point flag on Windows), a file over 8 MiB is reported unscanned
+- `ThreadBlobAttachments` resolves a handle through the owner thread's upload record
+  (`AttachmentBlobIndex`, implemented by `AttachmentUploads::stored_upload`), which names the stored
+  file `blobs/<id><ext>`, so composer uploads (ids `att_*`) ride on posts as they are. On Unix the
+  file is opened by walking held folders from the threads root without following links
+  (`goat2_host_assets::files::anchored`); on Windows each step is checked by name and the file opened
+  as a reparse point, the residual that module documents. A file over 8 MiB is reported unscanned
   (refused), and a file whose text the secret ruleset recognises is refused.
 - `BoardEffectHub` is the service's only `BoardEffects`; listeners register and unregister at any
-  time, run outside the hub's lock, and one panicking listener does not stop the others. Work a
-  listener misses stays in the store's pending deliveries and wakes.
+  time, run outside the hub's lock, and one panicking listener does not stop the others. Delivery is
+  best effort and documented as such: no replay for late or panicking listeners, and concurrent
+  commits on one board may arrive in either order; consumers order by `seq` and reconcile from the
+  store's pending deliveries and wakes or by re-reading after their last `seq`.
+
+## Review
+- Round 1 (gpt-6.1-terra high, on `374daed9b6`): FAIL. P1 directory checks did not protect the open
+  from a folder swapped for a link; P1 real uploads (`blobs/<id><ext>`) were not found. Both fixed in
+  `d486c22968` (anchored open; resolution through the upload record) with a swap regression test that
+  fails against a plain path open, and a host test that posts a real upload. P2 effect order and P2
+  recovery wording: the hub's contract now states best effort, order by `seq` and reconciliation.
 - The `goat2_board` types Wave 2 needs are re-exported from `goat2_host_ports::board`.
 - Wake policy: `HostBoardRuntime::create_board(owner, partition, wake)` records the run's policy
   when the board is first created. Reading or changing it later needs an engine call (Open Gaps).
@@ -38,20 +51,22 @@ dependency, an `Inner` field or an `Inner` lock to `goat2-host-core`.
 | `goat2_board_w2_wiring` | W0-Wiring lane | host-ports board facade + host-core wiring | see PR (2026-12-15) |
 
 ## Verification Proofs
+On the branch after merging `09aa59ea84`:
 - `RUST_TEST_THREADS=4 cargo test -p goat2-host-ports --lib board::` -> 11 passed, 0 failed.
 - `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib -- board serving_one_thousand_cold_cards_opens_no_thread_logs`
-  -> 5 passed, 0 failed (includes `host_boards_open_lazily_and_persist_across_reopen`).
-- `cargo clippy -p goat2-host-ports -p goat2-host-core --all-targets -- -D warnings` -> exit 0.
-- `cargo fmt --check` -> exit 0. `check-layers` -> ok, 0 violations.
-- `pnpm check:ratchets` -> exit 0: host-core-inner-fields 50/50, host-core-inner-locks 19/20,
-  host-core-internal-deps 34/34, prompt-budget 15124/15129, host-core-src-lines 91166/91495.
-- NOT RUN: Windows build of the `FILE_FLAG_OPEN_REPARSE_POINT` branch (CI `ci:rust-full` on Linux only).
+  -> 5 passed, 0 failed (includes `host_boards_open_lazily_and_persist_across_reopen` with a real upload).
+- Swap test against a plain `File::open` of the path (temporary mutation) -> FAILED as expected.
+- `cargo clippy -p goat2-host-ports -p goat2-host-core --all-targets -- -D warnings`, `cargo fmt --check`,
+  `check-layers`, `check-discipline` and `pnpm check:ratchets` -> exit 0. Ratchets: host-core Inner
+  fields 50/50 and locks 19/20 (+0), internal deps 34/34 (+0), prompt budget +0; host-core production
+  lines +18 by the ratchet's counter (`host_mcp.rs` +12, `host_open.rs` +6).
+- NOT RUN: a Windows build of the Windows `open_blob` branch (no Windows target on this machine).
 
 ## Open Gaps
 1. Wake policy query and change: the engine has no `wake_policy(&BoardId)` or setter. The actor-wake
    lane adds them in `goat2-board` if it needs to change a board's policy after creation.
-2. Upload handles: composer uploads store blobs as `blobs/<id>.<ext>` under ids that are not
-   `att_*`. The MCP lane decides how an upload becomes a board handle (e.g. a `blobs/att_<id>` copy).
+2. Attachments are admitted from the board owner's uploads only. A member thread posting its own
+   file to the owner's board needs a hand-off into the owner's uploads (the MCP lane decides how).
 3. Clean shutdown does not call `HostBoardRuntime::flush` yet (the journal is durable; only the
    snapshot is rebuilt on open). The lane that owns host shutdown adds it.
 4. No listener is registered yet: the actor-wake and live-delta lanes register theirs on
