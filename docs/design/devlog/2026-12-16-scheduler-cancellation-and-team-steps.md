@@ -27,3 +27,10 @@ Observed in the `team_step_output_is_only` regression. A three-step routine
 returned the first answer again for an empty step and a nested reply for the
 last step. Matching the completed run and excluding nested messages preserved
 the first answer and produced two empty outputs. The focused test passed.
+
+## Partial team failure
+
+At baseline `runner/dispatch.rs:225-242,443-462` scheduled a retry even after
+a step succeeded. Observed in `team_partial_failure` with the fake clock:
+after two minutes the first step ran twice. The focused check passed with
+one run and no retry. Keep the normal retry path when no step succeeded.

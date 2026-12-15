@@ -1267,3 +1267,53 @@ async fn hub_connector_freeze_leaves_bot_due_and_allows_unrelated_timers() {
     assert_eq!(svc.fire_due_for_test(&host, due).await, 0);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn team_partial_failure_does_not_retry_the_successful_step() {
+    let (_dir, host, fake) = open_host(true).await;
+    let tid = host
+        .bot(&goat2_contracts::BotId::new("goat"))
+        .unwrap()
+        .session_thread_id;
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let mut req = request(
+        StoredSchedule::Interval {
+            every_ms: DAY as u64,
+        },
+        None,
+    );
+    req.creator_runtime_mode = Some(RuntimeMode::FullAccess);
+    req.prompt = r#"goat-team-routine/v1
+id = "partial"
+name = "Partial"
+[schedule]
+type = "interval"
+everyMs = 86400000
+[[steps]]
+id = "report"
+prompt = "Send the report"
+[[steps]]
+id = "followup"
+dependsOn = ["report"]
+botId = "missing"
+prompt = "Check delivery"
+"#
+    .into();
+    let id = svc.create_task(req).unwrap().scheduled_task_id;
+    let at = t0 + DAY;
+    now.store(at, Ordering::SeqCst);
+    assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+    let task = svc.get_task(&id).unwrap().unwrap();
+    assert_eq!(task.last_run_status, LastRunStatus::Failed);
+    assert_eq!(task.last_run_error.as_deref(), Some("target bot not found"));
+    assert_eq!(fake.turn_inputs(&tid).len(), 1);
+    now.store(at + 2 * MIN, Ordering::SeqCst);
+    let retries = svc.fire_due_for_test(&host, at + 2 * MIN).await;
+    assert_eq!(
+        (task.next_run_at_ms, retries, fake.turn_inputs(&tid).len()),
+        (Some(at + DAY), 0, 1)
+    );
+    host.shutdown().await;
+}

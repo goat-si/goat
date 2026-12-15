@@ -457,8 +457,18 @@ impl Runner {
                         notification_suppressed: None,
                         nothing_to_do: None,
                     };
-                    self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
-                    // Terminal: retrying would run the steps that already ran again.
+                    // Backoff starts the whole DAG again, including any reports already sent.
+                    let partial_success = record
+                        .steps
+                        .iter()
+                        .any(|step| step.status == crate::team_routines::TeamStepStatus::Succeeded);
+                    self.record_failed_firing(
+                        &task,
+                        now_ms,
+                        failed_run,
+                        &err_msg,
+                        automatic && !partial_success,
+                    );
                     Err(ScheduleError::InvalidRequest(err_msg))
                 }
             };
