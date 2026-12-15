@@ -34,6 +34,13 @@ feed. Follow-up of #6102 (C07b) and devlog 2026-12-15-board-cycle08-load-proof.m
   dropped the edit: not offered while editing. P2 a reload unmounted an open sheet and reopened it later: the sheet
   stays open with a spinner while loading and closes only when the board is gone. P3 English command description:
   kept, as for every other slash command description.
+- Review round 2 (same reviewer) on 8463461f37: NEAR-PASS, no P0/P1.
+
+## Open Gaps
+
+1. P2 (review r2): a wake row from a board the thread only joined is a plain "Board update" line; it does not name
+   that board or its event (web's system_notice shows the raw text). Next step: show the originating board's
+   title, or open that board once the phone can show a joined board.
 
 ## Verification Proofs
 
