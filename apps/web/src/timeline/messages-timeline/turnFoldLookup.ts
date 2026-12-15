@@ -31,6 +31,7 @@ function deriveTimelineTurnFolds(input: TimelineFoldInput) {
     runlessWorkActive: isWorking && input.runlessWorkActive === true,
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
     retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
+    openRequestIds: input.openRequestIds,
   });
 }
 

@@ -147,6 +147,63 @@ export function retainedAssistantReplyEntryIds(
   return replyEntryIds;
 }
 
+const EMPTY_OPEN_REQUEST_IDS: ReadonlySet<string> = new Set();
+
+// A stored answer is never pending. Otherwise the request is pending only while its id is still open:
+// dismissed, cancelled, expired, message-mode, and unloaded questions leave questionAnswer unset too.
+function pendingQuestionIsOpen(entry: TimelineEntry, openRequestIds: ReadonlySet<string>): boolean {
+  if (
+    entry.kind !== "work" ||
+    entry.entry.itemType !== "user_input_request" ||
+    entry.entry.questionAnswer !== undefined
+  ) {
+    return false;
+  }
+  const payload = entry.entry.structuredPayload;
+  if (payload !== undefined && payload.type === "user_input_request") {
+    return (
+      openRequestIds.has(payload.requestId) ||
+      openRequestIds.has(`${payload.runId ?? ""}/${payload.id}`)
+    );
+  }
+  return openRequestIds.has(`${entry.entry.runId ?? ""}/${entry.id}`);
+}
+
+// While a user-input request is still open, the assistant message just before it stays readable,
+// including a table or live-html fence in that message. A tool between them stays folded. The walk
+// stops at an earlier question, a user message, another attempt, and the steer before this segment.
+function pendingQuestionContextEntryIds(
+  entries: readonly TimelineEntry[],
+  steerSegments: readonly { readonly startIndex: number }[],
+  openRequestIds: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const kept = new Set<string>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry === undefined || !pendingQuestionIsOpen(entry, openRequestIds)) continue;
+    const attemptId = entry.attempt?.id ?? null;
+    const segmentStart =
+      steerSegments.findLast((segment) => segment.startIndex <= index)?.startIndex ?? 0;
+    for (let previous = index - 1; previous >= segmentStart; previous -= 1) {
+      const candidate = entries[previous];
+      if (candidate === undefined) break;
+      if (candidate.attempt?.status === "superseded") break;
+      if ((candidate.attempt?.id ?? null) !== attemptId) break;
+      if (candidate.kind === "message" && candidate.message.role === "user") break;
+      if (candidate.kind === "work" && candidate.entry.itemType === "user_input_request") break;
+      if (
+        candidate.kind === "message" &&
+        candidate.message.role === "assistant" &&
+        !candidate.message.streaming
+      ) {
+        kept.add(candidate.id);
+        break;
+      }
+    }
+  }
+  return kept;
+}
+
 export function deriveSupersededAttemptFolds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
   unfoldedRunIds: ReadonlySet<RunId>,
@@ -287,6 +344,8 @@ export function deriveTurnFolds(input: {
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
   /** Turns the host's replay folded (Perf-R6a): each keeps a fold row whatever is left here to hide. */
   hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
+  /** Request ids still open in the log, plus `runId/itemId` for each. Omitted means no question context is kept. */
+  openRequestIds?: ReadonlySet<string> | undefined;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
@@ -402,6 +461,11 @@ export function deriveTurnFolds(input: {
       continue;
     }
     const hiddenEntryIds = new Set<string>();
+    const questionContextEntryIds = pendingQuestionContextEntryIds(
+      group.entries,
+      group.steerSegments,
+      input.openRequestIds ?? EMPTY_OPEN_REQUEST_IDS,
+    );
     const terminalEntryIndex = group.terminalEntry
       ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
       : group.entries.length;
@@ -454,7 +518,8 @@ export function deriveTurnFolds(input: {
         timelineEntryIsPersistentResourceCard(entry) ||
         input.liveSubagentEntryIds.has(entry.id) ||
         input.retainedAssistantReplyEntryIds.has(entry.id) ||
-        trailingReplyEntryIds.has(entry.id)
+        trailingReplyEntryIds.has(entry.id) ||
+        questionContextEntryIds.has(entry.id)
       ) {
         continue;
       }

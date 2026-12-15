@@ -90,6 +90,11 @@ export interface ProjectedThread {
   readonly retryablePreparationRunIds: ReadonlySet<string>;
   /** Resolved Computer Use approval receipts and Esc stop history lines indexed by attachmentId for chronological row rendering. */
   readonly computerUseHistoryByAttachmentId: ReadonlyMap<string, ComputerUseHistoryEntry>;
+  /**
+   * Requests still open in the scanned log. Each id is the request id, and `runId/itemId` when the request names an
+   * item, because the engine item and the host request can use different ids.
+   */
+  readonly openRequestIds: ReadonlySet<string>;
 }
 
 // v1 chatAttachment.ts:148-186 consumes metadata; blob is host-only.
@@ -465,6 +470,19 @@ export function projectGoat2Lines(
       : webT("ux.runtime.askWaiting", { question: r.summary.split("\n")[0] ?? "" });
   };
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
+  // Same open set as deriveThread: a checkpoint adds its fold, request.opened adds, request.resolved removes.
+  // A later checkpoint does not clear the set. Fold-only resend requests have no line here and are omitted.
+  const openByRequestId = new Map<string, { itemId: string | null; runId: string | null }>();
+  const noteOpen = (requestId: string, itemId: string | null, runId: string | null) => {
+    const previous = openByRequestId.get(requestId);
+    openByRequestId.set(requestId, {
+      itemId: itemId ?? previous?.itemId ?? null,
+      runId: runId ?? previous?.runId ?? null,
+    });
+  };
+  const noteClosed = (requestId: string) => {
+    openByRequestId.delete(requestId);
+  };
   const ask = (r: RequestOpened, at: string) => {
     if (isComputerUseTimelineRequest(r)) return;
     if (asks.has(r.requestId)) return;
@@ -611,7 +629,10 @@ export function projectGoat2Lines(
           }
         }
         cuaHistory.noteCheckpoint(line.fold.openRequests);
-        for (const r of line.fold.openRequests) ask(r, line.at);
+        for (const r of line.fold.openRequests) {
+          noteOpen(r.requestId, r.itemId, r.runId);
+          ask(r, line.at);
+        }
         if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
           activeRunId = line.fold.activeRunId;
           activeRunStartedAt = line.at; // checkpoints are written at run ends; an active run here is a recovery case
@@ -803,10 +824,12 @@ export function projectGoat2Lines(
         break;
       }
       case "request.opened":
+        noteOpen(line.requestId, line.itemId, line.runId);
         cuaHistory.noteOpened(line);
         ask(line, line.at);
         break;
       case "request.resolved": {
+        noteClosed(line.requestId);
         const cuaEntry = cuaHistory.onResolved(line, activeRunId);
         if (cuaEntry) {
           pushComputerUseHistory(cuaEntry);
@@ -847,7 +870,12 @@ export function projectGoat2Lines(
   const orderedRuns = [...runs.values()].sort((a, b) => Number(inferredRunIds.has(b.runId)) - Number(inferredRunIds.has(a.runId)));
   const answeredRuns = botThread ? resultWatermarks.hiddenRunIds() : undefined;
   const postResultRunIds = answeredRuns && answeredRuns.size > 0 ? answeredRuns : undefined;
-  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
+  const openRequestIds = new Set<string>();
+  for (const [requestId, open] of openByRequestId) {
+    openRequestIds.add(requestId);
+    if (open.itemId !== null) openRequestIds.add(`${open.runId ?? ""}/${open.itemId}`);
+  }
+  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, openRequestIds, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */

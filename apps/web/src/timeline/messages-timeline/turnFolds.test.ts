@@ -34,7 +34,7 @@ function rows(
 ) {
   const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
   const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
-  return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, ...extra });
+  return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, openRequestIds: projected.openRequestIds, ...extra });
 }
 const turnFolds = (list: ReturnType<typeof rows>) => list.flatMap((row) => (row.kind === "turn-fold" ? [row] : []));
 
@@ -170,5 +170,151 @@ describe("replies a steered turn keeps when it folds", () => {
     expect(shown).toContain(result);
     expect(shown).not.toContain("Checking files.");
     expect(shown).not.toContain("Looking at the cache next.");
+  });
+});
+
+describe("a pending question keeps its explanation visible (#6048)", () => {
+  const reply = (seq: number, runId: string, id: string, text: string, phase: "final_answer" | "commentary"): LogLine =>
+    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, phase }) });
+  const question = (seq: number, runId: string, id: string, answered: boolean): LogLine =>
+    line(seq, at(seq), {
+      type: "item.completed",
+      runId,
+      engineLocator: null,
+      item: item("t", runId, id, at(seq), {
+        type: "user_input_request",
+        requestId: "req-" + id,
+        questions: [{
+          id: "q1",
+          header: "Choice",
+          question: "Which row should we keep?",
+          options: [
+            { label: "Keep", description: "Use the comparison" },
+            { label: "Drop", description: "Discard it" },
+          ],
+        }],
+        ...(answered
+          ? { questionAnswer: { requestId: "req-" + id, answers: { q1: "Keep" }, attachmentsByQuestionId: {} } }
+          : {}),
+      }),
+    });
+  // Commentary, not an unphased substantive reply: a markdown table and a live-html fence live in this message.
+  const explanation = [
+    "The comparison the question refers to:",
+    "",
+    "| Option | Cost |",
+    "| --- | --- |",
+    "| Keep | low |",
+    "",
+    "```live-html title=comparison",
+    "<table><tr><td>Keep</td></tr></table>",
+    "```",
+  ].join("\n");
+  // Earlier narration, then the explanation, then a read-only tool, then request.ask, then a short final that does not
+  // repeat the comparison. The tool between the explanation and the question must not swallow the explanation.
+  const asked = (answered: boolean, finalText: string): LogLine[] => [
+    accepted(1, "i1", "compare the options"),
+    started(2, "r1", ["i1"]),
+    reply(3, "r1", "a-clock", "Checking the clock.", "commentary"),
+    reply(4, "r1", "a-explain", explanation, "commentary"),
+    command(5, "r1", "c-date", "date"),
+    question(6, "r1", "q1", answered),
+    reply(7, "r1", "a-final", finalText, "final_answer"),
+    finished(8, "r1"),
+  ];
+  const shownTexts = (list: ReturnType<typeof rows>) =>
+    list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
+  const commands = (list: ReturnType<typeof rows>) =>
+    list.flatMap((row) => (row.kind === "work" ? row.groupedEntries.flatMap((entry) => (entry.command === undefined ? [] : [entry.command])) : []));
+  const questionLabels = (list: ReturnType<typeof rows>) =>
+    list.flatMap((row) => (row.kind === "work" ? row.groupedEntries.flatMap((entry) => (entry.itemType === "user_input_request" ? [entry.label] : [])) : []));
+  const openQuestion = (seq: number, requestId: string, itemId: string): LogLine =>
+    line(seq, at(seq), { type: "request.opened", requestId, runId: "r1", itemId, kind: "question", summary: "Which row should we keep?" });
+  const closeQuestion = (seq: number, requestId: string, outcome: "cancel" | "expired" | "answered"): LogLine =>
+    line(seq, at(seq), { type: "request.resolved", requestId, outcome });
+  const steer = (seq: number): LogLine[] => [
+    line(seq, at(seq), { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: also check the lock", clientRequestId: "c-s" }),
+    line(seq, at(seq), { type: "input.steering", inputId: "i-s", runId: "r1" }),
+    line(seq, at(seq), { type: "input.delivered", inputId: "i-s", runId: "r1", as: "steer", outcome: "accepted" }),
+  ];
+
+  it("keeps the commentary explanation outside the fold while the request is open", () => {
+    const list = rows([...asked(false, ""), openQuestion(6, "req-q1", "q1")]);
+    expect(shownTexts(list)).toEqual([explanation, ""]);
+    expect(commands(list)).not.toContain("date");
+    expect(questionLabels(list)).toEqual([]);
+    expect(turnFolds(list).map((row) => row.runId)).toEqual(["r1"]);
+  });
+
+  it("keeps that explanation when the host request id differs from the item request id", () => {
+    const list = rows([...asked(false, ""), openQuestion(6, "host-req", "q1")]);
+    expect(shownTexts(list)).toEqual([explanation, ""]);
+  });
+
+  it("folds that explanation again once the question has an answer, even if the request is still open", () => {
+    const list = rows([...asked(true, ""), openQuestion(6, "req-q1", "q1")]);
+    expect(shownTexts(list)).toEqual([""]);
+    expect(commands(list)).not.toContain("date");
+    expect(questionLabels(list)).toEqual(["Answered questions"]);
+    expect(turnFolds(list).map((row) => row.runId)).toEqual(["r1"]);
+  });
+
+  it.each(["cancel", "expired", "answered"] as const)("folds the explanation once the request is %s", (outcome) => {
+    const list = rows([...asked(false, ""), openQuestion(6, "req-q1", "q1"), closeQuestion(6, "req-q1", outcome)]);
+    expect(shownTexts(list)).toEqual([""]);
+    expect(questionLabels(list)).toEqual([]);
+  });
+
+  it("folds the explanation when the question's request is not in the loaded log", () => {
+    const list = rows(asked(false, ""));
+    expect(shownTexts(list)).toEqual([""]);
+  });
+
+  it("does not keep an earlier question's explanation for a later open question", () => {
+    const lines = [
+      accepted(1, "i1", "compare the options"),
+      started(2, "r1", ["i1"]),
+      reply(3, "r1", "a-early", "Earlier comparison.", "commentary"),
+      question(4, "r1", "q-old", false),
+      openQuestion(4, "req-q-old", "q-old"),
+      closeQuestion(4, "req-q-old", "cancel"),
+      command(5, "r1", "c-date", "date"),
+      question(6, "r1", "q-new", false),
+      openQuestion(6, "req-q-new", "q-new"),
+      reply(7, "r1", "a-final", "", "final_answer"),
+      finished(8, "r1"),
+    ];
+    expect(shownTexts(rows(lines))).toEqual([""]);
+  });
+
+  it("does not keep commentary from before a steer that precedes the open question", () => {
+    const lines = [
+      accepted(1, "i1", "compare the options"),
+      started(2, "r1", ["i1"]),
+      reply(3, "r1", "a-before", "Before the steer.", "commentary"),
+      ...steer(4),
+      command(5, "r1", "c-date", "date"),
+      question(6, "r1", "q1", false),
+      openQuestion(6, "req-q1", "q1"),
+      reply(7, "r1", "a-final", "", "final_answer"),
+      finished(8, "r1"),
+    ];
+    expect(shownTexts(rows(lines))).toEqual([""]);
+  });
+
+  it("keeps the explanation that follows a steer", () => {
+    const lines = [
+      accepted(1, "i1", "compare the options"),
+      started(2, "r1", ["i1"]),
+      reply(3, "r1", "a-before", "Before the steer.", "commentary"),
+      ...steer(4),
+      reply(5, "r1", "a-after", "After the steer.", "commentary"),
+      command(6, "r1", "c-date", "date"),
+      question(7, "r1", "q1", false),
+      openQuestion(7, "req-q1", "q1"),
+      reply(8, "r1", "a-final", "", "final_answer"),
+      finished(9, "r1"),
+    ];
+    expect(shownTexts(rows(lines))).toEqual(["After the steer.", ""]);
   });
 });
