@@ -880,6 +880,84 @@ it("recovers across React <Activity> hide/reveal when a batch hung or acked whil
   expect(calls.viewable).toHaveBeenCalledWith([3]);
 });
 
+it("never publishes stale pre-hide rows on <Activity> reveal when rows updated or were revoked while hidden", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.stubGlobal("expo", {
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+    modules: { GoatThreadFeed: { historyRevision: 1, visibleRangeRevision: 1 } },
+  });
+  const unreadItem: GoatBotChatItem = { kind: "unread", id: "unread-divider", count: 1 };
+  const renderActivity = async (
+    mode: "visible" | "hidden",
+    items: ReadonlyArray<GoatBotChatItem>,
+    extra: Partial<GoatBotNativeFeedProps> = {},
+  ) => {
+    root ??= createRoot(container().appendChild(document.createElement("div")));
+    await act(async () => {
+      root!.render(
+        <Activity mode={mode}>
+          <GoatBotNativeFeed {...props(items, { onViewableIndexes: calls.viewable, ...extra })} />
+        </Activity>,
+      );
+    });
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+  };
+
+  // Case 1: divider moves while hidden under <Activity> — must never drain stale pre-hide rows
+  // or bind the new divider barrier to a stale pre-hide retry.
+  await renderActivity("visible", [user("u1", "hi"), bot("b1", "first"), bot("b2", "second")]);
+  feed.hangLeft = 1;
+  await renderActivity("visible", [user("u1", "hi"), bot("b1", "first"), unreadItem, bot("b2", "second")]);
+  await renderActivity("hidden", [user("u1", "hi"), bot("b1", "first"), unreadItem, bot("b2", "second")]);
+  const batchesBeforeReveal = feed.batches.length;
+  const revealAck = Promise.withResolvers<void>();
+  feed.ack = revealAck.promise;
+  await renderActivity("visible", [user("u1", "hi"), unreadItem, bot("b1", "first"), bot("b2", "second")]);
+  // Before the revealed batch acks, an emitted rev 2 range must not settle the divider.
+  await nativeEvent("onVisibleRangeChange", { firstRowId: "u1", lastRowId: "b1", revision: 2 });
+  expect(calls.viewable).not.toHaveBeenCalled();
+
+  feed.ack = null;
+  await act(async () => {
+    revealAck.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  const revealBatches = (feed.batches.slice(batchesBeforeReveal) as RowBatch[]).map((batch) => {
+    const reset = batch.ops.find((op) => op.op === "resetWindow");
+    return reset && "rows" in reset ? reset.rows.map((row) => row.id) : null;
+  });
+  // Exactly one revealed batch with the NEW divider order; never the stale pre-hide order.
+  expect(revealBatches).toEqual([["u1", "unread-divider", "b1", "b2"]]);
+  expect(rows().map((row) => row.id)).toEqual(["u1", "unread-divider", "b1", "b2"]);
+
+  // Case 2: revoked (released=true) while hidden under <Activity> — must publish ZERO batches on reveal.
+  feed.hangLeft = 1;
+  await renderActivity("visible", [
+    user("u1", "hi"),
+    unreadItem,
+    bot("b1", "first"),
+    bot("b2", "second"),
+    bot("b3", "third"),
+  ]);
+  await renderActivity("hidden", [
+    user("u1", "hi"),
+    unreadItem,
+    bot("b1", "first"),
+    bot("b2", "second"),
+    bot("b3", "third"),
+  ]);
+  const applyCallsBeforeRevoke = feed.applyCalls;
+  await renderActivity(
+    "visible",
+    [user("u1", "hi"), unreadItem, bot("b1", "first"), bot("b2", "second"), bot("b3", "third")],
+    { released: true },
+  );
+  expect(feed.applyCalls).toBe(applyCallsBeforeRevoke);
+  expect(byTestId("rn-feed")).not.toBeNull();
+});
+
 it("recovers from a hung initial batch under StrictMode", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   feed.hangLeft = 1;

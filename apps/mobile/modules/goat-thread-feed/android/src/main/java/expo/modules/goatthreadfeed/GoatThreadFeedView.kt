@@ -101,7 +101,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   /** Total side padding of the content column in px; each holder keeps its own 16 dp gutter inside it. */
   private var paddingLeftPx = 0
   private var paddingRightPx = 0
-  private var lastVisibleRange: Triple<String?, String?, Long>? = null
+  private var lastVisibleRange: Pair<String?, String?>? = null
   private var lastThemeJson: String? = null
 
   private val density = resources.displayMetrics.density
@@ -647,13 +647,13 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     reportHistory()
     val first = layout.findFirstVisibleItemPosition()
     val last = layout.findLastVisibleItemPosition()
-    val range = Triple(model.rows.getOrNull(first)?.id, model.rows.getOrNull(last)?.id, model.revision)
+    val range = Pair(model.rows.getOrNull(first)?.id, model.rows.getOrNull(last)?.id)
     if (range == lastVisibleRange) return
     lastVisibleRange = range
     val payload = HashMap<String, Any>(3)
     range.first?.let { payload["firstRowId"] = it }
     range.second?.let { payload["lastRowId"] = it }
-    payload["revision"] = range.third
+    payload["revision"] = model.revision
     onVisibleRangeChange(payload)
   }
 

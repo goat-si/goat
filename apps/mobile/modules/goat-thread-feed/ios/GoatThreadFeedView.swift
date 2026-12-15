@@ -52,7 +52,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var insetBottom: CGFloat = 0
   /// Side padding of the content column; each cell keeps its own gutter inside it.
   private let sideInsets = FeedSideInsets()
-  private var lastVisibleRange: (ExactRowID?, ExactRowID?, Int)?
+  private var lastVisibleRange: (ExactRowID?, ExactRowID?)?
   private var lastThemeJson: String?
   private var observers: [NSObjectProtocol] = []
 
@@ -821,8 +821,8 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       }
     }
 
-    let range = (firstVisible, lastVisible, model.revision)
-    if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1, last.2 == range.2 { return }
+    let range = (firstVisible, lastVisible)
+    if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1 { return }
     lastVisibleRange = range
     onVisibleRangeChange([
       "firstRowId": firstVisible?.raw ?? NSNull(),
