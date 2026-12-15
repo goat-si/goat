@@ -1,6 +1,6 @@
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { bootRetry, shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { type BotRowData, type HostState } from "../host/store.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
@@ -56,6 +56,10 @@ export function botRowsEqual(a: BotRowData[], b: BotRowData[]): boolean {
 
 function subscribeDesktopDownReason(cb: () => void): () => void {
   return subscribeDesktopHostEndpoint(cb);
+}
+
+function readDesktopHostDown(): boolean {
+  return desktopHostEndpoint()?.status === "down";
 }
 
 function readDesktopDownReason(): string | null {
@@ -144,13 +148,24 @@ export function Disconnected() {
  */
 export function BootDisconnected() {
   const webT = useWebT();
+  const client = useClient();
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
+  const hostDown = useSyncExternalStore(subscribeDesktopDownReason, readDesktopHostDown, () => false);
   if (refused) {
     return <BootScreen busy={false}><p className="goat-boot-text" role="alert">{webT("app.deviceRefused")}</p></BootScreen>;
   }
   if (downReason !== null) return <BootScreen busy={false}><HostDownDiagnostic /></BootScreen>;
-  return <BootScreen phase="connecting" />;
+  if (hostDown) {
+    // The desktop reported the host down without a reason (hostEndpoint.ts HOST_DOWN): no retry is under way here.
+    return (
+      <BootScreen busy={false}>
+        <p className="goat-boot-text" role="alert" data-boot-host-down="">{webT("app.boot.hostDown")}</p>
+        <div style={DOWN_HINT_STYLE}>{hostStartRetryHint(webT)}</div>
+      </BootScreen>
+    );
+  }
+  return <BootScreen phase="connecting" retry={bootRetry(client)} />;
 }
 
 /** Why the desktop's host stopped for good and how to retry, while the page is not connected: a port another app holds

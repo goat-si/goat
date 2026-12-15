@@ -163,6 +163,11 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
   return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
 
+/** How a boot screen tries again: undefined (reload) on the desktop, a reconnect where a reload would drop the token. */
+export function bootRetry(client: HostClient): (() => void) | undefined {
+  return typeof window !== "undefined" && window.goat2Host ? undefined : () => client.reconnectNow();
+}
+
 // The popout does not mount Workspace. Subscribe here too, before either composer
 // can accept text or files, and keep the authenticated shell through later refreshes.
 function InitialAccount({ children, offline }: { children: ReactNode; offline: ReactNode }) {
@@ -170,7 +175,8 @@ function InitialAccount({ children, offline }: { children: ReactNode; offline: R
   const client = useClient();
   const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
   if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
-  return closed && offline ? offline : <BootScreen phase="starting" />;
+  // A desktop page reloads to retry (its preload hands the token back); a ?host= page reconnects in place.
+  return closed && offline ? offline : <BootScreen phase="starting" retry={bootRetry(client)} />;
 }
 
 export function HostProvider({ value, children, offline }: { value: HostContextValue; children: ReactNode; offline?: ReactNode }) {

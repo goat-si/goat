@@ -1,6 +1,7 @@
 {
   "app.boot.connecting": "Conectando con el host de GOAT…",
-  "app.boot.reload": "Recargar",
+  "app.boot.hostDown": "El host local de GOAT se detuvo.",
+  "app.boot.retry": "Reintentar",
   "app.boot.slow": "Esto está tardando más de lo habitual.",
   "app.boot.starting": "Iniciando GOAT…",
   "app.botChatTabs.close": "Cerrar chat",

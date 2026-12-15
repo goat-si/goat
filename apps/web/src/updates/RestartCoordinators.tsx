@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   desktopReleasePageUrl,
   useDesktopUpdates,
@@ -199,6 +199,16 @@ export function RestartProgressOverlay({
     };
   }, [active, startedAtMs, canCancel, desktop, nowMs]);
 
+  // The overlay is modal: focus moves into it when it appears and returns where it was when it goes.
+  const holdFocus = useCallback((node: HTMLDivElement | null) => {
+    if (node === null) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    node.focus();
+    return () => {
+      if (previous?.isConnected) previous.focus();
+    };
+  }, []);
+
   if (!active || state === null) return null;
 
   const stalled = state.restart?.stalled === true || elapsedSeconds >= OVERLAY_STALLED_REVEAL_S;
@@ -216,10 +226,14 @@ export function RestartProgressOverlay({
       data-restart-progress-overlay=""
       data-restart-status={state.status}
       data-restart-stalled={stalled ? "true" : "false"}
+      ref={holdFocus}
+      tabIndex={-1}
+      onKeyDown={containTab}
       className="goat-boot"
       style={{
         zIndex: "var(--z-index-modal, 50)",
         backgroundColor: "var(--goat2-bg)",
+        outline: "none",
         animation: "goat-boot-in var(--duration-exit, 150ms) ease-out both",
       }}
     >
@@ -296,6 +310,24 @@ export function RestartProgressOverlay({
       </BootBelow>
     </div>
   );
+}
+
+/** Keeps Tab inside the restart overlay: the workspace behind it is covered and must not take focus. */
+function containTab(event: ReactKeyboardEvent<HTMLDivElement>): void {
+  if (event.key !== "Tab") return;
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled]), a[href]")];
+  const first = items[0];
+  const last = items.at(-1);
+  const at = document.activeElement;
+  if (first === undefined || last === undefined) {
+    event.preventDefault();
+  } else if (event.shiftKey && (at === first || at === event.currentTarget)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && at === last) {
+    event.preventDefault();
+    first.focus();
+  }
 }
 
 /**

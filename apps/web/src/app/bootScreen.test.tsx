@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GOAT_MARK_HORNS_PATH,
   GOAT_MARK_HORNS_SOFTEN_WIDTH,
@@ -84,6 +84,12 @@ describe("index.html boot shell", () => {
     expect(root).toContain('stroke-width="' + GOAT_MARK_PEAK_WIDTH + '"');
   });
 
+  it("offers a reload when the bundle never takes over, after the same 15 s delay as the React copy", () => {
+    const root = /<div id="root">([\s\S]*?)<\/div><script/.exec(INDEX)?.[1] ?? "";
+    expect(root).toMatch(/<div class="goat-boot-late" data-boot-stalled="html">[\s\S]*<a class="goat-boot-button" href="" data-boot-reload="html">/);
+    expect(style).toMatch(/\.goat-boot-late\{[^}]*calc\(15s \+ var\(--goat-boot-t,0s\)\)/);
+  });
+
   it("stays inside the page CSP and a small footprint: no inline script, no external URL, under 3 KB of style", () => {
     for (const [tag] of INDEX.matchAll(/<script\b[^>]*>/g)) expect(tag).toMatch(/\bsrc=/);
     expect(style).not.toMatch(/url\(|https?:/);
@@ -130,7 +136,7 @@ describe("React boot states", () => {
     expect(boot?.querySelector("[role=status]")?.textContent).toBe(ko["app.boot.connecting"]);
     expect(boot?.querySelector("[data-boot-line]")).not.toBeNull();
     expect(boot?.querySelector("[data-boot-stalled]")?.textContent).toContain(ko["app.boot.slow"]);
-    expect(boot?.querySelector("[data-boot-reload]")?.textContent).toBe(ko["app.boot.reload"]);
+    expect(boot?.querySelector("[data-boot-retry]")?.textContent).toBe(ko["app.boot.retry"]);
   });
 
   it("drops the busy hairline and shows why when the desktop reports the host down for good", () => {
@@ -139,7 +145,32 @@ describe("React boot states", () => {
     expect(boot?.querySelector(".goat-boot-mark")).not.toBeNull();
     expect(boot?.querySelector("[data-boot-line]")).toBeNull();
     expect(boot?.querySelector("[data-host-down-reason]")?.textContent).toContain("goat2-host exited with code 101");
-    expect(boot?.querySelector("[data-boot-reload]")).toBeNull();
+    expect(boot?.querySelector("[data-boot-retry]")).toBeNull();
+  });
+
+  it("never says it is connecting when the desktop reports the host down without a reason", () => {
+    const container = offline({ wsUrl: null, token: null, status: "down" });
+    const boot = container.querySelector("[data-boot-shell=react]");
+    expect(boot?.getAttribute("data-boot-phase")).toBe("");
+    expect(boot?.querySelector("[data-boot-line]")).toBeNull();
+    expect(boot?.querySelector("[data-boot-host-down]")?.textContent).toBe("GOAT's local host stopped.");
+    expect(boot?.textContent).not.toContain("Connecting");
+  });
+
+  it("retries a ?host= page in place: a reload would lose the token its address no longer carries", () => {
+    const loc = new URL("http://localhost/?host=ws%3A%2F%2F127.0.0.1%3A9") as unknown as Location;
+    const host = createHostFromLocation(loc) as HostContextValue;
+    const reconnect = vi.spyOn(host.client, "reconnectNow").mockImplementation(() => undefined);
+    const container = mount(
+      <HostProvider value={host} offline={<BootDisconnected />}>
+        <div />
+      </HostProvider>,
+      () => host.client.close(),
+    );
+    const retry = container.querySelector<HTMLButtonElement>("[data-boot-retry]");
+    expect(retry).not.toBeNull();
+    act(() => retry?.click());
+    expect(reconnect).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -151,6 +182,9 @@ describe("Desktop update restart", () => {
     const bridge: Partial<Goat2DesktopBridge> = { getUpdateState: async () => state, onUpdateState: () => () => {} };
     const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
     await store.refresh();
+    const before = document.createElement("button");
+    document.body.appendChild(before);
+    before.focus();
     const container = mount(<RestartProgressOverlay store={store} nowMs={() => 2_000} />);
     const overlay = container.querySelector<HTMLElement>("[data-restart-progress-overlay]");
     expect(overlay?.classList.contains("goat-boot")).toBe(true);
@@ -159,5 +193,10 @@ describe("Desktop update restart", () => {
     expect(overlay?.querySelector(".goat-boot-mark")).not.toBeNull();
     expect(overlay?.querySelector("[data-boot-line]")).not.toBeNull();
     expect(overlay?.querySelector(".goat-boot-below [data-restart-step-copy]")?.textContent).toBe("Saving thread state…");
+    // Modal: focus moves into the overlay and comes back when it goes.
+    expect(document.activeElement).toBe(overlay);
+    cleanups.pop()?.();
+    expect(document.activeElement).toBe(before);
+    before.remove();
   });
 });
