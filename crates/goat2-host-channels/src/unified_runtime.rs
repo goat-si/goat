@@ -271,6 +271,15 @@ pub struct UnifiedChannelSupervisor {
 }
 
 impl UnifiedChannelSupervisor {
+    #[cfg(test)]
+    pub(crate) async fn test_telegram_frame(
+        &self,
+        sink: &Arc<dyn UnifiedChannelInboundSink>,
+        frame: Value,
+    ) -> Result<(), String> {
+        handle_bridge_frame(&self.deps, sink, BridgeInboundFrame::TelegramUpdate(frame)).await
+    }
+
     #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit dependency injection from UnifiedBotChannelsManager
     pub fn new(
         slack: Arc<SlackChannelManager>,
@@ -3335,16 +3344,5 @@ mod flusher_adaptive_tests {
         );
         let _ = shutdown_tx.send(true);
         let _ = task.await;
-    }
-}
-
-#[cfg(test)]
-impl UnifiedChannelSupervisor {
-    pub(crate) async fn test_telegram_frame(
-        &self,
-        sink: &Arc<dyn UnifiedChannelInboundSink>,
-        frame: Value,
-    ) -> Result<(), String> {
-        handle_bridge_frame(&self.deps, sink, BridgeInboundFrame::TelegramUpdate(frame)).await
     }
 }
