@@ -12,13 +12,13 @@ Even unscoped groups can appear inside projects. Keep that entire path independe
 
 - Keep an ordered array of {id, title, collapsed, members} and a hideInProjects boolean
   (default false) in a versioned sidebar localStorage key. Members are existing scoped
-  sidebar keys (environment and thread), independent of project, folder, instructions
+  sidebar keys (machine and thread), independent of project, folder, instructions
   and host groups. Allow one top-level section per thread. Adding to another transfers
   the shortcut. Remove and confirmed delete discard only local references. Reject stale
   targets, empty names and malformed records. Retain missing members across paging,
   filtering and reconnect. Notify same-window subscribers and handle storage events.
   When storage is blocked keep the current session usable. No host, Rust or mobile changes.
-- In Projects view above Pinned and Projects, including the empty view, show + New section,
+- In Projects view after Pinned and above Projects, including the empty view, show + New section,
   collapsible named headers, counts, an overflow menu (rename, move up/down, delete)
   and a persisted visibility choice. Use existing semantic styles and orchestration strings.
   Resolve shortcuts against scoped loaded shells, including project-less chats. Use a compact
@@ -38,3 +38,15 @@ Even unscoped groups can appear inside projects. Keep that entire path independe
   Light/Dark renders before and after, affected Web suites, all catalogs, recursive
   typecheck, oxlint, ratchets, production build, bundle, discipline and diff checks.
   Require independent design and exact-head reviews with zero P0/P1 before publication.
+
+## D-1 corrections
+
+The first review of `fb1679b25a` found two P1 issues. Preserve Pinned first as
+required by DESIGN.md §4.3. On this base, `packages/goat2-client/src/hostClient/connection.ts:51`
+already groups missing thread keys by machine. Store its canonical threadKey(card.id,
+card.machine) directly. When the client has synchronized a partial card feed, including
+on reconnect, request saved keys via lookupProjectCards, independent of project expansion.
+Resolve returned cards through the normal scoped sidebar partition. Keep unavailable
+references without suppressing unrelated rows or spinning retry loops. Test a cold
+off-page shortcut through the live client fixture and count hidden members once before
+project grouping and pageWindow. GOAT 1 `916b5ccc1b2` Sidebar.tsx:1657–1681 has fixed sections.
