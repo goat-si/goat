@@ -66,3 +66,12 @@ The earlier mobile button measured 42 pt high on the simulator. The app resolves
 The paired harness now accepts `--open-thread persistence`. It selects only Replay and a local protocol fixture with an empty Codex home. `--no-seed`, `--live-turn` and `--live-model` are rejected for this scene. The first smoke showed why an unimplemented Goal read blocks pause. A confirmed empty Goal response lets the real engine verify eligibility. With `--platform none` the harness verified a running turn, a confirmed interruption, resume with a fresh run, rejection of the old run and a normal stop without a resume marker. The host checks and the Pause command have no production exceptions. All 33 harness tests passed.
 
 The PR contains the paired simulator proof on the submitted commit. NOT RUN: live provider, physical phone, Android emulator, packaged desktop or distribution.
+
+## Web first frame
+
+On `9471ba6181d`, the threads view with a terminal drawer was 2,960,473 bytes gzipped. The existing
+limit is 2,960,000. Passing the action elements straight into a banner builder removed the intermediate
+action records and a component boundary. The same production build measured 2,959,773 bytes. Neither
+the size limit nor when the controls are available changed. The 15 bundle checks, 99 web tests and
+three browser scenarios passed. Both light-theme running screenshots were byte-identical to the prior
+render. The separate mobile file sharing case passed in isolation and with the banner tests.
