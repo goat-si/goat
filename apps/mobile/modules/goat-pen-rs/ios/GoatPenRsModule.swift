@@ -26,7 +26,7 @@ public final class GoatPenRsModule: Module {
   /// Built on the first attachSocket: a launch that never attaches runs no Rust code.
   /// Guarded by lock.
   private var sockets: GoatClientCoreSockets?
-  /// Built on the first penOpenSocket: default `"go"` launches run zero Rust transport code.
+  /// Pairing, idle launches and recovery launches do not construct a transport.
   /// Guarded by lock.
   private var transport: GoatPenTransportBridge?
   private var destroyed = false
@@ -56,6 +56,9 @@ public final class GoatPenRsModule: Module {
     cfg.channel = isDevBuild ? .dev : .release
     cfg.enforceRelayAllowlist = true
     let created = GoatPenTransportBridge(config: cfg, emit: { name, body in
+      if isDevBuild && name == "onPenSocketOpen" {
+        NSLog("GoatPenRs machine socket opened")
+      }
       events.send(name, body)
     })
     transport = created
@@ -159,7 +162,7 @@ public final class GoatPenRsModule: Module {
       ]
     }
 
-    // Stage 4 experimental mobile Rust Pen transport (sync-only FFI, default off behind switch).
+    // Default transport for machine WebSockets on linked builds.
     Function("penTransportAvailable") { () -> Bool in
       return true
     }

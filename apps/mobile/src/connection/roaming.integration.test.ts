@@ -50,7 +50,10 @@ import { clearDefaultGoat2ThreadCursorStoreForTests } from "../../../../packages
 import { subscribeThreadItems } from "../../../../packages/client-runtime/src/rpc/client.ts";
 import * as RpcHttp from "../../../../packages/client-runtime/src/rpc/http.ts";
 import * as RpcSession from "../../../../packages/client-runtime/src/rpc/session.ts";
+import { resetHotShellStoreForTests } from "../persistence/hot-shell-store";
 import { createOfflineRevocation } from "./offlineRevocation";
+import { resetRustPenAdapterCacheForTests } from "./penTransportBridge";
+import { roamingRustNative } from "./roaming-rust.test-support";
 import {
   createMobilePenSocket,
   layerConnectivity,
@@ -75,6 +78,7 @@ const os = vi.hoisted(() => {
     };
   }
   return {
+    rust: null as ReturnType<typeof roamingRustNative> | null,
     platform: "ios",
     app: events<string>(),
     blur: events<string>(),
@@ -86,6 +90,8 @@ const os = vi.hoisted(() => {
   };
 });
 const pen = vi.hoisted(() => ({
+  lanCandidates: () => [],
+  isMachineSocketCapEnforced: () => false,
   openSocket: vi.fn(),
   closeSocket: vi.fn(),
   onSocketMessage: vi.fn(),
@@ -105,7 +111,9 @@ const pen = vi.hoisted(() => ({
   forgetRelayWinners: vi.fn(async () => {}),
 }));
 vi.mock("@goat/mobile-pen-native", () => pen);
-vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) => name === "GoatPenRs" ? os.rust?.native ?? null : null,
+}));
 vi.mock("expo-network", () => ({
   getNetworkStateAsync: os.read,
   addNetworkStateListener: os.network.listen,
@@ -194,7 +202,7 @@ const cuts = history.filter((line) => line.type === "run.finished").map((line) =
 // Capture before run() installs fake timers. Only readiness polling uses wall time.
 const scheduleRealTimer = globalThis.setTimeout;
 
-function transport() {
+function transport(linked: boolean) {
   const hosts = new Map<string, ReturnType<typeof makeHostDouble>>();
   const writes: ClientFrame[] = [];
   const silent = new Set<string>();
@@ -203,8 +211,7 @@ function transport() {
   const refused = vi.fn(revocation.refused);
   let through = cuts[0]!;
   pen.openSocket.mockImplementation(async () => String(pen.openSocket.mock.calls.length));
-  pen.onSocketMessage.mockImplementation((id: string, receive: (msg: { text: string }) => void) => {
-    // The native bridge queues phone_hello until this listener attaches.
+  function openHost(id: string) {
     const host = makeHostDouble({
       command: () => undefined, // the command reached the peer, the acknowledgement never comes back
       subscriptions: {
@@ -237,6 +244,11 @@ function transport() {
       },
     });
     hosts.set(id, host);
+    return host;
+  }
+  pen.onSocketMessage.mockImplementation((id: string, receive: (msg: { text: string }) => void) => {
+    // The native bridge queues phone_hello until this listener attaches.
+    const host = openHost(id);
     const listener = (event: { type?: string; data?: unknown }) =>
       receive({ text: String(event.data) });
     host.socket.addEventListener("message", listener);
@@ -254,11 +266,30 @@ function transport() {
   pen.closeSocket.mockImplementation(async (id: string, code: number, reason: string) =>
     hosts.get(id)!.socket.close(code, reason),
   );
-  pen.sendText.mockImplementation(async (id: string, text: string) => {
+  function write(id: string, text: string) {
     writes.push(JSON.parse(text));
     if (!silent.has(id)) hosts.get(id)!.socket.send(text);
-  });
+  }
+  pen.sendText.mockImplementation(async (id: string, text: string) => write(id, text));
+  // Clean install, no transport preference. An unlinked build must fall back to Go.
+  resetHotShellStoreForTests(undefined, { durable: true });
+  const rust = linked ? roamingRustNative(openHost, write) : null;
+  os.rust = rust;
   return {
+    rust,
+    expectOpens(count: number) {
+      if (!rust) {
+        expect(pen.openSocket).toHaveBeenCalledTimes(count);
+        return;
+      }
+      expect(pen.openSocket).not.toHaveBeenCalled();
+      expect(pen.sendText).not.toHaveBeenCalled();
+      expect(rust.native.penOpenSocket).toHaveBeenCalledTimes(count);
+      expect(rust.native.penOpenSocket).toHaveBeenCalledWith(
+        expect.objectContaining({ nodeId: target.nodeId, service: "goat2", wsPath: "/ws" }),
+      );
+      expect(rust.native.penSendText).toHaveBeenCalled();
+    },
     hosts,
     writes,
     silent,
@@ -290,8 +321,8 @@ const tick = (ms: number) =>
     yield* settle;
   });
 
-const setup = Effect.gen(function* () {
-  const link = transport();
+const setupFor = (linked: boolean) => Effect.gen(function* () {
+  const link = transport(linked);
   // Registered first so this runs after supervisor and stream finalizers.
   yield* Effect.addFinalizer(() => Effect.sync(() => {
     for (const host of link.hosts.values()) {
@@ -392,7 +423,17 @@ const setup = Effect.gen(function* () {
   };
 });
 
+const setup = setupFor(false);
+const builds = [
+  { name: "Go fallback", linked: false },
+  { name: "Rust default", linked: true },
+];
+
 afterEach(() => {
+  resetRustPenAdapterCacheForTests();
+  resetHotShellStoreForTests();
+  if (os.rust) expect(os.rust.listeners.size).toBe(0);
+  os.rust = null;
   vi.useRealTimers();
   vi.clearAllMocks();
   files.clear();
@@ -414,10 +455,10 @@ function run<A, E>(program: Effect.Effect<A, E, import("effect/Scope").Scope>) {
   return Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(TestClock.layer())));
 }
 
-it("keeps a responsive session through a short wake and a Wi-Fi to cellular change", () =>
+it.each(builds)("$name keeps a responsive session through a short wake and a Wi-Fi to cellular change", ({ linked }) =>
   run(
     Effect.gen(function* () {
-      const h = yield* setup;
+      const h = yield* setupFor(linked);
       const before = h.writes.length;
       app("background");
       yield* tick(2_000);
@@ -426,20 +467,21 @@ it("keeps a responsive session through a short wake and a Wi-Fi to cellular chan
       network("CELLULAR");
       yield* tick(2_000);
       expect(pen.forgetRelayWinners).toHaveBeenCalled();
+      if (h.rust) expect(h.rust.native.penForgetRelayWinners).toHaveBeenCalled();
       expect(h.writes.slice(before).some((frame) => frame.type === "subscribe_host_status")).toBe(
         true,
       );
       expect(h.writes.filter((frame) => frame.type === "subscribe_thread")).toHaveLength(1);
-      expect(pen.openSocket).toHaveBeenCalledTimes(1);
+      h.expectOpens(1);
       expect(h.synced()).toBe(1);
       expect(yield* h.state).toMatchObject({ phase: "connected", generation: 1 });
     }),
   ));
 
-it("resumes twice from the last applied cursor and never replays an unacknowledged mobile send", () =>
+it.each(builds)("$name resumes twice from the last applied cursor and never replays an unacknowledged mobile send", ({ linked }) =>
   run(
     Effect.gen(function* () {
-      const h = yield* setup;
+      const h = yield* setupFor(linked);
       const send = yield* startThreadTurn({
         threadId,
         commandId: CommandId.make("roam-once"),
@@ -507,7 +549,7 @@ it("resumes twice from the last applied cursor and never replays an unacknowledg
       expect(h.writes.filter((f) => f.type === "send_input")).toMatchObject([
         { clientRequestId: "roam-once" },
       ]);
-      expect(pen.openSocket).toHaveBeenCalledTimes(3);
+      h.expectOpens(3);
     }),
   ));
 
@@ -907,18 +949,23 @@ it("ignores Android standby churn for ten minutes, then recovers on a native-onl
     }),
   ));
 
-it("honors an explicit refusal from a replacement dial while the old path stays silent", () =>
+it.each(builds)("$name honors an explicit refusal from a replacement dial while the old path stays silent", ({ linked }) =>
   run(
     Effect.gen(function* () {
-      const h = yield* setup;
+      const h = yield* setupFor(linked);
       h.silent.add("1");
-      pen.openSocket.mockRejectedValue(
-        Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), {
-          code: "ERR_PEN_REFUSED",
-        }),
-      );
+      if (h.rust) {
+        h.rust.revoke();
+      } else {
+        pen.openSocket.mockRejectedValue(
+          Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), {
+            code: "ERR_PEN_REFUSED",
+          }),
+        );
+      }
       network("CELLULAR");
       yield* tick(4_000);
+      expect(h.refused.mock.calls).toEqual([["machine", "ref"]]);
       expect(h.wipeRevoked.mock.calls).toEqual([["machine"]]);
       expect(yield* h.state).toMatchObject({
         phase: "blocked",
@@ -926,7 +973,7 @@ it("honors an explicit refusal from a replacement dial while the old path stays 
       });
       expect(Option.isNone(yield* SubscriptionRef.get(h.session))).toBe(true);
       expect(h.hosts.get("1")!.socket.readyState).toBe(3);
-      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+      h.expectOpens(2);
     }),
   ));
 

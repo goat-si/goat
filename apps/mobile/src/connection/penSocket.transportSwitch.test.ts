@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { createMemoryKvBackend, resetHotShellStoreForTests } from "../persistence/hot-shell-store";
 import {
   markPenTransportRustActivated,
+  notifyPenTransportAppForegrounded,
   penTransportLaunch,
   resetPenTransportSwitchForTests,
 } from "./penTransportSwitch";
@@ -75,8 +76,6 @@ describe("PenSocket machine transport dispatch", () => {
 
   it("dispatches machine sockets to Rust when linked, while keeping pairing sockets on Go", async () => {
     const kv = createMemoryKvBackend();
-    penTransportLaunch({ kv, isDurable: () => true });
-    resetPenTransportSwitchForTests();
     expect(penTransportLaunch({ kv, isDurable: () => true }).active).toBe("rust");
 
     const rustSock = {
@@ -90,7 +89,6 @@ describe("PenSocket machine transport dispatch", () => {
     };
     rustAdapterMock.current = rustSock;
 
-    // 1. Machine socket -> Rust!
     const machineSock = new PenSocket({
       nodeId: "node-rust",
       noisePub: "pub",
@@ -102,7 +100,6 @@ describe("PenSocket machine transport dispatch", () => {
     });
     expect(goNative.openSocket).not.toHaveBeenCalled();
 
-    // 2. Pairing socket -> still Go!
     const pairingSock = new PenSocket({
       nodeId: "node-pair",
       noisePub: "pub",
@@ -119,10 +116,32 @@ describe("PenSocket machine transport dispatch", () => {
     pairingSock.close();
   });
 
-  it("reads current LAN hints on every Rust probe and admits cache-only reconnects", async () => {
+  it("does not start a parallel Go connection when background promotion cannot write", async () => {
     const kv = createMemoryKvBackend();
     penTransportLaunch({ kv, isDurable: () => true });
-    resetPenTransportSwitchForTests();
+    const openSocket = vi.fn(async () => "rust-background");
+    rustAdapterMock.current = { ...goNative, openSocket };
+    const options = {
+      nodeId: "background", noisePub: "pub", relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "priv",
+    };
+    const initial = new PenSocket({ ...options, isForeground: () => false });
+    await vi.waitFor(() => expect(initial.readyState).toBe(1));
+    const write = vi.spyOn(kv, "setStringSync").mockImplementation(() => { throw new Error("busy"); });
+    notifyPenTransportAppForegrounded();
+    const racer = new PenSocket({ ...options, isForeground: () => true, racing: true });
+    await vi.waitFor(() => expect(racer.readyState).toBe(3));
+    expect(initial.readyState).toBe(1);
+    expect(goNative.openSocket).not.toHaveBeenCalled();
+    expect(openSocket).toHaveBeenCalledOnce();
+    write.mockRestore();
+    notifyPenTransportAppForegrounded();
+    expect(penTransportLaunch().effectiveBackend).toBe("rust");
+    initial.close();
+  });
+
+  it("reads current LAN hints on every Rust probe and admits cache-only reconnects", async () => {
+    const kv = createMemoryKvBackend();
     penTransportLaunch({ kv, isDurable: () => true });
     const openSocket = vi.fn(async () => "rs-probe");
     rustAdapterMock.current = { ...goNative, openSocket };
@@ -142,8 +161,6 @@ describe("PenSocket machine transport dispatch", () => {
 
   it("falls back to Go cleanly without burning crash budget when GoatPenRs is unlinked", async () => {
     const kv = createMemoryKvBackend();
-    penTransportLaunch({ kv, isDurable: () => true });
-    resetPenTransportSwitchForTests();
     expect(penTransportLaunch({ kv, isDurable: () => true }).active).toBe("rust");
 
     rustAdapterMock.current = null;
