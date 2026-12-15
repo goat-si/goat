@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useState } from "react";
-import { Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
@@ -59,7 +59,7 @@ export function MobileBoardHost({
   const patch = controller.state.patch;
   const key = `${environmentId}:${threadId}`;
   const overview = (
-    <ScrollView>
+    <>
       <MobileBoardOverview patch={patch} controller={controller} canOperate={canOperateThread} />
       <MobileBoardAttention
         patch={patch}
@@ -68,7 +68,7 @@ export function MobileBoardHost({
           setJumpNonce((value) => value + 1);
         }}
       />
-    </ScrollView>
+    </>
   );
   const timeline = (
     <MobileBoardTimeline patch={patch} jumpSeq={jumpSeq} jumpNonce={jumpNonce} onShown={shown} />
@@ -100,34 +100,30 @@ export function MobileBoardHost({
             <MobileBoardAdaptiveSplit
               overview={overview}
               detail={timeline}
-              compact={
-                <View className="flex-1">
-                  {overview}
-                  {timeline}
-                </View>
+              footer={
+                <>
+                  <MobileBoardSteer
+                    titles={Object.fromEntries(
+                      shells
+                        .filter((shell) => shell.environmentId === environmentId)
+                        .map((shell) => [shell.id, shell.title]),
+                    )}
+                    members={patch.members}
+                    controller={controller}
+                    disabled={boardReadOnly(patch.summary) || !canOperateThread}
+                    draft={drafts[key] ?? ""}
+                    setDraft={(draft) => setDrafts((current) => ({ ...current, [key]: draft }))}
+                  />
+                  {canOperateThread ? (
+                    <MobileBoardRescue
+                      environmentId={environmentId}
+                      members={patch.members}
+                      onClose={() => setOpen(false)}
+                    />
+                  ) : null}
+                </>
               }
             />
-            <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 240 }}>
-              <MobileBoardSteer
-                titles={Object.fromEntries(
-                  shells
-                    .filter((shell) => shell.environmentId === environmentId)
-                    .map((shell) => [shell.id, shell.title]),
-                )}
-                members={patch.members}
-                controller={controller}
-                disabled={boardReadOnly(patch.summary) || !canOperateThread}
-                draft={drafts[key] ?? ""}
-                setDraft={(draft) => setDrafts((current) => ({ ...current, [key]: draft }))}
-              />
-              {canOperateThread ? (
-                <MobileBoardRescue
-                  environmentId={environmentId}
-                  members={patch.members}
-                  onClose={() => setOpen(false)}
-                />
-              ) : null}
-            </ScrollView>
           </View>
         ) : null}
       </MobileBoardSheet>

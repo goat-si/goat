@@ -37,14 +37,17 @@ vi.mock("react-native", () => ({
   View: ({
     children,
     style,
+    className,
     onLayout,
   }: {
     children?: ReactNode;
     style?: object;
+    className?: string;
     onLayout?: (event: unknown) => void;
   }) => (
     <div
       style={style}
+      data-class={className}
       data-layout={onLayout ? "yes" : undefined}
       onClick={
         onLayout
@@ -58,10 +61,19 @@ vi.mock("react-native", () => ({
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) =>
     visible ? <div>{children}</div> : null,
-  ScrollView: forwardRef(({ children }: { children?: ReactNode }, ref) => {
-    useImperativeHandle(ref, () => ({ scrollTo: layout.scrollTo }));
-    return <div>{children}</div>;
-  }),
+  ScrollView: forwardRef(
+    (
+      { children, className, style }: { children?: ReactNode; className?: string; style?: object },
+      ref,
+    ) => {
+      useImperativeHandle(ref, () => ({ scrollTo: layout.scrollTo }));
+      return (
+        <div data-scroll="yes" data-class={className} style={style}>
+          {children}
+        </div>
+      );
+    },
+  ),
   Text: ({
     children,
     style,
@@ -191,21 +203,34 @@ describe("mobile board", () => {
     view.cleanup();
     layout.windowWidth = 320;
   });
-  it("uses the measured width to switch panes at 700", () => {
+  it("gives the phone timeline an equal share and scrolls steering with the overview", () => {
+    layout.width = 699;
     const view = render(
       <MobileBoardAdaptiveSplit
         overview={<span>overview</span>}
         detail={<span>detail</span>}
-        compact={<span>compact</span>}
+        footer={<span>footer</span>}
       />,
     );
     const measured = view.container.querySelector('[data-layout="yes"]') as HTMLElement;
     act(() => measured.click());
-    expect(view.container.textContent).toBe("compact");
+    const spanOf = (text: string) =>
+      Array.from(view.container.querySelectorAll("span")).find((item) => item.textContent === text)!;
+    // On a 62% phone sheet a content-sized overview scroll left the timeline 0pt high and the
+    // 240pt steer block below them left the overview about 117pt (GOAT Dev iPhone, Release build).
+    expect(view.container.textContent).toBe("overviewfooterdetail");
+    const scroll = spanOf("overview").closest('[data-scroll="yes"]') as HTMLElement;
+    expect(scroll.dataset.class).toBe("flex-1");
+    expect(scroll.contains(spanOf("footer"))).toBe(true);
+    expect((spanOf("detail").parentElement as HTMLElement).dataset.class).toBe("flex-1");
     layout.width = 700;
     act(() => measured.click());
-    expect(view.container.textContent).toBe("overviewdetail");
+    expect(view.container.textContent).toBe("overviewdetailfooter");
+    const footer = spanOf("footer").closest('[data-scroll="yes"]') as HTMLElement;
+    expect(footer.style.maxHeight).toBe("240px");
+    expect(footer.contains(spanOf("overview"))).toBe(false);
     view.cleanup();
+    layout.width = 699;
   });
   it("keeps a held draft and exposes its status", () => {
     const view = render(
