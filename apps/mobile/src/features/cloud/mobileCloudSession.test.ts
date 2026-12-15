@@ -706,3 +706,121 @@ describe("sign-out retires the key before anything is awaited", () => {
     expect(store.map.get(MOBILE_CLOUD_NOISE_KEY)).toBe(next.noiseKey);
   });
 });
+
+describe("sign-out retires the account key's media inside the identity queue", () => {
+  async function signedInController(overrides: {
+    readonly store?: ReturnType<typeof makeMemoryStore>;
+    readonly retireOwnerMedia?: (phoneKeyRef: string) => Promise<unknown>;
+    readonly pruneAccountMachines?: (phoneKeyRef: string) => Promise<unknown>;
+  }) {
+    const store = overrides.store ?? makeMemoryStore();
+    const fake = makeFakeBridge();
+    let n = 0;
+    fake.bridge.newIdentity = vi.fn(async () => ({ noiseKey: "key-" + ++n, noisePub: "pub-" + n }));
+    const ctrl = createMobileCloudSessionController({
+      store,
+      loadPenBridge: async () => fake.bridge,
+      retireOwnerMedia: overrides.retireOwnerMedia,
+      pruneAccountMachines: overrides.pruneAccountMachines,
+    } as Parameters<typeof createMobileCloudSessionController>[0]);
+    await ctrl.ensurePhoneIdentity();
+    return { ctrl, store };
+  }
+
+  it("deletes the key, retires its media and prunes its machines before a newer session writes a key", async () => {
+    const order: string[] = [];
+    const store = makeMemoryStore();
+    const del = store.deleteItemAsync;
+    store.deleteItemAsync = async (k) => {
+      if (k === MOBILE_CLOUD_NOISE_KEY) order.push("delete");
+      await del(k);
+    };
+    const set = store.setItemAsync;
+    store.setItemAsync = async (k, v) => {
+      if (k === MOBILE_CLOUD_NOISE_KEY) order.push("write " + v);
+      await set(k, v);
+    };
+    let releasePrune!: () => void;
+    const retireOwnerMedia = vi.fn(async (ref: string) => {
+      order.push("retire " + ref);
+      return "committed";
+    });
+    const pruneAccountMachines = vi.fn(async () => {
+      order.push("prune");
+      await new Promise<void>((resolve) => { releasePrune = resolve; });
+    });
+    const { ctrl } = await signedInController({ store, retireOwnerMedia, pruneAccountMachines });
+    order.length = 0;
+
+    const signedOut = ctrl.signOut();
+    const next = ctrl.ensurePhoneIdentity();
+    for (let i = 0; i < 50 && order.length < 3; i++) {
+      // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory microtasks run; it waits for no clock or child.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(order).toEqual(["delete", "retire " + MOBILE_CLOUD_NOISE_KEY, "prune"]);
+    releasePrune();
+    await signedOut;
+    const fresh = await next;
+    expect(order).toEqual(["delete", "retire " + MOBILE_CLOUD_NOISE_KEY, "prune", "write " + fresh.noiseKey]);
+    expect(ctrl.getSnapshot().error).toBeNull();
+  });
+
+  it("retires nothing when the key could not be deleted, and still prunes and reports it", async () => {
+    const store = makeMemoryStore();
+    store.deleteItemAsync = async (k) => {
+      if (k === MOBILE_CLOUD_NOISE_KEY) throw new Error("keychain locked");
+      store.map.delete(k);
+    };
+    const retireOwnerMedia = vi.fn(async () => "committed");
+    const pruneAccountMachines = vi.fn(async () => undefined);
+    const { ctrl } = await signedInController({ store, retireOwnerMedia, pruneAccountMachines });
+    await ctrl.signOut();
+    expect(retireOwnerMedia).not.toHaveBeenCalled();
+    expect(pruneAccountMachines).toHaveBeenCalledWith(MOBILE_CLOUD_NOISE_KEY);
+    expect(ctrl.getSnapshot().error).toMatch(/could not be erased/);
+  });
+
+  it("reports a retirement that native did not commit and still prunes", async () => {
+    const retireOwnerMedia = vi.fn(async () => {
+      throw new Error("The signed-out account's media could not be stopped on this phone.");
+    });
+    const pruneAccountMachines = vi.fn(async () => undefined);
+    const { ctrl } = await signedInController({ retireOwnerMedia, pruneAccountMachines });
+    await ctrl.signOut();
+    expect(pruneAccountMachines).toHaveBeenCalledTimes(1);
+    expect(ctrl.getSnapshot().status).toBe("signed_out");
+    expect(ctrl.getSnapshot().error).toMatch(/media could not be stopped/);
+  });
+
+  it("runs overlapping sign-outs one after the other, each retiring after its own delete", async () => {
+    const order: string[] = [];
+    const store = makeMemoryStore();
+    const del = store.deleteItemAsync;
+    store.deleteItemAsync = async (k) => {
+      if (k === MOBILE_CLOUD_NOISE_KEY) order.push("delete");
+      await del(k);
+    };
+    const retireOwnerMedia = vi.fn(async () => {
+      order.push("retire");
+      return "committed";
+    });
+    const pruneAccountMachines = vi.fn(async () => {
+      order.push("prune");
+    });
+    const { ctrl } = await signedInController({ store, retireOwnerMedia, pruneAccountMachines });
+    order.length = 0;
+    const first = ctrl.signOut();
+    const second = ctrl.signOut();
+    const next = ctrl.ensurePhoneIdentity();
+    await Promise.all([first, second]);
+    const fresh = await next;
+    expect(order).toEqual(["delete", "retire", "prune", "delete", "retire", "prune"]);
+    expect(store.map.get(MOBILE_CLOUD_NOISE_KEY)).toBe(fresh.noiseKey);
+  });
+
+  it("names the account key with the prefix the media retirement tags", async () => {
+    const { isRetirablePenOwner } = await import("../../connection/penHttpTunnel");
+    expect(isRetirablePenOwner(MOBILE_CLOUD_NOISE_KEY)).toBe(true);
+  });
+});

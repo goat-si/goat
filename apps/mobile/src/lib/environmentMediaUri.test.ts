@@ -91,3 +91,17 @@ it("explains Pen loopback URLs cleanly without leaking pen.invalid as a public a
   );
   expect(loopbackRouteKey(penEnv, "http://localhost:5173/a.png")).toBe("unreachable");
 });
+
+it("keys a resolved Pen media URI by machine, phone key reference and epoch", async () => {
+  const { penMediaStateKey } = await import("./environmentMediaUri");
+  const { retirePenOwnerMedia } = await import("../connection/penHttpTunnel");
+  const url = "http://pen.invalid/api/assets/t/clip.mp4";
+  const account = { nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", phoneKeyRef: "goat.mobile.cloud.noiseKey.v1" };
+  const self = { nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", phoneKeyRef: "goat.pen.key.aaaaaaaaaaaaaaaaaaaaaaaaaa" };
+  const before = penMediaStateKey(url, account);
+  const selfKey = penMediaStateKey(url, self);
+  expect(before).not.toBe(selfKey);
+  await retirePenOwnerMedia(account.phoneKeyRef).catch(() => undefined);
+  expect(penMediaStateKey(url, account)).not.toBe(before);
+  expect(penMediaStateKey(url, self)).toBe(selfKey);
+});

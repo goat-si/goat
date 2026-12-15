@@ -16,6 +16,10 @@ const mocks = vi.hoisted(() => ({
   isMediaProxyAvailable: vi.fn(),
   registerMediaProxyRoute: vi.fn(),
   unregisterMediaProxyRoute: vi.fn(),
+  penOwnerApisAvailable: vi.fn(() => true),
+  penOwnerGeneration: vi.fn(async (_owner: string) => 1),
+  commitPenOwnerRetirement: vi.fn(async (_owner: string) => 2),
+  sweepPenOwner: vi.fn(async (_owner: string, _belowGen: number) => 0),
   files: new Map<string, Uint8Array>(),
   deletedFiles: [] as string[],
   presentations: new Map<string, { readonly connection: { readonly phase: string } }>(),
@@ -38,6 +42,10 @@ vi.mock("@goat/mobile-pen-native", () => ({
   isMediaProxyAvailable: mocks.isMediaProxyAvailable,
   registerMediaProxyRoute: mocks.registerMediaProxyRoute,
   unregisterMediaProxyRoute: mocks.unregisterMediaProxyRoute,
+  penOwnerApisAvailable: mocks.penOwnerApisAvailable,
+  penOwnerGeneration: mocks.penOwnerGeneration,
+  commitPenOwnerRetirement: mocks.commitPenOwnerRetirement,
+  sweepPenOwner: mocks.sweepPenOwner,
 }));
 
 vi.mock("./penRelays", () => ({
@@ -138,11 +146,16 @@ import {
   isPenHttpTunnelEnabled,
   isPenHttpUrl,
   isPenTarget,
+  isRetirablePenOwner,
   MAX_PEN_HTTP_CONCURRENCY,
   MAX_PEN_HTTP_VIDEO_CONCURRENCY,
   peekPenMediaStreamUrl,
   penAwareFetch,
   PenHttpStreamEvictedError,
+  PenOwnerRetiredError,
+  penOwnerEpoch,
+  peekPenAssetCache,
+  retirePenOwnerMedia,
   promotePenAssetFetch,
   resetPenHttpAfterResume,
   resetPenMediaCacheForTests,
@@ -179,6 +192,10 @@ beforeEach(() => {
   mocks.isMediaProxyAvailable.mockReset().mockReturnValue(false);
   mocks.registerMediaProxyRoute.mockReset();
   mocks.unregisterMediaProxyRoute.mockReset().mockResolvedValue(undefined);
+  mocks.penOwnerApisAvailable.mockReset().mockReturnValue(true);
+  mocks.penOwnerGeneration.mockReset().mockResolvedValue(1);
+  mocks.commitPenOwnerRetirement.mockReset().mockResolvedValue(2);
+  mocks.sweepPenOwner.mockReset().mockResolvedValue(0);
   mocks.files.clear();
   mocks.deletedFiles.length = 0;
   mocks.presentations.clear();
@@ -1157,3 +1174,194 @@ it("cancels a paired dial and closes a socket that opens after hangup", async ()
   expect(mocks.cancelOpen).toHaveBeenCalledOnce();
   expect(mocks.closeSocket).toHaveBeenCalledWith("late", 1000, "");
 });
+
+// Retirement of a signed-out account key's media (devlog 2026-12-15-mobile-retired-media-routes.md).
+const ACCOUNT_REF = "goat.mobile.cloud.noiseKey.v1";
+const accountTarget = { ...penTarget, phoneKeyRef: ACCOUNT_REF } as unknown as Goat2PenConnectionTarget;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function waitUntil(what: string, cond: () => boolean): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (cond()) return;
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets in-memory promises settle; it waits for no clock or child.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error("timed out waiting for " + what);
+}
+
+describe("retiring a signed-out account key's media", () => {
+  it("treats the account key reference as retirable and a self-paired key as not", () => {
+    expect(isRetirablePenOwner(ACCOUNT_REF)).toBe(true);
+    expect(isRetirablePenOwner(penTarget.phoneKeyRef)).toBe(false);
+  });
+
+  it("tags account-key requests with the generation read before the key; self-paired requests carry no tag", async () => {
+    const order: string[] = [];
+    mocks.penOwnerGeneration.mockImplementation(async () => {
+      order.push("generation");
+      return 3;
+    });
+    mocks.getItemAsync.mockImplementation(async () => {
+      order.push("key");
+      return "A".repeat(43);
+    });
+    mocks.fetchToSink.mockResolvedValue({ status: 200, headers: {}, contentType: "text/plain", bytesWritten: 1 });
+    mocks.upload.mockResolvedValue({ status: 200, headers: {}, contentType: "text/plain", body: "ok" });
+
+    await fetchPenToSink({ target: accountTarget, path: "/api/a", sinkPath: "file:///cache/a" });
+    expect(order).toEqual(["generation", "key"]);
+    expect(mocks.fetchToSink.mock.calls[0]?.[0]).toMatchObject({ owner: ACCOUNT_REF, ownerGen: 3 });
+    await uploadPenBody({ target: accountTarget, path: "/api/b", bodyText: "x" });
+    expect(mocks.upload.mock.calls[0]?.[0]).toMatchObject({ owner: ACCOUNT_REF, ownerGen: 3 });
+
+    order.length = 0;
+    await fetchPenToSink({ target: penTarget, path: "/api/c", sinkPath: "file:///cache/c" });
+    expect(order).toEqual(["key"]);
+    const selfCall = mocks.fetchToSink.mock.calls[1]?.[0] as Record<string, unknown>;
+    expect("owner" in selfCall || "ownerGen" in selfCall).toBe(false);
+  });
+
+  it("refuses a request whose key read straddled the retirement before any native call", async () => {
+    const key = deferred<string>();
+    mocks.getItemAsync.mockReturnValueOnce(key.promise);
+    const request = fetchPenToSink({ target: accountTarget, path: "/api/a", sinkPath: "file:///cache/a" });
+    await waitUntil("the key read", () => mocks.getItemAsync.mock.calls.length === 1);
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    key.resolve("A".repeat(43));
+    await expect(request).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale success before it is cached and a stale failure before it falls back", async () => {
+    const fetched = deferred<{ status: number; headers: Record<string, string>; contentType: string; bytesWritten: number }>();
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      const result = await fetched.promise;
+      mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3]));
+      return result;
+    });
+    const image = fetchPenAssetToCache({ target: accountTarget, relativeUrl: "/api/assets/t/img.png" });
+    await waitUntil("the account download", () => mocks.fetchToSink.mock.calls.length === 1);
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    fetched.resolve({ status: 200, headers: {}, contentType: "image/png", bytesWritten: 3 });
+    await expect(image).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    expect(peekPenAssetCache(accountTarget, "/api/assets/t/img.png")).toBeNull();
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+
+    const registered = deferred<string>();
+    mocks.registerMediaProxyRoute.mockReturnValueOnce(registered.promise);
+    mocks.isMediaProxyAvailable.mockReturnValue(true);
+    const video = resolvePenMediaStreamUrl({ target: accountTarget, relativeUrl: "/api/assets/t/clip.mp4" });
+    await waitUntil("the account registration", () => mocks.registerMediaProxyRoute.mock.calls.length === 1);
+    expect(mocks.registerMediaProxyRoute.mock.calls[0]?.[0]).toMatchObject({ owner: ACCOUNT_REF });
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    registered.reject(new Error("penbridge: this phone key was signed out"));
+    await expect(video).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels only the account's requests, commits the retirement and sweeps without waiting for it", async () => {
+    const pending = deferred<never>();
+    mocks.fetchToSink.mockReturnValue(pending.promise);
+    const account = fetchPenToSink({ target: accountTarget, path: "/api/a", sinkPath: "file:///cache/a" });
+    const self = fetchPenToSink({ target: penTarget, path: "/api/s", sinkPath: "file:///cache/s" });
+    await waitUntil("both requests", () => mocks.fetchToSink.mock.calls.length === 2);
+    const accountId = (mocks.fetchToSink.mock.calls.find((c) => (c[0] as { owner?: string }).owner === ACCOUNT_REF)?.[0] as { requestId: string }).requestId;
+    mocks.sweepPenOwner.mockReturnValue(new Promise<number>(() => undefined));
+    const before = penOwnerEpoch(ACCOUNT_REF);
+
+    await expect(retirePenOwnerMedia(ACCOUNT_REF)).resolves.toBe("committed");
+    expect(penOwnerEpoch(ACCOUNT_REF)).toBe(before + 1);
+    expect(penOwnerEpoch(penTarget.phoneKeyRef)).toBe(0);
+    expect(mocks.cancelOpen.mock.calls).toEqual([[accountId]]);
+    expect(mocks.commitPenOwnerRetirement).toHaveBeenCalledWith(ACCOUNT_REF);
+    expect(mocks.sweepPenOwner).toHaveBeenCalledWith(ACCOUNT_REF, 2);
+    expect(mocks.commitPenOwnerRetirement.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.sweepPenOwner.mock.invocationCallOrder[0] ?? 0,
+    );
+    pending.reject(new Error("cancelled"));
+    await expect(account).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    await expect(self).rejects.toThrow("cancelled");
+  });
+
+  it("keys media URLs by phone key reference and epoch, so a retired account URL is never handed out again", async () => {
+    mocks.isMediaProxyAvailable.mockReturnValue(true);
+    mocks.registerMediaProxyRoute
+      .mockResolvedValueOnce("http://127.0.0.1:49152/m/t/account-1/clip.mp4")
+      .mockResolvedValueOnce("http://127.0.0.1:49152/m/t/self-1/clip.mp4")
+      .mockResolvedValueOnce("http://127.0.0.1:49152/m/t/account-2/clip.mp4");
+    const path = "/api/assets/t/clip.mp4";
+    const accountUrl = await resolvePenMediaStreamUrl({ target: accountTarget, relativeUrl: path });
+    expect(peekPenMediaStreamUrl(accountTarget, path)).toBe(accountUrl);
+    expect(peekPenMediaStreamUrl(penTarget, path)).toBeNull();
+    const selfUrl = await resolvePenMediaStreamUrl({ target: penTarget, relativeUrl: path });
+    expect(selfUrl).not.toBe(accountUrl);
+
+    mocks.penOwnerGeneration.mockResolvedValue(2);
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    expect(peekPenMediaStreamUrl(accountTarget, path)).toBeNull();
+    expect(peekPenMediaStreamUrl(penTarget, path)).toBe(selfUrl);
+    const next = await resolvePenMediaStreamUrl({ target: accountTarget, relativeUrl: path });
+    expect(next).toBe("http://127.0.0.1:49152/m/t/account-2/clip.mp4");
+    expect(mocks.registerMediaProxyRoute.mock.calls[2]?.[0]).toMatchObject({ owner: ACCOUNT_REF, ownerGen: 2 });
+    expect(mocks.unregisterMediaProxyRoute).not.toHaveBeenCalled();
+  });
+
+  it("on an older native build never proxies account video but still proxies self-paired video", async () => {
+    mocks.penOwnerApisAvailable.mockReturnValue(false);
+    mocks.isMediaProxyAvailable.mockReturnValue(true);
+    mocks.registerMediaProxyRoute.mockResolvedValue("http://127.0.0.1:49152/m/t/self/clip.mp4");
+    mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
+      return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 4 };
+    });
+    const accountUri = await resolvePenMediaStreamUrl({ target: accountTarget, relativeUrl: "/api/assets/t/a.mp4" });
+    expect(accountUri).toMatch(/^file:\/\//);
+    expect(mocks.registerMediaProxyRoute).not.toHaveBeenCalled();
+    const accountCall = mocks.fetchToSink.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect("owner" in accountCall).toBe(false);
+    expect(mocks.penOwnerGeneration).not.toHaveBeenCalled();
+
+    const selfUri = await resolvePenMediaStreamUrl({ target: penTarget, relativeUrl: "/api/assets/t/s.mp4" });
+    expect(selfUri).toBe("http://127.0.0.1:49152/m/t/self/clip.mp4");
+
+    const pending = deferred<never>();
+    mocks.fetchToSink.mockReturnValueOnce(pending.promise);
+    const inFlight = fetchPenToSink({ target: accountTarget, path: "/api/x", sinkPath: "file:///cache/x" });
+    await waitUntil("the account request", () => mocks.fetchToSink.mock.calls.length === 2);
+    await expect(retirePenOwnerMedia(ACCOUNT_REF)).resolves.toBe("unsupported");
+    expect(mocks.cancelOpen).toHaveBeenCalledTimes(1);
+    expect(mocks.commitPenOwnerRetirement).not.toHaveBeenCalled();
+    pending.reject(new Error("cancelled"));
+    await expect(inFlight).rejects.toBeInstanceOf(PenOwnerRetiredError);
+  });
+
+  it("starts a new download for the new epoch instead of joining the retired one", async () => {
+    const first = deferred<never>();
+    mocks.fetchToSink.mockReturnValueOnce(first.promise);
+    const old = fetchPenAssetToCache({ target: accountTarget, relativeUrl: "/api/assets/t/v.mp4" });
+    await waitUntil("the old download", () => mocks.fetchToSink.mock.calls.length === 1);
+    await retirePenOwnerMedia(ACCOUNT_REF);
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([9]));
+      return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 1 };
+    });
+    const fresh = fetchPenAssetToCache({ target: accountTarget, relativeUrl: "/api/assets/t/v.mp4" });
+    // Native fails the cancelled request; it held the one video slot until then.
+    first.reject(new Error("cancelled"));
+    await expect(old).rejects.toBeInstanceOf(PenOwnerRetiredError);
+    await expect(fresh).resolves.toMatch(/^file:\/\//);
+    const [oldSink, newSink] = mocks.fetchToSink.mock.calls.map((c) => (c[0] as { sinkPath: string }).sinkPath);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(2);
+    expect(newSink).not.toBe(oldSink);
+  });
+});
+

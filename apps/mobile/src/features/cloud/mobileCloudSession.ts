@@ -201,9 +201,16 @@ export function createMobileCloudSessionController(deps?: {
   readonly loadPenBridge?: () => Promise<MobileAccountRoomBridge>;
   /** Forgets the Pen machines stored with the account's phone key; the app singleton wires PenMachines. */
   readonly pruneAccountMachines?: (phoneKeyRef: string) => Promise<unknown>;
+  /**
+   * Retires the media work made with the account's phone key once that key is deleted (penHttpTunnel
+   * retirePenOwnerMedia: commits the native retirement and starts its sweep without waiting for the sweep); the app
+   * singleton wires it.
+   */
+  readonly retireOwnerMedia?: (phoneKeyRef: string) => Promise<unknown>;
 }) {
   const store = deps?.store ?? defaultSecureStore;
   const pruneAccountMachines = deps?.pruneAccountMachines;
+  const retireOwnerMedia = deps?.retireOwnerMedia;
   const loadBridge =
     deps?.loadPenBridge ??
     (async () => (await loadPenNative()) as unknown as MobileAccountRoomBridge);
@@ -830,36 +837,61 @@ export function createMobileCloudSessionController(deps?: {
   const signOut = async (): Promise<void> => {
     // Synchronously fence any in-flight subscribeAccountRoom() BEFORE any await!
     sessionGen += 1;
-    // The key's delete joins the identity queue before anything is awaited, so an identity a later session creates (its
-    // write queued after this) can never be deleted by this sign-out, however long the room takes to stop.
-    const keyRetired = withIdentityLock(() => store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY));
+    // The key's delete, the retirement of the media work made with it and the prune of the machines stored with it run
+    // as one step of the identity queue, joined before anything is awaited and independent of the room stop: an
+    // identity a later session creates (its write queued after this), and the machines it stores under the same key
+    // reference, come after all three, so this sign-out never deletes, retires or prunes them however long it takes.
+    const keyStep = withIdentityLock(async () => {
+      let deleted = true;
+      try {
+        await store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY);
+      } catch {
+        // The key may still be used: nothing made with it is retired.
+        deleted = false;
+      }
+      let retireErr: string | null = null;
+      if (deleted && retireOwnerMedia) {
+        try {
+          // Resolves once native committed the retirement (an atomic increment); the sweep runs on its own.
+          await retireOwnerMedia(MOBILE_CLOUD_NOISE_KEY);
+        } catch (err: unknown) {
+          retireErr = sanitizeMobileAuthError(err, "The signed-out account's media could not be stopped on this phone.");
+        }
+      }
+      // Machines stored with the account key could never connect again; forget them.
+      let pruneErr: string | null = null;
+      if (pruneAccountMachines) {
+        try {
+          await pruneAccountMachines(MOBILE_CLOUD_NOISE_KEY);
+        } catch (err: unknown) {
+          pruneErr = sanitizeMobileAuthError(err, "Could not remove this account's machines from the phone.");
+        }
+      }
+      return { deleted, retireErr, pruneErr };
+    });
     const stopErr = await stopAccountRoom();
     // Every item is attempted; a failure is reported instead of leaving the rest behind.
     const wiped = await Promise.allSettled([
       wipeAccountMeta(),
-      keyRetired,
+      keyStep.then(({ deleted }) => {
+        if (!deleted) throw new Error("The account key could not be deleted.");
+      }),
       store.deleteItemAsync(MOBILE_CLOUD_ROOM_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY),
     ]);
     const wipeErr = wiped.some((result) => result.status === "rejected")
       ? "Some account data could not be erased from this phone. Sign in and sign out again to retry."
       : null;
-    // The account key is gone, so machines stored with it could never connect again; forget them.
-    let pruneErr: string | null = null;
-    if (pruneAccountMachines) {
-      try {
-        await pruneAccountMachines(MOBILE_CLOUD_NOISE_KEY);
-      } catch (err: unknown) {
-        pruneErr = sanitizeMobileAuthError(err, "Could not remove this account's machines from the phone.");
-      }
-    }
+    const { retireErr, pruneErr } = await keyStep;
     emit({
       status: "signed_out",
       account: null,
       roomState: "disconnected",
       pendingApproval: null,
       // Every failure is shown: a room that did not stop must not hide account data left on the phone.
-      error: [stopErr, wipeErr, pruneErr].filter((message): message is string => message !== null).join(" ") || null,
+      error:
+        [stopErr, wipeErr, retireErr, pruneErr].filter((message): message is string => message !== null).join(" ") ||
+        null,
     });
   };
 
@@ -926,4 +958,6 @@ export async function pruneAccountPenMachines(
 
 export const mobileCloudSession = createMobileCloudSessionController({
   pruneAccountMachines: (phoneKeyRef) => pruneAccountPenMachines(phoneKeyRef),
+  retireOwnerMedia: async (phoneKeyRef) =>
+    (await import("../../connection/penHttpTunnel")).retirePenOwnerMedia(phoneKeyRef),
 });

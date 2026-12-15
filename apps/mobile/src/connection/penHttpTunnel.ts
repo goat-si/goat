@@ -250,6 +250,110 @@ interface InFlightPenHttpFetch {
 const inFlightPenHttpFetches = new Set<InFlightPenHttpFetch>();
 
 /**
+ * Retirement of a signed-out phone key's media (devlog 2026-12-15-mobile-retired-media-routes.md). Requests made with a
+ * retirable phone key (the signed-in account's, {@link isRetirablePenOwner}) carry the key's reference as their owner.
+ * Each such reference has a JS epoch here and a native owner generation. A request takes the epoch before its first
+ * await and the native generation before it reads the key, and travels with both. {@link retirePenOwnerMedia} raises
+ * the epoch synchronously, so a request whose epoch moved is refused at every await here: it never reaches native, and
+ * its result (success or failure) is never returned, cached, tracked or used for a fallback. It then commits the native
+ * retirement and starts the native sweep. Self-paired keys are never tagged and their epoch never moves.
+ */
+export const ACCOUNT_PEN_OWNER_PREFIX = "goat.mobile.cloud.";
+
+/** Whether requests made with this phone key reference are tagged with an owner (the account's key). */
+export function isRetirablePenOwner(phoneKeyRef: string): boolean {
+  return phoneKeyRef.startsWith(ACCOUNT_PEN_OWNER_PREFIX);
+}
+
+/** A request made with a phone key that was signed out while it ran; never retried or used for a fallback. */
+export class PenOwnerRetiredError extends Error {
+  constructor() {
+    super("This account was signed out on this phone.");
+    this.name = "PenOwnerRetiredError";
+  }
+}
+
+interface PenOwnerFence {
+  readonly ref: string;
+  readonly epoch: number;
+  readonly retirable: boolean;
+}
+
+const penOwnerEpochs = new Map<string, number>();
+
+/** The JS epoch of a phone key reference: 0 until it is first retired. Part of every media URL and cache key. */
+export function penOwnerEpoch(phoneKeyRef: string): number {
+  return penOwnerEpochs.get(phoneKeyRef) ?? 0;
+}
+
+function ownerFence(target: Goat2PenConnectionTarget): PenOwnerFence {
+  return {
+    ref: target.phoneKeyRef,
+    epoch: penOwnerEpoch(target.phoneKeyRef),
+    retirable: isRetirablePenOwner(target.phoneKeyRef),
+  };
+}
+
+function assertOwnerCurrent(fence: PenOwnerFence): void {
+  if (penOwnerEpoch(fence.ref) !== fence.epoch) throw new PenOwnerRetiredError();
+}
+
+interface OwnerRequest {
+  readonly epoch: number;
+  readonly cancel: () => void;
+}
+
+/** In-flight native requests of retirable references, by reference; kept apart from the resume tracking above. */
+const ownerRequests = new Map<string, Set<OwnerRequest>>();
+
+function trackOwnerRequest(fence: PenOwnerFence, cancel: () => void): () => void {
+  if (!fence.retirable) return () => undefined;
+  let requests = ownerRequests.get(fence.ref);
+  if (requests === undefined) {
+    requests = new Set();
+    ownerRequests.set(fence.ref, requests);
+  }
+  const entry: OwnerRequest = { epoch: fence.epoch, cancel };
+  requests.add(entry);
+  const tracked = requests;
+  return () => {
+    tracked.delete(entry);
+    if (tracked.size === 0 && ownerRequests.get(fence.ref) === tracked) ownerRequests.delete(fence.ref);
+  };
+}
+
+/**
+ * Retires a signed-out phone key's media. Call it after the key was deleted and before anything may store a new key
+ * under the same reference. Synchronously it raises the reference's epoch, forgets its media URLs and cancels its
+ * in-flight requests; then it commits the native retirement (one atomic increment in Go) and starts the native sweep
+ * of the older generation's requests, pooled sessions, routes and streams without waiting for it. Resolves to
+ * "committed", or "unsupported" on a native build without owner generations, where this reference never used the
+ * loopback proxy and only its in-flight requests were cancelled. Rejects when native did not commit.
+ */
+export async function retirePenOwnerMedia(phoneKeyRef: string): Promise<"committed" | "unsupported"> {
+  const epoch = penOwnerEpoch(phoneKeyRef) + 1;
+  penOwnerEpochs.set(phoneKeyRef, epoch);
+  for (const [key, entry] of registeredMediaProxyUrls) {
+    if (entry.ref === phoneKeyRef) registeredMediaProxyUrls.delete(key);
+  }
+  for (const request of [...(ownerRequests.get(phoneKeyRef) ?? [])]) {
+    if (request.epoch < epoch) request.cancel();
+  }
+  const { Pen } = await loadPenNativeModules();
+  if (!penOwnerApis(Pen)) return "unsupported";
+  const generation = await Pen.commitPenOwnerRetirement(phoneKeyRef);
+  if (!Number.isSafeInteger(generation) || generation < 1) {
+    throw new Error("The signed-out account's media could not be stopped on this phone.");
+  }
+  void Pen.sweepPenOwner(phoneKeyRef, generation).catch(() => undefined);
+  return "committed";
+}
+
+function penOwnerApis(Pen: typeof PenModule): boolean {
+  return typeof Pen.penOwnerApisAvailable === "function" && Pen.penOwnerApisAvailable();
+}
+
+/**
  * The one place the resume path resets Pen HTTP state, called after a background of 10 s or more
  * and on a network path change. It cancels every tunnel GET whose stream started before
  * `startedBeforeMs` (such a stream holds one of the {@link MAX_PEN_HTTP_CONCURRENCY} slots until
@@ -453,7 +557,15 @@ async function loadPenNodeOptions(
   target: Goat2PenConnectionTarget,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<{ readonly Pen: typeof PenModule; readonly node: PenModule.NodeOptions }> {
+  fence?: PenOwnerFence,
+): Promise<{
+  readonly Pen: typeof PenModule;
+  readonly node: PenModule.NodeOptions;
+  /** The owner tag for fetchToSink, upload and registerMediaProxyRoute (empty for an untagged request). */
+  readonly owner: PenModule.PenOwnerTag;
+  /** False when this request's key is retirable but native cannot retire a loopback route (an older build). */
+  readonly mayProxy: boolean;
+}> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(signal);
   const [{ secretStore, Pen }, allowed] = await Promise.all([
@@ -461,8 +573,28 @@ async function loadPenNodeOptions(
     loadPenRelays(),
   ]);
   throwIfAborted(signal);
+  let owner: PenModule.PenOwnerTag = {};
+  let mayProxy = true;
+  if (fence !== undefined) {
+    assertOwnerCurrent(fence);
+    if (fence.retirable) {
+      if (penOwnerApis(Pen)) {
+        // Read before the key: a retirement committed after this refuses the generation the key is used with.
+        const ownerGen = await Pen.penOwnerGeneration(fence.ref);
+        throwIfAborted(signal);
+        assertOwnerCurrent(fence);
+        if (!Number.isSafeInteger(ownerGen) || ownerGen < 1) {
+          throw new Error("This device's connection key is unavailable.");
+        }
+        owner = { owner: fence.ref, ownerGen };
+      } else {
+        mayProxy = false;
+      }
+    }
+  }
   const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
   throwIfAborted(signal);
+  if (fence !== undefined) assertOwnerCurrent(fence);
   if (noiseKey === null) {
     throw new Error("This device's connection key is unavailable.");
   }
@@ -470,6 +602,8 @@ async function loadPenNodeOptions(
   const relays = dialPenRelays(allowed, target.relays, direct);
   return {
     Pen,
+    owner,
+    mayProxy,
     node: {
       noiseKey,
       requestId: nextRequestId(),
@@ -500,6 +634,32 @@ async function runWithPenCancellation<T>(
     return result;
   } finally {
     signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
+ * Runs one native request of a fenced owner: tracked for {@link retirePenOwnerMedia} while it runs, and refused after it
+ * settles (success or failure) when the owner was retired meanwhile.
+ */
+async function runOwnedPenRequest<T>(
+  fence: PenOwnerFence,
+  Pen: typeof PenModule,
+  requestId: string,
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  const untrack = trackOwnerRequest(fence, () => {
+    void Pen.cancelOpen(requestId).catch(() => undefined);
+  });
+  try {
+    const result = await runWithPenCancellation(Pen, requestId, signal, run);
+    assertOwnerCurrent(fence);
+    return result;
+  } catch (error) {
+    assertOwnerCurrent(fence);
+    throw error;
+  } finally {
+    untrack();
   }
 }
 
@@ -546,6 +706,8 @@ type FetchPenToSinkInput = {
   readonly keepPartial?: boolean;
   readonly appendOn206?: boolean;
   readonly onSlotWaiter?: (promote: (priority: PenHttpPriority) => void) => void;
+  /** The owner fence of the caller (fetchPenAssetToCache); taken here when absent. */
+  readonly ownerFence?: PenOwnerFence;
 };
 
 /**
@@ -554,16 +716,18 @@ type FetchPenToSinkInput = {
  * partial file, so the error goes back to it and it resumes from the file it has.
  */
 export async function fetchPenToSink(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
+  const fenced = input.ownerFence !== undefined ? input : { ...input, ownerFence: ownerFence(input.target) };
   try {
-    return await fetchPenToSinkOnce(input);
+    return await fetchPenToSinkOnce(fenced);
   } catch (error) {
     if (!(error instanceof PenHttpStreamEvictedError) || input.keepPartial === true) throw error;
-    return fetchPenToSinkOnce(input);
+    return fetchPenToSinkOnce(fenced);
   }
 }
 
 async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
   assertPenHttpTunnelEnabled();
+  const fence = input.ownerFence ?? ownerFence(input.target);
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
@@ -574,10 +738,12 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
       onWaiter: input.onSlotWaiter,
     },
     async () => {
-      const { Pen, node } = await loadPenNodeOptions(
+      assertOwnerCurrent(fence);
+      const { Pen, node, owner } = await loadPenNodeOptions(
         input.target,
         input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
         input.signal,
+        fence,
       );
       const tracked: InFlightPenHttpFetch = {
         startedAtMs: Date.now(),
@@ -588,9 +754,10 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
       };
       inFlightPenHttpFetches.add(tracked);
       try {
-        return await runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+        return await runOwnedPenRequest(fence, Pen, node.requestId, input.signal, () =>
           Pen.fetchToSink({
             ...node,
+            ...owner,
             method: input.method ?? "GET",
             path,
             sinkPath: input.sinkPath,
@@ -622,19 +789,23 @@ export async function uploadPenFile(input: {
   readonly lane?: PenHttpLane;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
+  const fence = ownerFence(input.target);
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: input.lane ?? "default" },
     async () => {
-      const { Pen, node } = await loadPenNodeOptions(
+      assertOwnerCurrent(fence);
+      const { Pen, node, owner } = await loadPenNodeOptions(
         input.target,
         input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
         input.signal,
+        fence,
       );
-      return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+      return runOwnedPenRequest(fence, Pen, node.requestId, input.signal, () =>
         Pen.upload({
           ...node,
+          ...owner,
           method: input.method ?? "POST",
           path,
           sourcePath: input.sourcePath,
@@ -657,19 +828,23 @@ export async function uploadPenBody(input: {
   readonly priority?: PenHttpPriority;
 }): Promise<PenModule.UploadResult> {
   assertPenHttpTunnelEnabled();
+  const fence = ownerFence(input.target);
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
   return withPenHttpConcurrencySlot(
     { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
     async () => {
-      const { Pen, node } = await loadPenNodeOptions(
+      assertOwnerCurrent(fence);
+      const { Pen, node, owner } = await loadPenNodeOptions(
         input.target,
         input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
         input.signal,
+        fence,
       );
-      return runWithPenCancellation(Pen, node.requestId, input.signal, () =>
+      return runOwnedPenRequest(fence, Pen, node.requestId, input.signal, () =>
         Pen.upload({
           ...node,
+          ...owner,
           method: input.method ?? "POST",
           path,
           ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
@@ -743,8 +918,8 @@ export function promotePenAssetFetch(
 ): void {
   try {
     const path = extractPenRequestPath(relativeUrl);
-    const cacheKey = `${target.nodeId}:${canonicalAssetCachePath(path)}`;
-    const existing = inFlightAssetFetches.get(cacheKey);
+    const flightKey = assetFlightKey(ownerFence(target), `${target.nodeId}:${canonicalAssetCachePath(path)}`);
+    const existing = inFlightAssetFetches.get(flightKey);
     if (existing === undefined) return;
     if (PEN_HTTP_PRIORITY_RANK[priority] > PEN_HTTP_PRIORITY_RANK[existing.priority]) {
       existing.priority = priority;
@@ -797,7 +972,17 @@ const videoMediaCachePool = createMediaCachePool(
 );
 const activeResumeFileNames = new Set<string>();
 const MAX_REGISTERED_MEDIA_PROXY_URLS = 64;
-const registeredMediaProxyUrls = new Map<string, string>();
+/** Loopback media URLs by mediaRouteKey (phone key reference, its epoch, node and path), with their reference. */
+const registeredMediaProxyUrls = new Map<string, { readonly url: string; readonly ref: string }>();
+
+function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): string {
+  return `${fence.ref}\u0000${fence.epoch}\u0000${nodeId}:${path}`;
+}
+
+/** In-flight download key: a retired epoch's download is never joined by a newer request. */
+function assetFlightKey(fence: PenOwnerFence, cacheKey: string): string {
+  return `${fence.ref}\u0000${fence.epoch}\u0000${cacheKey}`;
+}
 let cachedFileCtor: typeof import("expo-file-system").File | null = null;
 
 function mediaCachePoolForKind(kind: PenMediaKind): MediaCachePool {
@@ -846,6 +1031,8 @@ function resetMediaCachePool(pool: MediaCachePool, maxEntries: number, maxBytes:
 /** Clears in-memory media cache LRU tracking between unit tests. */
 export function resetPenMediaCacheForTests(): void {
   inFlightAssetFetches.clear();
+  penOwnerEpochs.clear();
+  ownerRequests.clear();
   activeResumeFileNames.clear();
   registeredMediaProxyUrls.clear();
   resetMediaCachePool(
@@ -1044,13 +1231,15 @@ export async function fetchPenAssetToCache(input: {
 }): Promise<string> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(input.signal);
+  const fence = ownerFence(input.target);
   const path = extractPenRequestPath(input.relativeUrl);
   const kind = input.mediaKind ?? classifyPenMediaKind(path, input.mimeType);
   const pool = mediaCachePoolForKind(kind);
   const lane: PenHttpLane = kind === "video" ? "video" : "default";
   const initialPriority: PenHttpPriority = input.priority ?? "normal";
   const cacheKey = `${input.target.nodeId}:${canonicalAssetCachePath(path)}`;
-  const existing = inFlightAssetFetches.get(cacheKey);
+  const flightKey = assetFlightKey(fence, cacheKey);
+  const existing = inFlightAssetFetches.get(flightKey);
   if (existing !== undefined) {
     if (PEN_HTTP_PRIORITY_RANK[initialPriority] > PEN_HTTP_PRIORITY_RANK[existing.priority]) {
       existing.priority = initialPriority;
@@ -1087,7 +1276,9 @@ export async function fetchPenAssetToCache(input: {
       }
       deleteFileBestEffort(sinkFile);
     }
-    const resumeFileName = `${fileName}.resume-${stableHashHex(path)}.part`;
+    // A retirable key's partial download belongs to its epoch: a retired download never shares a staging file.
+    const ownerPart = fence.retirable ? `-${stableHashHex(`${fence.ref}\u0000${fence.epoch}`)}` : "";
+    const resumeFileName = `${fileName}.resume-${stableHashHex(path)}${ownerPart}.part`;
     const etagFileName = `${resumeFileName}.etag`;
     const stagingFile = new File(cacheDir, resumeFileName);
     const etagFile = new File(cacheDir, etagFileName);
@@ -1145,9 +1336,11 @@ export async function fetchPenAssetToCache(input: {
                 promote(record.priority);
               }
             },
+            ownerFence: fence,
           });
         } catch (error) {
           record.promoteSlot = undefined;
+          if (error instanceof PenOwnerRetiredError) throw error;
           // Cancelled by the resume path: retry once from whatever the staging file holds.
           if (useStaging && error instanceof PenHttpStreamEvictedError && evictionRetries < 1) {
             evictionRetries += 1;
@@ -1242,6 +1435,7 @@ export async function fetchPenAssetToCache(input: {
         break;
       }
 
+      assertOwnerCurrent(fence);
       if (useStaging) {
         deleteFileBestEffort(sinkFile);
         await stagingFile.move(sinkFile);
@@ -1255,6 +1449,7 @@ export async function fetchPenAssetToCache(input: {
           : typeof sinkFile.size === "number"
             ? sinkFile.size
             : 0;
+      assertOwnerCurrent(fence);
       touchMediaCacheEntry(pool, cacheKey, sinkFile.uri, writtenBytes);
       evictMediaCacheIfNeeded(pool, cacheKey, File);
       return sinkFile.uri;
@@ -1266,7 +1461,12 @@ export async function fetchPenAssetToCache(input: {
         const partialSize =
           stagingFile.exists && typeof stagingFile.size === "number" ? stagingFile.size : 0;
         const partialETag = partialSize > 0 ? await readStrongETagSidecar(etagFile) : null;
-        if (partialSize <= 0 || partialETag === null || error instanceof PenAssetHttpError) {
+        if (
+          partialSize <= 0 ||
+          partialETag === null ||
+          error instanceof PenAssetHttpError ||
+          error instanceof PenOwnerRetiredError
+        ) {
           deleteFileBestEffort(stagingFile);
           deleteFileBestEffort(etagFile);
           activeResumeFileNames.delete(resumeFileName);
@@ -1278,21 +1478,21 @@ export async function fetchPenAssetToCache(input: {
   })().finally(() => {
     // Keep the shared download deduplicated until it actually finishes, even if an earlier
     // caller unmounts and aborts its wait signal.
-    if (inFlightAssetFetches.get(cacheKey)?.promise === task) {
-      inFlightAssetFetches.delete(cacheKey);
+    if (inFlightAssetFetches.get(flightKey)?.promise === task) {
+      inFlightAssetFetches.delete(flightKey);
     }
   });
   // Prevent unhandled rejections if every awaiting caller aborted before the shared task failed.
   void task.catch(() => undefined);
 
   (record as { promise: Promise<string> }).promise = task;
-  inFlightAssetFetches.set(cacheKey, record);
+  inFlightAssetFetches.set(flightKey, record);
   return awaitWithSignal(task, input.signal);
 }
 
-function trackRegisteredMediaProxyUrl(routeKey: string, proxyUrl: string): void {
+function trackRegisteredMediaProxyUrl(routeKey: string, entry: { readonly url: string; readonly ref: string }): void {
   registeredMediaProxyUrls.delete(routeKey);
-  registeredMediaProxyUrls.set(routeKey, proxyUrl);
+  registeredMediaProxyUrls.set(routeKey, entry);
   while (registeredMediaProxyUrls.size > MAX_REGISTERED_MEDIA_PROXY_URLS) {
     const oldest = registeredMediaProxyUrls.keys().next().value;
     if (oldest === undefined) break;
@@ -1313,7 +1513,7 @@ export function peekPenMediaStreamUrl(
   if (cached !== null) return cached;
   try {
     const path = extractPenRequestPath(relativeUrl);
-    return registeredMediaProxyUrls.get(`${target.nodeId}:${path}`) ?? null;
+    return registeredMediaProxyUrls.get(mediaRouteKey(ownerFence(target), target.nodeId, path))?.url ?? null;
   } catch {
     return null;
   }
@@ -1337,23 +1537,27 @@ export async function resolvePenMediaStreamUrl(input: {
 }): Promise<string> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(input.signal);
+  const fence = ownerFence(input.target);
   const path = extractPenRequestPath(input.relativeUrl);
   const cached = peekPenAssetCache(input.target, path, input.mimeType);
   if (cached !== null) return cached;
 
-  const routeKey = `${input.target.nodeId}:${path}`;
-  const existingProxyUrl = registeredMediaProxyUrls.get(routeKey);
-  if (existingProxyUrl !== undefined) {
-    trackRegisteredMediaProxyUrl(routeKey, existingProxyUrl);
-    return existingProxyUrl;
+  const routeKey = mediaRouteKey(fence, input.target.nodeId, path);
+  const existingProxy = registeredMediaProxyUrls.get(routeKey);
+  if (existingProxy !== undefined) {
+    trackRegisteredMediaProxyUrl(routeKey, existingProxy);
+    return existingProxy.url;
   }
 
-  const { Pen, node } = await loadPenNodeOptions(
+  const { Pen, node, owner, mayProxy } = await loadPenNodeOptions(
     input.target,
     input.timeoutMs ?? DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS,
     input.signal,
+    fence,
   );
+  // An older native build cannot retire a loopback route: a retirable key's videos take the download path there.
   const hasNativeProxy =
+    mayProxy &&
     typeof Pen.registerMediaProxyRoute === "function" &&
     (typeof Pen.isMediaProxyAvailable !== "function" || Pen.isMediaProxyAvailable());
 
@@ -1361,19 +1565,25 @@ export async function resolvePenMediaStreamUrl(input: {
     try {
       const proxyUrl = await Pen.registerMediaProxyRoute({
         ...node,
+        ...owner,
         path,
       });
+      assertOwnerCurrent(fence);
       throwIfAborted(input.signal);
       if (/^http:\/\/127\.0\.0\.1:\d+\/m\//.test(proxyUrl)) {
-        trackRegisteredMediaProxyUrl(routeKey, proxyUrl);
+        trackRegisteredMediaProxyUrl(routeKey, { url: proxyUrl, ref: fence.ref });
         return proxyUrl;
       }
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") throw error;
+      if (error instanceof PenOwnerRetiredError) throw error;
+      // A registration that failed because its owner was retired never falls back to a download.
+      assertOwnerCurrent(fence);
       // Fall back to cached tunnel download if native proxy startup/registration fails.
     }
   }
 
+  assertOwnerCurrent(fence);
   return fetchPenAssetToCache({
     target: input.target,
     relativeUrl: path,
