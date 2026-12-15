@@ -190,10 +190,25 @@ impl ScopeState {
             check_epoch(&key, &event.epoch)?;
         }
 
+        // A paginated read has applied only up to where it stopped; the rest arrives as gaps to fill.
+        let applied = if snapshot.more {
+            snapshot.next_after_seq.min(snapshot.high_water)
+        } else {
+            snapshot.high_water
+        };
+        if let Some(previous) = previous
+            && applied < previous.high_water_seq
+        {
+            return Err(BoardRejection::StaleSnapshot {
+                held: previous.high_water_seq,
+                got: applied,
+            });
+        }
+
         let rev = base_revision.saturating_add(1);
         let mut state = Self::empty(key, rev);
-        state.high_water_seq = snapshot.high_water;
-        state.known_high_water_seq = snapshot.high_water;
+        state.high_water_seq = applied;
+        state.known_high_water_seq = snapshot.high_water.max(applied);
         state.retained_from_seq = snapshot.retained_from_seq;
         state.viewer_member_id = snapshot.viewer_member_id;
         state.last_read_seq = snapshot.last_read_seq;
@@ -202,6 +217,13 @@ impl ScopeState {
             for member in members {
                 state.upsert_member(member, rev);
             }
+        }
+        if let Some(member_id) = &state.viewer_member_id
+            && state.joined_at_seq.is_none()
+        {
+            return Err(BoardRejection::ViewerNotMember {
+                member_id: member_id.clone(),
+            });
         }
 
         let mut events = snapshot.events;
@@ -225,6 +247,23 @@ impl ScopeState {
         if let Some(summary) = snapshot.summary {
             state.merge_summary(summary);
         }
+        // Receipts and answers are not in a board read: keep what the client passed and what the scope held.
+        for receipt in snapshot.receipts {
+            let _ = state.merge_receipt(receipt, rev);
+        }
+        if let Some(previous) = previous {
+            state.known_high_water_seq = state
+                .known_high_water_seq
+                .max(previous.known_high_water_seq);
+            for held in previous.receipts.values() {
+                let _ = state.merge_receipt(held.value.clone(), rev);
+            }
+            for target in &previous.answered {
+                if state.answered.insert(target.clone()) {
+                    state.refresh_attention(target, rev);
+                }
+            }
+        }
         state.evict(rev);
         // A full patch carries no removals.
         state.removals.clear();
@@ -235,8 +274,8 @@ impl ScopeState {
                 state.last_read_seq = state.last_read_seq.max(previous.last_read_seq);
             }
             None => {
-                state.frozen_new_after_seq =
-                    (state.high_water_seq > state.last_read_seq).then_some(state.last_read_seq);
+                state.frozen_new_after_seq = (state.known_high_water_seq > state.last_read_seq)
+                    .then_some(state.last_read_seq);
             }
         }
         state.last_read_seq = state.last_read_seq.min(state.high_water_seq);
@@ -417,7 +456,15 @@ impl ScopeState {
             .insert(next.member_id.clone(), thread.clone());
         let is_viewer = self.viewer_member_id.as_deref() == Some(next.member_id.as_str())
             || self.viewer_thread.as_deref() == Some(thread.as_str());
+        let mut hide_before = None;
         if is_viewer {
+            // A later join sees nothing before its joined sequence: what the scope holds below it goes.
+            if self
+                .joined_at_seq
+                .is_none_or(|joined| next.joined_at_seq > joined)
+            {
+                hide_before = Some(next.joined_at_seq);
+            }
             self.viewer_thread = Some(thread.clone());
             self.viewer_member_id = Some(next.member_id.clone());
             self.joined_at_seq = Some(next.joined_at_seq);
@@ -426,6 +473,16 @@ impl ScopeState {
             self.last_read_seq = self.last_read_seq.max(read);
         }
         self.members.insert(thread, Tracked { value: next, rev });
+        if let Some(joined_at_seq) = hide_before {
+            let below: Vec<u64> = self
+                .events
+                .range(..joined_at_seq)
+                .map(|(seq, _)| *seq)
+                .collect();
+            for seq in below {
+                self.remove_event(seq, rev);
+            }
+        }
         MemberChange::Changed
     }
 
@@ -497,19 +554,31 @@ impl ScopeState {
     }
 
     fn apply_receipt(&mut self, receipt: BoardReceiptRecord) -> BoardApplyOutcome {
+        let rev = self.next_rev();
+        match self.merge_receipt(receipt, rev) {
+            Ok(()) => self.commit(rev),
+            Err(reason) => self.ignored(reason),
+        }
+    }
+
+    /// Stores a receipt that moves its delivery forward, stamped `rev`.
+    fn merge_receipt(
+        &mut self,
+        receipt: BoardReceiptRecord,
+        rev: u64,
+    ) -> Result<(), BoardIgnoreReason> {
         if !self.seq_by_event.contains_key(&receipt.event_id) {
-            return self.ignored(BoardIgnoreReason::UnknownEventReceipt);
+            return Err(BoardIgnoreReason::UnknownEventReceipt);
         }
         let key = (receipt.event_id.clone(), receipt.member_id.clone());
         if let Some(held) = self.receipts.get(&key) {
             if receipt.state < held.value.state {
-                return self.ignored(BoardIgnoreReason::RegressiveReceipt);
+                return Err(BoardIgnoreReason::RegressiveReceipt);
             }
             if receipt.state == held.value.state {
-                return self.ignored(BoardIgnoreReason::Unchanged);
+                return Err(BoardIgnoreReason::Unchanged);
             }
         }
-        let rev = self.next_rev();
         let resolved = receipt.state == BoardDeliveryState::Resolved;
         let event_id = receipt.event_id.clone();
         self.receipts.insert(
@@ -522,7 +591,7 @@ impl ScopeState {
         if resolved && self.resolved.insert(event_id.clone()) {
             self.refresh_attention(&event_id, rev);
         }
-        self.commit(rev)
+        Ok(())
     }
 
     fn set_plan(&mut self, plan: BoardPlanRecord, rev: u64) {
@@ -617,25 +686,44 @@ impl ScopeState {
             .take(excess)
             .collect();
         for seq in victims {
-            let Some(held) = self.events.remove(&seq) else {
-                continue;
-            };
-            let event_id = held.value.event_id;
-            self.seq_by_event.remove(&event_id);
-            self.resolved.remove(&event_id);
-            let receipt_keys: Vec<(String, String)> = self
-                .receipts
-                .range((event_id.clone(), String::new())..)
-                .take_while(|((id, _), _)| *id == event_id)
-                .map(|(key, _)| key.clone())
-                .collect();
-            for key in receipt_keys {
-                self.receipts.remove(&key);
-            }
-            self.log_removal(RemovalKind::Event, event_id, rev);
+            self.remove_event(seq, rev);
         }
-        let held = &self.seq_by_event;
-        self.answered.retain(|target| held.contains_key(target));
+        // Answer markers outlive their answers (an older ask may load later); only a large surplus is trimmed.
+        if self.answered.len() > 2 * BOARD_MAX_HELD_EVENTS {
+            let held = &self.seq_by_event;
+            self.answered.retain(|target| held.contains_key(target));
+        }
+    }
+
+    /// Takes one event out with its receipts and attention entry, and logs it as removed.
+    fn remove_event(&mut self, seq: u64, rev: u64) {
+        let Some(held) = self.events.remove(&seq) else {
+            return;
+        };
+        let event = held.value;
+        self.seq_by_event.remove(&event.event_id);
+        self.resolved.remove(&event.event_id);
+        let receipt_keys: Vec<(String, String)> = self
+            .receipts
+            .range((event.event_id.clone(), String::new())..)
+            .take_while(|((id, _), _)| *id == event.event_id)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in receipt_keys {
+            self.receipts.remove(&key);
+        }
+        let mut emptied = false;
+        if let Some(group) = self.attention.get_mut(&event.root_event_id)
+            && group.value.entries.remove(&seq).is_some()
+        {
+            group.rev = rev;
+            emptied = group.value.entries.is_empty();
+        }
+        if emptied {
+            self.attention.remove(&event.root_event_id);
+            self.log_removal(RemovalKind::Attention, event.root_event_id, rev);
+        }
+        self.log_removal(RemovalKind::Event, event.event_id, rev);
     }
 
     pub(super) fn log_removal(&mut self, kind: RemovalKind, id: String, rev: u64) {

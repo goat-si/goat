@@ -84,10 +84,13 @@ fn snapshot(events: Vec<BoardEventRecord>, high_water: u64) -> BoardSnapshot {
         epoch: EPOCH.into(),
         high_water,
         retained_from_seq: 1,
+        next_after_seq: high_water,
+        more: false,
         events,
         members: None,
         plan: None,
         summary: None,
+        receipts: Vec::new(),
         viewer_member_id: None,
         last_read_seq: 0,
     }
@@ -488,8 +491,10 @@ fn reading_moves_the_marker_forward_but_never_the_frozen_divider() {
         Some(4)
     );
 
-    // A resync of the attached scope keeps the divider and the further read marker.
-    let resync = projector.reset(&scope(), snap.clone()).expect("resync");
+    // A resync of the attached scope (from a read as current as the scope) keeps the divider and the further read
+    // marker.
+    let current = snapshot((1..=11).map(progress).collect(), 11);
+    let resync = projector.reset(&scope(), current).expect("resync");
     assert_eq!(resync.summary.frozen_new_after_seq, Some(4));
     assert_eq!(resync.summary.last_read_seq, 10);
 
@@ -755,4 +760,214 @@ fn scale_thousands_of_events_32_members_rapid_drains_and_cleanup() {
     assert_eq!(projector.scope_count(), 0);
     assert_eq!(projector.stats(&scope()), None);
     assert_eq!(projector.drain(&scope(), held), None);
+}
+
+/// What a UI holds after applying patches in order: removals first, then upserts; receipts leave with their event.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct UiModel {
+    events: std::collections::BTreeMap<String, u64>,
+    receipts: std::collections::BTreeMap<(String, String), BoardDeliveryState>,
+    attention: std::collections::BTreeMap<String, Vec<String>>,
+    members: std::collections::BTreeMap<String, bool>,
+}
+
+impl UiModel {
+    fn apply(&mut self, patch: &BoardPatch) {
+        if patch.full {
+            *self = Self::default();
+        }
+        for id in &patch.removed_event_ids {
+            self.events.remove(id);
+            self.receipts.retain(|(event, _), _| event != id);
+        }
+        for root in &patch.removed_attention_root_ids {
+            self.attention.remove(root);
+        }
+        for id in &patch.removed_member_ids {
+            self.members.remove(id);
+        }
+        for event in &patch.events {
+            self.events.insert(event.event_id.clone(), event.seq);
+        }
+        for r in &patch.receipts {
+            self.receipts
+                .insert((r.event_id.clone(), r.member_id.clone()), r.state);
+        }
+        for group in &patch.attention {
+            let ids = group.entries.iter().map(|e| e.event_id.clone()).collect();
+            self.attention.insert(group.root_event_id.clone(), ids);
+        }
+        for m in &patch.members {
+            self.members.insert(m.member_id.clone(), m.active);
+        }
+    }
+
+    fn of(patch: &BoardPatch) -> Self {
+        let mut model = Self::default();
+        model.apply(patch);
+        model
+    }
+}
+
+#[test]
+fn a_viewer_rejoin_drops_history_before_the_new_joined_sequence() {
+    let mut projector = BoardProjector::new();
+    let events = vec![
+        progress(1),
+        event(2, BoardEventKind::Ask),
+        progress(3),
+        progress(4),
+        progress(5),
+    ];
+    let mut snap = snapshot(events, 5);
+    snap.members = Some(vec![member("thr_v", "bmb_v", 1, 1)]);
+    snap.viewer_member_id = Some("bmb_v".into());
+    let first = projector.reset(&scope(), snap).expect("reset");
+    let mut ui = UiModel::of(&first);
+
+    projector
+        .apply(
+            &scope(),
+            BoardUpdateInput::Member(member("thr_v", "bmb_v2", 2, 4)),
+        )
+        .expect("rejoin");
+    let patch = projector.drain(&scope(), first.revision).expect("patch");
+    ui.apply(&patch);
+    assert_eq!(patch.removed_event_ids, vec!["bev_1", "bev_2", "bev_3"]);
+    assert_eq!(patch.removed_attention_root_ids, vec!["bev_2"]);
+    assert_eq!(patch.summary.joined_at_seq, Some(4));
+    assert_eq!(patch.summary.membership_generation, 2);
+    let full = projector.full_patch(&scope()).expect("attached");
+    assert_eq!(seqs(&full), vec![4, 5]);
+    assert_eq!(ui, UiModel::of(&full));
+    assert_eq!(
+        projector.apply(&scope(), ev(progress(3))),
+        Err(BoardRejection::BeforeJoinedSeq {
+            joined_at_seq: 4,
+            seq: 3
+        })
+    );
+}
+
+#[test]
+fn a_reset_naming_a_viewer_membership_it_does_not_hold_is_refused() {
+    let mut snap = snapshot(vec![progress(1)], 1);
+    snap.viewer_member_id = Some("bmb_x".into());
+    let refused = Err(BoardRejection::ViewerNotMember {
+        member_id: "bmb_x".into(),
+    });
+    assert_eq!(BoardProjector::new().reset(&scope(), snap.clone()), refused);
+    snap.members = Some(vec![member("thr_y", "bmb_y", 1, 1)]);
+    assert_eq!(BoardProjector::new().reset(&scope(), snap), refused);
+}
+
+#[test]
+fn a_resync_from_an_older_read_is_refused() {
+    let (mut projector, rev) = attached((1..=10).map(progress).collect(), 10);
+    assert_eq!(
+        projector.reset(&scope(), snapshot((1..=8).map(progress).collect(), 8)),
+        Err(BoardRejection::StaleSnapshot { held: 10, got: 8 })
+    );
+    assert_eq!(projector.revision(&scope()), Some(rev));
+    assert_eq!(
+        projector
+            .summary(&scope())
+            .expect("attached")
+            .high_water_seq,
+        10
+    );
+}
+
+#[test]
+fn a_paginated_first_page_applies_only_through_next_after_seq() {
+    let mut projector = BoardProjector::new();
+    let mut snap = snapshot((1..=3).map(progress).collect(), 10);
+    snap.next_after_seq = 3;
+    snap.more = true;
+    let patch = projector.reset(&scope(), snap).expect("reset");
+    assert_eq!(patch.summary.high_water_seq, 3);
+    assert_eq!(patch.summary.known_high_water_seq, 10);
+    assert_eq!(patch.summary.frozen_new_after_seq, Some(0));
+    assert!(projector.apply(&scope(), ev(progress(4))).is_ok());
+    assert_eq!(
+        projector.apply(&scope(), ev(progress(11))),
+        Err(BoardRejection::RevisionGap {
+            expected: 5,
+            got: 11
+        })
+    );
+}
+
+#[test]
+fn an_evicted_and_refilled_event_still_reaches_the_ui_as_removed() {
+    let (mut projector, rev) = attached(vec![progress(1)], 1);
+    let mut ui = UiModel::of(&projector.full_patch(&scope()).expect("attached"));
+    projector
+        .apply(&scope(), receipt(1, "bmb_w", BoardDeliveryState::Accepted))
+        .expect("receipt");
+    let patch = projector.drain(&scope(), rev).expect("patch");
+    ui.apply(&patch);
+    let evicting = (BOARD_MAX_HELD_EVENTS + BOARD_MAX_HELD_EVENTS / 8 + 1) as u64;
+    for seq in 2..=evicting {
+        projector.apply(&scope(), ev(progress(seq))).expect("live");
+    }
+    // The evicted first event comes back as a hole fill before the UI drains.
+    projector.apply(&scope(), ev(progress(1))).expect("refill");
+    let next = projector.drain(&scope(), patch.revision).expect("patch");
+    assert!(!next.full);
+    assert!(next.removed_event_ids.contains(&"bev_1".to_owned()));
+    ui.apply(&next);
+    assert_eq!(
+        ui,
+        UiModel::of(&projector.full_patch(&scope()).expect("attached"))
+    );
+}
+
+#[test]
+fn a_resync_keeps_held_receipts_and_their_resolution() {
+    let snap = snapshot(vec![event(1, BoardEventKind::Ask), progress(2)], 2);
+    let mut projector = BoardProjector::new();
+    projector.reset(&scope(), snap.clone()).expect("reset");
+    projector
+        .apply(&scope(), receipt(1, "bmb_w", BoardDeliveryState::Resolved))
+        .expect("resolve");
+    let resync = projector.reset(&scope(), snap.clone()).expect("resync");
+    assert!(resync.attention.is_empty());
+    assert_eq!(resync.receipts.len(), 1);
+    assert_eq!(resync.receipts[0].state, BoardDeliveryState::Resolved);
+
+    // Receipts the client passes with a first snapshot count the same way.
+    let mut cached = snap;
+    cached.receipts = vec![BoardReceiptRecord {
+        event_id: "bev_1".into(),
+        member_id: "bmb_w".into(),
+        state: BoardDeliveryState::Resolved,
+        updated_at: "2026-12-15T06:01:00Z".into(),
+    }];
+    let fresh = BoardProjector::new()
+        .reset(&scope(), cached)
+        .expect("reset");
+    assert!(fresh.attention.is_empty());
+    assert_eq!(fresh.receipts.len(), 1);
+}
+
+#[test]
+fn an_answer_keeps_resolving_its_ask_after_the_answer_is_evicted() {
+    // The window starts at the answer; its ask (seq 1) is not loaded.
+    let (mut projector, _) = attached(vec![reply(2, BoardEventKind::Answer, 1, 1)], 2);
+    let evicting = (BOARD_MAX_HELD_EVENTS + BOARD_MAX_HELD_EVENTS / 8 + 2) as u64;
+    for seq in 3..=evicting {
+        projector.apply(&scope(), ev(progress(seq))).expect("live");
+    }
+    let full = projector.full_patch(&scope()).expect("attached");
+    assert!(
+        full.events.iter().all(|e| e.seq != 2),
+        "the answer was evicted"
+    );
+    // The older ask loads later: it is already answered.
+    projector
+        .apply(&scope(), ev(event(1, BoardEventKind::Ask)))
+        .expect("older ask");
+    let full = projector.full_patch(&scope()).expect("attached");
+    assert!(full.attention.is_empty());
 }

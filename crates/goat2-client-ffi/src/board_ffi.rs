@@ -5,12 +5,9 @@
 //! and maps it onto the core's plain records, so no board state is decoded or reduced in JavaScript. The UI then
 //! takes typed patches (`drain_patch`) and moves the read marker (`mark_read`).
 //!
-//! Invariants:
-//! - Sync calls only, `Ffi` prefix on every value type (no collision with other Swift modules).
-//! - JSON size is checked and the JSON decoded before the lock is taken; a refusal changes nothing.
-//! - A poisoned lock (a panic inside a call) refuses every later call with `FfiBoardRejection::Poisoned`: build a new
-//!   handle and reset the open scopes.
-//! - Decode errors name the field and position, never the values (board text stays out of logs).
+//! Sync calls only, `Ffi` prefix on every value type. JSON size is checked and the JSON decoded before the lock; a
+//! refusal changes nothing. A poisoned lock refuses every later call with `FfiBoardRejection::Poisoned` (build a new
+//! handle and reset the open scopes). Decode errors never carry values or unknown keys (board text stays out of logs).
 
 use goat2_client_core::projection::board::{
     BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardDeliveryState, BoardEventKind,
@@ -28,8 +25,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const MAX_BOARD_SNAPSHOT_JSON_BYTES: usize = 8 * 1024 * 1024;
 /// Most bytes of one update JSON.
 pub const MAX_BOARD_UPDATE_JSON_BYTES: usize = 1024 * 1024;
-
-// ----- Errors -----
 
 /// Why a board call was refused. Every variant but `InvalidJson`, `PayloadTooLarge` and `Poisoned` mirrors the core's
 /// `BoardRejection`: the scope is unchanged and the caller resyncs.
@@ -51,6 +46,10 @@ pub enum FfiBoardRejection {
     },
     #[error("board event {seq} is before joined sequence {joined_at_seq}")]
     BeforeJoinedSeq { joined_at_seq: u64, seq: u64 },
+    #[error("board read up to {got} is older than the applied {held}")]
+    StaleSnapshot { held: u64, got: u64 },
+    #[error("viewer membership {member_id} is not in the member list")]
+    ViewerNotMember { member_id: String },
     #[error("invalid board JSON: {reason}")]
     InvalidJson { reason: String },
     #[error("board JSON of {bytes} bytes is over the limit of {max}")]
@@ -82,19 +81,23 @@ impl From<BoardRejection> for FfiBoardRejection {
             BoardRejection::BeforeJoinedSeq { joined_at_seq, seq } => {
                 Self::BeforeJoinedSeq { joined_at_seq, seq }
             }
+            BoardRejection::StaleSnapshot { held, got } => Self::StaleSnapshot { held, got },
+            BoardRejection::ViewerNotMember { member_id } => Self::ViewerNotMember { member_id },
         }
     }
 }
 
-/// A decode error without the values it saw: only a missing or unknown field keeps its message.
+/// A decode error without the values or keys it saw: only a missing field (a name from the schema) is named.
 fn invalid_json(error: &serde_json::Error) -> FfiBoardRejection {
     let message = error.to_string();
-    let what = if message.starts_with("missing field") || message.starts_with("unknown field") {
+    let what = if message.starts_with("missing field") {
         message
             .split(" at line ")
             .next()
             .unwrap_or("invalid field")
             .to_owned()
+    } else if message.starts_with("unknown field") {
+        "an unknown field".to_owned()
     } else {
         match error.classify() {
             serde_json::error::Category::Io => "unreadable input".to_owned(),
@@ -117,8 +120,6 @@ fn decode<T: for<'de> Deserialize<'de>>(raw: &str, max: usize) -> Result<T, FfiB
     }
     serde_json::from_str(raw).map_err(|error| invalid_json(&error))
 }
-
-// ----- Value types -----
 
 /// Which board history a call is about (see the core's `BoardScopeKey`).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -599,8 +600,6 @@ impl From<BoardApplyOutcome> for FfiBoardApplyResult {
     }
 }
 
-// ----- Wire to core -----
-
 /// What `reset_snapshot_json` takes: one board read plus what the client fetched with it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -612,6 +611,8 @@ struct BoardSnapshotJson {
     plan: Option<wire::BoardPlanReadResult>,
     #[serde(default)]
     summary: Option<wire::BoardSummary>,
+    #[serde(default)]
+    receipts: Vec<wire::BoardDeliveryReceipt>,
     #[serde(default)]
     viewer_member_id: Option<String>,
     #[serde(default)]
@@ -732,6 +733,21 @@ fn summary_from_wire(summary: wire::BoardSummary) -> BoardSummaryRecord {
     }
 }
 
+fn receipt_from_wire(receipt: wire::BoardDeliveryReceipt) -> BoardReceiptRecord {
+    BoardReceiptRecord {
+        event_id: receipt.event_id.0,
+        member_id: receipt.member_id.0,
+        state: match receipt.state {
+            wire::BoardDeliveryState::Posted => BoardDeliveryState::Posted,
+            wire::BoardDeliveryState::Queued => BoardDeliveryState::Queued,
+            wire::BoardDeliveryState::Accepted => BoardDeliveryState::Accepted,
+            wire::BoardDeliveryState::Read => BoardDeliveryState::Read,
+            wire::BoardDeliveryState::Resolved => BoardDeliveryState::Resolved,
+        },
+        updated_at: receipt.updated_at,
+    }
+}
+
 fn update_from_wire(update: wire::BoardUpdate) -> BoardUpdateInput {
     match update {
         wire::BoardUpdate::Event { event } => {
@@ -742,18 +758,7 @@ fn update_from_wire(update: wire::BoardUpdate) -> BoardUpdateInput {
         }
         wire::BoardUpdate::Receipt { board_id, receipt } => BoardUpdateInput::Receipt {
             board_id: board_id.0,
-            receipt: BoardReceiptRecord {
-                event_id: receipt.event_id.0,
-                member_id: receipt.member_id.0,
-                state: match receipt.state {
-                    wire::BoardDeliveryState::Posted => BoardDeliveryState::Posted,
-                    wire::BoardDeliveryState::Queued => BoardDeliveryState::Queued,
-                    wire::BoardDeliveryState::Accepted => BoardDeliveryState::Accepted,
-                    wire::BoardDeliveryState::Read => BoardDeliveryState::Read,
-                    wire::BoardDeliveryState::Resolved => BoardDeliveryState::Resolved,
-                },
-                updated_at: receipt.updated_at,
-            },
+            receipt: receipt_from_wire(receipt),
         },
         wire::BoardUpdate::Plan { plan } => BoardUpdateInput::Plan(plan_from_wire(plan)),
         wire::BoardUpdate::Summary { summary } => {
@@ -780,18 +785,23 @@ fn snapshot_from_wire(
         epoch: read.epoch.0,
         high_water: read.high_water,
         retained_from_seq: read.retained_from_seq,
+        next_after_seq: read.next_after_seq,
+        more: read.more,
         events: read.events.into_iter().map(event_from_wire).collect(),
         members: snapshot
             .members
             .map(|members| members.members.into_iter().map(member_from_wire).collect()),
         plan: snapshot.plan.map(|plan| plan_from_wire(plan.plan)),
         summary: snapshot.summary.map(summary_from_wire),
+        receipts: snapshot
+            .receipts
+            .into_iter()
+            .map(receipt_from_wire)
+            .collect(),
         viewer_member_id: snapshot.viewer_member_id,
         last_read_seq: snapshot.last_read_seq,
     })
 }
-
-// ----- The handle -----
 
 /// Every open board scope of one host connection. Safe to share across threads: each call runs under one lock.
 #[derive(uniffi::Object)]

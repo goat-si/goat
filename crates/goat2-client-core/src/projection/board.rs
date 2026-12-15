@@ -13,9 +13,14 @@
 //!   scope does not hold yet (a hole in the read window) is inserted in order. An event from another board or epoch,
 //!   one before the viewer's `joinedAtSeq`, or a new event whose author's membership generation is older than the one
 //!   the scope holds for that thread is refused. A refusal changes nothing: the caller resyncs with a fresh reset.
+//! - **Snapshots**: a paginated read (`more`) applies only up to `nextAfterSeq`, so the rest shows up as a gap. A
+//!   snapshot naming a viewer membership its member list lacks is refused, and so is a resync of an attached scope
+//!   from a read older than what the scope applied ([BoardRejection::StaleSnapshot]). A resync keeps the receipts and
+//!   answer markers the scope held (a board read carries neither); a snapshot may also pass receipts it already has.
 //! - **Members** are kept per thread at the highest membership generation; an older generation is ignored, and a left
 //!   membership never turns active again at the same generation. `system` events that record a join or a leave apply
-//!   to the member list the same way.
+//!   to the member list the same way. When the viewer's own membership moves to a later `joinedAtSeq`, held events
+//!   below it are removed with their receipts and attention entries.
 //! - **Receipts** only move forward (`posted -> queued -> accepted -> read -> resolved`); a receipt that would move
 //!   back is ignored. Receipts are kept for held events only.
 //! - **Attention** holds every unresolved `emergency`, `blocked`, `urgent` (any non-system event with the urgent flag)
@@ -32,9 +37,12 @@
 //!   revision the UI holds and returns the rows changed after it plus removed ids, or a full patch when that revision
 //!   is 0, older than what the removal log still covers, or from an earlier attachment. One drainer per scope: a drain
 //!   acknowledges `from_revision`, so removal entries at or below it are dropped. A patch is applied removals first,
-//!   then upserts; receipts of a removed event go with it.
+//!   then upserts; receipts of a removed event go with it. A row that left and came back before the drain is sent as
+//!   removed and as an upsert, so the UI drops what went with the old row.
 //! - **Memory**: a scope holds at most about [BOARD_MAX_HELD_EVENTS] events (the oldest settled ones are evicted and
-//!   reported as removed) and [BOARD_MAX_REMOVAL_LOG] removal entries; [BoardProjector::remove_scope] frees everything.
+//!   reported as removed) and [BOARD_MAX_REMOVAL_LOG] removal entries. Answer markers outlive evicted answers (an
+//!   older ask may load later) until they pass twice [BOARD_MAX_HELD_EVENTS], when those for unheld events are
+//!   dropped. [BoardProjector::remove_scope] frees everything.
 
 mod patch;
 mod scope;
@@ -211,13 +219,20 @@ pub struct BoardSummaryRecord {
 pub struct BoardSnapshot {
     pub board_id: String,
     pub epoch: String,
+    /// The board's high water as the host reported it.
     pub high_water: u64,
     pub retained_from_seq: u64,
+    /// Where the read stopped; with `more` set the scope has applied only up to here.
+    pub next_after_seq: u64,
+    /// More visible events follow `next_after_seq` (a paginated read).
+    pub more: bool,
     pub events: Vec<BoardEventRecord>,
     /// `None` when the member list was not fetched.
     pub members: Option<Vec<BoardMemberRecord>>,
     pub plan: Option<BoardPlanRecord>,
     pub summary: Option<BoardSummaryRecord>,
+    /// Receipts the client already holds (for example from its cache); kept for held events, forward only.
+    pub receipts: Vec<BoardReceiptRecord>,
     /// The membership the viewer reads as, when it reads as a member thread (its `joinedAtSeq` bounds history).
     pub viewer_member_id: Option<String>,
     /// The viewer's read marker as the client last stored it.
@@ -397,6 +412,10 @@ pub enum BoardRejection {
     },
     /// An event before the viewer's `joinedAtSeq`, which the viewer may not see.
     BeforeJoinedSeq { joined_at_seq: u64, seq: u64 },
+    /// A resync from a read older than what the scope already applied.
+    StaleSnapshot { held: u64, got: u64 },
+    /// The snapshot names a viewer membership its member list does not hold.
+    ViewerNotMember { member_id: String },
 }
 
 impl fmt::Display for BoardRejection {
@@ -428,6 +447,12 @@ impl fmt::Display for BoardRejection {
                     f,
                     "board event {seq} is before joined sequence {joined_at_seq}"
                 )
+            }
+            Self::StaleSnapshot { held, got } => {
+                write!(f, "board read up to {got} is older than the applied {held}")
+            }
+            Self::ViewerNotMember { member_id } => {
+                write!(f, "viewer membership {member_id} is not in the member list")
             }
         }
     }

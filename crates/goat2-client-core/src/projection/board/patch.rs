@@ -123,25 +123,16 @@ impl ScopeState {
         }
     }
 
-    /// Ids of one kind removed after `from` and not back since (a row back in the scope goes out as an upsert).
+    /// Ids of one kind removed after `from`. A row that came back since is sent as removed too, then as an upsert, so
+    /// the UI drops whatever went with the old row (its receipts) before taking the new one.
     fn removed_after(&self, from: u64, kind: RemovalKind) -> Vec<String> {
         let mut seen = BTreeSet::new();
         self.removals
             .iter()
             .filter(|removal| removal.rev > from && removal.kind == kind)
-            .filter(|removal| !self.holds_row(kind, &removal.id))
             .filter(|removal| seen.insert(removal.id.as_str()))
             .map(|removal| removal.id.clone())
             .collect()
-    }
-
-    fn holds_row(&self, kind: RemovalKind, id: &str) -> bool {
-        match kind {
-            RemovalKind::Event => self.seq_by_event.contains_key(id),
-            RemovalKind::Outcome => self.outcomes.iter().any(|o| o.value.id == id),
-            RemovalKind::Attention => self.attention.contains_key(id),
-            RemovalKind::Member => self.members.values().any(|m| m.value.member_id == id),
-        }
     }
 
     pub(super) fn summary(&self) -> ProjectedBoardSummary {

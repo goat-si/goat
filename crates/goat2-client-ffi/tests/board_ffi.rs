@@ -302,6 +302,11 @@ fn malformed_oversized_and_mismatched_json_is_refused_before_any_change() {
     extra["unexpected"] = json!(1);
     let reason = refused(handle.reset_snapshot_json(scope(), extra.to_string()));
     assert!(reason.contains("unknown field"), "{reason}");
+    // A field name is data too: it is not echoed.
+    let mut keyed: Value = serde_json::from_str(&snapshot_json(0)).expect("json");
+    keyed["sk-private-key-name"] = json!(1);
+    let reason = refused(handle.reset_snapshot_json(scope(), keyed.to_string()));
+    assert!(!reason.contains("sk-private-key-name"), "{reason}");
     let reason = refused(handle.reset_snapshot_json(scope(), json!({}).to_string()));
     assert!(reason.contains("missing field"), "{reason}");
 
