@@ -219,6 +219,9 @@ async fn registered_listeners_see_posts_and_tombstones_after_commit() {
 struct Blobs {
     names: Mutex<HashMap<(String, String), String>>,
     on_lookup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Sent marks: (thread, id) -> (key, time).
+    kept: Mutex<HashMap<(String, String), (String, u64)>>,
+    clock: AtomicUsize,
 }
 
 impl AttachmentBlobIndex for Blobs {
@@ -232,6 +235,38 @@ impl AttachmentBlobIndex for Blobs {
             .get(&(thread.as_str().to_owned(), id.to_owned()))
             .cloned()
     }
+
+    fn keep(&self, thread: &ThreadId, ids: &[String], key: &str) -> Option<(Vec<String>, u64)> {
+        let names = self.names.lock().unwrap();
+        let mut kept = self.kept.lock().unwrap();
+        let at = u64::try_from(self.clock.fetch_add(1, Ordering::SeqCst)).unwrap();
+        let keys: Vec<_> = ids
+            .iter()
+            .map(|id| (thread.as_str().to_owned(), id.clone()))
+            .collect();
+        if !keys.iter().all(|k| names.contains_key(k)) {
+            return None;
+        }
+        let mut marked = Vec::new();
+        for k in keys {
+            let id = k.1.clone();
+            if let std::collections::hash_map::Entry::Vacant(entry) = kept.entry(k) {
+                entry.insert((key.to_owned(), at));
+                marked.push(id);
+            }
+        }
+        Some((marked, at))
+    }
+
+    fn unkeep(&self, thread: &ThreadId, ids: &[String], key: &str, at: u64) {
+        let mut kept = self.kept.lock().unwrap();
+        for id in ids {
+            let k = (thread.as_str().to_owned(), id.clone());
+            if kept.get(&k) == Some(&(key.to_owned(), at)) {
+                kept.remove(&k);
+            }
+        }
+    }
 }
 
 impl Blobs {
@@ -242,6 +277,13 @@ impl Blobs {
         std::fs::create_dir_all(&blobs).unwrap();
         std::fs::write(blobs.join(&name), bytes).unwrap();
         self.record(owner, id, &name);
+    }
+
+    fn is_kept(&self, owner: &str, id: &str) -> bool {
+        self.kept
+            .lock()
+            .unwrap()
+            .contains_key(&(owner.to_owned(), id.to_owned()))
     }
 
     fn record(&self, owner: &str, id: &str, name: &str) {
@@ -263,6 +305,7 @@ fn admitted(
         .admitted(&BoardAttachmentId::new(handle))
 }
 
+#[cfg(unix)]
 #[test]
 fn thread_blobs_admit_only_the_owner_threads_recorded_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -316,6 +359,7 @@ fn thread_blobs_admit_only_the_owner_threads_recorded_files() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn thread_blobs_refuse_oversized_and_secret_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -391,20 +435,71 @@ fn thread_blobs_refuse_links_and_folders_swapped_before_the_open() {
     assert!(admitted(&root, &blobs, "thr_two", "att_two").is_none());
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn posts_carry_admitted_attachments_and_refuse_the_rest() {
+async fn posts_keep_their_uploads_and_refused_posts_give_them_back() {
     let dir = tempfile::tempdir().unwrap();
     let (runtime, blobs) = runtime_with(dir.path());
     let board = owner_board(&runtime, "thr_owner").await;
     blobs.store(dir.path(), "thr_owner", "att_log", ".txt", b"build log");
+    blobs.store(dir.path(), "thr_owner", "att_draft", ".txt", b"draft notes");
+    let token = format!("token = ghp_{}", "A1b2C3d4E5".repeat(4));
+    blobs.store(
+        dir.path(),
+        "thr_owner",
+        "att_secret",
+        ".txt",
+        token.as_bytes(),
+    );
     blobs.store(dir.path(), "thr_other", "att_log2", ".txt", b"not yours");
 
     let posted = post(&runtime, &board, "See the log.", &["att_log"])
         .await
         .unwrap();
     assert_eq!(posted["event"]["attachmentIds"], json!(["att_log"]));
+    assert!(
+        blobs.is_kept("thr_owner", "att_log"),
+        "a posted upload is kept from the sweep"
+    );
+    // A replay keeps it as it is.
+    post(&runtime, &board, "See the log.", &["att_log"])
+        .await
+        .unwrap();
+    assert!(blobs.is_kept("thr_owner", "att_log"));
+
+    // Refused after the hold (the secret file fails admission): both marks are given back.
+    let refused = post(&runtime, &board, "Two files.", &["att_draft", "att_secret"])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), BoardErrorCode::AttachmentRejected);
+    assert!(!blobs.is_kept("thr_owner", "att_draft"));
+    assert!(!blobs.is_kept("thr_owner", "att_secret"));
+    // A mark the earlier post made stays when a later post naming it is refused.
+    post(&runtime, &board, "Again.", &["att_log", "att_secret"])
+        .await
+        .unwrap_err();
+    assert!(blobs.is_kept("thr_owner", "att_log"));
+
+    // Refused before any hold: unknown or another thread's handle marks nothing.
     for (text, handle) in [("Unknown.", "att_nope"), ("Other thread.", "att_log2")] {
         let refused = post(&runtime, &board, text, &[handle]).await.unwrap_err();
         assert_eq!(refused.code(), BoardErrorCode::AttachmentRejected);
     }
+    assert!(!blobs.is_kept("thr_other", "att_log2"));
+}
+
+/// Without a walk through held folders, no attachment is admitted.
+#[cfg(not(unix))]
+#[test]
+fn thread_blobs_admit_nothing_without_a_link_free_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Arc::new(Blobs::default());
+    blobs.store(
+        dir.path(),
+        "thr_owner",
+        "att_notes",
+        ".txt",
+        b"plain build notes",
+    );
+    assert!(admitted(dir.path(), &blobs, "thr_owner", "att_notes").is_none());
 }

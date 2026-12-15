@@ -38,7 +38,8 @@ impl BoardEffectHub {
         Self::default()
     }
 
-    /// Adds a listener; it sees every change committed from now on.
+    /// Adds a listener. It hears changes whose notification starts after it registered (best
+    /// effort; see the module docs for how a consumer reconciles).
     pub fn register(&self, listener: Arc<dyn BoardEffects>) -> BoardEffectListenerId {
         let id = BoardEffectListenerId(self.next_id.fetch_add(1, Ordering::Relaxed));
         self.listeners
@@ -80,7 +81,7 @@ impl BoardEffectHub {
             if catch_unwind(AssertUnwindSafe(|| each(listener.as_ref()))).is_err() {
                 tracing::error!(
                     effect,
-                    "board effect listener panicked; the store keeps the work pending"
+                    "board effect listener panicked; it must reconcile from the board"
                 );
             }
         }

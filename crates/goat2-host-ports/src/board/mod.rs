@@ -28,7 +28,7 @@ use goat2_contracts::{
 };
 
 pub use admission::{
-    AttachmentBlobIndex, BoardAttachments, THREAD_BLOBS_DIR, ThreadBlobAttachments,
+    AttachmentBlobIndex, AttachmentHold, BoardAttachments, THREAD_BLOBS_DIR, ThreadBlobAttachments,
 };
 pub use dispatch::{BoardTool, dispatch_tool};
 pub use effects::{BoardEffectHub, BoardEffectListenerId};

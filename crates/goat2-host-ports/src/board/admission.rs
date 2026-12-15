@@ -7,10 +7,13 @@
 //! is not a plain name, a link anywhere on the way, a folder or other special file, a file over the
 //! board's attachment size limit, or a file whose text the secret ruleset recognises.
 //!
-//! On Unix the file is opened by walking held folders from the threads root without following any link
+//! The file is opened by walking held folders from the threads root without following any link
 //! (`goat2_host_assets::files::anchored`), so a folder swapped for a link between steps fails the open.
-//! Windows has no `openat`: it checks each step by name and opens the file as a reparse point, the
-//! residual the anchored module documents for its own Windows callers.
+//! Windows has no such walk yet, so it admits no attachment (fails closed).
+//!
+//! A post's attachments are also kept from the upload sweep: [BoardAttachments::hold_for_post] marks
+//! them sent in the owner's upload record before the post is written (the rule a thread's own inputs
+//! follow), and a post refused before it was written gives the hold back.
 
 use std::fs::File;
 use std::io::Read;
@@ -19,6 +22,7 @@ use std::sync::Arc;
 
 use goat2_board::store::layout::BoardLayout;
 use goat2_board::validate::{AdmittedAttachment, AttachmentAdmission, NoAttachments};
+use goat2_board::{BoardError, BoardResult};
 use goat2_contracts::{BOARD_ATTACHMENTS_MAX_TOTAL_BYTES, BoardAttachmentId, BoardId, ThreadId};
 use goat2_host_assets::assets::uploads::AttachmentUploads;
 
@@ -33,6 +37,26 @@ const HANDLE_BODY_MAX: usize = 96;
 pub trait BoardAttachments: Send + Sync + 'static {
     /// The admission for the handles named in one post to `board`.
     fn for_board(&self, board: &BoardId) -> Box<dyn AttachmentAdmission>;
+    /// Keeps the attachments `ids` of a post to `board` (`key`: the post's retry identity) from
+    /// being swept before the post is written. None when nothing needed a new mark; an error when
+    /// they cannot be kept, and then the post must not be written.
+    fn hold_for_post(
+        &self,
+        board: &BoardId,
+        ids: &[BoardAttachmentId],
+        key: &str,
+    ) -> BoardResult<Option<AttachmentHold>>;
+    /// Gives back the hold of a post refused before it was written.
+    fn release(&self, hold: AttachmentHold);
+}
+
+/// The marks one post's hold made: undone, and only these, when the post is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentHold {
+    pub thread: ThreadId,
+    pub ids: Vec<String>,
+    pub key: String,
+    pub at: u64,
 }
 
 /// Admits nothing: every post with an attachment is refused.
@@ -40,6 +64,22 @@ impl BoardAttachments for NoAttachments {
     fn for_board(&self, _: &BoardId) -> Box<dyn AttachmentAdmission> {
         Box::new(NoAttachments)
     }
+
+    fn hold_for_post(
+        &self,
+        _: &BoardId,
+        ids: &[BoardAttachmentId],
+        _: &str,
+    ) -> BoardResult<Option<AttachmentHold>> {
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        Err(BoardError::AttachmentRejected(
+            "attachments are not accepted".into(),
+        ))
+    }
+
+    fn release(&self, _: AttachmentHold) {}
 }
 
 /// Where a thread's finished attachments are stored.
@@ -47,14 +87,39 @@ pub trait AttachmentBlobIndex: Send + Sync + 'static {
     /// The file name inside `<thread>/blobs/` of the finished attachment `id` of `thread`; None when
     /// the thread holds no such attachment (never uploaded, unfinished, discarded or swept).
     fn blob_name(&self, thread: &ThreadId, id: &str) -> Option<String>;
+    /// Marks the finished attachments `ids` of `thread` sent for the input `key`, before that input
+    /// is written, so the upload sweep leaves them: the ids newly marked and the time of the mark.
+    /// None when one is not a finished attachment of the thread or the mark was not written.
+    fn keep(&self, thread: &ThreadId, ids: &[String], key: &str) -> Option<(Vec<String>, u64)>;
+    /// Undoes [Self::keep]'s marks made for `key` at `at` (its input was refused before it was
+    /// written); a mark another input shares stays.
+    fn unkeep(&self, thread: &ThreadId, ids: &[String], key: &str, at: u64);
 }
 
-/// The thread's upload record names the blob (`blobs/<id><ext>`).
+/// The thread's upload record names the blob (`blobs/<id><ext>`) and holds the sent marks.
 impl AttachmentBlobIndex for AttachmentUploads {
     fn blob_name(&self, thread: &ThreadId, id: &str) -> Option<String> {
         let (attachment, _sha256) = self.stored_upload(thread, id)?;
         let path = attachment.blob?.path;
         path.strip_prefix("blobs/").map(str::to_owned)
+    }
+
+    fn keep(&self, thread: &ThreadId, ids: &[String], key: &str) -> Option<(Vec<String>, u64)> {
+        let attachments = ids
+            .iter()
+            .map(|id| {
+                self.stored_upload(thread, id)
+                    .map(|(attachment, _)| attachment)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let resolved = self
+            .resolve_for_send(Some(thread), &attachments, true, Some(key))
+            .ok()?;
+        Some((resolved.marked, resolved.marked_at))
+    }
+
+    fn unkeep(&self, thread: &ThreadId, ids: &[String], key: &str, at: u64) {
+        self.undo_sent(thread, ids, key, at);
     }
 }
 
@@ -77,11 +142,7 @@ impl ThreadBlobAttachments {
 
 impl BoardAttachments for ThreadBlobAttachments {
     fn for_board(&self, board: &BoardId) -> Box<dyn AttachmentAdmission> {
-        // The board layout validates the owner id: one plain folder name under the threads root.
-        let owner = board
-            .owner_thread_id()
-            .filter(|owner| BoardLayout::for_owner(&self.threads_root, owner).is_ok());
-        match owner {
+        match self.owner(board) {
             Some(owner) => Box::new(OwnerBlobs {
                 threads_root: self.threads_root.clone(),
                 owner,
@@ -89,6 +150,47 @@ impl BoardAttachments for ThreadBlobAttachments {
             }),
             None => Box::new(NoAttachments),
         }
+    }
+
+    fn hold_for_post(
+        &self,
+        board: &BoardId,
+        ids: &[BoardAttachmentId],
+        key: &str,
+    ) -> BoardResult<Option<AttachmentHold>> {
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let owner = self
+            .owner(board)
+            .ok_or_else(|| BoardError::InvalidInput("invalid board id".into()))?;
+        if !ids.iter().all(|id| is_plain_handle(id.as_str())) {
+            return Err(BoardError::AttachmentRejected("invalid handle".into()));
+        }
+        let ids: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+        let (marked, at) = self.index.keep(&owner, &ids, key).ok_or_else(|| {
+            BoardError::AttachmentRejected("unknown handle, or it could not be kept".into())
+        })?;
+        Ok((!marked.is_empty()).then(|| AttachmentHold {
+            thread: owner,
+            ids: marked,
+            key: key.to_owned(),
+            at,
+        }))
+    }
+
+    fn release(&self, hold: AttachmentHold) {
+        self.index
+            .unkeep(&hold.thread, &hold.ids, &hold.key, hold.at);
+    }
+}
+
+impl ThreadBlobAttachments {
+    /// The board's owner thread; the board layout validates it is one plain folder name.
+    fn owner(&self, board: &BoardId) -> Option<ThreadId> {
+        board
+            .owner_thread_id()
+            .filter(|owner| BoardLayout::for_owner(&self.threads_root, owner).is_ok())
     }
 }
 
@@ -175,28 +277,12 @@ fn open_blob(
     open_file_at(&blobs, OsStr::new(name))
 }
 
-#[cfg(windows)]
-fn open_blob(
-    threads_root: &std::path::Path,
-    owner: &ThreadId,
-    name: &str,
-) -> std::io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let real_dir = |path: &std::path::Path| {
-        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
-    };
-    let owner_dir = threads_root.join(owner.as_str());
-    let blobs = owner_dir.join(THREAD_BLOBS_DIR);
-    let path = blobs.join(name);
-    if !real_dir(&owner_dir)
-        || !real_dir(&blobs)
-        || !std::fs::symlink_metadata(&path)?.file_type().is_file()
-    {
-        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
-    }
-    // FILE_FLAG_OPEN_REPARSE_POINT: a reparse point swapped in is opened itself, never its target.
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(0x0020_0000)
-        .open(path)
+/// Windows has no walk through held folders here: a parent folder swapped for a junction between a
+/// check and the open would lead outside the thread, so no attachment is admitted.
+#[cfg(not(unix))]
+fn open_blob(_: &std::path::Path, _: &ThreadId, _: &str) -> std::io::Result<File> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "board attachments need a link-free open, which this platform lacks",
+    ))
 }
