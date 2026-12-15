@@ -9,6 +9,7 @@ import {
 import type { LogLine, ThreadCard, TurnItem } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
@@ -17,7 +18,7 @@ import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache
 import { makeGoat2RpcSession } from "./session.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { presentRunStartHold, presentRunStop } from "../state/threadExecution.ts";
-import { getGoat2AttachmentThread, recordGoat2ThreadCard } from "./threadRegistry.ts";
+import { getGoat2AttachmentThread, getGoat2ThreadCard, recordGoat2ThreadCard } from "./threadRegistry.ts";
 import { createGoat2AssetUrl } from "./mediaMethods.ts";
 import { threadSupportsProviderHandoff } from "../state/threadWorkflows.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
@@ -2912,5 +2913,276 @@ describe("subscribeGoat2Thread provider switch lock on resume", () => {
       img: TID,
       running: TID,
     });
+  });
+
+  it("reuses warm in-memory cursorStore baseline on afterSequence mismatch without disk load or full after:null replay", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const msg = (seq: number, text: string): LogLine =>
+      line(seq, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem(`m-${seq}`, seq, "run-1"), type: "assistant_message", messageId: `m-${seq}`, text, streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq,
+        at: AT,
+      });
+
+    // 1. Open and advance cursorStore to seq 2 (lastSequence = 1, then live event -> lastSequence = 3).
+    let subId1 = "";
+    const host1 = makeHostDouble({
+      onSend: (frame) => {
+        if (frame.type === "subscribe_thread") subId1 = frame.subId;
+      },
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", line: msg(2, "first") },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-mem", seq: 2 } },
+        ],
+      },
+    });
+    const seqs = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host1.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true }, { cursorStore }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const snap = yield* Queue.take(q);
+          yield* Queue.take(q); // synchronized
+          if (snap.kind !== "snapshot") throw new Error("expected snapshot");
+          host1.push({ type: "thread_event", subId: subId1, threadId: "t-1", line: msg(3, "second") });
+          yield* Queue.take(q); // turn-item.updated
+          yield* Queue.take(q); // message.updated
+          yield* Fiber.interrupt(fiber);
+          return { staleSeq: snap.snapshotSequence, latestSeq: cursorStore.get("machine", "t-1")?.lastSequence ?? 0 };
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+    expect(seqs.latestSeq).toBeGreaterThan(seqs.staleSeq);
+
+    // 2. Reopen with older persisted afterSequence (e.g. after threadRetention eviction + older SQLite snapshot).
+    let loadBaselineCalls = 0;
+    let loadCursorCalls = 0;
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: (frame) => {
+          const afterSeq = frame.after?.seq ?? 0;
+          return [
+            ...(afterSeq < 4 ? [{ type: "thread_event" as const, threadId: "t-1", line: msg(4, "delta") }] : []),
+            { type: "thread_caught_up" as const, threadId: "t-1", cursor: { epoch: "ep-mem", seq: 4 } },
+          ];
+        },
+      },
+    });
+    const reopened = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host2.socket);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(
+                  wire,
+                  { threadId: TID, afterSequence: seqs.staleSeq, acceptBoundedSnapshot: true },
+                  {
+                    cursorStore,
+                    loadBaseline: async () => {
+                      loadBaselineCalls += 1;
+                      return null;
+                    },
+                    loadCursor: async () => {
+                      loadCursorCalls += 1;
+                      return null;
+                    },
+                  },
+                ),
+                2,
+              ),
+            ),
+          );
+          return { sub: host2.sent.find((f) => f.type === "subscribe_thread"), items };
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+    expect(loadBaselineCalls).toBe(0);
+    expect(loadCursorCalls).toBe(0);
+    expect(reopened.sub).toMatchObject({
+      type: "subscribe_thread",
+      after: { epoch: "ep-mem", seq: 3 },
+    });
+    expect(reopened.items[0]?.kind).toBe("snapshot");
+    expect(reopened.items[1]?.kind).toBe("synchronized");
+    if (reopened.items[0]?.kind === "snapshot") {
+      expect(reopened.items[0].snapshotSequence).toBeGreaterThan(seqs.latestSeq);
+      expect(reopened.items[0].projection.turnItems.map((i) => i.id)).toEqual(["m-2", "m-3", "m-4"]);
+    }
+  });
+
+  it("avoids spurious double re-projection on clean Pen reconnect when subscribe_thread beats subscribe_cards, while still reflecting card changes and cleared overlays", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const ownCard: ThreadCard = {
+      ...card(2),
+      engineRef: { driver: "codex", id: "prov-reconnect-1" },
+      cardSeq: 5,
+    };
+
+    // 1. Initial connection with own card already in wire1 registry.
+    const host1 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(2, {
+              type: "item.completed",
+              runId: "run-1",
+              item: { ...baseItem("m-1", 0, "run-1"), type: "assistant_message", messageId: "m-1", text: "Hi", streaming: false },
+              engineLocator: null,
+              v: 1,
+              seq: 2,
+              at: AT,
+            }),
+          },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-rc", seq: 2 }, card: ownCard },
+        ],
+      },
+    });
+    const seq1 = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire1 = yield* makeGoat2Wire(host1.socket);
+          recordGoat2ThreadCard(wire1, ownCard);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(subscribeGoat2Thread(wire1, { threadId: TID }, { cursorStore }), 2),
+            ),
+          );
+          const snap = items[0];
+          if (snap?.kind !== "snapshot") throw new Error("expected snapshot");
+          return snap.snapshotSequence;
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    // 2. Reconnect on fresh wire2 where subscribe_thread catches up BEFORE subscribe_cards delivers ownCard.
+    let projectCalls = 0;
+    const { projectGoat2Thread } = await import("./threadProjection.ts");
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-rc", seq: 2 }, card: ownCard },
+        ],
+      },
+    });
+    const reconnectOut = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire2 = yield* makeGoat2Wire(host2.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(
+                wire2,
+                { threadId: TID, afterSequence: seq1 },
+                {
+                  cursorStore,
+                  projectThread: (state) => {
+                    projectCalls += 1;
+                    return projectGoat2Thread(state, { threadCard: getGoat2ThreadCard(wire2, TID) ?? null });
+                  },
+                },
+              ),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const firstItem = yield* Queue.take(q);
+          // Now subscribe_cards delivers the unchanged ownCard on wire2 -> still 0 snapshots.
+          recordGoat2ThreadCard(wire2, { ...ownCard });
+          const afterUnchangedCard = yield* Effect.timeoutOption(Queue.take(q), "60 millis");
+          // A real overlay change (fenced) MUST still trigger a snapshot.
+          recordGoat2ThreadCard(wire2, {
+            ...ownCard,
+            cardSeq: 6,
+            fenced: { at: AT2, reason: "log_write_failed" },
+          });
+          const afterFenced = yield* Effect.timeoutOption(Queue.take(q), "200 millis");
+          yield* Fiber.interrupt(fiber);
+          return { firstItem, afterUnchangedCard, afterFenced };
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+    expect(reconnectOut.firstItem).toEqual({ kind: "synchronized" });
+    expect(Option.isNone(reconnectOut.afterUnchangedCard)).toBe(true);
+    expect(Option.isSome(reconnectOut.afterFenced) && reconnectOut.afterFenced.value.kind).toBe("snapshot");
+    expect(projectCalls).toBe(1);
+
+    // 3. Negative case: live startHold from wire2 -> reconnect on older host omitting frame.card MUST re-project to clear stale hold.
+    const holdCursorStore = createGoat2ThreadCursorStore();
+    const holdCard: ThreadCard = {
+      ...ownCard,
+      cardSeq: 7,
+      status: "running",
+      activeRunId: "run-2",
+      startHold: { runId: "run-2", reason: "active_native_turn" },
+    };
+    const hostHold1 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", line: line(2, { type: "run.started", runId: "run-2", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 2, at: AT }) },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-hold", seq: 2 } },
+        ],
+      },
+    });
+    const seqHold = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(hostHold1.socket);
+          recordGoat2ThreadCard(wire, holdCard);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore: holdCursorStore }), 2),
+            ),
+          );
+          const snap = items[0];
+          if (snap?.kind !== "snapshot") throw new Error("expected snapshot");
+          return snap.snapshotSequence;
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+    const hostHold2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-hold", seq: 2 } },
+        ],
+      },
+    });
+    const clearedHold = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(hostHold2.socket);
+          return Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(wire, { threadId: TID, afterSequence: seqHold }, { cursorStore: holdCursorStore }),
+                2,
+              ),
+            ),
+          );
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+    expect(clearedHold[0]?.kind).toBe("snapshot");
+    expect(clearedHold[1]?.kind).toBe("synchronized");
+    if (clearedHold[0]?.kind === "snapshot") {
+      expect(clearedHold[0].projection.runs[0]?.startHold).toBeUndefined();
+    }
   });
 });

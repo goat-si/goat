@@ -55,6 +55,43 @@ export interface RequestProjectionRecord {
   readonly outcome?: string;
 }
 
+const decodeProviderGoal = Schema.decodeUnknownOption(OrchestrationV2ProviderGoal);
+const decodeTurnItemUnionSync = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
+const decodeTurnItemUnionOption = Schema.decodeUnknownOption(OrchestrationV2TurnItem);
+
+const turnItemSyncDecodersByType = new Map<string, (input: unknown) => OrchestrationV2TurnItem>();
+const turnItemOptionDecodersByType = new Map<
+  string,
+  (input: unknown) => Option.Option<OrchestrationV2TurnItem>
+>();
+for (const member of OrchestrationV2TurnItem.members) {
+  const typeField = (member as { readonly fields?: { readonly type?: { readonly literal?: unknown } } })
+    .fields?.type;
+  if (typeof typeField?.literal === "string") {
+    const schema = member as unknown as Schema.Codec<OrchestrationV2TurnItem, unknown, never, never>;
+    turnItemSyncDecodersByType.set(typeField.literal, Schema.decodeUnknownSync(schema));
+    turnItemOptionDecodersByType.set(typeField.literal, Schema.decodeUnknownOption(schema));
+  }
+}
+
+function turnItemTag(input: unknown): string | undefined {
+  if (typeof input !== "object" || input === null || !("type" in input)) return undefined;
+  const tag = (input as { readonly type?: unknown }).type;
+  return typeof tag === "string" ? tag : undefined;
+}
+
+export function decodeTurnItemSync(input: unknown): OrchestrationV2TurnItem {
+  const tag = turnItemTag(input);
+  const decoder = tag !== undefined ? turnItemSyncDecodersByType.get(tag) : undefined;
+  return (decoder ?? decodeTurnItemUnionSync)(input);
+}
+
+export function decodeTurnItemOption(input: unknown): Option.Option<OrchestrationV2TurnItem> {
+  const tag = turnItemTag(input);
+  const decoder = tag !== undefined ? turnItemOptionDecodersByType.get(tag) : undefined;
+  return (decoder ?? decodeTurnItemUnionOption)(input);
+}
+
 const SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 const nonBlank = (v: string | null | undefined, fb: string): string => trimNonEmpty(v) ?? fb;
@@ -174,7 +211,7 @@ export function buildSpecialRequestCard(input: {
     const secret = req.opened.secret;
     const rawKind = secret?.kind;
     const requestKind = rawKind === "login" || rawKind === "card" ? rawKind : undefined;
-    const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+    const decoded = decodeTurnItemOption({
       ...base,
       type: "secret_request",
       label: nonBlank(secret?.label ?? req.opened.summary, "Secret"),
@@ -195,7 +232,7 @@ export function buildSpecialRequestCard(input: {
       handoff?.target.kind === "desktop"
         ? nonBlank(handoff.location ?? req.opened.context ?? handoff.title, "Finish a step on this computer")
         : undefined;
-    const decoded = Schema.decodeUnknownOption(OrchestrationV2TurnItem)({
+    const decoded = decodeTurnItemOption({
       ...base,
       type: "human_handoff",
       handoff: {
@@ -422,7 +459,7 @@ export function projectProviderSessionsAndThreads(input: {
 } {
   // The card folds the whole log, so it is the authority when the caller has it; without a card
   // the goal replayed from this page of the log is used (goal.updated, cleared on a switch).
-  const logGoal = Schema.decodeUnknownOption(OrchestrationV2ProviderGoal)(input.goal);
+  const logGoal = decodeProviderGoal(input.goal);
   const goal =
     input.options?.threadCard != null
       ? extractCardGoal(input.options.threadCard)
