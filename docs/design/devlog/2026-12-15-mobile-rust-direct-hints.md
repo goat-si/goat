@@ -276,3 +276,30 @@ holds none and reports each dial.**
   trait. GoatPenTransportBridge.ensureManager constructs the manager with the store.
 - Correction to the earlier claim: Go's OnCreate starts reading the cache file in both modes (existing behaviour). A Go
   launch still starts no Rust runtime and makes no store call.
+
+## Design v3: Astra round 2 fixes (2026-12-15)
+
+Astra round 2 (same task, final round) answered REJECT for v2 at cf233e5ad3. It confirmed that v2 resolves the
+round-1 mechanisms (FIFO deletes, warm divergence, unrelated refusals, shared throttling, raced shape, relay-only) and
+left three P1s, each with a concrete fix that v3 adopts as written. The review rules allow at most two rounds, so the
+independent Check review verifies these in code.
+
+1. **Admission generation.** Rust keeps its existing per-node (global, node) epoch from DirectAddrCache as an
+   admission generation only (no hints). open_socket captures it synchronously, as today, and forget_direct_addrs and
+   clear_direct_addrs raise it. The task checks it after dial_token and hints, before observe and before complete
+   (complete then reports answered=false so the hold is released). penDirectAddrs.ts runs Rust's forget/clear
+   *before* Go's, so a token taken after Go's forget always belongs to a dial whose Rust generation already moved.
+2. **Sign-out.** The account machines' hints are forgotten *before* the prune, for every machine stored with the
+   account's phone key, removed and restored alike: the restored self-paired machine relearns on its next dial. Its
+   generation is raised, so a late 4401 from an account-key dial is refused. The account key is already wiped at that
+   point, so no account-key dial can learn again in between (forgetPenDirectAddrsForPhoneKey in penDirectAddrs.ts,
+   called from mobileCloudSession's prune step). Residual: a re-pair of the same node inside sign-out's own few
+   milliseconds between the record read and the forget; closing it needs the forget inside penMachines' write queue
+   (outside this lane's files).
+3. **Reservation ownership.** Go applies an answer, for its own asks and Rust's, only when the node's active hold still
+   has the answer's sequence number (and the token is current); otherwise the answer is dropped and only its own hold
+   is released.
+
+P2 (fallback parity): Go computes fallbackFor from the merged relay list (DialRelays output), and so does Rust from
+its effective list; v3 changes only the merge: cached relays are raced even when no relays were saved.
+
