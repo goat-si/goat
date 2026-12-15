@@ -111,6 +111,14 @@ describe("parseArgs", () => {
     assert.throws(() => parseArgs(["--platform", "ios", "--open-thread", "limit", "--live-turn", "--live-model", "codex:gpt-6-luna"], home), /cannot share/);
   });
 
+  it("never shares the persistence seed with a real provider or an unseeded run", () => {
+    const args = ["--platform", "none", "--open-thread", "persistence"];
+    assert.deepEqual(parseArgs(args, home).target, { kind: "thread", key: "persistence" });
+    for (const other of [["--no-seed"], ["--live-turn"], ["--live-model", "codex:live"], ["--live-turn", "--live-model", "other:live"]]) {
+      assert.throws(() => parseArgs([...args, ...other], home), /persistence/);
+    }
+  });
+
   it("selects the board seed and requires seeding", () => {
     assert.deepEqual(parseArgs(["--platform", "none", "--open-thread", "board"], home).target, { kind: "thread", key: "board" });
     assert.throws(() => parseArgs(["--platform", "none", "--open-thread", "board", "--no-seed"], home), /board requires seeding/);
@@ -189,6 +197,34 @@ describe("usage-limit Codex fixture", () => {
     assert.equal(completed.params.turn.status, "failed");
     assert.equal(completed.params.turn.error.codexErrorInfo, "usageLimitExceeded");
     assert.match(completed.params.turn.error.message, /429 Too Many Requests/);
+  });
+});
+
+describe("persistence Codex fixture", () => {
+  it("holds an active turn and interrupts only the matching turn", () => {
+    const frames = [
+      { id: 1, method: "model/list" },
+      { id: 6, method: "thread/goal/get" },
+      { id: 2, method: "turn/start", params: { effort: "persistent", clientTurnId: "first" } },
+      { id: 3, method: "turn/interrupt", params: { turnId: "wrong" } },
+      { id: 4, method: "turn/interrupt", params: { turnId: "mobile-e2e-turn-1" } },
+      { id: 5, method: "turn/start", params: { effort: "persistent", clientTurnId: "second" } },
+    ];
+    const result = cp.spawnSync(process.execPath, [path.resolve("scripts/lib/mobile-e2e/usage-limit-codex.ts"), "--persistence"], {
+      input: frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n", encoding: "utf8", env: { PATH: "/usr/bin:/bin" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const output = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    const efforts = output.find((frame) => frame.id === 1).result.data[0].supportedReasoningEfforts;
+    assert.ok(efforts.some((item: { reasoningEffort: string }) => item.reasoningEffort === "persistent"));
+    assert.deepEqual(output.find((frame) => frame.id === 6).result, { goal: null });
+    assert.ok(output.find((frame) => frame.id === 3).error);
+    const turns = output.filter((frame) => frame.method?.startsWith("turn/"));
+    assert.deepEqual(turns.map((frame) => [frame.method, frame.params.turn.id, frame.params.turn.status]), [
+      ["turn/started", "mobile-e2e-turn-1", "inProgress"],
+      ["turn/completed", "mobile-e2e-turn-1", "interrupted"],
+      ["turn/started", "mobile-e2e-turn-2", "inProgress"],
+    ]);
   });
 });
 
