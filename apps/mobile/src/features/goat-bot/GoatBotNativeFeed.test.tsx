@@ -85,7 +85,8 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
   };
 });
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: calls.navigate }) }));
-vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => text }));
+const i18n = vi.hoisted(() => ({ table: new Map<string, string>() }));
+vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => i18n.table.get(text) ?? text }));
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => ({ environments: [{ environmentId: "env-1", environmentLabel: "mac-studio" }] }),
 }));
@@ -219,6 +220,7 @@ afterEach(async () => {
   feed.backendUnavailable = false;
   feed.applyCalls = 0;
   live.text.clear();
+  i18n.table = new Map();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -577,6 +579,32 @@ it("does no row work when a long chat renders again with nothing its rows read",
   expect(reads).toBe(0);
   expect(feed.batches).toHaveLength(settled);
   expect(byTestId("native-feed")).not.toBeNull();
+});
+
+it("redraws kept rows in a new language without remapping them again on the next token", async () => {
+  const items = [
+    user("u", "Hello"),
+    { kind: "event", id: "session_cleared:1", text: "cleared", createdAt: at, ...group } as GoatBotRow,
+    { kind: "artifact", id: "a1", createdAt: at, artifact: { artifactId: "art_1", title: null, version: 1 }, ...group } as GoatBotRow,
+    bot("tail", ""),
+  ];
+  const onOpenEvent = () => undefined;
+  const captions = new Map<string, string>();
+  const streaming = new Set(["tail"]);
+  const frame = () => props(items, { onOpenEvent, captions, streaming, streamingSources: new Map([["tail", "source"]]) });
+  live.text.set("tail", "Hi");
+  await show(frame());
+  expect(rows().slice(1, 3)).toMatchObject([{ label: "Context cleared" }, { title: "Artifact" }]);
+  i18n.table = new Map([["Context cleared", "컨텍스트 지움"], ["Artifact", "결과물"]]);
+  await show(frame());
+  expect(rows().slice(1, 3)).toMatchObject([{ label: "컨텍스트 지움" }, { title: "결과물" }]);
+  const sent = feed.batches.length;
+  live.text.set("tail", "Hi there");
+  await show(frame());
+  expect(feed.batches.slice(sent).flatMap((batch) => (batch as RowBatch).ops)).toEqual([
+    { op: "appendText", id: "tail", lane: "text", offset: 2, text: " there", base: 0 },
+  ]);
+  expect(rows().slice(1, 3)).toMatchObject([{ label: "컨텍스트 지움" }, { title: "결과물" }]);
 });
 
 it("prepares before paging, guards loading and retry, and refreshes only after the last prepend", async () => {

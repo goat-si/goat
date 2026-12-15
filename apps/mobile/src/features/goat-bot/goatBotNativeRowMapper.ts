@@ -236,7 +236,8 @@ interface ItemInputs {
 
 /**
  * Mapped rows by source item, so a token re-maps only the streaming reply and the batcher skips every other row by
- * identity. One cache per feed (its labels and clock stay fixed while it is mounted).
+ * identity. One cache per feed and set of labels (createNativeChatMapper starts a new one when the words or the time
+ * format change); the clock is read when an item is first mapped.
  */
 export type GoatBotNativeRowCache = WeakMap<object, { readonly inputs: ItemInputs; readonly mapped: CheckedItem }>;
 
@@ -426,7 +427,8 @@ const sameMapInput = (a: GoatBotNativeMapInput, b: GoatBotNativeMapInput) =>
  * Event actions, multiple sources and structural changes use the full mapper. Unchanged inputs return the
  * previous result itself, so the feed's send effect does not run and no row is mapped or compared again. */
 export function createNativeChatMapper() {
-  const cache: GoatBotNativeRowCache = new WeakMap();
+  let cache: GoatBotNativeRowCache = new WeakMap();
+  let cachedLabels: GoatBotNativeLabels | undefined;
   const check = createBotEligibilityCheck();
   let held: (Pick<GoatBotNativeMapInput, "items" | "streaming" | "captions"> & {
     readonly mapped: GoatBotNativeMapped;
@@ -435,6 +437,12 @@ export function createNativeChatMapper() {
 
   const map = (input: GoatBotNativeMapInput): NativeChatMapped => {
     const { items, streaming, captions, liveText } = input;
+    // Every row was drawn with the old words or time format: map the window again, then stream on from it.
+    if (cachedLabels !== undefined && !sameLabels(cachedLabels, input.labels)) {
+      cache = new WeakMap();
+      held = undefined;
+    }
+    cachedLabels = input.labels;
     const last = items.at(-1);
     const single = last?.kind === "bot" && last.answer === undefined && last.options.length === 0 &&
       streaming.size === 1 && streaming.has(last.id) && liveText.size === 1 && liveText.has(last.id);

@@ -96,3 +96,32 @@ NOT RUN: Codex Terra review. The brief forbids launching more agents.
 - Each streamed delta still reaches the feed through an effect in `LiveReplyText` followed by a feed state update
   (two commits). Removing that step would change how live text reaches the feed, which counts as a structural
   change, so it is not done here.
+
+## Follow-up: new labels or time format with the same items
+An integration audit found that the row cache and the held streaming window did not account for labels.
+`mapGoatBotNativeRows` reuses an item's rows when its own inputs are unchanged, and the streaming fast path reuses
+the held window. Neither checked `labels` (the words from `gt` and `formatTime`). After a language change with the
+same items, kept rows still showed the old words and times. This also happens at base `4e676e523da0`, so it predates
+`f5a94a8742d`. That commit's own check compared labels correctly, but the caches underneath it did not.
+
+- Reproduced red, with the mapper and feed at both `4e676e523da0` and `f5a94a8742d`:
+  - `goatBotNativeRowMapper.test.ts` `remaps every row for new labels or a new time format, then streams the next
+    token as one row`: on the held streaming window the day and user times stay "12:00" after the time format changes.
+  - `GoatBotNativeFeed.test.tsx` `redraws kept rows in a new language without remapping them again on the next token`:
+    the `useSafeGT` mock now reads a translation table. After a switch to Korean the context-cleared separator and the
+    untitled artifact chip stay in English.
+- Fix: `createNativeChatMapper` remembers the labels it mapped with. When a call brings labels with different words or
+  a different `formatTime`, it starts a new row cache and drops the held window, so the whole window is mapped once
+  with the new labels. It checks this with the same `sameLabels` comparison its unchanged-input check uses.
+- After the change the relabeled window sends one `updateItem` per changed row. The next token keeps every other row
+  object and sends one `appendText`; both tests assert this.
+- Cost on unchanged streaming: the mapper alone takes 3.45-3.57 µs per delta before the change and 3.66-4.39 µs after,
+  on a 3,001-row window with labels rebuilt each call (Node V8, 3 runs each). The only added work is the label
+  comparison.
+- `pnpm exec vp test run --project react --project unit --maxWorkers 2 src/features/goat-bot/GoatBotNativeFeed.test.tsx src/features/goat-bot/goatBotNativeRowMapper.test.ts`:
+  83 passed. With `GoatBotScreen.nativeFeed`, `longReply`, `unread` and `stability` added: 6 files, 106 passed.
+  Mobile `tsc --noEmit` exit 0. oxlint on the changed files exit 0.
+- `goatBotTime` uses a formatter created once when its module loads, so in the app only the `gt` labels change at run
+  time. The `formatTime` path is covered for callers that pass a new formatter.
+
+NOT RUN: simulator or emulator language switch (owned by the parent).
