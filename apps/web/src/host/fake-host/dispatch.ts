@@ -18,6 +18,7 @@ import { fakeFoldSettledTurns } from "./fakeFold.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
 import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
 import { runFakeCodexHooksOp } from "./codexHooks.ts";
+import { FakeBoards } from "./boards.ts";
 
 /** A demo listing with the folders New folder made in that folder (a folder that exists only that way lists too). */
 function withCreatedFolders(
@@ -38,11 +39,32 @@ function withCreatedFolders(
 }
 
 export abstract class FakeHostDispatch extends FakeHostForgeCommands {
+  private boards: FakeBoards | undefined;
 
   send(frame: ClientFrame) {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    if (frame.type === "subscribe_board" || frame.type === "unsubscribe_board" || frame.type === "board_action") {
+      const boards = this.boards ??= new FakeBoards(this.opts.now);
+      if (frame.type === "unsubscribe_board") {
+        boards.unsubscribe(frame.boardId);
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
+        return;
+      }
+      const result = frame.type === "subscribe_board" ? boards.subscribe(frame.boardId, frame.afterSeq, frame.epoch) : boards.action(frame.action);
+      if ("error" in result) this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: result.error });
+      else {
+        const value = frame.type === "subscribe_board" ? { boardSubscription: result.value } : { boardAction: result.value };
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: value as CommandValue });
+        const boardId = frame.type === "subscribe_board" ? frame.boardId : undefined;
+        for (const update of result.updates) {
+          const id = boardId ?? (update.type === "event" ? update.event.boardId : update.type === "plan" ? update.plan.boardId : update.type === "summary" ? update.summary.boardId : frame.type === "board_action" && "boardId" in frame.action ? frame.action.boardId : undefined);
+          if (id && boards.watching(id)) this.emit({ type: "board_update", boardId: id, update });
+        }
+      }
+      return;
+    }
     if (frame.type === "subscribe_preview_frames") {
       this.previewFrameSubs.set(frame.subId, {
         threadId: frame.threadId,

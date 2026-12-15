@@ -1367,9 +1367,11 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
     // follow-through rule, opt-in final_confirm, and natural-assistant ack without worker jargon).
     // Moved again 2026-12-12 (#5306: a model that cannot end a turn silently writes exactly
     // NO_REPLY, which GOAT drops, never a placeholder of its own).
+    // Moved again 2026-12-15 (C04 board P0-05: the final message reaches the person except in
+    // work another bot hands the bot, which is internal; the promoted-wait rule tightened).
     assert_eq!(
         crate::bot::brief::rules_fingerprint(),
-        "d68df42005ed06bd8b32225b83a59d413dbf8af40f948c5cf975276c821e1c42",
+        "1b91bb565334ffc8c257a8107f13d14ecdcf1d6386a0c91ed6690de545d736dc",
         "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
     );
     // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

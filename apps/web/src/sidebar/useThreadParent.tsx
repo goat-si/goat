@@ -1,5 +1,6 @@
 import { AuthOrchestrationOperateScope } from "@goat2/contracts";
 import { lazy, Suspense, useState } from "react";
+import { loadJoinBoardOffer } from "../board/lazy.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { webT } from "../i18n/index.ts";
@@ -37,7 +38,18 @@ export function useThreadParent(
         type: "set_thread_parent", threadId: source.id, parentThreadId: target?.id ?? null,
         ...(source.machine ? { machine: source.machine } : {}),
       });
-      if (!result.ok) onError(result.error?.message ? localizeHostError(result.error.message) : webT("sidebar.move.failed"));
+      if (!result.ok) {
+        onError(result.error?.message ? localizeHostError(result.error.message) : webT("sidebar.move.failed"));
+        return;
+      }
+      // A move never joins a board by itself: when the host serves boards (board_ws/1, checked in the lazy offer) and
+      // the new parent has one, the person is offered Join. Boards are this host's: a local thread under a local parent.
+      if (target && !source.machine && !target.machine) {
+        // The move succeeded either way: a failed offer (chunk load, host refusal) shows nothing.
+        void loadJoinBoardOffer()
+          .then((offer) => offer({ source: client, parentThreadId: target.id, parentTitle: target.title, threadId: source.id }))
+          .catch(() => false);
+      }
     } catch (error) {
       onError(error instanceof Error && error.message ? localizeHostError(error.message) : webT("sidebar.move.failed"));
     }

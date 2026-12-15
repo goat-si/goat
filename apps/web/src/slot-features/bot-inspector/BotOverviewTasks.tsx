@@ -1,7 +1,7 @@
 // Bot Home Overview > Tasks priority list: single flat list sorted needs_you -> failed -> running -> done
 // (newest first within each group), with quiet remote peer pills, strict 2-line rows, and done-row collapse after 2 items. The list says
 // whether it is still loading, out of reach (saved cards) or settled, so a loading list never reads as empty (UX-STATE-01).
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useState, type ReactNode } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "../../surfaces.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../../host/cardSelectors.ts";
@@ -17,7 +17,13 @@ import { useBotHomeCopy } from "../../bot-home/copy.ts";
 import type { TaskListState } from "../../bot-home/taskListState.ts";
 import type { TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
+import { ArrowRightLeftIcon } from "../../components/solar/index.tsx";
 import "../../bot-home/botHome.css";
+import type { HostClient } from "../../host/client.ts";
+import "../../i18n/groups/board.ts";
+
+// A task handed off on the bot's board (Cycle 06): its detail loads only when opened.
+const LazyBoardHandoffDetail = lazy(() => import("./BoardHandoffDetail.tsx"));
 
 const FONT = 'var(--font-sans)';
 /** The run ended because the bot's tools were narrowed (run.finished stoppedBy tools_changed, goat2_p7_host_events S1). */
@@ -117,7 +123,11 @@ export function BotOverviewTasks({
   heading,
   headingIcon,
   onTaskMenu,
+  handoffs, client, botThreadId,
 }: {
+  readonly handoffs?: ReadonlyMap<string, string>;
+  readonly client?: HostClient;
+  readonly botThreadId?: string | null;
   readonly tasks: ReadonlyArray<ThreadCard>;
   /** The bot's work ledger rows (goat2_p7_host_events S5), only when the host keeps the ledger (host_status.botWorkLedger):
    * they name states a card cannot (queued, no progress, waiting for a usage reset) and the deliverables done. */
@@ -139,6 +149,7 @@ export function BotOverviewTasks({
   const copy = useBotHomeCopy();
   const titleId = useId();
   const [showAllDone, setShowAllDone] = useState(false);
+  const [selected, setSelected] = useState<{ key: string; memberId: string; button: HTMLButtonElement } | null>(null);
 
   const sorted = sortBotTasks(tasks);
   // A ledger row belongs to the card with its thread id on its machine: a remote card (machine set) takes only a row naming
@@ -301,10 +312,12 @@ export function BotOverviewTasks({
                   ? "var(--goat2-danger, #D83A3A)"
                   : "var(--goat2-muted, #5D5D5D)";
             return (
-              <HintTooltip key={key} label={card.title}>
+              <div key={key} style={!card.machine && handoffs?.has(card.id) ? { display: "flex", alignItems: "center" } : { display: "contents" }}>
+              <HintTooltip label={card.title}>
                 <button
                   type="button"
                   className="bh-group-row"
+                  style={!card.machine && handoffs?.has(card.id) ? { flex: "1 1 0%", minWidth: 0 } : undefined}
                   data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}
                   data-task={key}
                   data-task-status={bucket}
@@ -395,6 +408,15 @@ export function BotOverviewTasks({
                   </span>
                 </button>
               </HintTooltip>
+              {!card.machine && handoffs?.has(card.id) && client && botThreadId ? (
+                <HintTooltip label={webT("board.handoff")}>
+                  <button type="button" className="goat2-btn goat2-btn--icon" aria-label={webT("board.handoff") + ": " + card.title} data-task-handoff={key}
+                    onClick={(event) => setSelected({ key, memberId: handoffs.get(card.id) ?? "", button: event.currentTarget })}>
+                    <ArrowRightLeftIcon size={14} aria-hidden="true" />
+                  </button>
+                </HintTooltip>
+              ) : null}
+              </div>
             );
           })}
           {hiddenDoneCount > 0 ? (
@@ -412,6 +434,7 @@ export function BotOverviewTasks({
           ) : null}
         </div>
       )}
+      {selected && client && botThreadId ? <Suspense fallback={null}><LazyBoardHandoffDetail client={client} boardId={"brd_" + botThreadId} memberId={selected.memberId} onClose={() => { selected.button.focus(); setSelected(null); }} /></Suspense> : null}
     </section>
   );
 }

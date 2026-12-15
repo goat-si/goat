@@ -19,6 +19,15 @@ fn authorize_caller(
     caller: &Caller,
     path: &str,
 ) -> Result<std::sync::Arc<UnifiedBotChannelsManager>, Box<SurfaceResult>> {
+    // P0-05: internal board work reaches no connected channel.
+    if goat2_host_bot::bot::board_collab::is_internal_run(host, &caller.run_id) {
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "internal_board_run",
+            "This run is internal board work between bots: it does not use connected channels.",
+            false,
+        )));
+    }
     let mut notes = goat2_host_channels::slack::tools::SlackLineage::default();
     let (caps, external) = crate::bot::capabilities::walk_capabilities(
         host,

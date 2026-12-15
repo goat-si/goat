@@ -158,3 +158,14 @@ test("a feature is its own chunk outside the entry, within its manifest's chunkG
     "goat.a: apps/web/src/slot-features/a/feature.tsx is in the entry closure",
   ]);
 });
+
+
+test("board handoff facade enforces its own chunk budget and entry isolation", () => {
+  const entryPath = "apps/web/src/slot-features/bot-inspector/BoardHandoffDetail.tsx";
+  const feature = { id: "board-handoff-detail", entryPath, chunkGzipMax: 100 };
+  const bundle = { "entry.js": { type: "chunk", isEntry: true, imports: [] }, "detail.js": { type: "chunk", facadeModuleId: entryPath, code: "small" } };
+  assert.equal(featureChunkReport(bundle, [feature]).problems.length, 0);
+  assert.equal(featureChunkReport(bundle, [{ ...feature, chunkGzipMax: 1 }]).problems.length, 1);
+  bundle["entry.js"].imports = ["detail.js"];
+  assert.match(featureChunkReport(bundle, [feature]).problems[0], /entry closure/);
+});

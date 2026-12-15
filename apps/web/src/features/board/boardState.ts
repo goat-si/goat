@@ -1,0 +1,512 @@
+// Thread board store (Cycle 06): one live view per board scope, shared by every component that shows the board (the
+// header entry's badge, the overview). The first subscriber starts the watch (subscribe_board, then the first read,
+// members and plan), the last one ends it after a short grace. A reconnect resumes after the last seq shown; resync,
+// cursor_expired, epoch_mismatch and cursor_ahead start over. Drafts, the hold switch and the plan draft live here
+// too, so closing the board or its popover never loses what the person typed.
+import { holdThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
+import type { BoardEvent, BoardGoal, BoardMembership, BoardOutcome, BoardUpdate } from "@goat2/contracts-rs";
+import {
+  BOARD_CATCH_UP_PAGE,
+  BOARD_FIRST_PAGE,
+  RESYNC_CODES,
+  applyRead,
+  applyUpdate,
+  attentionItems,
+  emptyBoardView,
+  mergeEvents,
+  type AttentionItem,
+  type BoardView,
+} from "./boardModel.ts";
+import { connectionOpen, newClientRequestId, runBoardAction, subscriptionOf, type BoardFailure, type BoardSource } from "./boardSource.ts";
+
+/** A Quick steer draft for one member. The request id is kept across retries of the same text (no duplicate post). */
+export interface SteerDraft {
+  readonly text: string;
+  readonly clientRequestId: string | null;
+  readonly sending: boolean;
+  readonly error: string | null;
+}
+
+export interface PlanDraft {
+  readonly baseRevision: number;
+  readonly goal: BoardGoal;
+  readonly outcomes: readonly BoardOutcome[];
+}
+
+export interface PlanEditState {
+  readonly draft: PlanDraft | null;
+  readonly saving: boolean;
+  /** The plan moved under the draft (plan_conflict): the draft stays, the next save is against the new revision. */
+  readonly conflict: boolean;
+  readonly error: string | null;
+}
+
+export type SeqLookup = { readonly state: "loading" } | { readonly state: "found"; readonly event: BoardEvent } | { readonly state: "unavailable" };
+
+/** An attention item, or one the person already saw that has since resolved, held in place while the board stays open. */
+export interface ShownAttention extends AttentionItem {
+  readonly held: boolean;
+}
+
+export interface BoardSnapshot {
+  readonly view: BoardView;
+  readonly online: boolean;
+  /** The person paused sending from this board (Hold / Resume). */
+  readonly held: boolean;
+  readonly drafts: ReadonlyMap<string, SteerDraft>;
+  readonly plan: PlanEditState;
+  readonly lookups: ReadonlyMap<number, SeqLookup>;
+  /** Unresolved conversations that need the person (the badge counts these). */
+  readonly attention: readonly AttentionItem[];
+  /** What the strip shows: attention plus resolved items held until the board closes. */
+  readonly shownAttention: readonly ShownAttention[];
+}
+
+const EMPTY_DRAFT: SteerDraft = { text: "", clientRequestId: null, sending: false, error: null };
+const IDLE_PLAN: PlanEditState = { draft: null, saving: false, conflict: false, error: null };
+/** Retained watches end this long after their last subscriber, so the entry and the overview can swap without a resubscribe. */
+export const BOARD_RELEASE_GRACE_MS = 1500;
+/** Consecutive resyncs before the view stops and reports an error instead of looping. */
+const MAX_RESYNCS = 3;
+
+const seenStorageKey = (boardId: string) => "goat2.board.seen." + boardId;
+
+function readSeen(boardId: string): number | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(seenStorageKey(boardId));
+    const value = raw === null || raw === undefined ? NaN : Number(raw);
+    return Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSeen(boardId: string, seq: number): void {
+  try {
+    globalThis.localStorage?.setItem(seenStorageKey(boardId), String(seq));
+  } catch {
+    // Storage may be full or blocked (private mode): the divider then starts from the owner's read position.
+  }
+}
+
+export interface BoardStoreOptions {
+  readonly releaseGraceMs?: number;
+}
+
+export class BoardStore {
+  private snapshot: BoardSnapshot;
+  private readonly listeners = new Set<() => void>();
+  private refs = 0;
+  private live = false;
+  private generation = 0;
+  private resyncs = 0;
+  /**
+   * Highest seq this store has received without a gap: read pages (nextAfterSeq) and the subscription's own stream (the
+   * host sends every event after the subscribe cursor, in order). A post's answer or the newest event shown never moves
+   * it, so a resume after any number of disconnects or stops reads everything it has not seen.
+   */
+  private recoveredSeq = 0;
+  private subscription: { readonly close: () => void } | null = null;
+  private stopConnection: (() => void) | null = null;
+  private releaseTimer: ReturnType<typeof setTimeout> | null = null;
+  private wasOnline: boolean;
+  private readonly attentionHolds = new Map<string, null>();
+  readonly source: BoardSource;
+  readonly boardId: string;
+  private readonly options: BoardStoreOptions;
+
+  constructor(source: BoardSource, boardId: string, options: BoardStoreOptions = {}) {
+    this.source = source;
+    this.boardId = boardId;
+    this.options = options;
+    this.wasOnline = connectionOpen(source);
+    this.snapshot = {
+      view: emptyBoardView(boardId), online: this.wasOnline, held: false, drafts: new Map(), plan: IDLE_PLAN, lookups: new Map(),
+      attention: [], shownAttention: [],
+    };
+  }
+
+  // ---- external store ---------------------------------------------------------------------------------------------
+
+  readonly getSnapshot = (): BoardSnapshot => this.snapshot;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    this.retain();
+    return () => {
+      if (!this.listeners.delete(listener)) return;
+      this.release();
+    };
+  };
+
+  private emit(next: Partial<BoardSnapshot>): void {
+    let snapshot: BoardSnapshot = { ...this.snapshot, ...next };
+    if (next.view && next.view !== this.snapshot.view) snapshot = { ...snapshot, ...this.deriveAttention(next.view) };
+    this.snapshot = snapshot;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  private deriveAttention(view: BoardView): Pick<BoardSnapshot, "attention" | "shownAttention"> {
+    const attention = attentionItems(view);
+    const live = new Map(attention.map((item) => [item.rootEventId, item]));
+    const shown: ShownAttention[] = attention.map((item) => ({ ...item, held: false }));
+    // Anti-jitter: an item the person saw stays (marked held) until the board closes, as a read thread row stays in
+    // Priority until Clear read (holdThreadPriorityRank).
+    for (const previous of this.snapshot.shownAttention) {
+      if (live.has(previous.rootEventId)) continue;
+      const rank = holdThreadPriorityRank({ rank: null, key: previous.rootEventId, settledOverride: null, holds: this.attentionHolds });
+      if (rank !== null) shown.push({ ...previous, held: true });
+    }
+    for (const item of attention) this.attentionHolds.set(item.rootEventId, null);
+    return { attention, shownAttention: shown };
+  }
+
+  /** The board closed: held items go, and what was shown counts as seen for the next "new" divider. */
+  releaseAttentionHolds(): void {
+    this.attentionHolds.clear();
+    const shownAttention = this.snapshot.shownAttention.filter((item) => !item.held);
+    if (shownAttention.length !== this.snapshot.shownAttention.length) this.emit({ shownAttention });
+  }
+
+  // ---- lifecycle ----------------------------------------------------------------------------------------------------
+
+  private retain(): void {
+    this.refs += 1;
+    if (this.releaseTimer !== null) {
+      clearTimeout(this.releaseTimer);
+      this.releaseTimer = null;
+    }
+    if (this.live) return;
+    this.live = true;
+    // The connection may have changed while nobody watched: start from what it is now.
+    this.wasOnline = connectionOpen(this.source);
+    if (this.snapshot.online !== this.wasOnline) this.emit({ online: this.wasOnline });
+    this.stopConnection = this.source.subscribeConnection?.(() => this.onConnection()) ?? null;
+    void this.start();
+  }
+
+  private release(): void {
+    this.refs = Math.max(0, this.refs - 1);
+    if (this.refs > 0 || !this.live) return;
+    const grace = this.options.releaseGraceMs ?? BOARD_RELEASE_GRACE_MS;
+    if (grace <= 0) this.stop();
+    else this.releaseTimer = setTimeout(() => { this.releaseTimer = null; if (this.refs === 0) this.stop(); }, grace);
+  }
+
+  private stop(): void {
+    this.live = false;
+    this.generation += 1;
+    this.subscription?.close();
+    this.subscription = null;
+    this.stopConnection?.();
+    this.stopConnection = null;
+  }
+
+  private onConnection(): void {
+    const online = connectionOpen(this.source);
+    if (online === this.wasOnline) return;
+    this.wasOnline = online;
+    this.emit({ online });
+    // A reconnect: the host forgot this connection's watches, so subscribe again after the last seq shown.
+    if (online && this.live) void this.start();
+  }
+
+  /** Subscribe (resuming after the last seq when the view holds events of a known epoch), then load or catch up. */
+  private async start(): Promise<void> {
+    const generation = ++this.generation;
+    this.subscription?.close();
+    const view = this.snapshot.view;
+    const cursor = view.epoch !== null && view.status === "ready" ? { afterSeq: this.recoveredSeq, epoch: view.epoch } : undefined;
+    const watch = this.source.subscribeBoard(this.boardId, (update) => this.onUpdate(generation, update), cursor);
+    this.subscription = watch;
+    const answer = await subscriptionOf(watch.answer);
+    if (generation !== this.generation) return;
+    if (!answer.ok) {
+      if (RESYNC_CODES.has(answer.failure.code)) return this.resync();
+      this.emit({ view: { ...this.snapshot.view, status: this.snapshot.view.status === "ready" ? "ready" : "error", error: answer.failure.code } });
+      return;
+    }
+    const summary = answer.value.summary;
+    if (!summary) {
+      // Subscribing never creates a board; the watch goes live (a summary update) once the owner creates it.
+      this.emit({ view: { ...emptyBoardView(this.boardId), status: "missing" } });
+      return;
+    }
+    if (cursor && summary.epoch !== cursor.epoch) return this.resync();
+    this.emit({ view: { ...this.snapshot.view, summary, epoch: summary.epoch, error: null } });
+    if (cursor) await this.catchUp(generation, cursor.afterSeq);
+    else await this.loadFirst(generation);
+  }
+
+  private async loadFirst(generation: number): Promise<void> {
+    const boardId = this.boardId;
+    const [read, members, plan] = await Promise.all([
+      runBoardAction(this.source, { action: "read", input: { boardId, limit: BOARD_FIRST_PAGE } }),
+      runBoardAction(this.source, { action: "members", input: { boardId, includeInactive: false } }),
+      runBoardAction(this.source, { action: "plan_read", input: { boardId } }),
+    ]);
+    if (generation !== this.generation) return;
+    if (!read.ok) return this.failLoad(read.failure);
+    this.recoveredSeq = Math.max(this.recoveredSeq, read.value.result.nextAfterSeq);
+    let view = applyRead({ ...this.snapshot.view, epoch: this.snapshot.view.epoch ?? read.value.result.epoch }, read.value.result);
+    if (read.value.result.epoch !== view.epoch) return this.resync();
+    if (members.ok) view = { ...view, members: members.value.result.members.filter((member) => member.active) };
+    if (plan.ok && (!view.plan || view.plan.revision <= plan.value.result.plan.revision)) view = { ...view, plan: plan.value.result.plan };
+    this.resyncs = 0;
+    this.emit({ view: { ...view, status: "ready", error: null } });
+  }
+
+  /**
+   * After a reconnect: read every page after the resume cursor, then refresh members and plan. The cursor is this
+   * loop's own (nextAfterSeq of each page): a post or live event answered meanwhile with a newer seq must not make it
+   * skip pages not read yet.
+   */
+  private async catchUp(generation: number, from: number): Promise<void> {
+    let afterSeq = from;
+    for (;;) {
+      const epoch = this.snapshot.view.epoch;
+      if (epoch === null) return;
+      const page = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, afterSeq, epoch, limit: BOARD_CATCH_UP_PAGE } });
+      if (generation !== this.generation) return;
+      if (!page.ok) return this.failLoad(page.failure);
+      this.recoveredSeq = Math.max(this.recoveredSeq, page.value.result.nextAfterSeq);
+      this.emit({ view: applyRead(this.snapshot.view, page.value.result) });
+      if (!page.value.result.more || page.value.result.nextAfterSeq <= afterSeq) break;
+      afterSeq = page.value.result.nextAfterSeq;
+    }
+    const [members, plan] = await Promise.all([
+      runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: false } }),
+      runBoardAction(this.source, { action: "plan_read", input: { boardId: this.boardId } }),
+    ]);
+    if (generation !== this.generation) return;
+    let view = this.snapshot.view;
+    if (members.ok) view = { ...view, members: members.value.result.members.filter((member) => member.active) };
+    if (plan.ok && (!view.plan || view.plan.revision <= plan.value.result.plan.revision)) view = { ...view, plan: plan.value.result.plan };
+    this.resyncs = 0;
+    this.emit({ view: { ...view, status: "ready", error: null } });
+  }
+
+  private failLoad(failure: BoardFailure): void {
+    if (RESYNC_CODES.has(failure.code)) return this.resync();
+    this.emit({ view: { ...this.snapshot.view, status: this.snapshot.view.status === "ready" ? "ready" : "error", error: failure.code } });
+  }
+
+  /** Start over: drop the cached events (their epoch or cursor is gone) and subscribe from the newest window. */
+  private resync(): void {
+    this.resyncs += 1;
+    this.recoveredSeq = 0;
+    this.subscription?.close();
+    this.subscription = null;
+    if (this.resyncs > MAX_RESYNCS) {
+      this.generation += 1;
+      this.emit({ view: { ...emptyBoardView(this.boardId), status: "error", error: "resync" } });
+      return;
+    }
+    this.emit({ view: emptyBoardView(this.boardId), lookups: new Map() });
+    if (this.live) void this.start();
+  }
+
+  /** Try a failed load again (the error state's retry button). */
+  retry(): void {
+    this.resyncs = 0;
+    if (this.live) void this.start();
+  }
+
+  private onUpdate(generation: number, update: BoardUpdate): void {
+    if (generation !== this.generation) return;
+    // The subscription's stream has no gaps after its cursor, so its events count as recovered.
+    if (update.type === "event" && (this.snapshot.view.epoch === null || update.event.epoch === this.snapshot.view.epoch)) {
+      this.recoveredSeq = Math.max(this.recoveredSeq, update.event.seq);
+    }
+    const wasMissing = this.snapshot.view.status === "missing";
+    const outcome = applyUpdate(this.snapshot.view, update);
+    if (outcome.resync) return this.resync();
+    if (outcome.view !== this.snapshot.view) this.emit({ view: outcome.view });
+    // The board was created while watched: load its first window, members and plan.
+    if (wasMissing && update.type === "summary") void this.loadFirst(generation);
+  }
+
+  // ---- reads --------------------------------------------------------------------------------------------------------
+
+  /** The read position the "new" divider pins when the board opens: this device's last seen seq, else the owner's. */
+  entrySeq(): number | null {
+    const seen = readSeen(this.boardId);
+    if (seen !== null) return seen;
+    const ownerId = this.snapshot.view.summary?.ownerThreadId;
+    const owner = this.snapshot.view.members.find((member) => member.origin === "owner" || member.threadKey === ownerId);
+    return owner ? owner.lastReadSeq : null;
+  }
+
+  /** Remember the newest seq shown as seen (when the board closes). */
+  markSeen(): void {
+    const seq = this.snapshot.view.lastSeq;
+    if (seq > 0) writeSeen(this.boardId, seq);
+  }
+
+  /** One event by seq for a #seq link: the cached one, else read exactly that seq (afterSeq: seq - 1, limit: 1). */
+  async lookupSeq(seq: number): Promise<SeqLookup> {
+    const cached = this.snapshot.view.events.find((event) => event.seq === seq);
+    if (cached) return { state: "found", event: cached };
+    const known = this.snapshot.lookups.get(seq);
+    if (known && known.state !== "loading") return known;
+    const view = this.snapshot.view;
+    const summary = view.summary;
+    if (!summary || summary.tombstoned || seq < summary.retainedFromSeq || seq > summary.highWater || seq <= 0 || view.epoch === null) {
+      return this.setLookup(seq, { state: "unavailable" });
+    }
+    this.setLookup(seq, { state: "loading" });
+    const read = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, afterSeq: seq - 1, epoch: view.epoch, limit: 1 } });
+    // Only the exact seq counts: the next visible event (after a compacted or pre-join one) is not it.
+    const event = read.ok ? read.value.result.events.find((candidate) => candidate.seq === seq) : undefined;
+    return this.setLookup(seq, event ? { state: "found", event } : { state: "unavailable" });
+  }
+
+  private setLookup(seq: number, lookup: SeqLookup): SeqLookup {
+    const lookups = new Map(this.snapshot.lookups).set(seq, lookup);
+    this.emit({ lookups });
+    return lookup;
+  }
+
+  // ---- Quick steer --------------------------------------------------------------------------------------------------
+
+  draftFor(memberId: string): SteerDraft {
+    return this.snapshot.drafts.get(memberId) ?? EMPTY_DRAFT;
+  }
+
+  setDraft(memberId: string, text: string): void {
+    const before = this.draftFor(memberId);
+    if (before.text === text) return;
+    // Different text is a different payload: it needs its own request id (the old one would be an idempotency_conflict).
+    const drafts = new Map(this.snapshot.drafts).set(memberId, { ...before, text, clientRequestId: null, error: null });
+    this.emit({ drafts });
+  }
+
+  setHeld(held: boolean): void {
+    if (this.snapshot.held !== held) this.emit({ held });
+  }
+
+  /** Why sending to a member is locked right now, or null when it may send. */
+  sendLock(member: BoardMembership | undefined): "held" | "offline" | "readOnly" | "inactive" | null {
+    const { held, online, view } = this.snapshot;
+    if (held) return "held";
+    if (!online) return "offline";
+    if (!view.summary || view.summary.readOnly || view.summary.tombstoned) return "readOnly";
+    if (!member || !member.active || !view.members.some((candidate) => candidate.memberId === member.memberId)) return "inactive";
+    return null;
+  }
+
+  /**
+   * Post the draft to one member (to: [memberId], never a broadcast). The request id is made once per text and reused
+   * by every retry; a failure keeps the draft and its id, and nothing is sent again by itself.
+   */
+  async sendSteer(member: BoardMembership): Promise<boolean> {
+    const draft = this.draftFor(member.memberId);
+    const text = draft.text.trim();
+    if (text === "" || draft.sending || this.sendLock(member) !== null) return false;
+    const clientRequestId = draft.clientRequestId ?? newClientRequestId();
+    this.putDraft(member.memberId, { ...draft, clientRequestId, sending: true, error: null });
+    const answer = await runBoardAction(this.source, {
+      action: "post",
+      input: { boardId: this.boardId, kind: "instruction", text, to: [member.memberId], broadcast: false, clientRequestId },
+    });
+    const current = this.draftFor(member.memberId);
+    if (!answer.ok) {
+      this.putDraft(member.memberId, { ...current, sending: false, error: answer.failure.code });
+      return false;
+    }
+    const event = answer.value.result.event;
+    const view = this.snapshot.view;
+    const events = mergeEvents(view.events, [event], view.epoch ?? event.epoch);
+    // The person may have typed more while it was sending: keep that text as a new draft.
+    const rest: SteerDraft = current.text === draft.text ? EMPTY_DRAFT : { ...current, clientRequestId: null, sending: false, error: null };
+    this.emit({
+      view: events === view.events ? view : { ...view, events, lastSeq: Math.max(view.lastSeq, event.seq) },
+      drafts: new Map(this.snapshot.drafts).set(member.memberId, rest),
+    });
+    return true;
+  }
+
+  private putDraft(memberId: string, draft: SteerDraft): void {
+    this.emit({ drafts: new Map(this.snapshot.drafts).set(memberId, draft) });
+  }
+
+  // ---- Plan ---------------------------------------------------------------------------------------------------------
+
+  beginPlanEdit(): void {
+    if (this.snapshot.plan.draft) return;
+    const plan = this.snapshot.view.plan;
+    this.emit({
+      plan: { draft: { baseRevision: plan?.revision ?? 0, goal: plan?.goal ?? { title: "", line: "" }, outcomes: plan?.outcomes ?? [] }, saving: false, conflict: false, error: null },
+    });
+  }
+
+  updatePlanDraft(change: (draft: PlanDraft) => PlanDraft): void {
+    const draft = this.snapshot.plan.draft;
+    if (draft) this.emit({ plan: { ...this.snapshot.plan, draft: change(draft) } });
+  }
+
+  cancelPlanEdit(): void {
+    this.emit({ plan: IDLE_PLAN });
+  }
+
+  /** plan_update with the draft's base revision; plan_conflict keeps the draft and moves its base to the new revision. */
+  async savePlan(): Promise<boolean> {
+    const state = this.snapshot.plan;
+    const draft = state.draft;
+    if (!draft || state.saving) return false;
+    this.emit({ plan: { ...state, saving: true, error: null } });
+    const goal = draft.goal.title.trim() === "" && draft.goal.line.trim() === "" ? undefined : { title: draft.goal.title.trim(), line: draft.goal.line.trim() };
+    const outcomes = draft.outcomes.map((outcome) => ({ ...outcome, text: outcome.text.trim() })).filter((outcome) => outcome.text !== "");
+    const answer = await runBoardAction(this.source, {
+      action: "plan_update",
+      input: { boardId: this.boardId, expectedRevision: draft.baseRevision, outcomes, ...(goal ? { goal } : {}) },
+    });
+    if (answer.ok) {
+      const plan = answer.value.result.plan;
+      // Edits typed while the save was in flight were not in it: keep them, now against the saved revision.
+      const latest = this.snapshot.plan.draft;
+      const edited = latest !== null && latest !== draft;
+      this.emit({
+        view: { ...this.snapshot.view, plan },
+        plan: edited ? { draft: { ...latest, baseRevision: plan.revision }, saving: false, conflict: false, error: null } : IDLE_PLAN,
+      });
+      return true;
+    }
+    if (answer.failure.code === "plan_conflict") {
+      const fresh = await runBoardAction(this.source, { action: "plan_read", input: { boardId: this.boardId } });
+      const current = fresh.ok ? fresh.value.result.plan : null;
+      const revision = current?.revision ?? answer.failure.body?.currentRevision ?? draft.baseRevision;
+      const latest = this.snapshot.plan.draft ?? draft;
+      this.emit({
+        ...(current ? { view: { ...this.snapshot.view, plan: current } } : {}),
+        plan: { draft: { ...latest, baseRevision: revision }, saving: false, conflict: true, error: null },
+      });
+      return false;
+    }
+    this.emit({ plan: { ...this.snapshot.plan, saving: false, error: answer.failure.code } });
+    return false;
+  }
+}
+
+/** Board stores by host client (a new account or environment gets a new client) and board scope. */
+const stores = new WeakMap<object, Map<string, BoardStore>>();
+
+/**
+ * The shared store of one board scope. The scope is the client (account generation), the environment and machine the
+ * board lives on and the board id; an epoch change inside it starts the view over (resync).
+ */
+export function boardStoreFor(source: BoardSource, scope: { readonly environmentId?: string | null; readonly machine?: string | null; readonly boardId: string }, options?: BoardStoreOptions): BoardStore {
+  let byScope = stores.get(source);
+  if (!byScope) {
+    byScope = new Map();
+    stores.set(source, byScope);
+  }
+  const key = [scope.environmentId ?? "", scope.machine ?? "", scope.boardId].join("|");
+  let store = byScope.get(key);
+  if (!store) {
+    store = new BoardStore(source, scope.boardId, options);
+    byScope.set(key, store);
+  }
+  return store;
+}
+

@@ -13,6 +13,7 @@ pub use goat2_host_core::bot::{
 };
 
 pub(crate) mod auto_hub;
+pub mod board_collab;
 pub mod brief;
 #[cfg(test)]
 mod capabilities_moved_tests;
@@ -122,6 +123,8 @@ pub struct BotState {
         Mutex<std::collections::HashMap<goat2_contracts::BotId, Vec<goat2_contracts::BotWorkRow>>>,
     /// Proactive Bot Activity Memory, briefings, nudges, and confirmed channel drafts.
     pub(crate) proactive: proactive::ProactiveState,
+    /// Bot-to-bot board flows and where runs stand in them ([board_collab]).
+    pub(crate) board_flows: Mutex<board_collab::Flows>,
 }
 
 /// This host's bot services state ([runtime::BotService]).
@@ -173,6 +176,7 @@ impl Default for BotState {
             watchdog_armed: std::sync::atomic::AtomicBool::new(false),
             work_rows_sent: Mutex::default(),
             proactive: proactive::ProactiveState::default(),
+            board_flows: Mutex::default(),
         }
     }
 }
@@ -223,6 +227,7 @@ pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), S
 /// Hook (before a start or a steer goes to the engine, so a goat_send_to_user in the start
 /// window counts for them): the person's messages it carries.
 pub(crate) fn inputs_bound(host: &Host, run: &RunId, inputs: &[InputId]) {
+    board_collab::bound(host, run, inputs);
     guards::bind(host, run, inputs);
 }
 
@@ -627,6 +632,7 @@ pub(crate) fn run_finished(
     outcome: &goat2_contracts::RunOutcome,
     last_answer: &str,
 ) {
+    board_collab::run_ended(host, run);
     if card_kind == ThreadKind::Bot {
         brief::note_activity(host, thread, chrono::Utc::now());
         // A routine run that ends with a silent marker ([SILENT], nothing_to_do) and carries no

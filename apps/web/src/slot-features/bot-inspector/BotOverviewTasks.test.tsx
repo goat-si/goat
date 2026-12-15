@@ -472,3 +472,19 @@ describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
     expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.goat2-visible-animate-spin\s*\{\s*animation: none;/);
   });
 });
+
+describe("board handoffs", () => {
+  it("offers handoffs only on matching local rows and keeps task navigation", () => {
+    const open = vi.fn();
+    const host = render(createElement(BotOverviewTasks, {
+      tasks: [makeTask("local"), makeTask("other"), makeTask("remote", { machine: { nodeId: "p", name: "Peer" } })],
+      now: new Date("2026-12-01T12:00:00Z"), onOpenTask: open,
+      handoffs: new Map([["local", "m1"], ["remote", "m2"]]),
+      botThreadId: "bot", client: {} as never,
+    }));
+    expect(host.querySelectorAll("[data-task-handoff]")).toHaveLength(1);
+    expect(host.querySelector("[data-task-handoff]")?.getAttribute("data-task-handoff")).toBe("local");
+    act(() => host.querySelector<HTMLButtonElement>('[data-task="local"]')!.click());
+    expect(open).toHaveBeenCalledWith("local");
+  });
+});

@@ -373,6 +373,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       botChatTabs: true,
+      boardWs: true,
       ...(this.world.botHomeNodeId ? { remoteBots: true, remotePanels: true, poolMain: { nodeId: this.world.botHomeNodeId, botId: "main" } } : {}),
       ...(this.botChannelsServed ? { botChannels: true } : {}),
       ...(this.codexHooksState.served ? { codexHooks: true } : {}),

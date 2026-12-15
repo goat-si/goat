@@ -189,6 +189,98 @@ pub fn mark_run(host: &Host, run: &RunId, origin: ExecutionOrigin) {
     *entry = entry.narrowest(sink);
 }
 
+/// Prefix of a mark kept under a send's idempotency key until the input it makes is accepted
+/// ([mark_request]); never a real input id (those start `in_`).
+const REQUEST_MARK: &str = "request\u{1f}";
+
+fn request_mark_id(thread: &ThreadId, client_request_id: &str) -> InputId {
+    InputId::new(format!("{REQUEST_MARK}{thread}\u{1f}{client_request_id}"))
+}
+
+/// [mark_input] for an input not made yet: the input `client_request_id` makes on `thread` gets
+/// the origin's sink the moment the thread accepts it (before any run can take it). Err: nothing
+/// was stored, and the input must not be sent.
+pub fn mark_request(
+    host: &Host,
+    thread: &ThreadId,
+    client_request_id: &str,
+    origin: ExecutionOrigin,
+) -> Result<(), String> {
+    mark_input(host, &request_mark_id(thread, client_request_id), origin)
+}
+
+/// The send [mark_request] was for did not happen: its mark goes.
+pub fn unmark_request(host: &Host, thread: &ThreadId, client_request_id: &str) {
+    let path = marks_path(host);
+    let mut g = guards(host);
+    let m = g.marks.get(path.clone());
+    if m.book
+        .take(&[request_mark_id(thread, client_request_id)])
+        .is_some()
+    {
+        m.write(&path);
+    }
+}
+
+/// Move request marks onto the inputs `thread` accepted for them. Returns whether a mark moved.
+fn resolve_requests<'a>(
+    host: &Host,
+    thread: &ThreadId,
+    accepted: impl Iterator<Item = (&'a str, &'a InputId)>,
+) -> bool {
+    let path = marks_path(host);
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut g = guards(host);
+    let m = g.marks.get(path.clone());
+    if !m
+        .book
+        .marks
+        .iter()
+        .any(|k| k.input_id.as_str().starts_with(REQUEST_MARK))
+    {
+        return false;
+    }
+    let mut moved = false;
+    for (key, input) in accepted {
+        if let Some(sink) = m.book.take(&[request_mark_id(thread, key)]) {
+            // Room was taken by the request mark itself: this cannot be refused.
+            let _ = m.book.mark(input, sink, now);
+            moved = true;
+        }
+    }
+    if moved {
+        m.write(&path);
+    }
+    moved
+}
+
+/// Host start: a request mark whose input was accepted just before the host stopped moves onto
+/// that input now (read from the thread's log; only threads with such a mark are read).
+fn resolve_requests_at_start(host: &Host) {
+    let threads: BTreeSet<ThreadId> = {
+        let path = marks_path(host);
+        let mut g = guards(host);
+        let m = g.marks.get(path);
+        m.book
+            .marks
+            .iter()
+            .filter_map(|k| k.input_id.as_str().strip_prefix(REQUEST_MARK))
+            .filter_map(|rest| rest.split_once('\u{1f}'))
+            .map(|(thread, _)| ThreadId::new(thread))
+            .collect()
+    };
+    for thread in threads {
+        let Ok(lines) = host.store().read_after(&thread, 0) else {
+            continue;
+        };
+        let accepted = lines.iter().filter_map(|l| match &l.event {
+            LogEvent::InputAccepted(i) => Some((i.client_request_id.as_str(), &i.input_id)),
+            _ => None,
+        });
+        resolve_requests(host, &thread, accepted);
+    }
+}
+
 pub(super) fn sink_in(g: &Guards, run: &RunId) -> ReplySink {
     g.sinks
         .runs
@@ -405,8 +497,18 @@ pub(super) fn late_reply(host: &Host, thread: &ThreadId, run: &RunId) {
 }
 
 /// Hook (lines appended to a thread): the bot's own owed-reply wake is recorded on the
-/// obligations its pending wake is for.
+/// obligations its pending wake is for, and a request mark moves onto the input it was for.
 pub(super) fn observe_inputs(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
+    // An agent's send is the only kind a request mark is made for.
+    let agent_inputs = lines.iter().filter_map(|l| match &l.event {
+        LogEvent::InputAccepted(i) if i.created_by == Some(goat2_contracts::Actor::Agent) => {
+            Some((i.client_request_id.as_str(), &i.input_id))
+        }
+        _ => None,
+    });
+    if agent_inputs.clone().next().is_some() {
+        resolve_requests(host, thread, agent_inputs);
+    }
     for line in lines {
         let LogEvent::InputAccepted(input) = &line.event else {
             continue;
@@ -451,6 +553,7 @@ fn result_in_log(host: &Host, thread: &ThreadId, run: &RunId, after_seq: u64) ->
 /// Host start: reconcile every obligation with what happened while the host was down, then wake
 /// the bot for each thread with one due.
 pub(super) fn start(host: &Host) {
+    resolve_requests_at_start(host);
     let waiting = with_obligations(host, |b| (false, b.waiting_workers())).0;
     for worker in waiting.iter().filter(|w| !at_work(host, w)) {
         release_worker(host, worker);

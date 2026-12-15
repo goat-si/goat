@@ -486,6 +486,27 @@ impl McpSurface {
             }
             Some(ceiling)
         };
+        let client_request_id = key
+            .clone()
+            .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call")));
+        // P0-05 (C04): a hand-off between two bots that is board work (the sending run is internal
+        // or carries a board flow) passes its flow's hop, ring, crossing and boundary checks and
+        // its input is marked internal before anything is uploaded or sent; dropped unsent, the
+        // hop and the mark go.
+        let board_hop = match outside_client {
+            Some(_) => None,
+            None => match goat2_host_bot::bot::board_collab::prepare(
+                self,
+                &caller.thread_id,
+                &caller.run_id,
+                &child.id,
+                &client_request_id,
+                false,
+            ) {
+                Ok(hop) => hop,
+                Err(refusal) => return board_hop_refusal(&refusal),
+            },
+        };
         let attachments = if !requested {
             Vec::new()
         } else {
@@ -628,8 +649,7 @@ impl McpSurface {
             // for followup, collect or interrupt; unknown modes remain untouched so validation
             // rejects them.
             mode: crate::core::actor::agent_send_mode(args.mode),
-            client_request_id: key
-                .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
+            client_request_id,
             model_override: None,
         };
         // Every sender carries a ceiling the target actor checks under its own lock: a thread its
@@ -662,15 +682,18 @@ impl McpSurface {
                 self.store().last_seq(&caller.thread_id),
             );
         }
-        let admit = match crate::mcp::agent_attachments::deliver(
+        let delivered = crate::mcp::agent_attachments::deliver(
             self,
             &child.id,
             input,
             attachments,
             crate::mcp::agent_attachments::Delivery::InputWithCeiling(ceiling),
         )
-        .await
-        {
+        .await;
+        if let (Some(hop), Ok(ack)) = (board_hop, &delivered) {
+            hop.sent(&ack.input_id);
+        }
+        let admit = match delivered {
             Ok(ack) => Ok(ack),
             Err(crate::mcp::agent_attachments::DeliverError::Refused(refusal)) => Err(refusal),
             Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
@@ -747,4 +770,19 @@ impl McpSurface {
             Err(r) => thread_send_refusal(r),
         }
     }
+}
+
+/// A refused bot-to-bot board hand-off ([goat2_host_bot::bot::board_collab::Refusal]).
+fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> SurfaceResult {
+    use goat2_host_bot::bot::board_collab::Refusal;
+    let (code, retryable) = match refusal {
+        Refusal::HopLimitExceeded { .. } => (ErrorCode::ResourceExhausted, false),
+        Refusal::RingDetected { .. } => (ErrorCode::FailedPrecondition, false),
+        Refusal::Crossed { .. } => (ErrorCode::Conflict, false),
+        Refusal::ExternalBoundary => (ErrorCode::PermissionDenied, false),
+        Refusal::FlowUnknown => (ErrorCode::FailedPrecondition, false),
+        Refusal::OwnConversation => (ErrorCode::PermissionDenied, false),
+        Refusal::Unavailable(_) => (ErrorCode::Unavailable, true),
+    };
+    SurfaceResult::err(code, refusal.code(), refusal.message(), retryable)
 }

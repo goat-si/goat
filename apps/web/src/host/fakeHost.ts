@@ -11,3 +11,5 @@ export { FAKE_KEYBINDINGS_PATH, FAKE_TUI_PROGRAMS, type FakeOptions, type FakeTh
 export { blankCard, defaultFakeHostSettings, item, line, redactAuthResponse, redactFrame } from "./fake-host/helpers.ts";
 
 export class FakeHost extends FakeHostDispatch implements Transport {}
+
+export { FAKE_BOARD_OWNER_THREAD_ID } from "./fake-host/boards.ts";

@@ -27,6 +27,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
 
+export const LAZY_FACADE_BUDGETS = Object.freeze([{ id: "board-handoff-detail", entryPath: "apps/web/src/slot-features/bot-inspector/BoardHandoffDetail.tsx", chunkGzipMax: 26_000 }]);
+
 /** Entry closure on origin/goat2 before P14-4a (vite build, final written code). */
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
@@ -366,6 +368,10 @@ async function buildAndCheck(argv) {
   console.log("feature chunks (gzip, manifest budget):");
   for (const row of featureChunks.rows) console.log("  " + fmt(row.gzip).padStart(9) + " / " + fmt(row.budget).padStart(9) + "  " + row.id + " (" + row.fileName + ")");
   problems.push(...featureChunks.problems);
+  const lazyFacades = featureChunkReport(bundle, LAZY_FACADE_BUDGETS);
+  console.log("lazy facade chunks (gzip, budget):");
+  for (const row of lazyFacades.rows) console.log("  " + fmt(row.gzip).padStart(9) + " / " + fmt(row.budget).padStart(9) + "  " + row.id + " (" + row.fileName + ")");
+  problems.push(...lazyFacades.problems);
   const chainTo = (test) => {
     for (const entry of entries) {
       const chain = importChain(graph, entry, test);

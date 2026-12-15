@@ -18,6 +18,14 @@ impl McpSurface {
         }
         let mut first = false;
         if caller.kind == ThreadKind::Bot {
+            // P0-05: internal board work reaches no person, whatever kind of message it writes.
+            if goat2_host_bot::bot::board_collab::is_internal_run(self, &caller.run_id) {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "internal_board_run",
+                    "This run is internal board work between bots: nothing it writes reaches the person. Answer the bot that sent the work; GOAT wakes you afterwards to answer a person's message that arrived meanwhile.",
+                );
+            }
             // A bot run can carry several messages: one ack per message and one to three result
             // messages per message (guards::MAX_RESULT_BUBBLES).
             first = crate::bot::guards::may_send(self, &caller.run_id, args.kind.clone());
