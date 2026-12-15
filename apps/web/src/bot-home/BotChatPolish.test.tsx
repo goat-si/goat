@@ -43,6 +43,7 @@ vi.mock("@legendapp/list/react", () => ({
 }));
 
 import { BotChat } from "../app/BotChat.tsx";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId, type BotChatTestTransport } from "./botChatTestHarness.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -311,5 +312,28 @@ describe("BotChat unread jump pill (RM-11)", () => {
     act(() => host.querySelector<HTMLButtonElement>("[data-bot-unread-pill] button[data-bot-unread-jump]")?.click());
     expect(scrollIntoView.mock.contexts[0]).toBe(row(host, "notify:3"));
     expect(host.querySelector("[data-bot-unread-pill]")).toBeNull();
+  });
+});
+
+describe("BotChat in Korean (P1-I18N-03 prerequisite: v1's copy controls are found by data hooks)", () => {
+  afterEach(() => setWebLocaleForTest(null));
+
+  it("tags v1's translated table menu and message copy, so the bot chat still hides its duplicates", async () => {
+    setWebLocaleForTest("ko");
+    const { transport, host } = await openBotChat();
+    act(() => {
+      transport.emit({ type: "thread_event", subId: threadSubId(transport), threadId: THREAD, line: { v: 1, seq: 1, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null } });
+      emitAssistant(transport, THREAD, 2, "msg-1", "개수예요:\n\n" + TABLE, "r-1");
+      transport.emit({ type: "thread_event", subId: threadSubId(transport), threadId: THREAD, line: { v: 1, seq: 3, at: "2026-11-30T00:00:03Z", type: "run.finished", runId: "r-1", outcome: "completed" } });
+      transport.emit({ type: "thread_caught_up", subId: threadSubId(transport), threadId: THREAD, cursor: { epoch: "e1", seq: 3 } });
+    });
+    await flush();
+    const answer = row(host, "msg-1");
+    const menu = answer.querySelector<HTMLElement>('.chat-markdown-table-container button[aria-haspopup="menu"]');
+    expect(menu?.getAttribute("aria-label")).toBe("표 복사");
+    expect(menu?.parentElement?.hasAttribute("data-bot-table-tools")).toBe(true);
+    const v1Copy = answer.querySelector<HTMLElement>("button[data-message-copy]:not([data-bot-copy])");
+    expect(v1Copy?.getAttribute("aria-label")).toBe("메시지 복사");
+    expect(v1Copy?.parentElement?.hasAttribute("data-bot-v1-meta")).toBe(true);
   });
 });

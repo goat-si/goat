@@ -94,6 +94,15 @@ export function readyNote(e: ServerProviderEntry): string | null {
   return e.enabled && providerState(e).dot === "green" ? e.probe.message ?? null : null;
 }
 
+/** What an enabled provider's check said when it asks for no step (no sign-in, install or repair) and is not ready: an
+ *  external server that cannot be reached, a CLI that answered too slowly. A provider GOAT can sign in to says this in
+ *  its account row instead (ProviderDetail AccountSection), so only the others show it here. */
+export function warningNote(e: ServerProviderEntry): string | null {
+  if (!e.enabled || e.setup?.canAuthenticate !== false) return null;
+  if (e.probe.status !== "warning" || isProbeChecking(e.probe) || providerState(e).need !== "unknown") return null;
+  return e.probe.message ?? null;
+}
+
 
 export function ago(iso: string, now: number): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));

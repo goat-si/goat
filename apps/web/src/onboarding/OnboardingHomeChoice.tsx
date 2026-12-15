@@ -1,6 +1,7 @@
 // First-run onboarding J1: Home machine setup with menu-bar residency ON by default, plus Join path.
 import { useId } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { describedMachineKind } from "../i18n/machine.ts";
 import {
   cardSurfaceStyle,
   disabledStyle,
@@ -42,6 +43,8 @@ export function OnboardingHomeChoice({
   onChooseJoin,
 }: OnboardingHomeChoiceProps) {
   const webT = useWebT();
+  // macOS keeps GOAT in the menu bar; Windows and Linux keep it in the system tray.
+  const tray = describedMachineKind() !== "mac";
   const storedResidency = useMenuBarResidencyEnabled();
   const effectiveResidency = residencyEnabled ?? storedResidency;
   const residencyLabelId = useId();
@@ -93,7 +96,7 @@ export function OnboardingHomeChoice({
                 color: "var(--goat2-ink)",
               }}
             >
-              {webT("onboarding.j1.residencyLabel")}
+              {webT(tray ? "onboarding.j1.residencyLabelTray" : "onboarding.j1.residencyLabel")}
             </span>
             <span
               id={residencyDescId}
@@ -103,7 +106,7 @@ export function OnboardingHomeChoice({
                 color: "var(--goat2-muted)",
               }}
             >
-              {webT("onboarding.j1.residencyDescription")}
+              {webT(tray ? "onboarding.j1.residencyDescriptionTray" : "onboarding.j1.residencyDescription")}
             </span>
           </div>
 

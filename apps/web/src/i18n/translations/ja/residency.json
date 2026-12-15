@@ -1,6 +1,7 @@
 {
   "residency.firstCloseDismiss": "閉じる",
   "residency.firstCloseNotice": "GOAT はメニューバーで実行中です · 設定で変更できます",
+  "residency.firstCloseNoticeTray": "GOAT はシステムトレイで実行中です · 設定で変更できます",
   "residency.firstCloseSettingsAction": "設定",
   "residency.quitBody": "アクティブな実行を完了させるには GOAT をバックグラウンドで実行し続けるか、今すぐ終了してください。",
   "residency.quitConfirm": "終了",

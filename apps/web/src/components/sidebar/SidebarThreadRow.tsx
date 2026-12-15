@@ -129,7 +129,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { PersistenceIcon } from "../../providers/PersistenceToggle.tsx";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
 // Retain each trigger's Base UI root; keep a popup mounted after its first open for exit transitions.
 function RowTooltip({ children, popup, disabled }: {
@@ -381,37 +381,13 @@ export function SortableThreadRow(
   return <SidebarThreadRow key={rowProps.variant} {...rowProps} thread={thread} sortable={bag} />;
 }
 export type SidebarSweepAction = "settle" | "unsettle" | "unsnooze";
-const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
-  pin: (
-    <>
-      <PinIcon aria-hidden className="size-3" />
-      Pin
-    </>
-  ),
-  unpin: (
-    <>
-      <PinOffIcon aria-hidden className="size-3" />
-      Unpin
-    </>
-  ),
-  settle: (
-    <>
-      <CircleCheckIcon aria-hidden className="size-3" />
-      Mark done
-    </>
-  ),
-  unsettle: (
-    <>
-      <Undo2Icon aria-hidden className="size-3" />
-      Reopen
-    </>
-  ),
-  wake: (
-    <>
-      <AlarmClockOffIcon aria-hidden className="size-3" />
-      Wake
-    </>
-  ),
+// The drop or sweep destination badge: an icon and the verb in the person's language.
+const dropVerbBadge: Record<SidebarDropVerb, { readonly icon: ReactNode; readonly label: WebTranslationKey }> = {
+  pin: { icon: <PinIcon aria-hidden className="size-3" />, label: "sidebar.row.pin" },
+  unpin: { icon: <PinOffIcon aria-hidden className="size-3" />, label: "sidebar.row.unpin" },
+  settle: { icon: <CircleCheckIcon aria-hidden className="size-3" />, label: "sidebar.row.markDone" },
+  unsettle: { icon: <Undo2Icon aria-hidden className="size-3" />, label: "sidebar.row.reopen" },
+  wake: { icon: <AlarmClockOffIcon aria-hidden className="size-3" />, label: "sidebar.row.wake" },
 };
 
 type SidebarThreadRowProps = {
@@ -492,6 +468,7 @@ function ThreadRenameInput(props: {
   onCommit: () => void;
   onCancel: () => void;
 }) {
+  const translate = useWebT();
   // Enter and Escape blur the input as it unmounts; that blur must not commit again.
   const settledRef = useRef(false);
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -512,7 +489,7 @@ function ThreadRenameInput(props: {
       autoFocus
       value={props.title}
       dir="auto"
-      aria-label="Thread title"
+      aria-label={translate("thread.rename.label")}
       onChange={(event) => props.onTitleChange(event.target.value)}
       onFocus={(event) => event.currentTarget.select()}
       onKeyDown={handleKeyDown}
@@ -528,6 +505,7 @@ function ThreadRenameInput(props: {
 
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
   const gt = useGT();
+  const translate = useWebT();
   const {
     isRenaming,
     onCancelRename,
@@ -920,8 +898,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <span
         role="status"
         className="pointer-events-none ml-auto inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-primary/40 bg-primary/10 px-1.5 text-2xs font-medium text-primary"
+        data-sidebar-drop-verb={destinationVerb}
       >
-        {dropVerbBadge[destinationVerb]}
+        {dropVerbBadge[destinationVerb].icon}
+        {translate(dropVerbBadge[destinationVerb].label)}
       </span>
     ) : null;
 
@@ -1013,7 +993,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       onThreadActivate={onThreadActivate}
     />
   );
-  const translate = useWebT();
   const persistenceLabel = props.persistence
     ? `${translate("thread.persistence.mode")} · ${props.persistence === "paused" ? translate("thread.persistence.paused") : translate("thread.persistence.on")}`
     : undefined;
@@ -1023,12 +1002,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     </span>
   );
   const draftIndicator = hasUnsentDraft ? (
-    <RowTooltip popup={<TooltipPopup side="top">Unsent draft</TooltipPopup>}>
+    <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.unsentDraft")}</TooltipPopup>}>
       <TooltipTrigger
         render={
           <span
             role="img"
-            aria-label="Unsent draft"
+            aria-label={translate("sidebar.row.unsentDraft")}
             data-testid={`sidebar-draft-indicator-${thread.id}`}
             className="inline-flex shrink-0 items-center"
           />
@@ -1042,12 +1021,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const pinIndicator = showPin ? (
     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
-      <RowTooltip popup={<TooltipPopup>Unpin thread</TooltipPopup>}>
+      <RowTooltip popup={<TooltipPopup>{translate("sidebar.row.unpinThread")}</TooltipPopup>}>
         <TooltipTrigger
           render={
             <button
               type="button"
-              aria-label="Unpin thread"
+              aria-label={translate("sidebar.row.unpinThread")}
               onClick={handleUnpinClick}
               className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             />
@@ -1065,7 +1044,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </RowTooltip>
     ) : (
       <PinIcon
-        aria-label="Pinned"
+        aria-label={translate("sidebar.list.pinned")}
         role="img"
         className="size-3 shrink-0 text-muted-foreground/65"
       />
@@ -1123,7 +1102,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {terminalStatusIcon}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
-                Regenerating title
+                {translate("sidebar.row.regeneratingTitle")}
               </span>
             ) : null}
             {/* Shelf rows are one line; the New design gives the title the room a PR number takes. */}
@@ -1150,17 +1129,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       {props.snoozeWakeLabelText}
                     </span>
                   ) : isWoke ? (
-                    <RowTooltip popup={<TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>}>
+                    <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.dismissWoke")}</TooltipPopup>}>
                       <TooltipTrigger
                         render={
                           <button
                             type="button"
-                            aria-label="Dismiss Woke notification"
+                            aria-label={translate("sidebar.row.dismissWoke")}
                             onClick={handleAcknowledgeWokeClick}
                             className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-warning-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
                             <AlarmClockIcon aria-hidden className="size-3" />
-                            <span role="status">Woke</span>
+                            <span role="status">{translate("sidebar.row.woke")}</span>
                           </button>
                         }
                       />
@@ -1259,12 +1238,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     </button>
                   )
                 ) : !props.settlementSupported ? null : variantAction === "unsettle" ? (
-                  <RowTooltip popup={<TooltipPopup side="right">Reopen</TooltipPopup>}>
+                  <RowTooltip popup={<TooltipPopup side="right">{translate("sidebar.row.reopen")}</TooltipPopup>}>
                     <TooltipTrigger
                       render={
                         <button
                           type="button"
-                          aria-label="Reopen"
+                          aria-label={translate("sidebar.row.reopen")}
                           onClick={handleUnsettleClick}
                           onPointerDown={handleActionPointerDown}
                           className={cn(
@@ -1280,7 +1259,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : (
                   <button
                     type="button"
-                    aria-label="Mark done"
+                    aria-label={translate("sidebar.row.markDone")}
                     onClick={handleSettleClick}
                     onPointerDown={handleActionPointerDown}
                     className={cn(
@@ -1373,7 +1352,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 {terminalStatusIcon}
                 {isRegeneratingTitle ? (
                   <span role="status" className="sr-only">
-                    Regenerating title
+                    {translate("sidebar.row.regeneratingTitle")}
                   </span>
                 ) : null}
               </div>
@@ -1413,12 +1392,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       </span>
                     ) : topStatus ? (
                       isWokeStatus ? (
-                        <RowTooltip popup={<TooltipPopup side="top">Dismiss Woke notification</TooltipPopup>}>
+                        <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.dismissWoke")}</TooltipPopup>}>
                           <TooltipTrigger
                             render={
                               <button
                                 type="button"
-                                aria-label="Dismiss Woke notification"
+                                aria-label={translate("sidebar.row.dismissWoke")}
                                 onClick={handleAcknowledgeWokeClick}
                                 className={cn(
                                   "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -1519,12 +1498,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       )}
                     >
                       {hasUnsentDraft ? (
-                        <RowTooltip popup={<TooltipPopup side="top">Discard draft</TooltipPopup>}>
+                        <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.discardDraft")}</TooltipPopup>}>
                           <TooltipTrigger
                             render={
                               <button
                                 type="button"
-                                aria-label="Discard draft"
+                                aria-label={translate("sidebar.row.discardDraft")}
                                 onClick={handleDiscardDraftClick}
                                 className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md bg-transparent text-muted-foreground hover:text-foreground"
                               />
@@ -1545,7 +1524,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       ) : null}
                       {props.settlementSupported ? (
                         <RowTooltip popup={<TooltipPopup side="right">
-                            {variantAction === "unsettle" ? "Reopen" : "Mark done"}
+                            {variantAction === "unsettle" ? translate("sidebar.row.reopen") : translate("sidebar.row.markDone")}
                           </TooltipPopup>}>
                           <TooltipTrigger
                             render={
@@ -1553,8 +1532,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                                 type="button"
                                 aria-label={
                                   variantAction === "unsettle"
-                                    ? "Reopen"
-                                    : "Mark done"
+                                    ? translate("sidebar.row.reopen")
+                                    : translate("sidebar.row.markDone")
                                 }
                                 onClick={
                                   variantAction === "unsettle"
