@@ -53,6 +53,14 @@ const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
   Atom.withLabel("goat-bot-route-history-error:none"),
 );
 
+// With a second open chat the tab on screen is kept where this route cannot read it, as for
+// conversation leases (goatBotConversation), so no single history to wait for is known.
+const opensOneChat = (bot: {
+  readonly sessionThreadId: string;
+  readonly chatTabs?: ReadonlyArray<{ readonly threadId: string; readonly closedAt?: string }> | undefined;
+}) =>
+  !(bot.chatTabs ?? []).some((tab) => !tab.closedAt && tab.threadId !== bot.sessionThreadId);
+
 /**
  * Parks idle route warmups (the Thread route, the Notes group) while the shown chat's history is
  * on its way, so its snapshot and the first touch do not queue behind a route module graph.
@@ -65,10 +73,14 @@ function useParkRouteWarmupsWhileHistoryArrives(
 ) {
   const status = useAtomValue(ref === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(ref));
   const error = useAtomValue(ref === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(ref));
-  const arriving = showing && error === null && (status === "empty" || status === "synchronizing");
+  // Keyed by the conversation, so moving to another arriving chat takes a fresh hold and bound.
+  const arriving =
+    showing && ref !== null && error === null && (status === "empty" || status === "synchronizing")
+      ? `${ref.environmentId}\u0000${ref.threadId}`
+      : null;
   // oxlint-disable-next-line goat/react-effect-budget -- Hold speculative module work until the opened chat's history settles, bounded.
   useEffect(() => {
-    if (!arriving || holdRouteWarmups === undefined) return;
+    if (arriving === null || holdRouteWarmups === undefined) return;
     const release = holdRouteWarmups();
     const bounded = setTimeout(release, OPENING_CHAT_PRELOAD_HOLD_MAX_MS);
     return () => {
@@ -160,7 +172,12 @@ export function GoatBotRouteScreen({
   // A visit waits for the computer; it is written once the computer is back if the chat is still seen.
   const chatConnected =
     environments.find((entry) => entry.environmentId === chatEnvironmentId)?.connected === true;
-  useParkRouteWarmupsWhileHistoryArrives(ref, focused && foreground && chatConnected, holdRouteWarmups);
+  const shownBot = mainChat ? main : member;
+  useParkRouteWarmupsWhileHistoryArrives(
+    ref,
+    focused && foreground && chatConnected && (shownBot === null || opensOneChat(shownBot)),
+    holdRouteWarmups,
+  );
   // A member's chat marks its own conversation read, as the main chat does, so its roster row and
   // waiting count follow what the person has seen.
   // oxlint-disable-next-line goat/react-effect-budget -- Persist the visit while the conversation is visible.

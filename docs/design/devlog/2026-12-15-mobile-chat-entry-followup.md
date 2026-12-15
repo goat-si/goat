@@ -108,3 +108,32 @@ head. Wall-clock tap-to-first-touch timing on a device. GitHub CI (`ci:mobile`).
 - The remaining tap-to-chat item in this area is the full-screen skeleton for a named member with a
   prepared conversation. It lives in `useMobileGoatBotMember` and needs the roster owner.
 
+
+## Follow-up: hold per arriving conversation, and multi-chat bots (2026-12-15)
+
+An independent review of `2f9a756a494` found that the effect depended only on a boolean. When a
+route moved from one arriving chat to another without unmounting, it kept the first hold and the
+first chat's 4 s bound. The second chat could lose its hold early, or never get one if the first
+bound had already fired.
+
+- The hold is now keyed by the arriving conversation (`environmentId` and `threadId`). Moving
+  to another arriving chat releases the old hold and takes a new one with a fresh bound.
+- Multi-chat bots: the tab the person picked is kept where the route cannot read it, so the route
+  parks nothing when the shown bot (main or named member) has more than one open chat. A closed
+  side chat does not count. This follows the existing rule for conversation leases
+  (`goatBotConversation`). A main bot whose profile is not known yet is treated as one chat, as
+  that rule does. The check is a structural read of `chatTabs` on the profile the route already
+  has. It adds no import, no request and no subscription.
+- Named members keep their behaviour: a member with one open chat parks warmups, and an
+  unresolved member has no chat to hold.
+
+Proofs:
+- Red with the tests only: `GoatBotRouteScreen.test.tsx` gave 2 failed and 13 passed. The
+  switching test saw the warmup run during the second chat's own bound, and the multi-chat test
+  saw the main chat with two open chats park its warmup.
+- Green: the 7 related files gave 43 passed. Mobile typecheck, `pnpm lint:oxlint`,
+  `check-frontend-layers.py` (0 new) and `git diff --check` exit 0. `pnpm check:ratchets` exits 0 (`frontend-layer-violations` 0/0). The goat-bot, workspace and layout folders give 212 files and 1972 tests passed, with no skips.
+
+The previous residual about multi-chat bots holding on the main session thread's status is closed.
+
+NOT RUN: devices and simulator, device timing, GitHub CI.

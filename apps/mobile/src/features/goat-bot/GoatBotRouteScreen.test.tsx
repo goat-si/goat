@@ -13,7 +13,18 @@ const route = vi.hoisted(() => ({
   visit: vi.fn(),
   snapshot: undefined as GoatBotVisitSnapshot | null | undefined,
   threadId: "bot-thread",
-  member: null as null | { botId: string; environmentId: string; sessionThreadId: string },
+  member: null as null | {
+    botId: string;
+    environmentId: string;
+    sessionThreadId: string;
+    chatTabs?: ReadonlyArray<{ threadId: string; closedAt?: string }>;
+  },
+  main: null as null | {
+    botId: string;
+    environmentId: string;
+    sessionThreadId: string;
+    chatTabs?: ReadonlyArray<{ threadId: string; closedAt?: string }>;
+  },
   memberPreview: null as null | { unread: boolean; at: string },
   previewRefs: [] as unknown[],
   screenForeground: undefined as boolean | undefined,
@@ -89,7 +100,7 @@ vi.mock("./useMobileBotPreview", () => ({
 vi.mock("./useMobileBotRoster", () => ({
   useMobileGoatBotMember: (botId?: string) => ({
     member: botId === undefined ? null : route.member,
-    main: null,
+    main: route.main,
     missing: false,
     refusedBy: route.refusedBy,
   }),
@@ -450,4 +461,72 @@ it("stops parking warmups after a bounded wait when the history never settles", 
     vi.useRealTimers();
     route.historyStatus = "live";
   }
+});
+
+it("gives each arriving chat its own hold and bound when the route moves from one to the next", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const chat = openChat("synchronizing");
+    route.threadId = "arriving-a";
+    const view = await mount();
+    chat.schedule();
+    chat.flushIdle();
+    await act(async () => vi.advanceTimersByTime(OPENING_CHAT_PRELOAD_HOLD_MAX_MS - 1_000));
+    // The same route now shows another conversation whose history is also still arriving.
+    route.threadId = "arriving-b";
+    await view.show();
+    await act(async () => vi.advanceTimersByTime(2_000));
+    chat.flushIdle();
+    expect(chat.warm).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(OPENING_CHAT_PRELOAD_HOLD_MAX_MS - 2_000));
+    chat.flushIdle();
+    expect(chat.warm).toHaveBeenCalledExactlyOnceWith("goat-bot");
+    await view.unmount();
+  } finally {
+    vi.useRealTimers();
+    route.historyStatus = "live";
+  }
+});
+
+it("parks nothing when the shown bot has several open chats, since the route cannot tell which one shows", async () => {
+  const tabs = [{ threadId: "opening-thread" }, { threadId: "side-chat" }];
+  const main = openChat("synchronizing");
+  route.main = { botId: "main", environmentId: "env", sessionThreadId: "opening-thread", chatTabs: tabs };
+  const mainView = await mount();
+  main.schedule();
+  main.flushIdle();
+  expect(main.warm).toHaveBeenCalledExactlyOnceWith("goat-bot");
+  await mainView.unmount();
+
+  // A closed side chat leaves one open chat, so the shown conversation is known again.
+  const closed = openChat("synchronizing");
+  route.main = {
+    botId: "main",
+    environmentId: "env",
+    sessionThreadId: "opening-thread",
+    chatTabs: [{ threadId: "side-chat", closedAt: at(2) }],
+  };
+  const closedView = await mount();
+  closed.schedule();
+  closed.flushIdle();
+  expect(closed.warm).not.toHaveBeenCalled();
+  await closedView.unmount();
+  closed.flushIdle();
+  route.main = null;
+
+  // A named member keeps its own chat: one open chat parks, several do not.
+  const memberProps = { route: { params: { botId: "scout" } }, holdRouteWarmups: holdRoutePreloads } as unknown as RouteProps;
+  for (const [chatTabs, parks] of [[undefined, true], [[{ threadId: "scout-side" }], false]] as const) {
+    const member = openChat("synchronizing");
+    route.member = { botId: "scout", environmentId: "env", sessionThreadId: "scout-thread", chatTabs };
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<GoatBotRouteScreen {...memberProps} />));
+    expect(route.screenMember).toBe("scout");
+    member.schedule();
+    member.flushIdle();
+    expect(member.warm.mock.calls.length, JSON.stringify(chatTabs)).toBe(parks ? 0 : 1);
+    await act(async () => root.unmount());
+  }
+  route.member = null;
+  route.historyStatus = "live";
 });
