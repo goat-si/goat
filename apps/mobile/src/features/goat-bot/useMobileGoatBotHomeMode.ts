@@ -18,10 +18,10 @@ import { useMobileGoatBotEnvironments } from "./useMobileGoatBotEnvironments";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import {
   effectiveHomeMode,
-  mobileBotSource,
   loadedMobileGoatBotSelection,
   mobileGoatBotKnown,
   mobileGoatBotDetailOpen,
+  pickMobileGoatBotEnvironment,
 } from "./goatBotHomeMode";
 
 let advertised: ReadonlySet<EnvironmentId> = new Set();
@@ -36,10 +36,64 @@ const snapshot = () => advertised;
 
 function usePoolRoute(
   environments: ReturnType<typeof useMobileGoatBotEnvironments>,
-  source: ReturnType<typeof mobileBotSource>,
+  source: ReturnType<typeof pickMobileGoatBotEnvironment>,
 ) {
   const owners = useSyncExternalStore(subscribePoolOwners, poolOwnerSnapshot, poolOwnerSnapshot);
-  return useMemo(() => mobilePoolRoute(environments, source, owners), [environments, source, owners]);
+  const sourceId = source?.environmentId ?? null;
+  const sourceReading = sourceId === null ? undefined : owners.get(sourceId);
+  const targetNodeId = sourceReading?.value ? sourceReading.value.owner.nodeId : null;
+  const target =
+    targetNodeId === null
+      ? undefined
+      : environments.find((entry) => entry.environmentId === targetNodeId);
+  const targetId = target?.environmentId ?? null;
+  const targetReading = targetId === null ? undefined : owners.get(targetId);
+  const sourceConnected = source?.connected === true;
+  const sourceRefused = source?.refused === true;
+  const sourceSupportsLedger = source?.supportsChannelLedger === true;
+  const targetConnected = target?.connected === true;
+  const targetRefused = target?.refused === true;
+  const targetSupportsLedger = target?.supportsChannelLedger === true;
+  return useMemo(() => {
+    if (sourceId === null) return mobilePoolRoute([], null, new Map());
+    const sourceEntry = {
+      environmentId: sourceId,
+      connected: sourceConnected,
+      refused: sourceRefused,
+      supportsChannelLedger: sourceSupportsLedger,
+      primary: false,
+    };
+    const entries =
+      targetId !== null && targetId !== sourceId
+        ? [
+            sourceEntry,
+            {
+              environmentId: targetId,
+              connected: targetConnected,
+              refused: targetRefused,
+              supportsChannelLedger: targetSupportsLedger,
+              primary: false,
+            },
+          ]
+        : [sourceEntry];
+    const scopedOwners = new Map<string, NonNullable<typeof sourceReading>>();
+    if (sourceReading !== undefined) scopedOwners.set(sourceId, sourceReading);
+    if (targetId !== null && targetId !== sourceId && targetReading !== undefined) {
+      scopedOwners.set(targetId, targetReading);
+    }
+    return mobilePoolRoute(entries, sourceEntry, scopedOwners);
+  }, [
+    sourceId,
+    sourceConnected,
+    sourceRefused,
+    sourceSupportsLedger,
+    sourceReading,
+    targetId,
+    targetConnected,
+    targetRefused,
+    targetSupportsLedger,
+    targetReading,
+  ]);
 }
 
 /** Connection loss does not erase a capability already advertised in this app session. */
@@ -67,9 +121,19 @@ export function useMobileGoatBotHomeMode() {
   const botRef = selection?.botRef ?? null;
   const pickedEnvironmentId = selection?.pickedEnvironmentId ?? null;
   const account = useAtomValue(managedRelaySessionAtom)?.accountId ?? null;
-  const source = mobileBotSource(environments, botRef, pickedEnvironmentId);
+  const home = useMemo(
+    () => resolveGoatBotHomeSelection(environments, botRef),
+    [environments, botRef],
+  );
+  const source = useMemo(() => {
+    if (home.supported) {
+      const targetId =
+        home.resolution.state === "claimed" ? home.resolution.claim.environmentId : home.candidateId;
+      return environments.find((entry) => entry.environmentId === targetId) ?? null;
+    }
+    return pickMobileGoatBotEnvironment(environments, botRef, pickedEnvironmentId);
+  }, [environments, home, botRef, pickedEnvironmentId]);
   const poolRoute = usePoolRoute(environments, source);
-  const home = resolveGoatBotHomeSelection(environments, botRef);
   const known =
     mobileGoatBotKnown(
       environments,
@@ -86,7 +150,7 @@ export function useMobileGoatBotHomeMode() {
     [loaded, savePreferences],
   );
   return {
-    mode, known, loaded, prefsLoading, account, poolRoute,
+    mode, known, loaded, prefsLoading, account, poolRoute, source,
     botRef: poolRoute === undefined ? botRef : null,
     pickedEnvironmentId: poolRoute === undefined ? pickedEnvironmentId : source?.environmentId ?? null,
     environments, home, setMode,

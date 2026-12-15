@@ -35,16 +35,18 @@ function useMobileBotProfiles(botId?: string) {
       ? null
       : poolRoute
         ? home.environments.find((env) => env.environmentId === poolRoute.environmentId)
-        : (pickMobileGoatBotHomeEnvironment(
-          home.environments,
-          home.botRef,
-          home.pickedEnvironmentId,
-        ) ??
-        (home.botRef == null &&
-        home.pickedEnvironmentId == null &&
-        (sole?.homeTarget?.settingsLoaded === false || sole?.supportsChannelLedger)
-          ? sole
-          : null));
+        : (("source" in home && home.source !== undefined
+            ? home.source
+            : pickMobileGoatBotHomeEnvironment(
+                home.environments,
+                home.botRef,
+                home.pickedEnvironmentId,
+              )) ??
+          (home.botRef == null &&
+          home.pickedEnvironmentId == null &&
+          (sole?.homeTarget?.settingsLoaded === false || sole?.supportsChannelLedger)
+            ? sole
+            : null));
   const environmentId = selected?.environmentId ?? null;
   const { presentationById } = useEnvironments();
   const capabilities =
@@ -76,7 +78,12 @@ function useMobileBotProfiles(botId?: string) {
   // paired Hub has a different list query from an ordinary computer preview.
   // Never let those two answers overwrite each other on every cache update.
   const { data: listed, display: kept } = useKeptRead(
-    "bots", environmentId, profiles, !connected, poolRoute === undefined ? "normal" : "live-only",
+    "bots",
+    environmentId,
+    profiles,
+    !connected,
+    poolRoute === undefined ? "normal" : "live-only",
+    owner,
   );
   const live = profiles.successResult?.value.bots;
   const bots = useMemo(() => {
@@ -90,7 +97,9 @@ function useMobileBotProfiles(botId?: string) {
     ? home.environments.find((entry) => entry.environmentId === home.pickedEnvironmentId && entry.refused)
     : undefined;
   return {
+    homeBotRef: home.botRef,
     poolRoute,
+    owner,
     refusal,
     selected,
     environmentId,
@@ -105,9 +114,12 @@ function useMobileBotProfiles(botId?: string) {
 }
 
 /** Disk rows are display metadata only. Only full answers can authorize chat or management. */
-export function useMobileBotRoster() {
+export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }) {
+  const includeSlack = options?.includeSlack !== false;
   const {
+    homeBotRef,
     poolRoute,
+    owner,
     selected,
     environmentId,
     capabilities,
@@ -128,25 +140,40 @@ export function useMobileBotRoster() {
       !denied,
     true,
   );
-  const summary: OfflineBotSummary | null | undefined =
-    poolRoute === undefined && kept && environmentId && capabilities?.goatBotProfiles !== false
-      ? {
-          environmentId,
-          bots: {
-            kind: "bots",
-            scope: kept.scope,
-            readAt: kept.readAt,
-            data: summarize.bots(kept.value),
-          },
-          asks: null,
-        }
-      : restored;
-  const full = botRoster({ supportsProfiles: capabilities?.goatBotProfiles !== false, bots });
-  const display = summary?.bots
-    ? { summary, bots: summaryEntries(summary.bots.data) }
-    : { summary: null, bots: summary === undefined || loadingHome ? [] : full };
-  const readable = useComputerReadable(environmentId);
-  const restarting = useComputerStartingOver(profiles.error != null ? environmentId : null);
+  const summary: OfflineBotSummary | null | undefined = useMemo(
+    () =>
+      poolRoute === undefined && kept && environmentId && capabilities?.goatBotProfiles !== false
+        ? {
+            environmentId,
+            bots: {
+              kind: "bots",
+              scope: kept.scope,
+              readAt: kept.readAt,
+              data: summarize.bots(kept.value),
+            },
+            asks: null,
+          }
+        : restored,
+    [poolRoute, kept, environmentId, capabilities?.goatBotProfiles, restored],
+  );
+  const supportsProfilesFlag = capabilities?.goatBotProfiles !== false;
+  const groups = useMemo(() => botRosterGroups(bots ?? EMPTY_LISTED_BOTS), [bots]);
+  const full = useMemo(
+    () => botRoster({ supportsProfiles: supportsProfilesFlag, bots }),
+    [supportsProfilesFlag, bots],
+  );
+  const display = useMemo(
+    () =>
+      summary?.bots
+        ? { summary, bots: summaryEntries(summary.bots.data) }
+        : { summary: null, bots: summary === undefined || loadingHome ? [] : full },
+    [summary, loadingHome, full],
+  );
+  const readable = useComputerReadable(environmentId, false, owner);
+  const restarting = useComputerStartingOver(
+    profiles.error != null ? environmentId : null,
+    owner,
+  );
   const active = useAppActive();
   const retried = useRef<string | null>(null);
   const retry =
@@ -173,18 +200,24 @@ export function useMobileBotRoster() {
       syncMobileGoatBotMembers(environmentId, bots);
   }, [environmentId, supportsMembers, bots]);
   const slack = useEnvironmentQuery(
-    environmentId !== null && connected && capabilities?.slackChannel === true
+    includeSlack && environmentId !== null && connected && capabilities?.slackChannel === true
       ? channelEnvironment.slackSettings({ environmentId, input: {} })
       : null,
   );
+  const offlineRows = useMemo(
+    () =>
+      !connected && bots !== undefined ? full.flatMap((row) => row.profile ?? []) : undefined,
+    [connected, bots, full],
+  );
   return {
     ...display,
+    homeBotRef,
+    poolRoute,
     // The read-only panel can paint warm profiles before its separate ask summary arrives.
-    offlineRows:
-      !connected && bots !== undefined ? full.flatMap((row) => row.profile ?? []) : undefined,
+    offlineRows,
     restoring: summary === undefined || loadingHome,
     readable,
-    groups: botRosterGroups(bots ?? []),
+    groups,
     supportsMembers,
     supportsTemplates: capabilities?.goatBotTemplates === true,
     supportsPackages: capabilities?.goatBotPackages === true,
@@ -194,7 +227,8 @@ export function useMobileBotRoster() {
     connecting: selected?.connecting === true,
     computerLabel: selected?.label ?? null,
     environmentId,
-    slackEnabled: readable && slack.data?.some((connection) => connection.enabled) === true,
+    slackEnabled:
+      includeSlack && readable && slack.data?.some((connection) => connection.enabled) === true,
     error: profiles.isPending ? null : profiles.error,
     canRetryBots: retry !== null,
     /** Every bot the list holds, hidden and deleted included; null before it has answered. */

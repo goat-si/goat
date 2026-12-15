@@ -30,6 +30,7 @@ import {
   startOver,
   type KeptKind,
 } from "./keptPerComputerStore";
+import { expectedOwner, type ExpectedPoolOwner } from "./mobilePoolOwner";
 import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { openAsks } from "./openAsksRead";
 
@@ -43,12 +44,51 @@ const NOT_READABLE = Atom.make(false);
 const NOT_STARTING_OVER = Atom.make(false);
 const NOT_REFUSED = Atom.make(false);
 // The bot list the roster reads, shared by every reader of a computer.
-const botListOf = (environmentId: EnvironmentId, members: boolean) =>
-  channelEnvironment.listBots({ environmentId, input: members ? { includeDeleted: true } : {} });
+const botListOf = (
+  environmentId: EnvironmentId,
+  members: boolean,
+  owner?: ExpectedPoolOwner,
+) =>
+  channelEnvironment.listBots({
+    environmentId,
+    input: {
+      ...(members ? { includeDeleted: true } : {}),
+      ...(owner ? { expectedPoolOwner: expectedOwner(owner) } : {}),
+    },
+  });
+
+function parseScopedKey(key: string): {
+  readonly displayOnly: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly owner: ExpectedPoolOwner | undefined;
+} {
+  const [displayOnly, computer, owner] = JSON.parse(key) as [
+    boolean,
+    string,
+    ExpectedPoolOwner | null,
+  ];
+  return {
+    displayOnly,
+    environmentId: computer.slice(computer.indexOf(":") + 1) as EnvironmentId,
+    owner: owner ?? undefined,
+  };
+}
+
+function scopedReadKey(
+  environmentId: EnvironmentId,
+  displayOnly: boolean,
+  owner?: ExpectedPoolOwner,
+): string {
+  return JSON.stringify([
+    displayOnly,
+    computerKey(environmentId),
+    owner === undefined ? null : expectedOwner(owner),
+  ]);
+}
+
 // Derived in the same pass as the roster's own read, so no reader shows a line after a refusal.
 const readableAtom = Atom.family((key: string) => {
-  const displayOnly = key.startsWith("display-");
-  const environmentId = key.slice(key.indexOf(":") + 1) as EnvironmentId;
+  const { displayOnly, environmentId, owner } = parseScopedKey(key);
   return Atom.make((get) => {
     if (!get(environmentCatalog.catalogValueAtom).entries.has(environmentId)) return false;
     if (get(connectionRefusedAtom(environmentId))) return false;
@@ -63,13 +103,13 @@ const readableAtom = Atom.family((key: string) => {
     if (restarting) return false;
     if (presentation?.connection.phase !== "connected") return true;
     // Refused in the render the answer arrives.
-    const list = get(botListOf(environmentId, capabilities.goatBotMembers === true));
+    const list = get(botListOf(environmentId, capabilities.goatBotMembers === true, owner));
     return !(list._tag === "Failure" && queryDenied(Cause.squash(list.cause)));
   });
 });
 // Unreadable only because a restart's fresh bot list has not answered: nothing refuses it now.
 const startingOverAtom = Atom.family((key: string) => {
-  const environmentId = key.slice(key.indexOf(":") + 1) as EnvironmentId;
+  const { environmentId, owner } = parseScopedKey(key);
   return Atom.make((get) => {
     if (get(staleAtom("bots", environmentId)) === null) return false;
     if (!get(environmentCatalog.catalogValueAtom).entries.has(environmentId)) return false;
@@ -77,7 +117,7 @@ const startingOverAtom = Atom.family((key: string) => {
     const capabilities = get(environmentPresentations.presentationsAtom).get(environmentId)
       ?.serverConfig?.environment.capabilities;
     if (capabilities?.goatBotProfiles !== true) return true;
-    const list = get(botListOf(environmentId, capabilities.goatBotMembers === true));
+    const list = get(botListOf(environmentId, capabilities.goatBotMembers === true, owner));
     return !(list._tag === "Failure" && !list.waiting && queryDenied(Cause.squash(list.cause)));
   });
 });
@@ -198,10 +238,14 @@ export function useKeptRead<A>(
   live: EnvironmentQueryView<A>,
   offline: boolean,
   retention: "normal" | "disk-only" | "live-only" = "normal",
+  poolOwner?: ExpectedPoolOwner,
 ) {
   const registry = useContext(RegistryContext);
-  const readable = useComputerReadable(environmentId);
-  const atom = environmentId === null ? NO_KEPT : keptAtom(kind, environmentId);
+  const readable = useComputerReadable(environmentId, false, poolOwner);
+  const atom =
+    environmentId === null || retention === "live-only"
+      ? NO_KEPT
+      : keptAtom(kind, environmentId);
   const stored = useAtomValue(atom) as A | null;
   const store = useAtomSet(atom as Atom.Writable<unknown>);
   const restart = useAtomValue(environmentId === null ? NOT_STALE : staleAtom(kind, environmentId));
@@ -327,16 +371,22 @@ export function useKeptRead<A>(
  * not been refused since it last connected, and its bot list is not refused or starting over.
  * Kept answers and cached messages from it show only while this holds.
  */
-function readGate(environmentId: EnvironmentId, displayOnly: boolean) {
-  const key = computerKey(environmentId);
-  return readableAtom(displayOnly ? "display-" + key : key);
+function readGate(
+  environmentId: EnvironmentId,
+  displayOnly: boolean,
+  poolOwner?: ExpectedPoolOwner,
+) {
+  return readableAtom(scopedReadKey(environmentId, displayOnly, poolOwner));
 }
 
 export function useComputerReadable(
   environmentId: EnvironmentId | null,
   displayOnly = false,
+  poolOwner?: ExpectedPoolOwner,
 ): boolean {
-  return useAtomValue(environmentId === null ? NOT_READABLE : readGate(environmentId, displayOnly));
+  return useAtomValue(
+    environmentId === null ? NOT_READABLE : readGate(environmentId, displayOnly, poolOwner),
+  );
 }
 
 /** The same check, read from the store when a callback acts, ahead of the next render. */
@@ -344,17 +394,23 @@ export function isComputerReadable(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
   displayOnly = false,
+  poolOwner?: ExpectedPoolOwner,
 ): boolean {
-  return registry.get(readGate(environmentId, displayOnly));
+  return registry.get(readGate(environmentId, displayOnly, poolOwner));
 }
 
 /**
  * Unreadable while a refusal or removal starts the computer over, but only until its fresh bot
  * list answers: the connection is not refused and the list is not a settled refusal.
  */
-export function useComputerStartingOver(environmentId: EnvironmentId | null): boolean {
+export function useComputerStartingOver(
+  environmentId: EnvironmentId | null,
+  poolOwner?: ExpectedPoolOwner,
+): boolean {
   return useAtomValue(
-    environmentId === null ? NOT_STARTING_OVER : startingOverAtom(computerKey(environmentId)),
+    environmentId === null
+      ? NOT_STARTING_OVER
+      : startingOverAtom(scopedReadKey(environmentId, false, poolOwner)),
   );
 }
 
