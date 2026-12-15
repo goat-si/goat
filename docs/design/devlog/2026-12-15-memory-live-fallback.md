@@ -79,3 +79,29 @@ The first review found four P1s. These requirements supersede the corresponding 
 4. Gate post-run writes in service/dreams.rs:106-114 on actual completion. A follower, disabled
    service, cadence skip or busy slot must never archive tasks or refresh sources after rejection.
    Prove with a due resolved-task fixture. Automatic wakes must never use the manual force path.
+
+## Implementation and observed proof
+
+D-1 passed with 0 P0 and 0 P1 on 49a1de430e04 after the four corrections. Test-only
+commits 1eeea13b28 and 89bfb278a3 reproduce the failures. On the unmodified production
+base, `cargo test --locked -p goat2-host-core --lib cold_hub` failed 4/4 and
+`cargo test --locked -p goat2-host-memory --lib live_fallback` failed 13/13.
+The additional tests exposed three more failures before lifecycle edits. Cleanup ignored
+backoff, the normal gate kept retrying three stalled sweeps and append never woke the scheduler.
+At 4f6ac622f7ff `dream/agentic_telemetry.rs:329-351` capped the prompt but
+`dream/transaction/commit.rs:629-640` consumed even omitted items. The separate
+`live_fallback_never_consumes` test reproduced 180 consumed in one run.
+
+6a80043308 uses the provider service and a weak host reference. Demand probes have a 10 s
+answer budget and 60 s cooldown. Live authenticated rows expire after 15 min. Claude
+extraction requests launch-time isolation. Codex consolidates through strict MCP only.
+Each stage attempts at most two pairs. New proposals never replace a pending agentic
+target. Successful agent runs consume only the visible prefix. New shared appends rearm
+stalled sweeps and wake a gated check. Only a standalone first batch lowers the session
+threshold. The status test now seeds actual durable work before asserting a drain.
+
+During implementation the four cold Hub regressions and 19 focused memory tests passed.
+The full host-memory suite passed 335/335 before adding the last two focused tests.
+Final exact-head results belong in the PR verification section.
+NOT RUN: personal provider accounts and paid CLI turns. The host tests use isolated fake
+factories with real strict MCP transport. No Web, mobile, prompt or contract files changed.
