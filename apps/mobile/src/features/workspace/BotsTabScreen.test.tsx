@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   openSettings: vi.fn(),
   selectTab: vi.fn(),
   selectDetail: vi.fn(),
+  preloadPolicy: vi.fn(),
   alert: vi.fn(),
   uuidCount: 0,
   colorEditable: false,
@@ -369,7 +370,10 @@ vi.mock("./AccountMenuPopover", () => ({
   ),
 }));
 vi.mock("./useSelectWorkspaceDetail", () => ({
-  useSelectWorkspaceDetail: () => mocks.selectDetail,
+  useSelectWorkspaceDetail: (...args: unknown[]) => {
+    mocks.preloadPolicy(...args);
+    return mocks.selectDetail;
+  },
 }));
 vi.mock("./useSelectWorkspaceTab", () => ({
   useSelectWorkspaceTab: () => mocks.selectTab,
@@ -1775,6 +1779,11 @@ describe("BotsTabScreen live production data", () => {
       mocks.roster.waitingForRoster = true;
       const waiting = renderBots();
       expect(latest().model.populated).toBe(false);
+      expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", true);
+      setRoster(2);
+      waiting.redraw();
+      expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", false);
+      mocks.roster.bots = [{ kind: "main", profile: null }];
       waiting.unmount();
       mocks.roster.waitingForRoster = false;
       const settled = renderBots();
