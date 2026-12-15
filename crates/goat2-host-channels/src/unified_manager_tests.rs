@@ -4553,3 +4553,6 @@ async fn managed_telegram_frames_never_authorize_a_byob_bot_with_the_same_id() {
         }
     }
 }
+
+#[path = "hub_ingress_tests.rs"]
+mod hub_ingress;
