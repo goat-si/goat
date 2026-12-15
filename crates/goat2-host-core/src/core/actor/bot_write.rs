@@ -79,16 +79,30 @@ impl Writes {
                     | Msg::DiskPermit { .. }
             ) || (outer.is_none() && msg_part(&msg) == 1));
         let admission = async {
-            if check_owner {
+            let permit = || host.bot_runtime().output_permit(host, &actor.id);
+            let fence = if check_owner {
                 crate::bot::output_allowed(host, &actor.id).await?;
-            }
+                permit().map_err(|e| e.to_string())?.map(|p| p.fence)
+            } else {
+                None
+            };
             let write = match outer {
                 Some(write) if !host.bot_runtime().bot_writes_frozen(host) => write,
                 Some(_) => return Err("Hub writes are frozen".to_owned()),
                 None => host.bot_runtime().begin_bot_write(host).await?,
             };
-            // Dirty reservation can itself take a quorum round trip.
+            // A concurrent seal can outlive the short permit while the
+            // keeper renews the same lease. Never renew a caller's deadline
+            // or a revoked authority stamp on its behalf.
             if check_owner {
+                if !fenced_call
+                    && matches!(permit(), Err(crate::bot::pool_brain::BrainRefusal::Expired))
+                {
+                    crate::bot::output_allowed(host, &actor.id).await?;
+                }
+                if permit().map_err(|e| e.to_string())?.map(|p| p.fence) != fence {
+                    return Err("Hub owner fence changed during admission".into());
+                }
                 crate::bot::output_still_valid(host, &actor.id)?;
             }
             Ok(write)

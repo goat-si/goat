@@ -145,9 +145,18 @@ pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
 // is unavailable. Prefer the existing RPC for interoperability with older
 // leaders. A sealed stream always needs a different committed revision.
 pub(super) async fn reserve_follower(host: &Host, v: &View, sealed: bool) -> Outcome<Reply> {
-    if !sealed && let Ok(reply) = leader_rpc(host, v, Request::Reserve {}).await {
-        return Ok(reply);
-    }
+    let refreshed;
+    let v = if sealed {
+        v
+    } else {
+        if let Ok(reply) = leader_rpc(host, v, Request::Reserve {}).await {
+            return Ok(reply);
+        }
+        // Reserve can commit before its reply is lost. Do not invent a
+        // different operation from a stale clean follower snapshot.
+        refreshed = confirmed_owner(host, v).await?;
+        &refreshed
+    };
     let dirty = local_reservation(v, sealed)?;
     let (index, response) = v
         .node
@@ -432,11 +441,34 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
     let result = if v.leader == v.me {
         complete(host, v, &digest).await
     } else {
-        call(host, v, &v.leader, Request::Complete { digest }).await
+        call(
+            host,
+            v,
+            &v.leader,
+            Request::Complete {
+                digest: digest.clone(),
+            },
+        )
+        .await
     };
     match result {
         Err(error) if local_owner(v) => {
-            confirm_pending(host, v).await?;
+            let now = confirmed_owner(host, v).await?;
+            if let Some(clean) = &now.hub.clean {
+                // Only the exact verified receipt set can recover a lost
+                // Complete response. A later clean revision is unrelated.
+                require(
+                    now.hub.revision == v.hub.revision
+                        && clean.receipts.len() == dirty.replicas.len()
+                        && dirty.replicas.iter().all(|peer| {
+                            expected(v, peer, &digest)
+                                .is_ok_and(|receipt| clean.receipts.contains(&receipt))
+                        }),
+                    "unrelated Hub completion",
+                )?;
+                return Ok(Reply::Ok {});
+            }
+            require(now.hub.dirty == v.hub.dirty, "Hub revision changed")?;
             tracing::warn!(%error, revision = v.hub.revision, "Hub copy awaits verified receipts");
             Ok(Reply::Ok {})
         }
@@ -444,20 +476,59 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
     }
 }
 
-// Local acceptance never certifies a copy. On either side of an election,
-// prove the lease at quorum and re-check the exact pending revision.
-async fn confirm_pending(host: &Host, v: &View) -> Outcome<()> {
-    let d = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
-    live(v, d.fence).await?;
+// An indexed quorum check orders this read after any committed RPC whose
+// response was lost. A follower must apply through that index before reading.
+async fn confirmed_owner(host: &Host, v: &View) -> Outcome<View> {
+    let fence = v.fence.ok_or("Hub needs a live lease")?;
+    let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
+    let check = goat2_control::Command::PoolBrainCheck {
+        machine: v.me.clone(),
+        fence,
+        margin_ms: 0,
+        wall_ms: v.node.now_ms(),
+    };
+    let (index, reply) = tokio::time::timeout(budget, v.node.propose_or_forward(check))
+        .await
+        .map_err(|_| "unconfirmed Hub fence")?
+        .map_err(|e| e.to_string())?;
+    require(
+        matches!(reply, Response::PoolBrainFence { live: true, .. }),
+        "expired Hub fence",
+    )?;
+    v.node
+        .raft()
+        .wait(Some(budget))
+        .metrics(
+            |m| m.last_applied.is_some_and(|l| l.index() >= index),
+            "Hub fence applied",
+        )
+        .await
+        .map_err(|_| "Hub fence not yet applied")?;
     let now = View::read(host).await?;
     require(
         Arc::ptr_eq(&now.node, &v.node)
             && now.term == v.term
             && now.leader == v.leader
             && local_owner(&now)
-            && now.hub.dirty.as_ref() == Some(d)
-            && now.fence == Some(d.fence),
+            && now.me == v.me
+            && now.hub.generation == v.hub.generation
+            && now.hub.roster_revision == v.hub.roster_revision
+            && now.fence == Some(fence),
         "Hub authority changed while awaiting replication",
+    )?;
+    Ok(now)
+}
+
+async fn confirm_pending(host: &Host, v: &View) -> Outcome<()> {
+    let now = confirmed_owner(host, v).await?;
+    require(
+        now.hub.dirty == v.hub.dirty
+            && now
+                .hub
+                .dirty
+                .as_ref()
+                .is_some_and(|d| Some(d.fence) == now.fence),
+        "Hub revision changed while awaiting replication",
     )
 }
 
