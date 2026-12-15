@@ -63,10 +63,13 @@ async function forgetNode(nodeId: string, native: Promise<PenDirectAddrsNative>,
     () => activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
     async () => {
       const pen = await native;
-      if (storedBeforeMs !== undefined && typeof pen.forgetDirectAddrsStoredBefore === "function") {
+      if (storedBeforeMs === undefined) {
+        await pen.forgetDirectAddrs(nodeId);
+      } else if (typeof pen.forgetDirectAddrsStoredBefore === "function") {
         await pen.forgetDirectAddrsStoredBefore(nodeId, storedBeforeMs);
       } else {
-        await pen.forgetDirectAddrs(nodeId);
+        // Never an unfenced forget for the sign-out: run late, it could erase what a new pairing learned.
+        throw new Error("this native build has no fenced direct-address forget");
       }
     },
   );

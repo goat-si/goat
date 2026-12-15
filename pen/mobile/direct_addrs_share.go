@@ -227,11 +227,11 @@ func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, 
 	return fmt.Sprintf("%d.%d", c.inc, seq)
 }
 
-// refusalMayForget reports whether the node's refusal of phone may forget its entry: there is none, or it is for the
-// node's key and was learned through that phone key (or the entry does not say which). A refusal of an unknown phone
-// ("") forgets only an entry that does not say either.
+// refusalMayForget reports whether the node's refusal of phone may forget its entry: it is for the node's key and was
+// learned through that phone key (or the entry does not say which). A refusal of an unknown phone ("") forgets only an
+// entry that does not say either; with no entry a refusal changes nothing (it must not fence another phone key's asks).
 func refusalMayForget(e directEntry, has bool, key, phone string) bool {
-	return !has || e.Key == key && (e.Phone == "" || e.Phone == phone)
+	return has && e.Key == key && (e.Phone == "" || e.Phone == phone)
 }
 
 // CompleteShared ends reservation (from ObserveShared). When answered, the reservation is still the node's active
@@ -251,24 +251,24 @@ func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, p
 	c.mu.Lock()
 	var change uint64
 	if c.releaseAskLocked(nodeID, seq) && answered && keyOK {
-		if _, current := c.tokenCurrentLocked(token, nodeID); current {
-			change = c.applyAnswerLocked(nodeID, key, phone, canonicalLines(direct), parseLines(relayLines))
+		if t, current := c.tokenCurrentLocked(token, nodeID); current {
+			change = c.applyAnswerLocked(nodeID, key, phone, t.issuedMs, canonicalLines(direct), parseLines(relayLines))
 		}
 	}
 	c.mu.Unlock()
 	c.persistLater(change)
 }
 
-// ForgetStoredBefore forgets what a node told this phone up to atMs (Unix ms) and raises the node's generation, so
-// every dial and ask begun before it changes nothing. It is the sign-out forget: run late (after the app moved on and
-// the node was paired again), it leaves what the new pairing learned after atMs.
+// ForgetStoredBefore forgets what a node told this phone up to atMs (Unix ms), or later to a dial begun by then, and
+// raises the node's generation, so every dial and ask begun before it changes nothing. It is the sign-out forget: run
+// late (after the app moved on and the node was paired again), it leaves what the new pairing's dials learned.
 func (c *DirectAddrCache) ForgetStoredBefore(nodeID string, atMs int64) {
 	c.mu.Lock()
 	c.epoch++
 	c.bumpNodeLocked(nodeID)
 	c.touchLocked(nodeID)
 	var change uint64
-	if e, has := c.entries[nodeID]; has && e.At <= atMs {
+	if e, has := c.entries[nodeID]; has && (e.At <= atMs || e.dialAt != 0 && e.dialAt <= atMs) {
 		delete(c.entries, nodeID)
 		change = c.markLocked()
 	} else if !has && c.loading {
@@ -307,7 +307,8 @@ func (c *DirectAddrCache) ObserveDialResultFenced(epoch int64, token string, id 
 		c.persistLater(change)
 		return
 	}
-	c.ObserveDial(epoch, id, node, path, code)
+	t, _ := parseDialToken(token)
+	c.observeDial(epoch, t.issuedMs, id, node, path, code)
 }
 
 // canonicalLines parses newline-separated direct candidates into the cache's canonical form, dropping undialable

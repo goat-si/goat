@@ -282,5 +282,34 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
       vi.useRealTimers();
     }
   });
+
+  it("takes the cutoff after reading the records, right before the forget", async () => {
+    vi.useFakeTimers({ now: 5_000_000 });
+    try {
+      const s = gatedStorage();
+      const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+      await machines.put({ ...machine, phoneKeyRef: accountKey });
+      await machines.put({ ...machine, nodeId: nodeB, phoneKeyRef: accountKey });
+      // Every storage read takes 50 ms of wall time.
+      const read = s.storage.getItem;
+      let lastReadAt = 0;
+      let forgetting = false;
+      s.storage.getItem = async (key: string) => {
+        vi.setSystemTime(Date.now() + 50);
+        const value = await read(key);
+        if (!forgetting) lastReadAt = Date.now();
+        return value;
+      };
+      let fence = 0;
+      await machines.removeByPhoneKeyRef(accountKey, async (_ids, storedBeforeMs) => {
+        forgetting = true;
+        fence = storedBeforeMs;
+      });
+      expect(lastReadAt).toBeGreaterThan(5_000_000);
+      expect(fence).toBeGreaterThanOrEqual(lastReadAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 

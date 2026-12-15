@@ -679,3 +679,30 @@ describe("phone identity across sign-out", () => {
   });
 });
 
+describe("sign-out retires the key before anything is awaited", () => {
+  it("a sign-out whose room stops late never deletes the key a newer session created meanwhile", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    let n = 0;
+    fake.bridge.newIdentity = vi.fn(async () => ({ noiseKey: `key-${++n}`, noisePub: `pub-${n}` }));
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge } as Parameters<typeof createMobileCloudSessionController>[0]);
+    await ctrl.applySignedInPayload({
+      accountId: "acct_late_stop",
+      email: "late@trygoat.ai",
+      provider: "google",
+      members: [{ nodeId: "node_mac_1", name: "Mac Studio", noisePub: "A".repeat(43), relays: ["https://relay.trygoat.ai"] }],
+    });
+    await ctrl.ensurePhoneIdentity();
+    await ctrl.provisionAccountRoomKey({ roomKey: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", relayUrl: "https://relay.trygoat.ai" });
+    expect(fake.subscribeAccountRoom).toHaveBeenCalledTimes(1);
+    let releaseStop!: () => void;
+    fake.stopAccountRoom.mockImplementationOnce(() => new Promise<undefined>((resolve) => { releaseStop = () => resolve(undefined); }));
+
+    const signedOut = ctrl.signOut();
+    const next = await ctrl.ensurePhoneIdentity(); // a newer session while the old room is still stopping
+    releaseStop();
+    await signedOut;
+    expect(next.noiseKey).not.toBe("key-1");
+    expect(store.map.get(MOBILE_CLOUD_NOISE_KEY)).toBe(next.noiseKey);
+  });
+});

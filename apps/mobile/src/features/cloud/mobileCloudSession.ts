@@ -830,11 +830,14 @@ export function createMobileCloudSessionController(deps?: {
   const signOut = async (): Promise<void> => {
     // Synchronously fence any in-flight subscribeAccountRoom() BEFORE any await!
     sessionGen += 1;
+    // The key's delete joins the identity queue before anything is awaited, so an identity a later session creates (its
+    // write queued after this) can never be deleted by this sign-out, however long the room takes to stop.
+    const keyRetired = withIdentityLock(() => store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY));
     const stopErr = await stopAccountRoom();
     // Every item is attempted; a failure is reported instead of leaving the rest behind.
     const wiped = await Promise.allSettled([
       wipeAccountMeta(),
-      withIdentityLock(() => store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY)),
+      keyRetired,
       store.deleteItemAsync(MOBILE_CLOUD_ROOM_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY),
     ]);

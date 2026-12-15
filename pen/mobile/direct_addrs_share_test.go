@@ -113,7 +113,7 @@ func TestOnlyTheActiveRefreshReservationPublishes(t *testing.T) {
 		t.Fatalf("the expired reservation overwrote the newer answer: %v", got)
 	}
 	// Go's own answer under a reservation that is no longer active is dropped as well.
-	if change := c.storeAnswer(c.Epoch(), 999, n, pub, "", []string{"ws://10.0.0.6:47021"}, nil, nil); change != 0 {
+	if change := c.storeAnswer(c.Epoch(), 999, 0, n, pub, "", []string{"ws://10.0.0.6:47021"}, nil, nil); change != 0 {
 		t.Fatal("Go stored an answer without the active reservation")
 	}
 }
@@ -272,5 +272,40 @@ func TestForgetStoredBeforeLeavesWhatALaterPairingLearned(t *testing.T) {
 	c.ForgetStoredBefore(n.nodeID, now.UnixMilli())
 	if c.Hints(n.nodeID, pub) != "" {
 		t.Fatal("an on-time forget kept the entry")
+	}
+}
+
+// The sign-out forget's cutoff is taken before its native call runs; an account-era ask whose dial began before the
+// cutoff but whose answer landed after it (during the record scan, or while the call waited) is forgotten too.
+func TestForgetStoredBeforeAlsoDropsALateAnswerToAnEarlierDial(t *testing.T) {
+	now := time.Now()
+	c := NewDirectAddrCache("")
+	c.now = func() time.Time { return now }
+	n, pub := cacheNode(t)
+	tok := c.DialToken(n.nodeID) // the account-era dial begins
+	res := c.ObserveShared(tok, n.nodeID, pub, "", SharedWinnerRelay, "", false)
+	now = now.Add(time.Second)
+	cutoff := now.UnixMilli() // sign-out's queued step takes its cutoff
+	now = now.Add(time.Second)
+	c.CompleteShared(res, tok, n.nodeID, pub, "", true, "10.0.0.7:47021", "") // the answer lands after it
+	c.ForgetStoredBefore(n.nodeID, cutoff)
+	if c.Hints(n.nodeID, pub) != "" {
+		t.Fatal("an answer to a dial begun before the cutoff survived the sign-out forget")
+	}
+}
+
+// A refusal of a retired phone key when the node has no entry changes nothing: it must not fence the refresh a new
+// pairing (another phone key) has under way.
+func TestARefusalWithNoEntryLeavesAnotherKeysRefresh(t *testing.T) {
+	c := NewDirectAddrCache("")
+	n, pub := cacheNode(t)
+	own, _ := NewIdentity()
+	retired, _ := NewIdentity()
+	tok := c.DialToken(n.nodeID)
+	res := c.ObserveShared(tok, n.nodeID, pub, own.NoisePub(), SharedWinnerRelay, "", false)
+	c.ObserveShared(c.DialToken(n.nodeID), n.nodeID, pub, retired.NoisePub(), "", "", true)
+	c.CompleteShared(res, tok, n.nodeID, pub, own.NoisePub(), true, "10.0.0.7:47021", "")
+	if c.Hints(n.nodeID, pub) != "ws://10.0.0.7:47021" {
+		t.Fatal("a retired key's refusal with no entry cancelled the new pairing's refresh")
 	}
 }

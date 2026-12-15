@@ -284,9 +284,6 @@ export function createPenMachines(
     forgetDirectAddrs?: (nodeIds: readonly string[], storedBeforeMs: number) => Promise<void>,
   ) => {
     const outcome = await write(async () => {
-      // What the machines' nodes told this phone up to now goes; a forget that completes after this step (the bound
-      // below) still leaves what a pairing queued after it learns.
-      const storedBeforeMs = Date.now();
       const removed: PenMachine[] = [];
       const restored: PenMachine[] = [];
       const matched: PenMachine[] = [];
@@ -294,6 +291,10 @@ export function createPenMachines(
         const stored = await read(nodeId);
         if (stored?.phoneKeyRef === phoneKeyRef) matched.push(stored);
       }
+      // The cutoff is taken right before the forget: what the machines' nodes told this phone up to now, or later to a
+      // dial begun by now, goes; a forget that completes after this step (the bound below) still leaves what the dials
+      // of a pairing queued after it learn.
+      const storedBeforeMs = Date.now();
       const hintsForgotten =
         forgetDirectAddrs === undefined || matched.length === 0
           ? true

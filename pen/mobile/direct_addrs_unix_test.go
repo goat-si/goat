@@ -144,8 +144,8 @@ func TestDirectAddrCacheFileReadLateKeepsWhatThisRunChanged(t *testing.T) {
 	forgotten, dPub := cacheNode(t)
 	answers := map[string][]string{answered.nodeID: {"ws://192.168.1.40:47021"}, emptied.nodeID: {}}
 	c.fetch = func(_ *Identity, n *Node, _ int) ([]string, error) { return answers[n.nodeID], nil }
-	c.askLater(c.Epoch(), phone, answered, aPub)
-	c.askLater(c.Epoch(), phone, emptied, cPub)
+	c.askLater(c.Epoch(), 0, phone, answered, aPub)
+	c.askLater(c.Epoch(), 0, phone, emptied, cPub)
 	waitStored(t, c, answered.nodeID)
 	waitStored(t, c, emptied.nodeID)
 	forgot := make(chan struct{})

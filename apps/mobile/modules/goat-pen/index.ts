@@ -581,15 +581,16 @@ export function forgetDirectAddrs(nodeId: string): Promise<void> {
 export function clearDirectAddrs(): Promise<void> { return native.clearDirectAddrs(); }
 /**
  * The sign-out forget (penbridge ForgetDirectAddrsStoredBefore): drops what the node told this phone up to atMs (Unix
- * ms) and fences every dial begun before, so a forget that runs late leaves what a new pairing learned afterwards. An
- * older native build forgets everything the node told this phone.
+ * ms), or later to a dial begun by then, and fences every dial begun before, so a forget that runs late leaves what a
+ * new pairing learned afterwards. An older native build has no fenced forget: it rejects, and nothing is forgotten
+ * (an unfenced forget there could erase what a new pairing learned).
  */
 export function forgetDirectAddrsStoredBefore(nodeId: string, atMs: number): Promise<void> {
   if (typeof nodeId !== "string" || !nodeId) throw new TypeError("nodeId is required");
   if (!Number.isSafeInteger(atMs) || atMs < 0) throw new TypeError("atMs must be a Unix time in ms");
   return typeof native.forgetDirectAddrsStoredBefore === "function"
     ? native.forgetDirectAddrsStoredBefore(nodeId, atMs)
-    : native.forgetDirectAddrs(nodeId);
+    : Promise.reject(new Error("this native build has no fenced direct-address forget"));
 }
 /** The winning path of an open socket ("" when unknown, also on a native build without it). */
 export async function socketPath(id: string): Promise<SocketPathKind> {

@@ -52,26 +52,26 @@ describe("Pen direct addresses: Rust's generation moves before Go forgets", () =
     rust.forgetDirectAddrs.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseForget = resolve; }));
     let releaseClear!: () => void;
     rust.clearDirectAddrs.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseClear = resolve; }));
-    const native = { forgetDirectAddrs: vi.fn().mockResolvedValue(undefined), clearDirectAddrs: vi.fn().mockResolvedValue(undefined) };
+    const native = { forgetDirectAddrs: vi.fn(), clearDirectAddrs: vi.fn().mockResolvedValue(undefined), forgetDirectAddrsStoredBefore: vi.fn().mockResolvedValue(undefined) };
 
     const forgetting = forgetPenDirectAddrsForNodes([NODE_A], 1000, async () => native);
     const clearing = clearPenDirectAddrs(async () => native);
     // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(native.forgetDirectAddrs).not.toHaveBeenCalled();
+    expect(native.forgetDirectAddrsStoredBefore).not.toHaveBeenCalled();
     expect(native.clearDirectAddrs).not.toHaveBeenCalled();
     releaseForget();
     releaseClear();
     await Promise.all([forgetting, clearing]);
-    expect(native.forgetDirectAddrs.mock.calls).toEqual([[NODE_A]]);
+    expect(native.forgetDirectAddrsStoredBefore.mock.calls).toEqual([[NODE_A, 1000]]);
     expect(native.clearDirectAddrs).toHaveBeenCalledOnce();
   });
 
   it("forgets the listed nodes only and loads nothing for none", async () => {
     rust.forgetDirectAddrs.mockClear();
-    const native = { forgetDirectAddrs: vi.fn().mockResolvedValue(undefined), clearDirectAddrs: vi.fn() };
+    const native = { forgetDirectAddrs: vi.fn(), clearDirectAddrs: vi.fn(), forgetDirectAddrsStoredBefore: vi.fn().mockResolvedValue(undefined) };
     await forgetPenDirectAddrsForNodes([NODE_B, NODE_C], 1000, async () => native);
-    expect(native.forgetDirectAddrs.mock.calls).toEqual([[NODE_B], [NODE_C]]);
+    expect(native.forgetDirectAddrsStoredBefore.mock.calls).toEqual([[NODE_B, 1000], [NODE_C, 1000]]);
     expect(rust.forgetDirectAddrs.mock.calls).toEqual([[NODE_B], [NODE_C]]);
     const load = vi.fn();
     await forgetPenDirectAddrsForNodes([], 1000, load);
@@ -83,10 +83,10 @@ describe("Pen direct addresses: every forget is attempted and fenced", () => {
   it("runs Go's forget and clear when Rust's fail, and reports the failure afterwards", async () => {
     rust.forgetDirectAddrs.mockRejectedValueOnce(new Error("rust down"));
     rust.clearDirectAddrs.mockRejectedValueOnce(new Error("rust down"));
-    const native = { forgetDirectAddrs: vi.fn().mockResolvedValue(undefined), clearDirectAddrs: vi.fn().mockResolvedValue(undefined) };
+    const native = { forgetDirectAddrs: vi.fn(), clearDirectAddrs: vi.fn().mockResolvedValue(undefined), forgetDirectAddrsStoredBefore: vi.fn().mockResolvedValue(undefined) };
     await expect(forgetPenDirectAddrsForNodes([NODE_A], 1000, async () => native)).rejects.toThrow("rust down");
     await expect(clearPenDirectAddrs(async () => native)).rejects.toThrow("rust down");
-    expect(native.forgetDirectAddrs.mock.calls).toEqual([[NODE_A]]);
+    expect(native.forgetDirectAddrsStoredBefore.mock.calls).toEqual([[NODE_A, 1000]]);
     expect(native.clearDirectAddrs).toHaveBeenCalledOnce();
   });
 
@@ -107,6 +107,15 @@ describe("Pen direct addresses: every forget is attempted and fenced", () => {
     releaseB();
     await expect(forgetting).rejects.toThrow("A failed");
     expect(native.forgetDirectAddrsStoredBefore.mock.calls).toEqual([[NODE_A, 1234], [NODE_B, 1234]]);
+    expect(native.forgetDirectAddrs).not.toHaveBeenCalled();
+  });
+});
+
+describe("Pen direct addresses: the sign-out forget is never unfenced", () => {
+  it("reports a native build without the fenced forget instead of forgetting everything", async () => {
+    rust.forgetDirectAddrs.mockReset().mockResolvedValue(undefined);
+    const native = { forgetDirectAddrs: vi.fn().mockResolvedValue(undefined), clearDirectAddrs: vi.fn() };
+    await expect(forgetPenDirectAddrsForNodes([NODE_A], 1000, async () => native)).rejects.toThrow(/no fenced/);
     expect(native.forgetDirectAddrs).not.toHaveBeenCalled();
   });
 });
