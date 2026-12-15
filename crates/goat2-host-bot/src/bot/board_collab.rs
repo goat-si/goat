@@ -616,6 +616,9 @@ pub fn forget_post(
     thread: &ThreadId,
     run: &RunId,
 ) {
+    if !super::runtime::installed(host) {
+        return;
+    }
     with_flows(host, |f| {
         f.posts
             .retain(|p| !(p.is(board, request, thread) && p.run == *run));
@@ -631,6 +634,9 @@ fn posted_by(
     request: &str,
     thread: &ThreadId,
 ) -> Option<(RunId, (Option<Cursor>, bool))> {
+    if !super::runtime::installed(host) {
+        return None;
+    }
     with_flows(host, |f| {
         let found = f
             .posts
@@ -800,6 +806,10 @@ pub fn prepare(
     delivery: &str,
     board: bool,
 ) -> Result<Option<Prepared>, Refusal> {
+    // A host without bot services has no flows to read (and no bot conversations).
+    if !super::runtime::installed(host) {
+        return Ok(None);
+    }
     let standing = run_standing(host, from_run);
     prepare_from(
         host,
