@@ -1,6 +1,6 @@
 import { managedRelaySessionAtom } from "@goat2/client-runtime/relay";
-import { mobilePoolRoute, subscribePoolOwners, poolOwnerSnapshot } from "./mobilePoolOwner";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { mobilePoolRoute, subscribePoolOwners, poolOwnerSnapshot, poolReadingsCurrent } from "./mobilePoolOwner";
+import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import {
   StackActions,
   useNavigation,
@@ -10,7 +10,7 @@ import {
 } from "@react-navigation/native";
 import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { resolveGoatBotHomeSelection } from "@goat2/client-runtime/goatBot";
 import { useKeptBotSummary } from "./useOfflineBotSummary";
@@ -55,7 +55,7 @@ function usePoolRoute(
   const targetRefused = target?.refused === true;
   const targetSupportsLedger = target?.supportsChannelLedger === true;
   return useMemo(() => {
-    if (sourceId === null) return mobilePoolRoute([], null, new Map());
+    if (sourceId === null) return { poolRoute: undefined, isRouteCurrent: () => true };
     const sourceEntry = {
       environmentId: sourceId,
       connected: sourceConnected,
@@ -81,7 +81,11 @@ function usePoolRoute(
     if (targetId !== null && targetId !== sourceId && targetReading !== undefined) {
       scopedOwners.set(targetId, targetReading);
     }
-    return mobilePoolRoute(entries, sourceEntry, scopedOwners);
+    return {
+      poolRoute: mobilePoolRoute(entries, sourceEntry, scopedOwners),
+      refusedId: targetRefused ? targetId : sourceRefused ? sourceId : null,
+      isRouteCurrent: () => poolReadingsCurrent(scopedOwners, sourceId, targetId),
+    };
   }, [
     sourceId,
     sourceConnected,
@@ -98,6 +102,7 @@ function usePoolRoute(
 
 /** Connection loss does not erase a capability already advertised in this app session. */
 export function useMobileGoatBotHomeMode() {
+  const registry = useContext(RegistryContext);
   const result = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const environments = useMobileGoatBotEnvironments();
@@ -133,7 +138,18 @@ export function useMobileGoatBotHomeMode() {
     }
     return pickMobileGoatBotEnvironment(environments, botRef, pickedEnvironmentId);
   }, [environments, home, botRef, pickedEnvironmentId]);
-  const poolRoute = usePoolRoute(environments, source);
+  const { poolRoute, refusedId, isRouteCurrent } = usePoolRoute(environments, source);
+  const savedId = botRef?.environmentId;
+  const savedThread = botRef?.threadId;
+  // A press may arrive after preferences or an applied connection changed but before
+  // React committed the replacement. Compare the original selection even in Pool mode.
+  const isHomeCurrent = useCallback(() => {
+    const current = loadedMobileGoatBotSelection(registry.get(mobilePreferencesAtom));
+    return isRouteCurrent() && current !== undefined &&
+      current.pickedEnvironmentId === pickedEnvironmentId &&
+      current.botRef?.environmentId === savedId && current.botRef?.threadId === savedThread &&
+      (registry.get(managedRelaySessionAtom)?.accountId ?? null) === account;
+  }, [registry, isRouteCurrent, pickedEnvironmentId, savedId, savedThread, account]);
   const known =
     mobileGoatBotKnown(
       environments,
@@ -150,7 +166,7 @@ export function useMobileGoatBotHomeMode() {
     [loaded, savePreferences],
   );
   return {
-    mode, known, loaded, prefsLoading, account, poolRoute, source,
+    mode, known, loaded, prefsLoading, account, poolRoute, source, refusedId, isHomeCurrent,
     botRef: poolRoute === undefined ? botRef : null,
     pickedEnvironmentId: poolRoute === undefined ? pickedEnvironmentId : source?.environmentId ?? null,
     environments, home, setMode,

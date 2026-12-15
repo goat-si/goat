@@ -181,6 +181,37 @@ it("before its destination first resolves the box takes no text, and once it res
   }
 });
 
+it("keeps text and files editable in the same direct member editor while the roster suspends Send", async () => {
+  setup({ environmentId: "env", threadId: "scout-thread" });
+  screenSession.draftScope = { owner: "hub/1", account: "phone", logicalBot: "origin/scout" };
+  const screen = (refreshing: boolean) => (
+    <GoatBotScreen visible member={scout} directRoster={{ refreshing, isCurrent: () => !refreshing }} />
+  );
+  const chat = await open(screen(false));
+  try {
+    await typeInto(chat.view.container, "For Scout");
+    await act(async () => picker.onPicked?.([file]));
+    const editor = chat.view.container.querySelector('[aria-label="Message GOAT Bot"]');
+    composer.canSend = false;
+    composer.canType = true;
+    await chat.view.rerender(screen(true));
+    expect(chat.view.container.querySelector('[aria-label="Message GOAT Bot"]')).toBe(editor);
+    expect(chat.typed()).toBe("For Scout");
+    await typeInto(chat.view.container, "Still for Scout");
+    await chat.press("Send message");
+    expect(screenSession.send).not.toHaveBeenCalled();
+    expect(picker.release).not.toHaveBeenCalled();
+    composer.canSend = true;
+    await chat.view.rerender(screen(false));
+    expect(chat.typed()).toBe("Still for Scout");
+    await chat.press("Send message");
+    expect(screenSession.send).toHaveBeenCalledExactlyOnceWith("Still for Scout", [file]);
+  } finally {
+    screenSession.draftScope = undefined;
+    await chat.close();
+  }
+});
+
 it("a draft survives the destination going missing and coming back the same, and a reconfirmed destination", async () => {
   setup(main);
   const chat = await open(<GoatBotScreen visible />);

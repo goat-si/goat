@@ -96,7 +96,7 @@ import {
 import { botThreadDetail, openBotThreadAction } from "./goatBotThreadNavigation";
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 import { useSafeGT } from "../../i18n/safeGT";
-import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
+import { useMobileGoatBotSession, type DirectRosterAccess } from "./useMobileGoatBotSession";
 import { useGoatBotRecipients } from "./useGoatBotRecipients";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -172,7 +172,7 @@ const GOAT_BOT_TAP_SLOP = 8;
 // Short hysteresis delay so instant warm reconnects do not blink the horizontal sweep bar.
 const GOAT_BOT_CONNECTING_SWEEP_DELAY_MS = 250;
 
-export function GoatBotScreen(props: GoatBotScreenProps) {
+export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoster?: DirectRosterAccess | undefined }) {
   const member = props.member ?? null;
   const shownBot = member ?? props.main;
   const conversation = shownBot
@@ -191,7 +191,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     member,
     chatTabs?.chatThreadId ?? null,
     props.main ?? null,
+    props.directRoster,
   );
+  const refreshingRoster = props.directRoster?.refreshing === true;
   const onChatTab = session.onChatTab;
   useEffect(() => {
     chatTabRun.current = onChatTab;
@@ -314,7 +316,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   });
   const triggerBots = recipients.triggerBots;
   const chatTabsEnabled = Boolean(
-    chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
+    !refreshingRoster && chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
   );
   const showChatSwitcher = Boolean(chatTabsEnabled && chatTabs && chatTabs.chats.length > 1);
   const onNewChat = !session.relayed && chatTabsEnabled && chatTabs ? chatTabs.open : undefined;
@@ -707,7 +709,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     ? session.rows.find((row): row is TaskRow => row.kind === "task" && row.card.key === taskId)
     : undefined;
   // The main bot's menu is its default model too: none on a chat tab (#4246).
-  const modelMenu = chatTabs?.chatThreadId
+  const modelMenu = refreshingRoster || chatTabs?.chatThreadId
     ? null
     : goatBotModelPillMenu(memberModelMenu, mainModelMenu, member !== null);
   const setThreadRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode);
@@ -1280,11 +1282,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           providerInstanceId={session.chatShell?.modelSelection?.instanceId ?? null}
           runtimeMode={session.chatShell?.runtimeMode ?? null}
           onUpdateRuntimeMode={
-            session.historyEnvironmentId && session.threadId ? changeRuntimeMode : undefined
+            !refreshingRoster && session.historyEnvironmentId && session.threadId ? changeRuntimeMode : undefined
           }
           canSend={session.canSend}
           canType={session.canType}
-          connecting={isConnecting}
+          connecting={isConnecting || refreshingRoster}
           chatThreadId={chatTabs?.chatThreadId ?? null}
           holdsDraft={modelPolicy.holdsDraft}
           attachmentSupport={support}

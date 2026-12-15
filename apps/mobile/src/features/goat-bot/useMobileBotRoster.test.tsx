@@ -6,6 +6,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@goat2/contracts";
 
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
 vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
 
 const answers = vi.hoisted(() => new WeakMap<object, { bots: unknown }>());
@@ -15,11 +17,13 @@ const answerOf = (bots: ReadonlyArray<Record<string, unknown>>) => {
   return answer;
 };
 const state = vi.hoisted(() => ({
+  settlement: null as { value: object; timestamp: number } | null,
   capabilities: {} as Record<string, boolean>,
   calls: [] as string[],
   refresh: vi.fn(),
   bots: [] as ReadonlyArray<Record<string, unknown>>,
   connected: true,
+  connecting: false,
   poolRoute: undefined as unknown,
   botRef: null as { readonly environmentId: string; readonly threadId: string } | null,
   environmentId: "env",
@@ -37,13 +41,16 @@ vi.mock("./useMobileGoatBotHomeMode", () => ({
       {
         environmentId: state.environmentId,
         connected: state.connected,
+        connecting: state.connecting,
         supportsChannelLedger: true,
       },
     ],
     botRef: state.botRef,
     poolRoute: state.poolRoute,
+    isHomeCurrent: homeCurrent,
   }),
 }));
+const homeCurrent = () => true;
 vi.mock("../../state/use-thread-detail", () => ({ useThreadVisibleTurnItems: () => [] }));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({
@@ -63,10 +70,13 @@ vi.mock("../../state/query", () => ({
     // An offline computer answers nothing. Like a real read, an answer keeps its identity.
     const profiles = query === "profiles" && state.connected && !state.failed ? answerOf(state.bots) : null;
     const refused = query === "profiles" ? state.cause : null;
+    if (query === "profiles") {
+      if (profiles === null || refused !== null || state.refreshed) state.settlement = null;
+      else if (state.settlement?.value !== profiles) state.settlement = { value: profiles, timestamp: Date.now() };
+    }
     return {
       data: query === "threads" ? { rows: [] } : query === "slack" ? state.slack : profiles,
-      successResult:
-        profiles === null || refused !== null || state.refreshed ? null : { value: profiles },
+      successResult: query === "profiles" ? state.settlement : null,
       cause: refused,
       error: query === "profiles" && state.failed ? "Unavailable" : null,
       isDisabled: query === null,
@@ -114,12 +124,14 @@ vi.mock("../../connection/catalog", async () => {
   return { environmentCatalog: { catalogValueAtom: catalog.atom } };
 });
 import { environmentPresentations } from "../../state/presentation";
+import { mobileGoatBotMemberActive } from "./mobileGoatBotMembers";
+import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { useMobileBotRoster, useMobileGoatBotMember } from "./useMobileBotRoster";
 import { followKeptPerComputerCatalog, resetKeptPerComputerForTests } from "./useKeptPerComputer";
 
 let value: ReturnType<typeof useMobileBotRoster>;
 function Probe() {
-  value = useMobileBotRoster();
+  value = useMobileBotRoster({ retainForDisplay: true });
   return null;
 }
 let root: ReturnType<typeof createRoot> | undefined;
@@ -127,9 +139,11 @@ afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
   state.calls = [];
+  state.settlement = null;
   state.capabilities = {};
   state.bots = [];
   state.connected = true;
+  state.connecting = false;
   state.botRef = null;
   state.poolRoute = undefined;
   state.environmentId = "env";
@@ -146,7 +160,8 @@ it("queries only capabilities advertised by the selected bot environment, and ne
   root = createRoot(container);
   await act(async () => root?.render(<Probe />));
   expect(value.environmentId).toBe(EnvironmentId.make("env"));
-  expect(value.bots).toEqual([{ kind: "main", profile: null }]);
+  expect(value.bots).toEqual([]);
+  expect(value.rosterPending).toBe(true);
   expect(state.calls).toEqual([]);
   state.capabilities = { goatBotProfiles: true, goatBotTaskThreads: true };
   await act(async () => root?.render(<Probe />));
@@ -289,6 +304,11 @@ it("before a computer's capabilities are read, member support is unknown rather 
   await act(async () => root?.render(<Probe />));
   expect(value.membersUnknown).toBe(true);
   expect(value.supportsMembers).toBe(false);
+  state.botRef = { environmentId: "env", threadId: "saved" };
+  state.connecting = true;
+  await act(async () => root?.render(<Probe />));
+  expect(value.rosterPending).toBe(true);
+  expect(value.bots).toEqual([]);
 });
 
 it("an answer already on its way to the kept list is not kept once its computer has left the app", async () => {
@@ -506,7 +526,7 @@ it("filters by applied owner and roster and tracks a member's logical identity t
   expect(result?.member?.sessionThreadId).toBe("first-returned");
 });
 
-it("shows only Hub-scoped chats through a secondary and never replaces that computer's offline roster", async () => {
+it("does not publish partial or mis-scoped Hub chats or replace the secondary's offline roster", async () => {
   state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
   state.botRef = { environmentId: "env", threadId: "bot" };
   state.bots = echoBots;
@@ -527,7 +547,13 @@ it("shows only Hub-scoped chats through a secondary and never replaces that comp
     bot("collision", "local"), bot("collision", "goat2-remote:third:other"),
   ];
   await act(async () => root?.render(<Probe />));
+  expect(value.bots).toEqual([]);
+  expect(value.listedBots).toBeNull();
+  expect(value.rosterPending).toBe(true);
+  state.bots = [...state.bots, { ...bot("collision", "goat2-remote:hub:c"), hidden: true }];
+  await act(async () => root?.render(<Probe />));
   expect(memberNames()).toEqual(["member"]);
+  expect(value.groups.hidden.map((row) => row.botId)).toEqual(["collision"]);
   state.poolRoute = null;
   state.connected = false;
   await act(async () => root?.render(<Probe />));
@@ -535,6 +561,191 @@ it("shows only Hub-scoped chats through a secondary and never replaces that comp
   state.poolRoute = undefined;
   await act(async () => root?.render(<Probe />));
   expect(memberNames()).toEqual(["Echo"]);
+});
+
+it("retains only a verified direct answer for display and never prunes from pending or partial reads", async () => {
+  const env = EnvironmentId.make("env");
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  const owner = {
+    clusterId: "fleet", nodeId: env, generation: "1", rosterRevision: "1",
+    roster: { "origin/goat": "main", "origin/scout": "scout", "origin/echo": "echo" },
+  };
+  const route = { environmentId: env, sourceId: env, owner };
+  state.poolRoute = route;
+  const full = ["main", "scout", "echo"].map((botId) => ({
+    botId, name: botId, role: botId === "main" ? "main" : "member", environmentId: env,
+    state: "active", sessionThreadId: botId + "-chat",
+  }));
+  state.bots = full;
+  const commits: Array<Array<string | undefined>> = [];
+  let management!: ReturnType<typeof useMobileBotRoster>;
+  let chat!: ReturnType<typeof useMobileGoatBotMember>;
+  function Home() {
+    value = useMobileBotRoster({ retainForDisplay: true });
+    management = useMobileBotRoster();
+    chat = useMobileGoatBotMember("scout", env);
+    const rows = value.bots.map((row) => row.profile?.name);
+    useLayoutEffect(() => { commits.push(rows); });
+    return null;
+  }
+  root = createRoot(document.createElement("div"));
+  const draw = () => act(async () => root?.render(<Home />));
+  await draw();
+  const settled = value;
+  expect(mobileGoatBotMemberActive(env, "scout-chat")).toBe(true);
+  state.refreshed = true;
+  await draw();
+  expect(commits.every((rows) => rows.join(",") === "main,scout,echo")).toBe(true);
+  expect(value.bots.map((row) => row.profile)).toEqual(full);
+  expect(value.displayOnlyRefresh).toBe(true);
+  expect(value.rosterPending).toBe(false);
+  expect(value.rosterSession).toBe(settled.rosterSession);
+  expect(value.isRosterCurrent()).toBe(false);
+  expect(value.listedBots).toBeNull();
+  expect(value.groups.main).toBeNull();
+  expect(value.groups.members).toEqual([]);
+  expect(management.bots).toEqual([]);
+  expect(chat.listedBots).toEqual([]);
+  state.bots = [...full];
+  await draw();
+  expect(value.bots).toEqual([]);
+  expect(value.rosterPending).toBe(true);
+  state.refreshed = false;
+  state.bots = full.slice(0, 1);
+  await draw();
+  expect(value.bots).toEqual([]);
+  expect(value.listedBots).toBeNull();
+  expect(value.rosterPending).toBe(true);
+  expect(chat.main).toBeNull();
+  expect(mobileGoatBotMemberActive(env, "scout-chat")).toBe(true);
+  state.poolRoute = { ...route, owner: { ...owner, rosterRevision: "2", roster: { "origin/goat": "main" } } };
+  await draw();
+  expect(value.bots.map((row) => row.profile?.name)).toEqual(["main"]);
+  expect(value.rosterPending).toBe(false);
+  expect(value.displayOnlyRefresh).toBe(false);
+  expect(mobileGoatBotMemberActive(env, "scout-chat")).toBe(false);
+  state.poolRoute = null;
+  await draw();
+  expect(value.bots).toEqual([]);
+  expect(value.rosterPending).toBe(true);
+});
+
+it("drops direct display evidence on a changed source, mapping, query or denial", async () => {
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  const owner = { clusterId: "c", nodeId: "env", generation: "1", rosterRevision: "1",
+    roster: { "origin/main": "main", "origin/member": "member" } };
+  const route = { environmentId: "env", sourceId: "first", mainId: "main", owner };
+  state.bots = ["main", "member"].map((role) => ({
+    botId: role, role, name: role, state: "active", environmentId: "env", sessionThreadId: role,
+  }));
+  root = createRoot(document.createElement("div"));
+  const draw = () => act(async () => root?.render(<Probe />));
+  for (const change of ["source", "mapping", "query", "denial"]) {
+    state.poolRoute = route;
+    state.refreshed = false;
+    state.capabilities.goatBotMembers = true;
+    await draw();
+    expect(value.bots).toHaveLength(2);
+    state.refreshed = true;
+    if (change === "source") state.poolRoute = { ...route, sourceId: "second" };
+    if (change === "mapping") state.poolRoute = { ...route, owner: { ...owner,
+      roster: { "origin/main": "main", "other/name": "member" } } };
+    if (change === "query") state.capabilities.goatBotMembers = false;
+    if (change === "denial") state.cause = { code: "permission_denied" };
+    await draw();
+    expect(value.bots).toEqual([]);
+    expect(value.displayOnlyRefresh).toBe(false);
+    expect(value.rosterPending).toBe(change !== "denial");
+    expect(value.canRetryBots).toBe(false);
+  }
+  expect(state.refresh).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("keeps a verified open direct main through refresh (solo %s) without exposing it to settings", async (solo) => {
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  state.poolRoute = { environmentId: "env", sourceId: "env", owner: {
+    clusterId: "c", nodeId: "env", generation: "1", rosterRevision: "1",
+    roster: solo ? { "a/main": "main" } : { "a/main": "main", "a/echo": "echo" },
+  } };
+  state.bots = echoBots.slice(0, solo ? 1 : 2).map((row) => ({
+    ...row, environmentId: "env", state: "active", sessionThreadId: row.botId + "-chat",
+  }));
+  let opened!: ReturnType<typeof useMobileGoatBotMember>;
+  let menu!: ReturnType<typeof useMobileGoatBotMember>;
+  function Home() {
+    opened = useMobileGoatBotMember(undefined, undefined, { keepMainChat: true });
+    menu = useMobileGoatBotMember(undefined);
+    return opened.main ? <input aria-label={opened.main.name} /> : null;
+  }
+  const container = document.createElement("div");
+  root = createRoot(container);
+  const draw = () => act(async () => root?.render(<Home />));
+  await draw();
+  const editor = container.querySelector("input");
+  if (!editor) throw new Error("Expected a settled main chat");
+  editor.value = "still typing";
+  state.refreshed = true;
+  await draw();
+  expect(container.querySelector("input")).toBe(editor);
+  expect(opened.main?.sessionThreadId).toBe("main-chat");
+  expect(opened.member).toBeNull();
+  expect(opened.listedBots).toEqual([]);
+  expect(menu.main).toBeNull();
+  expect(opened.directRoster?.refreshing).toBe(true);
+  state.refreshed = false;
+  await draw();
+  expect(container.querySelector("input")).toBe(editor);
+  expect(editor.value).toBe("still typing");
+  state.cause = { code: "permission_denied" };
+  await draw();
+  expect(container.querySelector("input")).toBeNull();
+});
+
+it("expires the direct display grant while the refresh is still waiting", async () => {
+  vi.useFakeTimers();
+  try {
+    state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+    state.poolRoute = { environmentId: "env", sourceId: "env", owner: {
+      clusterId: "c", nodeId: "env", generation: "1", rosterRevision: "1",
+      roster: { "origin/main": "main" },
+    } };
+    state.bots = [{ botId: "main", role: "main", name: "Main", state: "active",
+      environmentId: "env", sessionThreadId: "main" }];
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Probe />));
+    state.refreshed = true;
+    await act(async () => root?.render(<Probe />));
+    expect(value.displayOnlyRefresh).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(KEPT_SUMMARY_TTL));
+    expect(value.bots).toEqual([]);
+    expect(value.displayOnlyRefresh).toBe(false);
+    expect(value.rosterPending).toBe(true);
+    expect(state.refresh).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("never retries an unmatched previous owner's main or treats that stale list as authoritative", async () => {
+  vi.useFakeTimers();
+  try {
+    state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+    state.poolRoute = { environmentId: "env", sourceId: "env", owner: {
+      clusterId: "c", nodeId: "env", generation: "1", rosterRevision: "1",
+      roster: { "origin/main": "current", "origin/other": "other" },
+    } };
+    state.bots = [{ botId: "old", role: "main", name: "Old", state: "active",
+      environmentId: "env", sessionThreadId: "old" }];
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Probe />));
+    expect(value.bots).toEqual([]);
+    expect(value.listedBots).toBeNull();
+    expect(value.canRetryBots).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(state.refresh).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("retries a failed Hub roster once per owner even when the computer is unchanged", async () => {
@@ -551,6 +762,9 @@ it("retries a failed Hub roster once per owner even when the computer is unchang
   };
   try {
     await show("1");
+    expect(state.refresh).not.toHaveBeenCalled();
+    expect(value.rosterPending).toBe(false);
+    expect(value.error).toBe("Unavailable");
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(state.refresh).toHaveBeenCalledTimes(1);
     await show("1");
@@ -592,6 +806,14 @@ it("rechecks a main-only answer through a secondary without declaring the mapped
     expect(missing).toBe(false);
     expect(value.waitingForRoster).toBe(true);
     expect(value.canRetryBots).toBe(true);
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(value.bots).toEqual([]);
+    expect(value.listedBots).toBeNull();
+    state.refreshed = true;
+    await act(async () => root?.render(<Member />));
+    expect(value.canRetryBots).toBe(false);
+    state.refreshed = false;
+    await act(async () => root?.render(<Member />));
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(state.refresh).toHaveBeenCalledTimes(1);
     await act(async () => root?.render(<Member />));

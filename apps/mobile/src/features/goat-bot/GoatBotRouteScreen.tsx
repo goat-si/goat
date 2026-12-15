@@ -71,7 +71,8 @@ export function GoatBotRouteScreen({
   const seen = focused && active;
   const { botRef: saved, environments, poolRoute } = useMobileGoatBotHomeMode();
   const botId = route.params?.botId;
-  const { member, main, listedBots, missing, refusedBy, retryMember } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
+  const { member, main, listedBots, missing, refusedBy, retryMember, directRoster } =
+    useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId, { keepMainChat: true });
   const gt = useSafeGT();
   const taskId = route.params?.taskId;
   const recovery = useBotDraftRoute(
@@ -197,9 +198,10 @@ export function GoatBotRouteScreen({
         seen={seen}
         member={member}
         main={main}
+        directRoster={directRoster}
         rosterBots={listedBots}
         templateRetry={
-          !taskId && member?.templateSetup !== undefined ? (
+          !directRoster?.refreshing && !taskId && member?.templateSetup !== undefined ? (
             <MobileBotTemplateRetry
               key={member.botId}
               bot={member}

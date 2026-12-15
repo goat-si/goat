@@ -264,6 +264,56 @@ it.each(["confirm", "mismatch", "lost"] as const)(
   },
 );
 
+it.each(["main", "member"])("keeps a direct %s draft address and history without accepting input during a refresh", async (kind) => {
+  const hub = EnvironmentId.make("refresh-hub-" + kind);
+  const thread = kind === "member" ? "draft" : "bot";
+  const owner = {
+    clusterId: "fleet", generation: "2", rosterRevision: "7", nodeId: hub,
+    v: 1 as const, phase: "ready" as const, roster: { "a/main": "mapped-main", "a/member": "scout" },
+  };
+  const observer = mobilePoolObserver(hub);
+  observer.hello(hub);
+  observer.apply();
+  observer.status({ ...healthyStatus, poolOwner: owner });
+  harness.environments = [environment(hub)];
+  harness.poolRoute = mobilePoolRoute(harness.environments, environment(hub));
+  view.main = { environmentId: hub, sessionThreadId: "bot", botId: "mapped-main", role: "main", state: "active" } as typeof view.main;
+  if (kind === "member")
+    view.member = { environmentId: hub, sessionThreadId: "draft", botId: "scout", role: "member", state: "active" } as typeof view.member;
+  let current = true;
+  const isCurrent = () => current;
+  view.directRoster = { refreshing: false, isCurrent };
+  harness.run.mockImplementation(async () => ({ _tag: "Success", value: { bot: bot(hub) } }));
+  try {
+    await render();
+    const previous = view.session;
+    expect(previous.canSend).toBe(true);
+    expect(previous.threadId).toBe(thread);
+    current = false;
+    expect(previous.onSend("delayed submit")).toBe(false);
+    expect(previous.onAnswer("delayed answer")).toBe(false);
+    view.directRoster = { refreshing: true, isCurrent };
+    await render();
+    expect(view.session.threadId).toBe(thread);
+    expect(view.session.sendThreadId).toBe(thread);
+    expect(view.session.draftScope).toEqual(previous.draftScope);
+    expect(view.session.canSend).toBe(false);
+    expect(view.session.canType).toBe(true);
+    expect(view.session.onSend("not yet")).toBe(false);
+    expect(view.session.onAnswer("not yet")).toBe(false);
+    expect(kept.saves).toBe(0);
+    current = true;
+    view.directRoster = { refreshing: false, isCurrent };
+    await render();
+    expect(previous.onSend("stale event")).toBe(false);
+    expect(view.session.canSend).toBe(true);
+    expect(view.session.threadId).toBe(thread);
+    expect(harness.run).toHaveBeenCalledTimes(1);
+  } finally {
+    observer.close();
+  }
+});
+
 it("routes through the elected computer without changing the saved pick and fences every queued send", async () => {
   const secondary = EnvironmentId.make("paired-secondary");
   const hub = EnvironmentId.make("paired-hub");

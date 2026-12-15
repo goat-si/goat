@@ -208,7 +208,10 @@ vi.mock("./MobileBotEditSheet", () => ({ MobileBotEditSheet: () => null }));
 vi.mock("./useMobileBotPreview", () => ({ useMobileBotPreview: () => null }));
 vi.mock("./useMobileBotManage", () => ({ useMobileBotManage: () => ({}) }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: null, error: null, refresh: () => {} }),
+  useEnvironmentQuery: () => ({
+    data: null, successResult: null, error: null, cause: null,
+    isDisabled: true, isPending: false, isSuccess: false, refresh: () => {},
+  } satisfies import("../../state/query").EnvironmentQueryView<never>),
 }));
 vi.mock("../../components/ui/AndroidAnchoredMenu", () => ({ AndroidAnchoredMenu: () => null }));
 vi.mock("./useMobileGoatBotModel", () => ({ useMobileGoatBotModelMenu: () => null }));
