@@ -294,7 +294,7 @@ fn only_adjacent_plain_followups_of_the_same_person_coalesce() {
     let model_override = QueuedInput {
         model_override: Some(Box::new(goat2_contracts::ReplyModelOverride {
             selection: goat2_contracts::ModelSelection {
-                instance_id: "codex".into(),
+                instance_id: "other-instance".into(),
                 model: "other".into(),
                 options: None,
             },

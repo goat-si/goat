@@ -332,10 +332,16 @@ async fn a_comment_update_waits_for_the_persons_turn_while_failed_checks_steer()
     let prs = Prs::default();
     prs.add(7);
     prs.add(8);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (host, engine, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
     let cwd = dir.path().display().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &codex, "watch-person", &cwd, RuntimeMode::FullAccess).await;
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &engine,
+        "watch-person",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
     watch(&host, &caller, 7).await;
     watch(&host, &caller, 8).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
@@ -373,7 +379,7 @@ async fn a_comment_update_waits_for_the_persons_turn_while_failed_checks_steer()
     assert_eq!(watch_inputs(&host, &tid).len(), 1, "the comment waits");
     assert_eq!(steered(&host), 1);
     assert_eq!(queued_system_rows(&host, &tid), 0);
-    assert!(codex.finish_turn(&tid, "done"));
+    assert!(engine.finish_turn(&tid, "done"));
     wait_for_watch_inputs(&host, &tid, 2).await;
     let inputs = watch_inputs(&host, &tid);
     assert!(

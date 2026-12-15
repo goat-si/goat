@@ -15,9 +15,9 @@ Baseline `6d9cc461a3` (origin/goat2, 2026-12-15). Inferred from reading code, th
 red tests below:
 
 - `crates/goat2-host-ports/src/core/queue_policy.rs` split only `/compact` out of a batch, and
-  only without attachments or context records; `/goal` inside a collect run reached the codex
-  engine with more than one input, where `crates/goat2-engine-codex/src/engine/actor_dispatch.rs`
-  recognises `/goal` only for a single input. Every person Followup ran alone.
+  only without attachments or context records; `/goal` inside a collect run reached the engine with
+  more than one input, while the engine adapter's `actor_dispatch.rs` recognises `/goal` only
+  for a single input. Every person Followup ran alone.
 - `crates/goat2-host-core/src/core/actor/writes.rs` had two selectors (`batch_from` and
   `batch_after_continuation_rule`) used by different callers.
 - `agent_send_mode` (`crates/goat2-host-connectors/src/provenance.rs`) and `accept.rs` turned an
@@ -50,7 +50,7 @@ red tests below:
   resolution). Host-built System inputs never release.
 - Pull request progress waits for the end of a turn whose first input was a person's message
   (recorded once when the run begins); failed checks and a watch's end still steer.
-- Plan audit by gpt-6.1-terra (two rounds, FAIL then FAIL with four open items); all open items
+- Independent plan audit (two rounds, FAIL then FAIL with four open items); all open items
   were folded with tests: partial retry precedence, queued start refusal, a fixed person-start
   flag, and the answer discriminator.
 - A person's new message no longer clears an open usage limit when it arrives; the limit stays
@@ -64,7 +64,7 @@ Observed with commands run in the lane worktree:
   agent_send_mode table, 7 core_behaviour `queue_holds` tests and the pull request watch
   person-turn test failed for the intended reasons (the restart test only at its coalescing step:
   the unsure steer already stayed held across a restart).
-- Review round 1 (gpt-6.1-terra, high): P1 a person's message cleared the usage limit at once,
+- Independent review round 1: P1 a person's message cleared the usage limit at once,
   so a host wake already waiting ran first. Fix `0300d63a11`; test
   `a_persons_message_runs_before_a_waiting_host_wake_under_a_usage_limit` red with the fix
   backed out, green with it.
