@@ -576,9 +576,7 @@ impl ProjectScripts {
     ) -> std::io::Result<TrackedScriptHandle> {
         let wt_path = PathBuf::from(&worktree_path);
 
-        let home = std::env::var_os("HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
+        let home = goat2_engine_api::home::home_dir();
         let data_dir = self.checks_path.parent().unwrap_or(project_root);
         let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
             home.as_deref(),

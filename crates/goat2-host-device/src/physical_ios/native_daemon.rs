@@ -125,13 +125,11 @@ impl DaemonConfig {
 }
 
 fn default_data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("GOAT2_DATA_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = goat2_engine_api::home::data_dir_env() {
         return PathBuf::from(dir);
     }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|v| !v.is_empty())
-        .map(|home| PathBuf::from(home).join(".goat2"))
+    goat2_engine_api::home::host_home()
+        .map(|home| home.join(".goat2"))
         .unwrap_or_else(|| std::env::temp_dir().join("goat2"))
 }
 

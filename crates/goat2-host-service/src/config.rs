@@ -4,7 +4,7 @@
 //! `goat2-host serve` (headless or service: owner `service`, stdin ignored), `goat2-host status`
 //! and `goat2-host version`. `goat2` is the same program (alias installed by the server script).
 //!
-//! Env: `GOAT2_DATA_DIR` (default `~/.goat2`), `GOAT2_HOST_PORT` (0 = pick a free port),
+//! Env: `GOAT2_DATA_DIR` (else `GOAT2_HOME`, default `~/.goat2`), `GOAT2_HOST_PORT` (0 = pick a free port),
 //! `GOAT2_HOST_TOKEN` (UI token; when absent one is generated per server start). The token is
 //! always written to `host.json` (mode 0600), where an app that attaches reads it.
 //! `GOAT2_HOST_OWNER` (`app` | `service`) overrides the owner. `--data-dir` / `--port` are
@@ -204,7 +204,7 @@ fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
 
 impl HostConfig {
     pub fn from_env_and_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
-        let mut data_dir = std::env::var_os("GOAT2_DATA_DIR").map(PathBuf::from);
+        let mut data_dir = None;
         let mut port = match std::env::var("GOAT2_HOST_PORT") {
             Ok(p) => Some(
                 p.parse::<u16>()
@@ -291,13 +291,9 @@ impl HostConfig {
     }
 }
 
-/// Resolve a GOAT 2 data directory: explicit flag -> `GOAT2_DATA_DIR` -> `~/.goat2`, made absolute.
+/// Resolve a GOAT 2 data directory: explicit flag -> `GOAT2_DATA_DIR` -> `GOAT2_HOME` -> `~/.goat2`, made absolute.
 pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
-    let raw = match explicit.or_else(|| {
-        std::env::var_os("GOAT2_DATA_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    }) {
+    let raw = match explicit.or_else(|| goat2_engine_api::home::data_dir_env().map(PathBuf::from)) {
         Some(d) => d,
         None => home_dir()
             .ok_or("no HOME for the default data dir")?
@@ -307,13 +303,8 @@ pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
     std::path::absolute(&raw).map_err(|e| format!("data dir: {e}"))
 }
 
-/// The person's home: `HOME`, else `USERPROFILE` (Windows, where HOME is usually unset).
-pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
-        .map(PathBuf::from)
-}
+/// The person's native profile.
+pub use goat2_engine_api::home::host_home as home_dir;
 
 /// Default working directory for threads created without a project or an explicit cwd.
 pub fn default_thread_cwd() -> Result<String, String> {

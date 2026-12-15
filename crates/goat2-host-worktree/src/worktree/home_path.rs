@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// v1 `expandHomePath` (provider-core pathExpansion.ts:4-11, os-jank.ts:159-168): `~`, `~/x` and
-/// `~\x` start at THIS host's home (`HOME`, else `USERPROFILE`), because "spawned processes lack
+/// `~\x` start at THIS host's home, because "spawned processes lack
 /// shell expansion and would treat literal ~/ paths as relative". A remote launch is created, and so
 /// expanded, on the host that runs it, never with the sender's home. Whitespace around a `~` value is
 /// dropped (v1 trims); any other value, or any value when no home is known, is returned as written.
@@ -11,13 +11,9 @@ pub fn expand_home_path(raw: &str) -> PathBuf {
     expand_with_home(raw, host_home().as_deref())
 }
 
-/// THIS host's home (v1 `os.homedir()`): `HOME`, else `USERPROFILE` (Windows, where `HOME` is
-/// usually unset), or `None` when neither is set.
+/// Native home on the host running the command.
 pub fn host_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
-        .map(PathBuf::from)
+    goat2_engine_api::home::host_home()
 }
 
 /// [expand_home_path] for the folder a new thread's engine runs in, set once as the thread is

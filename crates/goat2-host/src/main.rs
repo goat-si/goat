@@ -118,7 +118,7 @@ fn main() {
     {
         let result = goat2_host::service::env::startup_data_dir(
             &args,
-            std::env::var_os("GOAT2_DATA_DIR"),
+            goat2_engine_api::home::data_dir_env(),
             goat2_host::config::home_dir(),
         )
         .and_then(|dir| goat2_host::service::env::apply(&dir));

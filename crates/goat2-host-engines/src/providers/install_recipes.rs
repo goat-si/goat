@@ -348,13 +348,7 @@ pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<P
     {
         windows::windows_search_dirs(
             path,
-            home.or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .map(PathBuf::from)
-                    .as_deref()
-                    .map(|_| Path::new(""))
-            })
-            .filter(|p| !p.as_os_str().is_empty()),
+            home.or(goat2_engine_api::home::home_dir().as_deref()),
             std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .as_deref(),
@@ -678,7 +672,7 @@ impl Run {
                 recipe,
                 &search_dirs(
                     std::env::var_os("PATH").as_deref(),
-                    std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+                    goat2_engine_api::home::home_dir().as_deref(),
                 ),
             )
             .is_none();
@@ -707,7 +701,7 @@ impl Run {
                 ));
                 let mut dirs = search_dirs(
                     std::env::var_os("PATH").as_deref(),
-                    std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+                    goat2_engine_api::home::home_dir().as_deref(),
                 );
                 if let Some(prefix) = &self.repair_prefix {
                     dirs.push(prefix.join("bin"));

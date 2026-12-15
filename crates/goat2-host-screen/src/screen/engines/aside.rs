@@ -87,8 +87,8 @@ impl AsideCli {
         let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|p| goat2_engine_api::path_env::split_paths(&p).collect())
             .unwrap_or_default();
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            dirs.push(PathBuf::from(home).join(".local").join("bin"));
+        if let Some(home) = goat2_engine_api::home::host_home() {
+            dirs.push(home.join(".local").join("bin"));
         }
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));

@@ -250,7 +250,7 @@ pub async fn recreate_missing_worktree(
         path: Some(worktree_path.to_path_buf()),
         worktrees_directory: String::new(),
         default_dir: data_dir.join("worktrees"),
-        home: std::env::var_os("HOME").map(PathBuf::from),
+        home: goat2_engine_api::home::home_dir(),
         submodules: None,
         skip_setup_hook: true,
         gate_post_checkout_hook:

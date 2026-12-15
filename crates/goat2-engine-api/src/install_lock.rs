@@ -54,10 +54,7 @@ pub fn npm_global_path(home: &Path) -> PathBuf {
 /// This user's home directory (`HOME`, on Windows `USERPROFILE`), when set and absolute.
 #[must_use]
 pub fn user_home() -> Option<PathBuf> {
-    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(key)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
+    crate::home::home_dir().filter(|p| p.is_absolute())
 }
 
 fn turn_for(path: &Path) -> Arc<AsyncMutex<()>> {

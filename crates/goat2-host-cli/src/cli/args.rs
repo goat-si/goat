@@ -43,7 +43,7 @@ Usage: goat2 [GLOBAL OPTIONS] <COMMAND>
 
 Global options (may appear anywhere):
   --json                 Emit compact JSON output
-  --data-dir <path>      Override the GOAT 2 data directory (default: GOAT2_DATA_DIR or ~/.goat2)
+  --data-dir <path>      Override the GOAT 2 data directory (default: GOAT2_DATA_DIR, GOAT2_HOME or ~/.goat2)
   -h, --help             Show this help message
   -V, --version          Show version information
 

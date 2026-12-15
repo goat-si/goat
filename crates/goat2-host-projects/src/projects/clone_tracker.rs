@@ -201,9 +201,7 @@ impl ProjectCloneTracker {
                 )
             })?,
         };
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
+        let home = goat2_engine_api::home::host_home();
         let named = projects.named_projects_root();
         let roots = self
             .roots

@@ -13,10 +13,10 @@ use super::task::Runner;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Prints `d:` and the base64 UTF-16LE description of every task in `\\GOAT 2\\` (hidden ones
+/// Prints `d:` and the base64 UTF-16LE name, NUL and description of every task in `\\GOAT 2\\` (hidden ones
 /// included); nothing when the folder does not exist; throws (non-zero exit) on any other failure.
 pub fn descriptions_script() -> &'static str {
-    "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try { $f=$s.GetFolder('\\GOAT 2') } catch { $e=$_.Exception; while ($e.InnerException) { $e=$e.InnerException }; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) { exit 0 } else { throw } }; foreach ($t in $f.GetTasks(1)) { 'd:' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([string]$t.Definition.RegistrationInfo.Description)) }"
+    "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try { $f=$s.GetFolder('\\GOAT 2') } catch { $e=$_.Exception; while ($e.InnerException) { $e=$e.InnerException }; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) { exit 0 } else { throw } }; foreach ($t in $f.GetTasks(1)) { 'd:' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($t.Name + [char]0 + [string]$t.Definition.RegistrationInfo.Description))) }"
 }
 
 /// The descriptions [descriptions_script] printed. Any other line refuses.
@@ -45,36 +45,58 @@ pub fn parse_descriptions(code: Option<i32>, stdout: &[u8]) -> Result<Vec<String
     Ok(out)
 }
 
-/// The recorded spelling to use for `dir`: None when no recorded data dir is the same folder or
-/// `dir` itself is the only one recorded; the one recorded spelling of the same folder in another
-/// case; an error when two different spellings of it are recorded, `dir` among them or not (two
-/// tasks for one folder: a person decides). Descriptions without the service marker are ignored.
-/// Pure, tested on every OS.
-pub fn pick_spelling(dir: &str, descriptions: &[String]) -> Result<Option<String>, String> {
-    let prefix = format!("{}: data-dir=", super::MARKER);
-    let mut matches: Vec<&str> = descriptions
-        .iter()
-        .filter_map(|d| d.strip_prefix(&prefix))
-        .filter(|recorded| crate::windows_system::same_path_text(recorded, dir, true))
-        .collect();
-    matches.sort_unstable();
-    matches.dedup();
-    match matches.as_slice() {
-        [] => Ok(None),
-        [one] if *one == dir => Ok(None),
-        [one] => Ok(Some((*one).to_owned())),
-        _ => Err(format!(
-            "more than one GOAT 2 scheduled task serves {dir} under another spelling ({}); remove the extra one with schtasks.exe /Delete",
-            matches.join(", ")
-        )),
+/// A Scheduler name is a hint only. Never use an arbitrary task name as a junction component.
+pub(super) struct Registration {
+    pub(super) dir: PathBuf,
+    pub(super) unit: String,
+}
+
+impl Registration {
+    pub(super) fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.into(),
+            unit: super::unit_base(dir),
+        }
+    }
+
+    pub(super) fn name(&self) -> String {
+        format!("\\GOAT 2\\{}", self.unit)
     }
 }
 
-/// `dir` as the existing task for that folder spells it (see the module doc), else `dir`.
-pub fn adopt(runner: &dyn Runner, dir: &Path) -> Result<PathBuf, String> {
-    let Some(text) = dir.to_str() else {
-        return Ok(dir.to_path_buf());
-    };
+pub(super) fn select(dir: &Path, records: &[String]) -> Result<Registration, String> {
+    let mut registration = Registration::new(dir);
+    let mut occupied = false;
+    let mut found = false;
+    let prefix = format!("{}: data-dir=", super::MARKER);
+    for record in records {
+        let (unit, description) = record.split_once('\0').ok_or("missing task name")?;
+        let Some(path) = description.strip_prefix(&prefix) else {
+            continue;
+        };
+        if !crate::windows_system::same_path_text(path, &dir.to_string_lossy(), true) {
+            occupied |= unit.eq_ignore_ascii_case("goat2-host");
+            continue;
+        }
+        if found {
+            return Err("more than one GOAT 2 scheduled task serves this directory".into());
+        }
+        found = true;
+        registration.dir = PathBuf::from(path);
+        if unit != "goat2-host"
+            && unit != format!("goat2-host-{}", super::path_hash(&registration.dir))
+        {
+            return Err("unexpected GOAT 2 scheduled task name".into());
+        }
+        registration.unit = unit.into();
+    }
+    if !found && occupied {
+        registration.unit = format!("goat2-host-{}", super::path_hash(dir));
+    }
+    Ok(registration)
+}
+
+pub(super) fn adopt(runner: &dyn Runner, dir: &Path) -> Result<Registration, String> {
     let out = runner.run(
         "powershell.exe",
         &[
@@ -86,7 +108,7 @@ pub fn adopt(runner: &dyn Runner, dir: &Path) -> Result<PathBuf, String> {
         Duration::from_secs(20),
     )?;
     let descriptions = parse_descriptions(out.code, &out.stdout)?;
-    Ok(pick_spelling(text, &descriptions)?.map_or_else(|| dir.to_path_buf(), PathBuf::from))
+    select(dir, &descriptions)
 }
 
 #[cfg(test)]
@@ -94,6 +116,16 @@ mod tests {
     use super::*;
     use crate::service::task;
     use base64::Engine as _;
+
+    fn pick_spelling(dir: &str, descriptions: &[String]) -> Result<Option<String>, String> {
+        let records = descriptions
+            .iter()
+            .map(|d| format!("goat2-host\0{d}"))
+            .collect::<Vec<_>>();
+        let registered = select(Path::new(dir), &records)?;
+        Ok((registered.dir != Path::new(dir))
+            .then(|| registered.dir.to_string_lossy().into_owned()))
+    }
 
     fn described(dir: &str) -> String {
         format!("{}: data-dir={dir}", super::super::MARKER)
@@ -175,7 +207,7 @@ mod tests {
                 })
             }
         }
-        let text = described(r"C:\Data\GOAT");
+        let text = format!("goat2-host\0{}", described(r"C:\Data\GOAT"));
         let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let answer = Answer(
             format!(
@@ -185,11 +217,13 @@ mod tests {
             .into_bytes(),
         );
         assert_eq!(
-            adopt(&answer, Path::new(r"c:\data\goat")).unwrap(),
+            adopt(&answer, Path::new(r"c:\data\goat")).unwrap().dir,
             PathBuf::from(r"C:\Data\GOAT")
         );
         assert_eq!(
-            adopt(&Answer(Vec::new()), Path::new(r"c:\data\goat")).unwrap(),
+            adopt(&Answer(Vec::new()), Path::new(r"c:\data\goat"))
+                .unwrap()
+                .dir,
             PathBuf::from(r"c:\data\goat")
         );
     }

@@ -37,7 +37,11 @@ pub struct Stable {
 impl Stable {
     /// The stable path of `data_dir`'s service under `prefix` (already canonical and plain).
     pub fn new(prefix: &Path, data_dir: &Path) -> Self {
-        let link = prefix.join(CURRENT_DIR).join(super::unit_base(data_dir));
+        Self::for_unit(prefix, &super::unit_base(data_dir))
+    }
+
+    pub(super) fn for_unit(prefix: &Path, unit: &str) -> Self {
+        let link = prefix.join(CURRENT_DIR).join(unit);
         Self {
             prefix: prefix.to_path_buf(),
             exe: link.join(HOST_EXE),

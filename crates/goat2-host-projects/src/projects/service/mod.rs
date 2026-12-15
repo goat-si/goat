@@ -118,7 +118,7 @@ impl ProjectsOptions {
     pub fn for_data_dir(data_dir: &Path) -> Self {
         Self {
             path: data_dir.join(PROJECTS_FILE_NAME),
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            home: goat2_engine_api::home::home_dir(),
             fsync: true,
         }
     }

@@ -617,7 +617,7 @@ async fn handle_worktree_status(host: &Host, caller: &Caller, args: Value) -> Su
     let bound = worktree_path.is_some();
 
     let default_dir = host.options().data_dir.join("worktrees");
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = goat2_engine_api::home::home_dir();
     let managed_roots = managed_worktrees_directories("", &[], &default_dir, home.as_deref());
     let managed = match &worktree_path {
         Some(wt) => {
@@ -897,9 +897,7 @@ async fn clone_and_register_destination(
         Ok(v) => v,
         Err(err) => return invalid_params(format!("invalid clone input: {err}")),
     };
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
+    let home = goat2_engine_api::home::host_home();
     let data_dir = host.options().data_dir.clone();
     let managed_worktrees =
         managed_worktrees_directories("", &[], &data_dir.join("worktrees"), home.as_deref());

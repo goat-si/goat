@@ -27,6 +27,7 @@ fn windows_profile_and_data_overrides() {
 
     let probe = || {
         let mut child = Command::new(std::env::current_exe().unwrap());
+        child.env("GOAT2_HOME", r"C:\inherited");
         goat2_engine_api::process::scrub_host_runtime_env(&mut child);
         child
             .arg("--exact")
@@ -34,8 +35,7 @@ fn windows_profile_and_data_overrides() {
             .env("HOME", r"C:\other-tool")
             .env("USERPROFILE", r"C:\Users\alice")
             .env("HOMEDRIVE", "D:")
-            .env("HOMEPATH", r"\Users\bob")
-            .env_remove("GOAT2_HOME");
+            .env("HOMEPATH", r"\Users\bob");
         child
     };
     let check = |cmd: &mut Command, expected: &str| {
@@ -51,6 +51,12 @@ fn windows_profile_and_data_overrides() {
     check(
         probe().env_remove("USERPROFILE").env_remove("HOMEDRIVE"),
         r"C:\other-tool\.goat2",
+    );
+    check(
+        probe()
+            .env("GOAT2_DATA_DIR", "")
+            .env("GOAT2_HOME", r"C:\alias"),
+        r"C:\alias",
     );
     check(probe().env("GOAT2_HOME", r"C:\alias"), r"C:\alias");
     check(

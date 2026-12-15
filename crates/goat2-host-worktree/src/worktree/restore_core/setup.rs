@@ -36,9 +36,7 @@ pub async fn run_restore_setup(
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
     started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
 ) -> std::io::Result<crate::worktree::setup_script::SetupCompletion> {
-    let home = std::env::var_os("HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
+    let home = goat2_engine_api::home::home_dir();
     let scratch = home.as_deref().and_then(|h| {
         crate::worktree::directory::resolve_worktree_scratch_dir(Some(h), worktree, worktree).ok()
     });

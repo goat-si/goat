@@ -14,6 +14,7 @@ pub mod brain_deadline;
 pub mod conpty;
 pub mod fs_gate;
 pub mod headless_auth;
+pub mod home;
 pub mod install_lock;
 pub mod loopback_callback;
 pub mod node_inspector;

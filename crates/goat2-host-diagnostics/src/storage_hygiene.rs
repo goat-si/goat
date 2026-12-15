@@ -89,9 +89,7 @@ impl HygieneRoots {
     /// Resolves default platform roots from `data_dir` and standard env vars (`HOME` / `USERPROFILE`,
     /// `ANDROID_AVD_HOME`).
     pub fn discover(data_dir: PathBuf, cache_override: Option<PathBuf>) -> Self {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
+        let home = goat2_engine_api::home::host_home();
         let cache_root =
             cache_override.or_else(|| home.as_ref().map(|h| h.join(".cache").join("goat2")));
         let simulators_root = home.as_ref().map(|h| {
@@ -442,8 +440,11 @@ pub fn validate_reclaim_root(
     if overlaps(&canonical, &roots.data_dir) {
         return Err("refusing reclaim root overlapping live GOAT data directory".to_owned());
     }
-    if let Some(home) = &roots.home_dir {
-        let canon_home = fs::canonicalize(home).unwrap_or_else(|_| home.clone());
+    let homes = roots.home_dir.iter().cloned();
+    #[cfg(windows)]
+    let homes = homes.chain(goat2_engine_api::home::protected_homes());
+    for home in homes {
+        let canon_home = fs::canonicalize(&home).unwrap_or(home);
         if canonical == canon_home || canon_home.starts_with(&canonical) {
             return Err("refusing home or ancestor directory as reclaim target".to_owned());
         }

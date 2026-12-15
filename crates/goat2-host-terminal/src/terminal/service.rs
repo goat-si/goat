@@ -99,10 +99,7 @@ impl TerminalConfig {
     /// herdr-core's rules for the socket, GOAT 2's for the program (bundled first, then PATH).
     pub fn from_env(data_dir: PathBuf) -> Self {
         #[cfg(windows)]
-        let home = std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
-            .map_or_else(|| PathBuf::from(r"C:\"), PathBuf::from);
+        let home = goat2_engine_api::home::home_dir().unwrap_or_else(|| PathBuf::from(r"C:\"));
         #[cfg(not(windows))]
         let home = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())

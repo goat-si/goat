@@ -384,7 +384,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn host_settings_control_the_inhibitor() {
-        let base = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        let base = goat2_engine_api::home::home_dir()
+            .unwrap()
             .join(".cache/goat2/scratch/desktop-keepawake");
         std::fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(base).unwrap();
@@ -448,7 +449,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn grace_disable_and_shutdown_reap_the_inhibitor() {
-        let base = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        let base = goat2_engine_api::home::home_dir()
+            .unwrap()
             .join(".cache/goat2/scratch/desktop-keepawake");
         std::fs::create_dir_all(&base).unwrap();
         let dir = tempfile::tempdir_in(base).unwrap();

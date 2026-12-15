@@ -24,7 +24,7 @@ export type LocalGuideTargetResolution =
 function trustedExternalHelperPaths(opts: TrustedGuideTargetOptions = {}): readonly string[] {
   const home = opts.homeDir ?? homedir();
   const dataDirs = new Set<string>([
-    resolve(opts.dataDir ?? process.env.GOAT2_DATA_DIR ?? join(home, ".goat2-dev")),
+    resolve(opts.dataDir ?? (process.env.GOAT2_DATA_DIR || process.env.GOAT2_HOME || join(home, ".goat2-dev"))),
     join(home, ".goat2-dev"),
     join(home, ".goat2-nightly"),
     join(home, ".goat2-release"),
@@ -134,7 +134,7 @@ export function resolveDefaultHelperGuideTarget(
   opts: TrustedGuideTargetOptions = {},
 ): MacPermissionTarget | null {
   const home = opts.homeDir ?? homedir();
-  const activeDataDir = resolve(opts.dataDir ?? process.env.GOAT2_DATA_DIR ?? join(home, ".goat2-dev"));
+  const activeDataDir = resolve(opts.dataDir ?? (process.env.GOAT2_DATA_DIR || process.env.GOAT2_HOME || join(home, ".goat2-dev")));
   const externalCandidates = [
     join(activeDataDir, "computer-use-helper", MANAGED_HELPER_APP_NAME),
     join(home, ".goat", "desktop-nightly", "userdata", "computer-use-helper", MANAGED_HELPER_APP_NAME),

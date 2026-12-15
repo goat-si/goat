@@ -72,13 +72,7 @@ impl FilesError {
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let var = "USERPROFILE";
-    #[cfg(not(windows))]
-    let var = "HOME";
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    goat2_engine_api::home::home_dir()
 }
 
 /// v1 `expandHomePath` (provider-core pathExpansion.ts:5-12): `~`, `~/x` and `~\x` start at the home

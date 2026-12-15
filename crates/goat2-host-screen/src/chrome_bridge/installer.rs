@@ -110,10 +110,7 @@ pub struct InstallEnv {
 
 impl InstallEnv {
     pub fn from_system(data_dir: PathBuf, host_binary: Option<PathBuf>) -> Result<Self, String> {
-        let home_dir = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
+        let home_dir = goat2_engine_api::home::host_home()
             .ok_or_else(|| "could not determine user home directory".to_owned())?;
         let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
@@ -957,9 +954,7 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedBridgeCli, String> {
         ));
     }
 
-    let mut data_dir: Option<PathBuf> = std::env::var_os("GOAT2_DATA_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    let mut data_dir: Option<PathBuf> = goat2_engine_api::home::data_dir_env().map(PathBuf::from);
     let mut host_bin: Option<PathBuf> = None;
     let mut channel = BridgeChannel::Stable;
     let mut extension_ids: Vec<String> = Vec::new();
@@ -1025,9 +1020,8 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedBridgeCli, String> {
 
     let resolved_data_dir = match data_dir {
         Some(d) => d,
-        None => std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(|h| PathBuf::from(h).join(".goat2"))
+        None => goat2_engine_api::home::host_home()
+            .map(|h| h.join(".goat2"))
             .ok_or_else(|| "could not resolve default data dir".to_owned())?,
     };
 

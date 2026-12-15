@@ -311,8 +311,7 @@ pub trait ProvisionOps: Send + Sync {
     async fn read_driver_version(&self, driver_exe: &Path) -> Result<String, ProvisionError>;
 }
 
-/// Resolves the user's home directory with `HOME` -> `USERPROFILE` -> `HOMEDRIVE+HOMEPATH`
-/// fallback so Windows hosts and drivers never fail when `HOME` is unset (`WL-103`).
+/// Resolve the native profile first on Windows, preserving WL-103 fallbacks elsewhere.
 pub fn resolve_home_dir_from(
     home: Option<&std::ffi::OsStr>,
     userprofile: Option<&std::ffi::OsStr>,
@@ -322,18 +321,17 @@ pub fn resolve_home_dir_from(
     fn non_empty(v: Option<&std::ffi::OsStr>) -> Option<&std::ffi::OsStr> {
         v.filter(|s| !s.is_empty() && !s.to_string_lossy().trim().is_empty())
     }
-    if let Some(h) = non_empty(home) {
-        return Some(PathBuf::from(h));
+    let home = non_empty(home);
+    if !cfg!(windows) && home.is_some() {
+        return home.map(PathBuf::from);
     }
-    if let Some(up) = non_empty(userprofile) {
-        return Some(PathBuf::from(up));
-    }
-    if let (Some(drive), Some(path)) = (non_empty(homedrive), non_empty(homepath)) {
-        let mut combined = std::ffi::OsString::from(drive);
-        combined.push(path);
-        return Some(PathBuf::from(combined));
-    }
-    None
+    goat2_engine_api::home::select_home(
+        true,
+        home,
+        non_empty(userprofile),
+        non_empty(homedrive),
+        non_empty(homepath),
+    )
 }
 
 /// Resolves the current process's home directory using [resolve_home_dir_from].

@@ -15,6 +15,10 @@ fn protected(key: &str) -> bool {
             | "GOAT2_APP_OWNER_ID"
             | "GOAT2_SHELL_ENV"
             | "GOAT2_DATA_DIR"
+            | "GOAT2_HOME"
+            | "USERPROFILE"
+            | "HOMEDRIVE"
+            | "HOMEPATH"
             | "GOAT_HOME"
             | "GOAT_BOOT_SERVICE_UNIT"
             | "GOAT_SERVICE_LAUNCHER_CONTEXT"
@@ -286,7 +290,7 @@ mod tests {
         let dir = tempfile::tempdir_in(root).unwrap();
         std::fs::write(
             dir.path().join("service.env"),
-            "GOAT2_HOST_PORT=4321\nGOAT2_CODEX_BIN=/opt/custom-codex\nGOAT2_DATA_DIR=/foreign\n",
+            "GOAT2_HOST_PORT=4321\nGOAT2_CODEX_BIN=/opt/custom-codex\nGOAT2_DATA_DIR=/foreign\nGOAT2_HOME=/alias\n",
         )
         .unwrap();
         let args = vec![
@@ -296,6 +300,7 @@ mod tests {
         ];
         let resolved = startup_data_dir(&args, Some("/wrong".into()), None).unwrap();
         assert_eq!(resolved, dir.path());
+        assert!(!read(&resolved).unwrap().0.contains_key("GOAT2_HOME"));
         apply(&resolved).unwrap();
         let crate::config::Command::Run { cfg, .. } =
             crate::config::Command::from_env_and_args(args).unwrap()

@@ -57,7 +57,7 @@ struct LoadedThread {
 
 fn managed_roots(host: &crate::core::Host) -> Vec<PathBuf> {
     let default_dir = host.options().data_dir.join("worktrees");
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = goat2_engine_api::home::home_dir();
     managed_worktrees_directories("", &[], &default_dir, home.as_deref())
 }
 

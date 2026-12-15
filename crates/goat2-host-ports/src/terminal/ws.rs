@@ -543,31 +543,11 @@ pub fn workspace_env_with_options(
     env
 }
 
-fn home_dir_from_env_for(
-    home: Option<std::ffi::OsString>,
-    userprofile: Option<std::ffi::OsString>,
-    windows: bool,
-) -> Option<std::path::PathBuf> {
-    home.filter(|s| !s.is_empty())
-        .or_else(|| {
-            if windows {
-                userprofile.filter(|s| !s.is_empty())
-            } else {
-                None
-            }
-        })
-        .map(std::path::PathBuf::from)
-}
-
 fn workspace_env_for_data_dir(
     workspace: Option<goat2_contracts::ThreadWorkspace>,
     data_dir: &std::path::Path,
 ) -> std::collections::BTreeMap<String, String> {
-    let home = home_dir_from_env_for(
-        std::env::var_os("HOME"),
-        std::env::var_os("USERPROFILE"),
-        cfg!(windows),
-    );
+    let home = goat2_engine_api::home::home_dir();
     workspace_env_with_options(workspace, home.as_deref(), data_dir)
 }
 

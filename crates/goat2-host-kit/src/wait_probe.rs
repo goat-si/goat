@@ -114,9 +114,7 @@ pub fn validate_file_path(path: &Path, data_dir: &Path) -> Result<(), &'static s
 }
 
 pub fn home_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(Into::into)
+    goat2_engine_api::home::host_home()
 }
 
 fn validate_file_path_with_home(
@@ -138,14 +136,18 @@ fn validate_file_path_with_home(
 }
 
 fn denied_roots(data_dir: &Path, home: &Path) -> Result<Vec<std::path::PathBuf>, &'static str> {
-    let roots = [
-        data_dir.join("secrets"),
-        home.join(".ssh"),
-        home.join(".aws"),
-        home.join(".gnupg"),
-        home.join("Library/Keychains"),
-    ];
-    let mut denied = Vec::with_capacity(roots.len() * 2);
+    let homes = std::iter::once(home.to_owned());
+    #[cfg(windows)]
+    let homes = homes.chain(goat2_engine_api::home::protected_homes());
+    let roots = std::iter::once(data_dir.join("secrets")).chain(homes.flat_map(|h| {
+        [
+            h.join(".ssh"),
+            h.join(".aws"),
+            h.join(".gnupg"),
+            h.join("Library/Keychains"),
+        ]
+    }));
+    let mut denied = Vec::new();
     for root in roots {
         denied.push(resolve_path(&root).map_err(|_| "protected path cannot be resolved")?);
         denied.push(root);

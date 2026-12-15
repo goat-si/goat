@@ -124,9 +124,7 @@ where
 }
 
 fn default_data_dir() -> Result<PathBuf, &'static str> {
-    if let Some(dir) = std::env::var_os("GOAT2_DATA_DIR")
-        && !dir.is_empty()
-    {
+    if let Some(dir) = goat2_engine_api::home::data_dir_env() {
         return Ok(PathBuf::from(dir));
     }
     if let Ok(exe) = std::env::current_exe()
@@ -134,10 +132,8 @@ fn default_data_dir() -> Result<PathBuf, &'static str> {
     {
         return Ok(dir);
     }
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-        && !home.is_empty()
-    {
-        return Ok(PathBuf::from(home).join(".goat2"));
+    if let Some(home) = goat2_engine_api::home::host_home() {
+        return Ok(home.join(".goat2"));
     }
     Err("could not determine GOAT2 data directory")
 }
