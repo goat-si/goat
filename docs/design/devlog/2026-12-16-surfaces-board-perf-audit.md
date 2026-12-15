@@ -30,15 +30,20 @@ Range: `8f523c4000..de5ec10b87c869a47bafe06c7725a2497289ba5c` (#6056 through #61
 - **Sidebar and panels.** Collapse five children of root 100 with 195 roots and another active row. Crossing the virtual list cutoff can strand the anchor outside the plain page (`apps/web/src/sidebar/ThreadSidebarList.tsx:411-414,923`, `apps/web/src/sidebar/launchScrollAnchor.ts:31-35`). Try Enter before the lazy search list paints (`apps/web/src/sidebar/ThreadSidebarList.tsx:363,785`, `apps/web/src/sidebar/ThreadSidebarHeader.tsx:309-322`). An unknown goal state can point to hidden controls (`apps/web/src/threads/thread-mode/ThreadPersistence.tsx:39,84`, `apps/web/src/composer/threadComposerBanners.ts:599-621`).
 - **Worktrees and portability.** `packages/contracts-rs/src/folderPlacement.ts:65-70` recognizes a literal worktrees grandparent, so a custom root can leak the generated checkout suffix into `apps/mobile/src/features/threads/thread-list-v2-label.ts:15-17`. `crates/goat2-host-worktree/src/worktree/tests/fetch.rs:74-91` waits for three queue notifications with the sender still live. Bound the barrier and release the held transaction on failure. `crates/goat2-host/tests/board_cycle08.rs:17-19` gates D on Unix, and `crates/goat2-host/tests/board_cycle08/scenario_c.rs:159-173` gates RSS testing on Linux.
 
+## Follow-up proof at `7be98673b8f8f54b031d716743c4497822297895`
+
+- **P2, recovered.** Independent review of `b2370cb748` identified a resync that kept a conflicted draft but lost the saved plan when the new read failed. `apps/web/src/board/BoardOverview.test.tsx:70-98` first found no retry control. `apps/web/src/board/BoardOverview.tsx:103-108` now offers a fresh read while preserving the draft and requiring review. The eight Board suites passed 44 tests.
+- **P2, test race.** A repeat of the 19 Playwright cases failed on plain `/side`. Five of six isolated runs pressed Enter inside the menu pick guard (`apps/web/src/composer/ComposerPromptEditor.tsx:72,414`). `apps/web/e2e/side-chat.spec.ts:157-170` now observes menu dismissal and the trailing space, then checks the guard interval. All six repetitions passed. The production guard is unchanged.
+
 ## Measurements and client checks
 
-Observed with `node apps/web/scripts/check-entry-bundle.mjs --report` and `pnpm check:ratchets`. The often quoted 2.96 MB limit applies to the thread route with a terminal drawer. Ceilings are in `apps/web/scripts/check-entry-bundle.mjs:42-49` and `scripts/ratchets.json:140-142`.
+Final patch measured at `7be98673b8` with `node apps/web/scripts/check-entry-bundle.mjs --report` and `pnpm check:ratchets`. The often quoted 2.96 MB limit applies to the thread route with a terminal drawer. Ceilings are in `apps/web/scripts/check-entry-bundle.mjs:42-49` and `scripts/ratchets.json:140-142`.
 
 | Metric | Baseline | Patch | Ceiling | Remaining |
 | --- | ---: | ---: | ---: | ---: |
-| Entry gzip bytes | 1,426,311 | 1,424,489 | 1,428,000 | 3,511 |
-| Threads gzip bytes | 2,922,098 | 2,916,883 | 2,934,000 | 17,117 |
-| Threads with terminal gzip bytes | 2,958,969 | 2,953,751 | 2,960,000 | 6,249 |
+| Entry gzip bytes | 1,426,311 | 1,424,476 | 1,428,000 | 3,524 |
+| Threads gzip bytes | 2,922,098 | 2,916,781 | 2,934,000 | 17,219 |
+| Threads with terminal gzip bytes | 2,958,969 | 2,953,646 | 2,960,000 | 6,354 |
 | Host-core production lines | 91,489 | 91,424 | 91,495 | 71 |
 
 The glyph extraction alone increased the terminal measurement by 111 bytes. Removing the live-frame import via `apps/web/src/components/files/BrowserDocumentFrame.tsx:47` delivered the net cut. Six copies of the system-message defaults became `crates/goat2-host-core/src/core/actor/msg.rs:34`. The callers retain their original mode, source and request ID. The web component count is still at 711/711.
