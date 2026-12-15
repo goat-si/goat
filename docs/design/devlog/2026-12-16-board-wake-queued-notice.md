@@ -39,6 +39,12 @@ no Edit and no Steer. Remove, and Send now at the head of a stopped queue, keep 
 - `vitest run src/threads/QueuedMessages.test.tsx src/composer/ComposerQueuedMessages src/i18n` -> 122 passed.
 - `pnpm check:i18n` -> 9 languages, 0 missing keys, 0 problems. `pnpm check:ratchets`, `pnpm lint:oxlint`,
   `node --test apps/web/scripts/check-entry-bundle.test.mjs` (15/15) -> pass.
+- `pnpm -r typecheck` -> exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `vitest run --project browser src/composer/ComposerQueuedMessages.browser.test.tsx` -> 2 passed; its light and
+  dark screenshots show the board wake as "Board update" with Remove only, beside a pull request wake with Steer.
+- Review: Codex `gpt-6.1-terra` high, round 1 on `184db94392` -> VERDICT: PASS, no P0/P1. Its P3 (an agent's
+  system send with the same prefix keeps its row) is covered by a test added after it.
+- NOT RUN: Playwright e2e, `ci:web` jobs (run on the PR), a second review round (none needed).
 
 ## Open Gaps
 - None in scope. The transcript row of a delivered board wake is a separate surface and was not changed.

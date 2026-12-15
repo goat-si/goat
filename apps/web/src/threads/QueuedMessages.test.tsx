@@ -137,6 +137,9 @@ it("shows a queued board wake as a calm Board update notice without the machine 
   await act(async () => { setWebLocaleForTest("ko"); root.render(<QueuedMessages queued={[board]} threadId="t" running={false} run={run} edit={() => {}} />); });
   expect(container.textContent).toContain("보드 업데이트");
   expect(container.querySelector('[aria-label="지금 보내기 (대기열은 첫 메시지부터 다시 보내요)"]')).not.toBeNull();
+  // An agent's system send with the same text is its own message, so it keeps its full row and text.
+  await act(async () => { setWebLocaleForTest(null); root.render(<QueuedMessages queued={[{ ...board, createdBy: "agent", senderThreadId: "parent" }]} threadId="t" running run={run} edit={() => {}} />); });
+  expect(container.querySelector('[data-queued-row-kind="user"]')?.textContent).toContain("[board wake] Your board.wait");
 });
 
 it("hides Steer now on a host wake when the running turn cannot take a steer, and shows the host's refusal", async () => {
