@@ -81,3 +81,69 @@ key read, tagged on routes, streams, registrations and pooled/fallback dials, ro
 with the self-paired key separate; dedup by phone and node public keys; JS URL caches keyed by phone ref and
 generation (assets.ts, environmentMediaUri.ts); account media disabled on native builds without the retire call.
 
+
+## Revised plan (option A approved by the parent, 2026-12-15)
+
+Approved files only: apps/mobile/modules/goat-pen/go/media_proxy.go (+test), session_pool.go, http_tunnel.go (+tests),
+GoatPenModule.swift and .kt, apps/mobile/modules/goat-pen/index.ts, apps/mobile/src/connection/penHttpTunnel.ts,
+apps/mobile/src/state/assets.ts, apps/mobile/src/lib/environmentMediaUri.ts, apps/mobile/src/features/cloud/
+mobileCloudSession.ts, apps/mobile/src/connection/penMachines.ts, their tests, this devlog. No protocol change, no new
+dial: retirement only removes, refuses and cancels.
+
+**Owner generations (Go, session_pool.go).** A process-wide map owner -> generation, where owner is the phone key
+reference the request was made with (an opaque label such as the account's secure-store key name; never key
+material). PenOwnerGeneration(owner) int64 reads it (no I/O). RetirePenOwner(owner) int raises it and stops that
+owner's older work: request ops registered with it (Op.stop: closes the session in use, wakes its pool wait), pooled
+node pools whose dial was started for it (cancels the dial attempt, closes their idle sessions), and its media routes
+and streams (below). SetOpOwner(op, owner, gen) error tags a request op before its call and fails when gen is not
+current; exchange refuses a stale owner before each acquire and before a retry, and drops the tag when it ends; the
+tag table is bounded and pruned of finished or stopped ops. Other owners (self-paired keys) are never touched.
+
+**Media proxy (media_proxy.go).** RegisterOwnedRoute(id, node, service, path, owner, gen): refused unless gen is
+current; the dedup key adds the phone and node public keys, so two identities never share a URL (the existing
+same-URL-across-identities test becomes an independent-URLs test) and a refresh is only for the same identity.
+Routes keep owner and gen. serveHTTP enrolls the request (owner, gen, cancel) under the proxy mutex before waiting on
+the stream semaphore, refuses a stale owner (410) there and again after acquiring it; RetirePenOwner removes that
+owner's routes and cancels its enrolled requests in every live proxy (proxies register at creation, before
+publication, and leave after Close). Lock order: owner map (released) -> proxy mutex; never the reverse. defaultProxyDial
+rechecks the request context after closeIdleForNode and before attempt.Dial and closes the attempt synchronously on
+cancel. RegisterRoute (unowned) keeps its behaviour for callers without an owner.
+
+**Native (GoatPenModule.swift/.kt, index.ts).** Function penOwnerGeneration(owner) (sync, Go map read) and
+AsyncFunction retirePenOwner(owner) on the io queue/executor; registerMediaProxyRoute uses RegisterOwnedRoute and
+fetchToSink/upload call SetOpOwner when the options carry owner and ownerGen. index.ts: penOwnerGeneration(owner):
+number | null and retirePenOwner(owner): Promise<number | null> (null: older native).
+
+**JS (penHttpTunnel.ts).** Every request reads the JS owner epoch (per phone key ref, survives
+resetPenHttpAfterResume) before its first await and the native generation before it reads the key; both travel with
+the request (owner, ownerGen). After any await, a moved epoch rejects the request (no result returned, cached, tracked
+or fallen back to). The media URL map is keyed node + phone ref + path and remembers its epoch; peek ignores entries
+of an older epoch. In-flight fetches and registered URLs are tracked per ref (not dropped on resume) so that
+retirePenMediaOwner(ref) can, on any native: raise the JS epoch, drop that ref's URLs, cancel that ref's in-flight
+requests (cancelOpen) and unregister its proxy URLs; then on a native with RetirePenOwner it also retires the native
+generation (bounded wait). Older native: the JS part only, reported as such (limit: a stream already being served
+and a dial already queued for it can finish).
+
+**URL caches (assets.ts, environmentMediaUri.ts).** PenAssetFileKey's Equal/Hash and the environmentMediaUri state
+include the phone key ref and the JS owner epoch, so a restored or re-paired machine and a new account under the same
+ref never reuse a retired URL.
+
+**Sign-out (mobileCloudSession.ts, penMachines.ts).** The cutoff is taken synchronously when signOut starts. The
+identity-queue step deletes the key and, only if that succeeded, awaits retirePenMediaOwner(account ref) (bounded
+2 s) inside the queue, so a new session's key write and its requests start after the retirement; a failure or
+timeout is reported in the sign-out error. The prune passes the cutoff to penMachines (fencePhoneKeyRef), whose
+removeByPhoneKeyRef then removes only records stored by that cutoff, so a new account session's records under the
+same ref survive a slow prune.
+
+**Tests (red first, bounded, no real sign-out, account, secret or device).** Go: owner generation and retire; a stale
+SetOpOwner/RegisterOwnedRoute refused; retire cancels only that owner's queued pool waiter, running exchange, pooled
+dial and media stream while another owner's stream plays on; independent URLs per identity; lookup/registration/sem
+races. TS: epoch captured before awaits rejects stale success and failure; map keyed by ref; retire touches only its
+ref; older-native path; assets and environmentMediaUri keys; sign-out retires after the delete inside the queue,
+before a newer session's key write, not on a delete failure; prune fence. Gates: go test (goat-pen go), vp tests and
+the full mobile suite once, typecheck, discipline, Android Kotlin compile on lidge; iOS compile by the parent.
+
+Known limits to document: Go machine sockets (penSocket, outside scope) are not retired here; an answer already
+received by a dial that finished before the retirement may still start Go's background hint ask (direct.go,
+outside scope; the hints branch fences what it stores).
+
