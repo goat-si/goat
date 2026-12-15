@@ -303,12 +303,42 @@ function needsRepair(source: string): boolean {
   return false;
 }
 
+// The caller's scan pairs dollars without parsing Markdown. Trust a one-line pair only
+// when it lies inside one run of prose text, so no emphasis, link, code span or table
+// cell boundary falls between its dollars (a "$10 … 20$" price pair never does).
+function trustedFormulas(source: string, offset: number, formulas: ReadonlyArray<MarkdownFormula>) {
+  const runs: Array<[number, number]> = [];
+  const collect = (node: Node, prose: boolean) => {
+    const inProse = prose || node.type === "paragraph" || node.type === "heading" || node.type === "tableCell";
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (inProse && node.type === "text" && start !== undefined && end !== undefined) runs.push([start, end]);
+    else if ("children" in node) for (const child of node.children) collect(child, inProse);
+  };
+  collect(maskedParser.parse(source), false);
+  const trusted: MarkdownFormula[] = [];
+  let run = 0;
+  for (const formula of formulas) {
+    const start = formula.start - offset;
+    const end = formula.end - offset;
+    const body = source.slice(start + formula.open, end - formula.close);
+    if (/[\r\n]/.test(body)) {
+      trusted.push(formula);
+      continue;
+    }
+    while (run < runs.length && runs[run]![1] <= start) run++;
+    const span = runs[run];
+    if (span && span[0] <= start && end <= span[1]) trusted.push(formula);
+  }
+  return trusted;
+}
+
 // MD4C reads a typeset formula as one punctuation-bounded atom and a known text
 // dollar as text. Give remark the same view at the same offsets; a dollar of
 // neither kind stays, so the paragraph keeps the cautious formula rules. Pipes
-// stay, so table cells split where MD4C splits them. A formula over several lines
-// keeps its block syntax (a list or quote line inside it still counts) and its
-// blocks stay as authored.
+// and escaped pipes stay, so table cells split where MD4C splits them. A formula
+// over several lines keeps its block syntax (a list or quote line inside it still
+// counts) and its blocks stay as authored.
 function maskFormulas(source: string, offset: number, math: MarkdownMath) {
   const parts: string[] = [];
   const multiline: Array<[number, number]> = [];
@@ -331,7 +361,7 @@ function maskFormulas(source: string, offset: number, math: MarkdownMath) {
     parts.push(
       text(cursor, start),
       "%".repeat(formula.open),
-      lines ? body : body.replace(/[^\s|]/g, "x"),
+      lines ? body : body.replace(/\\\||[^\s|]/g, (part) => (part.length === 2 ? part : "x")),
       "%".repeat(formula.close),
     );
     cursor = end;
@@ -352,15 +382,25 @@ export function commonMarkCjkEmphasisEdits(
 ): Edit[] {
   const offset = markdown.startsWith("\uFEFF") ? 1 : 0;
   const authored = markdown.slice(offset);
-  const mask = math ? maskFormulas(authored, offset, math) : undefined;
+  if (math && !needsRepair(authored)) return [];
+  const mask = math
+    ? maskFormulas(authored, offset, {
+        formulas: trustedFormulas(authored, offset, math.formulas),
+        textDollars: math.textDollars,
+      })
+    : undefined;
   const source = mask ? mask.masked : authored;
   if (!needsRepair(source)) return [];
   const edits: Edit[] = [];
+  let multiline = 0;
   const visit = (node: Node) => {
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
       const start = node.position?.start.offset ?? 0;
       const end = node.position?.end.offset ?? source.length;
-      if (mask?.multiline.some(([from, to]) => from < end && to > start)) return;
+      // Blocks arrive in source order, so one forward cursor finds an overlapping formula.
+      const spans = mask?.multiline ?? [];
+      while (multiline < spans.length && spans[multiline]![1] <= start) multiline++;
+      if (multiline < spans.length && spans[multiline]![0] < end) return;
       for (const edit of blockEdits(source, node, mask?.ends)) {
         edits.push({ start: edit.start + offset, end: edit.end + offset, text: edit.text });
       }

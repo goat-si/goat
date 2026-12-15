@@ -92,8 +92,10 @@ Decisions (the change is limited to prose emphasis around a formula with math on
 
 - nativeMathMarkdown keeps #6066's scan and passes the shared repair
   (`commonMarkCjkEmphasisEdits(markdown, {formulas, textDollars})`) the formulas it hands MD4C and the
-  dollars it escaped. The repair parses a same-length masked copy with remark, without remark-math: a
-  one-line formula is an opaque `%x…x%` atom (pipes kept for table cells), an escaped dollar is text, a
+  dollars it escaped. The repair trusts a one-line formula only inside one prose text run of the plain
+  parse (a price pair across bold, a link or a cell stays cautious) and parses a same-length masked copy
+  with remark, without remark-math: a trusted formula is an opaque `%x…x%` atom (pipes and escaped pipes
+  kept for table cells), an escaped dollar is text, a
   dollar the scan skipped (an indented continuation, a destination, code) keeps the cautious formula
   rules, and blocks holding a multi-line formula stay as authored.
 - Bracket math keeps #6066's one-unit letter rule and adds one case: a dollar formula beside a joiner
@@ -107,16 +109,19 @@ Decisions (the change is limited to prose emphasis around a formula with math on
   and only where the math scan has no code span or fence open.
 
 Review (codex gpt-6.3-astra, high, default tier): rounds on 0e96888003 and 69395a0b42, then fresh final
-reviews on 0d1014d206, 02c5de3084, d496309d5b, 2fe0cedfe6 and e054c039e2. Their P1s (notes tap identity,
-cache reuse, a code-span lookahead, skipped dollars, remark-math on the masked copy, and conversions in
-misread code, destinations and math-off fences) are pinned in note-markdown.test.ts,
+reviews on 0d1014d206, 02c5de3084, d496309d5b, 2fe0cedfe6, e054c039e2 and c2816b4456. Their P1s (notes tap
+identity, cache reuse, a code-span lookahead, skipped dollars, remark-math on the masked copy, conversions
+in misread code, destinations and math-off fences, price pairs across emphasis/links/cells, an erased pipe
+escape) are pinned in note-markdown.test.ts,
 markdownDocument.test.ts and nativeDisplayMarkdown.test.ts; each repro failed on the reviewed head with an
 assertion mismatch or a thrown parse. Fail-before for the bug: 11 display tests failed on 09774ab723.
 
-Differential fuzz against goat2 through the installed MD4C WASM (140,000 cases, broad and biased to the
-report's snippets in lists, quotes, tables, fences, brackets, definitions, CRLF): math off identical
-bytes; math on without a new joiner identical AST; with one (11,787 cases) identical code, links and
-formulas and no new visible text; every streamed prefix equal to one whole pass. Notes copy: 60,000-case
+Differential fuzz against goat2 through the installed MD4C WASM (160,000 cases, broad and biased to the
+report's snippets in lists, quotes, tables, fences, brackets, definitions, price pairs, CRLF): math off
+identical bytes; math on without a new joiner identical AST; with one (15,855 cases) identical code,
+links, table column counts and formulas and no new visible text; every streamed prefix equal to one whole
+pass. Multi-line formula blocks are skipped with one forward cursor (100/200/400 display-plus-prose pairs:
+8.5/17.6/37.1 ms in Node). Notes copy: 60,000-case
 fuzz equal to the goat2 function.
 
 Follow-ups: bold around a formula on an indented list continuation, or with math off, still leaks as on

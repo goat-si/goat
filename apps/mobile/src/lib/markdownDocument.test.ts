@@ -424,3 +424,26 @@ describe("code and destinations the math scan can misread", () => {
     }
   });
 });
+
+describe("dollar pairs that cross Markdown boundaries", () => {
+  it("keeps a price pair across emphasis and a reference link as text", async () => {
+    const markdown = "**$10**부터 [안내][r] **20$**까지\n\n[r]: /guide";
+    // As on goat2: the pair is not a formula, and the second run stays cautious.
+    expect(await displayed(markdown)).toBe("<b>$10</b>부터 <a /guide>안내</a> **20$**까지");
+  });
+
+  it("keeps table columns and links around an escaped pipe in a formula", async () => {
+    const markdown = "| $P(A\\|B)$ | 참고 | 상한 | 비고 |\n|---|---|---|---|\n| **$10** | [자료][r] | **20$**까지 | 면제 |\n\n[r]: https://example.org";
+    const shown = nativeDisplayMarkdown(markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX), true);
+    const rows: string[][] = [];
+    const visit = (node: NativeNode) => {
+      if (node.type === "TableRow") rows.push((node.children ?? []).map((cell) => inline(cell, true, true)));
+      else (node.children ?? []).forEach(visit);
+    };
+    visit(await parseMarkdown(shown, MOBILE_FLAGS));
+    expect(rows).toEqual([
+      ["<m>P(A\\|B)</m>", "참고", "상한", "비고"],
+      ["<b>$10</b>", "<a https://example.org>자료</a>", "**20$**까지", "면제"],
+    ]);
+  });
+});
