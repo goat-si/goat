@@ -17,8 +17,6 @@ import { act, useSyncExternalStore } from "react";
 import { expect, it, vi } from "vite-plus/test";
 // Home's work signals on bot rows are not under test here.
 // Keeping answers for offline is not under test here: the live answer, from a readable computer.
-// No settings sheet is presented over these chats.
-vi.mock("../threads/existing-thread-settings-route", () => ({ useExistingThreadSettingsRouteOwner: () => null }));
 vi.mock("./useKeptPerComputer", () => ({
   useKeptPerComputer: (_kind: string, _environmentId: unknown, live: { data: unknown }) =>
     live.data,
@@ -26,7 +24,11 @@ vi.mock("./useKeptPerComputer", () => ({
 }));
 vi.mock("./useMobileBotRowSignals", () => ({ useMobileBotRowSignals: () => null }));
 // The model sheet hook needs the workspace's settings route provider; useGoatBotSettingsSheet.test covers it.
-vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
+// No settings sheet is presented over these chats.
+vi.mock("./useGoatBotSettingsSheet", () => ({
+  useGoatBotSettingsSheet: () => undefined,
+  useGoatBotPresentedSettingsOwner: () => null,
+}));
 // No computer connected here: the preview reads no bot list.
 vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");

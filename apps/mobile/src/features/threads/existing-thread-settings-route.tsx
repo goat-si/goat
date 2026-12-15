@@ -67,16 +67,6 @@ export function useExistingThreadSettingsRouteSession(): ExistingThreadSettingsR
 }
 
 /**
- * Who owns the presented settings session, or null when none is presented. Re-renders only when the
- * owner changes, not on every prompt or option change the sheet publishes.
- */
-export function useExistingThreadSettingsRouteOwner(): string | null {
-  const store = useExistingThreadSettingsRouteStore();
-  const owner = () => store.getSession()?.ownerId ?? null;
-  return useSyncExternalStore(store.subscribe, owner, owner);
-}
-
-/**
  * Stable actions-only presentation hook (`present`/`clear`) for composers. Does NOT subscribe to
  * `session`, so tapping the model picker never re-renders the root provider or sibling composers.
  */

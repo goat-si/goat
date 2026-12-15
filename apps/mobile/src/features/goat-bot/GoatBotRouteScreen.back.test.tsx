@@ -48,7 +48,7 @@ vi.mock("@react-navigation/native", () => ({
     effect();
   },
 }));
-vi.mock("../threads/existing-thread-settings-route", () => ({ useExistingThreadSettingsRouteOwner: () => null }));
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotPresentedSettingsOwner: () => null }));
 vi.mock("../../lib/android-workspace-navigation", () => ({
   returnToAndroidWorkspaceList: mocks.returnToList,
 }));

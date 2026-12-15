@@ -17,8 +17,8 @@ import {
 import { lazy, Suspense, useEffect, useMemo } from "react";
 import { BackHandler, Keyboard, Platform, Pressable, Text, View } from "react-native";
 import { returnToAndroidWorkspaceList } from "../../lib/android-workspace-navigation";
-import { useExistingThreadSettingsRouteOwner } from "../threads/existing-thread-settings-route";
 import { goatBotSettingsOwnedByRoute } from "./goatBotSettingsSession";
+import { useGoatBotPresentedSettingsOwner } from "./useGoatBotSettingsSheet";
 export { preloadNativeChatFeed } from "./nativeChatFeedLoader";
 import { useSafeGT } from "../../i18n/safeGT";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
@@ -131,7 +131,7 @@ export function GoatBotRouteScreen({
   const navigation = useNavigation();
   const routeKey = useRoute().key;
   const sheetAbove = useNavigationState((state) => goatBotSheetDirectlyAbove(state, routeKey));
-  const sheetOwner = useExistingThreadSettingsRouteOwner();
+  const sheetOwner = useGoatBotPresentedSettingsOwner();
   // oxlint-disable-next-line goat/react-effect-budget -- Handle Android hardware Back on live chat, member fallback views, and cold deep links.
   useEffect(() => {
     if (Platform.OS !== "android" || !focused) return;

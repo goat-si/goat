@@ -70,9 +70,7 @@ vi.mock("@react-navigation/native", () => ({
   useNavigationState: <T,>(select: (state: { index: number; routes: typeof route.stack }) => T) =>
     select({ index: route.navIndex ?? route.stack.length - 1, routes: route.stack }),
 }));
-vi.mock("../threads/existing-thread-settings-route", () => ({
-  useExistingThreadSettingsRouteOwner: () => route.sheetOwner,
-}));
+vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotPresentedSettingsOwner: () => route.sheetOwner }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => route.active && route.foreground,
   useAppForeground: () => route.foreground,
