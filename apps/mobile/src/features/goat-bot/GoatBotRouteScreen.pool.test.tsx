@@ -312,3 +312,30 @@ it("publishes all three real buttons at roster readiness without a frame barrier
     vi.unstubAllGlobals();
   }
 });
+
+it("can recover a deep-linked member from a partial answer without opening main", async () => {
+  const { host, registry, show, unmount } = mountRoute(frame("9"), "writer9");
+  const owner = { clusterId: "fleet", generation: "9", rosterRevision: "1", nodeId: "desk" };
+  const response = channelEnvironment.listBots({
+    environmentId: env, input: { includeDeleted: true, expectedPoolOwner: owner },
+  }) as Atom.Writable<unknown>;
+  const bots = ["goat", "reviewer", "writer"].map((name) => ({
+    botId: name + "9", name, purpose: "", state: "active", role: name === "goat" ? "main" : "member",
+    environmentId: env, sessionThreadId: name + "-chat-9",
+  }));
+  try {
+    await show();
+    await act(async () => registry.set(response, AsyncResult.success({ bots: bots.slice(0, 1) })));
+    expect(visit).not.toHaveBeenCalled();
+    const retry = host.querySelector<HTMLButtonElement>('button[aria-label="Try again"]');
+    expect(retry).not.toBeNull();
+    const refresh = vi.spyOn(registry, "refresh");
+    act(() => retry?.click());
+    expect(refresh).toHaveBeenCalledWith(response);
+    await act(async () => registry.set(response, AsyncResult.success({ bots })));
+    expect(host.textContent).toBe("writer-chat-9");
+    expect(visit).toHaveBeenCalledTimes(1);
+  } finally {
+    await unmount();
+  }
+});

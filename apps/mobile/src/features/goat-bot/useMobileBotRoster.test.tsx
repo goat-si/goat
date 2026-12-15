@@ -567,3 +567,42 @@ it("retries a failed Hub roster once per owner even when the computer is unchang
     vi.useRealTimers();
   }
 });
+
+it("rechecks a main-only answer through a secondary without declaring the mapped member missing", async () => {
+  vi.useFakeTimers();
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  state.poolRoute = {
+    environmentId: "env", sourceId: "env", mainId: "main",
+    owner: { clusterId: "c", nodeId: "hub", generation: "1", rosterRevision: "2",
+      roster: { "origin/main": "main", "origin/member": "member" } },
+  };
+  const bot = (id: string) => ({
+    botId: id, role: id, name: id, environmentId: "env",
+    state: "active", sessionThreadId: "goat2-remote:hub:" + id,
+  });
+  state.bots = [bot("main")];
+  let missing = false;
+  function Member() {
+    missing = useMobileGoatBotMember("member", "env").missing;
+    return <Probe />;
+  }
+  root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root?.render(<Member />));
+    expect(missing).toBe(false);
+    expect(value.waitingForRoster).toBe(true);
+    expect(value.canRetryBots).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    await act(async () => root?.render(<Member />));
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    state.bots = [bot("main"), bot("member")];
+    await act(async () => root?.render(<Member />));
+    expect(memberNames()).toEqual(["member"]);
+    expect(value.canRetryBots).toBe(false);
+    expect(value.waitingForRoster).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});

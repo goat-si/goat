@@ -552,7 +552,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const homeOffline = roster.environmentId !== null && roster.connected === false;
   const listFailed = roster.connected && !!roster.error;
-  const retryList = listFailed && roster.canRetryBots;
+  const retryList = roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots;
   const loadingHome = (roster.connected && roster.membersUnknown) ||
     (roster.waitingForRoster && onlineMachines > 0 && workspace.state?.networkStatus !== "offline");
   const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;

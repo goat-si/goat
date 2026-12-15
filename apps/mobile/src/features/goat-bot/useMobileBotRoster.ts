@@ -91,6 +91,10 @@ function useMobileBotProfiles(botId?: string) {
     if (!poolRoute) return listed?.bots;
     return live && listed ? poolProfiles(poolRoute, live) : undefined;
   }, [supportsProfiles, listed, live, poolRoute]);
+  // A relay can return the main profile while a mapped member is still absent.
+  // Only the elected owner's full set can establish that a member is missing.
+  const incomplete = owner !== undefined && bots !== undefined &&
+    bots.length < Object.keys(owner.roster).length;
   // A refused pairing removes the route. Keep its label for the denial only,
   // without using it as a roster or chat destination.
   const refusal = poolRoute === null
@@ -109,6 +113,7 @@ function useMobileBotProfiles(botId?: string) {
     profiles,
     kept,
     bots,
+    incomplete,
     loadingHome: home.prefsLoading,
   };
 }
@@ -129,6 +134,7 @@ export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }
     profiles,
     kept,
     bots,
+    incomplete,
     loadingHome,
   } = useMobileBotProfiles();
   const denied = queryDenied(profiles.cause);
@@ -180,11 +186,11 @@ export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }
   const retryKey = environmentId === null ? null :
     JSON.stringify([environmentId, owner ? expectedOwner(owner) : null]);
   const retry =
-    (readable || restarting) && !denied && profiles.error !== null && !profiles.isPending
+    (readable || restarting) && !denied && (profiles.error !== null || incomplete) && !profiles.isPending
       ? profiles.refresh
       : null;
-  const settled = profiles.successResult !== null;
-  // oxlint-disable-next-line goat/react-effect-budget -- One retry per active Home and roster revision after a transport failure. Cancel on background, unmount or refusal.
+  const settled = profiles.successResult !== null && !incomplete;
+  // oxlint-disable-next-line goat/react-effect-budget -- Retry an incomplete or failed read once per active Home and revision. Cancel on background, unmount or refusal.
   useEffect(() => {
     if (!active || !connected || settled) {
       retried.current = null;
@@ -221,7 +227,7 @@ export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }
     restoring: summary === undefined || loadingHome,
     // Fleet presence is independent of the selected Home and its owner-bound read.
     waitingForRoster: !refusal && !denied &&
-      (poolRoute === null || (profiles.isPending && !summary?.bots && bots === undefined)),
+      (incomplete || poolRoute === null || (profiles.isPending && !summary?.bots && bots === undefined)),
     readable,
     groups,
     supportsMembers,
@@ -255,7 +261,7 @@ const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
  * once the roster has answered, so it never falls back to main.
  */
 export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironmentId?: string) {
-  const { selected, environmentId, capabilities, profiles, bots, connected, poolRoute, refusal } = useMobileBotProfiles(botId);
+  const { selected, environmentId, capabilities, profiles, bots, connected, poolRoute, refusal, incomplete } = useMobileBotProfiles(botId);
   // Hold a logical selection while the elected owner remaps physical ids. A different
   // cluster or a missing mapping must never silently open a namesake.
   const request = JSON.stringify([rosterEnvironmentId, botId]);
@@ -282,6 +288,8 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
       : (listedBots.find((bot) => bot.role === "member" && bot.botId === physical) ?? null);
   return {
     member,
+    retryMember: connected && !moved && !refused && !refusal && !unsupported &&
+      !profiles.isPending && (incomplete || profiles.error != null) ? profiles.refresh : null,
     main: botRosterGroups(listedBots).main,
     listedBots,
     refusedBy: refusal && (!rosterEnvironmentId || rosterEnvironmentId === refusal.environmentId || previous)
@@ -292,6 +300,6 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
       member === null &&
       (unsupported ||
         (moved && environmentId !== null) ||
-        (bots !== undefined && (!connected || (!profiles.isPending && profiles.isSuccess)))),
+        (bots !== undefined && !incomplete && (!connected || (!profiles.isPending && profiles.isSuccess)))),
   };
 }
