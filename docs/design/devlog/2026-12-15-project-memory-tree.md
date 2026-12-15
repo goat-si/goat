@@ -1,0 +1,9 @@
+# Project memory names and navigation
+
+Base 4f6ac622f7ff220a2d9c3f48b9fdc251c012f131. C3, no wire or path changes.
+
+- apps/web/src/settings/MemorySettingsPage.tsx:90 starts projects open. MemoryFileTree.tsx:362 also treats work/ as open. Replace aliases with canonical keys and save explicit disclosure choices per host in versioned browser storage. Start projects and children closed. Selection, reload and filtering must never mutate those choices. Use a temporary flat match list for local search.
+- Group roots and shards by stable project key, never by display name. Keep work notes and unmatched files selectable by original path. Native buttons with visible focus, disclosure state, counts, ellipsis, size and date fit the existing themed tree. Suppress generated IDs in row text even against old hosts. Use localized fallback labels.
+- crates/goat2-host-memory/src/memory/labels.rs:40 only handles roots. Resolve members through the same unique catalog slug, falling back to projectName from goat2-memory content labels. Keep root name behavior. Member subtitle identifies the project. Prefer authored title, H1, topic or a readable numbered section. Ignore generated UUID titles and continuation links.
+- dream/page_family.rs:594 copies generated titles. Enrich project outputs before transaction hashes and journal staging, including unsplit pages, and normal service edits before store validation. Preserve custom fields, user titles, body, paths, CAS, replay and sync. Never mutate on list or rewrite recovery payloads. No provider or host-core edits.
+- Verify legacy read stability, new and updated saves, split/recovery, 32-shard navigation and persisted choices. Run both memory suites, Clippy, formatting, layers, Web unit and Chromium with both themes, catalogs, typecheck, lint, ratchets, bundle and discipline.
