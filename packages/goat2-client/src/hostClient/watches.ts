@@ -1,7 +1,7 @@
 // HostClient layer 6: host capability watches, computer use, and pull request, VCS status/branch, preview frame and live view subscriptions.
 // Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
 import { type HostCapabilityField } from "../computerUsePermissions.ts";
-import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type LiveViewRemoteGuardAction, type LiveViewRemoteState, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef, type SignInChangeKind } from "@goat2/contracts-rs";
+import { remoteThreadOp, type BoardEpoch, type BoardId, type BoardUpdate, type BoardWsAction, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type LiveViewRemoteGuardAction, type LiveViewRemoteState, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef, type SignInChangeKind } from "@goat2/contracts-rs";
 import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
 import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
 import { type CommandResult } from "../wire.ts";
@@ -158,6 +158,28 @@ export abstract class HostClientWatches extends HostClientFeeds {
   }
   protected notifyLiveViewRemoteListeners(state: LiveViewRemoteState): void {
     notifyListeners(this.liveViewRemoteListeners, state, (error) => this.platform.error("live_view_remote_changed listener threw:", error));
+  }
+  /** Watch a thread board (capability board_ws/1): `answer` is the subscribe's command_result
+   * (`value.boardSubscription`, no summary when the owner has no board yet), then `onUpdate` hears each
+   * `board_update` committed after its `afterSeq`. Pass the last `seq` and epoch shown to resume after a reconnect;
+   * a `resync` update ends the watch. One watch per board on this client: a new one replaces the old. */
+  subscribeBoard(boardId: BoardId, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }): { readonly answer: Promise<CommandResult>; readonly close: () => void } {
+    this.boardListeners.set(boardId, onUpdate);
+    const answer = awaitHostAnswer(this.answerPort, {
+      frame: (reqId) => ({ type: "subscribe_board", reqId, boardId, ...(cursor ?? {}) }),
+      timeoutMs: this.commandTimeoutMs,
+    });
+    const close = () => {
+      if (this.boardListeners.get(boardId) !== onUpdate) return;
+      this.boardListeners.delete(boardId);
+      void awaitHostAnswer(this.answerPort, { frame: (reqId) => ({ type: "unsubscribe_board", reqId, boardId }), timeoutMs: this.commandTimeoutMs });
+    };
+    return { answer, close };
+  }
+  /** One board action as the person (post, plan_update, read, members, summary, list_for_thread, join_thread, ...);
+   * the answer's `value.boardAction` is the result, a refusal's `error.reason` the board error code. */
+  boardAction(action: BoardWsAction): Promise<CommandResult> {
+    return this.command({ type: "board_action", action });
   }
   /** Subscribe to real-time `temporary_web_session_alert` notifications pushed by the host. */
   subscribeTemporaryWebSessionAlert(cb: (alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void): () => void {

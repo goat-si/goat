@@ -39,8 +39,11 @@ use tokio::task::JoinHandle;
 use super::{Tx, send};
 use crate::store::ThreadStore;
 
-/// How often a watched board's summary is compared, for changes the effect hub does not announce.
+/// How often a watched board's summary is compared, for changes the effect hub does not announce,
+/// and how long a subscription waits before it retries a read that failed.
 pub(super) const BOARD_TICK: Duration = Duration::from_secs(2);
+/// Board actions one connection runs at once; another is refused with `busy`.
+pub(super) const BOARD_ACTIONS_IN_FLIGHT: usize = 4;
 
 type Watched = HashMap<BoardId, Watch>;
 
@@ -185,30 +188,69 @@ async fn tick(watched: Weak<Mutex<Watched>>, runtime: Weak<HostBoardRuntime>) {
     }
 }
 
-/// One connection's board subscriptions; dropping it (the connection closed) ends them all.
-#[derive(Default)]
+/// One running subscription of a connection.
+struct Sub {
+    handle: JoinHandle<()>,
+    /// False once replaced or unsubscribed: its queued frames are not written.
+    live: Arc<AtomicBool>,
+    req_id: String,
+    /// The subscribe was answered (by the task, or by [BoardConn::remove] when it ended first).
+    answered: Arc<AtomicBool>,
+}
+
+impl Sub {
+    fn end(&self) {
+        self.live.store(false, Ordering::SeqCst);
+        self.handle.abort();
+    }
+}
+
+/// One connection's board subscriptions and its action slots; dropping it (the connection closed)
+/// ends every subscription.
 pub(super) struct BoardConn {
-    subs: HashMap<BoardId, (JoinHandle<()>, Arc<AtomicBool>)>,
+    subs: HashMap<BoardId, Sub>,
+    actions: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for BoardConn {
+    fn default() -> Self {
+        Self {
+            subs: HashMap::new(),
+            actions: Arc::new(tokio::sync::Semaphore::new(BOARD_ACTIONS_IN_FLIGHT)),
+        }
+    }
 }
 
 impl BoardConn {
-    fn remove(&mut self, board_id: &BoardId) -> bool {
-        match self.subs.remove(board_id) {
-            Some((handle, live)) => {
-                live.store(false, Ordering::SeqCst);
-                handle.abort();
-                true
+    /// Ends the board's subscription; a subscribe it had not answered yet is answered `cancelled`.
+    fn remove(&mut self, tx: &Tx, board_id: &BoardId) {
+        if let Some(sub) = self.subs.remove(board_id) {
+            sub.end();
+            if !sub.answered.swap(true, Ordering::SeqCst) {
+                send(
+                    tx,
+                    HostFrame::command_err(
+                        sub.req_id,
+                        CommandError {
+                            code: AgentSurfaceErrorCode::Cancelled,
+                            reason: "cancelled".into(),
+                            message:
+                                "the subscription was replaced or ended before it was answered"
+                                    .into(),
+                            retryable: false,
+                            details: None,
+                        },
+                    ),
+                );
             }
-            None => false,
         }
     }
 }
 
 impl Drop for BoardConn {
     fn drop(&mut self) {
-        for (handle, live) in self.subs.values() {
-            live.store(false, Ordering::SeqCst);
-            handle.abort();
+        for sub in self.subs.values() {
+            sub.end();
         }
     }
 }
@@ -287,8 +329,8 @@ pub(super) fn serve(
             after_seq,
             epoch,
         } => {
-            conn.remove(&board_id);
-            conn.subs.retain(|_, (handle, _)| !handle.is_finished());
+            conn.remove(tx, &board_id);
+            conn.subs.retain(|_, sub| !sub.handle.is_finished());
             if conn.subs.len() >= BOARD_WS_MAX_SUBSCRIPTIONS {
                 let error = BoardServiceError::new(
                     BoardErrorCode::RateLimited,
@@ -299,19 +341,43 @@ pub(super) fn serve(
                 send(tx, HostFrame::command_err(req_id, command_error(&error)));
                 return;
             }
+            let answer = Answer {
+                tx: tx.clone(),
+                req_id: req_id.clone(),
+                answered: Arc::new(AtomicBool::new(false)),
+            };
+            let answered = answer.answered.clone();
             let tx = tx.tagged();
             let live = tx.live.clone().unwrap_or_default();
             let id = board_id.clone();
             let handle = tokio::spawn(async move {
-                watch_board(hub, tx, req_id, id, after_seq, epoch).await;
+                watch_board(hub, tx, answer, id, after_seq, epoch).await;
             });
-            conn.subs.insert(board_id, (handle, live));
+            conn.subs.insert(
+                board_id,
+                Sub {
+                    handle,
+                    live,
+                    req_id,
+                    answered,
+                },
+            );
         }
         Taken::Unsubscribe { req_id, board_id } => {
-            conn.remove(&board_id);
+            conn.remove(tx, &board_id);
             send(tx, HostFrame::command_ok(req_id, CommandValue::default()));
         }
         Taken::Action { req_id, action } => {
+            let Ok(slot) = conn.actions.clone().try_acquire_owned() else {
+                let error = BoardServiceError::new(
+                    BoardErrorCode::Busy,
+                    format!(
+                        "a connection runs at most {BOARD_ACTIONS_IN_FLIGHT} board actions at once"
+                    ),
+                );
+                send(tx, HostFrame::command_err(req_id, command_error(&error)));
+                return;
+            };
             let tx = tx.clone();
             tokio::spawn(async move {
                 let frame = match act(&hub, store.as_ref(), action).await {
@@ -324,9 +390,29 @@ pub(super) fn serve(
                     ),
                     Err(error) => HostFrame::command_err(req_id, command_error(&error)),
                 };
+                drop(slot);
                 send(&tx, frame);
             });
         }
+    }
+}
+
+/// The answer a subscribe is owed, sent on the connection's own queue (never dropped with the
+/// subscription), at most once.
+struct Answer {
+    tx: Tx,
+    req_id: String,
+    answered: Arc<AtomicBool>,
+}
+
+impl Answer {
+    /// Sends the answer unless the subscription was already ended (and answered) by the connection.
+    fn send(self, frame: impl FnOnce(String) -> HostFrame) -> bool {
+        if self.answered.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        send(&self.tx, frame(self.req_id));
+        true
     }
 }
 
@@ -419,7 +505,20 @@ fn loses_place(code: BoardErrorCode) -> bool {
 struct Cursor {
     after_seq: u64,
     epoch: Option<BoardEpoch>,
+    /// The summary last sent (or answered with the subscribe).
     summary: Option<BoardSummary>,
+    /// The plan revision last sent (or the one the client already had); a failed plan read leaves it.
+    plan_revision: Option<u64>,
+}
+
+/// What a catch-up left to do.
+enum Step {
+    /// Everything committed so far was sent: wait for the next nudge.
+    Idle,
+    /// A read failed for a passing reason: try again after [BOARD_TICK] (or at the next nudge).
+    Retry,
+    /// The subscription ended (a lost cursor, or the client left).
+    Ended,
 }
 
 /// One subscription: answers the subscribe, then sends what commits after the cursor until the
@@ -427,7 +526,7 @@ struct Cursor {
 async fn watch_board(
     hub: Arc<BoardHub>,
     tx: Tx,
-    req_id: String,
+    answer: Answer,
     board_id: BoardId,
     after_seq: Option<u64>,
     epoch: Option<BoardEpoch>,
@@ -438,7 +537,7 @@ async fn watch_board(
     let summary = match service.summary(&BoardCaller::Person, &board_id).await {
         Ok(summary) => summary,
         Err(error) => {
-            send(&tx, HostFrame::command_err(req_id, command_error(&error)));
+            answer.send(|req_id| HostFrame::command_err(req_id, command_error(&error)));
             return;
         }
     };
@@ -453,69 +552,85 @@ async fn watch_board(
                 query: None,
             };
             if let Err(error) = service.read(&BoardCaller::Person, probe).await {
-                send(&tx, HostFrame::command_err(req_id, command_error(&error)));
+                answer.send(|req_id| HostFrame::command_err(req_id, command_error(&error)));
                 return;
             }
             Cursor {
                 after_seq: seq,
                 epoch,
                 summary: None,
+                plan_revision: None,
             }
         }
         (Some(_), None) => {
             let error = BoardServiceError::new(BoardErrorCode::NotFound, "no such board");
-            send(&tx, HostFrame::command_err(req_id, command_error(&error)));
+            answer.send(|req_id| HostFrame::command_err(req_id, command_error(&error)));
             return;
         }
         (None, Some(summary)) => Cursor {
             after_seq: summary.high_water,
             epoch: Some(summary.epoch.clone()),
             summary: Some(summary.clone()),
+            plan_revision: Some(summary.plan_revision),
         },
         (None, None) => Cursor {
             after_seq: 0,
             epoch: None,
             summary: None,
+            plan_revision: None,
         },
     };
-    send(
-        &tx,
+    let subscription = BoardSubscription {
+        board_id: board_id.clone(),
+        summary,
+        after_seq: cursor.after_seq,
+    };
+    // On the connection's own queue, before any update of this subscription (one queue, in order).
+    let answered = answer.send(|req_id| {
         HostFrame::command_ok(
             req_id,
             CommandValue {
-                board_subscription: Some(Box::new(BoardSubscription {
-                    board_id: board_id.clone(),
-                    summary,
-                    after_seq: cursor.after_seq,
-                })),
+                board_subscription: Some(Box::new(subscription)),
                 ..CommandValue::default()
             },
-        ),
-    );
+        )
+    });
+    if !answered {
+        return;
+    }
     loop {
         if retired(&tx) {
             return;
         }
-        if !catch_up(&service, &tx, &board_id, &mut cursor).await {
-            return;
-        }
-        if nudges.changed().await.is_err() {
+        let changed = match catch_up(&service, &tx, &board_id, &mut cursor).await {
+            Step::Ended => return,
+            Step::Idle => nudges.changed().await,
+            Step::Retry => tokio::select! {
+                changed = nudges.changed() => changed,
+                () = tokio::time::sleep(BOARD_TICK) => Ok(()),
+            },
+        };
+        if changed.is_err() {
             return;
         }
     }
 }
 
-/// Sends everything committed after the cursor, then the plan and summary when they changed. False
-/// when the subscription ended.
+/// Sends everything committed after the cursor, then the plan and summary when they changed.
 async fn catch_up(
     service: &Arc<dyn BoardService>,
     tx: &Tx,
     board_id: &BoardId,
     cursor: &mut Cursor,
-) -> bool {
-    let Ok(Some(before)) = service.summary(&BoardCaller::Person, board_id).await else {
-        // Not created yet, or a passing failure: the next nudge looks again.
-        return true;
+) -> Step {
+    let before = match service.summary(&BoardCaller::Person, board_id).await {
+        Ok(Some(summary)) => summary,
+        // Not created yet: its creation or first post nudges (or the tick sees it).
+        Ok(None) => return Step::Idle,
+        Err(error) => {
+            tracing::warn!(code = ?error.code(), "board live summary failed; retrying");
+            return Step::Retry;
+        }
     };
     let epoch = cursor.epoch.get_or_insert_with(|| before.epoch.clone());
     if *epoch != before.epoch {
@@ -525,13 +640,13 @@ async fn catch_up(
         );
         body.current_epoch = Some(before.epoch);
         resync(tx, board_id, body);
-        return false;
+        return Step::Ended;
     }
     let epoch = epoch.clone();
     while before.high_water > cursor.after_seq {
         tx.wait_drained().await;
         if retired(tx) {
-            return false;
+            return Step::Ended;
         }
         let input = BoardReadInput {
             board_id: board_id.clone(),
@@ -544,11 +659,11 @@ async fn catch_up(
             Ok(page) => page,
             Err(error) if loses_place(error.code()) => {
                 resync(tx, board_id, *error.body);
-                return false;
+                return Step::Ended;
             }
             Err(error) => {
-                tracing::warn!(code = ?error.code(), "board live read failed; the next change retries");
-                return true;
+                tracing::warn!(code = ?error.code(), "board live read failed; retrying");
+                return Step::Retry;
             }
         };
         for event in page.events {
@@ -559,19 +674,22 @@ async fn catch_up(
             break;
         }
     }
-    let Ok(Some(after)) = service.summary(&BoardCaller::Person, board_id).await else {
-        return true;
+    let after = match service.summary(&BoardCaller::Person, board_id).await {
+        Ok(Some(summary)) => summary,
+        Ok(None) => return Step::Idle,
+        Err(_) => return Step::Retry,
     };
-    let plan_changed = cursor
-        .summary
-        .as_ref()
-        .is_none_or(|seen| seen.plan_revision != after.plan_revision);
-    if plan_changed && after.plan_revision > 0 {
+    let mut step = Step::Idle;
+    if after.plan_revision > 0 && cursor.plan_revision != Some(after.plan_revision) {
         let input = BoardPlanReadInput {
             board_id: board_id.clone(),
         };
-        if let Ok(read) = service.plan_read(&BoardCaller::Person, input).await {
-            update(tx, board_id, BoardUpdate::Plan { plan: read.plan });
+        match service.plan_read(&BoardCaller::Person, input).await {
+            Ok(read) => {
+                cursor.plan_revision = Some(read.plan.revision);
+                update(tx, board_id, BoardUpdate::Plan { plan: read.plan });
+            }
+            Err(_) => step = Step::Retry,
         }
     }
     if cursor.summary.as_ref() != Some(&after) {
@@ -584,7 +702,7 @@ async fn catch_up(
         );
         cursor.summary = Some(after);
     }
-    true
+    step
 }
 
 /// Sends one event, and the membership it changed when it is a join or a leave.
@@ -760,8 +878,15 @@ async fn list_for_thread(
     let mut candidates = runtime
         .with_store(move |_| {
             let mut boards = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&root) {
-                for entry in entries.flatten() {
+            let entries = match std::fs::read_dir(&root) {
+                Ok(entries) => entries,
+                // No thread has a folder yet: no boards.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(boards),
+                Err(error) => return Err(error.into()),
+            };
+            {
+                for entry in entries {
+                    let entry = entry?;
                     let name = entry.file_name();
                     let Some(name) = name.to_str() else { continue };
                     // A board folder is a real folder; a link is never followed.
@@ -785,8 +910,12 @@ async fn list_for_thread(
             board_id: board_id.clone(),
             include_inactive: false,
         };
-        let Ok(members) = service.members(&BoardCaller::Person, input).await else {
-            continue;
+        let members = match service.members(&BoardCaller::Person, input).await {
+            Ok(members) => members,
+            // A folder that holds no readable board (removed meanwhile, or not a board) is skipped;
+            // a storage failure is the caller's error, never a silently shorter list.
+            Err(error) if error.code() == BoardErrorCode::NotFound => continue,
+            Err(error) => return Err(error),
         };
         let Some(membership) = members
             .members

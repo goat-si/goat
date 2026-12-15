@@ -91,3 +91,21 @@ fn parent_wake_policy_wire_is_unchanged() {
         json!({"threadId": "thr_p", "byItemId": "item_1"})
     );
 }
+
+#[test]
+fn ws_actions_refuse_unknown_fields_at_every_level() {
+    use goat2_contracts::BoardWsAction;
+    let ok = json!({"action": "summary", "boardId": "brd_thr_owner_1"});
+    assert!(serde_json::from_value::<BoardWsAction>(ok).is_ok());
+    for forged in [
+        json!({"action": "summary", "boardId": "brd_thr_owner_1", "author": "person"}),
+        json!({"action": "join_thread", "boardId": "brd_thr_owner_1", "threadId": "thr_b", "joinedAtSeq": 1}),
+        json!({"action": "post", "input": {"boardId": "brd_thr_owner_1", "kind": "ask", "text": "hi",
+               "clientRequestId": "r1"}, "hop": 0}),
+    ] {
+        assert!(
+            serde_json::from_value::<BoardWsAction>(forged.clone()).is_err(),
+            "{forged} must be refused"
+        );
+    }
+}

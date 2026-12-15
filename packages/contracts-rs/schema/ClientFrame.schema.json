@@ -639,6 +639,7 @@
       "description": "A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.\n\nThe WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,\n`join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the\nperson's explicit hand-off of one thread onto a board.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "post",
@@ -655,6 +656,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "ack",
@@ -671,6 +673,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "join",
@@ -687,6 +690,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "leave",
@@ -703,6 +707,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "plan_update",
@@ -719,6 +724,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "`board.read` as the person: every event, members' pre-join history included.",
           "properties": {
             "action": {
@@ -736,6 +742,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "members",
@@ -752,6 +759,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "plan_read",
@@ -768,6 +776,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The board's summary, or none when the owner never created one (nothing is created).",
           "properties": {
             "action": {
@@ -785,6 +794,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The boards a thread owns or is an active member of.",
           "properties": {
             "action": {
@@ -802,6 +812,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "The person enrols `threadId` on the board as an explicit member: it sees only what is posted\nfrom its join on (`joinedAtSeq = highWater + 1`). Both threads must exist on this host and share\na trust partition; the owner's board is created when it has none yet. Moving a thread under\nanother never enrols it by itself.",
           "properties": {
             "action": {

@@ -763,7 +763,8 @@ pub struct BoardSummary {
 #[serde(
     tag = "action",
     rename_all = "snake_case",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum BoardWsAction {
     Post {
