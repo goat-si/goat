@@ -40,18 +40,20 @@ fn authorize_caller(
             false,
         )));
     }
-    host.bot_channels().ok_or_else(|| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::Unavailable,
-            if discord {
-                "discord_not_connected"
-            } else {
-                "telegram_not_connected"
-            },
-            "Channel tools are unavailable on this host.",
-            false,
-        ))
-    })
+    host.bot_channels()
+        .filter(|_| host.bot_channels_enabled())
+        .ok_or_else(|| {
+            Box::new(SurfaceResult::err(
+                ErrorCode::Unavailable,
+                if discord {
+                    "discord_not_connected"
+                } else {
+                    "telegram_not_connected"
+                },
+                "Channel tools are unavailable on this host.",
+                false,
+            ))
+        })
 }
 
 pub(super) async fn channel_action(

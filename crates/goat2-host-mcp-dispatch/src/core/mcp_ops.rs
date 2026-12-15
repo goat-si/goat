@@ -290,10 +290,16 @@ impl McpHost for McpSurface {
         )
     }
     fn discord_tool_gate(&self) -> goat2_contracts::DiscordToolGate {
+        if !self.bot_channels_enabled() {
+            return Default::default();
+        }
         self.bot_channels()
             .map_or_else(Default::default, |m| m.discord_tools().gate())
     }
     fn telegram_tool_gate(&self) -> goat2_contracts::TelegramToolGate {
+        if !self.bot_channels_enabled() {
+            return Default::default();
+        }
         self.bot_channels()
             .map_or_else(Default::default, |m| m.telegram_tools().gate())
     }

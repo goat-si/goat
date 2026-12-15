@@ -789,7 +789,9 @@ impl Actor {
                             crate::channels::slack_runtime::runtime(&host)
                                 .as_ref()
                                 .map(|rt| rt.tools()),
-                            host.bot_channels().as_deref(),
+                            host.bot_channels()
+                                .as_deref()
+                                .filter(|_| host.bot_channels_enabled()),
                         ),
                         artifacts: session_skills
                             .built_in_skills
