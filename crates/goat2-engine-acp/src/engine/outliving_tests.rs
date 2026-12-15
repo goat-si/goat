@@ -570,8 +570,20 @@ async fn swarm_inboxes_late_batch_input_and_replay_keep_worker_identity() {
     swarm_inboxes(SwarmCase::LateInput).await;
 }
 
+#[tokio::test]
+async fn swarm_inbox_only_identical_prompts_bind_both_workers() {
+    swarm_inboxes(SwarmCase::InboxOnly).await;
+}
+
+#[tokio::test]
+async fn swarm_inbox_roster_keeps_working_sibling_live_until_parked() {
+    swarm_inboxes(SwarmCase::Roster).await;
+}
+
 #[derive(PartialEq)]
 enum SwarmCase {
+    InboxOnly,
+    Roster,
     Staggered,
     Simultaneous,
     Identical,
@@ -582,7 +594,7 @@ enum SwarmCase {
 // process or timer-based ordering: the second worker finishes only after the first item arrives.
 async fn swarm_inboxes(case: SwarmCase) {
     let staggered = matches!(case, SwarmCase::Staggered | SwarmCase::LateInput);
-    let identical = case == SwarmCase::Identical;
+    let identical = matches!(case, SwarmCase::Identical | SwarmCase::InboxOnly);
     use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
     use crate::agents::antigravity_auth::AntigravityProfile;
     const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
@@ -628,7 +640,8 @@ async fn swarm_inboxes(case: SwarmCase) {
         write(
             brain(id).join("messages/launch.json"),
             json!({
-                "sender": PARENT, "recipient": id, "sourceMetadata":{"tool":{
+                "sender": PARENT, "recipient": id, "content": (case == SwarmCase::InboxOnly).then_some("audit"),
+                "sourceMetadata":{"tool":{
                     "conversationId": PARENT, "toolCall":{"name":"swarm","id":"batch"}
                 }}
             }),
@@ -639,7 +652,7 @@ async fn swarm_inboxes(case: SwarmCase) {
         let response = json!({
             "step_index":1, "type":"PLANNER_RESPONSE","status":"DONE","content":answer,"tool_calls":[]
         });
-        if identical {
+        if case == SwarmCase::Identical {
             std::fs::write(
                 brain(id).join("logs/transcript.jsonl"),
                 format!("{prompt}\n{response}\n"),
@@ -655,7 +668,7 @@ async fn swarm_inboxes(case: SwarmCase) {
         (["audit-1", "audit-2"], ["@audit-1", "@audit-2"])
     };
     for (index, id) in [CHILD_A, CHILD_B].into_iter().enumerate() {
-        if identical {
+        if case == SwarmCase::Identical {
             write(brain(id).join("logs/transcript.jsonl"), prompt.clone());
         }
         let role = roles[index];
@@ -665,6 +678,26 @@ async fn swarm_inboxes(case: SwarmCase) {
                 "conversationId":id, "spawnStepIndex":index,
                 "subagentDescriptor":{"role":format!("Swarm Worker ({role})")}
             }),
+        );
+    }
+    let roster = |mode: &str| {
+        write(
+            brain(PARENT).join("swarm/members.json"),
+            json!({"members": {
+                "audit-1":{"conversation_id":CHILD_A,"role":"worker","wake_mode":mode},
+                "audit-2":{"conversation_id":CHILD_B,"role":"worker","wake_mode":"mentions"}
+            }}),
+        );
+    };
+    if case == SwarmCase::Roster {
+        done(CHILD_A, "first answer");
+        roster("working");
+        assert!(
+            shared
+                .flavor
+                .subagent_child_idle(PARENT, CHILD_A, &str::to_owned)
+                .is_none(),
+            "a working member's DONE step does not finish the worker"
         );
     }
     let notify = |update: Value| {
@@ -750,7 +783,11 @@ async fn swarm_inboxes(case: SwarmCase) {
     if staggered {
         launch(CHILD_A);
     }
-    done(CHILD_A, "first answer");
+    if case == SwarmCase::Roster {
+        roster("mentions");
+    } else {
+        done(CHILD_A, "first answer");
+    }
     let last = next_subagent_item(&mut rx).await;
     assert_ne!(first.id, last.id);
     assert_eq!(last.title.as_deref(), Some(titles[0]));

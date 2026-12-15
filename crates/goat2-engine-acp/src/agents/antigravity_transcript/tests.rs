@@ -1444,3 +1444,40 @@ fn swarm_inboxes_reject_foreign_ambiguous_and_mixed_launches() {
         "conflict cannot make B unique"
     );
 }
+
+#[test]
+fn swarm_inbox_reports_and_kills_apply_only_to_the_matching_conversation() {
+    const PARENT: &str = "4bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    const WORKER: &str = "00000002-8454-440f-8cd8-e7a90e0bc654";
+    const SIBLING: &str = "00000003-8454-440f-8cd8-e7a90e0bc654";
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile
+        .path()
+        .join(format!("antigravity-acp/brain/{PARENT}/.system_generated"));
+    let inbox = root.join("messages");
+    let roster = root.join("swarm/members.json");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(roster.parent().unwrap()).unwrap();
+    let state = |id| swarm_state(profile.path(), PARENT, id);
+    std::fs::write(&roster, "{").unwrap();
+    assert!(matches!(state(WORKER), Some(SwarmState::Working)));
+    std::fs::write(
+        &roster,
+        json!({"members":{
+            "red":{"conversation_id":WORKER,"wake_mode":"working"},
+            "blue":{"conversation_id":SIBLING,"phase":"KILLED","wake_mode":"working"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(matches!(state(SIBLING), Some(SwarmState::Killed)));
+    let report = |msg: Value| std::fs::write(inbox.join("notice.json"), msg.to_string()).unwrap();
+    report(json!({"sender": SIBLING}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Working)));
+    report(json!({"sender": WORKER,"recipient":SIBLING}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Working)));
+    report(json!({"sender":"system","sourceMetadata":{"conversationId":WORKER}}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Parked)));
+    report(json!({"sender":WORKER,"recipient":PARENT}));
+    assert!(matches!(state(WORKER), Some(SwarmState::Parked)));
+}

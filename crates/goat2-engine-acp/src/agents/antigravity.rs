@@ -1066,7 +1066,11 @@ impl AcpFlavor for Antigravity {
         }
         // A child its parent stopped (`manage_subagents` kill) only has its record marked: its
         // own transcript may end anywhere, even in a line cut off mid-write.
-        if super::antigravity_transcript::child_killed(&profile, parent_session, child_session) {
+        use super::antigravity_transcript::{SwarmState, swarm_state};
+        let state = swarm_state(&profile, parent_session, child_session);
+        if matches!(state, Some(SwarmState::Killed))
+            || super::antigravity_transcript::child_killed(&profile, parent_session, child_session)
+        {
             return Some(crate::flavor::ChildIdle {
                 final_response: None,
                 model: None,
@@ -1075,12 +1079,13 @@ impl AcpFlavor for Antigravity {
                 permanent_stop: true,
             });
         }
-        super::antigravity_transcript::child_idle_for_parent(
+        let idle = super::antigravity_transcript::child_idle_for_parent(
             &profile,
             parent_session,
             child_session,
             scrub,
-        )
+        )?;
+        (idle.stopped || !matches!(state, Some(SwarmState::Working))).then_some(idle)
     }
     fn known_subagent_sessions(&self, parent_session: &str) -> std::collections::HashSet<String> {
         let profile = self.profile_key();
