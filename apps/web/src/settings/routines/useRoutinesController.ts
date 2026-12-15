@@ -79,7 +79,7 @@ export function useRoutinesController({
 
   const [loadState, setLoadState] = useState<RoutinesLoadState>({ kind: "loading" });
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [statusFilter, setStatusFilterState] = useState<RoutineStatusFilter>("all");
+  const [statusFilter, setStatusFilterState] = useState<RoutineStatusFilter>("active");
   const [searchQuery, setSearchQueryState] = useState("");
   const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null);
@@ -204,6 +204,10 @@ export function useRoutinesController({
               }
             : { kind: "ready", routines: [created] },
         );
+        if (!filterRoutines([created], statusFilter, searchQuery).length) {
+          setSearchQueryState("");
+          setStatusFilterState(created.enabled ? "active" : "paused");
+        }
         if (selectOnCreate) {
           setSelectedRoutineId(created.id);
         }
@@ -311,6 +315,12 @@ export function useRoutinesController({
       ? filteredRoutines.find((item) => item.id === selectedRoutineId) ?? null
       : null;
 
+  // A refresh or toggle can move a selected routine out of the current results.
+  // Do not reopen stale detail on a later filter change.
+  if (loadState.kind === "ready" && selectedRoutineId !== null && !selectedRoutine) {
+    setSelectedRoutineId(null);
+  }
+
   const selectRoutine = (id: string | null) => {
     setSelectedRoutineId(id);
     if (id !== null && createOpen) {
@@ -319,6 +329,7 @@ export function useRoutinesController({
   };
 
   const setStatusFilter = (next: RoutineStatusFilter) => {
+    setSelectedRoutineId(null);
     setStatusFilterState(next);
   };
 
@@ -327,7 +338,7 @@ export function useRoutinesController({
   };
 
   const clearFilters = () => {
-    setStatusFilterState("all");
+    setStatusFilter("all");
     setSearchQueryState("");
   };
 

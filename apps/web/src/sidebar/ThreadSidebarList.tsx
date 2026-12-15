@@ -1,5 +1,6 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
+import { useProjectLaunchFold } from "./useProjectLaunchFold.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
@@ -40,6 +41,7 @@ import { usePagedThreadSearch } from "./usePagedThreadSearch.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
+import { DeferredTopSectionDialog } from "../orchestration/lazy.ts";
 import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
@@ -173,7 +175,6 @@ const returnFalse = () => false;
 const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
 const NO_PROJECTS: ReadonlyArray<WireProject> = [];
 
-
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   return <ThreadSidebarListShown {...useListProps(props)} />;
 }
@@ -297,20 +298,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   });
 
   const {
-    now,
-    nowMs,
-    visible,
-    attentionByOwnerKey,
-    fold,
-    dotStateByKey,
-    sectionByKey,
-    priorityRows,
-    sortedPins,
-    snoozedRows,
-    activeRows,
-    threads,
-    urgentKeys,
+    now, nowMs, visible, attentionByOwnerKey, fold: baseFold, dotStateByKey, sectionByKey,
+    priorityRows, sortedPins, snoozedRows, activeRows, threads, urgentKeys,
   } = partition;
+  const fold = useProjectLaunchFold(baseFold, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf);
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
   const activeRootKey = launchRootKey(fold, activeKey);
 
@@ -509,12 +500,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     if (props.onOpenProjectSettings) props.onOpenProjectSettings(projectId);
     else void navigate({ to: "/settings/projects", search: projectId ? { projectId } : {} });
   };
+  const [newSectionMember, setNewSectionMember] = useState<string | null>(null);
   const openMenu = (key: string, position: { x: number; y: number }, fromSearch = false) => {
     const card = cardByKey.get(key);
     if (!card) return;
     openSidebarThreadMenu({
       card, position, fromSearch, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
+      onNewTopSection: setNewSectionMember,
       threadSections: threadGroups && hostClient ? { groups: threadGroups, port: hostClient } : null,
       onOpenThread: props.onOpenThread,
       pinOrderKey: () => topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)),
@@ -824,6 +817,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           />
         ) : effectiveGroupMode === "project" ? (
           <ThreadSidebarProjectsView
+            shortcutThreads={visible}
+            shortcuts={{
+              providers: providerEntries,
+              projectName: (thread, card) => rowProject(thread, card).projectDisplayName,
+              open: props.onOpenThread,
+              menu: openMenu,
+            }}
             pager={pager} pages={pages} budgets={budgets}
             roots={fold.roots}
             pinnedRows={pinnedRows}
@@ -986,6 +986,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />
+    {newSectionMember !== null && <DeferredTopSectionDialog member={newSectionMember} close={() => setNewSectionMember(null)} />}
     <OrchestrationBoardHost client={hostClient} onOpenThread={props.onOpenThread} onError={props.onError} />
     </InThreadSidebar>
     </SidebarOrganizeUiScope>

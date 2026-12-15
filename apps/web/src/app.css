@@ -342,6 +342,94 @@ html[data-high-contrast="true"] {
   --goat2-selection-fg: #FFFFFF;
 }
 
+/* Default dark palette only. Zero has no override. Keep syntax wells at their AA baseline. */
+html.dark[data-dark-brightness] {
+  --surface-shell: color-mix(in srgb, #0E1117, #22252B var(--dark-lift));
+  --surface-sidebar: color-mix(in srgb, #11151C, #292D34 var(--dark-lift));
+  --surface-well: color-mix(in srgb, #171B22, #32363E var(--dark-lift));
+  --surface-bevel-inner: color-mix(in srgb, #1F252F, #3D424B var(--dark-lift));
+  --surface-bevel-outer: var(--surface-bevel-inner);
+  --surface-user-bubble: var(--surface-bevel-inner);
+  --surface-popover: color-mix(in srgb, #272D38, #464B55 var(--dark-lift));
+  --goat2-bot-bubble-user: color-mix(in srgb, #2F3540, #50555F var(--dark-lift));
+  --fg-muted: color-mix(in srgb, #9EA3B0, #D4D7DF var(--dark-lift));
+  --fg-faint: color-mix(in srgb, #8E919C, #BDC2CD var(--dark-lift));
+
+  /* Decorative seams rise gently. Input and strong outlines need 3:1 even on the top rung. */
+  --shell-rim: rgb(255 255 255 / calc(5.2% + var(--dark-lift) * 0.12));
+  --well-rim: rgb(255 255 255 / calc(6% + var(--dark-lift) * 0.14));
+  --border-subtle: rgb(255 255 255 / calc(7.2% + var(--dark-lift) * 0.12));
+  --border-bevel-outer: var(--border-subtle);
+  --border-bevel-inner: rgb(255 255 255 / calc(9.5% + var(--dark-lift) * 0.14));
+  --border-strong: color-mix(in srgb, #848B98, #AEB5C2 var(--dark-lift));
+
+  --goat2-bg: var(--surface-shell);
+  --goat2-rail: var(--surface-shell);
+  --goat2-sidebar: var(--surface-sidebar);
+  --goat2-sidebar-muted: var(--surface-bevel-inner);
+  --goat2-canvas: var(--surface-well);
+  --goat2-surface: var(--surface-well);
+  --goat2-surface-subtle: var(--surface-bevel-inner);
+  --goat2-surface-muted: var(--surface-popover);
+  --goat2-popover: var(--surface-popover);
+  --goat2-popover-selected: var(--goat2-bot-bubble-user);
+  --goat2-composer: var(--surface-bevel-inner);
+  --goat2-queue-bg: color-mix(in srgb, var(--goat2-composer) 94%, transparent);
+  --goat2-message-user: var(--surface-user-bubble);
+  --goat2-message-bot: var(--surface-bevel-inner);
+  --goat2-bot-bubble-bot: var(--surface-bevel-inner);
+  --goat2-bot-bubble-bot-border: var(--border-bevel-inner);
+  --goat2-input-bg: var(--surface-bevel-inner);
+  --goat2-seg-track: var(--surface-bevel-inner);
+  --goat2-seg-active: var(--surface-popover);
+  --goat2-analysis-header: color-mix(in srgb, var(--surface-shell) 94%, transparent);
+  --goat2-muted: var(--fg-muted);
+  --goat2-muted-soft: var(--fg-muted);
+  --goat2-faint: var(--fg-faint);
+  --goat2-border: var(--border-subtle);
+  --goat2-border-soft: var(--well-rim);
+  --goat2-border-strong: var(--border-strong);
+  --goat2-input-border: var(--border-strong);
+  --goat2-line: var(--border-subtle);
+  --goat2-card-border: var(--border-bevel-inner);
+}
+
+html.dark[data-dark-brightness][data-high-contrast="true"] {
+  --fg-muted: var(--goat2-muted);
+  --fg-faint: var(--goat2-muted);
+  --border-strong: var(--fg-secondary);
+  --goat2-input-border: var(--border-strong);
+  --goat2-border-strong: var(--border-strong);
+  --goat2-popover-selected: var(--goat2-bot-bubble-user);
+}
+
+/* Each lifted boundary redeclares its own theme. Keep the thread list on the sidebar rung. */
+html.dark[data-dark-brightness] :is([data-v1], [data-v1-body]) {
+  --background: var(--surface-well);
+  --surface-raised: var(--surface-bevel-inner);
+  --card: var(--surface-bevel-inner);
+  --popover: var(--surface-popover);
+  --goat-composer-fill: var(--goat2-composer);
+  --goat-hairline: var(--border-bevel-inner);
+  --goat-person-message: var(--surface-user-bubble);
+  --message-surface: var(--surface-user-bubble);
+  --muted-foreground: var(--fg-muted);
+  --icon-muted: var(--fg-muted);
+  --placeholder: var(--fg-faint);
+  --secondary-label: var(--fg-faint);
+  --border: var(--goat2-border);
+  --input: var(--goat2-input-border);
+  --sidebar: var(--surface-sidebar);
+  --sidebar-control-surface: var(--goat2-sidebar-muted);
+  --sidebar-border: var(--goat2-border);
+  --accent-opaque: var(--surface-bevel-inner);
+}
+
+html.dark[data-dark-brightness] :is([data-thread-sidebar-header], [data-thread-sidebar-list], [data-app-sidebar]) {
+  --background: var(--surface-sidebar);
+  --card: var(--surface-sidebar);
+}
+
 html.dark[data-high-contrast="true"] {
   --goat2-popover-selected: #424242;
   --goat2-ink: #FFFFFF;

@@ -28,6 +28,7 @@ import {
 } from "../components/threadActionMenu.logic.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
+import { changeTopSections, readTopSections } from "./topSections.ts";
 import { loadThreadSectionMenu } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialogHost.tsx";
@@ -609,6 +610,27 @@ export function withSectionItem<T extends string>(items: ReadonlyArray<ContextMe
   return at < 0 ? [...items, placed] : [...items.slice(0, at), placed, ...items.slice(at)];
 }
 
+/** Local shortcuts stay available even on hosts without orchestration. */
+function topSectionItem(member: string): ContextMenuItem {
+  const children: ContextMenuItem[] = [];
+  const sections = readTopSections().sections;
+  const held = sections.find(s => s.members.includes(member));
+  for (const section of sections) {
+    if (section !== held) children.push({ id: "top-add:" + section.id, label: section.title });
+  }
+  children.push({ id: "top-new", label: webT("sidebar.sections.new"), separatorBefore: children.length > 0 });
+  if (held) children.push({ id: "top-remove:" + held.id, label: webT("sidebar.sections.removeFrom", { title: held.title }) });
+  return { id: "top-menu", label: webT("sidebar.sections.add"), icon: "folder", children };
+}
+
+function runTopSectionPick(picked: string, member: string, create: (member: string) => void): boolean {
+  if (picked === "top-new") create(member);
+  else if (picked.startsWith("top-add:")) changeTopSections({ type: "add", id: picked.slice(8), member });
+  else if (picked.startsWith("top-remove:")) changeTopSections({ type: "remove", id: picked.slice(11), member });
+  else return false;
+  return true;
+}
+
 /** Shows the sidebar thread context menu for a card and executes the picked action (v1 Sidebar.tsx:2436-2690). */
 export function openSidebarThreadMenu(input: {
   readonly card: ThreadCard;
@@ -637,6 +659,7 @@ export function openSidebarThreadMenu(input: {
   readonly onArchive: (threadId: string) => void;
   readonly onError: (message: string) => void;
   readonly onOpenProjectSettings: (projectId: string | null) => void;
+  readonly onNewTopSection?: (member: string) => void;
   /** P15-6 (#5498): the host's thread groups, for "Move to section"; null when the host keeps none. */
   readonly threadSections?: { readonly groups: ReadonlyArray<ThreadGroup>; readonly port: SectionCommandPort } | null;
 }): void {
@@ -664,12 +687,14 @@ export function openSidebarThreadMenu(input: {
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
   // "Move to section" comes with its own chunk; one that fails or takes longer than 400 ms leaves the menu without it.
-  // A host without thread groups shows the menu at once, as before.
+  // Local shortcuts also work on hosts without thread groups.
   const sections = input.threadSections ?? null;
   const show = (menu: Awaited<ReturnType<typeof loadThreadSectionMenu>> | null) => void (async () => {
     const sectionItem = menu && sections ? menu.threadSectionMenuItem(card, sections.groups) : null;
-    const picked = await showContextMenuFallback(sectionItem ? withSectionItem(items, sectionItem) : items, position);
+    const local = input.onNewTopSection ? withSectionItem(items, topSectionItem(id)) : items;
+    const picked = await showContextMenuFallback(sectionItem ? withSectionItem(local, sectionItem) : local, position);
     if (picked === null) return;
+    if (input.onNewTopSection && runTopSectionPick(picked, id, input.onNewTopSection)) return;
     if (menu && sections && menu.runThreadSectionPick(picked, card, sections.groups, sections.port, input.onError)) return;
     runThreadMenuPick(picked, card, snoozePresets, new Date(), {
       fork: (mode) => {

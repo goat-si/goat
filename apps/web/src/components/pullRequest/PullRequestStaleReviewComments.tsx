@@ -1,3 +1,4 @@
+import { CardPreview } from "../../CardPreview.tsx";
 import { Button } from "../ui/button";
 import type { PendingReviewComment } from "./pullRequestReviewStore";
 
@@ -30,7 +31,7 @@ export function PullRequestStaleReviewComments({
           {comments.map((comment) => (
             <div key={comment.id} className="flex items-center justify-between gap-2">
               <span className="min-w-0 whitespace-pre-wrap break-words">
-                {comment.path} · {comment.body}
+                {comment.path} · <CardPreview text={comment.body} />
               </span>
               <Button
                 size="xs"

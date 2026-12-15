@@ -87,23 +87,7 @@ const WIDE_PAGE_COLUMN: CSSProperties = {
   gap: 18,
 };
 
-const SUMMARY_GRID: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-  gap: 10,
-};
-
-const METRIC_CARD: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 10,
-  padding: "12px 14px",
-  display: "flex",
-  flexDirection: "column",
-  gap: 4,
-};
-
-const STATUS_FILTERS: readonly RoutineStatusFilter[] = ["all", "active", "paused", "failed"];
+const STATUS_FILTERS: readonly RoutineStatusFilter[] = ["active", "paused", "all"];
 
 export interface RoutinesSettingsMainProps {
   readonly store?: RoutinesStorePort;
@@ -123,7 +107,7 @@ export interface RoutinesSettingsMainProps {
   } | null;
   /** External controller supplied by RoutinesMode so the Left Sidebar and main floating well stay in sync. */
   readonly controller?: RoutinesController;
-  /** Suppresses duplicate inline search & filter bars when RoutinesSidebar owns navigation. */
+  /** Suppresses duplicate inline search when RoutinesSidebar owns navigation. */
   readonly sidebarManaged?: boolean;
 }
 
@@ -205,7 +189,6 @@ function RoutinesSettingsView({
     statusNotice,
     setStatusFilter,
     setSearchQuery,
-    selectRoutine,
     openCreate,
     openCreateWithTemplate,
     closeCreate,
@@ -220,13 +203,9 @@ function RoutinesSettingsView({
     handleDelete,
   } = controller;
 
-  const filterCounts: Readonly<Record<RoutineStatusFilter, number>> = {
-    all: summary.total,
-    active: summary.active,
-    paused: summary.paused,
-    failed: summary.failed,
-  };
+  const filterCounts = { ...summary, all: summary.total };
 
+  const noActive = statusFilter === "active" && summary.active === 0 && !searchQuery.trim();
   const showingSingleDetail = sidebarManaged && !createOpen && selectedRoutine !== null;
   const visibleRoutines = showingSingleDetail ? [selectedRoutine] : filteredRoutines;
 
@@ -281,7 +260,7 @@ function RoutinesSettingsView({
                   type="button"
                   data-routine-btn="secondary"
                   data-routines-back-to-all=""
-                  onClick={() => selectRoutine(null)}
+                  onClick={clearFilters}
                   style={{ ...SECONDARY_BUTTON, display: "inline-flex", alignItems: "center", gap: 5, padding: "4px 9px" }}
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
@@ -298,7 +277,7 @@ function RoutinesSettingsView({
               </>
             )}
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <button
               type="button"
               aria-expanded={defaultsOpen}
@@ -408,44 +387,6 @@ function RoutinesSettingsView({
         ) : (
           <>
             {routines.length > 0 && !showingSingleDetail ? (
-              <section aria-label={copy.summaryTotalLabel} style={SUMMARY_GRID}>
-                <div style={METRIC_CARD}>
-                  <span style={text(12, FAINT, 500)}>{copy.summaryActiveLabel}</span>
-                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {summary.active}
-                  </span>
-                </div>
-                <div style={METRIC_CARD}>
-                  <span style={text(12, FAINT, 500)}>{copy.summaryPausedLabel}</span>
-                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {summary.paused}
-                  </span>
-                </div>
-                <div style={METRIC_CARD}>
-                  <span style={text(12, FAINT, 500)}>{copy.summaryFailedLabel}</span>
-                  <span
-                    style={{
-                      ...text(
-                        18,
-                        summary.failed > 0 ? "var(--goat2-danger, #D83A3A)" : INK,
-                        600,
-                      ),
-                      fontVariantNumeric: "tabular-nums",
-                    }}
-                  >
-                    {summary.failed}
-                  </span>
-                </div>
-                <div style={METRIC_CARD}>
-                  <span style={text(12, FAINT, 500)}>{copy.summaryTotalLabel}</span>
-                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                    {summary.total}
-                  </span>
-                </div>
-              </section>
-            ) : null}
-
-            {routines.length > 0 && !sidebarManaged ? (
               <section
                 aria-label={copy.statusFilterLabel}
                 style={{
@@ -457,7 +398,7 @@ function RoutinesSettingsView({
                 }}
               >
                 <div
-                  role="tablist"
+                  role="group"
                   aria-label={copy.statusFilterLabel}
                   style={{ ...SEGMENT_TRACK, flexWrap: "wrap" }}
                 >
@@ -467,8 +408,8 @@ function RoutinesSettingsView({
                       <button
                         key={filterItem}
                         type="button"
-                        role="tab"
-                        aria-selected={active}
+                        data-routine-filter={filterItem}
+                        aria-pressed={active}
                         onClick={() => setStatusFilter(filterItem)}
                         style={{
                           ...segmentButtonStyle(active),
@@ -478,37 +419,50 @@ function RoutinesSettingsView({
                           fontVariantNumeric: "tabular-nums",
                         }}
                       >
-                        <span>{copy.statusFilters[filterItem]}</span>
-                        <span style={text(12, active ? MUTED : FAINT)}>
-                          {filterCounts[filterItem]}
+                        {copy.statusFilters[filterItem]}{" "}
+                        <span style={text(12, MUTED)}>
+                          ({filterCounts[filterItem]})
                         </span>
                       </button>
                     );
                   })}
                 </div>
 
-                <div style={{ flex: "1 1 220px", maxWidth: 320, minWidth: 0 }}>
-                  <label
-                    htmlFor={searchId}
-                    style={{
-                      position: "absolute",
-                      width: 1,
-                      height: 1,
-                      overflow: "hidden",
-                      clipPath: "inset(50%)",
-                    }}
+                {!sidebarManaged && (summary.failed > 0 || statusFilter === "failed") ? (
+                  <button
+                    type="button"
+                    aria-pressed={statusFilter === "failed"}
+                    data-routine-filter="failed"
+                    onClick={() => setStatusFilter("failed")}
+                    style={segmentButtonStyle(statusFilter === "failed")}
                   >
-                    {copy.searchLabel}
-                  </label>
-                  <input
-                    id={searchId}
-                    type="search"
-                    value={searchQuery}
-                    placeholder={copy.searchPlaceholder}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    style={{ ...INPUT_STYLE, width: "100%" }}
-                  />
-                </div>
+                    {copy.statusFilters.failed} ({summary.failed})
+                  </button>
+                ) : null}
+                {!sidebarManaged ? (
+                  <div style={{ flex: "1 1 220px", maxWidth: 320, minWidth: 0 }}>
+                    <label
+                      htmlFor={searchId}
+                      style={{
+                        position: "absolute",
+                        width: 1,
+                        height: 1,
+                        overflow: "hidden",
+                        clipPath: "inset(50%)",
+                      }}
+                    >
+                      {copy.searchLabel}
+                    </label>
+                    <input
+                      id={searchId}
+                      type="search"
+                      value={searchQuery}
+                      placeholder={copy.searchPlaceholder}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      style={{ ...INPUT_STYLE, width: "100%" }}
+                    />
+                  </div>
+                ) : null}
               </section>
             ) : null}
 
@@ -586,6 +540,13 @@ function RoutinesSettingsView({
                     </div>
                   </>
                 ) : null}
+              </section>
+            ) : noActive ? (
+              <section style={{ ...CARD_STYLE, alignItems: "flex-start" }}>
+                <div style={text(14, INK, 600)}>{webT("settings.routines.noActive")}</div>
+                <button type="button" data-view-paused="" onClick={() => setStatusFilter("paused")} style={SECONDARY_BUTTON}>
+                  {webT("settings.routines.viewPaused", { count: summary.paused })}
+                </button>
               </section>
             ) : visibleRoutines.length === 0 ? (
               <section style={CARD_STYLE}>

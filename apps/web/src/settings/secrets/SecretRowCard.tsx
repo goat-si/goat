@@ -1,3 +1,4 @@
+import { CardPreview } from "../../CardPreview.tsx";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useWebT, type WebLocale } from "../../i18n/index.ts";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
@@ -231,7 +232,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           </div>
 
           {entry.description ? (
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{entry.description}</p>
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}><CardPreview text={entry.description} /></p>
           ) : null}
         </div>
 

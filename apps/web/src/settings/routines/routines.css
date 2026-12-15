@@ -488,3 +488,30 @@
     transition: none;
   }
 }
+
+[data-routines-settings],
+[data-routine-creation-card] {
+  overflow-wrap: anywhere;
+}
+
+[data-routines-settings] > div,
+[data-routine-row],
+[data-routine-creation-card] {
+  min-width: 0;
+}
+
+[data-routine-filter] {
+  white-space: nowrap;
+}
+
+[data-routine-filter][aria-pressed="true"] {
+  box-shadow: inset 0 .0625rem 0 var(--bevel-highlight);
+}
+
+.rt-project {
+  min-width: 0;
+  padding: .125em .75em;
+  border: thin solid var(--border-subtle);
+  border-radius: 1em;
+  background: var(--surface-code-well);
+}

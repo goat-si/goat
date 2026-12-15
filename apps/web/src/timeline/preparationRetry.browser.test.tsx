@@ -24,6 +24,7 @@ const STUDIO: MachineRef = { nodeId: "studio-1", name: "Mac Studio" };
 
 interface MountOptions {
   readonly folderLog?: string;
+  readonly failureMessage?: string;
   readonly machine?: MachineRef;
   readonly remoteThreadCommands?: boolean;
   /** Default: a failed workspace preparation. "providerWait": a run the host gave up waiting on. */
@@ -67,7 +68,7 @@ async function mount(opts: MountOptions = {}) {
               ...item(threadId, "run-prep-1", "prep-1", AT, {
                 type: "workspace_preparation",
                 error: opts.folderLog === undefined
-                  ? "Could not fetch origin: network is unreachable."
+                  ? opts.failureMessage ?? "Could not fetch origin: network is unreachable."
                   : "The workspace folder could not be read. Check the drive or network share, then retry.",
                 canRetry: true,
                 log: opts.folderLog ?? "git fetch origin main",
@@ -241,3 +242,28 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 }
+
+it("bounds a multiline failure summary while keeping Retry and the log available", async () => {
+  const failureMessage = "Could not prepare workspace.\n" + "Remote disconnected.\n".repeat(35) + "End of diagnostic.";
+  const ctx = await mount({ failureMessage });
+  try {
+    await vi.waitFor(() => expect(ctx.retryButton()).not.toBeNull());
+    const row = ctx.host.querySelector<HTMLElement>('[data-v2-item-type="error"]')!;
+    const body = row.querySelector<HTMLElement>("[data-card-preview]")!;
+    expect(body?.textContent).toBe(failureMessage);
+    const button = row.querySelector<HTMLButtonElement>(`[aria-controls="${body.id}"]`)!;
+    const height = body.clientHeight;
+    expect(height).toBeGreaterThan(0);
+    expect(height).toBeLessThanOrEqual(3 * parseFloat(getComputedStyle(body).lineHeight) + 1);
+    expect(button.textContent).toBe("Show more");
+    button.click();
+    await expect.poll(() => button.textContent).toBe("Show less");
+    expect(body.clientHeight).toBeGreaterThan(height);
+    expect(ctx.retryButton()).not.toBeNull();
+    expect(row.querySelector("details pre")?.textContent).toBe("git fetch origin main");
+    button.click();
+    await expect.poll(() => body.clientHeight).toBe(height);
+  } finally {
+    ctx.cleanup();
+  }
+});

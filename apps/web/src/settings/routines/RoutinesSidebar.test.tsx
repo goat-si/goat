@@ -169,7 +169,7 @@ async function mountRoutinesMode(
 }
 
 describe("RoutinesMode + RoutinesSidebar", () => {
-  it("renders unified resizable sidebar with zero duplicate search/filter controls and synchronizes search, status filters, selection, and + New routine", async () => {
+  it("keeps one sidebar search and synchronizes status segments, selection, and + New routine", async () => {
     const { store, createSpy } = makeMemoryStore([
       makeRoutine({
         id: "r-active",
@@ -204,7 +204,7 @@ describe("RoutinesMode + RoutinesSidebar", () => {
     expect(container.querySelector("[data-routines-sidebar]")).not.toBeNull();
     expect(container.querySelector("[data-main-well]")).not.toBeNull();
 
-    // Zero duplicate search input or filter tablist inside main well.
+    // The sidebar owns search and its vertical tabs. The main counts are a button group.
     expect(container.querySelectorAll('input[type="search"]').length).toBe(1);
     expect(container.querySelectorAll('[role="tablist"]').length).toBe(1);
 
@@ -213,6 +213,12 @@ describe("RoutinesMode + RoutinesSidebar", () => {
     expect(container.querySelector('[data-routines-sidebar-count="active"]')?.textContent).toBe("2");
     expect(container.querySelector('[data-routines-sidebar-count="paused"]')?.textContent).toBe("1");
     expect(container.querySelector('[data-routines-sidebar-count="failed"]')?.textContent).toBe("1");
+
+    expect(container.querySelector('[data-routines-sidebar-filter="active"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelectorAll("[data-routine-row]")).toHaveLength(2);
+    expect(container.querySelector('[data-routine-sidebar-item="r-paused"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-routine-filter="all"]')!.click());
+    expect(container.querySelectorAll("[data-routine-row]")).toHaveLength(3);
 
     // Routine rows show status dots, cadence, and ON/OFF state.
     const activeItem = container.querySelector<HTMLButtonElement>('[data-routine-sidebar-item="r-active"]');
@@ -283,6 +289,9 @@ describe("RoutinesMode + RoutinesSidebar", () => {
       container.querySelector<HTMLButtonElement>("[data-routines-back-to-all]")?.click();
     });
     expect(container.querySelectorAll("[data-routine-row]").length).toBe(3);
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-routines-sidebar-filter="paused"]')!.click());
+    expect(container.querySelectorAll("[data-routine-row]")).toHaveLength(1);
 
     // Clicking '+' in RoutinesSidebar opens the create panel in the main floating well.
     await act(async () => {

@@ -620,3 +620,37 @@ it("shows a persistence cue on the live thread row and distinguishes confirmed p
     expect(row?.querySelector("[data-persistence-indicator]")?.getAttribute("data-persistence-indicator") ?? null).toBe(state);
   }
 });
+
+it.each(["launcher", "child"])("hides only the assigned %s in Projects, keeping its launch relative reachable", async (member) => {
+  const { DeferredTopSectionList } = await import("../orchestration/lazy.ts");
+  await DeferredTopSectionList.preload();
+  const launcher = makeCard("launcher", "Start review", 0);
+  const child = makeCard("child", "Review code", 1, {
+    launchedBy: { kind: "launch", threadId: launcher.id, environmentId: null, via: "thread_launch" },
+  });
+  localStorage.setItem("goat2:sidebar:top-sections:v1", JSON.stringify({
+    sections: [{ id: "one", title: "Review", collapsed: false, members: [member] }], hideInProjects: true,
+  }));
+  const { container } = renderSidebar({ cards: { launcher, child }, sidebarView: "projects" });
+  expect(container.querySelector("[data-top-member]")?.getAttribute("data-top-member")).toBe(member);
+  expect(container.querySelector("[data-launch-group]")).toBeNull();
+  const other = member === "launcher" ? "child" : "launcher";
+  expect(container.querySelector("[data-sidebar-row]")?.getAttribute("data-sidebar-row")).toBe("goat2-local:" + other);
+});
+
+it("keeps a snoozed child on the shelf when a hidden launcher releases it", async () => {
+  const { DeferredTopSectionList } = await import("../orchestration/lazy.ts");
+  await DeferredTopSectionList.preload();
+  const launcher = makeCard("launcher", "Start review", 0);
+  const child = makeCard("child", "Review code", 1, {
+    launchedBy: { kind: "launch", threadId: launcher.id, environmentId: null, via: "thread_launch" },
+    snoozedUntil: "2099-12-01T10:00:00Z",
+  });
+  const other = makeCard("other", "Later", 2, { snoozedUntil: "2099-12-01T11:00:00Z" });
+  localStorage.setItem("goat2:sidebar:top-sections:v1", JSON.stringify({
+    sections: [{ id: "one", title: "Review", collapsed: false, members: ["launcher"] }], hideInProjects: true,
+  }));
+  const { container } = renderSidebar({ cards: { launcher, child, other }, sidebarView: "projects", snoozedOpen: true });
+  const rows = container.querySelectorAll("[data-projects-snoozed] [data-sidebar-row]");
+  expect([...rows].map(row => row.getAttribute("data-sidebar-row"))).toEqual(["goat2-local:child", "goat2-local:other"]);
+});

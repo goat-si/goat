@@ -221,7 +221,7 @@ The full policy is in [docs/security/code-signing.md](docs/security/code-signing
 
 ## Lineage & License
 
-GOAT 2 is the ground-up Rust-hosted successor to **GOAT 1** ([`dev` branch](https://github.com/goat-si/goat/tree/dev)), which began as a fork of [T3 Code](https://github.com/pingdotgg/t3code) by Ping. Selected UI and shared runtime modules lifted from GOAT 1 / T3 Code are tracked in [`docs/PROVENANCE.md`](./docs/PROVENANCE.md).
+GOAT 2 is the ground-up Rust-hosted successor to **GOAT 1** ([`dev` branch](https://github.com/goat-si/goat/tree/dev)). Selected UI, forge, and shared runtime modules include MIT-licensed code derived from [T3 Code](https://github.com/pingdotgg/t3code) by Ping and GOAT 1. Per-module lineage and upstream attributions are tracked in [`docs/PROVENANCE.md`](./docs/PROVENANCE.md).
 
 Shoutout to **Woonggi Min** ([@minpeter](https://github.com/minpeter)) for pioneering no-root physical iPhone control over CoreDevice userspace RSD and agent-ready phone-use ergonomics (`agent-iphone`), which inspired GOAT 2's physical iOS/iPadOS bridge and phone-use workflows.
 

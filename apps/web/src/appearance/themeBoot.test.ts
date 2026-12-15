@@ -86,6 +86,40 @@ describe("cached boot colours", () => {
     root().removeAttribute("data-theme-palette");
   }
 
+  it.each([
+    ["42", "42"], ["101", "100"], ["-1", undefined], ["bad", undefined], ["Infinity", undefined],
+  ] as const)(
+    "bounds dark brightness %s before first paint and after reload",
+    (stored, expected) => {
+      localStorage.setItem("goat2:theme", "dark");
+      localStorage.setItem("goat2:dark-brightness", stored);
+      boot();
+      expect(root().dataset.darkBrightness).toBe(expected);
+      initializeAppearance();
+      expect(root().dataset.darkBrightness).toBe(expected);
+      resetAppearanceModules();
+      initializeAppearance();
+      expect(root().dataset.darkBrightness).toBe(expected);
+    },
+  );
+
+  it("suspends the lift for other palettes and safe mode and restores Desktop chrome", () => {
+    localStorage.setItem("goat2:theme", "dark");
+    localStorage.setItem("goat2:dark-brightness", "100");
+    initializeAppearance();
+    const chrome = () => document.querySelector('meta[name="theme-color"]')?.getAttribute("content");
+    expect(chrome()).toBe("#22252b");
+    setActiveThemePalette("ocean");
+    expect(root().dataset.darkBrightness).toBeUndefined();
+    setActiveThemePalette("default");
+    expect(root().dataset.darkBrightness).toBe("100");
+    expect(chrome()).toBe("#22252b");
+    resetAppearanceModules();
+    boot("?safeAppearance=1");
+    initializeAppearance();
+    expect(root().dataset.darkBrightness).toBeUndefined();
+  });
+
   /** The last session: dark mode with a palette, painted by the app. Returns the background it painted. */
   function lastSession(paletteId: string): string {
     localStorage.setItem("goat2:theme", "dark");

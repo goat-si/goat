@@ -1,3 +1,4 @@
+import { CardPreview } from "../../CardPreview.tsx";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useRef, useState, type CSSProperties } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
@@ -210,7 +211,7 @@ export function RoutineRowCard({
       >
         <div style={{ flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={text(14, INK, 600)}>{routine.title}</span>
+            <span style={text(14, INK, 600)}><CardPreview text={routine.title} /></span>
             <span
               style={{
                 display: "inline-flex",
@@ -225,10 +226,10 @@ export function RoutineRowCard({
             >
               {scheduleSummary}
             </span>
-            {routine.projectTitle ? <StatusPill label={routine.projectTitle} tone="muted" /> : null}
+            {routine.projectTitle ? <span className="rt-project" style={text(12, MUTED, 500)}><CardPreview text={routine.projectTitle} /></span> : null}
           </div>
 
-          <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{routine.prompt}</p>
+          <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}><CardPreview text={routine.prompt} /></p>
 
           {routine.createdBy === "agent" ? (
             <div
@@ -257,7 +258,7 @@ export function RoutineRowCard({
           ) : null}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, maxWidth: "100%", flexWrap: "wrap" }}>
           <Toggle
             on={routine.enabled}
             disabled={busy}
@@ -351,7 +352,7 @@ export function RoutineRowCard({
               value={routine.boundThreadId ?? ""}
               disabled={busy}
               onChange={(event) => void handleChangeBot(event.target.value)}
-              style={{ ...SELECT_STYLE, height: 28, maxWidth: 220, padding: "3px 28px 3px 8px", ...disabledStyle(busy) }}
+              style={{ ...SELECT_STYLE, height: 28, maxWidth: "100%", padding: "3px 28px 3px 8px", ...disabledStyle(busy) }}
             >
               {botChoices.map((choice) => (
                 <option key={choice.value} value={choice.value}>
@@ -379,15 +380,15 @@ export function RoutineRowCard({
             />
             {routine.schedule.signatureHeader ? (
               <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>
-                {routine.schedule.signatureHeader}
+                <CardPreview text={routine.schedule.signatureHeader} />
               </span>
             ) : null}
           </div>
           {routine.schedule.webhookUrl ? (
-            <div style={{ ...text(12, INK), ...MONO_TEXT }}>{routine.schedule.webhookUrl}</div>
+            <div style={{ ...text(12, INK), ...MONO_TEXT }}><CardPreview text={routine.schedule.webhookUrl} /></div>
           ) : routine.schedule.webhookUrlUnavailableReason ? (
             <div style={{ ...text(12, MUTED), maxWidth: "65ch" }}>
-              {routine.schedule.webhookUrlUnavailableReason}
+              <CardPreview text={routine.schedule.webhookUrlUnavailableReason} />
             </div>
           ) : null}
         </div>
@@ -402,7 +403,7 @@ export function RoutineRowCard({
             ...text(12, "var(--goat2-danger, #D83A3A)"),
           }}
         >
-          {routine.lastRunError}
+          <CardPreview text={routine.lastRunError} />
         </div>
       ) : null}
 
