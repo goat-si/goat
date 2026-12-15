@@ -50,6 +50,16 @@ stays the fast path to steer a working child, and the resident prompt does not g
   delivery) the same way. `thread_actions.rs` refuses `user.send` from an internal run with
   `internal_board_run`. `goat2-host-mcp-dispatch` now depends on `goat2-host-bot` (layer 7
   on 6, as the split ADR section 5 lays out).
+- **Roots and lost flows.** A board delivery opens its flow with `board_collab::open_root`
+  (hop 0, stored and marked before the send); the run that takes it is the root. An internal
+  run that carries no flow the host knows (aged out, evicted or never recorded) hands nothing on
+  (`board_flow_unknown`), so no count restarts at 1. An unreadable ledger stays on disk as it is
+  and every hand-off is refused until it is repaired. Host start re-reads inputs accepted just
+  before a stop and takes back hops (and marks) whose input never arrived.
+- **Own conversations and channels.** An internal run never messages another conversation of
+  its own bot (`board_own_conversation`: a channel conversation would carry the work out), and
+  Discord, Telegram and Slack tools refuse an internal run (`internal_board_run`, gated on
+  `DeliveryTarget::ExternalChannel` in `channel_tools.rs` and `slack.rs`).
 - **Brief.** Up to three of the bot's newest flows join "Open work" as
   `- board: exchange with <bots> (hop h/4, n on the way)`, read from the ledger only.
 - **Prompts.** `instructions.rs`: the messaging rule becomes Board first when `board.post` is
@@ -66,6 +76,16 @@ stays the fast path to steer a working child, and the resident prompt does not g
 
 ## Verification Proofs
 Filled in below from runs on the branch head.
+
+## Review
+- Round 1 (gpt-6.1-terra high, on `7f01448abe`): FAIL. P1 channel tools ignored the internal
+  sink; P1 an evicted or unrecorded flow restarted at hop 1; P1 crash window between accept and
+  record; P1 an unreadable ledger was overwritten; P2 an internal run could message its own bot's
+  channel conversation: all fixed as above, each with a test. P1 "no production board delivery
+  calls prepare": board-post delivery into member threads is the actor-wake lane's (C03); this
+  lane ships its entry point (`open_root`, `prepare(.., board: true)`) and the e2e tests drive
+  it the way that delivery will (Open Gaps 1). Note from the reviewer: thread.send keeps the
+  interaction-mode ceiling check in the actor (`InteractionModeEscalationDenied`).
 
 ## Open Gaps
 1. Board delivery wiring (who sends a board post into a member bot's thread) belongs to the actor

@@ -78,6 +78,17 @@ pub(super) async fn run(
     path: &str,
     mut args: Value,
 ) -> Result<Value, SlackToolError> {
+    // P0-05: internal board work reaches no connected channel.
+    if !goat2_host_bot::bot::guards::reply_sink::may_deliver(
+        host,
+        &caller.run_id,
+        goat2_host_bot::bot::guards::reply_sink::DeliveryTarget::ExternalChannel,
+    ) {
+        return Err(SlackToolError::refused(
+            "internal_board_run",
+            "This run is internal board work between bots: it does not use connected channels.",
+        ));
+    }
     let (who, target) = context(host, caller)?;
     let requested = take_connection(&mut args)?;
     let socket = runtime(host);

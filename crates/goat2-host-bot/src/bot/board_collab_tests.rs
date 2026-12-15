@@ -228,6 +228,32 @@ fn flows_age_out_are_bounded_and_survive_a_save() {
         Ledger::default()
     );
 }
+#[test]
+fn a_board_root_counts_from_zero_and_a_lost_flow_never_restarts() {
+    let mut w = World::new();
+    let root = w
+        .ledger
+        .open_root(&bot("a"), &thread("a"), "root", false, w.now);
+    assert_eq!(root.hop, 0);
+    let a = w.deliver("a", "root");
+    assert_eq!(a.hop, 0);
+    let (d1, h1) = w.send(Some(&a), "a", "b").unwrap();
+    assert_eq!(h1.hop, 1);
+    let b = w.deliver("b", &d1);
+    let (d2, _) = w.send(Some(&b), "b", "c").unwrap();
+    let c = w.deliver("c", &d2);
+    assert_eq!(
+        w.send(Some(&c), "c", "a").unwrap_err(),
+        Refusal::RingDetected { to: bot("a") }
+    );
+    // The flow ages out: the run that carried it gets no fresh count.
+    w.ledger.prune(w.now + FLOW_TTL_MS);
+    assert_eq!(
+        w.send(Some(&c), "c", "b").unwrap_err(),
+        Refusal::FlowUnknown
+    );
+    assert!(w.ledger.flows.is_empty(), "nothing was recorded");
+}
 
 async fn host_at(dir: &std::path::Path) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
@@ -254,103 +280,101 @@ fn input_marks(dir: &std::path::Path) -> usize {
     .len()
 }
 
-/// An external conversation of a bot never hands internal work to the owner's bot; the owner's
-/// bot may hand work out to it, its input is marked internal, and an unsent hand-off leaves no
-/// hop and no mark behind.
+/// Host side: a board delivery to a bot's external conversation opens a flow there whose runs
+/// never reach the owner's bot; internal work never moves into another conversation of its own
+/// bot; an internal run with no known flow hands nothing on; an unsent hand-off keeps nothing.
 #[tokio::test]
-async fn an_external_conversation_cannot_hand_work_to_an_owner_bot() {
+async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
     let dir = tempfile::tempdir().unwrap();
     let host = host_at(dir.path()).await;
     let owner = host.bots_snapshot()[0].clone();
-    let member = crate::bot::registry::create_bot(
-        &host,
-        "Scout".into(),
-        "help".into(),
-        owner.face.clone(),
-        owner.default_model_selection.clone(),
-        goat2_contracts::BotRole::Member,
-    )
-    .unwrap();
-    let external = ThreadId::new(format!(
-        "{}c1",
-        goat2_contracts::TELEGRAM_CONVERSATION_THREAD_PREFIX
-    ));
-    host.store()
-        .create(
-            &external,
-            goat2_contracts::ThreadCreated {
-                kind: goat2_contracts::ThreadKind::Bot,
-                bot_id: Some(member.bot_id.clone()),
-                ..crate::test_store::created()
-            },
-        )
-        .unwrap();
+    let member = member_bot(&host, &owner);
+    let external = external_conversation(&host, &member);
     assert!(crate::bot::capabilities::is_external_boundary(
         &host, &external
     ));
+
+    // A board delivery to the external conversation: hop 0, marked before it is sent.
+    let root = open_root(&host, &external, "root-ext")
+        .unwrap()
+        .expect("a bot's conversation");
+    assert_eq!(input_marks(dir.path()), 1);
+    root.sent(&InputId::new("in_root_ext"));
     let ext_run = RunId::new("run-ext");
+    bound(&host, &ext_run, &[InputId::new("in_root_ext")]);
     reply_sink::mark_run(&host, &ext_run, ExecutionOrigin::InternalBoard);
-    let refused = prepare(
-        &host,
-        &external,
-        &ext_run,
-        &owner.session_thread_id,
-        "k-ext",
-        false,
-    )
-    .unwrap_err();
-    assert_eq!(refused, Refusal::ExternalBoundary);
-    assert_eq!(input_marks(dir.path()), 0, "nothing was marked");
-    assert!(flows_of(&host, &member.bot_id, 10).is_empty());
-    // A board delivery says so explicitly: refused the same way.
+    assert_eq!(run_cursor(&host, &ext_run).map(|c| c.hop), Some(0));
+    let ext_to_owner = |key: &str, run: &RunId, board: bool| {
+        prepare(&host, &external, run, &owner.session_thread_id, key, board)
+    };
+    assert_eq!(
+        ext_to_owner("k-ext", &ext_run, false).unwrap_err(),
+        Refusal::ExternalBoundary
+    );
+    // Board work from a person's run there is fenced the same way.
+    assert_eq!(
+        ext_to_owner("k-ext-2", &RunId::new("run-person-ext"), true).unwrap_err(),
+        Refusal::ExternalBoundary
+    );
+    // Internal work never moves into another conversation of its own bot.
     assert_eq!(
         prepare(
             &host,
             &external,
-            &RunId::new("any"),
-            &owner.session_thread_id,
-            "k-ext-2",
-            true,
+            &ext_run,
+            &member.session_thread_id,
+            "k-own",
+            false
         )
         .unwrap_err(),
-        Refusal::ExternalBoundary
+        Refusal::OwnConversation
     );
+    // An internal run that carries no flow the host knows hands nothing on.
+    let lost = RunId::new("run-lost");
+    reply_sink::mark_run(&host, &lost, ExecutionOrigin::InternalBoard);
+    assert_eq!(
+        prepare(
+            &host,
+            &owner.session_thread_id,
+            &lost,
+            &member.session_thread_id,
+            "k-lost",
+            false
+        )
+        .unwrap_err(),
+        Refusal::FlowUnknown
+    );
+    assert_eq!(input_marks(dir.path()), 1, "no refusal marked anything");
 
-    // The owner's internal run hands work out to the external conversation.
-    let owner_run = RunId::new("run-owner");
-    reply_sink::mark_run(&host, &owner_run, ExecutionOrigin::InternalBoard);
+    // The owner's person run hands work out as board work: hop 1 of a new flow, marked before
+    // it is sent; unsent, nothing stays.
     let hop = prepare(
         &host,
         &owner.session_thread_id,
-        &owner_run,
+        &RunId::new("run-owner"),
         &external,
         "k-out",
-        false,
+        true,
     )
     .unwrap()
     .expect("a hand-off between two bots");
     assert_eq!(hop.hop, 1);
-    assert_eq!(
-        input_marks(dir.path()),
-        1,
-        "the input is marked before it is sent"
-    );
-    let stored = Ledger::load(&dir.path().join(FLOWS_FILE)).unwrap();
-    assert_eq!(stored.flows.len(), 1);
-    assert!(stored.flows[0].external);
+    assert_eq!(input_marks(dir.path()), 2);
     drop(hop);
     assert_eq!(
         input_marks(dir.path()),
-        0,
+        1,
         "an unsent hand-off keeps no mark"
     );
+    let stored = Ledger::load(&dir.path().join(FLOWS_FILE)).unwrap();
     assert!(
-        Ledger::load(&dir.path().join(FLOWS_FILE))
-            .unwrap()
+        stored
             .flows
-            .is_empty()
+            .iter()
+            .flat_map(|f| f.hops.iter())
+            .all(|h| h.delivery != "k-out")
     );
-    // A person's run (not internal, carrying no flow) sends as usual.
+    // A person's run that is not board work sends as usual.
     assert!(
         prepare(
             &host,
@@ -364,4 +388,99 @@ async fn an_external_conversation_cannot_hand_work_to_an_owner_bot() {
         .is_none()
     );
     host.shutdown().await;
+}
+
+/// Stored flows that cannot be read stay as they are and no hand-off passes; a hand-off stored
+/// before a stop whose input never arrived is taken back at start, with its mark.
+#[tokio::test]
+async fn an_unreadable_ledger_fails_closed_and_unsent_hops_are_taken_back_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_at(dir.path()).await;
+    let owner = host.bots_snapshot()[0].clone();
+    let member = member_bot(&host, &owner);
+    // Stored, then the host stops before the send: the files as they were at that moment come
+    // back after the stop.
+    let root = open_root(&host, &member.session_thread_id, "root-lost")
+        .unwrap()
+        .expect("a bot's conversation");
+    assert_eq!(input_marks(dir.path()), 1);
+    let files = [FLOWS_FILE, goat2_host_ports::bot::reply_sink::MARKS_FILE].map(|name| {
+        (
+            dir.path().join(name),
+            std::fs::read(dir.path().join(name)).unwrap(),
+        )
+    });
+    drop(root);
+    host.shutdown().await;
+    drop(host);
+    for (path, bytes) in &files {
+        std::fs::write(path, bytes).unwrap();
+    }
+    assert_eq!(input_marks(dir.path()), 1);
+    let host = host_at(dir.path()).await;
+    assert!(
+        Ledger::load(&dir.path().join(FLOWS_FILE))
+            .unwrap()
+            .flows
+            .is_empty(),
+        "the unsent hop was taken back"
+    );
+    assert_eq!(input_marks(dir.path()), 0, "and its mark");
+    host.shutdown().await;
+    drop(host);
+
+    std::fs::write(dir.path().join(FLOWS_FILE), b"{not json").unwrap();
+    let host = host_at(dir.path()).await;
+    let refused = prepare(
+        &host,
+        &owner.session_thread_id,
+        &RunId::new("run-owner"),
+        &member.session_thread_id,
+        "k-1",
+        true,
+    )
+    .unwrap_err();
+    assert!(matches!(refused, Refusal::Unavailable(_)), "{refused:?}");
+    assert!(matches!(
+        open_root(&host, &member.session_thread_id, "root-2"),
+        Err(Refusal::Unavailable(_))
+    ));
+    assert_eq!(
+        std::fs::read(dir.path().join(FLOWS_FILE)).unwrap(),
+        b"{not json",
+        "the unreadable file is kept as it is"
+    );
+    assert_eq!(input_marks(dir.path()), 0, "nothing was marked");
+    host.shutdown().await;
+}
+
+fn member_bot(host: &Host, owner: &goat2_contracts::BotProfile) -> goat2_contracts::BotProfile {
+    crate::bot::registry::create_bot(
+        host,
+        "Scout".into(),
+        "help".into(),
+        owner.face.clone(),
+        owner.default_model_selection.clone(),
+        goat2_contracts::BotRole::Member,
+    )
+    .unwrap()
+}
+
+/// A Telegram conversation of `bot` (an external boundary).
+fn external_conversation(host: &Host, bot: &goat2_contracts::BotProfile) -> ThreadId {
+    let id = ThreadId::new(format!(
+        "{}c1",
+        goat2_contracts::TELEGRAM_CONVERSATION_THREAD_PREFIX
+    ));
+    host.store()
+        .create(
+            &id,
+            goat2_contracts::ThreadCreated {
+                kind: goat2_contracts::ThreadKind::Bot,
+                bot_id: Some(bot.bot_id.clone()),
+                ..crate::test_store::created()
+            },
+        )
+        .unwrap();
+    id
 }

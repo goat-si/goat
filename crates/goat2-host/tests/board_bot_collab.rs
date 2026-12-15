@@ -3,8 +3,9 @@
 //! reaches no person's chat, channel or notes, owes the person's message it carried a reply that
 //! survives a restart, and passes its flow's hop cap, ring, crossing and boundary checks.
 //!
-//! Internal work starts the way a board delivery starts it ([reply_sink::mark_request] before an
-//! agent input is sent, the B3 hand-off contract); from there the bots talk through `thread.send`.
+//! Internal work starts the way a board delivery starts it ([board_collab::open_root]: the flow's
+//! root and the input's internal mark are stored before an agent input is sent, the B3 hand-off
+//! contract); from there the bots talk through `thread.send`.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
@@ -19,11 +20,9 @@ use goat2_contracts::{
 use goat2_host::api::{
     BotNotesChangeArgs, Caller, McpHost, SurfaceResult, ThreadSendArgs, UserSendArgs, WsHost,
 };
-use goat2_host::bot::board_collab::{FLOWS_FILE, Ledger};
+use goat2_host::bot::board_collab::{self, FLOWS_FILE, Ledger};
 use goat2_host::bot::guards::GuardOptions;
-use goat2_host::bot::guards::reply_sink::{
-    self, ExecutionOrigin, MARKS_FILE, OWED_REPLY_WAKE, ReplySink,
-};
+use goat2_host::bot::guards::reply_sink::{self, MARKS_FILE, OWED_REPLY_WAKE, ReplySink};
 use goat2_host::bot::registry;
 use goat2_host::core::actor::{Msg, NewInput};
 use goat2_host::core::{Host, HostOptions};
@@ -173,11 +172,13 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
     }
 }
 
-/// Board work reaches `id` the way a board delivery sends it: the input's internal mark is stored
-/// first, then an agent input goes in.
+/// Board work reaches `id` the way a board delivery sends it: the flow's root and the input's
+/// internal mark are stored first, then an agent input goes in.
 async fn board_delivery(t: &T, id: &ThreadId, key: &str, text: &str) {
-    reply_sink::mark_request(&t.host, id, key, ExecutionOrigin::InternalBoard).unwrap();
-    goat2_host::core::commands::ask(&t.host, id, |tx| {
+    let root = board_collab::open_root(&t.host, id, key)
+        .unwrap()
+        .expect("a bot's conversation");
+    let ack = goat2_host::core::commands::ask(&t.host, id, |tx| {
         Msg::Input(
             NewInput {
                 caller_run: None,
@@ -201,6 +202,7 @@ async fn board_delivery(t: &T, id: &ThreadId, key: &str, text: &str) {
     })
     .await
     .unwrap();
+    root.sent(&ack.input_id);
 }
 
 async fn send(
@@ -307,7 +309,14 @@ async fn a_board_hand_off_reaches_no_person_and_an_unstored_mark_sends_nothing()
     let blocked = send(&t, &ca, &b, "s-1", None).await;
     assert_eq!(refused(&blocked), "board_state_unavailable");
     assert_eq!(inputs_with(&t, &b, "hand-off s-1"), 0, "nothing was sent");
-    assert!(flows(&t).flows.is_empty(), "the refused hop was taken back");
+    assert!(
+        flows(&t)
+            .flows
+            .iter()
+            .flat_map(|f| f.hops.iter())
+            .all(|h| h.delivery != delivery(&ca, "s-1")),
+        "the refused hop was taken back"
+    );
     std::fs::remove_dir(&marks).unwrap();
 
     ok(&send(&t, &ca, &b, "s-2", None).await);
@@ -342,6 +351,23 @@ async fn a_board_hand_off_reaches_no_person_and_an_unstored_mark_sends_nothing()
         )
         .await;
     assert!(matches!(notes, SurfaceResult::Error { .. }), "{notes:?}");
+    // Nor use a connected channel.
+    for result in [
+        t.host
+            .mcp()
+            .telegram_tool(&cb, "telegram.send", serde_json::json!({"text": "hi"}))
+            .await,
+        t.host
+            .mcp()
+            .discord_tool(&cb, "discord.send", serde_json::json!({"content": "hi"}))
+            .await,
+        t.host
+            .mcp()
+            .slack_tool(&cb, "slack.reply", serde_json::json!({"text": "hi"}))
+            .await,
+    ] {
+        assert_eq!(refused(&result), "internal_board_run");
+    }
     finish(&t, &b, "internal: checked the release checklist").await;
     finish(&t, &a, "internal: Scout has it").await;
     assert!(
@@ -360,8 +386,13 @@ async fn a_board_hand_off_reaches_no_person_and_an_unstored_mark_sends_nothing()
     );
     let ledger = flows(&t);
     assert_eq!(ledger.flows.len(), 1);
-    assert_eq!(ledger.flows[0].hops.len(), 1);
-    assert!(ledger.flows[0].hops[0].taken);
+    // The board delivery (hop 0) and A's hand-off to B (hop 1), both taken.
+    let hops: Vec<(u32, bool)> = ledger.flows[0]
+        .hops
+        .iter()
+        .map(|h| (h.hop, h.taken))
+        .collect();
+    assert_eq!(hops, vec![(0, true), (1, true)]);
     t.host.shutdown().await;
 }
 

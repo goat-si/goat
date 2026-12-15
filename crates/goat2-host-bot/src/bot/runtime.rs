@@ -158,6 +158,7 @@ impl BotRuntime for BotService {
         routing::reconcile(host);
         pool::start(host);
         super::auto_hub::start(host);
+        super::board_collab::start(host);
         guards::start(host);
         watchdog::start(host);
         proactive::start(host);

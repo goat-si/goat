@@ -3,10 +3,12 @@
 //! channel and changes no one's notes, and a person's message that runs with it is answered by
 //! its own wake afterwards ([super::guards::reply_sink]).
 //!
-//! Every hand-off between two bots belongs to a flow: the person's message (or board event) that
-//! started it is its root, and each hop records who sent it to whom and which delivery the
-//! sender's run carried. The host takes the flow from what the sending run carries, never from
-//! text or arguments a model writes, so no model can restart a count. Per flow the host keeps:
+//! Every hand-off between two bots belongs to a flow: the board delivery ([open_root], hop 0) or
+//! the person's run that started it is its root, and each hop records who sent it to whom and
+//! which delivery the sender's run carried. The host takes the flow from what the sending run
+//! carries, never from text or arguments a model writes, so no model can restart a count; an
+//! internal run that carries no flow the host knows (its flow aged out, or its record was lost)
+//! hands nothing on ([Refusal::FlowUnknown]). Per flow the host keeps:
 //!
 //! - a hop cap: hops 1 to [MAX_AUTO_HOPS] (the board's own limit) pass; the next one stops the
 //!   flow for good ([Refusal::HopLimitExceeded]); only a person's new message starts a new one;
@@ -19,9 +21,12 @@
 //!   a bot that serves its owner directly, so outside text cannot borrow that bot's permissions
 //!   or read what only it may read.
 //!
-//! Flows are stored (`<dataDir>/bot-board-flows.json`) before the input is sent, so a restart
-//! keeps every count, and the target input's internal mark is stored before the send too
-//! ([reply_sink::mark_request]); when either cannot be stored nothing is sent.
+//! An internal run never messages another conversation of its own bot (one a channel mirrors
+//! would carry internal work out). Flows are stored (`<dataDir>/bot-board-flows.json`) before the
+//! input is sent, so a restart keeps every count (host start re-reads inputs accepted just before
+//! a stop), and the target input's internal mark is stored before the send too
+//! ([reply_sink::mark_request]); when either cannot be stored, or the stored flows cannot be read,
+//! nothing is sent.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -123,6 +128,10 @@ pub enum Refusal {
     Crossed { with: BotId },
     /// The work would cross from an external boundary into a bot that serves its owner.
     ExternalBoundary,
+    /// The sending run is internal but carries no flow the host knows: nothing is handed on.
+    FlowUnknown,
+    /// An internal run messaged another conversation of its own bot.
+    OwnConversation,
     /// The flow or the internal mark could not be stored: nothing was sent.
     Unavailable(String),
 }
@@ -135,6 +144,8 @@ impl Refusal {
             Self::RingDetected { .. } => "board_ring_detected",
             Self::Crossed { .. } => "board_crossed_message",
             Self::ExternalBoundary => "board_external_boundary",
+            Self::FlowUnknown => "board_flow_unknown",
+            Self::OwnConversation => "board_own_conversation",
             Self::Unavailable(_) => "board_state_unavailable",
         }
     }
@@ -155,6 +166,8 @@ impl Refusal {
                     .to_owned()
             }
             Self::Unavailable(why) => format!("Nothing was sent: {why}"),
+            Self::FlowUnknown => "This internal run belongs to no bot-to-bot exchange GOAT still knows, so it cannot hand work on; finish it and answer on the board.".to_owned(),
+            Self::OwnConversation => "Internal board work cannot message another conversation of this bot; answer on the board.".to_owned(),
         }
     }
 }
@@ -193,19 +206,22 @@ impl Ledger {
     /// stores that too).
     pub fn admit(&mut self, r: &HopRequest<'_>) -> Result<Admitted, Refusal> {
         self.prune(r.now_ms);
-        let found = r.cursor.and_then(|c| {
-            self.flows
-                .iter()
-                .position(|f| f.id == c.flow)
-                .map(|i| (i, c))
-        });
+        let found = match r.cursor {
+            Some(c) => Some((
+                self.flows
+                    .iter()
+                    .position(|f| f.id == c.flow)
+                    // Aged out or lost: never a fresh count.
+                    .ok_or(Refusal::FlowUnknown)?,
+                c,
+            )),
+            None => None,
+        };
         let (index, hop, parent) = match found {
             Some((index, c)) => (index, c.hop.saturating_add(1), c.parent.clone()),
             None => {
                 self.flows.push(Flow {
-                    id: r
-                        .cursor
-                        .map_or_else(|| format!("flow_{}", r.delivery), |c| c.flow.clone()),
+                    id: format!("flow_{}", r.delivery),
                     origin: r.from.clone(),
                     external: false,
                     halted: false,
@@ -223,6 +239,41 @@ impl Ledger {
             self.prune(r.now_ms);
         }
         result
+    }
+
+    /// A board delivery starts a flow at `to` (hop 0): the run that takes it is the flow's root.
+    /// The same delivery again keeps its flow.
+    pub fn open_root(
+        &mut self,
+        to: &BotId,
+        to_thread: &ThreadId,
+        delivery: &str,
+        external: bool,
+        now_ms: i64,
+    ) -> Admitted {
+        self.prune(now_ms);
+        let id = format!("flow_{delivery}");
+        if !self.flows.iter().any(|f| f.id == id) {
+            self.flows.push(Flow {
+                id: id.clone(),
+                origin: to.clone(),
+                external,
+                halted: false,
+                hops: vec![Hop {
+                    delivery: delivery.to_owned(),
+                    from: to.clone(),
+                    to: to.clone(),
+                    to_thread: to_thread.clone(),
+                    hop: 0,
+                    parent: None,
+                    input: None,
+                    taken: false,
+                }],
+                updated_at_ms: now_ms,
+            });
+            self.prune(now_ms);
+        }
+        Admitted { flow: id, hop: 0 }
     }
 
     fn admit_in(
@@ -340,6 +391,16 @@ impl Ledger {
             .any(|h| &h.to_thread == thread && h.input.is_none())
     }
 
+    /// The threads with a hop whose input is not known yet.
+    pub fn threads_awaiting_input(&self) -> BTreeSet<ThreadId> {
+        self.flows
+            .iter()
+            .flat_map(|f| f.hops.iter())
+            .filter(|h| h.input.is_none())
+            .map(|h| h.to_thread.clone())
+            .collect()
+    }
+
     /// The flows `bot` takes part in, most recently active first.
     pub fn of_bot(&self, bot: &BotId) -> Vec<&Flow> {
         let mut out: Vec<&Flow> = self
@@ -347,7 +408,7 @@ impl Ledger {
             .iter()
             .filter(|f| &f.origin == bot || f.hops.iter().any(|h| &h.from == bot || &h.to == bot))
             .collect();
-        out.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        out.sort_by_key(|f| std::cmp::Reverse(f.updated_at_ms));
         out
     }
 
@@ -357,7 +418,7 @@ impl Ledger {
             .retain(|f| now_ms.saturating_sub(f.updated_at_ms) < FLOW_TTL_MS);
         if self.flows.len() > FLOWS_MAX {
             self.flows
-                .sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+                .sort_by_key(|f| std::cmp::Reverse(f.updated_at_ms));
             self.flows.truncate(FLOWS_MAX);
         }
     }
@@ -388,13 +449,16 @@ impl Ledger {
 #[derive(Debug, Default)]
 pub struct Flows {
     loaded: bool,
+    /// The stored flows could not be read: they stay on disk as they are and nothing is handed
+    /// on (no count may restart from an empty ledger).
+    broken: bool,
     dirty: bool,
     ledger: Ledger,
     runs: HashMap<RunId, Cursor>,
 }
 
 /// Run `f` on the flows and write the ledger when it says it changed (or an earlier write
-/// failed); returns its value and whether the ledger is on disk.
+/// failed); returns its value and whether the ledger is on disk (never, while it is unreadable).
 fn with_flows<T>(host: &Host, f: impl FnOnce(&mut Flows) -> (bool, T)) -> (T, bool) {
     let path = host.options().data_dir.join(FLOWS_FILE);
     let mut g = host
@@ -407,12 +471,15 @@ fn with_flows<T>(host: &Host, f: impl FnOnce(&mut Flows) -> (bool, T)) -> (T, bo
         match Ledger::load(&path) {
             Ok(ledger) => g.ledger = ledger,
             Err(err) => {
-                tracing::error!(target: "goat2_host_core::bot::board_collab", %err, "bot board flows unreadable, kept aside as .bad");
-                let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+                tracing::error!(target: "goat2_host_core::bot::board_collab", %err, "bot board flows unreadable: no bot-to-bot hand-off passes until the file is repaired");
+                g.broken = true;
             }
         }
     }
     let (changed, out) = f(&mut g);
+    if g.broken {
+        return (out, false);
+    }
     if !changed && !g.dirty {
         return (out, true);
     }
@@ -497,15 +564,20 @@ pub fn prepare(
     ) else {
         return Ok(None);
     };
+    let cursor = run_cursor(host, from_run);
+    let internal = reply_sink::run_sink(host, from_run) == ReplySink::InternalBoard;
     if from.bot_id == to.bot_id {
+        // Internal work never moves into another conversation of its own bot.
+        return match (internal || cursor.is_some()) && from_thread != to_thread {
+            true => Err(Refusal::OwnConversation),
+            false => Ok(None),
+        };
+    }
+    if !board && cursor.is_none() && !internal {
         return Ok(None);
     }
-    let cursor = run_cursor(host, from_run);
-    if !board
-        && cursor.is_none()
-        && reply_sink::run_sink(host, from_run) != ReplySink::InternalBoard
-    {
-        return Ok(None);
+    if internal && cursor.is_none() {
+        return Err(Refusal::FlowUnknown);
     }
     let request = HopRequest {
         cursor: cursor.as_ref(),
@@ -569,6 +641,89 @@ fn conversation_bot(host: &Host, thread: &ThreadId) -> Option<goat2_contracts::B
         return None;
     }
     crate::core::actor::resolve_owning_bot(host, &card)
+}
+
+/// A board delivery about to send `to_thread` an input keyed `delivery`: when `to_thread` is a
+/// bot's conversation, the delivery starts a flow there (hop 0; the run that takes it is the
+/// flow's root) and the input is marked internal. Report the send as with [prepare]. Ok(None):
+/// not a bot's conversation (the caller marks it with [reply_sink::mark_request] when it is
+/// internal work). Err: send nothing.
+pub fn open_root(
+    host: &Host,
+    to_thread: &ThreadId,
+    delivery: &str,
+) -> Result<Option<Prepared>, Refusal> {
+    let Some(to) = conversation_bot(host, to_thread) else {
+        return Ok(None);
+    };
+    let external = crate::bot::capabilities::is_external_boundary(host, to_thread);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (admitted, stored) = with_flows(host, |f| {
+        let before = f.ledger.clone();
+        let admitted = f
+            .ledger
+            .open_root(&to.bot_id, to_thread, delivery, external, now_ms);
+        (f.ledger != before, admitted)
+    });
+    let prepared = Prepared {
+        host: host.clone(),
+        flow: admitted.flow,
+        delivery: delivery.to_owned(),
+        to_thread: to_thread.clone(),
+        hop: 0,
+        sent: false,
+    };
+    if !stored {
+        drop(prepared);
+        return Err(Refusal::Unavailable(
+            "the bot-to-bot exchange could not be stored".to_owned(),
+        ));
+    }
+    if let Err(why) =
+        reply_sink::mark_request(host, to_thread, delivery, ExecutionOrigin::InternalBoard)
+    {
+        drop(prepared);
+        return Err(Refusal::Unavailable(why));
+    }
+    Ok(Some(prepared))
+}
+
+/// Host start, before queued inputs run: a hand-off whose input was accepted just before the host
+/// stopped gets that input (read from the target thread's log; only threads with such a hop are
+/// read), and one whose input never arrived was never sent: its hop and mark go.
+pub(crate) fn start(host: &Host) {
+    let threads = with_flows(host, |f| (false, f.ledger.threads_awaiting_input())).0;
+    for thread in threads {
+        let Ok(lines) = host.store().read_after(&thread, 0) else {
+            continue;
+        };
+        let unsent = with_flows(host, |f| {
+            let mut changed = false;
+            for line in &lines {
+                if let LogEvent::InputAccepted(i) = &line.event {
+                    changed |= f
+                        .ledger
+                        .accepted(&thread, &i.client_request_id, &i.input_id);
+                }
+            }
+            let unsent: Vec<(String, String)> = f
+                .ledger
+                .flows
+                .iter()
+                .flat_map(|flow| flow.hops.iter().map(move |h| (flow, h)))
+                .filter(|(_, h)| h.to_thread == thread && h.input.is_none())
+                .map(|(flow, h)| (flow.id.clone(), h.delivery.clone()))
+                .collect();
+            for (flow, delivery) in &unsent {
+                changed |= f.ledger.revoke(flow, delivery);
+            }
+            (changed, unsent)
+        })
+        .0;
+        for (_, delivery) in unsent {
+            reply_sink::unmark_request(host, &thread, &delivery);
+        }
+    }
 }
 
 /// Hook (lines appended to a thread): a hand-off's input was accepted.
