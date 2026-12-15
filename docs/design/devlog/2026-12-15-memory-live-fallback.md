@@ -105,3 +105,23 @@ The full host-memory suite passed 335/335 before adding the last two focused tes
 Final exact-head results belong in the PR verification section.
 NOT RUN: personal provider accounts and paid CLI turns. The host tests use isolated fake
 factories with real strict MCP transport. No Web, mobile, prompt or contract files changed.
+
+## Exact-head review corrections at 9bd618ea90
+
+The first final review found four P1s. Keep scope at the Memory boundary and correct the
+two upstream sources of false live inventory so the bridge can distinguish evidence from
+defaults. No new protocol fields or changes to normal session model choices.
+
+* Stage 1 must consult live service enablement and hydrated policy before dispatch and
+  again after awaited work (`service/policy.rs:32-39,96-126`, `extract/llm.rs:354-427`).
+* Antigravity publishes before its catalog completes
+  (`crates/goat2-engine-acp/src/probe_antigravity.rs:910-955,978-994`). Preserve the original
+  observation time, mark an in-flight or failed snapshot cached and use the provider watch
+  channel for a bounded wait for completion when no eligible row exists.
+* Claude merges a static manifest with initialize reports
+  (`crates/goat2-engine-claude/src/probe.rs:429-431,830-845`). Preserve the picker and flag
+  which models actually support generation from the current response. An empty or failed
+  inventory remains curated. Test the provider adapters directly and run both engine suites.
+* The combined library gate showed `recall/tests/v3.rs:61` ranking filler ahead of a named
+  entity. The isolated rerun passed. Exercise mixed probe scores deterministically and keep
+  named entities and due work ahead of filler after scope and relevance filtering.
