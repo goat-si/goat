@@ -159,9 +159,9 @@ export function ShowMoreRow({
 }
 
 /** Estimated size of a two-line sidebar card row (`[contain-intrinsic-size:auto_58px]` + 1px gap). */
-const ESTIMATED_THREAD_ROW_SIZE = 59;
-const VIRTUAL_DRAW_DISTANCE = 300;
-const ESTIMATED_SIDEBAR_LIST_SIZE = { width: 260, height: 640 };
+export const ESTIMATED_THREAD_ROW_SIZE = 59;
+export const VIRTUAL_DRAW_DISTANCE = 300;
+export const ESTIMATED_SIDEBAR_LIST_SIZE = { width: 260, height: 640 };
 /** How long a launch group click holds the scroll position when no size change arrives (a safety net). */
 const LAUNCH_GROUP_HOLD_MS = 400;
 /** How long the hold lasts after the last item size change it covers (the group's rows settle in one or two passes). */
@@ -593,58 +593,6 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
       />
       {/* Mounted once at the bottom of the virtualized viewport so LegendList never virtualizes it away or clips it. */}
       <SidebarThreadUndoNotice className="absolute inset-x-0.5 bottom-1 z-20 bg-sidebar surface-grain" />
-    </div>
-  );
-}
-
-export interface ThreadSidebarVirtualSearchListProps {
-  readonly results: ReadonlyArray<EnvironmentThreadShell>;
-  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
-  readonly highlightedIndex: number;
-  readonly renderResult: (thread: EnvironmentThreadShell, index: number) => ReactNode;
-  readonly extraData: unknown;
-}
-
-export function ThreadSidebarVirtualSearchList(props: ThreadSidebarVirtualSearchListProps) {
-  const webT = useWebT();
-  const listRef = useRef<LegendListRef | null>(null);
-
-  // ratchet-allow react-effect-hooks -- keeps keyboard-highlighted search result scrolled into view in virtualized results
-  useEffect(() => {
-    if (props.highlightedIndex < 0 || props.highlightedIndex >= props.results.length) return;
-    const existing = listRef.current?.getState?.().elementAtIndex(props.highlightedIndex);
-    if (existing instanceof HTMLElement) {
-      existing.scrollIntoView({ block: "nearest", inline: "nearest" });
-      return;
-    }
-    void listRef.current?.scrollIndexIntoView?.({ index: props.highlightedIndex, animated: false });
-  }, [props.highlightedIndex, props.results]);
-
-  return (
-    <div
-      id="sidebar-thread-search-results"
-      role="listbox"
-      aria-label={webT("sidebar.list.searchResultsAria")}
-      data-goat2-search-virtualized="true"
-      className="flex min-h-0 flex-1 flex-col"
-    >
-      <LegendList<EnvironmentThreadShell>
-        ref={listRef}
-        data={props.results}
-        keyExtractor={(thread) => props.keyOf(thread)}
-        extraData={props.extraData}
-        recycleItems={false}
-        estimatedItemSize={ESTIMATED_THREAD_ROW_SIZE}
-        estimatedListSize={ESTIMATED_SIDEBAR_LIST_SIZE}
-        drawDistance={VIRTUAL_DRAW_DISTANCE}
-        className="min-h-0 flex-1 overflow-x-hidden"
-        style={{ height: "100%" }}
-        renderItem={({ item, index }) => (
-          <ul role="presentation" className="m-0 list-none p-0 pb-px">
-            {props.renderResult(item, index)}
-          </ul>
-        )}
-      />
     </div>
   );
 }

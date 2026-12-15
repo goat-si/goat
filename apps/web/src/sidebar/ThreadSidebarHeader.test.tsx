@@ -17,6 +17,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { V1I18n } from "../i18n.tsx";
 import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
 import {
+  DeferredSidebarSearchResults,
   clearThreadSidebarScope,
   clearThreadSidebarSearch,
   resolveNewChatShortcutLabel,
@@ -34,7 +35,8 @@ import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 let cleanup: (() => void) | null = null;
 const navigated: NavigateOptions[] = [];
 
-beforeEach(() => {
+beforeEach(async () => {
+  await DeferredSidebarSearchResults.preload();
   navigated.length = 0;
   setGoat2Navigator((opts) => navigated.push(opts));
   if (typeof window.matchMedia !== "function") {

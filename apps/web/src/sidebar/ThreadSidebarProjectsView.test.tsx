@@ -876,6 +876,7 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
     const inSection = () => [...host.querySelectorAll<HTMLElement>("[data-thread-section='g-writing'] [data-row-id]")].map((el) => el.dataset.rowId);
     const all = () => [...host.querySelectorAll<HTMLElement>("[data-row-id]")].map((el) => el.dataset.rowId);
     expect(host.querySelector("[data-thread-section-toggle='g-writing']")?.textContent).toContain("Writing");
+    expect(host.querySelector("[data-thread-section-toggle='g-writing'][data-sidebar-unparent-target]")).not.toBeNull();
     expect(inSection()).toEqual(["b", "c"]);
     // Each thread shows once: the section's threads left the project's own list (its preview of 2 is not used up by them).
     expect(all()).toEqual(["b", "c", "a"]);

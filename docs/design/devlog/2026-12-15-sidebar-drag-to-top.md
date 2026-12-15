@@ -16,3 +16,9 @@ The plan audit identified shelf navigation keys and project action buttons as am
 - During implementation, `pnpm --filter @goat2/web test threadContextDrag threadParent pinnedThreadContextDrag` passed 28 tests. The final source ran all 13 Chromium cases in `threadDisplayParent.browser.test.tsx` at double pixel density, including the real Threads shelf gesture, a narrow dock, wide nesting, cancellation and composer delivery.
 - Static UI lint passed the changed styles and header and ghost components. Scanning the whole stylesheet also flags the existing green launch-status dot at `apps/web/src/sidebar/sidebar.css:25`, reproduced on the baseline. Copy lint passed.
 - Exact PR head checks and the six before, drag and dropped images are recorded in the pull request.
+
+## Check follow-up
+
+At `1902a07d8281ddb77cafba0db19e653e5b5b124a` the initial independent review found no P0/P1. It flagged user-defined section toggles and a shared coordinate used for Mux. Marked the toggles and kept label placement separate from the real pointer.
+
+The initial terminal-drawer first frame exceeded its gzip budget by 844 bytes. Moved the search-only results and their virtual renderer into one deferred surface, preloaded on search focus with an inline retry on failure. The limit stayed fixed. A first split missed the synchronous search test because the new chunk had not arrived. The header suite now exercises preloaded results, the virtual search suite waits for a cold import, and Chromium searches the 1,500-card fixture and exits with Escape. Observed 51 unit tests and 13 browser tests passing, and a 2,959,563-byte terminal-drawer first frame under the 2,960,000-byte ceiling before the final test-only change.

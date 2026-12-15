@@ -46,7 +46,7 @@ import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
 import { DeferredTopSectionDialog } from "../orchestration/lazy.ts";
 import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
-import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
+import { DeferredSidebarSearchResults, activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
 import { SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
@@ -73,7 +73,6 @@ import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMo
 import { SidebarRowItem } from "./SidebarRowItem.tsx";
 import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndoNotice.tsx";
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider } from "./ThreadSidebarVirtualList.tsx";
-import { SidebarSearchResults } from "./SidebarSearchResults.tsx";
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import "./sidebar.css";
@@ -783,7 +782,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     ? searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD
     : !archivedOnly && !isGroupedNonActivity && virtualModel !== null;
   const listContent = isSearching ? (
-        <SidebarSearchResults
+        <DeferredSidebarSearchResults
           searchResults={searchResults} titleTail={threadSearch.titleTail}
           keyOf={keyOf}
           highlightedIndex={searchHighlightedIndex}

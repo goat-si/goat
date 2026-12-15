@@ -41,6 +41,17 @@ import { OpenCommandPaletteDialog } from "../components/CommandPalette";
 import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm";
 import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm";
 
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
+import type { SidebarSearchResultsProps } from "./SidebarSearchResults.tsx";
+
+// Keep the search-only list out of the initial thread view. Start fetching on focus,
+// before typing. A failed preload is retried by the mounted results with an inline retry.
+export const DeferredSidebarSearchResults = deferredSurface<SidebarSearchResultsProps>(
+  () => import("./SidebarSearchResults.tsx").then((m) => m.SidebarSearchResults),
+  { failed: DeferredLoadFailedNotice },
+);
+
 function prewarmThreadSidebarPalette(key: string): void {
   void runPerceivedPerfPrewarm("composer-palette", key, OpenCommandPaletteDialog.preload).catch(() => undefined);
 }
@@ -344,7 +355,10 @@ export function ThreadSidebarHeader(props: {
     // v1 renders the header inside its SidebarProvider (its icon buttons are SidebarMenuButtons); GOAT 2's frame owns the
     // sidebar's open state, so this provider only answers those buttons. Stacked and full width as in v1's SidebarGroup.
     <SidebarProvider className="min-h-0 flex-col">
-      <div {...palettePrewarm.containerProps} {...palettePrewarm.propsFor("thread-sidebar-palette")}>
+      <div {...palettePrewarm.containerProps} {...palettePrewarm.propsFor("thread-sidebar-palette")}
+        onFocusCapture={(event) => {
+          if (event.target === inputRef.current) void DeferredSidebarSearchResults.preload().catch(() => undefined);
+        }}>
         <SidebarThreadHeader
         hasProjects={unavailable !== null || groups.length > 0}
         projectScope={projectScope}

@@ -104,7 +104,7 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
                 <button
                   type="button"
                   aria-expanded={open}
-                  data-thread-section-toggle={group.groupId}
+                  data-sidebar-unparent-target="" data-thread-section-toggle={group.groupId}
                   onClick={() => toggle(group.groupId)}
                   onDoubleClick={() => setRenaming(group.groupId)}
                   className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-left text-xs font-medium text-sidebar-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"

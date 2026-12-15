@@ -19,7 +19,7 @@ export function ThreadContextDragGhost() {
       aria-hidden="true"
       data-thread-context-drag-ghost="true"
       className="pointer-events-none fixed left-0 top-0 z-overlay flex max-w-72 items-center gap-2 rounded-lg border bg-popover px-3 py-2 text-sm shadow-lg"
-      style={{ transform: `translate(${ghost.x + 12}px, ${y})` }}
+      style={{ transform: `translate(${(ghost.labelX ?? ghost.x) + 12}px, ${y})` }}
     >
       <Icon className="size-4 shrink-0 text-secondary-label" />
       {ghost.action ? (

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
 import type { Goat2SidebarCard } from "../../sidebar/cardShell.ts";
+import { endThreadContextDrag, moveThreadContextDrag, useThreadContextDragGhost } from "../chat/threadContextDrag.ts";
 import { useThreadParent } from "../../sidebar/useThreadParent.tsx";
 
 const permitted = vi.hoisted(() => vi.fn(() => true));
@@ -38,5 +39,26 @@ it("rechecks the current display edge and access at release without replacing th
     expect(command).toHaveBeenCalledExactlyOnceWith({ type: "set_thread_parent", threadId: "child", parentThreadId: null });
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it("keeps Mux hit testing at the pointer when the label sits beside the list", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  function Probe() {
+    const point = useThreadContextDragGhost();
+    return point ? [point.x, point.y, point.labelX].join(",") : null;
+  }
+  const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => null });
+  try {
+    act(() => root.render(<Probe />));
+    act(() => moveThreadContextDrag({ x: 95, y: 80 }, { title: "Child", count: 1, action: "top", labelX: 280 }));
+    expect(host.textContent).toBe("95,80,280");
+  } finally {
+    act(() => root.unmount());
+    endThreadContextDrag();
+    if (previous) Object.defineProperty(document, "elementFromPoint", previous);
+    else Reflect.deleteProperty(document, "elementFromPoint");
   }
 });

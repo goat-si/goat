@@ -605,6 +605,8 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
       input!.dispatchEvent(new Event("input", { bubbles: true }));
     });
 
+    // A programmatic query can arrive before focus has preloaded the search view.
+    await act(async () => { await vi.dynamicImportSettled(); });
     const searchList = view.container.querySelector("#sidebar-thread-search-results");
     expect(searchList).not.toBeNull();
     expect(searchList!.getAttribute("data-goat2-search-virtualized")).toBe("true");

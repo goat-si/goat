@@ -154,7 +154,7 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
         return (
           <li key={section.id} data-top-section={section.id} className="min-w-0 list-none">
             <div className="mx-0.5 flex h-8 items-center rounded-md pr-1 hover:bg-sidebar-accent">
-              <button type="button" data-top-toggle="" aria-expanded={!section.collapsed}
+              <button type="button" data-sidebar-unparent-target="" data-top-toggle="" aria-expanded={!section.collapsed}
                 className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium text-sidebar-foreground"
                 onClick={() => changeTopSections({ type: "collapse", id: section.id })}>
                 <ChevronRightIcon className={"size-3 shrink-0 " + (section.collapsed ? "" : "rotate-90")} />

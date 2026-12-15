@@ -156,6 +156,13 @@ it("moves one 191-child group in a 1,500-card sidebar", async () => {
     await userEvent.dragAndDrop(row("grok")!, row("goat")!);
     await vi.waitFor(() => expect(moved.card.organizedParentThreadId).toBe("goat"));
     expect(moved.lines).toHaveLength(3);
+
+    // The deferred search view still virtualizes large groups and returns to the list on Escape.
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+    await userEvent.type(search, "Launch");
+    await vi.waitFor(() => expect(host.querySelector("[data-goat2-search-virtualized] [role=option]")).toBeTruthy());
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(row("goat")).toBeTruthy());
   } finally {
     dismissContextMenu();
     root.unmount();

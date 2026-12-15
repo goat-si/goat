@@ -38,6 +38,8 @@ export interface ThreadContextDragGhost {
   readonly y: number;
   readonly title: string;
   readonly count: number;
+  /** Only the label moves to the list edge. Mux hit testing consumes the actual x/y. */
+  readonly labelX?: number | undefined;
   readonly action?: "nest" | "top" | undefined;
 }
 
@@ -74,7 +76,6 @@ function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
 export function moveThreadContextDrag(
   point: { x: number; y: number },
   label: Omit<ThreadContextDragGhost, "x" | "y">,
-  ghostX = point.x,
 ) {
   const target = findDropTarget(point);
   if (target !== overTarget) {
@@ -82,7 +83,7 @@ export function moveThreadContextDrag(
     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
     overTarget = target;
   }
-  setGhost({ x: ghostX, y: point.y, ...label });
+  setGhost({ x: point.x, y: point.y, ...label });
 }
 
 export function endThreadContextDrag() {

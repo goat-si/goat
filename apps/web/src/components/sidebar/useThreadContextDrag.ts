@@ -249,7 +249,7 @@ export function useThreadContextDragHandle(input: {
           onMove: (point) => {
             if (!overParent(point, false)) mark(null);
             // Keep the label beside the list so it never covers the highlighted row or header.
-            moveThreadContextDrag(point, { title: cur.title, count: dropRefs.length, action }, action && listRight);
+            moveThreadContextDrag(point, { title: cur.title, count: dropRefs.length, action, labelX: action && listRight });
           },
           onPending: () => {},
           onAbort: () => {},
