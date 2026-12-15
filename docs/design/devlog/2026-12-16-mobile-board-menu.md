@@ -35,6 +35,15 @@ feed. Follow-up of #6102 (C07b) and devlog 2026-12-15-board-cycle08-load-proof.m
   stays open with a spinner while loading and closes only when the board is gone. P3 English command description:
   kept, as for every other slash command description.
 - Review round 2 (same reviewer) on 8463461f37: NEAR-PASS, no P0/P1.
+- Release Hermes simulator proof on b45aa9c405 (GOAT Dev iPhone, paired scratch Dev host, `--open-thread board`):
+  the Board strip is gone and the wake row is a quiet "Board update" notice, but the Thread actions Board subtitle
+  showed the raw template `{count, plural, one {# needs you} other {# need you}} · 3 active`. Cause: GT formats
+  plurals with Intl.PluralRules, which Hermes on iOS lacks; gt-i18n catches the error and returns the template
+  unformatted, so every ICU plural through `useSafeGT` reached the screen raw in Release builds (unit tests use
+  `fallbackTranslate`, so none caught it). Fix: `SafeGTBridge` finishes whatever GT left in ICU plural/select form
+  with `fallbackTranslate` (`finishTranslation` in `apps/mobile/src/i18n/safeGT.ts`), red-first in
+  `I18nProvider.test.tsx`. Locales whose plural rules differ from English (ru few/many) get the English one/other
+  choice until Hermes has Intl.PluralRules.
 
 ## Open Gaps
 

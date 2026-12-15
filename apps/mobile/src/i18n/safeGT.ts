@@ -184,6 +184,23 @@ export function fallbackTranslate(
 }
 
 export const SafeGTContext = createContext<SafeGTFn>(fallbackTranslate);
+
+/** A plural, selectordinal or select argument still in ICU form after GT formatted a message. */
+const UNFORMATTED_ICU_ARGUMENT = /\{\s*[a-zA-Z0-9_]+\s*,\s*(?:plural|selectordinal|select)\s*,/;
+
+/**
+ * GT formats plurals with Intl.PluralRules, which Hermes on iOS lacks: gt-i18n then catches the error and returns the
+ * (translated) template unformatted, so "{count, plural, ...}" reached the screen in Release builds. Whatever GT left
+ * in ICU form is formatted here with the English plural rules of fallbackTranslate.
+ */
+export function finishTranslation(
+  translated: string,
+  options?: Readonly<Record<string, unknown>>,
+): string {
+  return options !== undefined && UNFORMATTED_ICU_ARGUMENT.test(translated)
+    ? fallbackTranslate(translated, options)
+    : translated;
+}
 export const FormattingLocaleContext = createContext(DEFAULT_LOCALE);
 
 /**
