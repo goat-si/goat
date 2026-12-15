@@ -1,0 +1,40 @@
+# Cross-project sidebar sections (#5891)
+
+## Plan and audit
+
+Base `f228f8aa9b743b7a67e3d2d946b7d9bb012c2644`. C3, Web and the Desktop renderer.
+GOAT 1 at `916b5ccc1b2`, `apps/web/src/components/Sidebar.logic.ts:1064`, ranks rows
+into built-in sections. In GOAT 2, #5674 (`8829770dfd`) added host ThreadGroups.
+At the base, `apps/web/src/features/orchestration/sections.ts:27` projects groups into
+each project and line 49 remembers folds locally. `apps/web/src/orchestration/sectionMenu.ts:54`
+moves members with host commands and can remove them from other person-made groups.
+Even unscoped groups can appear inside projects. Keep that entire path independent.
+
+- Keep an ordered array of {id, title, collapsed, members} and a hideInProjects boolean
+  (default false) in a versioned sidebar localStorage key. Members are existing scoped
+  sidebar keys (environment and thread), independent of project, folder, instructions
+  and host groups. Allow one top-level section per thread. Adding to another transfers
+  the shortcut. Remove and confirmed delete discard only local references. Reject stale
+  targets, empty names and malformed records. Retain missing members across paging,
+  filtering and reconnect. Notify same-window subscribers and handle storage events.
+  When storage is blocked keep the current session usable. No host, Rust or mobile changes.
+- In Projects view above Pinned and Projects, including the empty view, show + New section,
+  collapsible named headers, counts, an overflow menu (rename, move up/down, delete)
+  and a persisted visibility choice. Use existing semantic styles and orchestration strings.
+  Resolve shortcuts against scoped loaded shells, including project-less chats. Use a compact
+  thread link with its project context, open and menu actions, avoiding duplicate sortable
+  IDs, launch trees and rename inputs. Leave pinned/snoozed shelves and search intact.
+  Hide only represented members in project buckets when requested, accounting for them
+  as excluded rows in pageWindow. Project membership and #5674 controls survive toggling.
+- Extend the lazy row menu even without host orchestration. Add to section offers named
+  destinations, New section and removal. Keep host Move to section separate. Use menu
+  ordering because `apps/web/src/sidebar/ThreadSidebarList.tsx:412` routes drag to pin
+  reordering and context transfer. Avoid introducing a competing drop target.
+- Defer UI and new translations with the orchestration chunk(s). Keep the integration
+  small and verify the production bundle with unchanged entry and first-frame limits
+  (`apps/web/scripts/check-entry-bundle.mjs:39`). No new dependency.
+- Prove lifecycle, persisted reload, scoped identity, immutable cards, both visibility
+  modes, removal, paging and coexistence red-first. Check actual Chromium menus and
+  Light/Dark renders before and after, affected Web suites, all catalogs, recursive
+  typecheck, oxlint, ratchets, production build, bundle, discipline and diff checks.
+  Require independent design and exact-head reviews with zero P0/P1 before publication.
