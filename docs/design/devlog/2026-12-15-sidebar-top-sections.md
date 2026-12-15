@@ -76,3 +76,15 @@ project grouping and pageWindow. GOAT 1 `916b5ccc1b2` Sidebar.tsx:1657–1681 ha
   Reviewer while the tablet drawer is closed. No Bot Home or bot assertion changes.
 - NOT RUN: packaged Electron and mobile builds. The feature uses the shared Web
   renderer and browser storage. Mobile parity is outside this issue.
+
+## Final review follow-up
+
+The independent review of `02356aa8cf` passed with zero P0/P1 and found two P2 issues.
+On that head all requested gates passed, including ratchets, 297 unit tests, 17 browser
+tests, four thread Playwright cases and the bundle guard. The new snoozed-child test
+failed with only the unrelated snoozed root on the shelf. After `3e14261030` merged
+the newly exposed child into the shelf in wake order, the two affected suites passed
+33 tests. That commit also reused generated sidebar selectors for hover, selection
+and attention. The separate Web flat check on `f228f8aa9b` already reports missing
+Tailwind classes on three Settings connector screens. Keep that baseline visible
+and compare the diagnostics without altering the manifest or its budgets.
