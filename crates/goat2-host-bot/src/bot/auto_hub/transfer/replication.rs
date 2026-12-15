@@ -154,7 +154,7 @@ pub(super) async fn reserve_follower(host: &Host, v: &View, sealed: bool) -> Out
         }
         // Reserve can commit before its reply is lost. Do not invent a
         // different operation from a stale clean follower snapshot.
-        refreshed = confirmed_owner(host, v).await?;
+        refreshed = confirmed_owner(host, v).await?.0;
         &refreshed
     };
     let dirty = local_reservation(v, sealed)?;
@@ -453,7 +453,7 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
     };
     match result {
         Err(error) if local_owner(v) => {
-            let now = confirmed_owner(host, v).await?;
+            let (now, index) = confirmed_owner(host, v).await?;
             if let Some(clean) = &now.hub.clean {
                 // Only the exact verified receipt set can recover a lost
                 // Complete response. A later clean revision is unrelated.
@@ -468,7 +468,22 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
                 )?;
                 return Ok(Reply::Ok {});
             }
-            require(now.hub.dirty == v.hub.dirty, "Hub revision changed")?;
+            let pending = now.hub.dirty.ok_or("Hub revision changed")?;
+            if &pending != dirty {
+                // The leader committed a new receiver set before its reply
+                // was lost. Recover only that exact successor, never its
+                // predecessor's receipts. The normal retry checks it again.
+                require(
+                    pending == replacement(dirty, v.hub.revision, pending.replicas.clone())?
+                        && !pending.replicas.is_empty()
+                        && Some(pending.fence) == now.fence,
+                    "unrelated Hub replacement",
+                )?;
+                return Ok(Reply::Reserved {
+                    dirty: pending,
+                    index,
+                });
+            }
             tracing::warn!(%error, revision = v.hub.revision, "Hub copy awaits verified receipts");
             Ok(Reply::Ok {})
         }
@@ -478,7 +493,7 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
 
 // An indexed quorum check orders this read after any committed RPC whose
 // response was lost. A follower must apply through that index before reading.
-async fn confirmed_owner(host: &Host, v: &View) -> Outcome<View> {
+async fn confirmed_owner(host: &Host, v: &View) -> Outcome<(View, u64)> {
     let fence = v.fence.ok_or("Hub needs a live lease")?;
     let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
     let check = goat2_control::Command::PoolBrainCheck {
@@ -516,11 +531,11 @@ async fn confirmed_owner(host: &Host, v: &View) -> Outcome<View> {
             && now.fence == Some(fence),
         "Hub authority changed while awaiting replication",
     )?;
-    Ok(now)
+    Ok((now, index))
 }
 
 async fn confirm_pending(host: &Host, v: &View) -> Outcome<()> {
-    let now = confirmed_owner(host, v).await?;
+    let (now, _) = confirmed_owner(host, v).await?;
     require(
         now.hub.dirty == v.hub.dirty
             && now
@@ -568,8 +583,20 @@ pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
     let Reply::Reserved { dirty, index } = reply else {
         return expect_ok(reply);
     };
-    // One bounded retry under the existing exclusive writer gate. The
-    // leader may have committed a replacement before the owner applied it.
+    // One bounded retry under the exclusive writer gate. Further churn
+    // stays pending for tick and cannot confer a clean receipt.
+    let now = applied_replacement(host, v, dirty, index).await?;
+    match seal_once(host, &now).await? {
+        Reply::Reserved { dirty, index } if local_owner(&now) => {
+            let pending = applied_replacement(host, &now, dirty, index).await?;
+            confirm_pending(host, &pending).await
+        }
+        reply => expect_ok(reply),
+    }
+}
+
+async fn applied_replacement(host: &Host, v: &View, dirty: HubDirty, index: u64) -> Outcome<View> {
+    // The leader may have committed a replacement before the owner applied it.
     v.node
         .raft()
         .wait(Some(std::time::Duration::from_secs(5)))
@@ -594,7 +621,7 @@ pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
                 .is_some_and(|old| old.operation == dirty.operation && old.fence == dirty.fence),
         "stale Hub replica replacement",
     )?;
-    expect_ok(seal_once(host, &now).await?)
+    Ok(now)
 }
 
 pub(super) async fn copy(host: &Host, receipt: &HubReceipt) -> Outcome<(rank::Rank, Vec<u8>)> {
