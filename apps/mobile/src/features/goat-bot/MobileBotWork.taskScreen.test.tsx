@@ -1,3 +1,4 @@
+vi.mock("../board", () => ({ MobileBoardHandoff: () => null }));
 import "./goatBotNativeModules.testkit";
 import "./mobileBotWorkSafeArea.testkit";
 import { useState } from "react";

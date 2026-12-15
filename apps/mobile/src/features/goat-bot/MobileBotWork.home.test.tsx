@@ -104,6 +104,7 @@ vi.mock("./MobileBotRowMenu", () => ({
 }));
 const state = vi.hoisted(() => ({
   rows: [] as BotThreadRow[],
+  botThread: "bot",
   chips: new Map() as ReadonlyMap<ChannelTaskId, ChannelTaskChip>,
   remoteWork: [] as object[],
   groups: [] as object[],
@@ -282,7 +283,7 @@ vi.mock("./goatBotHomeMode", async (original) => ({
   }),
 }));
 vi.mock("./useMobileGoatBotHomeMode", () => ({
-  useMobileGoatBotHomeMode: () => ({ environments: [], botRef: { threadId: "bot" } }),
+  useMobileGoatBotHomeMode: () => ({ environments: [], botRef: { threadId: state.botThread } }),
 }));
 vi.mock("./useMobileGoatBotMemberModel", () => ({ useMobileGoatBotMemberModelMenu: () => null }));
 vi.mock("./GoatBotMarkdown", () => ({
@@ -302,6 +303,11 @@ vi.mock("./GoatBotMarkdown", () => ({
 vi.mock("../../components/ui/Button", () => ({
   Button: (props: { label: string; onPress: () => void }) => (
     <button onClick={props.onPress}>{props.label}</button>
+  ),
+}));
+vi.mock("../board", () => ({
+  MobileBoardHandoff: (props: { boardThreadId: string; threadId: string; onBack: () => void; onOpenThread: (thread: { environmentId: EnvironmentId; id: ThreadId }) => void }) => (
+    <div data-testid="board-handoff">Board {props.boardThreadId} {props.threadId}<button onClick={props.onBack}>Back from board</button></div>
   ),
 }));
 import { MobileBotWork } from "./MobileBotWork";
@@ -348,6 +354,7 @@ afterEach(async () => {
   root = undefined;
   Object.assign(state, {
     rows: [],
+    botThread: "bot",
     chips: new Map(),
     remoteWork: [],
     groups: [],
@@ -997,4 +1004,27 @@ it("lists a GOAT 2 host's bot work, each thread a task row that opens that threa
   await press("Open task");
   expect(state.openTask).not.toHaveBeenCalled();
   expect(state.openThread).toHaveBeenLastCalledWith({ environmentId: "env", id: "t-fix" });
+});
+
+
+it("opens Board inside Home, system back leaves it, and an owner change clears it", async () => {
+  nativePlatform.OS = "android";
+  try {
+    state.rows = [task("t1", "Check the disks", "worker-1")];
+    await open();
+    const showBoard = async () => {
+      await press("Actions for Check the disks");
+      const choices = nativeAlert.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress: () => void }>;
+      await act(async () => choices.find((item) => item.text === "Board")?.onPress());
+    };
+    await showBoard();
+    expect(container.querySelector('[data-testid="board-handoff"]')?.textContent).toContain("bot worker-1");
+    expect(container.querySelectorAll('[aria-label="System back"]')).toHaveLength(1);
+    await press("System back");
+    expect(container.querySelector('[data-testid="board-handoff"]')).toBeNull();
+    await showBoard();
+    state.botThread = "other-bot";
+    await act(async () => root?.render(<WorkWithChip visible onOpenTask={state.openTask} onOpenThread={state.openThread} onDraft={state.draft} />));
+    expect(container.querySelector('[data-testid="board-handoff"]')).toBeNull();
+  } finally { nativePlatform.OS = "ios"; }
 });

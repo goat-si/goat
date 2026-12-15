@@ -1,3 +1,4 @@
+vi.mock("../board", () => ({ MobileBoardHandoff: () => null }));
 import {
   container,
   renderWork,

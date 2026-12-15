@@ -1,3 +1,4 @@
+vi.mock("../board", () => ({ MobileBoardHandoff: () => null }));
 import "./goatBotNativeModules.testkit";
 import "./mobileBotWorkSafeArea.testkit";
 import type { GoatBotTaskCard } from "@goat2/client-runtime/goatBot";

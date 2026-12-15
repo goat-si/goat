@@ -1,3 +1,4 @@
+vi.mock("../board", () => ({ MobileBoardHandoff: () => null }));
 import type { GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import {
   container,
