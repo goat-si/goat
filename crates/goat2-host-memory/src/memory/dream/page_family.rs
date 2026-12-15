@@ -68,6 +68,7 @@ struct MemberBody {
 #[derive(Debug, Clone)]
 pub(super) struct PageFamily {
     pub main: String,
+    project_name: Option<String>,
     /// Main page first, then parts by number, then the history page.
     pub files: Vec<FamilyFile>,
     /// False when the main page cannot have members or a member holds anything besides
@@ -255,6 +256,7 @@ impl PageFamily {
             && (parts_have_current || !parts_have_history);
         Self {
             main: main.to_owned(),
+            project_name: None,
             files,
             mergeable,
         }
@@ -285,7 +287,15 @@ impl PageFamily {
                 revision,
             });
         }
-        Ok(Self::from_files(main, files))
+        let mut family = Self::from_files(main, files);
+        if main.starts_with("projects/") {
+            family.project_name = service.project_page_name(main).or_else(|| {
+                goat2_memory::io::parse_frontmatter(&family.main_file().content)
+                    .fields
+                    .remove("projectname")
+            });
+        }
+        Ok(family)
     }
 
     fn main_file(&self) -> &FamilyFile {
@@ -402,6 +412,18 @@ impl PageFamily {
         consolidated: &str,
         today: &str,
     ) -> Result<Vec<FamilyOutput>, String> {
+        let mut outputs = self.split_content(consolidated, today)?;
+        for out in &mut outputs {
+            goat2_memory::labels::name_project_page(
+                &out.path,
+                &mut out.new_content,
+                self.project_name.as_deref(),
+            );
+        }
+        Ok(outputs)
+    }
+
+    fn split_content(&self, consolidated: &str, today: &str) -> Result<Vec<FamilyOutput>, String> {
         let main_file = self.main_file();
         let single = |content: String| {
             Ok(if content == main_file.content {
@@ -595,6 +617,7 @@ impl PageFamily {
                         self.main
                     )
                 });
+            let title = self.project_name.as_ref().unwrap_or(&title);
             format!("{fm}\n{CONTINUED_FROM}{title}](../{stem}.md)\n\n{heading}\n{body}")
         };
 

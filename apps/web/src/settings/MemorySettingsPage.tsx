@@ -1,3 +1,4 @@
+import { useMemoryFolders } from "./memory/useMemoryFolders.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 // Settings > Memory: calm achromatic 3-tab surface following $dev-design and frozen contracts.
 import { useEffect, useRef, useState } from "react";
@@ -28,7 +29,7 @@ import { MemoryExternalSources } from "./memory/MemoryExternalSources.tsx";
 import { MemoryOverviewTab } from "./memory/MemoryOverviewTab.tsx";
 import { MemorySettingsHeader, type MemorySettingsTab } from "./memory/MemorySettingsHeader.tsx";
 import {
-  chooseInitialFile, deriveBotsList, fetchEffectivePromptWithFallback, folderPrefixForPath,
+  chooseInitialFile, deriveBotsList, fetchEffectivePromptWithFallback,
   mergeDetailWithOverrides, type LocalDetailOverrides,
 } from "./memory/memoryPageHelpers.ts";
 import {
@@ -87,9 +88,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const nowMs = clock.at.getTime();
   const nowIso = clock.at.toISOString();
   const [creatingPage, setCreatingPage] = useState(false);
-  const [expandedFolders, setExpandedFolders] = useState<ReadonlySet<string>>(
-    () => new Set<string>(["projects/", "conflicts/"]),
-  );
+  const [expandedFolders, handleToggleFolder] = useMemoryFolders(remote?.machine.nodeId ?? "local");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
   const [activeFile, setActiveFile] = useState<MemoryFileDocument | null>(null);
@@ -303,25 +302,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     });
   };
 
-  const ensureFolderOpen = (prefix: string | null) => {
-    if (!prefix) return;
-    setExpandedFolders((prev) => {
-      if (prev.has(prefix)) return prev;
-      const next = new Set(prev);
-      next.add(prefix);
-      return next;
-    });
-  };
-
-  const handleToggleFolder = (folderKey: string) => {
-    setExpandedFolders((prev) => {
-      const next = new Set(prev);
-      if (next.has(folderKey)) next.delete(folderKey);
-      else next.add(folderKey);
-      return next;
-    });
-  };
-
   const clearEditorState = () => {
     setEditing(false);
     setEditBaseRevision(null);
@@ -334,7 +314,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   };
 
   const openFileNow = (path: string) => {
-    ensureFolderOpen(folderPrefixForPath(path));
     setSelectedPath(path);
     clearEditorState();
   };
@@ -423,7 +402,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
         return;
       }
       if (outcome.value.status === "ok") {
-        ensureFolderOpen(folderPrefixForPath(path));
         setSelectedPath(path);
         setFilesReloadNonce((n) => n + 1);
         setFileReloadNonce((n) => n + 1);
@@ -696,7 +674,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
   const handleOpenConflicts = () => {
     setActiveTab("overview");
-    ensureFolderOpen("conflicts/");
+    if (!expandedFolders.has("conflicts/")) handleToggleFolder("conflicts/");
     const firstConflict = files.find(
       (entry) => entry.kind === "conflict" || entry.path.startsWith("conflicts/"),
     );

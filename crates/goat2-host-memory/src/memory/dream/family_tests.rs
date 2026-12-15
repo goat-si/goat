@@ -685,3 +685,30 @@ fn an_external_edit_to_a_written_receiver_stops_the_family() {
         "main shrank after its receiver changed: {main}"
     );
 }
+
+#[tokio::test]
+async fn project_rollover_names_new_members_before_commit() {
+    let (_dir, svc) = open().await;
+    let id = "38ad751d-d84f-a82d-eabc-111111111111";
+    svc.set_label_resolver(std::sync::Arc::new(crate::memory::labels::tests::Fixed));
+    let main = format!("projects/{id}.md");
+    let family = PageFamily::load(&svc, &main).await.unwrap();
+    let outputs = family
+        .split(
+            &page_with_claims(40).replace("title: goat2", &format!("title: {id}")),
+            "2026-12-05",
+        )
+        .unwrap();
+    assert!(outputs.len() >= 2);
+    for out in outputs {
+        let fields = goat2_memory::io::parse_frontmatter(&out.new_content).fields;
+        assert_eq!(fields["projectname"], "goat2");
+        if out.path == main {
+            assert_eq!(fields["title"], "goat2");
+        } else {
+            assert!(fields["title"].starts_with("goat2 · Part "));
+            assert_eq!(fields["parent"], main);
+            assert!(out.new_content.contains("Continued from: [goat2]"));
+        }
+    }
+}

@@ -7,3 +7,12 @@ Base 4f6ac622f7ff220a2d9c3f48b9fdc251c012f131. C3, no wire or path changes.
 - crates/goat2-host-memory/src/memory/labels.rs:40 only handles roots. Resolve members through the same unique catalog slug, falling back to projectName from goat2-memory content labels. Keep root name behavior. Member subtitle identifies the project. Prefer authored title, H1, topic or a readable numbered section. Ignore generated UUID titles and continuation links.
 - dream/page_family.rs:594 copies generated titles. Enrich project outputs before transaction hashes and journal staging, including unsplit pages, and normal service edits before store validation. Preserve custom fields, user titles, body, paths, CAS, replay and sync. Never mutate on list or rewrite recovery payloads. No provider or host-core edits.
 - Verify legacy read stability, new and updated saves, split/recovery, 32-shard navigation and persisted choices. Run both memory suites, Clippy, formatting, layers, Web unit and Chromium with both themes, catalogs, typecheck, lint, ratchets, bundle and discipline.
+
+## Implementation and evidence
+
+- Gate D-1 on 22a68b169c passed with zero P0/P1. The review found the separate project remember path. Extended crates/goat2-memory/src/store_remember.rs so its original atomic write receives the name too.
+- RED on the base implementation with the new tests. The Rust service returned no project subtitle. Chromium rendered 32 rows instead of zero in both themes. The Web unit test also caught work/ reopening projects/.
+- Keep generated titles descriptive and numbered without duplicating private facts into persistent metadata. Display the first visible fact dynamically when no authored title exists. Preserve full paths for tooling and tooltips.
+- Focused cargo test --locked -p goat2-host-memory --lib project_ passed 7/7. Chromium verified keyboard expansion, selection, filtering and parent/child remount behavior in light and dark. pnpm check:i18n reported zero missing keys in nine catalogs.
+- Initial full Rust run failed the unrelated recall prewarm timing assertion under concurrent typecheck. First ratchet run identified the unused folderPrefixForPath export. Removed it after a repository-wide search.
+- Use the installed macOS 26.5 SDK for local Rust checks. The default 27 SDK linker rejected libm.tbd. No toolchain or budget change.

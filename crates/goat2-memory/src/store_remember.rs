@@ -11,6 +11,15 @@ impl MemoryStore {
     /// `entities/`, `work/`, `playbooks/` or `tasks/` (or the bot-private copy) when it classifies,
     /// else `MEMORY.md`.
     pub fn remember(&mut self, req: RememberRequest) -> Result<MemoryRememberResult, MemoryError> {
+        self.remember_with_project_name(req, None)
+    }
+
+    /// Same atomic edit as remember, with an optional host catalog name for project pages.
+    pub fn remember_with_project_name(
+        &mut self,
+        req: RememberRequest,
+        project_name: Option<&str>,
+    ) -> Result<MemoryRememberResult, MemoryError> {
         let raw_text = req.text.trim().to_owned();
         if raw_text.is_empty() {
             return Err(MemoryError::InvalidRequest(
@@ -135,6 +144,7 @@ impl MemoryStore {
             })?;
         }
 
+        crate::labels::name_project_page(&target_path, &mut new_content, project_name);
         let edit_res = self.write_file(EditRequest {
             path: target_path.clone(),
             content: new_content,

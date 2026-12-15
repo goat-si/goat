@@ -47,12 +47,6 @@ export interface LocalDetailOverrides {
   readonly semantic?: MemorySemanticStatus | undefined;
 }
 
-export function folderPrefixForPath(path: string): string | null {
-  const slashIndex = path.indexOf("/");
-  if (slashIndex <= 0) return null;
-  return path.slice(0, slashIndex + 1);
-}
-
 export function chooseInitialFile(
   files: readonly MemoryFileEntry[],
   current: string | null,

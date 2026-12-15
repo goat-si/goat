@@ -126,3 +126,23 @@ describe("Memory v3 folders", () => {
     expect(people.querySelector('[data-memory-file-item="entities/two.md"]')).toBeNull();
   });
 });
+
+it("never renders opaque project IDs from legacy hosts, even when work/ was opened", () => {
+  const id = "38ad751d-d84f-a82d-eabc-111111111111";
+  const files = Array.from({ length: 32 }, (_, index) =>
+    entry(`projects/${id}/part-${index + 2}.md`, { title: `${id} (part ${index + 2})`, subtitle: id }),
+  );
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  cleanups.push(() => act(() => root.unmount()));
+  const show = (...keys: string[]) => act(() => root.render(
+    <MemoryFileTree files={files} selectedPath={null} loading={false}
+      expandedFolders={new Set(keys)} onToggleFolder={() => undefined} onSelectFile={() => undefined} />,
+  ));
+  show("work/");
+  expect(container.querySelector("[aria-expanded]")?.getAttribute("aria-expanded")).toBe("false");
+  show("projects/", `projects/${id}/`);
+  expect(container.querySelectorAll("[data-memory-file-item]")).toHaveLength(32);
+  expect(container.textContent).not.toContain(id);
+  expect(container.textContent).toContain("Part 14");
+});
