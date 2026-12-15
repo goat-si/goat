@@ -82,13 +82,6 @@ impl AcpEngineFactory {
                 .collect(),
             removed_prefixes: launch.env_remove_prefixes.clone(),
         };
-        let mut state = State::default();
-        state.subagents.configure(
-            spec.thread_id.clone(),
-            flavor.driver(),
-            spec.engine.provider_instance_id.as_str(),
-        );
-
         let mut extra_secrets: Vec<String> = spec
             .external_mcp_servers
             .iter()
@@ -103,6 +96,21 @@ impl AcpEngineFactory {
         }
         extra_secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         extra_secrets.dedup();
+
+        let tool_redaction = Arc::new(
+            crate::tool_redaction::ToolRedaction::new(
+                &spec.mcp.bearer_token,
+                spec.instance.as_ref().and_then(|i| i.home.as_deref()),
+            )
+            .with_extra_secrets(extra_secrets.iter().map(String::as_str)),
+        );
+        let mut state = State::default();
+        state.subagents.configure(
+            spec.thread_id.clone(),
+            flavor.driver(),
+            spec.engine.provider_instance_id.as_str(),
+        );
+        state.subagents.set_redaction(Arc::clone(&tool_redaction));
 
         // v1 adapter.ts:368-382: a session's client terminals start from the agent's environment.
         let terminals =
@@ -193,13 +201,7 @@ impl AcpEngineFactory {
                 &spec.engine.cwd,
             )),
             program: launch.program.clone(),
-            tool_redaction: Arc::new(
-                crate::tool_redaction::ToolRedaction::new(
-                    &spec.mcp.bearer_token,
-                    spec.instance.as_ref().and_then(|i| i.home.as_deref()),
-                )
-                .with_extra_secrets(extra_secrets.iter().map(String::as_str)),
-            ),
+            tool_redaction,
             extra_secrets: extra_secrets.clone(),
             launch_nonce: launch_nonce(),
             gated: Arc::default(),

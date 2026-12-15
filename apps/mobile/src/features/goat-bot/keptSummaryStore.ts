@@ -67,8 +67,12 @@ export interface KeptSummary<K extends KeptKind> {
 }
 
 interface Storage {
-  read: (id: EnvironmentId, kind: KeptKind, scope: string) => Promise<string | null>;
-  write: (id: EnvironmentId, kind: KeptKind, value: string, scope: string) => Promise<void>;
+  capture?: (id: EnvironmentId) => () => boolean;
+  retireRosters?: (id: EnvironmentId | null) => Promise<void>;
+  pruneRosters?: () => Promise<void>;
+  read: (id: EnvironmentId, kind: KeptKind, scope: string, admitted?: Promise<boolean>) => Promise<string | null>;
+  write: (id: EnvironmentId, kind: KeptKind, value: string, scope: string,
+    readAt: number, current: () => boolean) => Promise<void>;
   remove: (id: EnvironmentId, kind: KeptKind, scope: string) => Promise<void>;
   markPurge: (id: EnvironmentId | null) => Promise<void>;
   deleteSummaries: (id: EnvironmentId | null) => Promise<void>;
@@ -83,6 +87,7 @@ interface InvalidationStore {
 
 interface ReadLease {
   readonly id: EnvironmentId;
+  readonly valid: (() => boolean) | undefined;
   readonly writtenAt: Record<KeptKind, Map<string, number>>;
 }
 
@@ -122,14 +127,18 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     );
     return work;
   };
-  const isCurrent = (lease: ReadLease) => leases.get(lease.id) === lease;
+  const isCurrent = (lease: ReadLease) => leases.get(lease.id) === lease && (lease.valid?.() ?? true);
   const pending = new Map<EnvironmentId | null, () => Promise<void>>();
   let initialized = false;
 
   async function reconcile(now?: number): Promise<void> {
     if (initialized && pending.size === 0 && now === undefined) return;
     const marks = [...pending];
-    for (const [, writeMark] of marks) await writeMark();
+    // SQL, keychain and the Rust cache can fail independently. Never strand
+    // a recoverable native row because a different deletion failed first.
+    await allSettledValues(marks.flatMap(([id, writeMark]) => [
+      writeMark(), storage.retireRosters?.(id) ?? Promise.resolve(),
+    ]));
     await storage.sweep(now === undefined ? undefined : now - KEPT_SUMMARY_TTL);
     for (const [id, writeMark] of marks) {
       if (pending.get(id) !== writeMark) continue;
@@ -141,6 +150,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
 
   async function recoverInvalidation(id: EnvironmentId | null) {
     if (!invalidation || !(await invalidation.has(id))) return;
+    await storage.retireRosters?.(id);
     await storage.deleteSummaries(id);
     // A purge started during deletion can have written a newer marker.
     if (!pending.has(id)) await invalidation.clear(id);
@@ -159,19 +169,22 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
   }
 
   async function recoverInvalidations(id: EnvironmentId) {
-    if (!invalidation) return;
+    if (!invalidation) return true;
     const [globalMarked, envMarked] = await allSettledValues([
       invalidation.has(null),
       invalidation.has(id),
     ]);
     if (globalMarked) {
+      await storage.retireRosters?.(null);
       await storage.deleteSummaries(null);
       if (!pending.has(null)) await invalidation.clear(null);
     }
     if (envMarked) {
+      await storage.retireRosters?.(id);
       await storage.deleteSummaries(id);
       if (!pending.has(id)) await invalidation.clear(id);
     }
+    return !globalMarked && !envMarked;
   }
 
   async function readKind<K extends KeptKind>(
@@ -179,12 +192,13 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     kind: K,
     scopes: ReadonlyArray<string>,
     now: number,
+    admitted?: Promise<boolean>,
   ): Promise<KeptSummary<K> | null> {
-    if (scopes.length === 0) return null;
-    const raws = await allSettledValues(
-      scopes.map((scope) => storage.read(lease.id, kind, scope)),
-    );
-    if (!isCurrent(lease)) return null;
+    const [allowed, raws] = await allSettledValues([
+      admitted ?? Promise.resolve(true),
+      allSettledValues(scopes.map((scope) => storage.read(lease.id, kind, scope, admitted))),
+    ]);
+    if (!allowed || !isCurrent(lease)) return null;
     let newest: KeptSummary<K> | null = null;
     const staleScopes: Array<string> = [];
     for (let index = 0; index < scopes.length; index += 1) {
@@ -206,7 +220,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     return isCurrent(lease) ? newest : null;
   }
 
-  function purge(id: EnvironmentId | null) {
+  function markPurge(id: EnvironmentId | null) {
     if (id === null) leases.clear();
     else leases.delete(id);
     // Write the tombstone immediately. Physical deletion waits for any native write in progress.
@@ -232,14 +246,20 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         await storage.deleteSummaries(id);
       }
     });
+  }
+
+  function purge(id: EnvironmentId | null) {
+    markPurge(id);
     return serialized(() => reconcile());
   }
 
   return {
     lease(id: EnvironmentId) {
       const previous = leases.get(id);
-      if (previous !== undefined) return previous;
-      const lease: ReadLease = { id, writtenAt: { bots: new Map(), asks: new Map() } };
+      if (previous !== undefined && isCurrent(previous)) return previous;
+      const lease: ReadLease = {
+        id, valid: storage.capture?.(id), writtenAt: { bots: new Map(), asks: new Map() },
+      };
       leases.set(id, lease);
       return lease;
     },
@@ -270,14 +290,16 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       return serialized(async () => {
         if (!isCurrent(lease)) return { bots: null, asks: null };
         await reconcile();
-        await recoverInvalidations(lease.id);
         if (!isCurrent(lease)) return { bots: null, asks: null };
-        const botsPromise = readKind(lease, "bots", scopes, now).then((bots) => {
+        // Overlap the exact-key ciphertext and receipt reads with both marker
+        // probes. A recovered marker disqualifies every speculative byte.
+        const admitted = recoverInvalidations(lease.id).then(ok => ok && isCurrent(lease));
+        const botsPromise = readKind(lease, "bots", scopes, now, admitted).then((bots) => {
           // Multiple credentials may disagree on the newest scope. Resolve that conflict first.
           if (bots !== null && scopes.length === 1 && isCurrent(lease)) options?.onBots?.(bots);
           return bots;
         });
-        const asksPromise = readKind(lease, "asks", scopes, now);
+        const asksPromise = admitted.then(ok => ok ? readKind(lease, "asks", scopes, now) : null);
         let [bots, asks] = await allSettledValues([botsPromise, asksPromise]);
         if (!isCurrent(lease)) return { bots: null, asks: null };
         if (bots !== null && asks !== null && bots.scope !== asks.scope) {
@@ -297,11 +319,22 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       const payload = JSON.stringify({ kind, scope, readAt, data: summarize[kind](answer) });
       return serialized(async () => {
         if (!isCurrent(lease)) return;
-        await reconcile();
-        await recoverInvalidations(lease.id);
         const times = lease.writtenAt[kind];
-        if (!isCurrent(lease) || readAt < (times.get(scope) ?? 0)) return;
-        await storage.write(lease.id, kind, payload, scope);
+        if (readAt < (times.get(scope) ?? 0)) return;
+        try {
+          await reconcile();
+          await recoverInvalidations(lease.id);
+          if (!isCurrent(lease)) return;
+          await storage.write(lease.id, kind, payload, scope, readAt, () => isCurrent(lease));
+        } catch (error) {
+          // A failed replacement (even before sealing) must not revive a removed
+          // member or photo. Already on the serial tail, so reconcile in place.
+          if (kind === "bots" && storage.retireRosters && isCurrent(lease)) {
+            markPurge(lease.id);
+            await reconcile();
+          }
+          throw error;
+        }
         times.set(scope, readAt);
       });
     },
@@ -310,6 +343,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         await reconcile(now);
         await recoverInvalidation(null);
       }),
+    pruneRosters: () => serialized(async () => { await storage.pruneRosters?.(); }),
     purge,
     purgeAll: () => purge(null),
   };

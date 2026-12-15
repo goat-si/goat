@@ -1,5 +1,6 @@
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import {
+  AuthOrchestrationOperateScope,
   CHANNEL_GATEWAY_WS_METHODS,
   CHANNEL_LIST_TASKS_MAX_LIMIT,
   ChannelGatewayError,
@@ -17,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
+  currentRefreshedRoster,
   ensureGoat2BotsSnapshot,
   getGoat2CachedBots,
   goat2BotsShellSynced,
@@ -370,6 +372,18 @@ export function ingestGoat2BotMessage(
               ...(target?.name.trim() ? { name: target.name.trim() } : {}),
             },
           ];
+    // Attachment preparation can yield to owner, profile or grant invalidation.
+    if (!remoteNode) {
+      const current = currentRefreshedRoster(wire, owner);
+      if (current !== undefined) {
+        if (hello.scopes !== undefined && !hello.scopes.includes(AuthOrchestrationOperateScope)) {
+          return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+        }
+        if (!current?.includes(bot) || (input.targetBotId !== undefined && (!target || !current.includes(target)))) {
+          return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+        }
+      }
+    }
     const value = yield* wire.command(
       {
         type: "send_input",

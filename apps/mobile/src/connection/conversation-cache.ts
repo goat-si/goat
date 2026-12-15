@@ -53,6 +53,27 @@ export function conversationCacheScope(environmentId: string, threadId: string):
   return JSON.stringify([environmentId, threadId]);
 }
 
+// Keep roster snapshots outside the thread codec and its LRU. Both clear paths
+// must still recognize them, even before a thread has opened this launch.
+export function rosterCacheScope(id: string, scope: string) {
+  return JSON.stringify(["bot-roster", 1, id, scope]);
+}
+
+export function parseRosterCacheScope(key: string): readonly [string, string] | null {
+  if (!key.startsWith('["bot-roster",1,')) return null;
+  try {
+    const row: unknown = JSON.parse(key);
+    if (Array.isArray(row) && row.length === 4 && typeof row[2] === "string" &&
+        typeof row[3] === "string" && /^[a-f0-9]{64}(?:\.[a-f0-9]{64})?$/.test(row[3]) &&
+        rosterCacheScope(row[2], row[3]) === key) return [row[2], row[3]];
+  } catch {
+    // An unknown or malformed scope cannot establish ownership.
+  }
+  return null;
+}
+
+const scopeEnvironment = (key: string) => (parseRosterCacheScope(key) ?? parseScope(key))?.[0];
+
 function parseScope(scope: string): readonly [string, string] | null {
   try {
     const parsed: unknown = JSON.parse(scope);
@@ -233,7 +254,7 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
     failedEnvironmentClears.add(environmentId);
     await Promise.allSettled([...writes].flatMap(([write, id]) => id === environmentId ? [write] : []));
     const stored = await native.listScopes();
-    await native.removeScopes(stored.filter((scope) => parseScope(scope)?.[0] === environmentId));
+    await native.removeScopes(stored.filter((scope) => scopeEnvironment(scope) === environmentId));
     failedEnvironmentClears.delete(environmentId);
   };
   const clearAll = async () => {
@@ -369,6 +390,6 @@ export async function clearConversationCache(
   if (native === null) return;
   if (scope.type === "all") return native.clear();
   await native.start();
-  const owned = (await native.listScopes()).filter((key) => parseScope(key)?.[0] === scope.environmentId);
+  const owned = (await native.listScopes()).filter((key) => scopeEnvironment(key) === scope.environmentId);
   if (owned.length > 0) await native.removeScopes(owned);
 }

@@ -42,3 +42,62 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it("syncs selectedTab on warm deep links to GoatBot or Thread while respecting hidden tabs", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  hidden.length = 0;
+  const makeState = (routes: ReadonlyArray<{ name: string; key: string; params?: object }>) =>
+    ({
+      routes,
+      index: routes.length - 1,
+      key: "root",
+      type: "stack",
+      stale: false,
+      routeNames: routes.map((r) => r.name),
+    }) as NavigationState;
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        <AndroidWorkspaceTabsProvider state={makeState([{ name: "Home", key: "home", params: { tab: "inbox" } }])}>
+          <Selected />
+        </AndroidWorkspaceTabsProvider>,
+      ),
+    );
+    expect(host.textContent).toBe("inbox");
+
+    // Warm deep link to GoatBot switches tab from inbox -> bots.
+    act(() =>
+      root.render(
+        <AndroidWorkspaceTabsProvider
+          state={makeState([
+            { name: "Home", key: "home", params: { tab: "inbox" } },
+            { name: "GoatBot", key: "bot-1", params: { botId: "scout" } },
+          ])}
+        >
+          <Selected />
+        </AndroidWorkspaceTabsProvider>,
+      ),
+    );
+    expect(host.textContent).toBe("bots");
+
+    // Warm deep link to Thread switches tab from bots -> threads.
+    act(() =>
+      root.render(
+        <AndroidWorkspaceTabsProvider
+          state={makeState([
+            { name: "Home", key: "home", params: { tab: "inbox" } },
+            { name: "Thread", key: "thr-1", params: { environmentId: "env-1", threadId: "t-1" } },
+          ])}
+        >
+          <Selected />
+        </AndroidWorkspaceTabsProvider>,
+      ),
+    );
+    expect(host.textContent).toBe("threads");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

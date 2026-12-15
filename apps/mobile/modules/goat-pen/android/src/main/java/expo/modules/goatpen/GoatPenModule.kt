@@ -216,7 +216,7 @@ class GoatPenModule : Module() {
   // module is created and before each dial, since the React context may not exist yet at creation; Go keeps the cache
   // when the path is unchanged.
   private fun useDirectAddrCacheFile() {
-    appContext.reactContext?.let { Penbridge.setDirectAddrCacheFile(java.io.File(it.noBackupFilesDir, "goat-pen-direct-addrs.json").path) }
+    appContext.reactContext?.let { GoatPenDirectHints.useCacheFile(it) }
   }
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
@@ -289,6 +289,9 @@ class GoatPenModule : Module() {
     }
     AsyncFunction("clearDirectAddrs") { promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs(); null }
+    }
+    AsyncFunction("forgetDirectAddrsStoredBefore") { nodeId: String, atMs: Double, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.forgetDirectAddrsStoredBefore(nodeId, atMs.toLong()); null }
     }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()

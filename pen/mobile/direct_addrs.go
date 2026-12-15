@@ -103,10 +103,19 @@ type DirectAddrCache struct {
 	mu       sync.Mutex
 	entries  map[string]directEntry
 	epoch    int64 // raised by Forget and Clear: a dial or ask started before is not taken
-	inflight map[string]bool
+	inflight map[string]askHold
 	lastAsk  map[string]time.Time
-	wg       sync.WaitGroup
-	saveSeq  uint64 // counts the changes the file must take, under mu
+	askSeq   uint64 // numbers each refresh reservation (askHold.seq)
+	// Per-node generations for the dial tokens other transports hold (DialToken): clearGen is raised by Clear,
+	// nodeGen[node] by every forget of that node (unpair or refusal). Unlike epoch, forgetting one node leaves the
+	// tokens of the others current.
+	clearGen int64
+	nodeGen  map[string]int64
+	// inc names this cache instance in its tokens and reservations, so none of them is ever taken by another instance
+	// (the bridge replaces its memory-only cache once the app names the file).
+	inc     uint64
+	wg      sync.WaitGroup
+	saveSeq uint64 // counts the changes the file must take, under mu
 	// While the file is still being read (LoadDirectAddrCache): loading is set, touched names the nodes this run
 	// changed or dropped and cleared records a Clear, so the read never brings back what this run removed or replaced.
 	loading bool
@@ -132,6 +141,12 @@ type directEntry struct {
 	// RelaysAt is when the node last told Relays (ms): relays expire 7 days after it, whatever later answers without
 	// relays did to At (contract "Relay refresh").
 	RelaysAt int64 `json:"relaysAt,omitempty"`
+	// Phone is the phone Noise key (ident.B64) the answer came through, when known: the node's refusal of another phone
+	// key (an account's retired key) does not forget what this one learned. Older files have none.
+	Phone string `json:"phone,omitempty"`
+	// dialAt is when the dial that learned the answer began (Unix ms; this run only): the sign-out forget
+	// (ForgetStoredBefore) also drops an answer that arrived after its cutoff for a dial begun before it.
+	dialAt int64
 }
 
 type directFile struct {
@@ -182,8 +197,8 @@ func LoadDirectAddrCache(path string) *DirectAddrCache {
 
 func newDirectAddrCache(path string) *DirectAddrCache {
 	return &DirectAddrCache{path: path, now: time.Now, writeFile: writeDirectFile, fetchAnswer: fetchDirectAnswer,
-		entries: map[string]directEntry{}, inflight: map[string]bool{}, lastAsk: map[string]time.Time{},
-		loaded: make(chan struct{})}
+		entries: map[string]directEntry{}, inflight: map[string]askHold{}, lastAsk: map[string]time.Time{},
+		nodeGen: map[string]int64{}, inc: cacheIncarnations.Add(1), loaded: make(chan struct{})}
 }
 
 // waitLoaded returns once the file has been read, or after limit.
@@ -233,6 +248,9 @@ func validEntry(e directEntry, now time.Time) (directEntry, bool) {
 	}
 	if _, err := ident.DecodeKey(e.Key); err != nil {
 		return e, false
+	}
+	if _, err := ident.DecodeKey(e.Phone); e.Phone != "" && err != nil {
+		e.Phone = ""
 	}
 	if !fresh(e.At, now) {
 		return e, false
@@ -436,7 +454,13 @@ func (c *DirectAddrCache) Forget(nodeID string) {
 func (c *DirectAddrCache) forget(nodeID string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.forgetLocked(nodeID)
+}
+
+// forgetLocked is forget under mu.
+func (c *DirectAddrCache) forgetLocked(nodeID string) uint64 {
 	c.epoch++
+	c.bumpNodeLocked(nodeID)
 	c.touchLocked(nodeID)
 	if _, ok := c.entries[nodeID]; ok || c.loading {
 		delete(c.entries, nodeID)
@@ -449,6 +473,8 @@ func (c *DirectAddrCache) forget(nodeID string) uint64 {
 func (c *DirectAddrCache) Clear() {
 	c.mu.Lock()
 	c.epoch++
+	c.clearGen++
+	c.nodeGen = map[string]int64{}
 	c.entries = map[string]directEntry{}
 	if c.loading {
 		c.cleared = true
@@ -487,6 +513,11 @@ func (c *DirectAddrCache) ObserveDialResult(epoch int64, id *Identity, node *Nod
 // began before a Forget or Clear changes nothing but its own 4401 forget. It never blocks on the network: an ask runs
 // in the background, at most one per node at a time and one per node every 30 s.
 func (c *DirectAddrCache) ObserveDial(epoch int64, id *Identity, node *Node, path string, closeCode int) {
+	c.observeDial(epoch, 0, id, node, path, closeCode)
+}
+
+// observeDial is ObserveDial for a dial begun at dialAt (Unix ms; 0: when its ask is reserved).
+func (c *DirectAddrCache) observeDial(epoch, dialAt int64, id *Identity, node *Node, path string, closeCode int) {
 	if c == nil || node == nil {
 		return
 	}
@@ -513,7 +544,7 @@ func (c *DirectAddrCache) ObserveDial(epoch int64, id *Identity, node *Node, pat
 		}
 	}
 	if id != nil {
-		c.askLater(epoch, id, node, key)
+		c.askLater(epoch, dialAt, id, node, key)
 	}
 }
 
@@ -549,16 +580,21 @@ func (c *DirectAddrCache) dropRaced(epoch int64, nodeID string, raced []string) 
 	return true
 }
 
-func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key string) {
+func (c *DirectAddrCache) askLater(epoch, dialAt int64, id *Identity, node *Node, key string) {
 	c.mu.Lock()
 	now := c.now()
-	if epoch != c.epoch || c.inflight[node.nodeID] || now.Sub(c.lastAsk[node.nodeID]) < directRefreshGap {
+	if dialAt == 0 {
+		dialAt = now.UnixMilli()
+	}
+	if epoch != c.epoch {
 		c.mu.Unlock()
 		return
 	}
-	c.pruneAsksLocked(now)
-	c.inflight[node.nodeID] = true
-	c.lastAsk[node.nodeID] = now
+	seq, ok := c.reserveAskLocked(node.nodeID, now)
+	if !ok {
+		c.mu.Unlock()
+		return
+	}
 	c.wg.Add(1)
 	c.mu.Unlock()
 	go func() {
@@ -570,32 +606,40 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 		} else {
 			addrs, offered, err = c.fetchAnswer(id, node, directFetchTimeoutMs)
 		}
-		c.persist(c.storeAnswer(epoch, node, key, addrs, offered, err))
+		c.persist(c.storeAnswer(epoch, seq, dialAt, node, key, id.NoisePub(), addrs, offered, err))
 	}()
 }
 
-// storeAnswer records a node's answer to askLater and returns the change for persist (0: nothing to write).
-func (c *DirectAddrCache) storeAnswer(epoch int64, node *Node, key string, addrs, offered []string, err error) uint64 {
+// storeAnswer records a node's answer to askLater (reservation seq) and returns the change for persist (0: nothing to
+// write). An answer whose reservation is no longer the node's active one (it outlived askHoldFor and another ask took
+// the node) is dropped.
+func (c *DirectAddrCache) storeAnswer(epoch int64, seq uint64, dialAt int64, node *Node, key, phone string, addrs, offered []string, err error) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.inflight, node.nodeID)
-	if err != nil || epoch != c.epoch {
+	if !c.releaseAskLocked(node.nodeID, seq) || err != nil || epoch != c.epoch {
 		// No answer (an older node, a refusal, no path): the phone stays on what it has.
 		return 0
 	}
+	return c.applyAnswerLocked(node.nodeID, key, phone, dialAt, addrs, offered)
+}
+
+// applyAnswerLocked stores a node's authenticated answer (canonical candidates, offered relays) for key, as learned
+// through phone key phone by a dial begun at dialAt, and returns the change for persist. An answer without relays keeps the relays the node told
+// earlier for the same key, with their own age; an answer without candidates and relays drops the node's entry.
+func (c *DirectAddrCache) applyAnswerLocked(nodeID, key, phone string, dialAt int64, addrs, offered []string) uint64 {
 	now := c.now()
 	relaysAt := now.UnixMilli()
 	if offered = relays.Allowed(offered); len(offered) == 0 {
 		// No relays in this answer: keep what the node told earlier, with its own age.
 		relaysAt = 0
-		if old, ok := c.entries[node.nodeID]; ok && old.Key == key {
+		if old, ok := c.entries[nodeID]; ok && old.Key == key {
 			offered, relaysAt = old.Relays, old.RelaysAt
 		}
 	}
 	if len(addrs) == 0 && len(offered) == 0 {
-		c.touchLocked(node.nodeID)
-		if _, ok := c.entries[node.nodeID]; ok || c.loading {
-			delete(c.entries, node.nodeID)
+		c.touchLocked(nodeID)
+		if _, ok := c.entries[nodeID]; ok || c.loading {
+			delete(c.entries, nodeID)
 			return c.markLocked()
 		}
 		return 0
@@ -603,9 +647,9 @@ func (c *DirectAddrCache) storeAnswer(epoch int64, node *Node, key string, addrs
 	if len(addrs) > maxDirectCandidates {
 		addrs = addrs[:maxDirectCandidates]
 	}
-	c.entries[node.nodeID] = directEntry{Node: node.nodeID, Key: key, Addrs: addrs, Relays: offered, At: now.UnixMilli(),
-		RelaysAt: relaysAt}
-	c.touchLocked(node.nodeID)
+	c.entries[nodeID] = directEntry{Node: nodeID, Key: key, Addrs: addrs, Relays: offered, At: now.UnixMilli(),
+		RelaysAt: relaysAt, Phone: phone, dialAt: dialAt}
+	c.touchLocked(nodeID)
 	c.evictLocked()
 	return c.markLocked()
 }

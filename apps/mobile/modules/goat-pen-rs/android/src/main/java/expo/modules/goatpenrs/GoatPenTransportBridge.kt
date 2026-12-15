@@ -58,7 +58,9 @@ class GoatPenTransportBridge(
 
   private fun ensureManager(): PenTransportManager = synchronized(lock) {
     if (destroyed) throw PenTransportException.ShutDown()
-    manager ?: PenTransportManager(config).also { manager = it }
+    // The direct candidates and relay hints stay in the Go-owned cache (GoatPenDirectHintStore); installed once, here,
+    // before the manager is published.
+    manager ?: PenTransportManager.newWithDirectHintStore(config, GoatPenDirectHintStore()).also { manager = it }
   }
 
   private fun existingManager(): PenTransportManager? = synchronized(lock) { manager }

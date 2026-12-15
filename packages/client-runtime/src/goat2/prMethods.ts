@@ -38,6 +38,7 @@ import {
   readOnlyPullRequestViewerPermissions,
   THREAD_WRONG_FRAME_MESSAGE,
 } from "@goat2/client";
+import { cardProjectLabel, GOAT2_NO_PROJECT_TITLE, projectFolderLabel } from "@goat2/contracts-rs";
 import type {
   DiffList,
   DiffScope,
@@ -59,6 +60,7 @@ import * as Stream from "effect/Stream";
 import {
   findGoat2ThreadIdByCwd,
   getGoat2ProjectRoot,
+  getGoat2ThreadCard,
   getGoat2ThreadCwd,
   listGoat2ProjectRoots,
   type Goat2Wire,
@@ -179,7 +181,7 @@ export function resolveProjectCwd(
     return Effect.fail(
       new PullRequestOperationError({
         operation,
-        detail: `Workspace root for project "${ref.projectId}" is unknown`,
+        detail: "The project workspace root is unknown.",
       }),
     );
   }
@@ -216,14 +218,20 @@ function toV1PullRequestSummary(
   });
 }
 
+function pullRequestProjectTitle(wire: Goat2Wire, threadId: string | undefined, cwd: string): string {
+  const card = threadId ? getGoat2ThreadCard(wire, threadId) : undefined;
+  return (card && cardProjectLabel(card)) ?? projectFolderLabel(cwd) ?? GOAT2_NO_PROJECT_TITLE;
+}
+
 function toV1PullRequestDetail(
-  ref: PullRequestRef,
+  wire: Goat2Wire,
+  ref: PullRequestRef & { readonly threadId?: string },
   cwd: string,
   detail: Goat2PullRequestDetail,
 ): PullRequestDetail {
   const { summary } = detail;
   const updatedAt = summary.updatedAt ?? summary.syncedAt;
-  const projectTitle = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cwd;
+  const projectTitle = pullRequestProjectTitle(wire, ref.threadId, cwd);
   return Schema.decodeUnknownSync(PullRequestDetail)({
     provider: inferProviderKind(summary.host),
     capabilities: readOnlyPullRequestCapabilities(),
@@ -445,7 +453,7 @@ function readGoat2PullRequestDetail(
                 }),
               );
             }
-            const adapted = toV1PullRequestDetail(input, cwd, detail);
+            const adapted = toV1PullRequestDetail(wire, input, cwd, detail);
             return wire.awaitPullRequestMethod("pull_request_capabilities").pipe(
               Effect.flatMap((supported) => supported ? getGoat2PullRequestPermissions(wire, input, adapted) : Effect.succeed(adapted)),
             );
@@ -933,11 +941,10 @@ function toV1PullRequestActor(
 
 function toV1PullRequestListEntry(
   projectId: string,
-  cwd: string,
+  projectTitle: string,
   summary: Goat2PullRequestSummary,
 ): PullRequestListEntry {
   const updatedAt = summary.updatedAt ?? summary.syncedAt;
-  const projectTitle = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cwd;
   const reviewDecision = normalizePullRequestReviewDecision(summary.reviewDecision);
   const checksState = normalizePullRequestChecksState(summary.checksState);
   return {
@@ -1024,8 +1031,8 @@ export function listGoat2PullRequests(
       (projectId) =>
         ({
           projectId: ProjectId.make(projectId),
-          projectTitle: projectId,
-          message: `Workspace root for project "${projectId}" is unknown`,
+          projectTitle: "Unknown project",
+          message: "The project workspace root is unknown.",
         }) as PullRequestListProjectError,
     );
     const providersByHost = new Map<string, { kind: SourceControlProviderKind; projectIds: Set<string> }>();
@@ -1035,6 +1042,7 @@ export function listGoat2PullRequests(
     let truncated = false;
 
     for (const target of targets) {
+      const projectTitle = pullRequestProjectTitle(wire, input.threadId, target.workspaceRoot);
       const cursor = decodeWireCursor(input.cursors?.[target.projectId]);
       const result = yield* wire
         .command({
@@ -1056,8 +1064,6 @@ export function listGoat2PullRequests(
       if (result._tag === "Failure") {
         // A project folder with no supported git remote is not a lookup failure.
         if (isNoRepositoryWireError(result.failure)) continue;
-        const projectTitle =
-          target.workspaceRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || target.projectId;
         const message = wireDetail(result.failure, "Failed to list pull requests");
         lookupFailures.push({ failure: result.failure, message });
         errors.push({
@@ -1070,8 +1076,6 @@ export function listGoat2PullRequests(
 
       const list = result.success?.pullRequestList;
       if (!list) {
-        const projectTitle =
-          target.workspaceRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || target.projectId;
         const message = "Host did not return a pull request list.";
         lookupFailures.push({ failure: new Error(message), message });
         errors.push({
@@ -1094,7 +1098,7 @@ export function listGoat2PullRequests(
       }
       providerEntry.projectIds.add(target.projectId);
       for (const item of list.items) {
-        entries.push(toV1PullRequestListEntry(target.projectId, target.workspaceRoot, item));
+        entries.push(toV1PullRequestListEntry(target.projectId, projectTitle, item));
       }
     }
 

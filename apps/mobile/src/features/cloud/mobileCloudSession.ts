@@ -355,17 +355,32 @@ export function createMobileCloudSessionController(deps?: {
     return firstError;
   };
 
+  // The phone identity key's writes and sign-out's delete of it run one at a time, in the order they were asked for.
+  let identityQueue: Promise<unknown> = Promise.resolve();
+  const withIdentityLock = <T>(operation: () => Promise<T>): Promise<T> => {
+    const run = identityQueue.then(operation, operation);
+    identityQueue = run.catch(() => undefined);
+    return run;
+  };
+
   const ensurePhoneIdentity = async (): Promise<{ noiseKey: string; noisePub: string; signPub: string }> => {
     const myGen = sessionGen;
     const bridge = await loadBridge();
     if (myGen !== sessionGen) {
       throw new Error("Signed out while initializing phone identity.");
     }
-    let noiseKey = await store.getItemAsync(MOBILE_CLOUD_NOISE_KEY);
-    if (myGen !== sessionGen) {
-      throw new Error("Signed out while initializing phone identity.");
-    }
-    if (!noiseKey) {
+    // Read-or-create runs in the identity queue with sign-out's delete of the key: a write that was under way when the
+    // session ended is followed by that delete, and a later session's write by neither, so a late write can never
+    // replace or remove a newer session's key.
+    const noiseKey = await withIdentityLock(async () => {
+      if (myGen !== sessionGen) {
+        throw new Error("Signed out while initializing phone identity.");
+      }
+      const stored = await store.getItemAsync(MOBILE_CLOUD_NOISE_KEY);
+      if (myGen !== sessionGen) {
+        throw new Error("Signed out while initializing phone identity.");
+      }
+      if (stored) return stored;
       const fresh = await bridge.newIdentity();
       if (myGen !== sessionGen) {
         throw new Error("Signed out while initializing phone identity.");
@@ -373,11 +388,11 @@ export function createMobileCloudSessionController(deps?: {
       assertWithinSecureStoreCap(MOBILE_CLOUD_NOISE_KEY, fresh.noiseKey);
       await store.setItemAsync(MOBILE_CLOUD_NOISE_KEY, fresh.noiseKey);
       if (myGen !== sessionGen) {
-        await store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY).catch(() => undefined);
+        // Sign-out's delete of the key is queued behind this step and removes what it wrote.
         throw new Error("Signed out while initializing phone identity.");
       }
-      noiseKey = fresh.noiseKey;
-    }
+      return fresh.noiseKey;
+    });
     const signPub = await bridge.signPubFromKey(noiseKey);
     const native = (await loadBridge()) as unknown as {
       noisePubFromKey?: (key: string) => Promise<string>;
@@ -815,11 +830,14 @@ export function createMobileCloudSessionController(deps?: {
   const signOut = async (): Promise<void> => {
     // Synchronously fence any in-flight subscribeAccountRoom() BEFORE any await!
     sessionGen += 1;
+    // The key's delete joins the identity queue before anything is awaited, so an identity a later session creates (its
+    // write queued after this) can never be deleted by this sign-out, however long the room takes to stop.
+    const keyRetired = withIdentityLock(() => store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY));
     const stopErr = await stopAccountRoom();
     // Every item is attempted; a failure is reported instead of leaving the rest behind.
     const wiped = await Promise.allSettled([
       wipeAccountMeta(),
-      store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY),
+      keyRetired,
       store.deleteItemAsync(MOBILE_CLOUD_ROOM_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY),
     ]);
@@ -877,10 +895,35 @@ export function createMobileCloudSessionController(deps?: {
   };
 }
 
+interface AccountPenMachines {
+  removeAccountApprovedMachines(
+    phoneKeyRef: string,
+    forgetDirectAddrs?: (nodeIds: readonly string[], storedBeforeMs: number) => Promise<void>,
+  ): Promise<{ readonly removed: readonly string[]; readonly restored: readonly string[]; readonly hintsForgotten?: boolean }>;
+}
+
+/**
+ * Sign-out's prune: removes (or gives back their own key to) the machines stored with the account's key, and forgets
+ * the direct addresses their nodes told this phone inside the same queued step (penMachines), so a pairing made after
+ * it keeps what it learns. A forget that failed or ran past its bound still lets the records go and is reported.
+ */
+export async function pruneAccountPenMachines(
+  phoneKeyRef: string,
+  deps: {
+    readonly machines?: () => Promise<AccountPenMachines>;
+    readonly forgetDirectAddrs?: (nodeIds: readonly string[], storedBeforeMs: number) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const machines = await (deps.machines ?? (async () => (await import("../../connection/penPairingPlatform")).getMobilePenMachines()))();
+  const forget = deps.forgetDirectAddrs ??
+    (async (nodeIds: readonly string[], storedBeforeMs: number) =>
+      (await import("../../connection/penDirectAddrs")).forgetPenDirectAddrsForNodes(nodeIds, storedBeforeMs));
+  const outcome = await machines.removeAccountApprovedMachines(phoneKeyRef, forget);
+  if (outcome.hintsForgotten === false) {
+    throw new Error("The direct addresses of this account's machines could not be erased from this phone.");
+  }
+}
+
 export const mobileCloudSession = createMobileCloudSessionController({
-  pruneAccountMachines: async (phoneKeyRef) => {
-    const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
-    const machines = await getMobilePenMachines();
-    return machines.removeAccountApprovedMachines(phoneKeyRef);
-  },
+  pruneAccountMachines: (phoneKeyRef) => pruneAccountPenMachines(phoneKeyRef),
 });

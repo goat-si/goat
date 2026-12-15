@@ -55,6 +55,25 @@ function checkManualDirect(routes: readonly string[]): void {
 export const MACHINE_INDEX_KEY = "goat.pen.machines";
 export const MACHINE_KEY_PREFIX = "goat.pen.machine.";
 
+/**
+ * The longest removeByPhoneKeyRef holds the machines' write queue for the forget of their direct addresses (a native
+ * call that may write the cache file): a slow store must not stall every later pairing write.
+ */
+export const FORGET_DIRECT_ADDRS_WAIT_MS = 2000;
+
+/** Whether work settled successfully within ms (false on a rejection or the bound). */
+async function settledWithin(work: Promise<void>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([work.then(() => true, () => false), bound]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type PairingListener = (nodeId: string, machine: PenMachine | null) => void;
 const pairingListeners = new WeakMap<PenMachineStorage, Set<PairingListener>>();
 
@@ -255,30 +274,52 @@ export function createPenMachines(
   /**
    * Drops this phone key from every machine stored with it (an account's machines on sign-out) in one queued step:
    * a machine the phone had paired itself before goes back to its own key and is registered again; the rest are removed.
+   * With forgetDirectAddrs, the direct addresses of every one of those machines (removed and restored) are forgotten
+   * first, inside the same queued step and bounded by FORGET_DIRECT_ADDRS_WAIT_MS: a pairing queued after this step can
+   * only learn addresses after the forget, and the forget raises each node's generation so a late refusal to a dial made
+   * with the retired key cannot touch what a restored or new pairing learns. hintsForgotten reports whether it finished.
    */
-  const removeByPhoneKeyRef = async (phoneKeyRef: string) => {
+  const removeByPhoneKeyRef = async (
+    phoneKeyRef: string,
+    forgetDirectAddrs?: (nodeIds: readonly string[], storedBeforeMs: number) => Promise<void>,
+  ) => {
     const outcome = await write(async () => {
       const removed: PenMachine[] = [];
       const restored: PenMachine[] = [];
+      const matched: PenMachine[] = [];
       for (const nodeId of await items.ids()) {
         const stored = await read(nodeId);
-        if (stored?.phoneKeyRef !== phoneKeyRef) continue;
+        if (stored?.phoneKeyRef === phoneKeyRef) matched.push(stored);
+      }
+      // The cutoff is taken right before the forget: what the machines' nodes told this phone up to now, or later to a
+      // dial begun by now, goes; a forget that completes after this step (the bound below) still leaves what the dials
+      // of a pairing queued after it learn.
+      const storedBeforeMs = Date.now();
+      const hintsForgotten =
+        forgetDirectAddrs === undefined || matched.length === 0
+          ? true
+          : await settledWithin(
+              Promise.resolve().then(() => forgetDirectAddrs(matched.map((machine) => machine.nodeId), storedBeforeMs)),
+              FORGET_DIRECT_ADDRS_WAIT_MS,
+            );
+      for (const stored of matched) {
         const { previousPhoneKeyRef, refusedAt: _accountRefusal, ...rest } = stored;
         if (previousPhoneKeyRef && previousPhoneKeyRef !== phoneKeyRef) {
           const back: PenMachine = { ...rest, phoneKeyRef: previousPhoneKeyRef };
-          await items.set(nodeId, JSON.stringify(back));
+          await items.set(stored.nodeId, JSON.stringify(back));
           restored.push(back);
         } else {
-          await items.remove(nodeId);
+          await items.remove(stored.nodeId);
           removed.push(stored);
         }
       }
-      return { removed, restored };
+      return { removed, restored, hintsForgotten };
     });
     for (const machine of outcome.restored) {
       if (machine.environmentId && machine.label) await register(penMachineTarget(machine, machine.environmentId, machine.label));
     }
-    return outcome;
+    const { hintsForgotten, ...records } = outcome;
+    return forgetDirectAddrs === undefined ? records : { ...records, hintsForgotten };
   };
   return { list, load: read, put, completeMachineIdentity, putCompletedMachine, markRefused, setManualDirect, removeByPhoneKeyRef };
 }

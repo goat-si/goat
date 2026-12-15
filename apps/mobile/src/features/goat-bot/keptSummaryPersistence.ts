@@ -22,6 +22,14 @@ import {
 } from "../../state/foreground-resume-coordinator";
 
 import { environmentCatalog } from "../../connection/catalog";
+import {
+  parseRosterCacheScope, resolveConversationCacheNative, rosterCacheScope, selectThreadPersistence,
+  type ConversationCacheNative,
+} from "../../connection/conversation-cache";
+import { ownedCacheWrite, resumeCacheBlocked, resumeEpoch } from "../../connection/resumeCacheRetirement";
+import { isDurableHotShellStorageAvailable } from "../../persistence/hot-shell-store";
+import { displayStore } from "../../persistence/pairedDisplayCache";
+import { poolOwnerSnapshot } from "./mobilePoolOwner";
 import { penMachineRecords, subscribePenMachineRecords } from "../../connection/penMachines";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { runtime } from "../../lib/runtime";
@@ -52,17 +60,116 @@ const invalidationKey = (id: EnvironmentId | null) =>
         byte.toString(16).padStart(2, "0"),
       ).join("")}`;
 
-const openStore = () =>
-  createKeptSummaryStore(
+const loadSummary = (id: EnvironmentId, kind: KeptKind, scope: string) =>
+  database((db) => Effect.map(db.loadCache(id, cacheKind, summaryKey(kind, scope)), Option.getOrNull));
+
+function summaryRecord(raw: string | null) {
+  if (raw === null) return null;
+  try {
+    const row = JSON.parse(raw);
+    if (Number.isSafeInteger(row?.readAt)) return {
+      readAt: Number(row.readAt),
+      native: row.nativeRoster === 1,
+      digest: typeof row.digest === "string" ? String(row.digest) : null,
+    };
+  } catch {
+    // The ordinary schema decoder will reject malformed legacy rows.
+  }
+  return null;
+}
+
+function openStore(readAccount: () => Promise<string | null>) {
+  let bridge: Promise<ConversationCacheNative | null> | undefined;
+  const resolve = () => bridge ??= selectThreadPersistence<ConversationCacheNative | null>({
+    resolveNative: resolveConversationCacheNative, kv: null, create: (native) => native,
+    onError: () => console.warn("Could not load native roster storage."),
+  });
+  const owner = async (id: EnvironmentId, scope: string) =>
+    sha256HexUtf8(JSON.stringify([await readAccount(), id, scope]));
+
+  async function clean(id: EnvironmentId | null, prune: boolean) {
+    const native = await resolve();
+    if (!native) return;
+    const remove: string[] = [];
+    for (const key of await native.listScopes()) {
+      const pair = parseRosterCacheScope(key);
+      if (!pair || (id !== null && id !== pair[0])) continue;
+      if (prune && summaryRecord(await loadSummary(pair[0] as EnvironmentId, "bots", pair[1]))?.native) continue;
+      remove.push(key);
+    }
+    if (remove.length) await native.removeScopes(remove);
+  }
+
+  const save = ownedCacheWrite((_id, work: () => Promise<void>) =>
+    Effect.tryPromise(work));
+
+  return createKeptSummaryStore(
     {
-      read: (id, kind, scope) =>
-        database((db) =>
-          Effect.map(db.loadCache(id, cacheKind, summaryKey(kind, scope)), Option.getOrNull),
-        ),
-      write: (id, kind, payload, scope) =>
-        database((db) => db.saveCache(id, cacheKind, summaryKey(kind, scope), 2, payload)),
-      remove: (id, kind, scope) =>
-        database((db) => db.removeCache(id, cacheKind, summaryKey(kind, scope))),
+      capture(id) {
+        const display = displayStore;
+        const generation = display?.generation(id);
+        const epoch = resumeEpoch(id);
+        const admitted = !resumeCacheBlocked(id);
+        return () => admitted && display === displayStore && generation === display?.generation(id) &&
+          epoch === resumeEpoch(id) && !resumeCacheBlocked(id);
+      },
+      retireRosters: (id) => clean(id, false),
+      pruneRosters: () => clean(null, true),
+      async read(id, kind, scope, admitted) {
+        if (kind !== "bots") return loadSummary(id, kind, scope);
+        if (poolOwnerSnapshot().get(id)?.value !== undefined) return null;
+        const display = displayStore;
+        const key = rosterCacheScope(id, scope);
+        const [raw, snapshot, identity, permission] = await Promise.allSettled([
+          loadSummary(id, kind, scope),
+          display && isDurableHotShellStorageAvailable()
+            ? resolve().then(native => native?.loadBaseline(key)) : null,
+          owner(id, scope),
+          admitted ?? true,
+        ]);
+        if (permission.status === "rejected") throw permission.reason;
+        if (!permission.value) return null;
+        if (raw.status === "rejected") throw raw.reason;
+        const receipt = summaryRecord(raw.value);
+        if (!receipt?.native) return raw.value;
+        if (identity.status === "rejected") throw identity.reason;
+        if (snapshot.status === "rejected") throw snapshot.reason;
+        const row = snapshot.value;
+        if (!display || !row || row.seq !== receipt.readAt || receipt.digest !== await fingerprint(row.payload) ||
+            poolOwnerSnapshot().get(id)?.value !== undefined) return null;
+        const value = await display.rosterLease(id, identity.value).open(row.payload, row.seq);
+        return summaryRecord(value)?.readAt === row.seq ? value : null;
+      },
+      async write(id, kind, payload, scope, readAt, current) {
+        const key = summaryKey(kind, scope);
+        const legacy = () => runtime.runPromise(save(id, async () => {
+          if (current()) await database((db) => db.saveCache(id, cacheKind, key, 2, payload));
+        }));
+        if (kind !== "bots") return legacy();
+        const allowed = () => current() && poolOwnerSnapshot().get(id)?.value === undefined;
+        if (!allowed()) return;
+        const [native, previous] = await Promise.all([resolve(), loadSummary(id, kind, scope)]);
+        if (!allowed() || (summaryRecord(previous)?.readAt ?? 0) > readAt) return;
+        if (!native) return legacy();
+        const display = displayStore;
+        if (!display || !isDurableHotShellStorageAvailable()) throw new Error("Roster lease unavailable");
+        const identity = await owner(id, scope);
+        if (!allowed()) return;
+        const sealed = await display.rosterLease(id, identity).seal(payload, readAt);
+        if (!sealed || !allowed()) return;
+        const receipt = JSON.stringify({ nativeRoster: 1, readAt, digest: await fingerprint(sealed) });
+        await runtime.runPromise(save(id, async () => {
+          if (!allowed()) return;
+          await database((db) => db.saveCache(id, cacheKind, key, 3, receipt));
+          if (!allowed()) return;
+          const result = await native.saveBaseline(rosterCacheScope(id, scope), readAt, sealed, false);
+          if (result.status !== "saved") throw new Error("Roster write deferred");
+        }));
+      },
+      async remove(id, kind, scope) {
+        await database((db) => db.removeCache(id, cacheKind, summaryKey(kind, scope)));
+        if (kind === "bots") await (await resolve())?.removeScopes([rosterCacheScope(id, scope)]);
+      },
       markPurge: (id) =>
         database((db) =>
           db.saveCache(
@@ -82,6 +189,7 @@ const openStore = () =>
       clear: (id) => secureStore.removeItem(invalidationKey(id)),
     },
   );
+}
 
 const accountAtom = Atom.map(managedRelaySessionAtom, (session) => session?.accountId ?? null);
 const fingerprint = (value: string) => digestStringAsync(CryptoDigestAlgorithm.SHA256, value);
@@ -99,7 +207,11 @@ const penRoute = (target: Goat2PenConnectionTarget) =>
     ]),
   );
 
-async function penScope(target: Goat2PenConnectionTarget): Promise<string | null> {
+const pairingTimes = new WeakMap<AtomRegistry.AtomRegistry, Map<string, number>>();
+
+async function penScope(target: Goat2PenConnectionTarget, registry?: AtomRegistry.AtomRegistry): Promise<string | null> {
+  const times = registry && pairingTimes.get(registry);
+  const prior = times?.get(target.nodeId);
   const records = penMachineRecords(secureStore);
   // Issue every identity read in one parallel wave so a disconnect never triggers
   // a late lookup of a replacement route or its new phone key, and cold start avoids
@@ -121,6 +233,9 @@ async function penScope(target: Goat2PenConnectionTarget): Promise<string | null
     return null;
   const route = penRoute(target);
   const proof = await fingerprint(JSON.stringify([route, machine.pairedAt, key]));
+  const latest = times?.get(target.nodeId);
+  if (latest !== prior && latest !== machine.pairedAt) return null;
+  times?.set(target.nodeId, machine.pairedAt);
   return route + "." + proof;
 }
 
@@ -206,7 +321,7 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
     }
     const [rawPenScopes, rawCredentials] = yield* Effect.all(
       [
-        Effect.forEach(penTargets, (target) => Effect.promise(() => penScope(target)), {
+        Effect.forEach(penTargets, (target) => Effect.promise(() => penScope(target, registry)), {
           concurrency: 2,
         }),
         Effect.forEach(
@@ -258,6 +373,8 @@ function followPairings(
   registry: AtomRegistry.AtomRegistry,
   invalidate: (id: EnvironmentId) => void,
 ) {
+  const times = new Map<string, number>();
+  pairingTimes.set(registry, times);
   let release: Array<() => void> = [];
   const stop = registry.subscribe(
     environmentCatalog.catalogValueAtom,
@@ -271,8 +388,12 @@ function followPairings(
           release.push(
             subscribePenMachineRecords(secureStore, (nodeId, machine) => {
               if (target.nodeId !== nodeId) return;
+              const previous = times.get(nodeId);
+              if (machine) times.set(nodeId, machine.pairedAt);
+              else times.delete(nodeId);
               if (
                 !machine ||
+                (previous !== undefined && machine.pairedAt !== previous) ||
                 machine.refusedAt !== undefined ||
                 machine.environmentId !== id ||
                 machine.phoneKeyRef !== target.phoneKeyRef ||
@@ -288,12 +409,12 @@ function followPairings(
   );
   return () => {
     stop();
+    pairingTimes.delete(registry);
     for (const dispose of release) dispose();
   };
 }
 
 export function createMobileKeptSummaryPersistence() {
-  const store = openStore();
   let accountLoad: Promise<string | null> | undefined;
   let accountWork = Promise.resolve();
   let failedAccount: { readonly id: string | null } | undefined;
@@ -308,6 +429,7 @@ export function createMobileKeptSummaryPersistence() {
       accountLoad = undefined;
       throw error;
     }));
+  const store = openStore(readAccount);
   const accountFingerprint = (id: string | null) => (id === null ? null : fingerprint(id));
   function observeAccount(id: string | null) {
     const update = async () => {
@@ -351,9 +473,15 @@ export function createMobileKeptSummaryPersistence() {
       };
       void maintain().catch(onFailure);
       attachForegroundResumeAppState(AppState, Platform.OS);
-      return foregroundResumeCoordinator.subscribeResume("deferred", () => {
-        void maintain().catch(onFailure);
+      const prune = () => store.pruneRosters().catch(onFailure);
+      const idle = globalThis.requestIdleCallback?.(() => { void prune(); });
+      const stop = foregroundResumeCoordinator.subscribeResume("deferred", () => {
+        void maintain().then(prune, onFailure);
       });
+      return () => {
+        if (idle !== undefined) globalThis.cancelIdleCallback(idle);
+        stop();
+      };
     },
     // A draft can finish proving the original Pen route after it detaches.
     // This proof is never used to read a profile, display cache, or grant.

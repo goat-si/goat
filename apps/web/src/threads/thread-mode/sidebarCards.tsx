@@ -1,4 +1,5 @@
 // The threads sidebar list with its own cards subscription (split from ThreadMode.tsx).
+import { projectDisplayTitle } from "@goat2/contracts-rs";
 import type { ComponentProps } from "react";
 import { useClient } from "../../host/HostProvider.tsx";
 import { SidebarCardsFlushContext, SidebarFoldedKeysContext, useSidebarCards } from "../useSidebarCards.ts";
@@ -7,10 +8,10 @@ import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { ThreadSidebarList } from "../../surfaces.threads.ts";
 
 // Project titles by id for the bot fold's rows, one map per projects feed.
-const projectNameMaps = new WeakMap<ReadonlyArray<{ id: string; title: string }>, Readonly<Record<string, string>>>();
-export function projectNamesOf(projects: ReadonlyArray<{ id: string; title: string }>): Readonly<Record<string, string>> {
+const projectNameMaps = new WeakMap<ReadonlyArray<{ id: string; title: string; workspaceRoot: string }>, Readonly<Record<string, string>>>();
+export function projectNamesOf(projects: ReadonlyArray<{ id: string; title: string; workspaceRoot: string }>): Readonly<Record<string, string>> {
   let names = projectNameMaps.get(projects);
-  if (!names) { names = Object.fromEntries(projects.map((p) => [p.id, p.title])); projectNameMaps.set(projects, names); }
+  if (!names) { names = Object.fromEntries(projects.map((p) => [p.id, projectDisplayTitle(p)])); projectNameMaps.set(projects, names); }
   return names;
 }
 

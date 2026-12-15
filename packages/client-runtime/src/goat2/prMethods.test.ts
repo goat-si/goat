@@ -54,6 +54,34 @@ describe("GOAT 2 pull request lookup error classification", () => {
     for (const type of ["pull_request_get", "pull_request_list"]) expect(host.sent.find((frame) => frame.type === type)).toMatchObject({ cwd: "/owner", threadId: "thread", machine: { nodeId: "node", name: "node" } });
   });
 
+  it("names a remote worktree by repository and sends its unmodified Windows cwd", async () => {
+    const cwd = "D:/Users/dev/.t3/worktrees/app/goat-1234567890abcdef";
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: {
+      pullRequestList: { scopeId: "s", host: "github.com", repository: "acme/app", items: [SAMPLE_PR_SUMMARY], continues: false, truncated: false },
+    } }) });
+    const threadId = "goat2-remote:node:thread";
+    const result = await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      host.push({ type: "host_status", remotePanels: true });
+      recordGoat2ThreadCardMeta(wire, { threadId, cwd, projectId: "p", appliedSeq: 0 });
+      return yield* listGoat2PullRequests(wire, { state: "all", projectId: ProjectId.make("p"), threadId });
+    })));
+    expect(host.sent.find((frame) => frame.type === "pull_request_list")).toMatchObject({ cwd, threadId: "thread" });
+    expect(result.entries).toMatchObject([{ projectTitle: "app" }]);
+  });
+
+  it("keeps an unresolved project id out of the displayed PR error", async () => {
+    const projectId = ProjectId.make("38ad751d-d84f-a82d-eac1-d8c789da2d91");
+    const error = await run(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(makeHostDouble({}).socket);
+      yield* wire.hello;
+      return yield* Effect.flip(listGoat2PullRequests(wire, { projectId, state: "open" }));
+    })));
+    expect(error).toBeInstanceOf(PullRequestOperationError);
+    expect(error.message).not.toContain(projectId);
+  });
+
   it("skips non-repository projects without reporting lookup errors alongside valid repositories", async () => {
     const refreshes: Array<boolean | undefined> = [];
     const result = await run(

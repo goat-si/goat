@@ -82,8 +82,30 @@ vi.mock("./WorkspaceTabsContext", () => ({
 }));
 
 import { AndroidWorkspaceNavigation } from "./AndroidWorkspaceNavigation.android";
+import { unlessTabSelectedSince } from "./workspace-tab-switch";
 
 describe("AndroidWorkspaceNavigation.android", () => {
+  it("invalidates deferred workspace selections when a rail or bottom-bar tab is selected", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mocks.nativeProps = [];
+    await act(async () => {
+      root.render(createElement(AndroidWorkspaceNavigation, { onNewThread: () => {} }));
+    });
+    const deferred = vi.fn();
+    const guarded = unlessTabSelectedSince(deferred);
+    const onTabSelected = mocks.nativeProps.at(-1)?.onTabSelected as
+      | ((event: { nativeEvent: { tab: string } }) => void)
+      | undefined;
+    expect(onTabSelected).toBeTypeOf("function");
+    act(() => {
+      onTabSelected?.({ nativeEvent: { tab: "threads" } });
+    });
+    guarded();
+    expect(deferred).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
   it("passes live inboxBadgeCount from decisionInbox summary and demo state to NativeNavigation", async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div");

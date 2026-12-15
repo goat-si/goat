@@ -403,3 +403,18 @@ describe("clearing the conversation cache from Settings", () => {
     await expect(clearConversationCache({ type: "all" }, async () => null)).resolves.toBeUndefined();
   });
 });
+
+it.each([true, false])("scoped clearing removes only the matching roster and threads (started=%s)", async (started) => {
+  const { cache, native, stored } = setup();
+  const roster = JSON.stringify(["bot-roster", 1, "a", "a".repeat(64)]);
+  const other = JSON.stringify(["bot-roster", 1, "aa", "a".repeat(64)]);
+  const thread = conversationCacheScope("aa", roster);
+  for (const key of [roster, other, thread]) stored.set(key, { seq: 3, payload: "cached" });
+  setLaunchConversationCache(started ? cache : null);
+  try {
+    await clearConversationCache({ type: "environment", environmentId: "a" }, async () => native);
+    expect([...stored.keys()]).toEqual([other, thread]);
+  } finally {
+    setLaunchConversationCache(null);
+  }
+});

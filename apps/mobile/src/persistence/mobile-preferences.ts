@@ -488,6 +488,20 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   return preferences;
 }
 
+function loadedPreferences(parsed: Preferences | null): Preferences {
+  const views = parsed?.pullRequestSavedViews;
+  const status =
+    views !== undefined && !Array.isArray(views)
+      ? "unreadable"
+      : Array.isArray(views) && views.length > PULL_REQUEST_SAVED_VIEWS_MAX_COUNT
+        ? "overflow"
+        : undefined;
+  return {
+    ...(parsed === null ? {} : sanitizePreferences(parsed)),
+    ...(status === undefined ? {} : { pullRequestSavedViewsStatus: status }),
+  };
+}
+
 export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   const database = yield* MobileDatabase.MobileDatabase;
   const secureStorage = yield* MobileSecureStorage.MobileSecureStorage;
@@ -639,8 +653,12 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       }
     }
 
+    // Even a successful load may have recovered from a failed read or migrated data.
+    // In those cases a waiting reader must still get its own attempt.
+    let clean = databaseAvailable && fallbackResult._tag === "Success" && fallbackResult.success === null;
     if (parsed === null) {
       const legacyJson = yield* secureStorage.getItem(PREFERENCES_KEY);
+      clean = clean && Option.isNone(storedJson) && legacyJson === null;
       const legacyPreferences = parsePayload(legacyJson);
       parsed = legacyPreferences;
       sourcePayload = legacyJson;
@@ -660,27 +678,48 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
 
     rawSavedViews = parsed?.pullRequestSavedViews;
     rawSavedViewsJson = sourcePayload === null ? undefined : savedViewsJsonValue(sourcePayload);
-    const status =
-      rawSavedViews !== undefined && !Array.isArray(rawSavedViews)
-        ? ("unreadable" as const)
-        : Array.isArray(rawSavedViews) && rawSavedViews.length > PULL_REQUEST_SAVED_VIEWS_MAX_COUNT
-          ? ("overflow" as const)
-          : undefined;
     return {
-      ...(parsed === null ? {} : sanitizePreferences(parsed)),
-      ...(status === undefined ? {} : { pullRequestSavedViewsStatus: status }),
+      preferences: loadedPreferences(parsed),
+      payload: clean ? sourcePayload : undefined,
     };
   });
 
-  const load = lock
-    .withPermits(1)(loadUnlocked)
-    .pipe(Effect.mapError((cause) => new MobilePreferencesLoadError({ cause })));
+  // Workspace hydration and the appearance atom can overlap at launch. Only readers
+  // already queued for this store's first load keep the group after it settles.
+  // Each keeps its own permit and cancellation, and parses its own copy of the payload.
+  const fresh = Effect.map(loadUnlocked, (result) => result.preferences);
+  let initial: { payload?: string | null } | "settled" | "updated" = {};
+  const load = Effect.suspend(() => {
+    const group = initial;
+    if (typeof group !== "object") return lock.withPermits(1)(fresh);
+    return lock.withPermits(1)(
+      Effect.suspend(() => {
+        if (initial === "updated") return fresh;
+        if (group.payload !== undefined) {
+          return Effect.succeed(loadedPreferences(parsePayload(group.payload)));
+        }
+        if (initial !== group) return fresh;
+        return loadUnlocked.pipe(
+          Effect.onExit((exit) => Effect.sync(() => {
+            if (initial !== group) return;
+            initial = "settled";
+            if (exit._tag === "Success" && exit.value.payload !== undefined) {
+              group.payload = exit.value.payload;
+            }
+          })),
+          Effect.map((result) => result.preferences),
+        );
+      }),
+    );
+  }).pipe(Effect.mapError((cause) => new MobilePreferencesLoadError({ cause })));
 
-  const update = Effect.fn("MobilePreferencesStore.update")((transform) =>
-    lock
+  const update = Effect.fn("MobilePreferencesStore.update")(function* (transform) {
+    // Close admission before waiting, including for readers queued behind this write.
+    initial = "updated";
+    return yield* lock
       .withPermits(1)(
         Effect.gen(function* () {
-          const current = yield* loadUnlocked;
+          const { preferences: current } = yield* loadUnlocked;
           const patch = yield* Effect.try({
             try: () => transform(current),
             catch: (cause) => new MobilePreferencesSaveError({ cause }),
@@ -744,8 +783,8 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
             ? cause
             : new MobilePreferencesSaveError({ cause }),
         ),
-      ),
-  );
+      );
+  });
 
   return MobilePreferencesStore.of({
     load,

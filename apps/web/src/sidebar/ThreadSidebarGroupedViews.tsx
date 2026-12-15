@@ -1,3 +1,4 @@
+import { cardProjectLabel } from "@goat2/contracts-rs";
 // Additional sidebar list views driven by the unified Organize popover:
 // - ThreadSidebarStatusView: Pinned isolated at top + Needs you / Running / Idle sections + Snoozed (windowed); header
 //   counts take a remote machine's host ThreadCounters when it sends them (sidebarStatusCounts.ts); other machines'
@@ -20,7 +21,7 @@ import { useWebT } from "../i18n/index.ts";
 import { ArchiveIcon, ArchiveXIcon, ChevronRightIcon, MoonIcon } from "../components/solar";
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardEnvironmentId, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardEnvironmentId, type Goat2SidebarCard } from "./cardShell.ts";
 import { setSidebarArchivedOnly } from "./sidebarOrganizeState.ts";
 import { sortSettledSidebarThreads, type SidebarProjectLookup } from "./sidebarProjects.ts";
 import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } from "./ThreadSidebarVirtualList.tsx";
@@ -765,8 +766,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
       const name = props.projectLookup.displayNameByKey.get(`${envId}:${card.projectId}`);
       if (name) return name;
     }
-    const folder = projectFolderOf(card);
-    return folder || null;
+    return cardProjectLabel(card);
   };
 
   return (
