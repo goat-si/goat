@@ -12,7 +12,6 @@ import { describe, expect, it } from "vite-plus/test";
 // state in the order JS sent it).
 const MAY_RUN_ON_EXPO_QUEUE = new Set([
   "socketPath",
-  "allowedRelays",
   "newIdentity",
   "noisePubFromKey",
   "signPubFromKey",
@@ -155,4 +154,35 @@ describe("GoatPen native calls stay off Expo's shared AsyncFunction queue", () =
       expect(platform.locked.filter((region) => WAITS_ON_GO.test(region)).map((region) => region.trim())).toEqual([]);
     });
   }
+});
+
+describe("native foreground relay startup", () => {
+  const android = "./android/src/main/java/expo/modules/goatpen/";
+  const subscriber = read("./ios/GoatPenStartupSubscriber.swift");
+  const activity = read(android + "GoatPenStartupPackage.kt");
+
+  it("uses the pre-React subscriber and defers a silent iOS launch", () => {
+    expect(JSON.parse(read("./expo-module.config.json")).apple.appDelegateSubscribers).toContain("GoatPenStartupSubscriber");
+    expect(subscriber).toMatch(/willFinishLaunchingWithOptions[^]*applicationState != \.background \{ schedule\(\) \}/);
+    expect(subscriber).toMatch(/applicationWillEnterForeground[^]*schedule\(\)/);
+    expect(subscriber).toContain("DispatchQueue.global(qos: .utility).async(execute: work)");
+  });
+
+  it("is autolinkable on Android and schedules only from activity construction", () => {
+    expect(activity).toContain("import expo.modules.core.interfaces.Package");
+    expect(activity).toMatch(/class GoatPenStartupPackage : Package[^]*createReactActivityLifecycleListeners[^]*penRelayStartup.schedule[^]*thread\([^]*work\(\)/);
+    expect(activity).not.toContain("createApplicationLifecycleListeners");
+  });
+
+  it("shares one pure list loader per platform and keeps the peek memory-only", () => {
+    for (const [hook, module] of [
+      [subscriber, read("./ios/GoatPenModule.swift")],
+      [activity, read(android + "GoatPenModule.kt")],
+    ] as const) {
+      expect(hook).toContain("penRelayStartup.peek()");
+      expect(hook).not.toMatch(/GoatPenModule|DirectAddr|Discovery|Keychain|Preferences|openSocket|GoatPenRs/);
+      expect(module).toMatch(/Function\("peekAllowedRelays"\)[^\n]*peekPenRelays\(\)/);
+      expect(asyncFunctions(module).get("allowedRelays")).toContain("penRelayStartup.read()");
+    }
+  });
 });

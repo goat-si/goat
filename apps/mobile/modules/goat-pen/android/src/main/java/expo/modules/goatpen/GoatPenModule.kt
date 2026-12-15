@@ -33,7 +33,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import mobile.Mobile
 import org.json.JSONObject
 import penbridge.AccountRoom
 import penbridge.AccountRoomListener
@@ -264,6 +263,7 @@ class GoatPenModule : Module() {
       }
     }
     AsyncFunction("networkPathSummary") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { networkPath?.current() } }
+    Function("peekAllowedRelays") { peekPenRelays() }
     // What LAN discovery knows of a node (browse, resolution) for the Direct connection view.
     Function("lanCandidates") { nodeId: String ->
       val discovery = lanDiscovery
@@ -281,7 +281,9 @@ class GoatPenModule : Module() {
       offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.forgetNodeRelayWinner(nodeId); null }
     }
     AsyncFunction("socketPath") { id: String -> synchronized(lock) { sockets[id] }?.path() ?: "" }
-    AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
+    AsyncFunction("allowedRelays") { promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_RELAYS") { penRelayStartup.read() }
+    }
     AsyncFunction("forgetDirectAddrs") { nodeId: String, promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId); null }
     }
