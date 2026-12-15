@@ -1,6 +1,9 @@
+import * as conversation from "../../connection/conversation-cache";
+import * as hotShell from "../../persistence/hot-shell-store";
+import { mobilePoolObserver } from "./mobilePoolOwner";
 import { installDisplayCache } from "../../installDisplayCache";
 import { resetHotShellStoreForTests } from "../../persistence/hot-shell-store";
-import { displayStore, onDraftBoundary } from "../../persistence/pairedDisplayCache";
+import { displayStore, onDraftBoundary, installDisplayStore, clearDisplayData } from "../../persistence/pairedDisplayCache";
 import { RegistryContext } from "@effect/atom-react";
 import {
   BearerConnectionCredential,
@@ -42,6 +45,10 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock("../../persistence/mobile-database-migration", () => ({
   openMigratedMobileDatabase: fixture.open,
+}));
+vi.mock("../../connection/conversation-cache", async (importOriginal) => ({
+  ...await importOriginal<typeof conversation>(),
+  resolveConversationCacheNative: async () => null,
 }));
 vi.mock("../../lib/runtime", () => ({
   runtime: { runPromise: fixture.runDatabase, runPromiseExit: async () => ({ _tag: "Success" }) },
@@ -350,6 +357,7 @@ function phone() {
   let failDeletes = false;
   let failMarkers = false;
   let failAccountRead = false;
+  let failReceipt = false;
   let didFailDelete = Promise.withResolvers<void>();
   let nextSweep: PromiseWithResolvers<void> | undefined;
   let readTime = now;
@@ -370,6 +378,8 @@ function phone() {
       const native = {
         execAsync: async (sql: string) => sqlite.exec(sql),
         runAsync: async (sql: string, ...args: (string | number)[]) => {
+          if (failReceipt && args[3] === 3 && /INSERT INTO client_cache/.test(sql))
+            throw new Error("receipt failed");
           if (
             failMarkers &&
             (args[2] === "goat-bot-summary-purge" || args[2] === botSummaryGlobalPurgeKey) &&
@@ -491,6 +501,7 @@ function phone() {
     allowDelete: () => {
       failDeletes = false;
     },
+    failReceipt: () => { failReceipt = true; },
     failMarkers: () => {
       failMarkers = true;
     },
@@ -1262,9 +1273,6 @@ it("restores the latest safe profile after an edit, never a stale photo or priva
   }
 });
 
-import * as conversation from "../../connection/conversation-cache";
-import * as hotShell from "../../persistence/hot-shell-store";
-import { installDisplayStore, clearDisplayData } from "../../persistence/pairedDisplayCache";
 
 function linkedRoster() {
   const rows = new Map<string, { seq: number; payload: string }>();
@@ -1366,4 +1374,241 @@ it("retires a same-key Pen pairing on a new pairedAt, preserving label changes",
   expect(app.persistence.store.isCurrent(lease)).toBe(false);
   await app.persistence.store.maintain(now);
   expect(keptRows(device)).toEqual([]);
+});
+
+it.each(["seal", "receipt", "deferred"] as const)("retires the old photo on %s failure across restart", async (failure) => {
+  using device = phone();
+  using linked = linkedRoster();
+  {
+    await using app = device.open();
+    app.pair("first");
+    await app.save("Old photo", now, { avatarImageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png" });
+    if (failure === "seal") linked.seal.mockRejectedValueOnce(new Error("locked"));
+    if (failure === "receipt") device.failReceipt();
+    if (failure === "deferred")
+      vi.mocked(linked.native.saveBaseline).mockResolvedValueOnce({ status: "deferred", reason: "paused" });
+    await expect(app.save("Removed", now, { avatarImageUrl: null })).rejects.toThrow();
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect(await app.restore()).toBeNull();
+  expect(linked.rows.size).toBe(0);
+});
+
+it("preserves old SQLite rows until live replacement and honors an older client's later answer", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  linked.resolve.mockResolvedValueOnce(null);
+  {
+    await using old = device.open();
+    old.pair("first");
+    await old.save("Legacy");
+    expect(linked.rows.size).toBe(0);
+  }
+  {
+    await using app = device.open();
+    app.pair("first");
+    expect((await app.restore())?.data[0]?.name).toBe("Legacy");
+    await app.save("Current");
+    expect(linked.rows.size).toBe(1);
+  }
+  linked.resolve.mockResolvedValueOnce({ ...linked.native, listScopes: undefined } as unknown as conversation.ConversationCacheNative);
+  {
+    await using old = device.open();
+    old.pair("first");
+    expect(await old.restore()).toBeNull();
+    await old.save("Replacement");
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect((await app.restore())?.data[0]?.name).toBe("Replacement");
+  await app.persistence.store.pruneRosters();
+  expect(linked.rows.size).toBe(0);
+});
+
+it("denies missing, substituted or expired native rows and an unavailable durable fence", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  await using app = device.open();
+  app.pair("first");
+  await app.save("First");
+  const original = [...linked.rows.values()][0]!;
+  app.pair("second");
+  await app.save("Second");
+  const [key, row] = [...linked.rows.entries()][1]!;
+  linked.rows.delete(key);
+  expect(await app.restore()).toBeNull();
+  linked.rows.set(key, original);
+  expect(await app.restore()).toBeNull();
+  linked.rows.set(key, row);
+  linked.durable.mockReturnValue(false);
+  expect(await app.restore()).toBeNull();
+  linked.durable.mockReturnValue(true);
+  linked.open.mockRejectedValueOnce(new Error("key unavailable"));
+  await expect(app.restore()).rejects.toThrow("key unavailable");
+  expect((await app.restore())?.data[0]?.name).toBe("Second");
+  device.advance(now - 1);
+  expect(await app.restore()).toBeNull();
+  device.advance(now + 7 * day);
+  expect(await app.restore()).toBeNull();
+  await app.persistence.store.maintain(now + 7 * day);
+  await app.persistence.store.pruneRosters();
+  expect(linked.rows.size).toBe(0);
+});
+
+it("invalidates held proof and racing save on a hard wipe, including after restart", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  {
+    await using app = device.open();
+    app.pair("first");
+    const lease = app.persistence.store.lease(env);
+    const [scope] = await app.liveScopes();
+    clearDisplayData(env);
+    await app.persistence.store.keep(lease, "bots", scope!, now, { bots: [bot] });
+    expect(linked.rows.size).toBe(0);
+    expect(keptRows(device)).toEqual([]);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.mocked(linked.native.saveBaseline).mockImplementationOnce(async (key, seq, payload) => {
+      started.resolve();
+      await release.promise;
+      linked.rows.set(key, { seq, payload });
+      return { status: "saved" };
+    });
+    const saving = app.save("Racing");
+    await started.promise;
+    const purging = app.purge(env);
+    release.resolve();
+    await Promise.all([saving, purging]);
+    expect(linked.rows.size).toBe(0);
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect(await app.restore()).toBeNull();
+});
+
+it("reads one sealed roster alongside marker probes and waits for both grants before opening", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  await using app = device.open();
+  app.pair("first");
+  await app.save("Atlas");
+  const scopes = await app.liveScopes();
+  const started = Promise.withResolvers<void>();
+  const grant = Promise.withResolvers<string | null>();
+  using markers = vi.spyOn(secureStore, "getItem").mockImplementation(() => grant.promise);
+  vi.mocked(linked.native.loadBaseline).mockImplementationOnce(async key => {
+    started.resolve();
+    return linked.rows.get(key) ?? null;
+  });
+  const store = app.persistence.store;
+  const restore = store.restorePair(store.lease(env), scopes, now);
+  await started.promise;
+  expect(markers).toHaveBeenCalledTimes(2);
+  expect(linked.open).not.toHaveBeenCalled();
+  grant.resolve("1");
+  expect(await restore).toEqual({ bots: null, asks: null });
+  expect(linked.open).not.toHaveBeenCalled();
+  expect(linked.rows.size).toBe(0);
+});
+
+it("a mounted pair of readers shares one native load and loses display on a waiting Pool owner", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  await using app = device.open();
+  app.pair("first");
+  await app.save("Atlas");
+  const pool = mobilePoolObserver(env);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const screen = document.createElement("div");
+  const root = createRoot(screen);
+  const ready = Promise.withResolvers<void>();
+  function Reader() {
+    const name = useKeptBotSummary(env, true, true)?.bots?.data[0]?.name;
+    useLayoutEffect(() => { if (name) ready.resolve(); }, [name]);
+    return <span>{name}</span>;
+  }
+  try {
+    await act(async () => root.render(<RegistryContext value={app.registry}><Reader /><Reader /></RegistryContext>));
+    await ready.promise;
+    expect(screen.textContent).toBe("AtlasAtlas");
+    expect(linked.native.loadBaseline).toHaveBeenCalledTimes(1);
+    await act(async () => { pool.hello(env); pool.apply(); });
+    expect(screen.textContent).toBe("");
+    expect(await app.restore()).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    pool.close();
+    const standalone = mobilePoolObserver(env);
+    standalone.hello(env);
+    standalone.status({} as Parameters<typeof standalone.status>[0]);
+    standalone.apply();
+    standalone.close();
+  }
+});
+
+it("a verified SQL receipt cannot cross a signed-out launch or a fresh key", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  {
+    await using app = device.open();
+    const active = Promise.withResolvers<void>();
+    using _subscription = {
+      [Symbol.dispose]: app.registry.subscribe(managedRelaySessionAtom, (session) => {
+        if (session?.accountId === "account-a") active.resolve();
+      }),
+    };
+    using _clerk = observeClerk("account-a");
+    await active.promise;
+    app.pair("first");
+    await app.save("Signed in");
+    expect((await app.restore())?.data[0]?.name).toBe("Signed in");
+    app.pair("replacement");
+    expect(await app.restore()).toBeNull();
+  }
+  await using app = device.open();
+  app.pair("first");
+  expect(await app.restore()).toBeNull();
+  await app.persistence.observeAccount(null);
+  expect(linked.rows.size).toBe(0);
+  expect(await app.restore()).toBeNull();
+});
+
+it("compares SQL transfer sizes and first verified roster delivery with the linked adapter", async () => {
+  using device = phone();
+  using linked = linkedRoster();
+  const profiles = Array.from({ length: 32 }, (_, index) => ({
+    ...bot, name: "Member " + index, botId: BotProfile.fields.botId.make("bot-" + index),
+  }));
+  async function measure() {
+    await using app = device.open();
+    app.pair("one");
+    const [scope] = await app.liveScopes();
+    const store = app.persistence.store;
+    await store.keep(store.lease(env), "bots", scope!, now, { bots: profiles });
+    const bytes = Buffer.byteLength(String(keptRows(device)[0]?.payload));
+    const timings: number[] = [];
+    for (let i = 0; i < 23; i++) {
+      const start = performance.now();
+      const scopes = await app.persistence.scopes(app.registry, env, false);
+      let delivered = 0;
+      await store.restorePair(store.lease(env), scopes, now, {
+        onBots: restored => {
+          if (i >= 3) timings.push(performance.now() - start);
+          delivered = restored.data.length;
+        },
+      });
+      expect(delivered).toBe(profiles.length);
+    }
+    return { bytes, medianMs: timings.sort((a, b) => a - b)[10] };
+  }
+  linked.resolve.mockResolvedValueOnce(null);
+  const legacy = await measure();
+  const sealed = await measure();
+  expect(sealed.bytes).toBeLessThan(legacy.bytes / 10);
+  expect(linked.native.loadBaseline).toHaveBeenCalledTimes(23);
+  expect(linked.open).toHaveBeenCalledTimes(23);
+  console.info("Roster fixture (SQLite, synthetic native bridge)", { legacy, sealed });
 });
