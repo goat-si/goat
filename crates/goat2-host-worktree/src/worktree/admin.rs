@@ -23,8 +23,8 @@ static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(Default::default);
 
 /// The repository's key: its common git dir, resolved, case-folded where the file system
-/// usually is (APFS default). Fails closed: without a key the admin command does not run.
-async fn key(git: &Git, cwd: &Path) -> Result<PathBuf, GitCommandError> {
+/// usually is (APFS default and Windows). Without a key neither command runs.
+pub(super) async fn key(git: &Git, cwd: &Path) -> Result<PathBuf, GitCommandError> {
     // Plain `--git-common-dir` (git before 2.31 lacks `--path-format`) is relative to cwd.
     let common = git
         .stdout("worktree.admin", cwd, &["rev-parse", "--git-common-dir"])
@@ -41,7 +41,7 @@ async fn key(git: &Git, cwd: &Path) -> Result<PathBuf, GitCommandError> {
             ),
         )
     })?;
-    Ok(if cfg!(target_os = "macos") {
+    Ok(if cfg!(any(target_os = "macos", windows)) {
         PathBuf::from(real.to_string_lossy().to_lowercase())
     } else {
         real
