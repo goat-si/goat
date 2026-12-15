@@ -43,7 +43,8 @@ it("keeps indented continuations inside a display formula", () => {
 it("uses bracket math where MD4C would drop a dollar formula beside Korean or a joiner", () => {
   expect(nativeMathMarkdown("**확률 $p$**로 역산해서")).toBe("**확률 \\(p\\)\u2060**로 역산해서");
   expect(nativeMathMarkdown("확률$p$로 변수$X$의")).toBe("확률\\(p\\)로 변수\\(X\\)의");
-  expect(nativeMathMarkdown("𠮷$x$")).toBe("𠮷\\(x\\)");
+  // #6066's one-unit rule stays: the scan can misread code and destinations, so wider rules show there.
+  expect(nativeMathMarkdown("𠮷$x$")).toBe("𠮷$x$");
   // MD4C already reads a dollar pair between spaces or punctuation.
   const spaced = "**로그오즈(Xb, 범위 $-\\infty \\sim +\\infty$)**를";
   expect(nativeMathMarkdown(spaced)).toBe(spaced.replace(")**", ")\u2060**"));

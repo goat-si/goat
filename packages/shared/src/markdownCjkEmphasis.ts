@@ -105,11 +105,11 @@ type Edit = { start: number; end: number; text: string };
 export type MarkdownFormula = { start: number; end: number; open: number; close: number };
 /**
  * What a display parser typesets: its closed formulas, and the dollars it reads as text
- * (offsets into markdown, or "all" with math off). Any other dollar may still start a formula.
+ * (offsets into markdown). Any other dollar may still start a formula.
  */
 export type MarkdownMath = {
   formulas: ReadonlyArray<MarkdownFormula>;
-  textDollars: ReadonlySet<number> | "all";
+  textDollars: ReadonlySet<number>;
 };
 
 function charBefore(text: string, index: number): string {
@@ -317,7 +317,7 @@ function maskFormulas(source: string, offset: number, math: MarkdownMath) {
     source
       .slice(from, to)
       .replace(/\$/g, (dollar, at: number) =>
-        math.textDollars === "all" || math.textDollars.has(from + at + offset) ? "%" : dollar,
+        math.textDollars.has(from + at + offset) ? "%" : dollar,
       );
   let cursor = 0;
   for (const formula of math.formulas) {

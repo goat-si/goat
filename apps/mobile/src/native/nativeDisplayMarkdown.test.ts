@@ -1,6 +1,8 @@
 import { expect, it } from "vite-plus/test";
 import { nativeDisplayMarkdown } from "./nativeDisplayMarkdown";
-import { nativeDollarTextMarkdown, nativeMathMarkdown } from "./nativeMathMarkdown";
+import { nativeMathMarkdown } from "./nativeMathMarkdown";
+
+const unchanged = (text: string) => text;
 
 const reply = [
   "**확률 $p$**로 역산해서 $e^{0.711}$배",
@@ -16,7 +18,7 @@ const reply = [
 
 it("streams the same display copy as one pass over the whole reply", () => {
   for (const math of [true, false]) {
-    const whole = math ? nativeMathMarkdown : nativeDollarTextMarkdown;
+    const whole = math ? nativeMathMarkdown : unchanged;
     for (let i = 1; i <= reply.length; i++) {
       const prefix = reply.slice(0, i);
       expect(nativeDisplayMarkdown(prefix, math)).toBe(whole(prefix));
@@ -40,7 +42,7 @@ it("gives a copy that keeps its own source (notes) formulas only", () => {
 
 it("reuses a settled prefix only when the next line starts a new block", () => {
   for (const math of [true, false]) {
-    const whole = math ? nativeMathMarkdown : nativeDollarTextMarkdown;
+    const whole = math ? nativeMathMarkdown : unchanged;
     nativeDisplayMarkdown("1. 가격 $5\n\nnew\n", math);
     const list = "1. 가격 $5\n\n    ~~~md\n   __확률 $p$__로\n    ~~~\n\n가격 $5";
     expect(nativeDisplayMarkdown(list, math)).toBe(whole(list));

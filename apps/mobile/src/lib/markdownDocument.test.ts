@@ -8,7 +8,8 @@ import {
   markdownWithTableBreaks,
 } from "./markdownDocument";
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import { nativeDollarTextMarkdown, nativeMathMarkdown } from "../native/nativeMathMarkdown";
+import { nativeDisplayMarkdown } from "../native/nativeDisplayMarkdown";
+import { nativeMathMarkdown } from "../native/nativeMathMarkdown";
 
 type NativeNode = Awaited<ReturnType<typeof parseMarkdown>>;
 
@@ -303,7 +304,7 @@ describe("empty GFM table cell normalization", () => {
 async function displayed(markdown: string, latexMath = true) {
   const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
   return inline(
-    await parseMarkdown((latexMath ? nativeMathMarkdown : nativeDollarTextMarkdown)(native), {
+    await parseMarkdown(nativeDisplayMarkdown(native, latexMath), {
       ...MOBILE_FLAGS,
       latexMath,
     }),
@@ -352,10 +353,10 @@ describe("Korean study notes with inline math (IMG_3409)", () => {
     expect(nativeMathMarkdown(markdownForNativeRendering(fence, ENRICHED_INLINE_FILE_LINK_REGEX))).toBe(fence);
   });
 
-  it("shows dollars as text and still closes emphasis when math rendering is off", async () => {
+  it("leaves the copy as authored when math rendering is off", async () => {
     const markdown = "확률 $p$로 **확률 $p$**로";
-    expect(nativeDollarTextMarkdown(markdown)).not.toContain("\\(");
-    expect(await displayed(markdown, false)).toBe("확률 $p$로 <b>확률 $p$</b>로");
+    expect(nativeDisplayMarkdown(markdown, false)).toBe(markdown);
+    expect(await displayed(markdown, false)).toBe(markdown);
   });
 });
 
@@ -390,14 +391,36 @@ describe("math syntax the masked copy no longer parses", () => {
     const markdown = "**확률 $p$**로\n$$\n\\[\n$$\n ";
     for (let i = 1; i <= markdown.length; i++) {
       const prefix = markdown.slice(0, i);
-      expect(() => (math ? nativeMathMarkdown : nativeDollarTextMarkdown)(prefix)).not.toThrow();
+      expect(() => nativeDisplayMarkdown(prefix, math)).not.toThrow();
     }
   });
 
   it.each([true, false])("leaves a fenced block after a bracket opener as authored (math %s)", (math) => {
     const markdown = "\\[\n- ~~~sh\n  echo '__경로($HOME)__이'\n  ~~~";
-    const shown = (math ? nativeMathMarkdown : nativeDollarTextMarkdown)(markdown);
+    const shown = nativeDisplayMarkdown(markdown, math);
     expect(shown).not.toContain("\u2060");
     expect(shown).toContain("echo '__경로($HOME)__이'");
+  });
+});
+
+describe("code and destinations the math scan can misread", () => {
+  const fields = (node: NativeNode, out: string[] = []): string[] => {
+    const text = (part: NativeNode): string =>
+      part.content ?? (part.children ?? []).map(text).join("");
+    if (node.type === "Code" || node.type === "CodeBlock") out.push(text(node).replace(/\n$/, ""));
+    if (node.type === "Link") out.push(String(node.attributes?.url ?? ""));
+    (node.children ?? []).forEach((child) => fields(child, out));
+    return out;
+  };
+  it.each([
+    ["    a\n  2. ~~~sh\n     echo '__경로($HOME)__이'\n     ~~~\n", "echo '__경로($HOME)__이'"],
+    ["`\\` and `𠮷$x$`", "𠮷$x$"],
+    ["[doc][r]\n\n[r]: docs/𠮷$x$.md", "docs/𠮷$x$.md"],
+  ])("keeps %j as authored", async (markdown, authored) => {
+    for (const latexMath of [true, false]) {
+      const native = markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+      const shown = nativeDisplayMarkdown(native, latexMath);
+      expect(fields(await parseMarkdown(shown, { ...MOBILE_FLAGS, latexMath }))).toContain(authored);
+    }
   });
 });

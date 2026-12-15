@@ -125,7 +125,6 @@ describe("CJK emphasis around typeset formulas", () => {
   it("reads known text dollars as text and keeps the others cautious", () => {
     const price = "**가격 $5(세금)**를";
     const joiner = [{ start: 11, end: 11, text: "\u2060" }];
-    expect(commonMarkCjkEmphasisEdits(price, { formulas: [], textDollars: "all" })).toEqual(joiner);
     expect(commonMarkCjkEmphasisEdits(price, { formulas: [], textDollars: new Set([5]) })).toEqual(joiner);
     expect(commonMarkCjkEmphasisEdits(price, { formulas: [], textDollars: new Set() })).toEqual([]);
   });
