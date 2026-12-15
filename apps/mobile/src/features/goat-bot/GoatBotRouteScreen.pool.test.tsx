@@ -193,6 +193,7 @@ function mountRoute(status: HostStatus, botId?: string) {
   const root = createRoot(host);
   const source = mobilePoolObserver(env);
   source.hello(env);
+  source.apply();
   source.status(status);
   const props = {
     route: { params: { botId, rosterEnvironmentId: env } },

@@ -1,3 +1,4 @@
+import { attachTestSocket } from "../goat-bot/proactiveSocket.test-support";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import type { EnvironmentId } from "@goat2/contracts";
 import { act, type ReactNode } from "react";
@@ -131,7 +132,6 @@ vi.mock("./components/SettingsRow", () => ({
 }));
 
 import {
-  attachMobileProactiveSocket,
   resetProactiveClientForTests,
   type ProactiveBotSettings,
 } from "../goat-bot/proactiveClient";
@@ -217,12 +217,8 @@ function setupConnectedSocket(initialSettings: ProactiveBotSettings) {
       }
     },
   };
-  attachMobileProactiveSocket(socket as never, ENV_ID, "node-1");
-  socket.emit({
-    type: "phone_hello",
-    environmentId: ENV_ID,
-    scopes: ["orchestration:read", "orchestration:operate", "settings:write"],
-  });
+  const session = attachTestSocket(socket as never, ENV_ID);
+  session.apply(["orchestration:read", "orchestration:operate", "settings:write"]);
   socket.emit({
     type: "settings",
     subId: "sub-settings",
