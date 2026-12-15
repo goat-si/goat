@@ -21,6 +21,8 @@ mod persistence;
 mod provider_auth_barrier;
 #[path = "core_behaviour/provider_wait.rs"]
 mod provider_wait;
+#[path = "core_behaviour/queue_holds.rs"]
+mod queue_holds;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
 #[path = "core_behaviour/reply_wait.rs"]
@@ -1246,18 +1248,16 @@ async fn multiple_declined_steers_drain_losslessly_in_fifo_order_as_followups() 
         "declined fresh steers must become Followup so UI does not show ghost steers: {:?}",
         fold.queued_inputs
     );
-    // Drain all 3 turns sequentially and confirm lossless FIFO execution.
+    // The person's three follow-ups run losslessly in FIFO order, together in one run (each its
+    // own input).
     t.fake.finish_turn(&id, "done-0");
     eventually("turn 2", || turns(&t, &id).len() == 2).await;
-    assert_eq!(turns(&t, &id)[1], vec![id1.to_string()]);
+    assert_eq!(
+        turns(&t, &id)[1],
+        vec![id1.to_string(), id2.to_string(), id3.to_string()]
+    );
     t.fake.finish_turn(&id, "done-1");
-    eventually("turn 3", || turns(&t, &id).len() == 3).await;
-    assert_eq!(turns(&t, &id)[2], vec![id2.to_string()]);
-    t.fake.finish_turn(&id, "done-2");
-    eventually("turn 4", || turns(&t, &id).len() == 4).await;
-    assert_eq!(turns(&t, &id)[3], vec![id3.to_string()]);
-    t.fake.finish_turn(&id, "done-3");
-    eventually("all 4 done", || run_finishes(&t, &id).len() == 4).await;
+    eventually("both done", || run_finishes(&t, &id).len() == 2).await;
     assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
 }
 
@@ -1295,17 +1295,15 @@ async fn non_steerable_user_thread_queues_steer_mode_inputs_in_fifo_order_withou
             .iter()
             .all(|q| q.mode == InputMode::Followup)
     );
+    // FIFO order, together in one run: each queued message is its own input.
     t.fake.finish_turn(&id, "done-0");
     eventually("turn 2", || turns(&t, &id).len() == 2).await;
-    assert_eq!(turns(&t, &id)[1], vec![id1.to_string()]);
+    assert_eq!(
+        turns(&t, &id)[1],
+        vec![id1.to_string(), id2.to_string(), id3.to_string()]
+    );
     t.fake.finish_turn(&id, "done-1");
-    eventually("turn 3", || turns(&t, &id).len() == 3).await;
-    assert_eq!(turns(&t, &id)[2], vec![id2.to_string()]);
-    t.fake.finish_turn(&id, "done-2");
-    eventually("turn 4", || turns(&t, &id).len() == 4).await;
-    assert_eq!(turns(&t, &id)[3], vec![id3.to_string()]);
-    t.fake.finish_turn(&id, "done-3");
-    eventually("all 4 done", || run_finishes(&t, &id).len() == 4).await;
+    eventually("both done", || run_finishes(&t, &id).len() == 2).await;
     assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
 }
 
@@ -12304,7 +12302,7 @@ async fn operation_handoff_pages_past_unknown_only_events() {
 }
 
 #[tokio::test]
-async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_human_queue() {
+async fn mcp_and_agent_thread_send_steers_by_default_and_keeps_explicit_queue_modes() {
     use goat2_host::api::ThreadSendArgs;
     let t = setup(manual()).await;
     let parent = start_user_thread(&t, "steer-parent", Some("parent go")).await;
@@ -12385,7 +12383,8 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
         .await
         .unwrap();
 
-    // Parent -> child MCP sends with None, Followup, and Collect all steer into the active run.
+    // Parent -> child MCP sends: no mode steers into the active run; explicit Followup and
+    // Collect wait in the queue as asked.
     for (idx, requested_mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
         .into_iter()
         .enumerate()
@@ -12410,12 +12409,28 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
             .await;
         assert!(matches!(res, SurfaceResult::Ok { .. }), "{res:?}");
     }
-    eventually("three parent->child steers delivered", || {
-        steers_of(&t, &child) == 3
+    eventually("the parent->child send without a mode steered", || {
+        steers_of(&t, &child) == 1
     })
     .await;
+    let child_queue: Vec<_> = t
+        .host
+        .store()
+        .fold(&child)
+        .unwrap()
+        .queued_inputs
+        .into_iter()
+        .map(|q| (q.text, q.mode))
+        .collect();
+    assert_eq!(
+        child_queue,
+        vec![
+            ("parent-to-child-1".into(), InputMode::Followup),
+            ("parent-to-child-2".into(), InputMode::Collect),
+        ]
+    );
 
-    // Foreign thread -> Followup-mode thread also steers for None, Followup, and Collect.
+    // Foreign thread -> Followup-mode thread: the same for None, Followup, and Collect.
     for (idx, requested_mode) in [None, Some(InputMode::Followup), Some(InputMode::Collect)]
         .into_iter()
         .enumerate()
@@ -12440,11 +12455,11 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
             .await;
         assert!(matches!(res, SurfaceResult::Ok { .. }), "{res:?}");
     }
-    eventually("three foreign steers delivered", || {
-        steers_of(&t, &foreign_target) == 3
+    eventually("the foreign send without a mode steered", || {
+        steers_of(&t, &foreign_target) == 1
     })
     .await;
-    // Human followup/collect items remain untouched in the queue.
+    // Human followup/collect items stay untouched in the queue, followed by the explicit sends.
     let human_still_queued: Vec<_> = t
         .host
         .store()
@@ -12459,6 +12474,8 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
         vec![
             ("human followup".into(), InputMode::Followup),
             ("human collect".into(), InputMode::Collect),
+            ("foreign-1".into(), InputMode::Followup),
+            ("foreign-2".into(), InputMode::Collect),
         ]
     );
 

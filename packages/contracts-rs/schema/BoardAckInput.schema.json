@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "BoardDeliveryState": {
+      "description": "Where a delivery stands. Each step is a separate state: `read` is not `resolved`.",
+      "oneOf": [
+        {
+          "const": "posted",
+          "description": "Written to the board.",
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "Waiting for the recipient to take it.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "Handed to the recipient.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "The recipient read it.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "The recipient acted on it.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardEventId": {
+      "description": "One board event (`bev_<uuid>`).",
+      "type": "string"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`board.ack`: move this caller's delivery forward (never back).",
+  "properties": {
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "eventId": {
+      "$ref": "#/$defs/BoardEventId"
+    },
+    "state": {
+      "$ref": "#/$defs/BoardDeliveryState"
+    }
+  },
+  "required": [
+    "boardId",
+    "eventId",
+    "state"
+  ],
+  "title": "BoardAckInput",
+  "type": "object"
+}

@@ -6,6 +6,7 @@ pub mod attachments;
 pub mod bot_address;
 pub mod bridge_client;
 pub mod channel_scope;
+mod channel_tools;
 pub mod discord;
 pub mod discord_passive;
 pub mod email_trigger;

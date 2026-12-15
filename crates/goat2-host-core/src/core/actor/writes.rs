@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// A person's input or an agent's explicit send releases a Stop hold (v1: the next send does);
+/// host wakes, child results, continuations and answers (a resolution in `pre`) do not.
+pub(super) fn releases_hold(input: &NewInput, pre: &[LogEvent], automatic: bool) -> bool {
+    crate::core::queue_policy::releases_stop_hold(crate::core::queue_policy::HoldRelease {
+        source: &input.from,
+        created_by: input.created_by.as_ref(),
+        automatic,
+        continuation: input.client_request_id.starts_with(CONTINUATION_PREFIX),
+        merge_back: input.kind == Some(InputKind::MergeBack),
+        answers_request: pre
+            .iter()
+            .any(|event| matches!(event, LogEvent::RequestResolved(_))),
+    })
+}
+
 impl Actor {
     pub(super) fn engine_steers_now(&self, card: &ThreadCard) -> bool {
         self.session
@@ -190,12 +205,14 @@ impl Actor {
     /// v1 decided the same from its run state (Orchestrator.ts:5680-5694 @916b5ccc1b2).
     /// On a bot thread the person's message goes before queued child reports and routines
     /// ([crate::core::queue_policy::take_batch]), so only an older message of the person keeps it waiting.
+    /// Under an open usage-limit hold only a person's own message (`person`) may start a run.
     pub(super) fn admits_start(
         &self,
         from: &InputSource,
         mode: &InputMode,
         held: bool,
         person_on_bot: bool,
+        person: bool,
     ) -> bool {
         if !(from.is_human() || matches!(from, InputSource::System))
             || matches!(mode, InputMode::Collect)
@@ -206,6 +223,7 @@ impl Actor {
             || self.disk_retry_until.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
             || self.usage_limit_retry_pending()
+            || (!person && self.has_open_usage_limit())
             || self.preparation_failed()
         {
             return false;
@@ -246,72 +264,42 @@ impl Actor {
         self.withdraw_starts_except(&[]);
     }
 
-    /// The inputs the next run would carry, as begin_run takes them (take_batch; a continuation
-    /// runs alone).
+    /// The inputs the next run would carry, as begin_run takes them ([Self::batch_from]).
     pub(super) fn next_batch_ids(&self, fold: &goat2_contracts::Fold) -> Vec<InputId> {
-        self.batch_after_continuation_rule(&pending_in(fold))
+        self.batch_from(&pending_in(fold))
             .into_iter()
             .map(|q| q.input_id)
             .collect()
     }
 
-    /// The next run's inputs before the continuation rule: the input a queued start picked,
-    /// alone, else [take_batch].
+    /// The next run's inputs: a queued start's input alone, else the one queue selector
+    /// ([crate::core::queue_policy::next_batch]) that begin_run, permits and withdrawal all read.
     pub(super) fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
-        alone_with_override(self.policy_batch(pending))
+        if let Some(only) = &self.start_only {
+            return pending
+                .iter()
+                .filter(|q| q.input_id == *only)
+                .cloned()
+                .collect();
+        }
+        let bot = (self.host.inner.store.card(&self.id)).is_some_and(|c| c.kind == ThreadKind::Bot);
+        let continuations: Vec<_> = self.continuations.iter().map(|c| c.0.clone()).collect();
+        crate::core::queue_policy::next_batch(
+            pending,
+            &crate::core::queue_policy::BatchRules {
+                bot,
+                continuations: &continuations,
+                usage_limit_open: self.has_open_usage_limit(),
+            },
+        )
     }
 
-    /// The inputs the next run would carry after the continuation-alone rule. Queue policy runs
-    /// first, so a person's fresher input ahead of a continuation in a bot thread is still fresh.
+    /// The same selector as [Self::batch_from] (a continuation already runs alone there).
     pub(super) fn batch_after_continuation_rule(
         &self,
         pending: &[QueuedInput],
     ) -> Vec<QueuedInput> {
-        let mut batch = self.batch_from(pending);
-        // A continuation never shares a batch: start_continuation takes it alone, and inside a
-        // larger batch it would go out with start_turn as a prompt. First: it runs alone;
-        // later: the batch stops before it.
-        if let Some(at) = batch.iter().position(|q| {
-            goat2_host_ports::core::persistence::is_resume(&q.input_id)
-                || self.continuations.iter().any(|(id, _)| *id == q.input_id)
-        }) {
-            batch.truncate(at.max(1));
-        }
-        batch
-    }
-
-    pub(super) fn policy_batch(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
-        match &self.start_only {
-            Some(only) => pending
-                .iter()
-                .filter(|q| q.input_id == *only)
-                .cloned()
-                .collect(),
-            None => {
-                let card = self.host.inner.store.card(&self.id);
-                let bot = card.as_ref().is_some_and(|c| c.kind == ThreadKind::Bot);
-                let batch = crate::core::queue_policy::take_batch(pending, bot);
-                let driver = card
-                    .and_then(|card| {
-                        self.host
-                            .inner
-                            .providers
-                            .instance(card.engine.provider_instance_id.as_str())
-                    })
-                    .and_then(|instance| match instance.driver.as_str() {
-                        "codex" => Some(goat2_contracts::EngineDriver::Codex),
-                        "pi" => Some(goat2_contracts::EngineDriver::Pi),
-                        "omo" => Some(goat2_contracts::EngineDriver::Omo),
-                        _ => None,
-                    });
-                match driver {
-                    Some(driver) => {
-                        crate::core::queue_policy::split_compact_controls(batch, &driver)
-                    }
-                    None => batch,
-                }
-            }
-        }
+        self.batch_from(pending)
     }
 
     /// `queued_run.start` (v1 Orchestrator.ts:12370-12400, :12573-12580 @916b5ccc1b2): start one
@@ -361,6 +349,17 @@ impl Actor {
             return Err(Refusal::new(
                 Reason::ResendHeld,
                 "an earlier run waits for resend or drop",
+            ));
+        }
+        // Under an open usage limit only a person's message starts (others would drop its retry).
+        if self.has_open_usage_limit()
+            && !pending_in(&fold)
+                .iter()
+                .any(|q| q.input_id == *input_id && crate::core::queue_policy::is_person_message(q))
+        {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "The thread waits for its usage limit; only your own message can start now.",
             ));
         }
         let card = self

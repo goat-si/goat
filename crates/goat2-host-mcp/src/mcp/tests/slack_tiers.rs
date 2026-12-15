@@ -245,7 +245,7 @@ async fn discord_tools_exist_only_while_discord_is_connected() {
         .filter_map(|t| t["name"].as_str())
         .filter(|n| n.starts_with("goat_discord_"))
         .collect();
-    assert_eq!(names.len(), 7, "{names:?}");
+    assert_eq!(names.len(), DISCORD_TOOL_PATHS.len(), "{names:?}");
     for path in DISCORD_TOOL_PATHS {
         let answer = call(&url, "good", "goat_call", json!({"path": path, "args": {}})).await;
         assert_eq!(answer["value"]["ran"], path, "{answer}");

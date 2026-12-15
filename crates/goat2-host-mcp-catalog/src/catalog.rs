@@ -149,6 +149,10 @@ pub const SOURCES: &[Source] = &[
         json: include_str!("catalog/discord.json"),
     },
     Source {
+        name: "catalog/telegram.json",
+        json: include_str!("catalog/telegram.json"),
+    },
+    Source {
         name: "catalog/repo.json",
         json: include_str!("catalog/repo.json"),
     },

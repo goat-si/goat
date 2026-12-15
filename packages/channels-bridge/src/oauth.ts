@@ -411,12 +411,12 @@ export async function handleDiscordOAuthCallback(
     nowSec,
   );
 
-  // Best-effort parallel fetch of installing user's identity (/users/@me, never storing access_token)
-  // and instant guild-scoped slash command registration (/goat, /new, /link).
+  // Installer and shared bot use different credentials. Never infer the bot from the installer.
   const oauthAccessToken = readStringField(tokenJson, "access_token")?.trim() ?? "";
-  const [meOutcome, cmdOutcome] = await Promise.allSettled([
+  const [meOutcome, cmdOutcome, botOutcome] = await Promise.allSettled([
     fetchDiscordAuthedUser(oauthAccessToken, runtime),
     registerDiscordGuildCommands(env, runtime, guildId),
+    fetchDiscordBotHandle(env, runtime, clientId),
   ]);
 
   const authedUser = meOutcome.status === "fulfilled" ? meOutcome.value : null;
@@ -449,6 +449,7 @@ export async function handleDiscordOAuthCallback(
     guildName,
     bindingVersion: binding.version,
     commandsRegistered,
+    ...(botOutcome.status === "fulfilled" && botOutcome.value ? { botHandle: botOutcome.value } : {}),
     ...(authedUser !== null ? { authedUserId: authedUser.userId } : {}),
     ...(authedUser?.username !== undefined ? { authedUsername: authedUser.username } : {}),
   };
@@ -914,6 +915,22 @@ export async function handleBindingUnbind(
 
 const DISCORD_USER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const DISCORD_ME_TIMEOUT_MS = 4_000;
+
+async function fetchDiscordBotHandle(env: Env, runtime: AuthRuntime, clientId: string): Promise<string | null> {
+  const token = env.DISCORD_BOT_TOKEN?.trim();
+  if (!token) return null;
+  const response = await runtime.fetch("https://discord.com/api/v10/users/@me", {
+    method: "GET",
+    headers: { authorization: `Bot ${token}`, accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(DISCORD_ME_TIMEOUT_MS),
+  });
+  if (!response.ok) return null;
+  const bot: unknown = await response.json();
+  if (!isRecord(bot) || bot.bot !== true || bot.id !== clientId) return null;
+  const handle = readStringField(bot, "username")?.trim();
+  return handle && handle.length <= 32 && !handle.includes(token) ? handle : null;
+}
 
 async function fetchDiscordAuthedUser(
   accessToken: string,

@@ -44,6 +44,8 @@ pub(crate) struct Switches {
     pub slack: goat2_contracts::SlackToolGate,
     /// The Discord tools this host's Discord connections turn on (none when none is connected).
     pub discord: goat2_contracts::DiscordToolGate,
+    /// The Telegram tools this host's Telegram connections turn on (none when none is connected).
+    pub telegram: goat2_contracts::TelegramToolGate,
     /// Configured & enabled `media.*` models visible to MCP callers.
     pub media: super::media_gen::MediaToolGate,
     /// `bot.propose` / `bot.proposals`.
@@ -66,6 +68,7 @@ impl Switches {
                 search: true,
             },
             discord: goat2_contracts::DiscordToolGate { connected: true },
+            telegram: goat2_contracts::TelegramToolGate { connected: true },
             media: super::media_gen::MediaToolGate::all_for_tests(),
             proposals: true,
             artifacts: true,
@@ -73,9 +76,9 @@ impl Switches {
         }
     }
 
-    /// Whether a Slack or Discord tool is held back by its host gate.
+    /// Whether a channel tool is held back by its host gate.
     pub(crate) fn channel_hides(&self, path: &str) -> bool {
-        self.slack.hides(path) || self.discord.hides(path)
+        self.slack.hides(path) || self.discord.hides(path) || self.telegram.hides(path)
     }
 
     /// Whether the host's screen switch holds `screen.run` back for every caller.
@@ -90,6 +93,7 @@ impl Switches {
         Self {
             slack: host.slack_tool_gate(caller),
             discord: host.discord_tool_gate(),
+            telegram: host.telegram_tool_gate(),
             media: super::media_gen::MediaToolGate::resolve_for_host(host).await,
             proposals: host.bot_proposals_enabled(),
             artifacts: host.artifacts_enabled(),

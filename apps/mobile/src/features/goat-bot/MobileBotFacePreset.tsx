@@ -31,7 +31,7 @@ const n = (v: number) => Number(v.toFixed(2));
 const arc = (cx: number, cy: number, half: number, bend: number) =>
   `M ${n(cx - half)} ${n(cy)} Q ${n(cx)} ${n(cy + bend)} ${n(cx + half)} ${n(cy)}`;
 
-function memberStateEyes(shape: MobileBotShape, state: GoatBotFaceState) {
+export function memberStateEyes(shape: MobileBotShape, state: GoatBotFaceState) {
   const [left, right] = SHAPES[shape].eyes;
   const lx = Number(left.x) + 1.6;
   const rx = Number(right.x) + 1.6;

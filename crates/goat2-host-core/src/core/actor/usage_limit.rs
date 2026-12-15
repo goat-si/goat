@@ -575,13 +575,18 @@ impl Actor {
         let Some(origin_run_id) = parse_usage_limit_run_id(&req.request_id) else {
             // Session-level usage limit with no originating run: withdraw cleanly on reset.
             self.on_usage_limit_cleared("usage limit reset");
+            self.maybe_start();
             return AutoResumeOutcome::Done;
         };
         let pending = pending_in(&fold);
         let has_partial_retry = pending
             .iter()
             .any(|q| is_retry_input_for(&q.input_id, &origin_run_id));
-        if !pending.is_empty() && !has_partial_retry {
+        // A partial retry completes first; else only a person's waiting message skips the retry.
+        let person_waits = pending
+            .iter()
+            .any(crate::core::queue_policy::is_person_message);
+        if !has_partial_retry && person_waits {
             return AutoResumeOutcome::Skip;
         }
         match self
@@ -596,6 +601,7 @@ impl Actor {
             Ok(true) => AutoResumeOutcome::Done,
             Ok(false) => {
                 self.on_usage_limit_cleared("usage limit reset");
+                self.maybe_start();
                 AutoResumeOutcome::Done
             }
             Err(refusal) => {

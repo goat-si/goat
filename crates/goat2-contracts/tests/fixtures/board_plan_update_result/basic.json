@@ -1,0 +1,17 @@
+{
+  "plan": {
+    "boardId": "brd_thr_owner_1",
+    "goal": {
+      "line": "Every member sees one ordered history.",
+      "title": "Ship the board"
+    },
+    "outcomes": [
+      {
+        "id": "o1",
+        "text": "Store survives a crash."
+      }
+    ],
+    "revision": 3,
+    "updatedAt": "2026-12-15T06:00:00Z"
+  }
+}

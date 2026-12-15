@@ -160,6 +160,10 @@ impl TestEnv {
     }
 
     async fn start_with_bot(bot: Option<Value>) -> Self {
+        Self::start_configured(bot, None).await
+    }
+
+    async fn start_configured(bot: Option<Value>, channels: Option<bool>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let home_dir = dir.path().join("home");
@@ -185,6 +189,14 @@ impl TestEnv {
                 "ui-token".into(),
                 workspace_dir.display().to_string(),
             )
+        };
+        let opts = match channels {
+            Some(enabled) => HostOptions {
+                bot_channels_enabled: enabled,
+                ..opts
+            }
+            .with_slack_runtime(Arc::new(goat2_host_slack::SlackDispatch)),
+            None => opts,
         };
         let (store, _) = LaneAStore::open(&data_dir).unwrap();
         let stall = StallRecorder::open(&data_dir).unwrap();
@@ -2220,4 +2232,83 @@ async fn bot_update_runtime_mode_never_exceeds_the_callers_mode() {
         env.host.store().card(&session).unwrap().engine.runtime_mode,
         RuntimeMode::ApprovalRequired
     );
+}
+
+#[tokio::test]
+async fn native_channel_tools_follow_the_host_switch_and_reject_other_scopes_over_http() {
+    use goat2_host_channels::{
+        discord::DiscordCompleteOAuthRequest, telegram::TelegramCompleteDeeplinkRequest,
+    };
+    for enabled in [false, true] {
+        let env = TestEnv::start_configured(None, Some(enabled)).await;
+        let (_, token) = env
+            .start_thread("channel-tools", RuntimeMode::FullAccess)
+            .await;
+        let manager = env.host.bot_channels().unwrap();
+        assert!(!env.host.mcp().telegram_tool_gate().connected);
+        assert!(!env.host.mcp().discord_tool_gate().connected);
+        // Install metadata directly after startup so no worker connects to a live provider.
+        manager
+            .discord()
+            .complete_oauth_managed(DiscordCompleteOAuthRequest {
+                connection_id: "discord-test".into(),
+                guild_id: "123456789012345678".into(),
+                guild_name: None,
+                bot_user_id: None,
+                bot_handle: None,
+                target_bot_id: None,
+                linked_external_user_id: None,
+                linked_external_username: None,
+                linked_goat_account_id: None,
+                now_ms: 1,
+            })
+            .unwrap();
+        manager
+            .telegram()
+            .complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
+                connection_id: Some("telegram-test".into()),
+                chat_id: "-42".into(),
+                chat_title: None,
+                bot_id: None,
+                bot_username: None,
+                target_bot_id: None,
+                linked_external_user_id: None,
+                linked_goat_account_id: None,
+                now_ms: 1,
+            })
+            .unwrap();
+        assert_eq!(env.host.mcp().discord_tool_gate().connected, enabled);
+        assert_eq!(env.host.mcp().telegram_tool_gate().connected, enabled);
+        let discord = goat_call(
+            &env.mcp_url,
+            &token,
+            "discord.guild_info",
+            json!({"guildId":"123456789012345679"}),
+        )
+        .await;
+        let telegram = goat_call(
+            &env.mcp_url,
+            &token,
+            "telegram.chat_info",
+            json!({"chatId":"-43"}),
+        )
+        .await;
+        assert_eq!(
+            discord["error"]["reason"],
+            if enabled {
+                "discord_channel_not_in_scope"
+            } else {
+                "discord_not_connected"
+            }
+        );
+        assert_eq!(
+            telegram["error"]["reason"],
+            if enabled {
+                "telegram_not_in_scope"
+            } else {
+                "telegram_not_connected"
+            }
+        );
+        env.shutdown().await;
+    }
 }

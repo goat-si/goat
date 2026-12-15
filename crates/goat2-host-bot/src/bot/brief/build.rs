@@ -190,10 +190,10 @@ fn build_with_handoff_options_and_range(
         identity: identity_section(bot),
         standing: session_rules_for(external_boundary, bot.final_confirm),
         notes: notes_text,
-        journal: journal(&kids),
+        journal: journal(&kids.recent),
         handoff_note,
         tail: recent,
-        open_work: open_work(&kids),
+        open_work: open_work(&kids.open),
         message: message.to_owned(),
     };
     let record = SessionRecord {

@@ -262,6 +262,15 @@ pub struct StopRecord {
     pub until_ms: i64,
 }
 
+/// The person resumed work they stopped at `resumed_at_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeRecord {
+    pub bot_id: BotId,
+    pub work_key: String,
+    pub resumed_at_ms: i64,
+}
+
 /// A bot's recent delegations and its fan-out pause.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -371,6 +380,11 @@ pub struct WorkLedger {
     pub entries: Vec<WorkEntry>,
     #[serde(default)]
     pub stops: Vec<StopRecord>,
+    /// The person's resumes of work they stopped, kept for the stop cooldown: a stop the host's
+    /// store shows on a worker from before a resume no longer blocks the key
+    /// ([super::dispatch_safety]).
+    #[serde(default)]
+    pub resumes: Vec<ResumeRecord>,
     #[serde(default)]
     pub fanout: BTreeMap<BotId, FanoutState>,
     /// Notices the host still has to deliver ([super::watchdog]).

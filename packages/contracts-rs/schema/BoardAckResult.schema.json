@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "BoardDeliveryReceipt": {
+      "description": "One recipient's delivery of one event.",
+      "properties": {
+        "eventId": {
+          "$ref": "#/$defs/BoardEventId"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "state": {
+          "$ref": "#/$defs/BoardDeliveryState"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "eventId",
+        "memberId",
+        "state",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "BoardDeliveryState": {
+      "description": "Where a delivery stands. Each step is a separate state: `read` is not `resolved`.",
+      "oneOf": [
+        {
+          "const": "posted",
+          "description": "Written to the board.",
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "Waiting for the recipient to take it.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "Handed to the recipient.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "The recipient read it.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "The recipient acted on it.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardEventId": {
+      "description": "One board event (`bev_<uuid>`).",
+      "type": "string"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "receipt": {
+      "$ref": "#/$defs/BoardDeliveryReceipt"
+    }
+  },
+  "required": [
+    "receipt"
+  ],
+  "title": "BoardAckResult",
+  "type": "object"
+}

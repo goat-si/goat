@@ -7,6 +7,7 @@ import {
   syncRevocationFeed,
   type AuthRuntime,
 } from "./auth.ts";
+import { handleChannelTool } from "./channelTools.ts";
 import { errorResponse, jsonResponse } from "./crypto.ts";
 import { HostHub } from "./hostHub.ts";
 import {
@@ -130,6 +131,12 @@ export async function handleFetch(
     }
 
     // Managed outbound REST relay (0 B file egress)
+    if (path === "/v1/channels/discord/tools" && method === "POST") {
+      return await handleChannelTool(request, env, runtime, "discord");
+    }
+    if (path === "/v1/channels/telegram/tools" && method === "POST") {
+      return await handleChannelTool(request, env, runtime, "telegram");
+    }
     if (path === "/v1/channels/discord/send" && method === "POST") {
       return await handleDiscordOutboundSend(request, env, runtime);
     }
