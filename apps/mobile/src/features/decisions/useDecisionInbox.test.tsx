@@ -218,6 +218,9 @@ vi.mock("../workspace/AccountMenuPopover", () => ({
   ),
 }));
 vi.mock("../workspace/WorkspaceBotGlyph", () => ({ WorkspaceBotGlyph: () => null }));
+// This Inbox fixture has no paired Bot directory. Keep native profile reads out of the DOM.
+vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: [] }) }));
+vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 // InboxTabScreen's machine filter renders the glass Chip (expo-glass-effect is native-only)
 vi.mock("../../components/ui/Chip", () => ({ Chip: () => null }));
 vi.mock("../workspace/WorkspaceMuseDock", () => ({ museDockBottomClearance: () => 88 }));
