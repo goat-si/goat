@@ -48,7 +48,7 @@ import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
 import { setMobileBotPinnedIds, useMobileBotPinnedIds } from "../goat-bot/mobileBotPinned";
 import { isComputerReadable } from "../goat-bot/useKeptPerComputer";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
-import { mainBotChat, useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
+import { mainBotChat } from "../goat-bot/mobilePoolOwner";
 import { whereNow } from "../goat-bot/whereNow";
 import { openSettings } from "../settings/settings-navigation";
 import {
@@ -407,11 +407,10 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : isFocused && tabActive;
   const workspace = useWorkspaceState(onScreen);
   const fleetUi = useFleetUiState();
-  const roster = useMobileBotRoster();
+  const roster = useMobileBotRoster({ includeSlack: false });
   const mainName = goatBotName(roster.groups.main);
   const manage = useMobileBotManage(roster.environmentId, mainName);
-  const home = useMobileGoatBotHomeMode();
-  const botRef = mainBotChat(home.poolRoute, home.botRef, roster.groups.main);
+  const botRef = mainBotChat(roster.poolRoute, roster.homeBotRef, roster.groups.main);
   const inboxState = useAtomValueWhileVisible(decisionInbox.itemsAtom, onScreen);
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();

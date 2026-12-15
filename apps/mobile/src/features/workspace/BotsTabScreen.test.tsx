@@ -278,7 +278,7 @@ vi.mock("../goat-bot/GoatBotFace", () => ({
   GoatBotFaceAvatar: () => <span data-testid="goat-bot-avatar" />,
 }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
-  useMobileBotRoster: () => mocks.roster,
+  useMobileBotRoster: () => ({ ...mocks.roster, homeBotRef: mocks.homeBotRef }),
 }));
 vi.mock("../goat-bot/useMobileBotManage", () => ({
   useMobileBotManage: () => mocks.manage,
