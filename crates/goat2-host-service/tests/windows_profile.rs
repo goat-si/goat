@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 use goat2_host_service::config::{HostConfig, resolve_data_dir};
+use goat2_host_testkit as _;
 use std::{path::PathBuf, process::Command};
 
 #[test]
