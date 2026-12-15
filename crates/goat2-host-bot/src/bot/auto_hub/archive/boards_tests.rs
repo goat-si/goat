@@ -157,6 +157,31 @@ async fn boards_move_whole_redacted_and_renamed_before_activation() {
     let (_dst, b) = desk().await;
     let _guard = a.approval_values().register(CANARY).unwrap();
     let (owner, epoch, waiter) = busy_board(&a).await;
+    // A message that happens to be a thread id is text, not an identity: it moves as written.
+    let id_text = BoardPostInput {
+        board_id: BoardId::for_owner(&owner),
+        kind: BoardEventKind::Progress,
+        text: owner.as_str().to_owned(),
+        to: Vec::new(),
+        broadcast: false,
+        reply_to: None,
+        urgent: false,
+        attachment_ids: Vec::new(),
+        client_request_id: "id-text".into(),
+    };
+    let me = BoardCaller::thread(owner.clone(), BoardTrustPartition::Personal);
+    a.board().service().post(&me, id_text).await.unwrap();
+    // A complete final record without its newline is committed (the journal's recovery reads
+    // it), so the move keeps it.
+    let journal = a
+        .board()
+        .threads_root()
+        .join(owner.as_str())
+        .join("board")
+        .join("board.jsonl");
+    let mut raw = std::fs::read(&journal).unwrap();
+    assert_eq!(raw.pop(), Some(b'\n'));
+    std::fs::write(&journal, &raw).unwrap();
     let before = events(&a, &owner, &epoch).await;
     let kept = member(&a, &owner).await;
 
@@ -191,8 +216,12 @@ async fn boards_move_whole_redacted_and_renamed_before_activation() {
         assert_eq!((x.seq, &x.event_id, &x.kind), (y.seq, &y.event_id, &y.kind));
         assert_eq!(y.board_id, board);
     }
-    let last = after.last().unwrap();
-    assert!(last.text.starts_with("deploy with ") && !last.text.contains(CANARY));
+    let deploy = after
+        .iter()
+        .find(|e| e.text.starts_with("deploy with "))
+        .unwrap();
+    assert!(!deploy.text.contains(CANARY));
+    assert_eq!(after.last().unwrap().text, owner.as_str());
     let moved_member = member(&b, &moved).await;
     assert_eq!(moved_member, kept);
     let key = board.clone();

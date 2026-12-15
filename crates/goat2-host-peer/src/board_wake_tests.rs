@@ -138,3 +138,34 @@ fn moved_receipts_follow_their_thread() {
     );
     assert_eq!(rethread_wake_id("w:thr_ab:bwt_1", &from, &to), None);
 }
+
+#[test]
+fn a_move_keeps_every_wake_or_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let outbox = BoardWakeOutbox::at(dir.path());
+    let entry = |waiter: &str| OutboxEntry {
+        node: "peer-b".into(),
+        wake: wake(waiter, 10_000),
+        attempts: 2,
+        next_at_ms: 0,
+        queued_at_ms: 0,
+    };
+    let mut broken = entry("bwt_broken");
+    broken.wake.wake_id = "forged".into();
+    assert!(outbox.import(vec![entry("bwt_1"), broken]).is_err());
+    assert!(
+        outbox.pending().unwrap().is_empty(),
+        "nothing of a refused move is kept"
+    );
+    let many: Vec<_> = (0..=MAX_PENDING)
+        .map(|i| entry(&format!("bwt_{i}")))
+        .collect();
+    assert!(outbox.import(many).is_err());
+    assert!(outbox.pending().unwrap().is_empty());
+    assert_eq!(outbox.import(vec![entry("bwt_1")]).unwrap(), 1);
+    assert_eq!(
+        outbox.import(vec![entry("bwt_1")]).unwrap(),
+        0,
+        "a replayed move adds nothing"
+    );
+}

@@ -84,18 +84,22 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Opt
         let Some(bytes) = scoped(root, &journal(host, owner))? else {
             continue;
         };
-        // Only whole lines: an append in flight is not committed.
-        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        // As the journal's own recovery reads it: every newline-terminated record, and a final one
+        // without its newline when it is a complete record; an incomplete fragment (an append in
+        // flight) is not committed and stays behind.
         let mut lines = Vec::new();
-        for raw in bytes[..end]
-            .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-        {
-            let mut line: Value = serde_json::from_slice(raw).map_err(|_| "corrupt Hub board")?;
-            scrub(host, &mut line, false)?;
+        let mut raws: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+        let tail = raws.pop().filter(|t| !t.is_empty());
+        for raw in raws {
+            lines.push(serde_json::from_slice(raw).map_err(|_| "corrupt Hub board")?);
+        }
+        if let Some(record) = tail.and_then(|t| serde_json::from_slice::<Value>(t).ok()) {
+            lines.push(record);
+        }
+        for line in &mut lines {
+            scrub(host, line, false)?;
             // The manifest is canonical (sorted keys), so the digest is over the sorted lines.
             line.sort_all_objects();
-            lines.push(line);
         }
         if lines.is_empty() {
             continue;
@@ -137,15 +141,26 @@ fn renamed(map: &BTreeMap<ThreadId, ThreadId>, s: &str) -> Option<String> {
         })
 }
 
+/// The journal fields that name a thread or a board (events, memberships, plans, idempotency keys).
+const IDENTITY: [&str; 4] = ["boardId", "threadKey", "ownerThreadId", "principalKey"];
+
+/// Renames the moved threads where an identity field names them, and nowhere else (a message whose
+/// text happens to be a thread id stays as written).
 fn rename(map: &BTreeMap<ThreadId, ThreadId>, value: &mut Value) {
     match value {
-        Value::String(s) => {
-            if let Some(new) = renamed(map, s) {
-                *s = new;
+        Value::Array(items) => items.iter_mut().for_each(|v| rename(map, v)),
+        Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                match field {
+                    Value::String(s) if IDENTITY.contains(&key.as_str()) => {
+                        if let Some(new) = renamed(map, s) {
+                            *s = new;
+                        }
+                    }
+                    _ => rename(map, field),
+                }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|v| rename(map, v)),
-        Value::Object(fields) => fields.values_mut().for_each(|v| rename(map, v)),
         _ => (),
     }
 }

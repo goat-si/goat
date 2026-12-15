@@ -69,11 +69,18 @@ impl BoardPeerCall {
         }
     }
 
-    /// Whether the call changes the board (it then runs to its end even if the asking stream closes).
+    /// Whether the call can change the board (it then runs to its end even if the asking stream
+    /// closes, and on a Hub bot's board under the Hub's write admission). A wait counts: it can park
+    /// a durable waiter.
     pub fn writes(&self) -> bool {
         matches!(
             self,
-            Self::Post(_) | Self::Ack(_) | Self::Join(_) | Self::Leave(_) | Self::PlanUpdate(_)
+            Self::Post(_)
+                | Self::Wait(_)
+                | Self::Ack(_)
+                | Self::Join(_)
+                | Self::Leave(_)
+                | Self::PlanUpdate(_)
         )
     }
 

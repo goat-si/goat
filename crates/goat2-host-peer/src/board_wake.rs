@@ -323,24 +323,34 @@ impl BoardWakeOutbox {
             .collect())
     }
 
-    /// Adds moved wakes that are neither pending nor dead-lettered here. Returns how many were added.
+    /// Adds moved wakes that are neither pending nor dead-lettered here, all or none: an invalid
+    /// wake, or more than the outbox can hold, is an error and nothing is added (a replay of the
+    /// same move adds nothing new). Returns how many were added.
     pub fn import(&self, entries: Vec<OutboxEntry>) -> io::Result<usize> {
         self.edit(|file| {
-            let mut added = 0;
-            for entry in entries {
-                let id = entry.wake.wake_id.clone();
-                if !entry.wake.valid()
-                    || file.pending.len() >= MAX_PENDING
-                    || file.pending.contains_key(&id)
-                    || file.dead.iter().any(|d| d.wake.wake_id == id)
-                {
-                    continue;
-                }
-                file.pending.insert(id, entry);
-                added += 1;
+            let fresh: Vec<_> = entries
+                .into_iter()
+                .filter(|e| {
+                    let id = &e.wake.wake_id;
+                    !file.pending.contains_key(id)
+                        && !file.dead.iter().any(|d| &d.wake.wake_id == id)
+                })
+                .collect();
+            if fresh.iter().any(|e| !e.wake.valid()) {
+                return (Err(invalid("invalid moved board wake")), false);
             }
-            (added, added > 0)
-        })
+            if file.pending.len() + fresh.len() > MAX_PENDING {
+                return (
+                    Err(invalid("board wake outbox cannot hold the moved wakes")),
+                    false,
+                );
+            }
+            let added = fresh.len();
+            for entry in fresh {
+                file.pending.insert(entry.wake.wake_id.clone(), entry);
+            }
+            (Ok(added), added > 0)
+        })?
     }
 
     /// Drops the pending wakes of boards this machine handed to another Hub (as superseded dead letters).
@@ -565,6 +575,11 @@ where
     match on_receipts(receipts.clone(), move |r| r.check(&checked)).await {
         Ok(WakeAdmission::Fresh) => {}
         Ok(WakeAdmission::Duplicate) => {
+            // A resend may come from a newer Hub: its generation is kept before the answer, so a
+            // late wake of the older one is refused from now on.
+            if let Err(refusal) = on_receipts(receipts, move |r| r.record(&wake, now_ms)).await {
+                return refusal;
+            }
             return SurfaceResult::ok(json!({"delivered": true, "duplicate": true}));
         }
         Ok(WakeAdmission::Stale) => {

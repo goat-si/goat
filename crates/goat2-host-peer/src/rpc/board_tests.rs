@@ -139,7 +139,7 @@ fn calls_never_hold_a_synchronous_wait_across_machines() {
     let (path, args) = wait(None).into_args().unwrap();
     assert_eq!(path, "board.wait");
     assert_eq!(args["boardId"], "brd_thr_owner");
-    assert!(!wait(None).writes());
+    assert!(wait(None).writes(), "a wait can park a durable waiter");
 }
 
 #[test]
