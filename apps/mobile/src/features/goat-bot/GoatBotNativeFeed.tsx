@@ -20,6 +20,7 @@ import type { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
 import { goatBotRenderKey } from "./goatBotChatRows";
 import { goatBotTime } from "./GoatBotMessageParts";
 import { openGoatBotFileLink } from "./goatBotFileLinks";
+import { goatThreadFeedVisibleRangeAvailable } from "../../native/goatThreadFeedView";
 import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 import {
   dispatchGoatBotNativeEvent,
@@ -80,12 +81,145 @@ export interface GoatBotNativeFeedProps {
   readonly onShownChange: (shown: boolean) => void;
   /** The feed keeps to its newest row (the user is at the end), as GoatBotScreen's at-end scroll reading. */
   readonly onPinnedChange: (pinned: boolean) => void;
+  /** Visible item indexes reported from revision-matched native range events (for unread pill & seen). */
+  readonly onViewableIndexes?: (indexes: ReadonlyArray<number>) => void;
+  /** Empty feed space tap on the native list (to dismiss the software keyboard). */
+  readonly onBackgroundTap?: () => void;
   readonly canPage: boolean;
   readonly history?: ReturnType<typeof useGoatBotHistoryControls>;
   readonly renderEarlier: (load: () => void) => ReactNode;
   readonly pullRefresh?: PullRefreshBinding | null | undefined;
   /** Drawn under the list: the progress line. */
   readonly footer: ReactNode;
+}
+
+function itemIndexForNativeRow(
+  items: ReadonlyArray<GoatBotChatItem>,
+  rowId: string,
+): number {
+  return items.findIndex((item) => {
+    if (item.kind === "unread") return item.id === rowId;
+    const key = goatBotRenderKey(item);
+    return (
+      key === rowId ||
+      goatBotNativeAnswerId(key) === rowId ||
+      goatBotNativeFilesId(key) === rowId
+    );
+  });
+}
+
+function nativeVisibleItemIndexes(
+  items: ReadonlyArray<GoatBotChatItem>,
+  firstRowId: string | null | undefined,
+  lastRowId: string | null | undefined,
+): ReadonlyArray<number> | null {
+  if (!firstRowId || !lastRowId) return null;
+  const firstIndex = itemIndexForNativeRow(items, firstRowId);
+  const lastIndex = itemIndexForNativeRow(items, lastRowId);
+  if (firstIndex < 0 || lastIndex < 0 || firstIndex > lastIndex) return null;
+  const indexes: number[] = [];
+  for (let index = firstIndex; index <= lastIndex; index += 1) {
+    indexes.push(index);
+  }
+  return indexes;
+}
+
+class GoatBotNativeRangeTracker {
+  viewInstance = 0;
+  acceptedRevision = 0;
+  requiredDividerRevision = 0;
+  awaitingDividerBatch = false;
+  prevHasUnread = false;
+  items: ReadonlyArray<GoatBotChatItem> = [];
+  onViewable: ((indexes: ReadonlyArray<number>) => void) | undefined = undefined;
+  showing = false;
+  latest: {
+    readonly viewInstance: number;
+    readonly revision: number;
+    readonly firstRowId: string | null | undefined;
+    readonly lastRowId: string | null | undefined;
+    delivered: boolean;
+  } | null = null;
+
+  sync(
+    items: ReadonlyArray<GoatBotChatItem>,
+    onViewable: ((indexes: ReadonlyArray<number>) => void) | undefined,
+    showing: boolean,
+    hasUnread: boolean,
+  ): void {
+    this.items = items;
+    this.onViewable = onViewable;
+    this.showing = showing;
+    if (hasUnread && !this.prevHasUnread) {
+      this.awaitingDividerBatch = true;
+      this.requiredDividerRevision = Number.POSITIVE_INFINITY;
+    } else if (!hasUnread && this.prevHasUnread) {
+      this.awaitingDividerBatch = false;
+      this.requiredDividerRevision = 0;
+    }
+    this.prevHasUnread = hasUnread;
+  }
+
+  onBatchDispatched(revision: number, hasUnread: boolean): void {
+    if (hasUnread && this.awaitingDividerBatch) {
+      this.requiredDividerRevision = revision;
+      this.awaitingDividerBatch = false;
+    }
+  }
+
+  onBatchAccepted(revision: number, hasUnread: boolean): void {
+    this.acceptedRevision = revision;
+    if (!hasUnread) {
+      this.requiredDividerRevision = 0;
+      this.awaitingDividerBatch = false;
+    }
+    this.deliver();
+  }
+
+  onVisibleRange(
+    firstRowId: string | null | undefined,
+    lastRowId: string | null | undefined,
+    revision: number,
+  ): void {
+    this.latest = {
+      viewInstance: this.viewInstance,
+      revision,
+      firstRowId,
+      lastRowId,
+      delivered: false,
+    };
+    this.deliver();
+  }
+
+  viewGone(hasUnread: boolean): void {
+    this.viewInstance += 1;
+    this.acceptedRevision = 0;
+    this.latest = null;
+    if (hasUnread) {
+      this.awaitingDividerBatch = true;
+      this.requiredDividerRevision = Number.POSITIVE_INFINITY;
+    } else {
+      this.awaitingDividerBatch = false;
+      this.requiredDividerRevision = 0;
+    }
+  }
+
+  deliver(): void {
+    if (!this.showing) return;
+    const onViewable = this.onViewable;
+    const event = this.latest;
+    if (!onViewable || !event || event.delivered) return;
+    if (event.viewInstance !== this.viewInstance) return;
+    if (this.awaitingDividerBatch) return;
+    const required = this.requiredDividerRevision;
+    const accepted = this.acceptedRevision;
+    if (accepted < required) return;
+    if (event.revision < required || event.revision > accepted) return;
+    const indexes = nativeVisibleItemIndexes(this.items, event.firstRowId, event.lastRowId);
+    if (indexes === null) return;
+    event.delivered = true;
+    onViewable(indexes);
+  }
 }
 
 // A native answer or file strip belongs to one RN item. Run reply keys
@@ -145,6 +279,8 @@ class GoatBotFeedSender {
   constructor(
     readonly onGiveUp: () => void,
     readonly onFirstRow: (id: string | undefined) => void,
+    readonly onBatchDispatched?: (revision: number, hasUnread: boolean) => void,
+    readonly onBatchAccepted?: (revision: number, hasUnread: boolean) => void,
   ) {}
 
   /** Called from an effect: `view` reads the mounted native view's handle. */
@@ -199,6 +335,8 @@ class GoatBotFeedSender {
         const wanted = this.#wanted;
         const batch = this.#batcher.next(wanted);
         if (batch === null) return;
+        const hasUnread = wanted.some((row) => row.id === "unread-divider");
+        this.onBatchDispatched?.(batch.revision, hasUnread);
         const view = this.#view();
         if (view === null) {
           this.#notDelivered(batch.fromRevision);
@@ -230,6 +368,7 @@ class GoatBotFeedSender {
         if (result.accepted) {
           this.#batcher.accepted();
           this.onFirstRow(wanted[0]?.id);
+          this.onBatchAccepted?.(result.revision, hasUnread);
           continue;
         }
         this.#batcher.refused(result.revision);
@@ -263,7 +402,16 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const [mapChat] = useState(createNativeChatMapper);
   const [heldFirst, setHeldFirst] = useState<string>();
   const [failed, setFailed] = useState(false);
-  const [sender] = useState(() => new GoatBotFeedSender(() => setFailed(true), setHeldFirst));
+  const [rangeTracker] = useState(() => new GoatBotNativeRangeTracker());
+  const [sender] = useState(
+    () =>
+      new GoatBotFeedSender(
+        () => setFailed(true),
+        setHeldFirst,
+        (revision, hasUnread) => rangeTracker.onBatchDispatched(revision, hasUnread),
+        (revision, hasUnread) => rangeTracker.onBatchAccepted(revision, hasUnread),
+      ),
+  );
   const [atStart, setAtStart] = useState(false);
   const [height, setHeight] = useState(0);
   const [landing, setLanding] = useState<{ index: number; viewOffset: number }>();
@@ -291,9 +439,14 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     released,
     onShownChange,
     onPinnedChange,
+    onViewableIndexes,
+    onBackgroundTap,
     history, canPage, pullRefresh,
     footer,
   } = props;
+  const hasUnread = items.some((item) => item.kind === "unread");
+  const canTrackVisibleRange = goatThreadFeedVisibleRangeAvailable();
+  const needsRnUnread = !canTrackVisibleRange && hasUnread;
 
   // A reply's live text counts only while it still streams from its source, as its RN row reads it; once the source
   // is gone the committed row is the reply, even before the reader's cleanup has run.
@@ -331,15 +484,14 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     const keys = new Map(items.map((item) => [item.id, goatBotRenderKey(item)]));
     return page.some((item) => item.kind === "bot" && keys.has(item.id) && keys.get(item.id) !== goatBotRenderKey(item));
   }, [items, page]);
-  const drawable = mode !== "rn" && !failed && !released && theme.ok && mapped.valid && (!paging || (canPage && first !== undefined)) &&
+  const drawable = mode !== "rn" && !failed && !released && !needsRnUnread && theme.ok && mapped.valid && (!paging || (canPage && first !== undefined)) &&
     !lostStart && !shiftedReply && mapped.fallback === null;
   const reserve = paging || (height > 0 && changingStart);
   const refresh = reserve ? null : pullRefresh;
-  // Chosen when the first rows arrive (an empty chat shows the RN empty state); after that only native -> RN. A chat
-  // that opens with a "New" line stays on RN: its unread pill and seen marking need the RN list's viewability.
-  const opensUnread = mode === "pending" && items.some((item) => item.kind === "unread");
+  // Chosen when the first rows arrive (an empty chat shows the RN empty state); after that only native -> RN.
+  // Unread chats stay native on builds with revision-tagged post-layout visible ranges; older binaries fall back to RN.
   if (mode === "pending" && (released || items.length > 0)) {
-    setMode(drawable && !opensUnread && goatBotNativeFeedViewAvailable() ? "native" : "rn");
+    setMode(drawable && goatBotNativeFeedViewAvailable() ? "native" : "rn");
   }
   // Capture the last visible position only on handoff. Position events
   // during scrolling must not render the whole chat.
@@ -353,6 +505,10 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
 
   // A chat that empties (a reset) shows the RN empty state; its rows come back to the native list.
   const showing = mode === "native" && drawable && theme.ok && items.length > 0;
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep native visible-range matching synchronized with current items and divider presence.
+  useLayoutEffect(() => {
+    rangeTracker.sync(items, onViewableIndexes, showing, hasUnread);
+  }, [hasUnread, items, onViewableIndexes, rangeTracker, showing]);
   useEffect(() => {
     onShownChange(showing);
   }, [onShownChange, showing]);
@@ -367,11 +523,12 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     if (showing) sender.send(mapped.rows, () => handleRef.current);
     else {
       sender.viewGone();
+      rangeTracker.viewGone(hasUnread);
       setHeldFirst(undefined);
       setPage(null);
       anchor.current = null;
     }
-  }, [handleRef, mapped.rows, sender, showing]);
+  }, [handleRef, hasUnread, mapped.rows, rangeTracker, sender, showing]);
 
   const onText = useCallback((itemId: string, text: string | null) => {
     setLiveText((current) => {
@@ -517,6 +674,12 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
             }
             onPinnedChange(event.nativeEvent.pinned);
           }}
+          onVisibleRangeChange={(event) => {
+            const { firstRowId, lastRowId, revision } = event.nativeEvent;
+            if (typeof revision !== "number") return;
+            rangeTracker.onVisibleRange(firstRowId, lastRowId, revision);
+          }}
+          onBackgroundTap={onBackgroundTap ? () => onBackgroundTap() : undefined}
         />
         {paging && history ? (
           <View

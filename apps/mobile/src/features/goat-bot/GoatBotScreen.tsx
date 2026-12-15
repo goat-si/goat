@@ -28,12 +28,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactElement,
 } from "react";
 import {
+  AccessibilityInfo,
   Alert,
   type GestureResponderEvent,
   type LayoutChangeEvent,
@@ -54,6 +56,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
+import { returnToAndroidWorkspaceList } from "../../lib/android-workspace-navigation";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
@@ -355,11 +358,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   }, []);
   const canGoBack =
     Platform.OS === "android" &&
-    typeof navigation.canGoBack === "function" &&
-    navigation.canGoBack();
+    ((typeof navigation.canGoBack === "function" && navigation.canGoBack()) ||
+      (typeof navigation.getState === "function" && navigation.getState()?.routes.length === 1));
   const onAndroidBack = useCallback(() => {
     composerPaneRef.current?.dismiss();
-    navigation.goBack();
+    if (typeof navigation.getState === "function") {
+      returnToAndroidWorkspaceList(navigation as never);
+    } else {
+      navigation.goBack();
+    }
   }, [navigation]);
   // An event line opens the home on its routine or listed task, or a task that left the list on its
   // own screen; a routine that is gone leaves the line plain.
@@ -459,10 +466,42 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // The conversation (sweepStatusKey) sent back to the RN list; another chat on this screen chooses afresh.
   const [nativeFeedReleasedFor, setNativeFeedReleasedFor] = useState<string | null>(null);
   const afterNativeFeed = useRef<(() => void) | null>(null);
-  // A chat an alert opened stays on the RN list for the visit: useMobileAttentionScroll scrolls it to the alert's
-  // row, which the native feed cannot, and must find the list mounted when the row first loads.
-  const [alertOpened, setAlertOpened] = useState(false);
-  if (props.attentionRequest !== undefined && !alertOpened) setAlertOpened(true);
+  // A chat an alert opened stays on the RN list for that visit: useMobileAttentionScroll scrolls it
+  // to the alert's row, which the native feed cannot, and must find the list mounted when the row first loads.
+  // Keyed by visit (conversation + readSnapshot visit key) so switching bots or starting a fresh visit resets it.
+  const visitKey = `${sweepStatusKey}:${props.readSnapshot?.key ?? ""}`;
+  const visitKeyRef = useRef(visitKey);
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep latest visit identity available to async scrollToRow fallbacks.
+  useLayoutEffect(() => {
+    visitKeyRef.current = visitKey;
+  }, [visitKey]);
+  const unreadJumpSeq = useRef(0);
+  const [screenReaderEnabled, setScreenReaderEnabled] = useState(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- Preserve VoiceOver/TalkBack divider focus parity when jumping to unread.
+  useEffect(() => {
+    if (typeof AccessibilityInfo?.isScreenReaderEnabled !== "function") return;
+    let active = true;
+    void AccessibilityInfo.isScreenReaderEnabled()
+      .then((enabled) => {
+        if (active) setScreenReaderEnabled(enabled);
+      })
+      .catch(() => undefined);
+    const sub =
+      typeof AccessibilityInfo.addEventListener === "function"
+        ? AccessibilityInfo.addEventListener("screenReaderChanged", (enabled) => {
+            setScreenReaderEnabled(enabled);
+          })
+        : null;
+    return () => {
+      active = false;
+      sub?.remove?.();
+    };
+  }, []);
+  const [alertOpenedFor, setAlertOpenedFor] = useState<string | null>(null);
+  if (props.attentionRequest !== undefined && alertOpenedFor !== visitKey) {
+    setAlertOpenedFor(visitKey);
+  }
+  const alertOpened = alertOpenedFor === visitKey;
   // Scrolling to a row and Find need the RN list: with the native feed showing, go back to
   // the list (for good) and act once it has mounted; otherwise act now.
   const withRnList = (action: () => void) => {
@@ -731,6 +770,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const onFeedTouchCancel = () => {
     feedTouch.current = null;
   };
+  // Native empty-space tap dismisses the keyboard once and cancels outer touch-end dismissal so a
+  // single tap never dismisses twice or overrides a row press that requested composer focus.
+  const onNativeBackgroundTap = useCallback(() => {
+    const start = feedTouch.current;
+    feedTouch.current = null;
+    if (start !== null && start.focus !== focusRequests.current) return;
+    composerPaneRef.current?.dismiss();
+  }, []);
   const onUnreadViewable = unread.onViewable;
   const handleViewableItemsChanged = useCallback(
     ({ viewableItems }: { readonly viewableItems: ReadonlyArray<{ readonly index: number | null }> }) => {
@@ -856,6 +903,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           earlierHistory.onNativePinnedChange(pinned);
           onNewBelowScroll(pinned);
         }}
+        onViewableIndexes={onUnreadViewable}
+        onBackgroundTap={onNativeBackgroundTap}
         canPage={canPage}
         renderEarlier={renderEarlier}
         history={historyControls && { ...historyControls, onLoadEarlier: earlierHistory.loadEarlier }}
@@ -1142,15 +1191,36 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                   triggerGoatBotSelectionHaptic();
                   unread.jump();
                   const index = unread.dividerIndex;
-                  withRnList(
-                    () =>
-                      void listRef.current?.scrollToIndex({
-                        index,
-                        viewPosition: 0,
-                        viewOffset: feedTopOverlayOffset,
-                        animated: !reducedMotion,
-                      }),
-                  );
+                  const scrollRn = () =>
+                    withRnList(
+                      () =>
+                        void listRef.current?.scrollToIndex({
+                          index,
+                          viewPosition: 0,
+                          viewOffset: feedTopOverlayOffset,
+                          animated: !reducedMotion,
+                        }),
+                    );
+                  if (nativeFeedShown && nativeFeedRef.current && !screenReaderEnabled) {
+                    const jumpVisit = visitKey;
+                    const jumpSeq = (unreadJumpSeq.current += 1);
+                    void nativeFeedRef.current
+                      .scrollToRow("unread-divider", "top", !reducedMotion)
+                      .then(
+                        (scrolled) => {
+                          if (!scrolled && visitKeyRef.current === jumpVisit && unreadJumpSeq.current === jumpSeq) {
+                            scrollRn();
+                          }
+                        },
+                        () => {
+                          if (visitKeyRef.current === jumpVisit && unreadJumpSeq.current === jumpSeq) {
+                            scrollRn();
+                          }
+                        },
+                      );
+                    return;
+                  }
+                  scrollRn();
                 }}
                 onDismiss={unread.settle}
               />

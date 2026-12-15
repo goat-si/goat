@@ -43,8 +43,18 @@ import { AndroidSidebarHomeSwitch } from "./AndroidSidebarHomeSwitch";
 import { AndroidWorkspaceNavigation, ANDROID_WORKSPACE_RAIL_WIDTH } from "../workspace/AndroidWorkspaceNavigation";
 import { WorkspaceMuseDock } from "../workspace/WorkspaceMuseDock";
 import { AndroidWorkspaceSidebar } from "../workspace/AndroidWorkspaceSidebar";
-import { selectWorkspaceDetail, type WorkspaceDetail, type WorkspaceDetailSheet } from "../workspace/workspace-detail-selection";
-import { startOpeningDetail } from "../workspace/useSelectWorkspaceDetail";
+import {
+  noteCommittedDetailPrep,
+  selectWorkspaceDetail,
+  workspaceDetailSignature,
+  type WorkspaceDetail,
+  type WorkspaceDetailSheet,
+} from "../workspace/workspace-detail-selection";
+import {
+  captureWorkspaceDetailTapSnapshot,
+  isWorkspaceDetailTapStillValid,
+  startOpeningDetail,
+} from "../workspace/useSelectWorkspaceDetail";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { HomeListOptionsProvider } from "../home/home-list-options";
 import { workspaceConnections } from "../../state/workspace";
@@ -455,13 +465,33 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
   const handleOpenSettings = useCallback(() => openWorkspaceTab("settings"), [openWorkspaceTab]);
   const handleSelectDetail = useCallback(
     (detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
+      const snapshot =
+        typeof captureWorkspaceDetailTapSnapshot === "function"
+          ? captureWorkspaceDetailTapSnapshot(detail)
+          : null;
       threadSelectionDeferral.run(
         unlessTabSelectedSince(() => {
+          if (
+            snapshot !== null &&
+            typeof isWorkspaceDetailTapStillValid === "function" &&
+            !isWorkspaceDetailTapStillValid(detail, snapshot)
+          ) {
+            return;
+          }
           const current = latestRef.current;
           if (Platform.OS === "android") Keyboard.dismiss();
           setFileInspectorPreferredVisible(false);
           if (current.layout.primarySidebarOverlaysContent) setPrimarySidebarVisible(false);
-          current.workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
+          const targetTab = workspaceTabOf(detail.name);
+          if (current.workspace && current.workspace.state.selectedTab !== targetTab) {
+            current.workspace.dispatch({ type: "select", tab: targetTab });
+          }
+          if (
+            typeof noteCommittedDetailPrep === "function" &&
+            typeof workspaceDetailSignature === "function"
+          ) {
+            noteCommittedDetailPrep(workspaceDetailSignature(detail));
+          }
           startOpeningDetail(detail);
           current.navigation.dispatch(selectWorkspaceDetail(detail, sheet));
         }),

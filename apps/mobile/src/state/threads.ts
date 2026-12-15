@@ -29,6 +29,7 @@ import type {
   RunId,
   ThreadId,
 } from "@goat2/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -57,9 +58,16 @@ import {
   type LaunchSubagentRow,
 } from "../features/threads/threadListV2LaunchFold";
 import { scopedThreadKey } from "../lib/scopedEntities";
+import { queryDenied } from "../persistence/queryDenied";
+import { environmentSession } from "./session";
 import {
+  expectedPoolOwner,
   mobileGoatBotHomeEnvironmentIdAtom,
+  mobileGoatBotPoolRouteAtom,
   mobileGoatBotSelectionAtom,
+  poolProfiles,
+  routeStillLive,
+  type MobilePoolRoute,
 } from "./goatBotHomeEnvironment";
 import { withCachedRowsForUnreadMachines } from "./homeCachedRows";
 import { environmentPresentations } from "./presentation";
@@ -618,41 +626,161 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
   prepareConversation({ destination: "thread", environmentId, threadId });
 }
 
-const appGoatBotReads: GoatBotConversationReads = {
-  mainBotRef: () => appAtomRegistry.get(mobileGoatBotSelectionAtom)?.botRef,
-  homeEnvironmentId: () => appAtomRegistry.get(mobileGoatBotHomeEnvironmentIdAtom),
-  membersSupported: (environmentId) =>
-    appAtomRegistry.get(environmentPresentations.presentationsAtom).get(environmentId)
-      ?.serverConfig?.environment.capabilities?.goatBotMembers === true,
-  // As useKeptPerComputer: nothing for a computer that left, refuses this phone or is starting
-  // over; a refused bot-list read clears the kept roster itself.
-  keptBots: (environmentId) => {
-    if (!appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.has(environmentId)) {
-      return null;
-    }
-    if (appAtomRegistry.get(connectionRefusedAtom(environmentId))) return null;
-    if (appAtomRegistry.get(staleAtom("bots", environmentId)) !== null) return null;
-    const stamp = appAtomRegistry.get(keptBotStampAtom(environmentId));
-    if (stamp !== null) {
-      if (stamp.expires <= Date.now()) return null;
-      const pairing = getKeptSummaryPersistence(appAtomRegistry)?.pairingAtom?.(environmentId);
-      const scope = pairing && appAtomRegistry.get(pairing);
-      if (scope != null && scope !== stamp.scope) return null;
-    }
-    const kept = appAtomRegistry.get(keptAtom("bots", environmentId)) as {
-      readonly bots?: ReadonlyArray<BotProfile>;
-    } | null;
-    return kept?.bots ?? null;
-  },
-};
+/**
+ * Passively reads an atom only if its registry node exists, is actively observed, and is currently
+ * valid in Effect 4.1.3 (never mounts unmounted atoms, triggers RPCs, or returns stale Success).
+ */
+export function readValidObservedAtom<A>(
+  registry: Pick<AtomRegistry.AtomRegistry, "getNodes">,
+  atom: Atom.Atom<A>,
+): Option.Option<A> {
+  const node = registry.getNodes().get(atom) as AtomRegistry.Node<A> | undefined;
+  if (node === undefined) return Option.none();
+  if (node.currentState() !== "valid") return Option.none();
+  if (node.listeners.size === 0 && node.children.size === 0) return Option.none();
+  return node.valueOption();
+}
+
+function environmentStampValid(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): boolean {
+  const stamp = registry.get(keptBotStampAtom(environmentId));
+  if (stamp === null) return true;
+  if (stamp.expires <= Date.now()) return false;
+  const pairing = getKeptSummaryPersistence(registry)?.pairingAtom?.(environmentId);
+  const scope = pairing && registry.get(pairing);
+  return scope == null || scope === stamp.scope;
+}
+
+function listBotsAtomFor(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  owner?: ReturnType<typeof expectedPoolOwner>,
+) {
+  const capabilities = registry
+    .get(environmentPresentations.presentationsAtom)
+    .get(environmentId)?.serverConfig?.environment.capabilities;
+  const supportsMembers = capabilities?.goatBotMembers === true;
+  return channelEnvironment.listBots({
+    environmentId,
+    input: {
+      ...(supportsMembers ? { includeDeleted: true } : {}),
+      ...(owner ? { expectedPoolOwner: owner } : {}),
+    },
+  });
+}
+
+function listBotsPassivelyDenied(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  owner?: ReturnType<typeof expectedPoolOwner>,
+): boolean {
+  const node = registry
+    .getNodes()
+    .get(listBotsAtomFor(registry, environmentId, owner)) as
+    | AtomRegistry.Node<AsyncResult.AsyncResult<unknown, unknown>>
+    | undefined;
+  if (node === undefined) return false;
+  const current = Option.getOrNull(node.valueOption());
+  return current !== null && current._tag === "Failure" && queryDenied(Cause.squash(current.cause));
+}
+
+function environmentReadableBase(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): boolean {
+  if (!registry.get(environmentCatalog.catalogValueAtom).entries.has(environmentId)) return false;
+  if (registry.get(connectionRefusedAtom(environmentId))) return false;
+  if (registry.get(staleAtom("bots", environmentId)) !== null) return false;
+  return environmentStampValid(registry, environmentId);
+}
+
+/** Fail-closed reads wired to an AtomRegistry (parameterized for deterministic Effect 4.1.3 tests). */
+export function createAppGoatBotReads(
+  registry: AtomRegistry.AtomRegistry = appAtomRegistry,
+): GoatBotConversationReads<MobilePoolRoute> {
+  return {
+    mainBotRef: () => registry.get(mobileGoatBotSelectionAtom)?.botRef,
+    homeEnvironmentId: () => registry.get(mobileGoatBotHomeEnvironmentIdAtom),
+    poolRoute: () => registry.get(mobileGoatBotPoolRouteAtom),
+    membersSupported: (environmentId) =>
+      registry.get(environmentPresentations.presentationsAtom).get(environmentId)
+        ?.serverConfig?.environment.capabilities?.goatBotMembers === true,
+    canReadStandalone: (environmentId) => {
+      if (!environmentReadableBase(registry, environmentId)) return false;
+      return !listBotsPassivelyDenied(registry, environmentId);
+    },
+    canOperateBot: (environmentId) => {
+      if (!environmentReadableBase(registry, environmentId)) return false;
+      const catalogState = Option.getOrNull(
+        readValidObservedAtom(registry, environmentCatalog.stateAtom(environmentId)),
+      );
+      if (catalogState === null || !AsyncResult.isSuccess(catalogState)) return false;
+      const sessionState = Option.getOrNull(
+        readValidObservedAtom(registry, environmentSession.sessionStateAtom(environmentId)),
+      );
+      if (sessionState === null || !AsyncResult.isSuccess(sessionState) || sessionState.waiting) {
+        return false;
+      }
+      return (
+        registry.get(channelEnvironment.ensureBot.permissionAtom(environmentId)) === true &&
+        registry.get(channelEnvironment.ingest.permissionAtom(environmentId)) === true
+      );
+    },
+    livePoolBots: (route) => {
+      if (!routeStillLive(route, route.environmentId)) return null;
+      if (!environmentReadableBase(registry, route.environmentId)) return null;
+      if (
+        route.sourceId !== route.environmentId &&
+        (!registry.get(environmentCatalog.catalogValueAtom).entries.has(route.sourceId) ||
+          registry.get(connectionRefusedAtom(route.sourceId)))
+      ) {
+        return null;
+      }
+      const owner = expectedPoolOwner(route.owner);
+      const result = Option.getOrNull(
+        readValidObservedAtom(registry, listBotsAtomFor(registry, route.environmentId, owner)),
+      );
+      if (result === null || result._tag !== "Success" || result.waiting) return null;
+      return poolProfiles(route, result.value.bots);
+    },
+    // As useKeptPerComputer: nothing for a computer that left, refuses this phone or is starting
+    // over; a refused bot-list read clears the kept roster itself.
+    keptBots: (environmentId) => {
+      if (!environmentReadableBase(registry, environmentId)) return null;
+      if (listBotsPassivelyDenied(registry, environmentId)) return null;
+      const kept = registry.get(keptAtom("bots", environmentId)) as {
+        readonly bots?: ReadonlyArray<BotProfile>;
+      } | null;
+      return kept?.bots ?? null;
+    },
+  };
+}
+
+const appGoatBotReads: GoatBotConversationReads<MobilePoolRoute> = createAppGoatBotReads();
+
+/** Whether this phone currently records a connection refusal for `environmentId`. */
+export function isEnvironmentConnectionRefused(
+  environmentId: EnvironmentId,
+  registry: AtomRegistry.AtomRegistry = appAtomRegistry,
+): boolean {
+  return registry.get(connectionRefusedAtom(environmentId));
+}
 
 /**
  * Starts loading the conversation a GOAT Bot route will show (see `goatBotConversation`);
  * nothing when it cannot be known yet.
  */
 export function prepareGoatBotConversation(
-  params: { readonly taskId?: string; readonly botId?: string } | undefined,
-  reads: GoatBotConversationReads = appGoatBotReads,
+  params:
+    | {
+        readonly taskId?: string;
+        readonly botId?: string;
+        readonly rosterEnvironmentId?: string;
+      }
+    | undefined,
+  reads: GoatBotConversationReads<MobilePoolRoute> = appGoatBotReads,
 ): ConversationLease | null {
   const conversation = goatBotConversation(params, reads);
   return conversation === null ? null : prepareConversation(conversation);

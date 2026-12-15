@@ -5,9 +5,37 @@ const mocks = vi.hoisted(() => ({
   prepareGoatBotConversation: vi.fn(),
   startOpeningEnvironmentThread: vi.fn(),
   preloadConversationRouteScreen: vi.fn(),
+  homeEnvId: "env-a" as string | null,
+  poolRoute: undefined as unknown,
+  catalogReady: true,
+  catalogEntries: new Set(["env-a", "env-b"]),
+  refusedEnvs: new Set<string>(),
 }));
 
+vi.mock("../../connection/catalog", () => ({
+  environmentCatalog: {
+    catalogValueAtom: "catalogValueAtom",
+  },
+}));
+vi.mock("../../state/atom-registry", () => ({
+  appAtomRegistry: {
+    get: (atom: unknown) => {
+      if (atom === "catalogValueAtom") {
+        return { isReady: mocks.catalogReady, entries: mocks.catalogEntries };
+      }
+      if (atom === "homeEnvAtom") return mocks.homeEnvId;
+      if (atom === "poolRouteAtom") return mocks.poolRoute;
+      return null;
+    },
+  },
+}));
+vi.mock("../../state/goatBotHomeEnvironment", () => ({
+  mobileGoatBotHomeEnvironmentIdAtom: "homeEnvAtom",
+  mobileGoatBotPoolRouteAtom: "poolRouteAtom",
+  expectedPoolOwner: (o: unknown) => o,
+}));
 vi.mock("../../state/threads", () => ({
+  isEnvironmentConnectionRefused: (envId: string) => mocks.refusedEnvs.has(envId),
   prepareGoatBotConversation: mocks.prepareGoatBotConversation,
   startOpeningEnvironmentThread: mocks.startOpeningEnvironmentThread,
 }));
@@ -19,6 +47,8 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ dispatch: v
 vi.mock("../layout/adaptive-workspace-context", () => ({ useAdaptiveWorkspaceLayout: () => ({}) }));
 
 import {
+  captureWorkspaceDetailTapSnapshot,
+  isWorkspaceDetailTapStillValid,
   resetConversationRoutePreloadsForTests,
   scheduleConversationRoutePreloads,
   startOpeningDetail,
@@ -26,7 +56,38 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.homeEnvId = "env-a";
+  mocks.poolRoute = undefined;
+  mocks.catalogReady = true;
+  mocks.catalogEntries = new Set(["env-a", "env-b"]);
+  mocks.refusedEnvs = new Set();
   resetConversationRoutePreloadsForTests();
+});
+
+describe("delayed tap revalidation", () => {
+  it("invalidates normal bot taps without rosterEnvironmentId if home computer or pool route drifts or refuses before execution", () => {
+    const tap = { name: "GoatBot", params: { botId: "scout" } } as never;
+    const snap = captureWorkspaceDetailTapSnapshot(tap);
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(true);
+
+    // Home environment drifts while deferred.
+    mocks.homeEnvId = "env-b";
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+
+    // Restored home but refused before delayed execution.
+    mocks.homeEnvId = "env-a";
+    mocks.refusedEnvs.add("env-a");
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+  });
+
+  it("invalidates Thread taps when environment is removed or refused before execution", () => {
+    const tap = { name: "Thread", params: { environmentId: "env-a", threadId: "t-1" } } as never;
+    const snap = captureWorkspaceDetailTapSnapshot(tap);
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(true);
+
+    mocks.catalogEntries.delete("env-a");
+    expect(isWorkspaceDetailTapStillValid(tap, snap)).toBe(false);
+  });
 });
 
 describe("startOpeningDetail", () => {

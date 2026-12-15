@@ -52,7 +52,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var insetBottom: CGFloat = 0
   /// Side padding of the content column; each cell keeps its own gutter inside it.
   private let sideInsets = FeedSideInsets()
-  private var lastVisibleRange: (ExactRowID?, ExactRowID?)?
+  private var lastVisibleRange: (ExactRowID?, ExactRowID?, Int)?
   private var lastThemeJson: String?
   private var observers: [NSObjectProtocol] = []
 
@@ -108,6 +108,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     if collectionView.frame != bounds {
       collectionView.frame = bounds
       followTailIfPinned()
+      emitVisibleRange()
     }
   }
 
@@ -478,6 +479,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
         didFollowTail = true
       }
     }
+    if diff.reset || !diff.inserted.isEmpty || !diff.removed.isEmpty {
+      lastVisibleRange = nil
+    }
     if layoutChanged || didFollowTail || !commands.changesContentSize {
       emitVisibleRange()
     }
@@ -783,6 +787,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
   /// First and last rows at least partly inside the viewport; sent only when they change.
   private func emitVisibleRange() {
+    guard collectionView.bounds.height > 0, collectionView.bounds.width > 0 else { return }
     let y = collectionView.contentOffset.y
     let top = y + insetTop
     let bottom = y + collectionView.bounds.height - insetBottom
@@ -816,10 +821,14 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       }
     }
 
-    let range = (firstVisible, lastVisible)
-    if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1 { return }
+    let range = (firstVisible, lastVisible, model.revision)
+    if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1, last.2 == range.2 { return }
     lastVisibleRange = range
-    onVisibleRangeChange(["firstRowId": firstVisible?.raw ?? NSNull(), "lastRowId": lastVisible?.raw ?? NSNull()])
+    onVisibleRangeChange([
+      "firstRowId": firstVisible?.raw ?? NSNull(),
+      "lastRowId": lastVisible?.raw ?? NSNull(),
+      "revision": model.revision,
+    ])
   }
 
   @objc private func backgroundTapped(_ recognizer: UITapGestureRecognizer) {
