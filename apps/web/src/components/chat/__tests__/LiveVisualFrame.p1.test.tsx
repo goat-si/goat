@@ -134,6 +134,10 @@ describe("LiveVisualFrame P1-1 (fullscreen Chart.js/GoatViz runtime + handlers) 
     await act(async () => {
       expandBtn?.click();
     });
+    // The overlay starts importing the fullscreen dialog in its mount effect.
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
 
     // Find the fullscreen dialog iframe (distinct from the inline iframe).
     const allIframes = Array.from(document.querySelectorAll<HTMLIFrameElement>("iframe"));
