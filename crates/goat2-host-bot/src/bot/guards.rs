@@ -41,6 +41,7 @@ use goat2_contracts::{
 use crate::bot::HostBots as _;
 use crate::core::Host;
 use goat2_host_kit::push::silence::is_no_reply_placeholder;
+use goat2_host_ports::bot::empty_prompt::EmptyPromptFilter;
 
 use super::receipt_lang::ReceiptLang;
 pub use goat2_host_core::bot::guards::GuardOptions;
@@ -109,9 +110,14 @@ pub struct Guards {
     promise_nudged_chains: HashMap<ThreadId, ChainState>,
     scheduled_runs: HashSet<RunId>,
     fast_tier_runs: HashSet<RunId>,
+    /// Reply sinks set on inputs and runs ([reply_sink]).
+    sinks: reply_sink::Sinks,
+    /// The person's replies owed after internal runs ([reply_sink]).
+    obligations: reply_sink::Obligations,
 }
 
 mod promise_and_reports;
+pub mod reply_sink;
 pub use promise_and_reports::format_child_fallback;
 pub use promise_and_reports::{
     check_promise, child_reports_answered_by_thread, child_reports_stopped, mark_fast_tier,
@@ -221,6 +227,7 @@ pub(crate) enum Seen {
 /// first), so other threads' items are never copied; the channel is unbounded and carries only
 /// those threads' items.
 pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
+    reply_sink::observe_inputs(host, thread, lines);
     if !lines
         .iter()
         .any(|l| matches!(l.event, LogEvent::ItemCompleted(_)))
@@ -290,6 +297,7 @@ pub(crate) fn start(host: &Host) {
         }
     });
     host.track(&task);
+    reply_sink::start(host);
 }
 
 async fn observe(host: &Host, seen: Seen) {
@@ -692,6 +700,7 @@ pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reply_sink::bind_marks(&mut guards, run, inputs);
     for id in inputs {
         if let Some(report) = guards.child_reports.get_mut(id) {
             report.run = Some(run.clone());
@@ -781,6 +790,10 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // An internal execution never writes to the person, whatever it asks ([reply_sink]).
+    if !reply_sink::sink_in(&guards, run).allows(reply_sink::DeliveryTarget::UserChat) {
+        return false;
+    }
     let state = guards.runs.get(run).cloned().unwrap_or_default();
     if state.inputs.is_empty() {
         return match kind {
@@ -890,6 +903,23 @@ pub(crate) fn run_finished(
     outcome: &RunOutcome,
     last_answer: &str,
 ) {
+    // An internal execution's answer is withheld; the person's messages it carried stay owed.
+    if reply_sink::finish_internal(host, thread, run) {
+        return;
+    }
+    let replied = run_lines(host, thread, run, outcome, last_answer);
+    reply_sink::after_run(host, thread, run, outcome, replied);
+}
+
+/// [run_finished]'s lines for a run that may reach the person. Returns whether a result reached
+/// the person in this run (sent by the session, or written now).
+fn run_lines(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    outcome: &RunOutcome,
+    last_answer: &str,
+) -> bool {
     let (state, text, owed, unacknowledged, lang, scheduled) = {
         let mut guards = host
             .bot_services()
@@ -926,7 +956,7 @@ pub(crate) fn run_finished(
         (state, text, owed, unacknowledged, lang, scheduled)
     };
     if !owed {
-        return;
+        return state.results > 0;
     }
     let (text, source, kind) = if !text.is_empty() {
         // The bot's own final answer (v1 commit source "session").
@@ -942,7 +972,7 @@ pub(crate) fn run_finished(
             RunOutcome::Completed if !state.inputs.is_empty() => {
                 if scheduled || work_handed_on(host, thread) {
                     let Some(lang) = unacknowledged else {
-                        return;
+                        return state.results > 0;
                     };
                     (
                         lang.session_working().to_owned(),
@@ -959,10 +989,13 @@ pub(crate) fn run_finished(
             }
             // A worker's wake with nothing to say (its child fallback still reports), or stopped:
             // no line.
-            RunOutcome::Completed | RunOutcome::Interrupted | RunOutcome::Unknown(_) => return,
+            RunOutcome::Completed | RunOutcome::Interrupted | RunOutcome::Unknown(_) => {
+                return state.results > 0;
+            }
         }
     };
     let session_answer = source == NotificationSource::Session;
+    let replied = state.results > 0 || kind == NotifyKind::Result;
     let event = LogEvent::UserNotified(UserNotified {
         stall: None,
         run_id: Some(run.clone()),
@@ -997,15 +1030,19 @@ pub(crate) fn run_finished(
     } else if session_answer {
         child_reports_stopped(host, run);
     }
+    replied
 }
 
 /// How often a bot run's final line is tried again after a failed write.
 const RESULT_RETRIES: usize = 12;
 
 /// What of a run's final message reaches the person: the text after the ack line it repeats
-/// ([final_text]), and nothing when that is only a placeholder ([is_no_reply_placeholder]).
+/// ([final_text]) without a closing footer that asks nothing (`NEEDS INPUT: none`,
+/// [EmptyPromptFilter]), and nothing when that is only a placeholder ([is_no_reply_placeholder])
+/// or only such a footer.
 fn answer_text(ack: Option<&str>, last_answer: &str) -> String {
     let text = final_text(ack, last_answer);
+    let text = EmptyPromptFilter::strip_empty_footer(&text).into_owned();
     if is_no_reply_placeholder(&text) {
         String::new()
     } else {

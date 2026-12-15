@@ -830,20 +830,21 @@ fn status_word(status: &ThreadStatus) -> &'static str {
     }
 }
 
-fn children(host: &Host, bot_thread: &ThreadId) -> Vec<ThreadCard> {
-    let mut cards: Vec<ThreadCard> = host
-        .store()
-        .cards()
-        .into_iter()
-        .filter(|c| {
+fn children(
+    host: &Host,
+    bot_thread: &ThreadId,
+) -> goat2_host_ports::bot::brief_select::BriefChildren<ThreadCard> {
+    goat2_host_ports::bot::brief_select::select(
+        host.store().cards().into_iter().filter(|c| {
             c.kind == ThreadKind::Worker
                 && c.parent
                     .as_ref()
                     .is_some_and(|p| &p.thread_id == bot_thread)
-        })
-        .collect();
-    cards.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    cards
+        }),
+        |c| c.updated_at.clone(),
+        |c| !matches!(c.status, ThreadStatus::Idle | ThreadStatus::Failed),
+        JOURNAL_ENTRIES,
+    )
 }
 
 /// v1 journalFor over the bot's worker threads, newest first, whatever their status (open work

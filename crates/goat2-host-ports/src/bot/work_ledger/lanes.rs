@@ -176,8 +176,7 @@ impl WorkLedger {
             waiting_on_person: false,
         });
         if req.resume && req.origin == WorkOrigin::Person {
-            self.stops
-                .retain(|s| !(s.bot_id == bot && s.work_key == key));
+            self.resume_at(&bot, &key, now_ms);
         } else if let Some(until_ms) = self.stopped_until(&bot, &key, now_ms) {
             return Admission::StoppedAgain { until_ms };
         }
