@@ -53,3 +53,21 @@ tests. Verify Web sidebar and header against live host frames in Chromium. Captu
 Run affected suites, compiler coverage, recursive typecheck, lint, ratchets, catalogs, production Web build and entry cap,
 discipline and diff checks, then independent exact-head review. Rollback restores prior readers which ignore optional keys.
 NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430)
+
+## Implementation and evidence
+
+- Design review of `23ae7828d5d` identified the secondary-only path. Recheck of `456522682ba` passed with zero P0/P1.
+- RED on the original production tree, tests committed in `65f79aaedbb`: the real header resolved a photo while the
+  same member row had no image. Mounted reads kept the old name and purpose, SQLite lost the image and crop,
+  the secondary never reread, the open form resubmitted other edits and grouped Inbox kept an old title.
+- `6e13f11796f` wires these paths. Additional failing cases covered proactive message photos, a concurrent
+  model change, main-bot preset restoration, and a Web Hub missing profile-only updates and cardless avatar routing.
+  The Web Hub invalidates its owner-filtered list on local profile changes and coalesces concurrent reads.
+  Secondary machines retain the existing bounded refresh. Thread tab titles remain independent from bot names.
+- Before the documentation commit, affected tests passed (252 mobile, 54 runtime, 115 Web, 3 Chromium),
+  plus the additional main preset and model tests. The initial layer check rejected four increased imports.
+  Grouping the public roster imports reduced the workspace allowance by two. The layer scan then passed.
+  Mobile typecheck passed after admitting nullable image fields and distinguishing native symbol pairs from elements.
+  The PR records the final head checks. Browser captures use deterministic host frames and a repository PNG.
+- NOT RUN: Rust tests, Clippy and formatting. No Rust file changed.
+- NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430)
