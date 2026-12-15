@@ -16,6 +16,7 @@ import { useThreadShell } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
 import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
+import type { ExpectedPoolOwner } from "./mobilePoolOwner";
 import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
 
 /**
@@ -26,6 +27,7 @@ import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
 export function useMobileBotPreview(
   botRef: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null,
   pooled = false,
+  owner?: ExpectedPoolOwner,
 ) {
   const ref = useMemo(
     () => botRef ? scopeThreadRef(botRef.environmentId, botRef.threadId) : null,
@@ -56,7 +58,7 @@ export function useMobileBotPreview(
   );
   const list = useEnvironmentQuery(listAtom);
   useKeptPerComputer("bots", localId, list, !connected);
-  const readable = useComputerReadable(botRef?.environmentId ?? null);
+  const readable = useComputerReadable(botRef?.environmentId ?? null, false, owner);
   const shell = useThreadShell(ref);
   const items = useThreadVisibleTurnItems({
     environmentId: botRef?.environmentId ?? null,

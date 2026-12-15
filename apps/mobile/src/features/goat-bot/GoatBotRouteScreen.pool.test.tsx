@@ -61,7 +61,7 @@ vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../../state/threads", () => ({ decisionInbox: { itemsAtom: null }, threadEnvironment: { visit: "visit", interruptTurn: "stop" } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => visit }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
-vi.mock("../../state/entities", () => ({ useThreadShell: () => shell }));
+vi.mock("../../state/entities", () => ({ useThreadShell: () => shell, useBotRowShell: () => shell }));
 vi.mock("../../state/use-thread-detail", () => ({
   useThreadVisibleTurnItems: ({ threadId }: { threadId: string | null }) => threadId ? items : [],
 }));

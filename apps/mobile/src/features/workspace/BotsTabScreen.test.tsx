@@ -263,7 +263,7 @@ vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
 vi.mock("../../state/entities", () => ({
-  useThreadShell: (ref: { readonly environmentId: string; readonly threadId: string } | null) =>
+  useBotRowShell: (ref: { readonly environmentId: string; readonly threadId: string } | null) =>
     ref === null
       ? null
       : (mocks.threads.find(

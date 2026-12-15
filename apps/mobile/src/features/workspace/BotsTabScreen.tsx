@@ -29,7 +29,7 @@ import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
 } from "../../native/v5-workspace-context";
-import { useThreadShell } from "../../state/entities";
+import { useBotRowShell } from "../../state/entities";
 import { decisionInbox } from "../../state/threads";
 import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 import { useWorkspaceState } from "../../state/workspace";
@@ -213,7 +213,7 @@ function useBotStatus(input: {
   readonly visible: boolean;
 }): { readonly needsYou: boolean; readonly working: boolean; readonly subtitle: string } {
   const gt = useSafeGT();
-  const shell = useThreadShell(input.sessionRef, input.visible);
+  const shell = useBotRowShell(input.sessionRef, input.visible);
   const session =
     shell !== null && shell.archivedAt === null && shell.deletedAt === null ? shell : null;
   const sessionWaiting = session !== null && isThreadWaitingForUser(session);

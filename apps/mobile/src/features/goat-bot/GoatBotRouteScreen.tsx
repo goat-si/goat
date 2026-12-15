@@ -75,7 +75,7 @@ export function GoatBotRouteScreen({
   const environmentId = botRef?.environmentId;
   // Visit only the conversation shown by this route.
   const chat = mainChat ? botRef : memberChat;
-  const chatPreview = useMobileBotPreview(chat, poolRoute !== undefined);
+  const chatPreview = useMobileBotPreview(chat, poolRoute !== undefined, poolRoute?.owner);
   const unreadAt = chatPreview?.unread ? chatPreview.at : null;
   const ref = useMemo(() => chat ? scopeThreadRef(chat.environmentId, chat.threadId) : null, [chat]);
   const shell = useThreadShell(ref);
