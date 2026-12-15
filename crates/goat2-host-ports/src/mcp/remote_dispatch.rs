@@ -9,6 +9,9 @@ use goat2_contracts::{ProjectId, StartMode, ThreadKind, WorkspaceStrategy};
 // The /mesh/rpc wire types and the PeerDialer transport abstraction (goat2-host-peer), as at the old path.
 pub use goat2_host_peer::rpc::*;
 
+mod board_call;
+pub use board_call::serve_board_call;
+
 use crate::api::{
     Caller, ErrorCode, OriginReportArgs, ReportDeliveryMode, SurfaceResult, TaskCreateArgs,
     ThreadLaunchArgs, ThreadSendArgs,

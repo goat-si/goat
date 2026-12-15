@@ -477,7 +477,16 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_MACHINE_DRAIN,
     MESH_CAP_MACHINE_DECOMMISSION,
     MESH_CAP_MACHINE_FORGET,
+    MESH_CAP_BOARD,
 ];
+
+/// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
+/// machine launched on the asker calls a board of one of this machine's threads) and `board_push_wake` (the
+/// board owner's machine wakes a parked waiter or a mention of one of this machine's threads; the receipt is
+/// durable before the answer, so a resend never wakes twice). Older peers decode `PeerRpcBody` with
+/// `deny_unknown_fields`, so a host sends neither to a peer that does not advertise this and answers
+/// `unsupported_peer` instead.
+pub const MESH_CAP_BOARD: &str = "board/1";
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;
