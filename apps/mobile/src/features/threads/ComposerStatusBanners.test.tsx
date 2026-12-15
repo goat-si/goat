@@ -1318,6 +1318,7 @@ describe("mobile composer status banners", () => {
     await using view = await renderIntoDom(banners({
       title: "Persistence mode",
       state: "Running",
+      paused: false,
       actions: [
         { key: "pause", label: "Pause", onPress: pause },
         { key: "stop", label: "Stop", onPress: stop },
@@ -1336,10 +1337,18 @@ describe("mobile composer status banners", () => {
     expect(pause).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
 
-    // Persistence alone still mounts the stack; with it off nothing is drawn.
-    await using alone = await renderIntoDom(banners({ title: "Persistence mode", state: "Paused", actions: [] }, null));
-    expect(alone.container.querySelector('[aria-label="Persistence mode · Paused"]')).not.toBeNull();
-    expect(alone.container.querySelector("button")).toBeNull();
+    // Persistence alone still mounts the stack and a paused thread shows the pause glyph; with it off nothing is drawn.
+    await using alone = await renderIntoDom(banners({
+      title: "Persistence mode",
+      state: "Resuming…",
+      paused: true,
+      actions: [{ key: "resume", label: "Resume", disabled: true, onPress: pause }],
+    }, null));
+    expect(alone.container.querySelector('[aria-label="Persistence mode · Resuming…"]')).not.toBeNull();
+    expect(alone.container.querySelector('[data-symbol="pause"]')).not.toBeNull();
+    expect(alone.container.querySelector('[data-symbol="infinity"]')).toBeNull();
+    // The pending action keeps its place, disabled.
+    expect(alone.container.querySelector<HTMLButtonElement>('button[aria-label="Resume"]')?.disabled).toBe(true);
     await using off = await renderIntoDom(banners(null, null));
     expect(off.container.textContent).toBe("");
   });

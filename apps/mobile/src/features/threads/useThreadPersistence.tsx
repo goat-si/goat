@@ -211,7 +211,15 @@ export function useThreadPersistence(
     return outcome === "completed" ? gt("Completed") : gt("On");
   };
   const actions: Array<ComposerPersistenceBannerModel["actions"][number]> = [];
-  if (pause || resume) {
+  if (pending === "pause" || pending === "resume") {
+    // The action that is waiting for its echo stays in place, disabled, so Stop and the text do not shift.
+    actions.push({
+      key: pending,
+      label: pending === "pause" ? gt("Pause") : gt("Resume"),
+      disabled: true,
+      onPress: () => {},
+    });
+  } else if (pause || resume) {
     const action = pause ? "pause" : "resume";
     actions.push({
       key: action,
@@ -234,7 +242,7 @@ export function useThreadPersistence(
   // ComposerStatusBanners draws this beside the Goal banner, in the same card.
   const banner: ComposerPersistenceBannerModel | null =
     enabled && supported && !thread.source.botSession
-      ? { title: gt("Persistence mode"), state: statusLabel(), actions }
+      ? { title: gt("Persistence mode"), state: statusLabel(), paused: Boolean(paused), actions }
       : null;
   return { toggle: thread.source.botSession ? undefined : toggle, pending, banner, paused };
 }

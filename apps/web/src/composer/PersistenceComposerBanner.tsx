@@ -16,26 +16,31 @@ export interface PersistenceBannerAction {
 export function PersistenceComposerBanner(props: {
   readonly label: string;
   readonly state: string;
+  readonly paused: boolean;
   readonly alert?: string | null;
-  readonly actions: ReadonlyArray<PersistenceBannerAction>;
+  /** In display order; null leaves an action out. */
+  readonly actions: ReadonlyArray<PersistenceBannerAction | null>;
 }) {
+  const actions = props.actions.filter((action): action is PersistenceBannerAction => action !== null);
   return (
     <ComposerBanner.Attachment data-persistence-banner="">
       <ComposerBanner.Root data-persistence-status="" placement="attached" density="comfortable" variant={props.alert ? "warning" : "default"}>
         <ComposerBanner.Row layout="inline">
           <ComposerBanner.Icon className="h-(--composer-banner-icon-column) self-start">
-            <PersistenceIcon />
+            <PersistenceIcon paused={props.paused} />
           </ComposerBanner.Icon>
-          <ComposerBanner.Content className="whitespace-nowrap">
-            {/* The label gives way before the state, so a narrow composer still says what the mode is doing. */}
-            <span role="status" className="flex min-w-0 items-baseline font-medium leading-7 sm:leading-6">
-              <span className="min-w-0 truncate">{props.label}</span>
-              <span className="min-w-0 shrink-[0.2] truncate" title={props.state}>{` · ${props.state}`}</span>
+          <ComposerBanner.Content>
+            {/* Wraps instead of truncating: a narrow composer or a long translation keeps both the mode and its state
+                readable, and the state moves to the next line as one piece. */}
+            <span role="status" className="min-w-0 font-medium leading-7 wrap-anywhere sm:leading-6">
+              {props.label}
+              <span aria-hidden> · </span>
+              <span className="inline-block max-w-full">{props.state}</span>
             </span>
           </ComposerBanner.Content>
-          {props.actions.length > 0 ? (
+          {actions.length > 0 ? (
             <ComposerBanner.Actions>
-              {props.actions.map((action) => (
+              {actions.map((action) => (
                 <Button key={action.key} size="xs" variant="ghost" disabled={action.disabled} onClick={action.onClick}>
                   {action.label}
                 </Button>

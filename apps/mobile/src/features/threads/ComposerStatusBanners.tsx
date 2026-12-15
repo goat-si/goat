@@ -288,46 +288,55 @@ function ComposerBackgroundWorkBanner(props: {
 export interface ComposerPersistenceBannerModel {
   readonly title: string;
   readonly state: string;
+  readonly paused: boolean;
   readonly actions: ReadonlyArray<{
     readonly key: "pause" | "resume" | "stop";
     readonly label: string;
+    /** A pending Pause or Resume keeps its place, disabled, so the row does not shift while it waits. */
+    readonly disabled?: boolean;
     readonly onPress: () => void;
   }>;
 }
 
-/** Persistence mode status in the Goal banner's card: monochrome symbol, semibold title, text actions. */
+/** Persistence mode status in the Goal banner's card: monochrome symbol, semibold title, text actions.
+ * The title and state wrap instead of truncating (large type, 320pt phones, long translations), and the
+ * actions move to their own line once the text would get narrower than 160pt. */
 function ComposerPersistenceBanner(props: { readonly model: ComposerPersistenceBannerModel }) {
   const { model } = props;
   return (
     <View
       testID="composer-persistence-banner"
-      className="mx-4 mb-2 flex-row items-center gap-2 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5"
+      className="mx-4 mb-2 flex-row flex-wrap items-center gap-x-2 gap-y-1 rounded-[20px] border border-border bg-card-alt px-3.5 py-2.5"
     >
-      <SymbolView name="infinity" size={14} tintColorClassName="accent-foreground" type="monochrome" />
-      {/* The title gives way before the state, so a narrow phone or a long translation still shows what the mode is doing. */}
+      <SymbolView
+        name={model.paused ? "pause" : "infinity"}
+        size={14}
+        tintColorClassName="accent-foreground"
+        type="monochrome"
+      />
       <View
         accessible
         accessibilityLiveRegion="polite"
         accessibilityLabel={`${model.title} · ${model.state}`}
-        className="min-w-0 flex-1 flex-row items-center"
+        className="min-w-0 flex-1 basis-40"
       >
-        <Text numberOfLines={1} className="min-w-0 shrink font-goat-semibold text-xs text-foreground">
-          {model.title}
-        </Text>
-        <Text numberOfLines={1} className="min-w-0 shrink-0 text-xs text-foreground-secondary">
+        <Text className="text-xs text-foreground-secondary">
+          <Text className="font-goat-semibold text-xs text-foreground">{model.title}</Text>
           {` · ${model.state}`}
         </Text>
       </View>
       {model.actions.length > 0 ? (
-        <View className="shrink-0 flex-row items-center gap-1">
+        <View className="ms-auto shrink-0 flex-row items-center gap-1">
           {model.actions.map((action) => (
             <Pressable
               key={action.key}
               accessibilityRole="button"
               accessibilityLabel={action.label}
+              accessibilityState={{ disabled: action.disabled === true }}
+              disabled={action.disabled === true}
               onPress={action.onPress}
               // A 44pt target that does not grow the card past the Goal banner's height.
-              className="-my-3.5 min-h-11 min-w-11 items-center justify-center px-1 active:opacity-70"
+              className={`-my-3.5 min-h-11 min-w-11 items-center justify-center px-1 active:opacity-70 ${action.disabled === true ? "opacity-50" : ""}`}
             >
               <Text className="font-goat-medium text-xs text-foreground">{action.label}</Text>
             </Pressable>

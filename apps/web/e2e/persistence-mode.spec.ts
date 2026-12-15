@@ -92,6 +92,16 @@ for (const theme of ["light", "dark"] as const) {
       { id: "reasoningEffort", value: "high" }, { id: "persistenceMode", value: true },
     ]) } }]);
     await capture("active");
+    // A narrow pane keeps the mode, its state and both controls inside the composer.
+    await page.setViewportSize({ width: 520, height: 900 });
+    await expect(status.getByRole("status")).toHaveText("Persistence mode · Running");
+    await expect(pause).toBeVisible();
+    await expect(stop).toBeVisible();
+    const [narrow, narrowBox] = await Promise.all([status.boundingBox(), composer.boundingBox()]);
+    expect(narrow!.x).toBeGreaterThanOrEqual(narrowBox!.x);
+    expect(narrow!.x + narrow!.width).toBeLessThanOrEqual(narrowBox!.x + narrowBox!.width + 1);
+    await capture("active-narrow");
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     await pause.click();
     await expect(resume).toBeEnabled();

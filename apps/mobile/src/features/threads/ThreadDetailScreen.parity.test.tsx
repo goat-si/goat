@@ -269,7 +269,12 @@ vi.mock("./ComposerStatusBanners", () => ({
     readonly persistence?: {
       readonly title: string;
       readonly state: string;
-      readonly actions: ReadonlyArray<{ readonly key: string; readonly label: string; readonly onPress: () => void }>;
+      readonly actions: ReadonlyArray<{
+        readonly key: string;
+        readonly label: string;
+        readonly disabled?: boolean;
+        readonly onPress: () => void;
+      }>;
     } | null;
   }) => {
     mocks.onBannerGoalControl = props.onGoalControl ?? null;
@@ -283,7 +288,11 @@ vi.mock("./ComposerStatusBanners", () => ({
           { "data-testid": "composer-persistence-banner" },
           `${persistence.title} · ${persistence.state}`,
           ...persistence.actions.map((action) =>
-            createElement("button", { key: action.key, "aria-label": action.label, onClick: action.onPress }, action.label),
+            createElement(
+              "button",
+              { key: action.key, "aria-label": action.label, disabled: action.disabled === true, onClick: action.onPress },
+              action.label,
+            ),
           ),
         )
       : null;
@@ -547,11 +556,12 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       const onStopThread = vi.fn();
       await show({ ...persistent("running-2", null), onStopThread });
       await act(async () => button("Pause")?.click());
-      expect(button("Pause")).toBeNull();
+      // A pending Pause keeps its place, disabled, so Stop does not move under the finger.
+      expect(button("Pause")?.disabled).toBe(true);
       expect(button("Stop")).not.toBeNull();
       await act(async () => button("Stop")?.click());
       expect(onStopThread).toHaveBeenCalledOnce();
-      expect(button("Pause")).toBeNull();
+      expect(button("Pause")?.disabled).toBe(true);
       expect(mocks.startTurnCalls).toEqual([]);
       expect(mocks.goalControlCalls).toEqual([]);
     } finally {
@@ -630,13 +640,13 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       await render(persistent("a", null));
       mocks.persistenceControl.mockResolvedValueOnce({ _tag: "Failure" });
       await act(async () => pause()?.click());
-      expect(pause()).not.toBeNull();
+      expect(pause()?.disabled).toBe(false);
       expect(mocks.alert).toHaveBeenCalledOnce();
       await act(async () => pause()?.click());
-      expect(pause()).toBeNull();
+      expect(pause()?.disabled).toBe(true);
       await act(async () => vi.advanceTimersByTimeAsync(15_001));
       expect(mocks.alert).toHaveBeenCalledTimes(2);
-      expect(pause()).not.toBeNull();
+      expect(pause()?.disabled).toBe(false);
       const late = Promise.withResolvers<{ _tag: string }>();
       mocks.persistenceControl.mockReturnValueOnce(late.promise);
       await act(async () => pause()?.click());

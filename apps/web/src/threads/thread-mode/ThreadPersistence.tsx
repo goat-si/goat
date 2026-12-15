@@ -88,17 +88,16 @@ export function useThreadPersistence(props: PersistenceProps) {
     : card.latestRunOutcome === "completed" ? t("thread.persistence.completed")
     : t("thread.persistence.on");
   // Same eligibility as before; the buttons keep their slots while a request is pending, so the row does not jump.
-  const actions: PersistenceBannerAction[] = [];
-  if (running && !goal && activeRunId) {
-    actions.push({ key: "pause", label: t("thread.persistence.pause"), disabled: !canPause, onClick: () => void submit("pause", activeRunId) });
-  }
-  if (running) actions.push({ key: "stop", label: t("thread.persistence.stop"), disabled: stopping || locked, onClick: stop });
-  if (paused && !goal && !hasQueue) {
-    actions.push({ key: "resume", label: t("thread.persistence.resume"), disabled: !canResume, onClick: () => void submit("resume", paused) });
-  }
+  // Built without mutation: React Compiler refuses an array that is pushed callbacks reading the request ref.
+  const pauseAction: PersistenceBannerAction | null = running && !goal && activeRunId
+    ? { key: "pause", label: t("thread.persistence.pause"), disabled: !canPause, onClick: () => void submit("pause", activeRunId) } : null;
+  const stopAction: PersistenceBannerAction | null = running
+    ? { key: "stop", label: t("thread.persistence.stop"), disabled: stopping || locked, onClick: stop } : null;
+  const resumeAction: PersistenceBannerAction | null = paused && !goal && !hasQueue
+    ? { key: "resume", label: t("thread.persistence.resume"), disabled: !canResume, onClick: () => void submit("resume", paused) } : null;
   const status = (
-    <PersistenceComposerBanner key={card.id} label={t("thread.persistence.mode")} state={state}
-      alert={expired ? t("thread.persistence.unconfirmed") : null} actions={actions} />
+    <PersistenceComposerBanner key={card.id} label={t("thread.persistence.mode")} state={state} paused={Boolean(paused)}
+      alert={expired ? t("thread.persistence.unconfirmed") : null} actions={[pauseAction, stopAction, resumeAction]} />
   );
   return { choice, status };
 }
