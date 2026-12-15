@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   createConversationLeases,
   goatBotConversation,
+  resolveGoatBotTarget,
   type ConversationTarget,
   type GoatBotConversationReads,
 } from "./prepare-conversation";
@@ -199,6 +200,145 @@ describe("goatBotConversation", () => {
     expect(
       goatBotConversation({ botId: "researcher" }, goatBotReads({ keptBots: () => [closedTab] })),
     ).not.toBeNull();
+  });
+
+  it("fails closed on standalone main and cross-computer member destination when canReadStandalone rejects", () => {
+    // Standalone main with keptBots=null and unreadable home (refused/removed/stale) must NOT prepare botRef.
+    expect(
+      goatBotConversation(
+        {},
+        goatBotReads({
+          keptBots: () => null,
+          canReadStandalone: () => false,
+        } as Partial<GoatBotConversationReads>),
+      ),
+    ).toBeNull();
+
+    // Standalone member whose roster host A is readable, but actual member.environmentId B is denied, must NOT prepare B.
+    expect(
+      goatBotConversation(
+        { botId: "researcher" },
+        goatBotReads({
+          canReadStandalone: (envId: EnvironmentId) => envId !== memberComputer,
+        } as Partial<GoatBotConversationReads>),
+      ),
+    ).toBeNull();
+  });
+
+  it("never falls back to legacy mainBotRef while a pooled fleet is waiting/refused, and resolves live pooled main/member only when authorized", () => {
+    const poolHub = EnvironmentId.make("pool-hub");
+    const poolMain = bot({
+      botId: BotId.make("hub-main"),
+      role: "main",
+      environmentId: poolHub,
+      sessionThreadId: ThreadId.make("hub-main-thread"),
+    });
+    const poolMember = bot({
+      botId: BotId.make("scout"),
+      role: "member",
+      environmentId: poolHub,
+      sessionThreadId: ThreadId.make("hub-scout-thread"),
+    });
+    const liveRoute = {
+      environmentId: poolHub,
+      sourceId: poolHub,
+      owner: {
+        clusterId: "cluster-1",
+        nodeId: poolHub,
+        generation: 1,
+        rosterRevision: 1,
+        roster: { main: "hub-main", scout: "scout" },
+      },
+    };
+
+    // Waiting/refused pool route (null) MUST return null and never leak legacy mainBotRef.
+    expect(
+      goatBotConversation(
+        {},
+        goatBotReads({
+          poolRoute: () => null,
+        } as Partial<GoatBotConversationReads>),
+      ),
+    ).toBeNull();
+
+    // Live pool route resolves main and member from livePoolBots when canOperateBot is true.
+    const pooledReads = goatBotReads({
+      poolRoute: () => liveRoute,
+      canOperateBot: () => true,
+      livePoolBots: () => [poolMain, poolMember],
+    } as Partial<GoatBotConversationReads>);
+    expect(goatBotConversation({}, pooledReads)).toEqual({
+      destination: "bot",
+      environmentId: poolHub,
+      chatThreadId: ThreadId.make("hub-main-thread"),
+    });
+    expect(goatBotConversation({ botId: "scout" }, pooledReads)).toEqual({
+      destination: "bot",
+      environmentId: poolHub,
+      botId: "scout",
+      chatThreadId: ThreadId.make("hub-scout-thread"),
+    });
+    // Cross-computer rosterEnvironmentId mismatch or denied canOperateBot fails closed.
+    expect(goatBotConversation({ botId: "scout", rosterEnvironmentId: "other" }, pooledReads)).toBeNull();
+    expect(
+      goatBotConversation(
+        {},
+        goatBotReads({
+          poolRoute: () => liveRoute,
+          canOperateBot: () => false,
+          livePoolBots: () => [poolMain, poolMember],
+        } as Partial<GoatBotConversationReads>),
+      ),
+    ).toBeNull();
+    // Unsettled livePoolBots (null) fails closed with zero legacy fallback.
+    expect(
+      goatBotConversation(
+        {},
+        goatBotReads({
+          poolRoute: () => liveRoute,
+          canOperateBot: () => true,
+          livePoolBots: () => null,
+        } as Partial<GoatBotConversationReads>),
+      ),
+    ).toBeNull();
+  });
+
+  it("resolveGoatBotTarget resolves multi-chat and task routes on cross-computer member B independently of lease eligibility", () => {
+    const computerA = EnvironmentId.make("comp-a");
+    const computerB = EnvironmentId.make("comp-b");
+    const multiChatMemberOnB = {
+      ...bot({
+        botId: BotId.make("scout"),
+        role: "member",
+        environmentId: computerB,
+        sessionThreadId: ThreadId.make("scout-thread"),
+      }),
+      chatTabs: [{ threadId: ThreadId.make("scout-chat-2") }],
+    } as BotProfile;
+    let refusedB = false;
+    const reads = goatBotReads({
+      homeEnvironmentId: () => computerA,
+      keptBots: (env) => (env === computerA ? [multiChatMemberOnB] : null),
+      canReadStandalone: (env) => !(refusedB && env === computerB),
+    });
+
+    // Multi-chat member does not prepare a speculative lease, yet target resolution STILL knows computer B.
+    expect(goatBotConversation({ botId: "scout" }, reads)).toBeNull();
+    expect(resolveGoatBotTarget({ botId: "scout" }, reads)).toEqual({
+      kind: "resolved",
+      environmentId: computerB,
+      threadId: ThreadId.make("scout-thread"),
+    });
+    expect(resolveGoatBotTarget({ botId: "scout", taskId: "task-1" }, reads)).toEqual({
+      kind: "resolved",
+      environmentId: computerB,
+      threadId: ThreadId.make("scout-thread"),
+    });
+
+    // Refusing destination B immediately blocks target resolution for both single-chat and multi-chat/task routes.
+    refusedB = true;
+    expect(resolveGoatBotTarget({ botId: "scout" }, reads)).toEqual({ kind: "blocked" });
+    expect(resolveGoatBotTarget({ botId: "scout", taskId: "task-1" }, reads)).toEqual({ kind: "blocked" });
   });
 });
 

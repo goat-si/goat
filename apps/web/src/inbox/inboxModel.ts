@@ -434,11 +434,3 @@ export async function resolveInboxSubmission(input: {
   }
   return { ok: false, message: t("inbox.error.notConnected") };
 }
-
-export function cwdLabel(cwd: string | null | undefined): string | null {
-  if (!cwd) return null;
-  const trimmed = cwd.replace(/\/+$/, "");
-  if (!trimmed) return null;
-  const parts = trimmed.split(/[\\/]/);
-  return parts[parts.length - 1] || trimmed;
-}

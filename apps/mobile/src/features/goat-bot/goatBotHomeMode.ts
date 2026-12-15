@@ -1,4 +1,20 @@
-import { mobilePoolRoute } from "./mobilePoolOwner";
+import {
+  expectedOwner as expectedPoolOwner,
+  mobilePoolRoute,
+  poolOwnerSnapshot,
+  poolProfiles,
+  routeStillLive,
+  subscribePoolOwners,
+  type MobilePoolRoute,
+} from "./mobilePoolOwner";
+export {
+  expectedPoolOwner,
+  poolOwnerSnapshot,
+  poolProfiles,
+  routeStillLive,
+  subscribePoolOwners,
+  type MobilePoolRoute,
+};
 import {
   pickGoatBotEnvironment,
   resolveGoatBotHomeSelection,
@@ -188,13 +204,24 @@ export function mobileGoatBotWorkspaceVisible(presentations: ReadonlyArray<strin
   );
 }
 
+export function resolveMobileGoatBotPoolRoute(
+  environments: ReadonlyArray<GoatBotEnvironmentInput>,
+  botRef: ChannelBotRef | null,
+  pickedEnvironmentId: EnvironmentId | null = null,
+  snapshot = poolOwnerSnapshot(),
+): MobilePoolRoute | null | undefined {
+  const source = mobileBotSource(environments, botRef, pickedEnvironmentId);
+  return mobilePoolRoute(environments, source, snapshot);
+}
+
 export function pickMobileGoatBotHomeEnvironment(
   environments: ReadonlyArray<GoatBotEnvironmentInput>,
   botRef: ChannelBotRef | null,
   pickedEnvironmentId: EnvironmentId | null = null,
+  snapshot = poolOwnerSnapshot(),
 ): GoatBotEnvironmentInput | null {
   const source = mobileBotSource(environments, botRef, pickedEnvironmentId);
-  const route = mobilePoolRoute(environments, source);
+  const route = mobilePoolRoute(environments, source, snapshot);
   if (route === undefined) return source;
   return route ? environments.find((entry) => entry.environmentId === route.environmentId) ?? null : null;
 }

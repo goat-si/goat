@@ -20,6 +20,7 @@ import {
   GOAT2_NO_PROJECT_TITLE,
   folderPlacementOf,
   projectHoldingCard,
+  folderTitleOf,
   standInRepositoryIdentity,
 } from "./folderPlacement.ts";
 
@@ -414,10 +415,7 @@ export function projectShellSnapshot(cards: readonly ThreadCard[], projects: rea
     try { shell(card, byCandidateId, inbox, candidateChildren, localNodeId, [], environmentId); return true; }
     catch { reportSkipped(card); return false; }
   });
-  const real = projects.filter((project) => !project.deletedAt).flatMap((project) => {
-    try { return [Schema.decodeUnknownSync(OrchestrationProjectShell)({ ...project, defaultModelSelection: project.defaultModelSelection ? { ...project.defaultModelSelection, options: project.defaultModelSelection.options ?? undefined } : null })]; }
-    catch { if (!skippedProjectIds.has(project.id)) { skippedProjectIds.add(project.id); console.warn(`GOAT 2 shell skipped invalid project ${project.id}`); } return []; }
-  });
+  const real = realProjectShells(projects);
   const folders = new Map<string, ThreadCard[]>();
   for (const card of local) {
     const id = folderProjectIdOf(card, real);
@@ -481,7 +479,8 @@ export function folderProjectShell(id: string, members: Iterable<ThreadCard>): O
   if (group.length === 0) return null;
   const placement = folderPlacementOf(group[0]!);
   const root = placement.kind === "checkout" ? placement.root : GOAT2_NO_PROJECT_ROOT;
-  const title = placement.kind === "checkout" ? placement.title || root : GOAT2_NO_PROJECT_TITLE;
+  // Shell titles participate in machine selection. Only scopeProject substitutes a display label.
+  const title = placement.kind === "checkout" ? folderTitleOf(root) : GOAT2_NO_PROJECT_TITLE;
   // GOAT 1 merges a repository's checkouts by identity (projectGrouping.ts:120-167); "No project" has none.
   const repositoryIdentity =
     placement.kind === "checkout"

@@ -577,12 +577,28 @@ pub struct SubagentIdleWatch {
 pub struct ChildIdle {
     /// That last response's text, scrubbed and bounded.
     pub final_response: Option<String>,
+    /// The model reported on that last step, when valid and secret-free.
+    pub model: Option<String>,
     /// Where that response's line starts in the record: a record only grows, so a line that starts
     /// at or after a length taken earlier was written after it.
     pub step_offset: u64,
-    /// The agent stopped the child (its parent killed it): it ends as stopped, whatever its own
-    /// record last says, and never reports or wakes again.
+    /// The child ended as stopped/cancelled (`TurnItemStatus::Cancelled`).
     pub stopped: bool,
+    /// The parent permanently killed the child (`SUBAGENT_STATE_KILLED`): it can never wake again,
+    /// so this stop supersedes any concurrent activity or wake floor. False for a transcript-only
+    /// `CANCELED` step, which must still respect `seen_activity` and `idle_floor`.
+    pub permanent_stop: bool,
+}
+
+/// An active native subagent whose `child_session_id` has not arrived on the ACP wire yet,
+/// handed to [AcpFlavor::resolve_subagent_children] off the session lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnboundSubagent {
+    pub native_task_id: String,
+    pub role: String,
+    pub prompt: String,
+    pub seen_activity: u64,
+    pub quiet_ready: bool,
 }
 
 /// One ACP agent's handling. Every method has v1's shared-runtime default.
@@ -957,6 +973,22 @@ pub trait AcpFlavor: Send + Sync + 'static {
         _scrub: &dyn Fn(&str) -> String,
     ) -> Option<ChildIdle> {
         None
+    }
+    /// Off the async runtime: the child session ids already recorded on disk under `parent_session`
+    /// before a turn starts, so an unbound subagent launched in the new turn never binds a stale
+    /// descriptor from an earlier turn or before a session resume.
+    fn known_subagent_sessions(&self, _parent_session: &str) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+    /// Off the async runtime: match unbound running subagents of `parent_session` against unclaimed
+    /// child descriptors on disk (ignoring `excluded`), returning `(native_task_id, child_session_id)`.
+    fn resolve_subagent_children(
+        &self,
+        _parent_session: &str,
+        _unbound: &[UnboundSubagent],
+        _excluded: &std::collections::HashSet<String>,
+    ) -> Vec<(String, String)> {
+        Vec::new()
     }
     /// A child's finished tool call that delivers its report to its caller (`caller_session`,
     /// the root session): the report's text, which becomes the subagent's result.

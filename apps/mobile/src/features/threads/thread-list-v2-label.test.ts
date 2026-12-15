@@ -8,6 +8,16 @@ describe("thread list screen-reader label (#2394)", () => {
       branch: "feature",
       label: "Thread, in worktree my-tree (feature)",
     },
+    {
+      worktreePath: "/home/dev/.goat2/worktrees/goat2/38ad751d-d84f-a82d-eac1-d8c789da2d91",
+      branch: "dev",
+      label: "Thread, in worktree goat2 (dev)",
+    },
+    {
+      worktreePath: "D:/home/.t3/worktrees/goat2/goat-1234",
+      branch: "goat/feature",
+      label: "Thread, in worktree goat2 (goat/feature)",
+    },
     { worktreePath: "C:\\", branch: "feature", label: "Thread, in a worktree (feature)" },
     { worktreePath: "C:\\", branch: null, label: "Thread, in a worktree" },
     { worktreePath: null, branch: "feature", label: "Thread" },

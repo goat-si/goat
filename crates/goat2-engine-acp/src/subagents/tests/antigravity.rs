@@ -558,8 +558,8 @@ fn the_due(tracker: &SubagentTracker) -> (String, u64) {
     let due = tracker
         .idle_watch_due("turn-1", i64::MAX, 0)
         .expect("a running child is watched");
-    assert_eq!(due.len(), 1, "{due:?}");
-    due[0].clone()
+    assert_eq!(due.bound.len(), 1, "{due:?}");
+    due.bound[0].clone()
 }
 
 /// Review P1 (2026-12-11): the idle watch reads a child's record off the lock; a read taken
@@ -599,8 +599,10 @@ fn a_stale_idle_read_never_completes_an_antigravity_child() {
         child,
         seen_activity,
         final_response: Some("last answer".into()),
+        model: None,
         step_offset: 0,
         stopped: false,
+        permanent_stop: false,
     };
 
     // The child acts again after the read was taken: that read is stale.
@@ -667,8 +669,10 @@ fn a_stopped_antigravity_child_ends_as_stopped_with_its_report() {
         child,
         seen_activity: seen,
         final_response: None,
+        model: None,
         step_offset: u64::MAX,
         stopped: true,
+        permanent_stop: true,
     };
     out.clear();
     tracker.child_idle(&flavor, read("turn-2"), &keep, &mut turn, &mut out);
@@ -769,8 +773,10 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
                 child,
                 seen_activity,
                 final_response: idle.final_response,
+                model: idle.model,
                 step_offset: idle.step_offset,
                 stopped: false,
+                permanent_stop: false,
             },
             &keep,
             &mut turn,
@@ -809,8 +815,10 @@ fn a_woken_antigravity_child_completes_only_from_a_record_line_written_after_the
             child: other,
             seen_activity,
             final_response: None,
+            model: None,
             step_offset: u64::MAX - 1,
             stopped: false,
+            permanent_stop: false,
         },
         &keep,
         &mut turn,
@@ -865,8 +873,10 @@ fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens(
         child,
         seen_activity,
         final_response: None,
+        model: None,
         step_offset: 0,
         stopped: false,
+        permanent_stop: false,
     };
     out.clear();
     tracker.child_idle(&flavor, read(seen_activity), &keep, &mut turn, &mut out);
@@ -901,4 +911,467 @@ fn an_agy_report_is_redacted_before_its_cut_and_a_woken_completed_child_reopens(
     assert_eq!(ended.len(), 1, "{out:?}");
     assert_eq!(ended[0].1.id, item_id);
     assert_eq!(ended[0].1.status, TurnItemStatus::Completed);
+}
+
+#[cfg(unix)]
+#[test]
+fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisting_exclusion() {
+    use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+    use crate::agents::antigravity_auth::AntigravityProfile;
+    let dir = tempfile::tempdir().unwrap();
+    let flavor = Antigravity {
+        launch: Some(AntigravityLaunch {
+            installation: AntigravityInstallation {
+                executable_path: "agy".into(),
+                harness_path: None,
+                version: Some("1.5.28".into()),
+                managed: false,
+            },
+            profile: AntigravityProfile::new(dir.path(), "true".into()),
+            runtime_temp_directory: None,
+            base_env: Some(HashMap::new()),
+        }),
+        ..Default::default()
+    };
+    let stale = "00000001-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    let child = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    let logs = dir.path().join(format!(
+        "antigravity-acp/brain/{child}/.system_generated/logs"
+    ));
+    std::fs::create_dir_all(&logs).unwrap();
+    let record = logs.join("transcript.jsonl");
+    let first_line = format!(
+        "{}\n",
+        json!({"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Round 1.", "tool_calls": []})
+    );
+    std::fs::write(&record, &first_line).unwrap();
+    let floor = first_line.len() as u64;
+
+    let mut tracker = agy_tracker();
+    tracker.record_preexisting_children(HashSet::from([stale.to_owned()]));
+    let mut projector = TurnProjector::new(
+        ThreadId::new("thread-1"),
+        "antigravity",
+        "root",
+        "turn-1",
+        0,
+    );
+    let keep = |text: &str| text.to_owned();
+    let mut out = Vec::new();
+    let mut turn = Some(TurnRef {
+        turn_id: "turn-1",
+        projector: &mut projector,
+    });
+    // Launch invoke_subagent with NO rawOutput/conversationId (real agy wire shape).
+    let launch = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_inv_unbound",
+        "title": "Run invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": {"Role": "Auditor", "Prompt": "Audit diff"}
+    });
+    assert_eq!(
+        tracker.root_tool(&flavor, false, &launch, &mut turn, &mut out),
+        ToolRoute::Handled
+    );
+    let dispatched = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_inv_unbound",
+        "status": "completed"
+    });
+    assert_eq!(
+        tracker.root_tool(&flavor, false, &dispatched, &mut turn, &mut out),
+        ToolRoute::Handled
+    );
+
+    let due = tracker
+        .idle_watch_due("turn-1", i64::MAX, 0)
+        .expect("unbound subagent must still arm the idle watch");
+    assert!(due.bound.is_empty());
+    assert_eq!(due.unbound.len(), 1);
+    assert_eq!(due.unbound[0].native_task_id, "call_inv_unbound");
+    assert_eq!(due.unbound[0].role, "Auditor");
+    assert!(due.excluded_children.contains(stale));
+    let seen_before_wake = due.unbound[0].seen_activity;
+
+    // Preexisting stale child id is refused even if handed to bind_discovered_child.
+    assert!(!tracker.bind_discovered_child(
+        &flavor,
+        "turn-1",
+        "call_inv_unbound",
+        stale,
+        &mut turn,
+        &mut out,
+    ));
+
+    // Parent wakes `child` with `send_message` BEFORE disk discovery finishes binding it.
+    tracker.root_tool(&flavor, false, &agy_wake(child), &mut turn, &mut out);
+
+    // Now disk discovery binds `child`, then tries to apply the stale pre-wake DONE read.
+    assert!(tracker.bind_discovered_child(
+        &flavor,
+        "turn-1",
+        "call_inv_unbound",
+        child,
+        &mut turn,
+        &mut out,
+    ));
+    out.clear();
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child,
+            seen_activity: seen_before_wake,
+            final_response: Some("Round 1.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: 0,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    assert!(
+        subagent_items(&out).is_empty(),
+        "stale pre-wake DONE must not complete a child woken before discovery: {out:?}"
+    );
+
+    // A non-permanent CANCELED read with stale activity or offset < floor is ALSO rejected (P2-1).
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child,
+            seen_activity: seen_before_wake,
+            final_response: None,
+            model: None,
+            step_offset: 0,
+            stopped: true,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    assert!(
+        subagent_items(&out).is_empty(),
+        "non-permanent transcript CANCELED must respect seen_activity/idle_floor: {out:?}"
+    );
+
+    // Even a fresh activity count with an old step_offset (< floor) is rejected.
+    let (_, seen_after_wake) = the_due(&tracker);
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child,
+            seen_activity: seen_after_wake,
+            final_response: Some("Round 1.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: floor.saturating_sub(1),
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    assert!(subagent_items(&out).is_empty(), "{out:?}");
+
+    // A new DONE line written at or after `floor` completes with model and result.
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child,
+            seen_activity: seen_after_wake,
+            final_response: Some("Round 2 complete.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: floor,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    let finished = subagent_items(&out);
+    assert_eq!(finished.len(), 1, "{out:?}");
+    assert_eq!(finished[0].1.status, TurnItemStatus::Completed);
+    match &finished[0].1.body {
+        TurnItemBody::Subagent {
+            child_session_id,
+            model,
+            result,
+            ..
+        } => {
+            assert_eq!(child_session_id.as_deref(), Some(child));
+            assert_eq!(model.as_deref(), Some("gemini-4-neon-high"));
+            assert_eq!(result.as_deref(), Some("Round 2 complete."));
+        }
+        other => panic!("expected Subagent body, got {other:?}"),
+    }
+
+    // P1-2: a late wire child_session_id binding (via `apply`) ALSO consumes `pending_wakes`, and
+    // a buffered peer `send_message` replayed on `bind` wakes its target.
+    let peer_a = "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f";
+    let peer_b = "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f80";
+    let logs_b = dir.path().join(format!(
+        "antigravity-acp/brain/{peer_b}/.system_generated/logs"
+    ));
+    std::fs::create_dir_all(&logs_b).unwrap();
+    let rec_b = logs_b.join("transcript.jsonl");
+    std::fs::write(&rec_b, &first_line).unwrap();
+    let launch_b = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_inv_b",
+        "title": "Run invoke_subagent",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": {"Role": "PeerB", "Prompt": "B"}
+    });
+    assert_eq!(
+        tracker.root_tool(&flavor, false, &launch_b, &mut turn, &mut out),
+        ToolRoute::Handled
+    );
+    // Parent wakes `peer_b` BEFORE wire rawOutput binds `peer_b`.
+    tracker.root_tool(&flavor, false, &agy_wake(peer_b), &mut turn, &mut out);
+    // Wire rawOutput now binds `peer_b` through `apply` -> `bind`: wake floor MUST apply!
+    let bind_b = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_inv_b",
+        "status": "completed",
+        "rawOutput": format!("Created:\n{{\"conversationId\": \"{peer_b}\"}}")
+    });
+    assert_eq!(
+        tracker.root_tool(&flavor, false, &bind_b, &mut turn, &mut out),
+        ToolRoute::Handled
+    );
+    let (_, seen_b) = the_due(&tracker);
+    out.clear();
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child: peer_b,
+            seen_activity: seen_b,
+            final_response: Some("Old".into()),
+            model: None,
+            step_offset: 0,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    assert!(
+        subagent_items(&out).is_empty(),
+        "wire bind must honor pending_wakes floor: {out:?}"
+    );
+
+    // P1-3: Buffered peer `send_message` from unbound `peer_a` targeting `peer_b` captures
+    // `peer_b`'s wake floor on ARRIVAL (not later when `peer_a` binds). Even if `peer_b`
+    // finishes its new work BEFORE `peer_a` binds, `peer_b`'s new DONE (>= arrival floor) must
+    // still complete `peer_b`!
+    let early_peer_send = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": format!("{peer_a}:call_msg_b"),
+        "title": "Run send_message",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": {"Recipient": peer_b, "Message": "check again"}
+    });
+    tracker.child_update(
+        &flavor,
+        false,
+        peer_a,
+        &early_peer_send,
+        &mut turn,
+        &mut out,
+    );
+    let due_after_arrival = tracker
+        .idle_watch_due("turn-1", i64::MAX, 0)
+        .expect("peer_b watched");
+    let seen_b_after_wake = due_after_arrival
+        .bound
+        .iter()
+        .find(|(c, _)| c == peer_b)
+        .map(|(_, a)| *a)
+        .expect("peer_b is bound");
+    assert!(
+        seen_b_after_wake > seen_b,
+        "buffered peer send_message must wake recipient immediately on frame arrival"
+    );
+    // `peer_b` finishes its new work BEFORE `peer_a` binds: write Round 2 starting at `floor`.
+    let second_line = format!(
+        "{}\n",
+        json!({"type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Peer B Round 2.", "tool_calls": []})
+    );
+    std::fs::write(&rec_b, format!("{first_line}{second_line}")).unwrap();
+
+    // NOW `peer_a` binds (replaying `early_peer_send`) AND receives a status-only completion
+    // `tool_call_update` for that same `call_msg_b`: neither replay nor the post-bind status
+    // update may re-wake `peer_b` or advance `peer_b`'s floor past `floor` (Round 2 P1-2).
+    let launch_a = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_inv_a",
+        "title": "Run invoke_subagent",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": {"Role": "PeerA", "Prompt": "A"},
+        "rawOutput": format!("Created:\n{{\"conversationId\": \"{peer_a}\"}}")
+    });
+    tracker.root_tool(&flavor, false, &launch_a, &mut turn, &mut out);
+    let post_bind_status_update = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": format!("{peer_a}:call_msg_b"),
+        "status": "completed"
+    });
+    tracker.child_update(
+        &flavor,
+        false,
+        peer_a,
+        &post_bind_status_update,
+        &mut turn,
+        &mut out,
+    );
+    // Old pre-wake DONE (offset 0 < floor) is STILL rejected.
+    out.clear();
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child: peer_b,
+            seen_activity: seen_b_after_wake,
+            final_response: Some("Round 1.".into()),
+            model: None,
+            step_offset: 0,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    assert!(
+        subagent_items(&out).is_empty(),
+        "pre-wake DONE must remain rejected after sender binds"
+    );
+    // Round 2 DONE (offset == floor, written before sender bound) MUST complete `peer_b`!
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child: peer_b,
+            seen_activity: seen_b_after_wake,
+            final_response: Some("Peer B Round 2.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: floor,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &keep,
+        &mut turn,
+        &mut out,
+    );
+    let finished_b = subagent_items(&out);
+    assert_eq!(
+        finished_b.len(),
+        1,
+        "recipient work finished before sender bound must complete cleanly: {out:?}"
+    );
+    assert_eq!(finished_b[0].1.status, TurnItemStatus::Completed);
+    assert_eq!(
+        result_of(&finished_b[0].1).as_deref(),
+        Some("Peer B Round 2.")
+    );
+
+    // P1-2: `unbound_lookup_for_item` includes ALL active unbound siblings in the turn so detail
+    // lookup preserves sibling ambiguity.
+    for (call_id, prompt) in [("call_sib_a", "Audit"), ("call_sib_b", "Audit module B")] {
+        let launch_sib = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "title": "Run invoke_subagent",
+            "kind": "other",
+            "status": "completed",
+            "rawInput": {"Role": "SibRole", "Prompt": prompt}
+        });
+        tracker.root_tool(&flavor, false, &launch_sib, &mut turn, &mut out);
+    }
+    let (target_id, siblings, _) = tracker
+        .unbound_lookup_for_item("turn-1:subagent:call_sib_a")
+        .expect("unbound lookup present");
+    assert_eq!(target_id, "call_sib_a");
+    let sib_ids: Vec<&str> = siblings.iter().map(|s| s.native_task_id.as_str()).collect();
+    assert!(sib_ids.contains(&"call_sib_a"), "{sib_ids:?}");
+    assert!(sib_ids.contains(&"call_sib_b"), "{sib_ids:?}");
+
+    // P1-5: Wire-derived models containing session or shared-pattern secrets are redacted in
+    // `apply`, `child_idle`, and `detail_for_item`.
+    let secret_tok = "tok-super-secret-12345678";
+    let redaction =
+        std::sync::Arc::new(crate::tool_redaction::ToolRedaction::new(secret_tok, None));
+    tracker.set_redaction(std::sync::Arc::clone(&redaction));
+    let secret_child = "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8091";
+    out.clear();
+    tracker.apply(
+        &flavor,
+        SubagentUpdate {
+            native_task_id: "call_secret_model".into(),
+            child_session_id: Some(secret_child.into()),
+            prompt: "check".into(),
+            title: Some("ModelAudit".into()),
+            model: Some(format!("m-{secret_tok}-github_pat_{}", "Z".repeat(30))),
+            status: TurnItemStatus::Running,
+            result: None,
+        },
+        &mut turn,
+        &mut out,
+    );
+    let detail = tracker
+        .detail_for_item("turn-1:subagent:call_secret_model", &|t| {
+            redaction.replace_all(t)
+        })
+        .expect("detail present");
+    let detail_model = detail.model.as_deref().unwrap_or_default();
+    assert!(!detail_model.contains(secret_tok), "{detail_model}");
+    assert!(!detail_model.contains("github_pat_"), "{detail_model}");
+    let (_, seen_secret) = tracker
+        .idle_watch_due("turn-1", i64::MAX, 0)
+        .unwrap()
+        .bound
+        .into_iter()
+        .find(|(c, _)| c == secret_child)
+        .unwrap();
+    out.clear();
+    tracker.child_idle(
+        &flavor,
+        IdleRead {
+            turn_id: "turn-1",
+            child: secret_child,
+            seen_activity: seen_secret,
+            final_response: Some("ok".into()),
+            model: Some("gemini-4-neon-high".into()),
+            step_offset: 0,
+            stopped: false,
+            permanent_stop: false,
+        },
+        &|t| redaction.replace_all(t),
+        &mut turn,
+        &mut out,
+    );
+    let finished_secret = subagent_items(&out);
+    assert_eq!(finished_secret.len(), 1);
+    if let TurnItemBody::Subagent { model, .. } = &finished_secret[0].1.body {
+        let m = model.as_deref().unwrap_or_default();
+        assert!(!m.contains(secret_tok), "{m}");
+        assert!(!m.contains("github_pat_"), "{m}");
+    } else {
+        panic!("expected Subagent body");
+    }
 }

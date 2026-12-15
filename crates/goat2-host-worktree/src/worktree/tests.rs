@@ -5190,6 +5190,10 @@ mod removal_tests {
         let f = fixture().await;
         for (branch, dirty) in [("r/verified-dirty", true), ("r/verified-clean", false)] {
             let wt = worktree(&f, branch).await;
+            // A fresh checkout can still have a deferred index refresh. Keep its
+            // index.lock out of the snapshot's write-tree calls, then release the
+            // admin lock before removal needs it to forget the moved worktree.
+            let admin = crate::worktree::admin::lock(&f.git, &wt).await.unwrap();
             if dirty {
                 std::fs::write(wt.join("README.md"), "edited\n").unwrap();
             }
@@ -5197,10 +5201,12 @@ mod removal_tests {
             let late = wt.join("README.md");
             let out = remove(&f.git, &f.store, &input, Some(&complete()), async || {
                 std::fs::write(&late, "edited after the snapshot was verified\n").unwrap();
+                drop(admin);
                 None
             })
             .await;
             let RemovalOutcome::Retained {
+                snapshot_ref,
                 recoverable_path,
                 why: RetainedWhy::Changed,
                 ..
@@ -5208,6 +5214,14 @@ mod removal_tests {
             else {
                 panic!("dirty={dirty}: {out:?}");
             };
+            let saved = goat2_host_testkit::git()
+                .current_dir(&f.root)
+                .args(["show", &format!("{snapshot_ref}:README.md")])
+                .output()
+                .unwrap();
+            assert!(saved.status.success(), "dirty={dirty}: {saved:?}");
+            let original = if dirty { "edited\n" } else { "hello\n" };
+            assert_eq!(saved.stdout, original.as_bytes(), "dirty={dirty}");
             assert_eq!(
                 std::fs::read_to_string(recoverable_path.join("README.md")).unwrap(),
                 "edited after the snapshot was verified\n",

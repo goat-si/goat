@@ -67,6 +67,10 @@ vi.mock("../../lib/appState", () => ({
 }));
 
 vi.mock("react-native", () => ({
+  AccessibilityInfo: {
+    isScreenReaderEnabled: async () => false,
+    addEventListener: () => ({ remove: () => {} }),
+  },
   ActivityIndicator: () => null,
   StyleSheet: { hairlineWidth: 1 },
   // Views report where they sit, as native layout does once they mount.

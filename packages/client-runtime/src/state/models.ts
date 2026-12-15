@@ -20,11 +20,14 @@ import type {
 import { isPendingApprovalRequest, isPendingUserInputRequest } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 
+import { projectDisplayTitle } from "@goat2/client/runtime/goat2/folderPlacement";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 
 export interface EnvironmentProject extends OrchestrationProjectShell {
   readonly environmentId: EnvironmentId;
   readonly isScratch?: true;
+  /** Original shell title when presentation hides a worktree leaf. Use for destination matching. */
+  readonly sourceTitle?: string;
 }
 
 /**
@@ -291,7 +294,10 @@ export function scopeProject(
   environmentId: EnvironmentId,
   project: OrchestrationProjectShell,
 ): EnvironmentProject {
-  return { ...project, environmentId };
+  const title = projectDisplayTitle(project);
+  return title === project.title
+    ? { ...project, environmentId }
+    : { ...project, environmentId, sourceTitle: project.title, title };
 }
 
 export type PendingSubagentRequest = "approval" | "user_input";

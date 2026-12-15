@@ -1,4 +1,5 @@
 import {
+  AuthOrchestrationReadScope,
   BotProfile,
   CHANNEL_GATEWAY_WS_METHODS,
   ChannelBotResult,
@@ -37,10 +38,12 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { readyPoolOwner } from "@goat2/client";
+import { valuesEqual } from "./shellLive.ts";
 import { encodeRemoteMachineThreadId, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ThreadOpenAsks,
@@ -61,6 +64,8 @@ const DEFAULT_FACE_COLOR = "#64748B";
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const DEFAULT_BOTS_SNAPSHOT_WAIT_MS = 3_000;
+// Up to 1,024 profiles plus their work frames and a bounded window of resumed card deltas.
+const MAX_REFRESH_FRAMES = 4096;
 
 type ExpectedPoolOwner = NonNullable<ChannelListBotsInput["expectedPoolOwner"]>;
 const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
@@ -69,6 +74,15 @@ const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
 
 const localThread = (id: string) =>
   typeof id === "string" && id.length > 0 && id.trim() === id && !id.startsWith(REMOTE_MACHINE_ID_PREFIX);
+
+interface RosterRetry {
+  readonly writeRevision: number;
+  readonly invalidated: Deferred.Deferred<void>;
+  request?: Fiber.Fiber<void, ChannelGatewayError>;
+  readers: number;
+}
+
+const denied = (code: string) => code === "not_authorized" || code === "permission_denied";
 
 // Status belongs to the wire. A list must be proven by a single cards answer.
 class HubRoster {
@@ -87,8 +101,38 @@ class HubRoster {
   } | undefined;
   epoch = 0;
   readonly waiters = new Set<() => void>();
+  private retry: RosterRetry | undefined;
+  refused = false;
+  refreshed = false;
+
+  observeRefusal(frame: HostFrame | null) {
+    if (frame?.type !== "error" || !denied(frame.code)) return;
+    this.refused = true;
+    this.invalidateRetry();
+    for (const wake of this.waiters) wake();
+  }
+
+  invalidateRetry() {
+    const retry = this.retry;
+    this.retry = undefined;
+    if (retry) Deferred.doneUnsafe(retry.invalidated, Effect.void);
+  }
+
+  // Expiry only arms the next call. A changing or ambiguous shell still uses the live wait.
+  retryFor(wire: Goat2Wire, expected: ExpectedPoolOwner, arm = false) {
+    if (!arm && !this.retry) return;
+    const writeRevision = wire.botWriteRevision;
+    if (this.retry && this.retry.writeRevision !== writeRevision) this.invalidateRetry();
+    if (writeRevision === null) return;
+    const shell = this.current;
+    if (this.refused || this.shells.size !== 1 || !shell?.live || shell.pending || !shell.resume?.() ||
+      !this.owner || !sameOwner(this.owner, expected) || !this.ids.some(id => !shell.rows.has(id))) return;
+    if (arm) this.retry ??= { writeRevision, invalidated: Deferred.makeUnsafe<void>(), readers: 0 };
+    return this.retry;
+  }
 
   readonly status = (frame: HostFrame | null) => {
+    this.observeRefusal(frame);
     const status = frame?.type === "host_status" ? frame : undefined;
     this.pooled ||= !!status && ("poolOwner" in status || "poolMain" in status);
     this.legacy = !!status && !this.pooled;
@@ -99,6 +143,7 @@ class HubRoster {
     if (this.owner && next && sameOwner(this.owner, next) && this.ids.length === ids.length &&
       Object.entries(next.roster).every(([key, id]) => this.owner?.roster[key] === id)) return;
 
+    this.invalidateRetry();
     // Status does not replay cards. Invalidate early evidence across an owner change,
     // but retain this shell's complete answer for recovery once the same IDs are ready.
     if (previous || !next) {
@@ -119,8 +164,10 @@ class HubRoster {
   };
 
   open() {
+    this.invalidateRetry();
     const answer = new CardsBotAnswer(stream => {
       if (stream.closed) {
+        this.invalidateRetry();
         this.shells.delete(stream);
         if (this.current === stream) this.current = [...this.shells].at(-1);
         if (!this.current) this.epoch++;
@@ -131,9 +178,13 @@ class HubRoster {
     this.current ??= answer;
     const cards = (frame: HostFrame | null) => {
       if (answer.closed) return;
+      this.observeRefusal(frame);
+      if (this.retry?.request && (frame?.type === "card_changed" || frame?.type === "cards_changed" ||
+        frame?.type === "card_removed" || frame?.type === "cards_reset")) this.invalidateRetry();
       // The most recent bot signal selects one stream. Never union incomplete answers.
       if (frame?.type === "bot_changed" || frame?.type === "bot_removed" ||
         (frame?.type === "cards_reset" && !frame.machine)) {
+        this.invalidateRetry();
         this.current = answer;
         if (frame.type === "bot_changed" && frame.bot) this.received.add(frame.bot);
         const removed = frame.type === "bot_removed" ? frame.botId :
@@ -153,7 +204,7 @@ class HubRoster {
   }
 
   read(expected: ExpectedPoolOwner, bots: ReadonlyMap<string, Goat2BotProfile>, answer = this.current) {
-    if (!answer || answer.closed || answer.pending) return;
+    if (!answer || answer.closed || answer.pending || answer.retired?.()) return;
     // A legacy status can only use the ordinary complete answer. Once this wire
     // advertised a pool, a missing owner is status loss, never a legacy fallback.
     const legacy = answer.live && this.legacy;
@@ -220,7 +271,10 @@ function wakeSnapshotWaiters(store: BotStoreState): void {
 }
 
 function notifyBotListeners(store: BotStoreState, rosterChanged = true): void {
-  if (rosterChanged) store.rosterRevision += 1;
+  if (rosterChanged) {
+    store.hub.invalidateRetry();
+    store.rosterRevision += 1;
+  }
   store.revision += 1;
   const rev = store.revision;
   for (const listener of [...store.listeners]) {
@@ -267,7 +321,12 @@ export function applyGoat2BotsSnapshot(
 
 export function applyGoat2BotChanged(wire: Goat2Wire, bot: Goat2BotProfile): void {
   const store = botStoreFor(wire);
-  store.bots.set(bot.botId, bot);
+  // A command may return the exact profile already applied by the live shell,
+  // including a no-op tab change with no broadcast. Keep that proven object.
+  const live = store.hub.refreshed && store.hub.current?.rows.get(bot.botId);
+  if (!live || store.bots.get(bot.botId) !== live || !valuesEqual(live, bot)) {
+    store.bots.set(bot.botId, bot);
+  }
   notifyBotListeners(store);
 }
 
@@ -480,6 +539,7 @@ function bootstrapGoat2BotsSnapshot(
           if (store.shellSubscribers) return Stream.empty;
           return wire.subscribe({ type: "subscribe_cards", after: null, includeRemote: false }, frame => {
             // A successful one-shot unsubscribes before callers consume its answer.
+            store.hub.observeRefusal(frame);
             if (frame) answer.cards(frame);
           });
         }))
@@ -547,6 +607,18 @@ export function ensureGoat2BotsSnapshot(
   });
 }
 
+// A shell replacement can make a previously missing chat addressable. Status and
+// dispatch must still have the same complete live proof, including during ingress
+// before a removal or reset has reached the shared map.
+export function currentRefreshedRoster(wire: Goat2Wire, owner: ExpectedPoolOwner | undefined) {
+  const { hub, bots } = botStoreFor(wire);
+  if (hub.refused) return null;
+  if (!hub.refreshed) return undefined;
+  if (!owner || !hub.current?.live || wire.botWriteRevision === null) return null;
+  const rows = hub.read(owner, bots);
+  return rows && rows.every(bot => bots.get(bot.botId) === bot) ? rows : null;
+}
+
 /** Remote profiles belong to this read only. Never merge them into the paired host's bot map. */
 export function readGoat2BotRoster(
   wire: Goat2Wire,
@@ -557,7 +629,9 @@ export function readGoat2BotRoster(
     const hello = yield* wire.hello;
     if (!owner || owner.nodeId === hello.environmentId) {
       yield* ensureGoat2BotsSnapshot(wire, snapshotWaitMs);
-      return getGoat2CachedBots(wire);
+      const current = owner && currentRefreshedRoster(wire, owner);
+      if (current === null) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+      return current ?? getGoat2CachedBots(wire);
     }
     const { nodeId } = owner;
     const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } });
@@ -577,6 +651,76 @@ export function readGoat2BotRoster(
   });
 }
 
+// A resume while the Hub is installing its roster can catch up with zero profiles.
+// Keep the original shell until a fresh subscription proves a complete successor.
+// Only the live shell consumer may apply those frames or satisfy a list or send.
+function refreshShell(
+  wire: Goat2Wire, hub: HubRoster, retry: RosterRetry, owner: ExpectedPoolOwner, deadline: number,
+  valid: (answer: CardsBotAnswer, applied: Map<string, Goat2BotProfile>) => boolean,
+) {
+  const live = hub.current;
+  const resume = live?.resume?.();
+  if (!live || !resume) return Effect.void;
+  const answer = new CardsBotAnswer();
+  const applied = new Map<string, Goat2BotProfile>();
+  const frames: HostFrame[] = [];
+  let sealed = false;
+  const snapshot = wire.subscribe({ type: "subscribe_cards", ...resume }, frame => {
+    if (!frame) return;
+    hub.observeRefusal(frame);
+    if (answer.closed) return;
+    if (sealed || frames.length >= MAX_REFRESH_FRAMES || frame.type === "cards_reset" || frame.type === "bot_removed" ||
+      (frame.type === "bot_changed" && answer.rows.has(frame.bot?.botId))) {
+      answer.close();
+      return;
+    }
+    if (frame.type === "cards_caught_up") sealed = true;
+    frames.push(frame);
+    answer.cards(frame);
+  }, answer).pipe(
+    Stream.takeUntil(frame => answer.closed || frame.type === "cards_caught_up"),
+    Stream.runForEach(frame => Effect.gen(function* () {
+      if (answer.closed) return;
+      if (frame.type === "bot_changed") {
+        applied.set(frame.bot.botId, frame.bot);
+        answer.applied(frame.bot);
+      }
+      if (frame.type !== "cards_caught_up") return;
+      answer.caughtUp(frame);
+      yield* Effect.yieldNow;
+      const now = yield* Clock.currentTimeMillis;
+      if (now >= deadline || !answer.live || !retry.readers || live.resume?.()?.after !== resume.after ||
+        frame.cursor?.epoch !== resume.after.epoch || !Number.isSafeInteger(frame.cursor.cardSeq) ||
+        frame.cursor.cardSeq < resume.after.cardSeq ||
+        hub.retryFor(wire, owner) !== retry || !valid(answer, applied)) return;
+      live.binding?.replace(answer, frames);
+    })),
+  );
+  return Effect.raceFirst(snapshot, Deferred.await(retry.invalidated))
+    .pipe(Effect.mapError(error => error instanceof Goat2SubscriptionError && denied(error.code)
+      ? new ChannelGatewayError({ reason: "forbidden" }) : mapBotError(error)));
+}
+
+// The subscription belongs to all current readers. Cancel it when the last one
+// leaves, including when the reader that started it is interrupted first.
+function shareRosterRetry(
+  retry: RosterRetry, remaining: number, refresh: Effect.Effect<void, ChannelGatewayError>,
+) {
+  return Effect.acquireUseRelease(
+    Effect.gen(function* () {
+      const run = Effect.runForkWith(yield* Effect.context<never>());
+      retry.readers++;
+      return retry.request ??= run(Effect.raceFirst(refresh, Effect.sleep(`${remaining} millis`)));
+    }),
+    request => Effect.raceFirst(Fiber.join(request), Effect.sleep(`${remaining} millis`)),
+    request => Effect.suspend(() => {
+      if (--retry.readers) return Effect.void;
+      delete retry.request;
+      return Fiber.interrupt(request);
+    }),
+  );
+}
+
 // This wait belongs to the owner-keyed list alone. Status and sends still wait for cards.
 function directHubList(
   wire: Goat2Wire,
@@ -586,9 +730,9 @@ function directHubList(
   const store = botStoreFor(wire);
   const { hub, bots } = store;
   const epoch = hub.epoch;
-  const read = (answer = hub.current) => {
-    if (epoch !== hub.epoch) return;
-    const profiles = hub.read(owner, bots, answer);
+  const read = (answer = hub.current, applied = bots) => {
+    if (hub.refused || epoch !== hub.epoch) return;
+    const profiles = hub.read(owner, applied, answer);
     if (!profiles) return;
     try {
       return profiles.map(bot => toV1BotProfile(bot, owner.nodeId));
@@ -599,7 +743,7 @@ function directHubList(
   };
   const ready = Effect.callback<void>(resume => {
     const wake = () => {
-      if (hub.epoch === epoch && !read()) return;
+      if (!hub.refused && hub.epoch === epoch && !read()) return;
       hub.waiters.delete(wake);
       // Let synchronous ingress finish before the final check (e.g. status then reset).
       resume(Effect.yieldNow);
@@ -610,6 +754,7 @@ function directHubList(
   });
   return Effect.gen(function* () {
     const deadline = (yield* Clock.currentTimeMillis) + timeoutMs;
+    if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
     // Give a concurrently starting shell its pre-persistence claim before a one-shot read.
     if (!store.shellSubscribers && !store.hub.bootstrap) yield* Effect.yieldNow;
     if (!store.shellSubscribers) {
@@ -621,15 +766,35 @@ function directHubList(
           )
         : bootstrapGoat2BotsSnapshot(wire, store, timeoutMs));
       if (!store.shellSubscribers) {
+        if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
         const result = answer?.live && read(answer);
         if (!result) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
         return { bots: sortBotsMainFirst(result) };
       }
     }
+    const retry = hub.retryFor(wire, owner);
+    if (retry) {
+      const { scopes } = yield* wire.hello;
+      if (scopes !== undefined && !scopes.includes(AuthOrchestrationReadScope)) {
+        return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+      }
+      const remaining = deadline - (yield* Clock.currentTimeMillis);
+      if (remaining > 0 && hub.retryFor(wire, owner) === retry) {
+        yield* shareRosterRetry(retry, remaining, refreshShell(
+          wire, hub, retry, owner, deadline, (answer, applied) => read(answer, applied) !== undefined,
+        ));
+        if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+        if (hub.retryFor(wire, owner) === retry) {
+          return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+        }
+        // Either a live change or the replacement invalidated this attempt. Wait
+        // only on the original shell's application path, within the same deadline.
+      }
+    }
     // Catch-up does not drain later bot frames or synchronize the owner status stream.
     // A reset or another frame can invalidate a wake before this fiber resumes. In that
     // case wait for fresh proof, keeping the original budget even after shell takeover.
-    while (hub.epoch === epoch) {
+    while (!hub.refused && hub.epoch === epoch) {
       const remaining = deadline - (yield* Clock.currentTimeMillis);
       if (remaining <= 0) break;
       const woke = yield* Effect.raceAllFirst([
@@ -641,6 +806,8 @@ function directHubList(
       const result = read();
       if (result) return { bots: sortBotsMainFirst(result) };
     }
+    if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+    if (hub.epoch === epoch) hub.retryFor(wire, owner, true);
     return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
   });
 }

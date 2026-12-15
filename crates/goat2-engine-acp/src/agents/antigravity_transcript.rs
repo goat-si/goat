@@ -311,15 +311,20 @@ fn one_line(value: Option<&Value>) -> Option<String> {
     .filter(|t| t.encode_utf16().count() <= MAX_NAME_CHARS)
 }
 
+fn clean_name(value: Option<&Value>, scrub: Scrub<'_>) -> Option<String> {
+    one_line(value)
+        .filter(|name| goat2_secret_redaction::redact_text(name) == *name && scrub(name) == *name)
+}
+
 /// Parse transcript lines; a line that is not a JSON object is skipped.
 pub fn parse_transcript(bytes: &[u8]) -> SubagentTranscript {
     parse_transcript_with(bytes, &|text| text.to_owned())
 }
 
 /// [parse_transcript] with `scrub` applied to every text before it is cut; a model or tool name
-/// `scrub` would change is dropped (no model or tool is named by a secret).
+/// that either shared secret redaction or `scrub` would change is dropped.
 pub fn parse_transcript_with(bytes: &[u8], scrub: Scrub<'_>) -> SubagentTranscript {
-    let name = |value: Option<&Value>| one_line(value).filter(|name| scrub(name) == *name);
+    let name = |value: Option<&Value>| clean_name(value, scrub);
     let text = String::from_utf8_lossy(bytes);
     let mut transcript = SubagentTranscript::default();
     let (mut first_ms, mut last_ms): (Option<i64>, Option<i64>) = (None, None);
@@ -358,7 +363,9 @@ pub fn parse_transcript_with(bytes: &[u8], scrub: Scrub<'_>) -> SubagentTranscri
             .take(MAX_TOOLS)
             .collect();
         let text = kept_text(step.get("content"), scrub, kind == StepKind::ToolOutput);
+        let canceled = step.get("status").and_then(Value::as_str) == Some("CANCELED");
         if kind == StepKind::Model
+            && !canceled
             && let Some(text) = &text
         {
             last_model_text = Some(text.clone());
@@ -638,16 +645,45 @@ pub fn child_idle(
     child: &str,
     scrub: Scrub<'_>,
 ) -> Option<crate::flavor::ChildIdle> {
+    child_idle_for_parent(profile, "", child, scrub)
+}
+
+/// Like [child_idle], also passing `parent` so confirmed `send_message` reports to `parent`
+/// distinguish caller completion from peer messages when evaluating open background tasks.
+/// When a child transcript exceeds [CHILD_IDLE_TAIL_BYTES] and its final step is a non-stopped
+/// `PLANNER_RESPONSE / DONE`, the full file (up to [MAX_READ_BYTES]) is re-parsed on the same
+/// handle so an open task started earlier than 1 MiB ago cannot be missed; files exceeding
+/// [MAX_READ_BYTES] or failing to re-read fail closed (`None`) and wait for parent turn settlement.
+pub fn child_idle_for_parent(
+    profile: &Path,
+    parent: &str,
+    child: &str,
+    scrub: Scrub<'_>,
+) -> Option<crate::flavor::ChildIdle> {
     let path = transcript_path(profile, child)?;
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(&path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(CHILD_IDLE_TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    file.take(CHILD_IDLE_TAIL_BYTES)
+    (&mut file)
+        .take(CHILD_IDLE_TAIL_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
-    parse_child_idle(&bytes, start, scrub)
+    let parsed = parse_child_idle_for_parent(&bytes, start, parent, scrub)?;
+    if !parsed.stopped && start > 0 {
+        if len > MAX_READ_BYTES {
+            return None;
+        }
+        file.seek(SeekFrom::Start(0)).ok()?;
+        let mut full = Vec::new();
+        file.take(MAX_READ_BYTES + 1).read_to_end(&mut full).ok()?;
+        if full.len() as u64 > MAX_READ_BYTES {
+            return None;
+        }
+        return parse_child_idle_for_parent(&full, 0, parent, scrub);
+    }
+    Some(parsed)
 }
 
 /// The length of child session `child`'s transcript in `profile`: 0 when the child has none yet,
@@ -680,6 +716,17 @@ pub fn parse_child_idle(
     start: u64,
     scrub: Scrub<'_>,
 ) -> Option<crate::flavor::ChildIdle> {
+    parse_child_idle_for_parent(bytes, start, "", scrub)
+}
+
+/// [parse_child_idle] with the owning `parent` session id for caller-targeted `send_message`
+/// verification.
+pub fn parse_child_idle_for_parent(
+    bytes: &[u8],
+    start: u64,
+    parent: &str,
+    scrub: Scrub<'_>,
+) -> Option<crate::flavor::ChildIdle> {
     let end = bytes
         .iter()
         .rposition(|b| !b.is_ascii_whitespace())
@@ -694,17 +741,36 @@ pub fn parse_child_idle(
     let Ok(Value::Object(step)) = serde_json::from_slice::<Value>(&trimmed[line_start..]) else {
         return None;
     };
-    let done = step.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
-        && step.get("status").and_then(Value::as_str) == Some("DONE")
+    let is_planner_without_tools = step.get("type").and_then(Value::as_str)
+        == Some("PLANNER_RESPONSE")
         && match step.get("tool_calls") {
             None | Some(Value::Null) => true,
             Some(Value::Array(calls)) => calls.is_empty(),
             Some(_) => false,
         };
-    done.then(|| crate::flavor::ChildIdle {
-        final_response: kept_text(step.get("content"), scrub, false),
+    if !is_planner_without_tools {
+        return None;
+    }
+    let status = step.get("status").and_then(Value::as_str);
+    let stopped = match status {
+        Some("DONE") => {
+            if child_discovery::has_open_background_task(&trimmed[..line_start], parent) {
+                return None;
+            }
+            false
+        }
+        Some("CANCELED") => true,
+        _ => return None,
+    };
+    let model = clean_name(step.get("model"), scrub);
+    Some(crate::flavor::ChildIdle {
+        final_response: (!stopped)
+            .then(|| kept_text(step.get("content"), scrub, false))
+            .flatten(),
+        model,
         step_offset: start + line_start as u64,
-        stopped: false,
+        stopped,
+        permanent_stop: false,
     })
 }
 
@@ -875,6 +941,9 @@ fn parse_session_turn_with_meta(
         },
     }
 }
+
+mod child_discovery;
+pub use child_discovery::{list_subagent_sessions, resolve_subagent_children};
 
 #[cfg(test)]
 mod tests;

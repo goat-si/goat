@@ -12,8 +12,10 @@ import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.uimanager.ThemedReactContext
 import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.viewevent.ViewEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
@@ -25,6 +27,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.annotation.Resetter
+import org.robolectric.util.ReflectionHelpers
 
 /**
  * #5914: on Android the native feed kept its full size but showed no rows, because React Native drops the
@@ -92,6 +99,79 @@ class GoatThreadFeedViewTest {
 
   private fun row(id: String, kind: String, text: String) =
     """{"id":"$id","kind":"$kind","text":{"base":0,"value":"$text"}}"""
+
+  // Observe the Expo callback where it would otherwise drop the event without a JS runtime.
+  @Implements(ViewEvent::class, isInAndroidSdk = false)
+  class VisibleRangeEvents {
+    @RealObject lateinit var event: ViewEvent<*>
+
+    @Implementation
+    fun invoke(payload: Any?) {
+      if (ReflectionHelpers.getField<String>(event, "name") == "onVisibleRangeChange") {
+        ranges.add((payload as Map<*, *>).toMap())
+      }
+    }
+
+    companion object {
+      val ranges = mutableListOf<Map<*, *>>()
+
+      @JvmStatic
+      @Resetter
+      fun clear() = ranges.clear()
+    }
+  }
+
+  private fun send(feed: GoatThreadFeedView, from: Int, op: String) {
+    val result = apply(feed, """{"fromRevision":$from,"revision":${from + 1},"hasMore":false,"ops":[$op]}""")
+    assertEquals(true, result["accepted"])
+  }
+
+  private fun resetWindow(answer: String) =
+    """{"op":"resetWindow","rows":[${row("u1", "user", "Hi")},${row("a1", "assistant", answer)}]}"""
+
+  private fun range(revision: Long) = mapOf("firstRowId" to "u1", "lastRowId" to "a1", "revision" to revision)
+
+  @Test
+  @Config(shadows = [VisibleRangeEvents::class])
+  fun visibleRangeWaitsForLayoutAfterResetWithUnchangedEndpoints() {
+    val (feed, list) = mountFeed()
+    VisibleRangeEvents.clear() // Ignore the empty viewport from the initial Yoga pass.
+    val ranges = VisibleRangeEvents.ranges
+
+    send(feed, 0, resetWindow("Hello"))
+    assertEquals(listOf(range(1)), ranges)
+    // Drain the posted range check while the adapter still has the old layout.
+    list.suppressLayout(true)
+    try {
+      send(feed, 1, resetWindow("Updated answer"))
+      assertTrue(list.hasPendingAdapterUpdates())
+      assertEquals("no new revision against stale rows", listOf(range(1)), ranges)
+    } finally {
+      list.suppressLayout(false)
+    }
+    idle()
+    assertFalse(list.hasPendingAdapterUpdates())
+    assertEquals(listOf(range(1), range(2)), ranges)
+  }
+
+  @Test
+  @Config(shadows = [VisibleRangeEvents::class])
+  fun visibleRangeCoalescesTextAppendsButReportsAnInsertedDivider() {
+    val (feed, list) = mountFeed()
+    VisibleRangeEvents.clear()
+    val ranges = VisibleRangeEvents.ranges
+    send(feed, 0, resetWindow("H"))
+    assertEquals(listOf(range(1)), ranges)
+    for (from in 1..5) {
+      send(feed, from, """{"op":"appendText","id":"a1","lane":"text","offset":$from,"text":"x","base":0}""")
+      assertFalse(list.hasPendingAdapterUpdates())
+      assertEquals("unchanged viewport after append $from", listOf(range(1)), ranges)
+    }
+    val divider = separatorRow("unread-divider", "New")
+    send(feed, 6, """{"op":"insert","afterId":"u1","rows":[$divider]}""")
+    assertEquals(listOf("u1", "unread-divider", "a1"), boundRowIds(list, 3))
+    assertEquals(listOf(range(1), range(7)), ranges)
+  }
 
   @Test
   fun firstInsertBatchBindsRowsUnderAParentThatIgnoresRequestLayout() {

@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { HostSample, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
+import { cardProjectLabel, folderTitleOf, projectFolderLabel, type HostSample, type ServerProviderEntry, type ThreadCard } from "@goat2/contracts-rs";
 import { ProviderDriverKind } from "@goat2/contracts";
 import type { FleetMachineOf as FleetMachine } from "@goat2/client/fleet-rows";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
@@ -177,6 +177,10 @@ function buildProviderDriverMap(
 function formatSessionLocation(card: ThreadCard): string | null {
   const rawCwd = (effectiveThreadCwd(card) ?? "").trim();
   if (rawCwd !== "") {
+    // Keep the two-segment location for ordinary folders. A generated leaf isn't a location label.
+    if (card.workspace?.worktreePath || projectFolderLabel(rawCwd) !== folderTitleOf(rawCwd)) {
+      return cardProjectLabel(card);
+    }
     const normalized = rawCwd.replace(/\\/g, "/").replace(/\/+$/, "");
     const homeShort = normalized.replace(/^\/(?:Users|home)\/[^/]+/, "~");
     const parts = homeShort.split("/").filter(Boolean);

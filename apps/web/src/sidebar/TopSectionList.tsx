@@ -1,3 +1,4 @@
+import { cardProjectLabel } from "@goat2/contracts-rs";
 import { useRef, useState, type MouseEvent } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ContextMenuItem } from "@goat2/contracts";
@@ -14,7 +15,7 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
-import { projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import type { Goat2SidebarCard } from "./cardShell.ts";
 import { changeTopSections, type TopSection, type TopSections } from "./topSections.ts";
 
 export interface TopSectionDialogProps {
@@ -104,7 +105,7 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
     if (!row) return null;
     const { thread, card } = row;
     const provider = actions?.providers.get(thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId);
-    const project = actions?.projectName(thread, card) || projectFolderOf(card) || t("sidebar.projects.noProject");
+    const project = actions?.projectName(thread, card) || cardProjectLabel(card) || t("sidebar.projects.noProject");
     const openMenu = (event: MouseEvent) => {
       event.preventDefault();
       actions?.menu(keyOf(thread), { x: event.clientX, y: event.clientY }, true);

@@ -19,6 +19,7 @@
 uniffi::setup_scaffolding!("goat_client_core");
 
 mod activity;
+mod board_ffi;
 mod cache;
 mod engine;
 mod error;
@@ -33,6 +34,14 @@ pub mod zstd_bridge;
 pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};
 
 pub use activity::{MonotonicClock, SystemClock};
+pub use board_ffi::{
+    BoardProjectorHandle, FfiBoardApplyResult, FfiBoardAttentionEntry, FfiBoardAttentionItem,
+    FfiBoardAttentionKind, FfiBoardAuthor, FfiBoardDeliveryState, FfiBoardEventKind,
+    FfiBoardEventRow, FfiBoardGoal, FfiBoardIgnoreReason, FfiBoardMemberRow,
+    FfiBoardMembershipOrigin, FfiBoardOutcome, FfiBoardPatch, FfiBoardReceiptRow,
+    FfiBoardRejection, FfiBoardScope, FfiBoardSummary, FfiBoardSystemNote, FfiBoardTrustPartition,
+    MAX_BOARD_SNAPSHOT_JSON_BYTES, MAX_BOARD_UPDATE_JSON_BYTES,
+};
 pub use cache::{
     CacheCheckpoint, CacheLifecycleOutcome, CachePhase, CacheQuiesceOutcome, CacheQuiesceReport,
     CacheReadClass, CacheTransition, CacheViolation, CacheWriteClass, CacheWriteOp,
