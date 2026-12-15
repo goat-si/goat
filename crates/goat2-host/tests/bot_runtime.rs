@@ -1713,6 +1713,7 @@ async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
     );
     t.fake.finish_turn(&id, "I'll check later.");
     eventually("idle", || !running(&t, &id)).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no guard turn follows the finished run in this window; no fake child, nothing it writes is read back
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     let lines = t.host.store().read_after(&id, 0).unwrap();
     assert!(
