@@ -458,21 +458,8 @@ impl Actor {
                 InputMode::Followup
             };
             Some(NewInput {
-                caller_run: None,
-                from: InputSource::System,
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                text,
-                attachments: Vec::new(),
-                context_records: Vec::new(),
                 mode: Some(deliver_mode),
-                client_request_id: format!("answer:{}", r.request_id),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                model_override: None,
+                ..NewInput::system(text, format!("answer:{}", r.request_id))
             })
         } else {
             None

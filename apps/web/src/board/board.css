@@ -428,6 +428,22 @@
 .board-empty p {
   margin: 0;
 }
+.board-plan-review {
+  overflow-wrap: anywhere;
+  padding-block-end: 1em;
+  border-bottom: thin solid var(--border-subtle);
+}
+.board-plan-review ol {
+  margin: 0;
+  padding-inline-start: 1.5em;
+  list-style: decimal;
+}
+.board-plan-review input {
+  accent-color: var(--fg-primary);
+}
+.board-plan-editor__actions {
+  flex-wrap: wrap;
+}
 .board-plan-editor {
   display: flex;
   flex-direction: column;

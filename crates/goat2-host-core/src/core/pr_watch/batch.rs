@@ -11,7 +11,7 @@
 use super::{
     Host, Msg, NewInput, Pending, commands, eligible, path, read, remove_generation, save_and_sync,
 };
-use goat2_contracts::{InputMode, InputSource, LogEvent, ThreadId};
+use goat2_contracts::{InputMode, LogEvent, ThreadId};
 use std::collections::HashSet;
 
 // The refusal reasons, the input text and the delivery record live in goat2-host-forge (Wave F).
@@ -142,21 +142,8 @@ async fn accepted(host: &Host, thread: &ThreadId) -> Result<HashSet<String>, Str
 
 async fn deliver(host: &Host, thread: &ThreadId, id: &str, text: String) -> Result<(), String> {
     let input = NewInput {
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text,
-        attachments: Vec::new(),
-        context_records: Vec::new(),
         mode: Some(InputMode::Followup),
-        client_request_id: id.to_owned(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
+        ..NewInput::system(text, id.to_owned())
     };
     commands::ask(host, thread, |tx| Msg::Wake(input, tx))
         .await

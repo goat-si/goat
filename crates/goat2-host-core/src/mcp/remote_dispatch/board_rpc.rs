@@ -52,23 +52,7 @@ pub(super) async fn receive(
                 if prior.map_err(|e| *e)?.is_some() {
                     return Ok(true);
                 }
-                let input = NewInput {
-                    context_records: Vec::new(),
-                    caller_run: None,
-                    from: InputSource::System,
-                    created_by: None,
-                    sender_thread_id: None,
-                    creation_source: None,
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    target_boundary: None,
-                    text,
-                    attachments: Vec::new(),
-                    mode: None,
-                    client_request_id,
-                    model_override: None,
-                };
+                let input = NewInput::system(text, client_request_id);
                 let sent = crate::core::commands::ask(host, &thread, |tx| Msg::Wake(input, tx));
                 sent.await.map(|_| false).map_err(|r| {
                     SurfaceResult::err(ErrorCode::Unavailable, "not_delivered", r.message, true)

@@ -44,7 +44,7 @@ import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { ExpandedImageDialog } from "~/deferredExpandedImageDialog.ts";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
-import { useWindowFileDragActive } from "~/components/chat/LiveVisualFrame";
+import { useWindowFileDragActive } from "../../hooks/useWindowFileDragActive";
 import { toastManager } from "~/components/ui/toast";
 import {
   isEnvironmentUrlUnreachableError,
