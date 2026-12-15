@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useState } from "react";
-import { Platform, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
@@ -16,6 +16,7 @@ import { MobileBoardTimeline } from "./MobileBoardTimeline";
 import { MobileBoardSteer } from "./MobileBoardSteer";
 import { MobileBoardRescue } from "./MobileBoardRescue";
 import { boardReadOnly } from "./boardPresentation";
+import { useSafeGT } from "../../i18n/safeGT";
 
 export function MobileBoardHost({
   environmentId,
@@ -32,6 +33,7 @@ export function MobileBoardHost({
   const headerHeight = useContext(HeaderHeightContext) ?? insets.top + IOS_NAV_BAR_HEIGHT;
   const glass = Platform.OS === "ios" && NATIVE_LIQUID_GLASS_SUPPORTED;
   const controller = useMobileBoard({ environmentId, threadId, enabled: true });
+  const gt = useSafeGT();
   const [open, setOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [jumpSeq, setJumpSeq] = useState<number | null>(null);
@@ -39,12 +41,20 @@ export function MobileBoardHost({
   const shells = useQuietThreadShells(open);
   const markRead = controller.markRead;
   const shown = useCallback((seq: number) => markRead(seq), [markRead]);
-  const ready = controller.state.status === "ready";
+  const ready = controller.state.status === "ready" || (controller.state.status === "error" && controller.state.boardKnown);
   // oxlint-disable-next-line goat/react-effect-budget -- The screen consumes this overlay inset outside the board subtree.
   useEffect(() => {
     onTopAccessoryHeight(glass && ready ? 44 : 0);
     return () => onTopAccessoryHeight(0);
   }, [glass, ready, onTopAccessoryHeight]);
+  if (controller.state.status === "error" && controller.state.boardKnown) return (
+    <View style={glass ? { position: "absolute", left: 0, right: 0, top: headerHeight, zIndex: 1 } : undefined}>
+      <Pressable accessibilityRole="button" onPress={controller.retry} className="w-full flex-row items-center gap-2 border-b border-border bg-screen px-4" style={{ minHeight: 44 }}>
+        <Text className="font-semibold text-foreground">{gt("Board")}</Text>
+        <Text className="text-foreground">{gt("Try again")}</Text>
+      </Pressable>
+    </View>
+  );
   if (controller.state.status !== "ready") return null;
   const patch = controller.state.patch;
   const key = `${environmentId}:${threadId}`;

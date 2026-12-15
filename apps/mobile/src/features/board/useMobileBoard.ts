@@ -14,7 +14,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { GOAT2_PHONE_CAPABILITY_BOARD_WS, useGoat2PhoneCapabilities } from "../../state/goat2PhoneCapabilities";
 
-export type MobileBoardState = { readonly status: "off" } | { readonly status: "loading" } | { readonly status: "none" } | { readonly status: "error"; readonly message: string } | { readonly status: "ready"; readonly patch: BoardPatch };
+export type MobileBoardState = { readonly status: "off" } | { readonly status: "loading" } | { readonly status: "none" } | { readonly status: "error"; readonly message: string; readonly boardKnown: boolean } | { readonly status: "ready"; readonly patch: BoardPatch };
 export type MobileBoardWriteResult = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string };
 export interface MobileBoardController {
   readonly state: MobileBoardState;
@@ -107,6 +107,7 @@ const sharedBoards = new Map<string, ReturnType<typeof createSharedBoard>>();
 function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
   let state: MobileBoardState = { status: "off" };
   let attempts = 0;
+  let boardKnown = false;
   let attached: { core: Core; scope: BoardScope } | null = null;
   let client: BoardClient | null = null;
   let core: Core | null = null;
@@ -133,7 +134,7 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
     const restart = (message: string) => {
       if (!active || restartPending) return;
       restartPending = true; detach();
-      if (++attempts > 3) { setState({ status: "error", message }); return; }
+      if (++attempts > 3) { setState({ status: "error", message, boardKnown }); return; }
       setState({ status: "loading" });
       timer = setTimeout(() => { if (active) start(); }, 250 * attempts);
     };
@@ -153,6 +154,7 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
       if (result.value.applied) drain();
     };
     const snapshot = (summary: BoardSummary) => {
+      boardKnown = true;
       loading = true;
       void readBoardSnapshot(currentClient, boardId).then(({ read, members, plan }) => {
         if (!active || restartPending) return;
@@ -171,7 +173,7 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
       if (event.type === "update") return apply(event.update);
       if (!event.subscription.summary) { missing = true; setState({ status: "none" }); if (buffer.length) restart("Board was created; refreshing."); }
       else void snapshot(event.subscription.summary);
-    })), Effect.catch(error => Effect.sync(() => { if (active && !restartPending) setState({ status: "error", message: failure(error).message }); })));
+    })), Effect.catch(error => Effect.sync(() => { if (active && !restartPending) { restartPending = true; detach(); setState({ status: "error", message: failure(error).message, boardKnown }); } })));
     const fiber = Effect.runFork(stream);
     cleanup = () => { active = false; if (timer) clearTimeout(timer); detach(); Effect.runFork(Fiber.interrupt(fiber)); };
   };
@@ -183,6 +185,10 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
     getState: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     acquire: () => {
+      if (refs === 0) {
+        sharedBoards.set(JSON.stringify([environmentId, boardId]), board);
+        if (supported) start();
+      }
       refs++;
       return () => { if (--refs === 0) { cleanup?.(); cleanup = undefined; if (sharedBoards.get(JSON.stringify([environmentId, boardId])) === board) sharedBoards.delete(JSON.stringify([environmentId, boardId])); } };
     },

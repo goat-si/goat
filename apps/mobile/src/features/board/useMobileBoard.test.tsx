@@ -81,6 +81,15 @@ describe("useMobileBoard", () => {
     f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0 } }];
     const result = await mount(); expect(result.board().state.status).toBe("none"); expect(f.attach).not.toHaveBeenCalled(); result.unmount();
   });
+  it("remembers a board when its subscription fails", async () => {
+    f.client["goat2.subscribeBoard"] = () => Stream.concat(
+      Stream.make({ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }),
+      Stream.fail({ message: "disconnected" }),
+    );
+    const result = await mount();
+    expect(result.board().state).toMatchObject({ status: "error", boardKnown: true });
+    result.unmount();
+  });
   it("applies buffered updates to native, renders the full patch unchanged and detaches", async () => {
     f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }, { type: "update", update: { type: "member", membership: {} } }];
     const result = await mount();
