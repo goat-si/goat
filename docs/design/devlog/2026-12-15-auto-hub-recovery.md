@@ -14,3 +14,11 @@ The owner reported blocked local Bot input, 225 ms AppendEntries timeouts over r
 Observed with isolated fixtures on the baseline. `cargo test --locked --no-fail-fast -p goat2-host-bot -p goat2-host-mesh --lib -- auto_hub_orphan auto_hub_cold` failed with `no matching channel mapping` and 225 rather than 2250 ms.
 
 `cargo test --locked -p goat2-host-bot --lib auto_hub_owner_accepts` failed on a real SendInput with `brain_fenced` and `no independent Hub replica available` after three OpenRaft voters formed with no Fleet Hub application route.
+
+## Implementation and evidence
+
+Regression commit `f9846b8b37` preceded the implementation at `aeab4bc1f2`. On that implementation, `cargo test --locked -p goat2-host-bot -p goat2-host-mesh --lib -- auto_hub_orphan auto_hub_cold auto_hub_owner_accepts` passed all three cases. The owner test shut down one non-owner, held the other voter's application RPC offline, completed two local turns under one Dirty revision, interrupted a sender seal and required a new revision for the third turn. The surviving receiver then certified a copy containing all three messages. An unconfirmed old seal with only one legal receiver remains fenced until recovery. New and duplicate external input receipts must still observe a sealed fence.
+
+Automatic formation has no fleet-wide direct path proof at startup. One machine's later Pen observations cannot establish every voter pair. Automatic nodes therefore use the longer election window even on a LAN unless supplied with direct path evidence or an explicit transport setting. Older direct-timed voters may campaign during a rolling upgrade. Run matching presets across voters. The control state machine, entry format and OpenRaft presets are unchanged.
+
+NOT RUN: production fleet deployment, live connector access, and a rolling mixed-binary election on real machines. The fixture separates Raft and application connectivity using current binaries.
