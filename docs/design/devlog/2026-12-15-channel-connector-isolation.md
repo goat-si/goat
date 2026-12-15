@@ -94,3 +94,9 @@ regressions. Discord and Telegram transport changes belong to a separate lane.
 - The original design review found these three P1 issues. They apply to the
   revised scope as well. A read-only provider audit found launch and reuse
   paths that could carry personal connectors. They stay unchanged as directed.
+
+Shared-channel audience rules always override owner linkage, including a
+linked installer. Reclassify shared Slack callers before dispatch on both
+transports. Verify a linked installer cannot read private content into a
+public channel via slack.read, slack.thread_read, history or members.
+Only owner desktop and proven owner DMs have owner workspace privileges.
